@@ -28,7 +28,6 @@ thiserror = { workspace = true }
 jiff = { workspace = true }
 tempfile = { workspace = true }
 uuid = { workspace = true }
-which = { workspace = true }
 rustls = { workspace = true }
 glob-match = { workspace = true }
 # Database dumps run inside their pods through the Kubernetes exec API.
@@ -44,6 +43,10 @@ shared = { path = "../shared" }
 # is no such thing outside Unix.
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true, features = ["fs", "mount", "sched", "user"] }
+
+# Only the systemd restart check (systemd.rs) looks up systemctl.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+which = { workspace = true }
 
 # The Windows service (service.rs), and the named-pipe ACLs and console
 # interrupt shared with the server.

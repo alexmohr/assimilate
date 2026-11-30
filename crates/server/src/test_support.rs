@@ -339,6 +339,28 @@ pub(crate) struct AgentPowerPatch<'a> {
     pub process: crate::db::AgentProcessPatch<'a>,
 }
 
+/// Wake settings for an agent that is shut down over SSH after its backup,
+/// with `shutdown_after_backup` as given. Nothing listens on its SSH port, so
+/// a shutdown attempt fails at once and only the run-event trail is under test.
+pub(crate) fn unanswered_shutdown_power(shutdown_after_backup: bool) -> AgentPowerPatch<'static> {
+    AgentPowerPatch {
+        wake: crate::db::machines::MachinePowerPatch {
+            wake_enabled: true,
+            wake_mac_address: Some("3C:97:0E:2B:9A:44"),
+            wake_broadcast_address: None,
+            wake_timeout_seconds: 180,
+            shutdown_after_backup,
+        },
+        process: crate::db::AgentProcessPatch {
+            start_agent_enabled: false,
+            stop_agent_after_backup: false,
+            ssh_host: Some("127.0.0.1"),
+            ssh_port: 1,
+            agent_service_name: "assimilate-agent",
+        },
+    }
+}
+
 /// Sets an agent's machine's wake settings and its own process settings, and
 /// returns the agent as it now reads them.
 pub(crate) async fn update_agent_power(

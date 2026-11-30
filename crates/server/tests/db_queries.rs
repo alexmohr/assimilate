@@ -324,19 +324,27 @@ async fn schedule_auto_disable_state(
     )
 }
 
-#[sqlx::test(migrations = "./migrations")]
-async fn agent_delete_clears_auto_disable_bookkeeping_for_its_schedules(pool: PgPool) {
-    let (agent, _repo, schedule) = create_test_schedule(&pool).await;
+/// The fixture schedule after three failures against an unreachable agent,
+/// which auto-disables it.
+#[cfg(test)]
+async fn auto_disabled_test_schedule(pool: &PgPool) -> (AgentRow, RepoRow, ScheduleRow) {
+    let (agent, repo, schedule) = create_test_schedule(pool).await;
     let next = Timestamp::now().checked_add(shared::time::days(1)).unwrap();
 
     for _ in 0..3 {
-        db::record_schedule_failure(&pool, schedule.id, agent.id, next, 3, true)
+        db::record_schedule_failure(pool, schedule.id, agent.id, next, 3, true)
             .await
             .unwrap();
     }
     let (enabled, auto_disabled_agent_unreachable, _, _) =
-        schedule_auto_disable_state(&pool, schedule.id).await;
+        schedule_auto_disable_state(pool, schedule.id).await;
     assert!(!enabled && auto_disabled_agent_unreachable);
+    (agent, repo, schedule)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn agent_delete_clears_auto_disable_bookkeeping_for_its_schedules(pool: PgPool) {
+    let (agent, _repo, schedule) = auto_disabled_test_schedule(&pool).await;
 
     db::delete_agent(&pool, agent.id).await.unwrap();
 
@@ -353,23 +361,36 @@ async fn agent_delete_clears_auto_disable_bookkeeping_for_its_schedules(pool: Pg
 
 #[cfg(test)]
 async fn create_test_repo(pool: &PgPool) -> RepoRow {
-    db::insert_repo(
-        pool,
-        &InsertRepoParams {
-            name: "test-repo",
-            repo_path: "/backups/test",
-            ssh_user: "backup",
-            ssh_host: "storage.local",
-            ssh_port: 22,
-            passphrase_encrypted: b"encrypted_data",
-            compression: "lz4",
-            encryption: "repokey",
-            owner_id: None,
-            sync_schedule: None,
-        },
-    )
-    .await
-    .unwrap()
+    db::insert_repo(pool, &test_repo_params("test-repo"))
+        .await
+        .unwrap()
+}
+
+/// The test repository's shape under another name; tests override the
+/// fields they are about.
+#[cfg(test)]
+fn test_repo_params(name: &str) -> InsertRepoParams<'_> {
+    InsertRepoParams {
+        name,
+        repo_path: "/backups/test",
+        ssh_user: "backup",
+        ssh_host: "storage.local",
+        ssh_port: 22,
+        passphrase_encrypted: b"encrypted_data",
+        compression: "lz4",
+        encryption: "repokey",
+        owner_id: None,
+        sync_schedule: None,
+    }
+}
+
+/// An agent called `hostname` and the test repository.
+#[cfg(test)]
+async fn agent_and_test_repo(pool: &PgPool, hostname: &str) -> (AgentRow, RepoRow) {
+    let agent = db::insert_agent(pool, hostname, None, "hash", None, None)
+        .await
+        .unwrap();
+    (agent, create_test_repo(pool).await)
 }
 
 /// Sets a repo's authoritative `borg info` statistics. Values mirror
@@ -466,17 +487,7 @@ async fn repo_delete(pool: PgPool) {
 /// turn back on.
 #[sqlx::test(migrations = "./migrations")]
 async fn repo_delete_clears_auto_disable_bookkeeping_for_its_schedules(pool: PgPool) {
-    let (agent, repo, schedule) = create_test_schedule(&pool).await;
-    let next = Timestamp::now().checked_add(shared::time::days(1)).unwrap();
-
-    for _ in 0..3 {
-        db::record_schedule_failure(&pool, schedule.id, agent.id, next, 3, true)
-            .await
-            .unwrap();
-    }
-    let (enabled, auto_disabled_agent_unreachable, _, _) =
-        schedule_auto_disable_state(&pool, schedule.id).await;
-    assert!(!enabled && auto_disabled_agent_unreachable);
+    let (agent, repo, schedule) = auto_disabled_test_schedule(&pool).await;
 
     db::delete_repo(&pool, repo.id).await.unwrap();
 
@@ -516,6 +527,23 @@ async fn repo_with_passphrase(pool: PgPool) {
     assert_eq!(row.passphrase_encrypted, b"encrypted_data");
 }
 
+/// The quota every upsert test writes: warn at 100 bytes by blocking backups,
+/// and at 200 bytes disable the schedule. A macro, since repository and
+/// server quotas are different row types with the same fields.
+macro_rules! assert_blocks_then_disables {
+    ($quota:expr) => {{
+        let quota = &$quota;
+        assert_eq!(quota.warn_bytes, Some(100));
+        assert_eq!(quota.critical_bytes, Some(200));
+        assert_eq!(quota.warn_action, shared::types::QuotaAction::BlockBackups);
+        assert_eq!(
+            quota.critical_action,
+            shared::types::QuotaAction::DisableSchedule
+        );
+        assert!(quota.enabled);
+    }};
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn test_quota_upsert_and_get(pool: PgPool) {
     let repo = create_test_repo(&pool).await;
@@ -532,14 +560,7 @@ async fn test_quota_upsert_and_get(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(quota.repo_id, repo.id);
-    assert_eq!(quota.warn_bytes, Some(100));
-    assert_eq!(quota.critical_bytes, Some(200));
-    assert_eq!(quota.warn_action, shared::types::QuotaAction::BlockBackups);
-    assert_eq!(
-        quota.critical_action,
-        shared::types::QuotaAction::DisableSchedule
-    );
-    assert!(quota.enabled);
+    assert_blocks_then_disables!(quota);
 
     let fetched = db::quota::get_quota(&pool, repo.id).await.unwrap();
     let fetched = fetched.expect("quota should exist");
@@ -675,6 +696,28 @@ async fn test_audit_list_pagination(pool: PgPool) {
     );
 }
 
+/// The first page of audit entries recorded for `action`.
+#[cfg(test)]
+async fn audit_entries_with_action(
+    pool: &PgPool,
+    action: &str,
+) -> (Vec<shared::responses::AuditEntryResponse>, i64) {
+    db::audit::list_audit_entries(
+        pool,
+        &db::audit::AuditEntryFilters {
+            page: 1,
+            per_page: 50,
+            filter_user_id: None,
+            filter_action: Some(action),
+            filter_target_type: None,
+            filter_from: None,
+            filter_to: None,
+        },
+    )
+    .await
+    .unwrap()
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn test_audit_list_filter_by_action(pool: PgPool) {
     db::audit::insert_audit_entry(
@@ -704,20 +747,7 @@ async fn test_audit_list_filter_by_action(pool: PgPool) {
     .await
     .unwrap();
 
-    let (items, total) = db::audit::list_audit_entries(
-        &pool,
-        &db::audit::AuditEntryFilters {
-            page: 1,
-            per_page: 50,
-            filter_user_id: None,
-            filter_action: Some("key_export"),
-            filter_target_type: None,
-            filter_from: None,
-            filter_to: None,
-        },
-    )
-    .await
-    .unwrap();
+    let (items, total) = audit_entries_with_action(&pool, "key_export").await;
 
     assert_eq!(total, 1);
     assert_eq!(items.len(), 1);
@@ -933,6 +963,33 @@ async fn excludes_crud(pool: PgPool) {
     assert_eq!(raw, "*.log");
 }
 
+/// Gives the repository a passphrase and its host a known SSH host key, and the
+/// schedule a backup source: what config assembly needs to emit the schedule.
+#[cfg(test)]
+async fn make_assemblable(
+    pool: &PgPool,
+    encryption_key: &[u8; 32],
+    repo_id: i64,
+    schedule_id: i64,
+) {
+    let passphrase_encrypted =
+        shared::crypto::encrypt_passphrase("test-pass", encryption_key).unwrap();
+    sqlx::query(
+        "WITH r AS (UPDATE repos SET passphrase_encrypted = $1, enabled = true WHERE id = $3 \
+         RETURNING repo_host_id) UPDATE repo_hosts SET ssh_host_key = $2 WHERE id IN (SELECT \
+         repo_host_id FROM r)",
+    )
+    .bind(passphrase_encrypted.as_slice())
+    .bind("ssh-ed25519 AAAATEST")
+    .bind(repo_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    db::insert_backup_source_for_schedule(pool, schedule_id, "/home", 0)
+        .await
+        .unwrap();
+}
+
 #[cfg(test)]
 async fn create_test_schedule(pool: &PgPool) -> (AgentRow, RepoRow, ScheduleRow) {
     let agent = db::insert_agent(pool, "sched-host", None, "hash", None, None)
@@ -941,16 +998,13 @@ async fn create_test_schedule(pool: &PgPool) -> (AgentRow, RepoRow, ScheduleRow)
     let repo = db::insert_repo(
         pool,
         &InsertRepoParams {
-            name: "sched-repo",
             repo_path: "/backups/sched",
             ssh_user: "user",
             ssh_host: "host.local",
-            ssh_port: 22,
             passphrase_encrypted: b"enc",
             compression: "none",
             encryption: "none",
-            owner_id: None,
-            sync_schedule: None,
+            ..test_repo_params("sched-repo")
         },
     )
     .await
@@ -1633,20 +1687,28 @@ async fn expired_agent_catch_ups_skip_a_schedule_with_no_enabled_repository(pool
     );
 }
 
+/// The fixture schedule on intermittent hosts, with its repository's catch-up
+/// pending since two days ago; returns that occurrence too.
+#[cfg(test)]
+async fn repo_catch_up_pending_since_two_days(pool: &PgPool) -> (RepoRow, ScheduleRow, Timestamp) {
+    let (_, repo, schedule) = create_test_schedule(pool).await;
+    mark_schedule_hosts_intermittent(pool, schedule.id).await;
+    let original = Timestamp::now()
+        .checked_sub(shared::time::days(2))
+        .unwrap()
+        .trunc_subsecs(6);
+    db::catch_up::mark_repo_catch_up_pending(pool, schedule.id, repo.id, original, None)
+        .await
+        .unwrap();
+    (repo, schedule, original)
+}
+
 /// A catch-up run that fails against the repository again must leave the wait
 /// dated from the occurrence it was catching up - retries never push the
 /// give-up window forward. Any other run's failure names its own occurrence.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_failed_repo_catch_up_keeps_the_occurrence_it_was_catching_up(pool: PgPool) {
-    let (_, repo, schedule) = create_test_schedule(&pool).await;
-    mark_schedule_hosts_intermittent(&pool, schedule.id).await;
-    let original = Timestamp::now()
-        .checked_sub(shared::time::days(2))
-        .unwrap()
-        .trunc_subsecs(6);
-    db::catch_up::mark_repo_catch_up_pending(&pool, schedule.id, repo.id, original, None)
-        .await
-        .unwrap();
+    let (repo, schedule, original) = repo_catch_up_pending_since_two_days(&pool).await;
 
     db::catch_up::hand_off_repo_catch_up(&pool, schedule.id, repo.id, "catch-up-run")
         .await
@@ -1763,15 +1825,7 @@ async fn a_marker_is_taken_by_exactly_one_caller(pool: PgPool) {
 /// from its own occurrence, not from one nobody is waiting on any more.
 #[sqlx::test(migrations = "./migrations")]
 async fn switching_a_repository_off_forgets_a_handed_off_catch_up(pool: PgPool) {
-    let (_, repo, schedule) = create_test_schedule(&pool).await;
-    mark_schedule_hosts_intermittent(&pool, schedule.id).await;
-    let original = Timestamp::now()
-        .checked_sub(shared::time::days(2))
-        .unwrap()
-        .trunc_subsecs(6);
-    db::catch_up::mark_repo_catch_up_pending(&pool, schedule.id, repo.id, original, None)
-        .await
-        .unwrap();
+    let (repo, schedule, _) = repo_catch_up_pending_since_two_days(&pool).await;
     db::catch_up::hand_off_repo_catch_up(&pool, schedule.id, repo.id, "in-flight")
         .await
         .unwrap();
@@ -1795,15 +1849,7 @@ async fn switching_a_repository_off_forgets_a_handed_off_catch_up(pool: PgPool) 
 /// pending one, so nothing about the finished wait lingers on the row.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_success_settles_a_handed_off_repo_catch_up(pool: PgPool) {
-    let (_, repo, schedule) = create_test_schedule(&pool).await;
-    mark_schedule_hosts_intermittent(&pool, schedule.id).await;
-    let original = Timestamp::now()
-        .checked_sub(shared::time::days(2))
-        .unwrap()
-        .trunc_subsecs(6);
-    db::catch_up::mark_repo_catch_up_pending(&pool, schedule.id, repo.id, original, None)
-        .await
-        .unwrap();
+    let (repo, schedule, _) = repo_catch_up_pending_since_two_days(&pool).await;
     db::catch_up::hand_off_repo_catch_up(&pool, schedule.id, repo.id, "caught-up")
         .await
         .unwrap();
@@ -1902,19 +1948,11 @@ async fn schedule_update(pool: PgPool) {
         &pool,
         schedule.id,
         &ScheduleParams {
-            wake_override: ScheduleWakeOverride::HostDefault,
-            name: "updated-schedule",
-            schedule_type: shared::types::ScheduleType::Backup,
             cron_expression: "0 6 * * *",
             enabled: false,
             canary_enabled: true,
-            vm_snapshot_enabled: false,
-            database_backup_enabled: false,
             exclude_patterns_raw: "*.cache",
-            include_patterns_raw: "",
-            file_change_patterns_raw: "",
             ignore_global_excludes: true,
-            keep_hourly: 24,
             keep_daily: 14,
             keep_weekly: 8,
             keep_monthly: 12,
@@ -1927,13 +1965,10 @@ async fn schedule_update(pool: PgPool) {
                 timeout_seconds: Some(7200),
             }],
             hook_timeout_seconds: 120,
-            missed_backup_threshold: 3,
-            catch_up_min_lead_minutes: 120,
             on_failure: shared::types::OnFailure::Continue,
             fs_snapshot: shared::snapshot::FsSnapshotMode::BestEffort,
             lvm_snapshot_percent: 25,
-            files_mode: shared::types::ScheduleFilesMode::Host,
-            run_host_commands: true,
+            ..test_schedule_params("updated-schedule")
         },
     )
     .await
@@ -2037,16 +2072,13 @@ async fn schedule_list_for_repo_multi_schedule_and_isolation(pool: PgPool) {
     let repo_b = db::insert_repo(
         &pool,
         &InsertRepoParams {
-            name: "repo-list-repo-b",
             repo_path: "/backups/b",
             ssh_user: "user",
             ssh_host: "host.local",
-            ssh_port: 22,
             passphrase_encrypted: b"enc",
             compression: "none",
             encryption: "none",
-            owner_id: None,
-            sync_schedule: None,
+            ..test_repo_params("repo-list-repo-b")
         },
     )
     .await
@@ -2055,35 +2087,14 @@ async fn schedule_list_for_repo_multi_schedule_and_isolation(pool: PgPool) {
         &pool,
         repo_b.id,
         &ScheduleParams {
-            wake_override: ScheduleWakeOverride::HostDefault,
-            name: "schedule-b",
-            schedule_type: shared::types::ScheduleType::Backup,
             cron_expression: "0 4 * * *",
-            enabled: true,
-            canary_enabled: false,
-            vm_snapshot_enabled: false,
-            database_backup_enabled: false,
-            exclude_patterns_raw: "",
-            include_patterns_raw: "",
-            file_change_patterns_raw: "",
-            ignore_global_excludes: false,
             keep_hourly: 0,
-            keep_daily: 7,
             keep_weekly: 0,
             keep_monthly: 0,
             keep_yearly: 0,
             compact_enabled: false,
             rate_limit_kbps: None,
-            pre_backup_commands: &[],
-            post_backup_commands: &[],
-            hook_timeout_seconds: 60,
-            missed_backup_threshold: 3,
-            catch_up_min_lead_minutes: 120,
-            on_failure: shared::types::OnFailure::Stop,
-            fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-            lvm_snapshot_percent: 10,
-            files_mode: shared::types::ScheduleFilesMode::Host,
-            run_host_commands: true,
+            ..test_schedule_params("schedule-b")
         },
         None,
     )
@@ -2098,18 +2109,8 @@ async fn schedule_list_for_repo_multi_schedule_and_isolation(pool: PgPool) {
         &pool,
         repo_a.id,
         &ScheduleParams {
-            wake_override: ScheduleWakeOverride::HostDefault,
-            name: "schedule-a2",
             schedule_type: shared::types::ScheduleType::Check,
             cron_expression: "0 5 * * *",
-            enabled: true,
-            canary_enabled: false,
-            vm_snapshot_enabled: false,
-            database_backup_enabled: false,
-            exclude_patterns_raw: "",
-            include_patterns_raw: "",
-            file_change_patterns_raw: "",
-            ignore_global_excludes: false,
             keep_hourly: 0,
             keep_daily: 0,
             keep_weekly: 0,
@@ -2117,16 +2118,7 @@ async fn schedule_list_for_repo_multi_schedule_and_isolation(pool: PgPool) {
             keep_yearly: 0,
             compact_enabled: false,
             rate_limit_kbps: None,
-            pre_backup_commands: &[],
-            post_backup_commands: &[],
-            hook_timeout_seconds: 60,
-            missed_backup_threshold: 3,
-            catch_up_min_lead_minutes: 120,
-            on_failure: shared::types::OnFailure::Stop,
-            fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-            lvm_snapshot_percent: 10,
-            files_mode: shared::types::ScheduleFilesMode::Host,
-            run_host_commands: true,
+            ..test_schedule_params("schedule-a2")
         },
         None,
     )
@@ -2574,35 +2566,9 @@ async fn schedule_excludes_raw_text_round_trip(pool: PgPool) {
         &pool,
         schedule.id,
         &ScheduleParams {
-            wake_override: ScheduleWakeOverride::HostDefault,
-            name: "test-schedule",
-            schedule_type: shared::types::ScheduleType::Backup,
-            cron_expression: "0 3 * * *",
-            enabled: true,
-            canary_enabled: false,
-            vm_snapshot_enabled: false,
-            database_backup_enabled: false,
             exclude_patterns_raw: raw,
-            include_patterns_raw: "",
-            file_change_patterns_raw: "",
-            ignore_global_excludes: false,
-            keep_hourly: 24,
-            keep_daily: 7,
-            keep_weekly: 4,
-            keep_monthly: 6,
-            keep_yearly: 1,
-            compact_enabled: true,
             rate_limit_kbps: None,
-            pre_backup_commands: &[],
-            post_backup_commands: &[],
-            hook_timeout_seconds: 60,
-            missed_backup_threshold: 3,
-            catch_up_min_lead_minutes: 120,
-            on_failure: shared::types::OnFailure::Stop,
-            fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-            lvm_snapshot_percent: 10,
-            files_mode: shared::types::ScheduleFilesMode::Host,
-            run_host_commands: true,
+            ..test_schedule_params("test-schedule")
         },
     )
     .await
@@ -2713,22 +2679,7 @@ async fn config_assembly_includes_a_secondary_target_repository(pool: PgPool) {
 async fn config_assembly_drops_the_canary_of_a_schedule_reading_no_files(pool: PgPool) {
     let encryption_key = shared::crypto::derive_key(b"test-assembly-key-for-canary").unwrap();
     let (agent, repo, schedule) = create_test_schedule(&pool).await;
-    let passphrase_encrypted =
-        shared::crypto::encrypt_passphrase("test-pass", &encryption_key).unwrap();
-    sqlx::query(
-        "WITH r AS (UPDATE repos SET passphrase_encrypted = $1, enabled = true WHERE id = $3 \
-         RETURNING repo_host_id) UPDATE repo_hosts SET ssh_host_key = $2 WHERE id IN (SELECT \
-         repo_host_id FROM r)",
-    )
-    .bind(passphrase_encrypted.as_slice())
-    .bind("ssh-ed25519 AAAATEST")
-    .bind(repo.id)
-    .execute(&pool)
-    .await
-    .unwrap();
-    db::insert_backup_source_for_schedule(&pool, schedule.id, "/home", 0)
-        .await
-        .unwrap();
+    make_assemblable(&pool, &encryption_key, repo.id, schedule.id).await;
 
     let canary_for = |files_mode: &'static str| {
         let pool = pool.clone();
@@ -2776,35 +2727,10 @@ async fn config_assembly_parses_raw_excludes_into_effective_patterns(pool: PgPoo
         &pool,
         schedule.id,
         &ScheduleParams {
-            wake_override: ScheduleWakeOverride::HostDefault,
-            name: "test-schedule",
-            schedule_type: shared::types::ScheduleType::Backup,
-            cron_expression: "0 3 * * *",
-            enabled: true,
-            canary_enabled: false,
-            vm_snapshot_enabled: false,
-            database_backup_enabled: false,
             exclude_patterns_raw: "# logs\n*.log\n\n*.tmp",
-            include_patterns_raw: "",
-            file_change_patterns_raw: "",
-            ignore_global_excludes: false,
-            keep_hourly: 24,
-            keep_daily: 7,
-            keep_weekly: 4,
-            keep_monthly: 6,
-            keep_yearly: 1,
-            compact_enabled: true,
             rate_limit_kbps: None,
-            pre_backup_commands: &[],
-            post_backup_commands: &[],
-            hook_timeout_seconds: 60,
-            missed_backup_threshold: 3,
-            catch_up_min_lead_minutes: 120,
-            on_failure: shared::types::OnFailure::Stop,
-            fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-            lvm_snapshot_percent: 10,
             files_mode: shared::types::ScheduleFilesMode::Own,
-            run_host_commands: true,
+            ..test_schedule_params("test-schedule")
         },
     )
     .await
@@ -2881,57 +2807,17 @@ async fn config_assembly_parses_raw_includes_into_effective_patterns(pool: PgPoo
         &pool,
         schedule.id,
         &ScheduleParams {
-            wake_override: ScheduleWakeOverride::HostDefault,
-            name: "test-schedule",
-            schedule_type: shared::types::ScheduleType::Backup,
-            cron_expression: "0 3 * * *",
-            enabled: true,
-            canary_enabled: false,
-            vm_snapshot_enabled: false,
-            database_backup_enabled: false,
             exclude_patterns_raw: "/home",
             include_patterns_raw: "# keep this\n/home/keep\n\n/home/also-keep",
-            file_change_patterns_raw: "",
-            ignore_global_excludes: false,
-            keep_hourly: 24,
-            keep_daily: 7,
-            keep_weekly: 4,
-            keep_monthly: 6,
-            keep_yearly: 1,
-            compact_enabled: true,
             rate_limit_kbps: None,
-            pre_backup_commands: &[],
-            post_backup_commands: &[],
-            hook_timeout_seconds: 60,
-            missed_backup_threshold: 3,
-            catch_up_min_lead_minutes: 120,
-            on_failure: shared::types::OnFailure::Stop,
-            fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-            lvm_snapshot_percent: 10,
             files_mode: shared::types::ScheduleFilesMode::Own,
-            run_host_commands: true,
+            ..test_schedule_params("test-schedule")
         },
     )
     .await
     .unwrap();
 
-    let passphrase_encrypted =
-        shared::crypto::encrypt_passphrase("test-pass", &encryption_key).unwrap();
-    sqlx::query(
-        "WITH r AS (UPDATE repos SET passphrase_encrypted = $1, enabled = true WHERE id = $3 \
-         RETURNING repo_host_id) UPDATE repo_hosts SET ssh_host_key = $2 WHERE id IN (SELECT \
-         repo_host_id FROM r)",
-    )
-    .bind(passphrase_encrypted.as_slice())
-    .bind("ssh-ed25519 AAAATEST")
-    .bind(repo.id)
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    db::insert_backup_source_for_schedule(&pool, schedule.id, "/home", 0)
-        .await
-        .unwrap();
+    make_assemblable(&pool, &encryption_key, repo.id, schedule.id).await;
 
     let config = server::config_assembler::assemble_config(&pool, &encryption_key, agent.id)
         .await
@@ -2968,35 +2854,10 @@ async fn config_assembly_uses_per_agent_include_override(pool: PgPool) {
         &pool,
         schedule.id,
         &ScheduleParams {
-            wake_override: ScheduleWakeOverride::HostDefault,
-            name: "test-schedule",
-            schedule_type: shared::types::ScheduleType::Backup,
-            cron_expression: "0 3 * * *",
-            enabled: true,
-            canary_enabled: false,
-            vm_snapshot_enabled: false,
-            database_backup_enabled: false,
-            exclude_patterns_raw: "",
             include_patterns_raw: "/schedule-level-only",
-            file_change_patterns_raw: "",
-            ignore_global_excludes: false,
-            keep_hourly: 24,
-            keep_daily: 7,
-            keep_weekly: 4,
-            keep_monthly: 6,
-            keep_yearly: 1,
-            compact_enabled: true,
             rate_limit_kbps: None,
-            pre_backup_commands: &[],
-            post_backup_commands: &[],
-            hook_timeout_seconds: 60,
-            missed_backup_threshold: 3,
-            catch_up_min_lead_minutes: 120,
-            on_failure: shared::types::OnFailure::Stop,
-            fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-            lvm_snapshot_percent: 10,
             files_mode: shared::types::ScheduleFilesMode::Own,
-            run_host_commands: true,
+            ..test_schedule_params("test-schedule")
         },
     )
     .await
@@ -3006,23 +2867,7 @@ async fn config_assembly_uses_per_agent_include_override(pool: PgPool) {
         .await
         .unwrap();
 
-    let passphrase_encrypted =
-        shared::crypto::encrypt_passphrase("test-pass", &encryption_key).unwrap();
-    sqlx::query(
-        "WITH r AS (UPDATE repos SET passphrase_encrypted = $1, enabled = true WHERE id = $3 \
-         RETURNING repo_host_id) UPDATE repo_hosts SET ssh_host_key = $2 WHERE id IN (SELECT \
-         repo_host_id FROM r)",
-    )
-    .bind(passphrase_encrypted.as_slice())
-    .bind("ssh-ed25519 AAAATEST")
-    .bind(repo.id)
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    db::insert_backup_source_for_schedule(&pool, schedule.id, "/home", 0)
-        .await
-        .unwrap();
+    make_assemblable(&pool, &encryption_key, repo.id, schedule.id).await;
 
     let config = server::config_assembler::assemble_config(&pool, &encryption_key, agent.id)
         .await
@@ -3051,35 +2896,10 @@ async fn config_assembly_takes_file_change_patterns_from_the_schedules_own_files
         &pool,
         schedule.id,
         &ScheduleParams {
-            wake_override: ScheduleWakeOverride::HostDefault,
-            name: "test-schedule",
-            schedule_type: shared::types::ScheduleType::Backup,
-            cron_expression: "0 3 * * *",
-            enabled: true,
-            canary_enabled: false,
-            vm_snapshot_enabled: false,
-            database_backup_enabled: false,
-            exclude_patterns_raw: "",
-            include_patterns_raw: "",
             file_change_patterns_raw: "*/schedule-specific* ignore",
-            ignore_global_excludes: false,
-            keep_hourly: 24,
-            keep_daily: 7,
-            keep_weekly: 4,
-            keep_monthly: 6,
-            keep_yearly: 1,
-            compact_enabled: true,
             rate_limit_kbps: None,
-            pre_backup_commands: &[],
-            post_backup_commands: &[],
-            hook_timeout_seconds: 60,
-            missed_backup_threshold: 3,
-            catch_up_min_lead_minutes: 120,
-            on_failure: shared::types::OnFailure::Stop,
-            fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-            lvm_snapshot_percent: 10,
             files_mode: shared::types::ScheduleFilesMode::Own,
-            run_host_commands: true,
+            ..test_schedule_params("test-schedule")
         },
     )
     .await
@@ -3103,23 +2923,7 @@ async fn config_assembly_takes_file_change_patterns_from_the_schedules_own_files
     .await
     .unwrap();
 
-    let passphrase_encrypted =
-        shared::crypto::encrypt_passphrase("test-pass", &encryption_key).unwrap();
-    sqlx::query(
-        "WITH r AS (UPDATE repos SET passphrase_encrypted = $1, enabled = true WHERE id = $3 \
-         RETURNING repo_host_id) UPDATE repo_hosts SET ssh_host_key = $2 WHERE id IN (SELECT \
-         repo_host_id FROM r)",
-    )
-    .bind(passphrase_encrypted.as_slice())
-    .bind("ssh-ed25519 AAAATEST")
-    .bind(repo.id)
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    db::insert_backup_source_for_schedule(&pool, schedule.id, "/home", 0)
-        .await
-        .unwrap();
+    make_assemblable(&pool, &encryption_key, repo.id, schedule.id).await;
 
     let config = server::config_assembler::assemble_config(&pool, &encryption_key, agent.id)
         .await
@@ -3184,35 +2988,95 @@ async fn canary_results_crud(pool: PgPool) {
     assert_eq!(all.len(), 2);
 }
 
+/// A successful five-minute backup report finishing at `finished_at`; tests
+/// override the fields they are about.
+#[cfg(test)]
+fn test_report_params(agent_id: i64, repo_id: i64, finished_at: Timestamp) -> InsertReportParams {
+    InsertReportParams {
+        agent_id,
+        repo_id,
+        schedule_id: None,
+        started_at: finished_at.checked_sub(shared::time::minutes(5)).unwrap(),
+        finished_at,
+        status: shared::types::BackupStatus::Success,
+        original_size: 1_000_000,
+        compressed_size: 500_000,
+        deduplicated_size: 250_000,
+        repo_unique_csize: 250_000,
+        files_processed: 1000,
+        duration_secs: 300,
+        error_message: None,
+        warnings: vec![],
+        borg_version: Some("1.4.0".to_string()),
+        matched: true,
+        archive_name: None,
+        borg_command: None,
+        run_id: None,
+    }
+}
+
+/// The `n`th archive a test backs up, counting back from `now`: it started
+/// `10 * n` minutes ago, ran five minutes and grows with `n`.
+#[cfg(test)]
+fn nth_archive_report(
+    agent_id: i64,
+    repo_id: i64,
+    now: Timestamp,
+    n: i64,
+    archive_name: Option<&str>,
+) -> InsertReportParams {
+    let minutes_ago = |m: i64| now.checked_sub(shared::time::minutes(m)).unwrap();
+    let started_minutes_ago = n.saturating_mul(10);
+    InsertReportParams {
+        started_at: minutes_ago(started_minutes_ago),
+        original_size: n.saturating_mul(1_000_000),
+        compressed_size: n.saturating_mul(500_000),
+        deduplicated_size: n.saturating_mul(250_000),
+        repo_unique_csize: 0,
+        files_processed: n.saturating_mul(100),
+        archive_name: archive_name.map(str::to_string),
+        ..test_report_params(
+            agent_id,
+            repo_id,
+            minutes_ago(started_minutes_ago.saturating_sub(5)),
+        )
+    }
+}
+
+/// A run that failed with `error` at `at`, before it backed anything up.
+#[cfg(test)]
+fn failed_report_params(
+    agent_id: i64,
+    repo_id: i64,
+    at: Timestamp,
+    error: &str,
+) -> InsertReportParams {
+    InsertReportParams {
+        started_at: at,
+        status: shared::types::BackupStatus::Failed,
+        original_size: 0,
+        compressed_size: 0,
+        deduplicated_size: 0,
+        repo_unique_csize: 0,
+        files_processed: 0,
+        duration_secs: 0,
+        error_message: Some(error.to_string()),
+        borg_version: None,
+        ..test_report_params(agent_id, repo_id, at)
+    }
+}
+
+#[cfg(test)]
+async fn insert_report(pool: &PgPool, params: InsertReportParams) {
+    db::insert_backup_report(pool, &params).await.unwrap();
+}
+
 #[cfg(test)]
 async fn insert_test_report(pool: &PgPool, agent_id: i64, repo_id: i64) {
     let now = Timestamp::now();
-    db::insert_backup_report(
-        pool,
-        &InsertReportParams {
-            agent_id,
-            repo_id,
-            schedule_id: None,
-            started_at: now.checked_sub(shared::time::minutes(5)).unwrap(),
-            finished_at: now,
-            status: shared::types::BackupStatus::Success,
-            original_size: 1_000_000,
-            compressed_size: 500_000,
-            deduplicated_size: 250_000,
-            repo_unique_csize: 250_000,
-            files_processed: 1000,
-            duration_secs: 300,
-            error_message: None,
-            warnings: vec![],
-            borg_version: Some("1.4.0".to_string()),
-            matched: true,
-            archive_name: None,
-            borg_command: None,
-            run_id: None,
-        },
-    )
-    .await
-    .unwrap();
+    db::insert_backup_report(pool, &test_report_params(agent_id, repo_id, now))
+        .await
+        .unwrap();
 }
 
 #[cfg(test)]
@@ -3227,37 +3091,39 @@ async fn insert_test_report_for_schedule(
     db::insert_backup_report(
         pool,
         &InsertReportParams {
-            agent_id,
-            repo_id,
             schedule_id: Some(schedule_id),
-            started_at: now.checked_sub(shared::time::minutes(5)).unwrap(),
-            finished_at: now,
             status,
-            original_size: 1_000_000,
-            compressed_size: 500_000,
-            deduplicated_size: 250_000,
-            repo_unique_csize: 250_000,
-            files_processed: 1000,
-            duration_secs: 300,
-            error_message: None,
-            warnings: vec![],
-            borg_version: Some("1.4.0".to_string()),
-            matched: true,
-            archive_name: None,
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(agent_id, repo_id, now)
         },
     )
     .await
     .unwrap();
 }
 
+/// A later page of reports repeats none of the first page's.
+#[cfg(test)]
+fn assert_second_page_is_new(first_page: &[db::ReportRow], second_page: &[db::ReportRow]) {
+    let first_page_ids: Vec<i64> = first_page.iter().map(|r| r.id).collect();
+    assert!(!first_page_ids.contains(&second_page.first().unwrap().id));
+}
+
+/// Two one-report pages over tied reports show one report each, never the same.
+#[cfg(test)]
+fn assert_one_distinct_report_per_page(
+    first_page: &[db::ReportRow],
+    second_page: &[db::ReportRow],
+) {
+    assert_eq!(first_page.len(), 1);
+    assert_eq!(second_page.len(), 1);
+    assert_ne!(
+        first_page.first().unwrap().id,
+        second_page.first().unwrap().id
+    );
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn backup_report_insert_and_list(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "report-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "report-host").await;
 
     insert_test_report(&pool, agent.id, repo.id).await;
 
@@ -3282,10 +3148,7 @@ async fn backup_report_insert_and_list(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn backup_report_list_with_target(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "target-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "target-host").await;
 
     insert_test_report(&pool, agent.id, repo.id).await;
 
@@ -3302,10 +3165,7 @@ async fn backup_report_list_with_target(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn backup_report_list_for_agent_respects_offset_and_total(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "offset-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "offset-host").await;
 
     insert_test_report(&pool, agent.id, repo.id).await;
     insert_test_report(&pool, agent.id, repo.id).await;
@@ -3326,8 +3186,7 @@ async fn backup_report_list_for_agent_respects_offset_and_total(pool: PgPool) {
         .unwrap();
     assert_eq!(second_page.len(), 1);
 
-    let first_page_ids: Vec<i64> = first_page.iter().map(|r| r.id).collect();
-    assert!(!first_page_ids.contains(&second_page.first().unwrap().id));
+    assert_second_page_is_new(&first_page, &second_page);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -3338,10 +3197,7 @@ async fn backup_report_list_for_agent_breaks_ties_on_started_at(pool: PgPool) {
     // OFFSET queries when the sort key ties, so a tied row could land on
     // both pages (a duplicate in the caller's paged list) or on neither (a
     // silent gap), even though the total stays correct either way.
-    let agent = db::insert_agent(&pool, "tie-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "tie-host").await;
     let now = Timestamp::now();
     // Distinct archive_name on each: `backup_reports` has a partial unique
     // index on (repo_id, agent_id, started_at) WHERE archive_name IS NULL,
@@ -3349,25 +3205,9 @@ async fn backup_report_list_for_agent_breaks_ties_on_started_at(pool: PgPool) {
     // archive reports with the same started_at would collide there and
     // collapse into one row instead of the two tied rows this test needs.
     let tied_params = |archive_name: &str| InsertReportParams {
-        agent_id: agent.id,
-        repo_id: repo.id,
-        schedule_id: None,
         started_at: now,
-        finished_at: now,
-        status: shared::types::BackupStatus::Success,
-        original_size: 1_000_000,
-        compressed_size: 500_000,
-        deduplicated_size: 250_000,
-        repo_unique_csize: 250_000,
-        files_processed: 1000,
-        duration_secs: 300,
-        error_message: None,
-        warnings: vec![],
-        borg_version: Some("1.4.0".to_string()),
-        matched: true,
         archive_name: Some(archive_name.to_string()),
-        borg_command: None,
-        run_id: None,
+        ..test_report_params(agent.id, repo.id, now)
     };
     db::insert_backup_report(&pool, &tied_params("tie-host-1"))
         .await
@@ -3382,20 +3222,12 @@ async fn backup_report_list_for_agent_breaks_ties_on_started_at(pool: PgPool) {
     let second_page = db::list_reports_for_agent(&pool, agent.id, None, 1, 1, None)
         .await
         .unwrap();
-    assert_eq!(first_page.len(), 1);
-    assert_eq!(second_page.len(), 1);
-    assert_ne!(
-        first_page.first().unwrap().id,
-        second_page.first().unwrap().id
-    );
+    assert_one_distinct_report_per_page(&first_page, &second_page);
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn count_reports_for_agent_filters_by_target(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "count-target-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "count-target-host").await;
 
     insert_test_report(&pool, agent.id, repo.id).await;
 
@@ -3412,20 +3244,12 @@ async fn count_reports_for_agent_filters_by_target(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn backup_report_with_warnings(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "warn-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "warn-host").await;
     let now = Timestamp::now();
 
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo.id,
-            schedule_id: None,
-            started_at: now.checked_sub(shared::time::minutes(5)).unwrap(),
-            finished_at: now,
+        InsertReportParams {
             status: shared::types::BackupStatus::Warning,
             original_size: 100,
             compressed_size: 50,
@@ -3436,14 +3260,11 @@ async fn backup_report_with_warnings(pool: PgPool) {
             error_message: Some("partial failure".to_string()),
             warnings: vec!["file skipped".to_string(), "permission denied".to_string()],
             borg_version: None,
-            matched: true,
             archive_name: Some("test-archive".to_string()),
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(agent.id, repo.id, now)
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     let reports = db::list_reports_for_agent(&pool, agent.id, None, 10, 0, None)
         .await
@@ -3457,10 +3278,7 @@ async fn backup_report_with_warnings(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn backup_report_delete_before(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "del-report-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "del-report-host").await;
 
     insert_test_report(&pool, agent.id, repo.id).await;
 
@@ -3475,10 +3293,7 @@ async fn backup_report_delete_before(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn storage_stats_with_sum(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "stats-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "stats-host").await;
 
     insert_test_report(&pool, agent.id, repo.id).await;
     insert_test_report(&pool, agent.id, repo.id).await;
@@ -3500,10 +3315,7 @@ async fn storage_stats_empty(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn activity_feed(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "act-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "act-host").await;
 
     insert_test_report(&pool, agent.id, repo.id).await;
 
@@ -3517,10 +3329,7 @@ async fn activity_feed(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn activity_feed_days(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "days-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "days-host").await;
 
     insert_test_report(&pool, agent.id, repo.id).await;
 
@@ -3532,10 +3341,7 @@ async fn activity_feed_days(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn activity_feed_reports_are_unacknowledged_by_default(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "ack-default-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "ack-default-host").await;
     insert_test_report(&pool, agent.id, repo.id).await;
 
     let activity = db::get_activity_feed(&pool, 10, ActivityFeedFilters::default())
@@ -3547,10 +3353,7 @@ async fn activity_feed_reports_are_unacknowledged_by_default(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn set_backup_report_acknowledged_toggles_and_is_visible_in_both_feeds(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "ack-toggle-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "ack-toggle-host").await;
     insert_test_report(&pool, agent.id, repo.id).await;
 
     let report_id = db::get_activity_feed(&pool, 10, ActivityFeedFilters::default())
@@ -3613,54 +3416,41 @@ async fn insert_report_with_status_at(
     db::insert_backup_report(
         pool,
         &InsertReportParams {
-            agent_id,
-            repo_id,
-            schedule_id: None,
             started_at,
-            finished_at: started_at.checked_add(shared::time::minutes(5)).unwrap(),
             status,
-            original_size: 1_000_000,
-            compressed_size: 500_000,
-            deduplicated_size: 250_000,
-            repo_unique_csize: 250_000,
-            files_processed: 1000,
-            duration_secs: 300,
             error_message: Some("boom".to_owned()),
-            warnings: vec![],
-            borg_version: Some("1.4.0".to_string()),
-            matched: true,
-            archive_name: None,
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(
+                agent_id,
+                repo_id,
+                started_at.checked_add(shared::time::minutes(5)).unwrap(),
+            )
         },
     )
     .await
     .unwrap();
 }
 
-#[sqlx::test(migrations = "./migrations")]
-async fn activity_feed_filters_on_acknowledgment_state(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "ack-filter-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
-    insert_report_with_status(
-        &pool,
-        agent.id,
-        repo.id,
-        shared::types::BackupStatus::Failed,
-    )
-    .await;
-
-    let report_id = db::get_activity_feed(&pool, 10, ActivityFeedFilters::default())
+/// A failed run of the test repository by an agent called `hostname`,
+/// already acknowledged; returns its report id too.
+#[cfg(test)]
+async fn acknowledged_failed_report(pool: &PgPool, hostname: &str) -> (AgentRow, RepoRow, i64) {
+    let (agent, repo) = agent_and_test_repo(pool, hostname).await;
+    insert_report_with_status(pool, agent.id, repo.id, shared::types::BackupStatus::Failed).await;
+    let report_id = db::get_activity_feed(pool, 10, ActivityFeedFilters::default())
         .await
         .unwrap()
         .first()
         .unwrap()
         .id;
-    db::set_backup_report_acknowledged(&pool, report_id, true)
+    db::set_backup_report_acknowledged(pool, report_id, true)
         .await
         .unwrap();
+    (agent, repo, report_id)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn activity_feed_filters_on_acknowledgment_state(pool: PgPool) {
+    acknowledged_failed_report(&pool, "ack-filter-host").await;
 
     let hidden = db::get_activity_feed(
         &pool,
@@ -3713,26 +3503,7 @@ fn by_report(id: i64) -> ActivityFeedFilters<'static> {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn activity_entry_finds_one_run_whatever_its_acknowledgment(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "entry-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
-    insert_report_with_status(
-        &pool,
-        agent.id,
-        repo.id,
-        shared::types::BackupStatus::Failed,
-    )
-    .await;
-    let report_id = db::get_activity_feed(&pool, 10, ActivityFeedFilters::default())
-        .await
-        .unwrap()
-        .first()
-        .unwrap()
-        .id;
-    db::set_backup_report_acknowledged(&pool, report_id, true)
-        .await
-        .unwrap();
+    let (agent, _, report_id) = acknowledged_failed_report(&pool, "entry-host").await;
 
     let found = db::get_activity_feed(&pool, 1, by_report(report_id))
         .await
@@ -3935,10 +3706,7 @@ async fn bulk_acknowledge_ignores_reports_from_agents_no_feed_shows(pool: PgPool
 /// silently retire a quarter of history.
 #[sqlx::test(migrations = "./migrations")]
 async fn bulk_acknowledge_scoped_to_a_window_leaves_older_failures_outstanding(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "windowed-ack-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "windowed-ack-host").await;
     let now = Timestamp::now();
     insert_report_with_status_at(
         &pool,
@@ -3994,10 +3762,7 @@ async fn bulk_acknowledge_scoped_to_a_window_leaves_older_failures_outstanding(p
 
 #[sqlx::test(migrations = "./migrations")]
 async fn outstanding_counts_track_what_a_bulk_acknowledge_would_touch(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "outstanding-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "outstanding-host").await;
 
     assert_eq!(
         db::count_unacknowledged_reports_in_repos(
@@ -4117,14 +3882,7 @@ async fn system_events_acknowledge_round_trip_and_filter(pool: PgPool) {
     .await
     .unwrap();
 
-    let events = db::get_system_events(
-        &pool,
-        10,
-        AcknowledgedFilter::All,
-        db::SystemEventScope::default(),
-    )
-    .await
-    .unwrap();
+    let events = all_system_events(&pool).await;
     assert_eq!(events.len(), 2);
     let failed = events
         .iter()
@@ -4331,10 +4089,7 @@ async fn acknowledge_all_system_events_skips_the_ones_with_nothing_to_review(poo
 
 #[sqlx::test(migrations = "./migrations")]
 async fn get_backup_report_repo_id_test(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "ack-repoid-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "ack-repoid-host").await;
     insert_test_report(&pool, agent.id, repo.id).await;
 
     let report_id = db::get_activity_feed(&pool, 10, ActivityFeedFilters::default())
@@ -4357,18 +4112,10 @@ async fn get_backup_report_repo_id_test(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn get_ackable_backup_report_repo_id_test(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "ack-status-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "ack-status-host").await;
     let now = Timestamp::now();
 
     let failed_params = InsertReportParams {
-        agent_id: agent.id,
-        repo_id: repo.id,
-        schedule_id: None,
-        started_at: now.checked_sub(shared::time::minutes(5)).unwrap(),
-        finished_at: now,
         status: shared::types::BackupStatus::Failed,
         original_size: 0,
         compressed_size: 0,
@@ -4377,12 +4124,8 @@ async fn get_ackable_backup_report_repo_id_test(pool: PgPool) {
         files_processed: 0,
         duration_secs: 5,
         error_message: Some("connection refused".to_string()),
-        warnings: vec![],
         borg_version: None,
-        matched: true,
-        archive_name: None,
-        borg_command: None,
-        run_id: None,
+        ..test_report_params(agent.id, repo.id, now)
     };
     db::insert_backup_report(&pool, &failed_params)
         .await
@@ -4449,35 +4192,9 @@ async fn health_summary_is_per_schedule(pool: PgPool) {
         &pool,
         repo.id,
         &ScheduleParams {
-            wake_override: ScheduleWakeOverride::HostDefault,
-            name: "second-schedule",
-            schedule_type: shared::types::ScheduleType::Backup,
             cron_expression: "0 4 * * *",
-            enabled: true,
-            canary_enabled: false,
-            vm_snapshot_enabled: false,
-            database_backup_enabled: false,
-            exclude_patterns_raw: "",
-            include_patterns_raw: "",
-            file_change_patterns_raw: "",
-            ignore_global_excludes: false,
-            keep_hourly: 24,
-            keep_daily: 7,
-            keep_weekly: 4,
-            keep_monthly: 6,
-            keep_yearly: 1,
-            compact_enabled: true,
             rate_limit_kbps: None,
-            pre_backup_commands: &[],
-            post_backup_commands: &[],
-            hook_timeout_seconds: 60,
-            missed_backup_threshold: 3,
-            catch_up_min_lead_minutes: 120,
-            on_failure: shared::types::OnFailure::Stop,
-            fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-            lvm_snapshot_percent: 10,
-            files_mode: shared::types::ScheduleFilesMode::Host,
-            run_host_commands: true,
+            ..test_schedule_params("second-schedule")
         },
         None,
     )
@@ -4526,35 +4243,9 @@ async fn health_summary_filters_to_one_schedule(pool: PgPool) {
         &pool,
         repo.id,
         &ScheduleParams {
-            wake_override: ScheduleWakeOverride::HostDefault,
-            name: "other-schedule",
-            schedule_type: shared::types::ScheduleType::Backup,
             cron_expression: "0 5 * * *",
-            enabled: true,
-            canary_enabled: false,
-            vm_snapshot_enabled: false,
-            database_backup_enabled: false,
-            exclude_patterns_raw: "",
-            include_patterns_raw: "",
-            file_change_patterns_raw: "",
-            ignore_global_excludes: false,
-            keep_hourly: 24,
-            keep_daily: 7,
-            keep_weekly: 4,
-            keep_monthly: 6,
-            keep_yearly: 1,
-            compact_enabled: true,
             rate_limit_kbps: None,
-            pre_backup_commands: &[],
-            post_backup_commands: &[],
-            hook_timeout_seconds: 60,
-            missed_backup_threshold: 3,
-            catch_up_min_lead_minutes: 120,
-            on_failure: shared::types::OnFailure::Stop,
-            fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-            lvm_snapshot_percent: 10,
-            files_mode: shared::types::ScheduleFilesMode::Host,
-            run_host_commands: true,
+            ..test_schedule_params("other-schedule")
         },
         None,
     )
@@ -4616,34 +4307,17 @@ async fn health_summary_keeps_last_completed_backup_while_a_run_is_in_progress(p
         .checked_sub(shared::time::hours(2))
         .unwrap()
         .trunc_subsecs(6);
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo.id,
+        InsertReportParams {
             schedule_id: Some(schedule.id),
             started_at: completed_finished_at
                 .checked_sub(shared::time::minutes(5))
                 .unwrap(),
-            finished_at: completed_finished_at,
-            status: shared::types::BackupStatus::Success,
-            original_size: 1_000_000,
-            compressed_size: 500_000,
-            deduplicated_size: 250_000,
-            repo_unique_csize: 250_000,
-            files_processed: 1000,
-            duration_secs: 300,
-            error_message: None,
-            warnings: vec![],
-            borg_version: Some("1.4.0".to_string()),
-            matched: true,
-            archive_name: None,
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(agent.id, repo.id, completed_finished_at)
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     db::insert_backup_pending(
         &pool,
@@ -4834,11 +4508,8 @@ async fn insert_report_for_schedule(
     db::insert_backup_report(
         pool,
         &InsertReportParams {
-            agent_id,
-            repo_id,
             schedule_id: Some(schedule_id),
             started_at,
-            finished_at: started_at.checked_add(shared::time::minutes(1)).unwrap(),
             status,
             original_size: 1_000,
             compressed_size: 500,
@@ -4846,13 +4517,11 @@ async fn insert_report_for_schedule(
             repo_unique_csize: 250,
             files_processed: 10,
             duration_secs: 60,
-            error_message: None,
-            warnings: vec![],
-            borg_version: Some("1.4.0".to_string()),
-            matched: true,
-            archive_name: None,
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(
+                agent_id,
+                repo_id,
+                started_at.checked_add(shared::time::minutes(1)).unwrap(),
+            )
         },
     )
     .await
@@ -4905,35 +4574,9 @@ async fn dashboard_queries_use_authoritative_assignments_and_exclude_placeholder
         &pool,
         repo.id,
         &ScheduleParams {
-            wake_override: ScheduleWakeOverride::HostDefault,
-            name: "second-dashboard-schedule",
-            schedule_type: shared::types::ScheduleType::Backup,
             cron_expression: "0 4 * * *",
-            enabled: true,
-            canary_enabled: false,
-            vm_snapshot_enabled: false,
-            database_backup_enabled: false,
-            exclude_patterns_raw: "",
-            include_patterns_raw: "",
-            file_change_patterns_raw: "",
-            ignore_global_excludes: false,
-            keep_hourly: 24,
-            keep_daily: 7,
-            keep_weekly: 4,
-            keep_monthly: 6,
-            keep_yearly: 1,
-            compact_enabled: true,
             rate_limit_kbps: None,
-            pre_backup_commands: &[],
-            post_backup_commands: &[],
-            hook_timeout_seconds: 60,
-            missed_backup_threshold: 3,
-            catch_up_min_lead_minutes: 120,
-            on_failure: shared::types::OnFailure::Stop,
-            fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-            lvm_snapshot_percent: 10,
-            files_mode: shared::types::ScheduleFilesMode::Host,
-            run_host_commands: true,
+            ..test_schedule_params("second-dashboard-schedule")
         },
         None,
     )
@@ -4950,35 +4593,10 @@ async fn dashboard_queries_use_authoritative_assignments_and_exclude_placeholder
         &pool,
         repo.id,
         &ScheduleParams {
-            wake_override: ScheduleWakeOverride::HostDefault,
-            name: "disabled-dashboard-schedule",
-            schedule_type: shared::types::ScheduleType::Backup,
             cron_expression: "0 5 * * *",
             enabled: false,
-            canary_enabled: false,
-            vm_snapshot_enabled: false,
-            database_backup_enabled: false,
-            exclude_patterns_raw: "",
-            include_patterns_raw: "",
-            file_change_patterns_raw: "",
-            ignore_global_excludes: false,
-            keep_hourly: 24,
-            keep_daily: 7,
-            keep_weekly: 4,
-            keep_monthly: 6,
-            keep_yearly: 1,
-            compact_enabled: true,
             rate_limit_kbps: None,
-            pre_backup_commands: &[],
-            post_backup_commands: &[],
-            hook_timeout_seconds: 60,
-            missed_backup_threshold: 3,
-            catch_up_min_lead_minutes: 120,
-            on_failure: shared::types::OnFailure::Stop,
-            fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-            lvm_snapshot_percent: 10,
-            files_mode: shared::types::ScheduleFilesMode::Host,
-            run_host_commands: true,
+            ..test_schedule_params("disabled-dashboard-schedule")
         },
         None,
     )
@@ -5088,10 +4706,7 @@ async fn dashboard_repository_capacity_uses_repo_stats_and_quota(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn repos_with_stats(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "rws-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "rws-host").await;
 
     insert_test_report(&pool, agent.id, repo.id).await;
     set_test_repo_info_stats(&pool, repo.id, 1).await;
@@ -5123,16 +4738,8 @@ async fn repos_with_stats_carries_own_quota_when_configured(pool: PgPool) {
     let without_quota = db::insert_repo(
         &pool,
         &InsertRepoParams {
-            name: "no-quota-repo",
             repo_path: "/backups/no-quota",
-            ssh_user: "backup",
-            ssh_host: "storage.local",
-            ssh_port: 22,
-            passphrase_encrypted: b"encrypted_data",
-            compression: "lz4",
-            encryption: "repokey",
-            owner_id: None,
-            sync_schedule: None,
+            ..test_repo_params("no-quota-repo")
         },
     )
     .await
@@ -5178,10 +4785,7 @@ async fn repos_with_stats_carries_own_quota_when_configured(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn repo_with_stats_single(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "single-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "single-host").await;
 
     insert_test_report(&pool, agent.id, repo.id).await;
     set_test_repo_info_stats(&pool, repo.id, 1).await;
@@ -5192,10 +4796,7 @@ async fn repo_with_stats_single(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn storage_breakdown(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "brk-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "brk-host").await;
 
     insert_test_report(&pool, agent.id, repo.id).await;
     set_test_repo_info_stats(&pool, repo.id, 1).await;
@@ -5214,16 +4815,11 @@ async fn storage_breakdown_multi_repo_ordering(pool: PgPool) {
     let repo_large = db::insert_repo(
         &pool,
         &InsertRepoParams {
-            name: "large-repo",
             repo_path: "/backups/large",
             ssh_user: "u",
-            ssh_host: "storage.local",
-            ssh_port: 22,
             passphrase_encrypted: b"enc",
-            compression: "lz4",
             encryption: "none",
-            owner_id: None,
-            sync_schedule: None,
+            ..test_repo_params("large-repo")
         },
     )
     .await
@@ -5373,16 +4969,11 @@ async fn dashboard_summary_total_storage_from_repo_info(pool: PgPool) {
     let repo2 = db::insert_repo(
         &pool,
         &InsertRepoParams {
-            name: "test-repo-2",
             repo_path: "/backups/r2",
             ssh_user: "u",
-            ssh_host: "storage.local",
-            ssh_port: 22,
             passphrase_encrypted: b"enc",
-            compression: "lz4",
             encryption: "none",
-            owner_id: None,
-            sync_schedule: None,
+            ..test_repo_params("test-repo-2")
         },
     )
     .await
@@ -5440,42 +5031,24 @@ async fn dashboard_summary_failure_warning_schedule_split(pool: PgPool) {
     let now = Timestamp::now();
 
     // Older failure, with a schedule.
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo.id,
+        InsertReportParams {
             schedule_id: Some(schedule.id),
-            started_at: now.checked_sub(shared::time::hours(2)).unwrap(),
-            finished_at: now.checked_sub(shared::time::hours(2)).unwrap(),
-            status: shared::types::BackupStatus::Failed,
-            original_size: 0,
-            compressed_size: 0,
-            deduplicated_size: 0,
-            repo_unique_csize: 0,
-            files_processed: 0,
-            duration_secs: 0,
-            error_message: Some("older scheduled failure".to_string()),
-            warnings: vec![],
-            borg_version: None,
-            matched: true,
-            archive_name: None,
-            borg_command: None,
-            run_id: None,
+            ..failed_report_params(
+                agent.id,
+                repo.id,
+                now.checked_sub(shared::time::hours(2)).unwrap(),
+                "older scheduled failure",
+            )
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     // Newer failure, no schedule (e.g. an ad-hoc/manual run).
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo.id,
-            schedule_id: None,
-            started_at: now.checked_sub(shared::time::minutes(5)).unwrap(),
-            finished_at: now,
+        InsertReportParams {
             status: shared::types::BackupStatus::Failed,
             original_size: 0,
             compressed_size: 0,
@@ -5484,16 +5057,11 @@ async fn dashboard_summary_failure_warning_schedule_split(pool: PgPool) {
             files_processed: 0,
             duration_secs: 0,
             error_message: Some("newer unscheduled failure".to_string()),
-            warnings: vec![],
             borg_version: None,
-            matched: true,
-            archive_name: None,
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(agent.id, repo.id, now)
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     let summary = db::get_dashboard_summary(&pool, None, None).await.unwrap();
 
@@ -6604,6 +6172,31 @@ async fn repo_permissions_crud(pool: PgPool) {
     assert_eq!(by_repo.len(), 1);
 }
 
+/// Up to ten system events, acknowledged or not, across every scope.
+#[cfg(test)]
+async fn all_system_events(pool: &PgPool) -> Vec<db::SystemEventRow> {
+    db::get_system_events(
+        pool,
+        10,
+        AcknowledgedFilter::All,
+        db::SystemEventScope::default(),
+    )
+    .await
+    .unwrap()
+}
+
+#[cfg(test)]
+async fn insert_repo_sync_failed_event(pool: &PgPool) {
+    db::insert_system_event(
+        pool,
+        shared::types::SystemEventType::RepoSyncFailed,
+        None,
+        "Something failed",
+    )
+    .await
+    .unwrap();
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn system_events_crud(pool: PgPool) {
     db::insert_system_event(
@@ -6614,23 +6207,9 @@ async fn system_events_crud(pool: PgPool) {
     )
     .await
     .unwrap();
-    db::insert_system_event(
-        &pool,
-        shared::types::SystemEventType::RepoSyncFailed,
-        None,
-        "Something failed",
-    )
-    .await
-    .unwrap();
+    insert_repo_sync_failed_event(&pool).await;
 
-    let events = db::get_system_events(
-        &pool,
-        10,
-        AcknowledgedFilter::All,
-        db::SystemEventScope::default(),
-    )
-    .await
-    .unwrap();
+    let events = all_system_events(&pool).await;
     assert_eq!(events.len(), 2);
 
     let future = Timestamp::now()
@@ -6641,14 +6220,7 @@ async fn system_events_crud(pool: PgPool) {
         .unwrap();
     assert_eq!(deleted, 2);
 
-    let events = db::get_system_events(
-        &pool,
-        10,
-        AcknowledgedFilter::All,
-        db::SystemEventScope::default(),
-    )
-    .await
-    .unwrap();
+    let events = all_system_events(&pool).await;
     assert_eq!(events.len(), 0);
 }
 
@@ -6682,23 +6254,9 @@ async fn get_system_events_skips_rows_with_unrecognized_event_type(pool: PgPool)
     .await
     .unwrap();
 
-    db::insert_system_event(
-        &pool,
-        shared::types::SystemEventType::RepoSyncFailed,
-        None,
-        "Something failed",
-    )
-    .await
-    .unwrap();
+    insert_repo_sync_failed_event(&pool).await;
 
-    let events = db::get_system_events(
-        &pool,
-        10,
-        AcknowledgedFilter::All,
-        db::SystemEventScope::default(),
-    )
-    .await
-    .unwrap();
+    let events = all_system_events(&pool).await;
     assert_eq!(events.len(), 2);
     assert!(
         events
@@ -7322,16 +6880,9 @@ async fn create_test_repo_with_host(pool: &PgPool, name: &str, ssh_host: &str) -
     db::insert_repo(
         pool,
         &InsertRepoParams {
-            name,
             repo_path: "/backups/shared",
-            ssh_user: "backup",
             ssh_host,
-            ssh_port: 22,
-            passphrase_encrypted: b"encrypted_data",
-            compression: "lz4",
-            encryption: "repokey",
-            owner_id: None,
-            sync_schedule: None,
+            ..test_repo_params(name)
         },
     )
     .await
@@ -7352,14 +6903,7 @@ async fn server_quota_upsert_and_get(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(quota.ssh_host, "shared.example.com");
-    assert_eq!(quota.warn_bytes, Some(100));
-    assert_eq!(quota.critical_bytes, Some(200));
-    assert_eq!(quota.warn_action, shared::types::QuotaAction::BlockBackups);
-    assert_eq!(
-        quota.critical_action,
-        shared::types::QuotaAction::DisableSchedule
-    );
-    assert!(quota.enabled);
+    assert_blocks_then_disables!(quota);
 
     let fetched = db::server_quota::get_server_quota(&pool, "shared.example.com")
         .await
@@ -7565,10 +7109,7 @@ async fn test_backup_trends_empty(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_backup_trends_with_data(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "trends-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "trends-host").await;
 
     insert_test_report(&pool, agent.id, repo.id).await;
 
@@ -7580,10 +7121,7 @@ async fn test_backup_trends_with_data(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_backup_trends_filtered_by_repo(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "trends-filter-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "trends-filter-host").await;
 
     insert_test_report(&pool, agent.id, repo.id).await;
 
@@ -7608,10 +7146,7 @@ async fn test_calendar_events_empty(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_calendar_events_with_data(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "cal-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "cal-host").await;
 
     insert_test_report(&pool, agent.id, repo.id).await;
 
@@ -7634,10 +7169,7 @@ async fn test_calendar_events_with_data(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_calendar_events_filtered_by_repo(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "cal-filter-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "cal-filter-host").await;
 
     insert_test_report(&pool, agent.id, repo.id).await;
 
@@ -7977,35 +7509,8 @@ async fn test_merge_agent_clears_auto_disable_bookkeeping_for_its_schedules(pool
         &pool,
         repo.id,
         &ScheduleParams {
-            wake_override: ScheduleWakeOverride::HostDefault,
-            name: "test-schedule",
-            schedule_type: shared::types::ScheduleType::Backup,
-            cron_expression: "0 3 * * *",
-            enabled: true,
-            canary_enabled: false,
-            vm_snapshot_enabled: false,
-            database_backup_enabled: false,
-            exclude_patterns_raw: "",
-            include_patterns_raw: "",
-            file_change_patterns_raw: "",
-            ignore_global_excludes: false,
-            keep_hourly: 24,
-            keep_daily: 7,
-            keep_weekly: 4,
-            keep_monthly: 6,
-            keep_yearly: 1,
-            compact_enabled: true,
             rate_limit_kbps: None,
-            pre_backup_commands: &[],
-            post_backup_commands: &[],
-            hook_timeout_seconds: 60,
-            missed_backup_threshold: 3,
-            catch_up_min_lead_minutes: 120,
-            on_failure: shared::types::OnFailure::Stop,
-            fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-            lvm_snapshot_percent: 10,
-            files_mode: shared::types::ScheduleFilesMode::Host,
-            run_host_commands: true,
+            ..test_schedule_params("test-schedule")
         },
         None,
     )
@@ -8062,32 +7567,15 @@ async fn test_mark_agent_reports_matched(pool: PgPool) {
     let repo = create_test_repo(&pool).await;
 
     let now = Timestamp::now();
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo.id,
-            schedule_id: None,
-            started_at: now.checked_sub(shared::time::minutes(5)).unwrap(),
-            finished_at: now,
-            status: shared::types::BackupStatus::Success,
-            original_size: 1_000_000,
-            compressed_size: 500_000,
-            deduplicated_size: 250_000,
+        InsertReportParams {
             repo_unique_csize: 0,
-            files_processed: 1000,
-            duration_secs: 300,
-            error_message: None,
-            warnings: vec![],
-            borg_version: Some("1.4.0".to_string()),
             matched: false,
-            archive_name: None,
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(agent.id, repo.id, now)
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     let unmatched =
         sqlx::query_scalar::<_, bool>("SELECT matched FROM backup_reports WHERE agent_id = $1")
@@ -8118,16 +7606,9 @@ async fn get_archives_for_agent_across_multiple_repos(pool: PgPool) {
     let repo1 = db::insert_repo(
         &pool,
         &InsertRepoParams {
-            name: "repo-alpha",
             repo_path: "/backups/alpha",
-            ssh_user: "backup",
-            ssh_host: "storage.local",
-            ssh_port: 22,
             passphrase_encrypted: b"enc",
-            compression: "lz4",
-            encryption: "repokey",
-            owner_id: None,
-            sync_schedule: None,
+            ..test_repo_params("repo-alpha")
         },
     )
     .await
@@ -8135,16 +7616,10 @@ async fn get_archives_for_agent_across_multiple_repos(pool: PgPool) {
     let repo2 = db::insert_repo(
         &pool,
         &InsertRepoParams {
-            name: "repo-beta",
             repo_path: "/backups/beta",
-            ssh_user: "backup",
-            ssh_host: "storage.local",
-            ssh_port: 22,
             passphrase_encrypted: b"enc",
             compression: "zstd",
-            encryption: "repokey",
-            owner_id: None,
-            sync_schedule: None,
+            ..test_repo_params("repo-beta")
         },
     )
     .await
@@ -8152,112 +7627,58 @@ async fn get_archives_for_agent_across_multiple_repos(pool: PgPool) {
 
     let now = Timestamp::now();
 
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo1.id,
-            schedule_id: None,
-            started_at: now.checked_sub(shared::time::minutes(10)).unwrap(),
-            finished_at: now.checked_sub(shared::time::minutes(5)).unwrap(),
-            status: shared::types::BackupStatus::Success,
-            original_size: 1_000_000,
-            compressed_size: 500_000,
-            deduplicated_size: 250_000,
-            repo_unique_csize: 0,
-            files_processed: 100,
-            duration_secs: 300,
-            error_message: None,
-            warnings: vec![],
-            borg_version: Some("1.4.0".to_string()),
-            matched: true,
-            archive_name: Some("primary-host-2026-01-01T10:00:00".to_string()),
-            borg_command: None,
-            run_id: None,
-        },
+        nth_archive_report(
+            agent.id,
+            repo1.id,
+            now,
+            1,
+            Some("primary-host-2026-01-01T10:00:00"),
+        ),
     )
-    .await
-    .unwrap();
-    db::insert_backup_report(
+    .await;
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo1.id,
-            schedule_id: None,
-            started_at: now.checked_sub(shared::time::minutes(20)).unwrap(),
-            finished_at: now.checked_sub(shared::time::minutes(15)).unwrap(),
-            status: shared::types::BackupStatus::Success,
-            original_size: 2_000_000,
-            compressed_size: 1_000_000,
-            deduplicated_size: 500_000,
-            repo_unique_csize: 0,
-            files_processed: 200,
-            duration_secs: 300,
-            error_message: None,
-            warnings: vec![],
-            borg_version: Some("1.4.0".to_string()),
-            matched: true,
-            archive_name: Some("primary-host-2026-01-02T10:00:00".to_string()),
-            borg_command: None,
-            run_id: None,
-        },
+        nth_archive_report(
+            agent.id,
+            repo1.id,
+            now,
+            2,
+            Some("primary-host-2026-01-02T10:00:00"),
+        ),
     )
-    .await
-    .unwrap();
+    .await;
 
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo2.id,
-            schedule_id: None,
-            started_at: now.checked_sub(shared::time::minutes(30)).unwrap(),
-            finished_at: now.checked_sub(shared::time::minutes(25)).unwrap(),
-            status: shared::types::BackupStatus::Success,
-            original_size: 3_000_000,
-            compressed_size: 1_500_000,
-            deduplicated_size: 750_000,
-            repo_unique_csize: 0,
-            files_processed: 300,
-            duration_secs: 300,
-            error_message: None,
-            warnings: vec![],
-            borg_version: Some("1.4.0".to_string()),
-            matched: true,
-            archive_name: Some("primary-host-2026-01-03T10:00:00".to_string()),
-            borg_command: None,
-            run_id: None,
-        },
+        nth_archive_report(
+            agent.id,
+            repo2.id,
+            now,
+            3,
+            Some("primary-host-2026-01-03T10:00:00"),
+        ),
     )
-    .await
-    .unwrap();
+    .await;
 
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo1.id,
-            schedule_id: None,
+        InsertReportParams {
             started_at: now.checked_sub(shared::time::minutes(40)).unwrap(),
-            finished_at: now.checked_sub(shared::time::minutes(35)).unwrap(),
-            status: shared::types::BackupStatus::Success,
             original_size: 100_000,
             compressed_size: 50_000,
             deduplicated_size: 25_000,
             repo_unique_csize: 0,
             files_processed: 10,
-            duration_secs: 300,
-            error_message: None,
-            warnings: vec![],
-            borg_version: Some("1.4.0".to_string()),
-            matched: true,
-            archive_name: None,
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(
+                agent.id,
+                repo1.id,
+                now.checked_sub(shared::time::minutes(35)).unwrap(),
+            )
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     let archives = db::get_archives_for_agent(&pool, agent.id).await.unwrap();
 
@@ -8296,59 +7717,29 @@ async fn get_archives_for_agent_includes_pattern_matched_archives(pool: PgPool) 
     let repo = create_test_repo(&pool).await;
     let now = Timestamp::now();
 
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo.id,
-            schedule_id: None,
-            started_at: now.checked_sub(shared::time::minutes(10)).unwrap(),
-            finished_at: now.checked_sub(shared::time::minutes(5)).unwrap(),
-            status: shared::types::BackupStatus::Success,
-            original_size: 1_000_000,
-            compressed_size: 500_000,
-            deduplicated_size: 250_000,
-            repo_unique_csize: 0,
-            files_processed: 100,
-            duration_secs: 300,
-            error_message: None,
-            warnings: vec![],
-            borg_version: Some("1.4.0".to_string()),
-            matched: true,
-            archive_name: Some("web-server-01-2026-01-01T10:00:00".to_string()),
-            borg_command: None,
-            run_id: None,
-        },
+        nth_archive_report(
+            agent.id,
+            repo.id,
+            now,
+            1,
+            Some("web-server-01-2026-01-01T10:00:00"),
+        ),
     )
-    .await
-    .unwrap();
+    .await;
 
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo.id,
-            schedule_id: None,
-            started_at: now.checked_sub(shared::time::minutes(20)).unwrap(),
-            finished_at: now.checked_sub(shared::time::minutes(15)).unwrap(),
-            status: shared::types::BackupStatus::Success,
-            original_size: 2_000_000,
-            compressed_size: 1_000_000,
-            deduplicated_size: 500_000,
-            repo_unique_csize: 0,
-            files_processed: 200,
-            duration_secs: 300,
-            error_message: None,
-            warnings: vec![],
-            borg_version: Some("1.4.0".to_string()),
-            matched: true,
-            archive_name: Some("web-server-02-2026-01-01T10:00:00".to_string()),
-            borg_command: None,
-            run_id: None,
-        },
+        nth_archive_report(
+            agent.id,
+            repo.id,
+            now,
+            2,
+            Some("web-server-02-2026-01-01T10:00:00"),
+        ),
     )
-    .await
-    .unwrap();
+    .await;
 
     let imported = db::insert_agent(
         &pool,
@@ -8360,32 +7751,25 @@ async fn get_archives_for_agent_includes_pattern_matched_archives(pool: PgPool) 
     )
     .await
     .unwrap();
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: imported.id,
-            repo_id: repo.id,
-            schedule_id: None,
+        InsertReportParams {
             started_at: now.checked_sub(shared::time::minutes(30)).unwrap(),
-            finished_at: now.checked_sub(shared::time::minutes(25)).unwrap(),
-            status: shared::types::BackupStatus::Success,
             original_size: 3_000_000,
             compressed_size: 1_500_000,
             deduplicated_size: 750_000,
             repo_unique_csize: 0,
             files_processed: 300,
-            duration_secs: 300,
-            error_message: None,
-            warnings: vec![],
-            borg_version: Some("1.4.0".to_string()),
             matched: false,
             archive_name: Some("web-server-legacy-2026-01-01T10:00:00".to_string()),
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(
+                imported.id,
+                repo.id,
+                now.checked_sub(shared::time::minutes(25)).unwrap(),
+            )
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     let archives = db::get_archives_for_agent(&pool, agent.id).await.unwrap();
     assert_eq!(archives.len(), 1);
@@ -8424,16 +7808,9 @@ async fn get_archives_for_agent_with_patterns_multiple_repos(pool: PgPool) {
     let repo1 = db::insert_repo(
         &pool,
         &InsertRepoParams {
-            name: "daily-repo",
             repo_path: "/backups/daily",
-            ssh_user: "backup",
-            ssh_host: "storage.local",
-            ssh_port: 22,
             passphrase_encrypted: b"enc",
-            compression: "lz4",
-            encryption: "repokey",
-            owner_id: None,
-            sync_schedule: None,
+            ..test_repo_params("daily-repo")
         },
     )
     .await
@@ -8441,16 +7818,10 @@ async fn get_archives_for_agent_with_patterns_multiple_repos(pool: PgPool) {
     let repo2 = db::insert_repo(
         &pool,
         &InsertRepoParams {
-            name: "weekly-repo",
             repo_path: "/backups/weekly",
-            ssh_user: "backup",
-            ssh_host: "storage.local",
-            ssh_port: 22,
             passphrase_encrypted: b"enc",
             compression: "zstd",
-            encryption: "repokey",
-            owner_id: None,
-            sync_schedule: None,
+            ..test_repo_params("weekly-repo")
         },
     )
     .await
@@ -8458,58 +7829,36 @@ async fn get_archives_for_agent_with_patterns_multiple_repos(pool: PgPool) {
 
     let now = Timestamp::now();
 
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo1.id,
-            schedule_id: None,
-            started_at: now.checked_sub(shared::time::minutes(10)).unwrap(),
-            finished_at: now.checked_sub(shared::time::minutes(5)).unwrap(),
-            status: shared::types::BackupStatus::Success,
-            original_size: 1_000_000,
-            compressed_size: 500_000,
-            deduplicated_size: 250_000,
-            repo_unique_csize: 0,
-            files_processed: 100,
-            duration_secs: 300,
-            error_message: None,
-            warnings: vec![],
-            borg_version: Some("1.4.0".to_string()),
-            matched: true,
-            archive_name: Some("db-server-01-daily-2026-01-01".to_string()),
-            borg_command: None,
-            run_id: None,
-        },
+        nth_archive_report(
+            agent.id,
+            repo1.id,
+            now,
+            1,
+            Some("db-server-01-daily-2026-01-01"),
+        ),
     )
-    .await
-    .unwrap();
-    db::insert_backup_report(
+    .await;
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo2.id,
-            schedule_id: None,
+        InsertReportParams {
             started_at: now.checked_sub(shared::time::minutes(20)).unwrap(),
-            finished_at: now.checked_sub(shared::time::minutes(15)).unwrap(),
-            status: shared::types::BackupStatus::Success,
             original_size: 5_000_000,
             compressed_size: 2_500_000,
             deduplicated_size: 1_250_000,
             repo_unique_csize: 0,
             files_processed: 500,
             duration_secs: 600,
-            error_message: None,
-            warnings: vec![],
-            borg_version: Some("1.4.0".to_string()),
-            matched: true,
             archive_name: Some("db-server-01-weekly-2026-01-01".to_string()),
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(
+                agent.id,
+                repo2.id,
+                now.checked_sub(shared::time::minutes(15)).unwrap(),
+            )
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     let imported = db::insert_agent(
         &pool,
@@ -8521,32 +7870,25 @@ async fn get_archives_for_agent_with_patterns_multiple_repos(pool: PgPool) {
     )
     .await
     .unwrap();
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: imported.id,
-            repo_id: repo1.id,
-            schedule_id: None,
+        InsertReportParams {
             started_at: now.checked_sub(shared::time::minutes(30)).unwrap(),
-            finished_at: now.checked_sub(shared::time::minutes(25)).unwrap(),
-            status: shared::types::BackupStatus::Success,
             original_size: 1_500_000,
             compressed_size: 750_000,
             deduplicated_size: 375_000,
             repo_unique_csize: 0,
             files_processed: 150,
-            duration_secs: 300,
-            error_message: None,
-            warnings: vec![],
-            borg_version: Some("1.4.0".to_string()),
             matched: false,
             archive_name: Some("db-server-02-daily-2026-01-01".to_string()),
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(
+                imported.id,
+                repo1.id,
+                now.checked_sub(shared::time::minutes(25)).unwrap(),
+            )
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     let imported2 = db::insert_agent(
         &pool,
@@ -8558,32 +7900,26 @@ async fn get_archives_for_agent_with_patterns_multiple_repos(pool: PgPool) {
     )
     .await
     .unwrap();
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: imported2.id,
-            repo_id: repo2.id,
-            schedule_id: None,
+        InsertReportParams {
             started_at: now.checked_sub(shared::time::minutes(40)).unwrap(),
-            finished_at: now.checked_sub(shared::time::minutes(35)).unwrap(),
-            status: shared::types::BackupStatus::Success,
             original_size: 4_000_000,
             compressed_size: 2_000_000,
             deduplicated_size: 1_000_000,
             repo_unique_csize: 0,
             files_processed: 400,
             duration_secs: 500,
-            error_message: None,
-            warnings: vec![],
-            borg_version: Some("1.4.0".to_string()),
             matched: false,
             archive_name: Some("db-server-staging-weekly-2026-01-01".to_string()),
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(
+                imported2.id,
+                repo2.id,
+                now.checked_sub(shared::time::minutes(35)).unwrap(),
+            )
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     let unrelated = db::insert_agent(
         &pool,
@@ -8595,32 +7931,22 @@ async fn get_archives_for_agent_with_patterns_multiple_repos(pool: PgPool) {
     )
     .await
     .unwrap();
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: unrelated.id,
-            repo_id: repo1.id,
-            schedule_id: None,
+        InsertReportParams {
             started_at: now.checked_sub(shared::time::minutes(50)).unwrap(),
-            finished_at: now.checked_sub(shared::time::minutes(45)).unwrap(),
-            status: shared::types::BackupStatus::Success,
-            original_size: 1_000_000,
-            compressed_size: 500_000,
-            deduplicated_size: 250_000,
             repo_unique_csize: 0,
             files_processed: 100,
-            duration_secs: 300,
-            error_message: None,
-            warnings: vec![],
-            borg_version: Some("1.4.0".to_string()),
             matched: false,
             archive_name: Some("app-server-01-daily-2026-01-01".to_string()),
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(
+                unrelated.id,
+                repo1.id,
+                now.checked_sub(shared::time::minutes(45)).unwrap(),
+            )
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     let archives = db::get_archives_for_agent_with_patterns(&pool, agent.id)
         .await
@@ -8659,6 +7985,23 @@ async fn repo_sync_schedule_default(pool: PgPool) {
     assert_eq!(repo.sync_schedule.as_deref(), Some("0 0,12 * * *"));
 }
 
+/// The test repository saved unchanged, its sync schedule left as it is.
+#[cfg(test)]
+fn test_repo_update(repo_id: i64) -> UpdateRepoParams<'static> {
+    UpdateRepoParams {
+        repo_id,
+        name: "test-repo",
+        repo_path: "/backups/test",
+        ssh_user: "backup",
+        ssh_host: "storage.local",
+        ssh_port: 22,
+        compression: "lz4",
+        encryption: "repokey",
+        enabled: true,
+        sync_schedule: None,
+    }
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn repo_sync_schedule_update(pool: PgPool) {
     let repo = create_test_repo(&pool).await;
@@ -8666,16 +8009,8 @@ async fn repo_sync_schedule_update(pool: PgPool) {
     let updated = db::update_repo(
         &pool,
         &UpdateRepoParams {
-            repo_id: repo.id,
-            name: "test-repo",
-            repo_path: "/backups/test",
-            ssh_user: "backup",
-            ssh_host: "storage.local",
-            ssh_port: 22,
-            compression: "lz4",
-            encryption: "repokey",
-            enabled: true,
             sync_schedule: Some(Some("0 */6 * * *")),
+            ..test_repo_update(repo.id)
         },
     )
     .await
@@ -8691,16 +8026,8 @@ async fn repo_sync_schedule_disable(pool: PgPool) {
     let updated = db::update_repo(
         &pool,
         &UpdateRepoParams {
-            repo_id: repo.id,
-            name: "test-repo",
-            repo_path: "/backups/test",
-            ssh_user: "backup",
-            ssh_host: "storage.local",
-            ssh_port: 22,
-            compression: "lz4",
-            encryption: "repokey",
-            enabled: true,
             sync_schedule: Some(None),
+            ..test_repo_update(repo.id)
         },
     )
     .await
@@ -8714,46 +8041,40 @@ async fn repo_sync_schedule_unchanged(pool: PgPool) {
     let repo = create_test_repo(&pool).await;
 
     // After an update that doesn't touch sync_schedule, it must retain the DB default.
-    let updated = db::update_repo(
-        &pool,
-        &UpdateRepoParams {
-            repo_id: repo.id,
-            name: "test-repo",
-            repo_path: "/backups/test",
-            ssh_user: "backup",
-            ssh_host: "storage.local",
-            ssh_port: 22,
-            compression: "lz4",
-            encryption: "repokey",
-            enabled: true,
-            sync_schedule: None,
-        },
-    )
-    .await
-    .unwrap();
+    let updated = db::update_repo(&pool, &test_repo_update(repo.id))
+        .await
+        .unwrap();
 
     assert_eq!(updated.sync_schedule.as_deref(), Some("0 0,12 * * *"));
+}
+
+/// Sets whether the repository is importing and its import error, and
+/// returns its stats as they now read.
+#[cfg(test)]
+async fn set_import_state(
+    pool: &PgPool,
+    repo_id: i64,
+    importing: bool,
+    import_error: Option<&str>,
+) -> db::RepoWithStatsRow {
+    db::set_repo_importing(pool, repo_id, importing)
+        .await
+        .unwrap();
+    db::set_repo_import_error(pool, repo_id, import_error)
+        .await
+        .unwrap();
+    db::get_repo_with_stats(pool, repo_id).await.unwrap()
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn repo_reset_import_clears_state(pool: PgPool) {
     let repo = create_test_repo(&pool).await;
 
-    db::set_repo_importing(&pool, repo.id, true).await.unwrap();
-    db::set_repo_import_error(&pool, repo.id, Some("stuck"))
-        .await
-        .unwrap();
-
-    let stats = db::get_repo_with_stats(&pool, repo.id).await.unwrap();
+    let stats = set_import_state(&pool, repo.id, true, Some("stuck")).await;
     assert!(stats.importing);
     assert_eq!(stats.import_error.as_deref(), Some("stuck"));
 
-    db::set_repo_importing(&pool, repo.id, false).await.unwrap();
-    db::set_repo_import_error(&pool, repo.id, None)
-        .await
-        .unwrap();
-
-    let stats = db::get_repo_with_stats(&pool, repo.id).await.unwrap();
+    let stats = set_import_state(&pool, repo.id, false, None).await;
     assert!(!stats.importing);
     assert!(stats.import_error.is_none());
 }
@@ -8813,46 +8134,31 @@ async fn bulk_insert_backup_reports_basic(pool: PgPool) {
 
     let params = vec![
         InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo.id,
-            schedule_id: None,
             started_at: now.checked_sub(shared::time::minutes(10)).unwrap(),
-            finished_at: now.checked_sub(shared::time::minutes(5)).unwrap(),
-            status: shared::types::BackupStatus::Success,
             original_size: 2_000_000,
             compressed_size: 1_000_000,
             deduplicated_size: 500_000,
             repo_unique_csize: 0,
             files_processed: 200,
-            duration_secs: 300,
-            error_message: None,
-            warnings: vec![],
-            borg_version: Some("1.4.0".to_string()),
-            matched: true,
             archive_name: Some("bulk-archive-1".to_string()),
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(
+                agent.id,
+                repo.id,
+                now.checked_sub(shared::time::minutes(5)).unwrap(),
+            )
         },
         InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo.id,
-            schedule_id: None,
             started_at: now.checked_sub(shared::time::minutes(20)).unwrap(),
-            finished_at: now.checked_sub(shared::time::minutes(15)).unwrap(),
-            status: shared::types::BackupStatus::Success,
-            original_size: 1_000_000,
-            compressed_size: 500_000,
-            deduplicated_size: 250_000,
             repo_unique_csize: 0,
             files_processed: 100,
-            duration_secs: 300,
-            error_message: None,
-            warnings: vec![],
             borg_version: None,
             matched: false,
             archive_name: Some("bulk-archive-2".to_string()),
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(
+                agent.id,
+                repo.id,
+                now.checked_sub(shared::time::minutes(15)).unwrap(),
+            )
         },
     ];
 
@@ -8877,25 +8183,16 @@ async fn bulk_insert_backup_reports_conflict_skipped(pool: PgPool) {
     let started = now.checked_sub(shared::time::minutes(10)).unwrap();
 
     let param = InsertReportParams {
-        agent_id: agent.id,
-        repo_id: repo.id,
-        schedule_id: None,
         started_at: started,
-        finished_at: now,
-        status: shared::types::BackupStatus::Success,
         original_size: 1_000,
         compressed_size: 800,
         deduplicated_size: 600,
         repo_unique_csize: 0,
         files_processed: 10,
         duration_secs: 60,
-        error_message: None,
-        warnings: vec![],
         borg_version: None,
-        matched: true,
         archive_name: Some("dup-archive".to_string()),
-        borg_command: None,
-        run_id: None,
+        ..test_report_params(agent.id, repo.id, now)
     };
 
     db::bulk_insert_backup_reports(&pool, std::slice::from_ref(&param))
@@ -8927,25 +8224,15 @@ async fn bulk_insert_keeps_distinct_archives_sharing_start_second(pool: PgPool) 
     let finished = started.checked_add(shared::time::minutes(1)).unwrap();
 
     let base = InsertReportParams {
-        agent_id: agent.id,
-        repo_id: repo.id,
-        schedule_id: None,
         started_at: started,
-        finished_at: finished,
-        status: shared::types::BackupStatus::Success,
         original_size: 0,
         compressed_size: 0,
         deduplicated_size: 0,
         repo_unique_csize: 0,
         files_processed: 0,
         duration_secs: 60,
-        error_message: None,
-        warnings: vec![],
         borg_version: None,
-        matched: true,
-        archive_name: None,
-        borg_command: None,
-        run_id: None,
+        ..test_report_params(agent.id, repo.id, finished)
     };
 
     let params = vec![
@@ -9319,16 +8606,13 @@ async fn repo_relocation_per_host_multi_agent(pool: PgPool) {
     let repo = db::insert_repo(
         &pool,
         &InsertRepoParams {
-            name: "multi-agent-repo",
             repo_path: "/backups/multi",
             ssh_user: "user",
             ssh_host: "host.local",
-            ssh_port: 22,
             passphrase_encrypted: b"enc",
             compression: "none",
             encryption: "none",
-            owner_id: None,
-            sync_schedule: None,
+            ..test_repo_params("multi-agent-repo")
         },
     )
     .await
@@ -9337,35 +8621,8 @@ async fn repo_relocation_per_host_multi_agent(pool: PgPool) {
         &pool,
         repo.id,
         &ScheduleParams {
-            wake_override: ScheduleWakeOverride::HostDefault,
-            name: "multi-sched",
-            schedule_type: shared::types::ScheduleType::Backup,
-            cron_expression: "0 3 * * *",
-            enabled: true,
-            canary_enabled: false,
-            vm_snapshot_enabled: false,
-            database_backup_enabled: false,
-            exclude_patterns_raw: "",
-            include_patterns_raw: "",
-            file_change_patterns_raw: "",
-            ignore_global_excludes: false,
-            keep_hourly: 24,
-            keep_daily: 7,
-            keep_weekly: 4,
-            keep_monthly: 6,
-            keep_yearly: 1,
-            compact_enabled: true,
             rate_limit_kbps: None,
-            pre_backup_commands: &[],
-            post_backup_commands: &[],
-            hook_timeout_seconds: 60,
-            missed_backup_threshold: 3,
-            catch_up_min_lead_minutes: 120,
-            on_failure: shared::types::OnFailure::Stop,
-            fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-            lvm_snapshot_percent: 10,
-            files_mode: shared::types::ScheduleFilesMode::Host,
-            run_host_commands: true,
+            ..test_schedule_params("multi-sched")
         },
         None,
     )
@@ -9588,6 +8845,16 @@ async fn the_primary_target_is_the_first_required_one(pool: PgPool) {
     );
 }
 
+/// What is due now once the schedule's next run is an hour overdue.
+#[cfg(test)]
+async fn due_an_hour_late(pool: &PgPool, schedule_id: i64) -> Vec<db::DueScheduleRow> {
+    let now = Timestamp::now();
+    let past = now.checked_sub(shared::time::hours(1)).unwrap();
+    db::set_next_run_at(pool, schedule_id, past).await.unwrap();
+
+    db::list_due_schedules(pool, now).await.unwrap()
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn due_schedules_yield_one_row_per_target_repository(pool: PgPool) {
     let (_, repo, schedule) = create_test_schedule(&pool).await;
@@ -9596,11 +8863,7 @@ async fn due_schedules_yield_one_row_per_target_repository(pool: PgPool) {
         .await
         .unwrap();
 
-    let now = Timestamp::now();
-    let past = now.checked_sub(shared::time::hours(1)).unwrap();
-    db::set_next_run_at(&pool, schedule.id, past).await.unwrap();
-
-    let due = db::list_due_schedules(&pool, now).await.unwrap();
+    let due = due_an_hour_late(&pool, schedule.id).await;
     assert_eq!(
         due.iter()
             .map(|row| (row.repo_id, row.required))
@@ -9634,11 +8897,7 @@ async fn due_schedules_skip_a_disabled_target_repository(pool: PgPool) {
     .await
     .unwrap();
 
-    let now = Timestamp::now();
-    let past = now.checked_sub(shared::time::hours(1)).unwrap();
-    db::set_next_run_at(&pool, schedule.id, past).await.unwrap();
-
-    let due = db::list_due_schedules(&pool, now).await.unwrap();
+    let due = due_an_hour_late(&pool, schedule.id).await;
     assert_eq!(
         due.iter().map(|row| row.repo_id).collect::<Vec<_>>(),
         vec![repo.id],
@@ -9824,8 +9083,7 @@ async fn schedule_report_list_respects_offset_and_total(pool: PgPool) {
         .unwrap();
     assert_eq!(second_page.len(), 1);
 
-    let first_page_ids: Vec<i64> = first_page.iter().map(|r| r.id).collect();
-    assert!(!first_page_ids.contains(&second_page.first().unwrap().id));
+    assert_second_page_is_new(&first_page, &second_page);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -9839,25 +9097,10 @@ async fn schedule_report_list_breaks_ties_on_started_at(pool: PgPool) {
     // for why two NULL-archive reports with the same started_at would
     // collapse into one row instead of the two tied rows this test needs.
     let tied_params = |archive_name: &str| InsertReportParams {
-        agent_id: agent.id,
-        repo_id: repo.id,
         schedule_id: Some(schedule.id),
         started_at: now,
-        finished_at: now,
-        status: shared::types::BackupStatus::Success,
-        original_size: 1_000_000,
-        compressed_size: 500_000,
-        deduplicated_size: 250_000,
-        repo_unique_csize: 250_000,
-        files_processed: 1000,
-        duration_secs: 300,
-        error_message: None,
-        warnings: vec![],
-        borg_version: Some("1.4.0".to_string()),
-        matched: true,
         archive_name: Some(archive_name.to_string()),
-        borg_command: None,
-        run_id: None,
+        ..test_report_params(agent.id, repo.id, now)
     };
     db::insert_backup_report(&pool, &tied_params("tie-sched-1"))
         .await
@@ -9872,53 +9115,20 @@ async fn schedule_report_list_breaks_ties_on_started_at(pool: PgPool) {
     let second_page = db::list_reports_for_schedule(&pool, schedule.id, 1, 1)
         .await
         .unwrap();
-    assert_eq!(first_page.len(), 1);
-    assert_eq!(second_page.len(), 1);
-    assert_ne!(
-        first_page.first().unwrap().id,
-        second_page.first().unwrap().id
-    );
+    assert_one_distinct_report_per_page(&first_page, &second_page);
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn reports_carry_repo_name_and_fall_back_to_it_when_schedule_unnamed(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "unnamed-sched-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "unnamed-sched-host").await;
     let schedule = db::insert_schedule(
         &pool,
         repo.id,
         &ScheduleParams {
-            wake_override: ScheduleWakeOverride::HostDefault,
-            name: "",
-            schedule_type: shared::types::ScheduleType::Backup,
-            cron_expression: "0 3 * * *",
-            enabled: true,
-            canary_enabled: false,
-            vm_snapshot_enabled: false,
-            database_backup_enabled: false,
-            exclude_patterns_raw: "",
-            include_patterns_raw: "",
-            file_change_patterns_raw: "",
-            ignore_global_excludes: false,
             keep_hourly: 0,
-            keep_daily: 7,
-            keep_weekly: 4,
-            keep_monthly: 6,
             keep_yearly: 0,
-            compact_enabled: true,
             rate_limit_kbps: None,
-            pre_backup_commands: &[],
-            post_backup_commands: &[],
-            hook_timeout_seconds: 60,
-            missed_backup_threshold: 3,
-            catch_up_min_lead_minutes: 120,
-            on_failure: shared::types::OnFailure::Stop,
-            fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-            lvm_snapshot_percent: 10,
-            files_mode: shared::types::ScheduleFilesMode::Host,
-            run_host_commands: true,
+            ..test_schedule_params("")
         },
         None,
     )
@@ -9949,10 +9159,7 @@ async fn reports_carry_repo_name_and_fall_back_to_it_when_schedule_unnamed(pool:
 
 #[sqlx::test(migrations = "./migrations")]
 async fn reports_for_agent_have_no_schedule_when_not_schedule_triggered(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "no-schedule-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "no-schedule-host").await;
 
     insert_test_report(&pool, agent.id, repo.id).await;
 
@@ -9967,10 +9174,7 @@ async fn reports_for_agent_have_no_schedule_when_not_schedule_triggered(pool: Pg
 
 #[sqlx::test(migrations = "./migrations")]
 async fn activity_feed_repo_filter(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "feed-repo-filter-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "feed-repo-filter-host").await;
 
     insert_test_report(&pool, agent.id, repo.id).await;
 
@@ -10006,10 +9210,7 @@ async fn activity_feed_repo_filter(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn activity_feed_hostname_filter(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "hostname-filter-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "hostname-filter-host").await;
 
     insert_test_report(&pool, agent.id, repo.id).await;
 
@@ -10040,10 +9241,7 @@ async fn activity_feed_hostname_filter(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn activity_feed_days_test(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "days-feed-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "days-feed-host").await;
 
     insert_test_report(&pool, agent.id, repo.id).await;
 
@@ -10094,10 +9292,7 @@ async fn activity_feed_days_test(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn activity_feed_days_limit(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "days-feed-limit-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "days-feed-limit-host").await;
 
     insert_test_report(&pool, agent.id, repo.id).await;
     insert_test_report(&pool, agent.id, repo.id).await;
@@ -10137,16 +9332,13 @@ async fn activity_feed_days_limit_is_per_schedule(pool: PgPool) {
     let quiet_repo = db::insert_repo(
         &pool,
         &InsertRepoParams {
-            name: "quiet-sched-repo",
             repo_path: "/backups/quiet-sched",
             ssh_user: "user",
             ssh_host: "host.local",
-            ssh_port: 22,
             passphrase_encrypted: b"enc",
             compression: "none",
             encryption: "none",
-            owner_id: None,
-            sync_schedule: None,
+            ..test_repo_params("quiet-sched-repo")
         },
     )
     .await
@@ -10155,35 +9347,10 @@ async fn activity_feed_days_limit_is_per_schedule(pool: PgPool) {
         &pool,
         quiet_repo.id,
         &ScheduleParams {
-            wake_override: ScheduleWakeOverride::HostDefault,
-            name: "quiet-schedule",
-            schedule_type: shared::types::ScheduleType::Backup,
             cron_expression: "0 3 * * 0",
-            enabled: true,
-            canary_enabled: false,
-            vm_snapshot_enabled: false,
-            database_backup_enabled: false,
-            exclude_patterns_raw: "",
-            include_patterns_raw: "",
-            file_change_patterns_raw: "",
-            ignore_global_excludes: false,
             keep_hourly: 0,
-            keep_daily: 7,
-            keep_weekly: 4,
-            keep_monthly: 6,
-            keep_yearly: 1,
-            compact_enabled: true,
             rate_limit_kbps: None,
-            pre_backup_commands: &[],
-            post_backup_commands: &[],
-            hook_timeout_seconds: 60,
-            missed_backup_threshold: 3,
-            catch_up_min_lead_minutes: 120,
-            on_failure: shared::types::OnFailure::Stop,
-            fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-            lvm_snapshot_percent: 10,
-            files_mode: shared::types::ScheduleFilesMode::Host,
-            run_host_commands: true,
+            ..test_schedule_params("quiet-schedule")
         },
         None,
     )
@@ -10217,6 +9384,44 @@ async fn activity_feed_days_limit_is_per_schedule(pool: PgPool) {
     );
 }
 
+/// One target's part of a scheduled run, the way the scheduler and the agent
+/// write it: a pending row under the run's id that the agent's five-minute
+/// report then completes.
+#[cfg(test)]
+async fn record_scheduled_run(
+    pool: &PgPool,
+    agent_id: i64,
+    repo_id: i64,
+    schedule_id: i64,
+    run_id: &str,
+    started_at: Timestamp,
+) {
+    db::insert_backup_pending(
+        pool,
+        agent_id,
+        repo_id,
+        Some(schedule_id),
+        run_id,
+        started_at,
+    )
+    .await
+    .unwrap();
+    insert_report(
+        pool,
+        InsertReportParams {
+            schedule_id: Some(schedule_id),
+            started_at,
+            run_id: Some(run_id.to_string()),
+            ..test_report_params(
+                agent_id,
+                repo_id,
+                started_at.checked_add(shared::time::minutes(5)).unwrap(),
+            )
+        },
+    )
+    .await;
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn activity_feed_days_limit_counts_runs_not_reports(pool: PgPool) {
     // A multi-agent schedule writes one report per target under a shared
@@ -10238,42 +9443,7 @@ async fn activity_feed_days_limit_counts_runs_not_reports(pool: PgPool) {
                 .unwrap();
             // The scheduler queues a pending row per target under the run's
             // id; the agent's report then completes that row.
-            db::insert_backup_pending(
-                &pool,
-                agent_id,
-                repo.id,
-                Some(schedule.id),
-                run_id,
-                started_at,
-            )
-            .await
-            .unwrap();
-            db::insert_backup_report(
-                &pool,
-                &InsertReportParams {
-                    agent_id,
-                    repo_id: repo.id,
-                    schedule_id: Some(schedule.id),
-                    started_at,
-                    finished_at: started_at.checked_add(shared::time::minutes(5)).unwrap(),
-                    status: shared::types::BackupStatus::Success,
-                    original_size: 1_000_000,
-                    compressed_size: 500_000,
-                    deduplicated_size: 250_000,
-                    repo_unique_csize: 250_000,
-                    files_processed: 1000,
-                    duration_secs: 300,
-                    error_message: None,
-                    warnings: vec![],
-                    borg_version: Some("1.4.0".to_string()),
-                    matched: true,
-                    archive_name: None,
-                    borg_command: None,
-                    run_id: Some(run_id.to_string()),
-                },
-            )
-            .await
-            .unwrap();
+            record_scheduled_run(&pool, agent_id, repo.id, schedule.id, run_id, started_at).await;
         }
     }
 
@@ -10315,42 +9485,7 @@ async fn activity_feed_days_returns_a_run_straddling_the_window_whole(pool: PgPo
             now.checked_sub(shared::time::hours(7 * 24 - 1)).unwrap(),
         ),
     ] {
-        db::insert_backup_pending(
-            &pool,
-            agent_id,
-            repo.id,
-            Some(schedule.id),
-            run_id,
-            started_at,
-        )
-        .await
-        .unwrap();
-        db::insert_backup_report(
-            &pool,
-            &InsertReportParams {
-                agent_id,
-                repo_id: repo.id,
-                schedule_id: Some(schedule.id),
-                started_at,
-                finished_at: started_at.checked_add(shared::time::minutes(5)).unwrap(),
-                status: shared::types::BackupStatus::Success,
-                original_size: 1_000_000,
-                compressed_size: 500_000,
-                deduplicated_size: 250_000,
-                repo_unique_csize: 250_000,
-                files_processed: 1000,
-                duration_secs: 300,
-                error_message: None,
-                warnings: vec![],
-                borg_version: Some("1.4.0".to_string()),
-                matched: true,
-                archive_name: None,
-                borg_command: None,
-                run_id: Some(run_id.to_string()),
-            },
-        )
-        .await
-        .unwrap();
+        record_scheduled_run(&pool, agent_id, repo.id, schedule.id, run_id, started_at).await;
     }
 
     let rows = db::get_activity_feed_days(&pool, 7, Some(10), ActivityFeedFilters::default())
@@ -10437,10 +9572,7 @@ async fn storage_trends_test(pool: PgPool) {
     let empty_trends = db::get_storage_trends(&pool, None, 7, None).await.unwrap();
     assert!(empty_trends.iter().all(|t| t.deduplicated_size.is_none()));
 
-    let agent = db::insert_agent(&pool, "strend-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "strend-host").await;
 
     insert_test_report(&pool, agent.id, repo.id).await;
 
@@ -10471,10 +9603,7 @@ async fn storage_trends_by_repo_test(pool: PgPool) {
     let empty = db::get_storage_trends_by_repo(&pool, 7).await.unwrap();
     assert_eq!(empty.len(), 0);
 
-    let agent = db::insert_agent(&pool, "strend-repo-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "strend-repo-host").await;
 
     insert_test_report(&pool, agent.id, repo.id).await;
 
@@ -10493,45 +9622,34 @@ async fn storage_trends_by_repo_test(pool: PgPool) {
 /// archives, which used to be compared against a single archive's per-archive original size.
 #[sqlx::test(migrations = "./migrations")]
 async fn storage_trends_dedup_never_exceeds_original(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "strend-invariant-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "strend-invariant-host").await;
     let now = Timestamp::now();
 
     for day in 0..5i64 {
-        db::insert_backup_report(
+        insert_report(
             &pool,
-            &InsertReportParams {
-                agent_id: agent.id,
-                repo_id: repo.id,
-                schedule_id: None,
+            InsertReportParams {
                 started_at: now
                     .checked_sub(shared::time::days(6i64.saturating_sub(day)))
                     .unwrap()
                     .checked_sub(shared::time::minutes(5))
                     .unwrap(),
-                finished_at: now
-                    .checked_sub(shared::time::days(6i64.saturating_sub(day)))
-                    .unwrap(),
-                status: shared::types::BackupStatus::Success,
                 original_size: 1_000,
                 compressed_size: 800,
                 deduplicated_size: 100,
                 repo_unique_csize: day.saturating_add(1).saturating_mul(750),
                 files_processed: 10,
                 duration_secs: 60,
-                error_message: None,
-                warnings: vec![],
-                borg_version: Some("1.4.0".to_string()),
-                matched: true,
                 archive_name: Some(format!("invariant-archive-{day}")),
-                borg_command: None,
-                run_id: None,
+                ..test_report_params(
+                    agent.id,
+                    repo.id,
+                    now.checked_sub(shared::time::days(6i64.saturating_sub(day)))
+                        .unwrap(),
+                )
             },
         )
-        .await
-        .unwrap();
+        .await;
     }
 
     for trend in db::get_storage_trends(&pool, None, 7, None).await.unwrap() {
@@ -10588,65 +9706,45 @@ async fn storage_trends_dedup_never_exceeds_original(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn archive_names_and_delete_test(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "archive-del-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "archive-del-host").await;
     let now = Timestamp::now();
 
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo.id,
-            schedule_id: None,
+        InsertReportParams {
             started_at: now.checked_sub(shared::time::minutes(10)).unwrap(),
-            finished_at: now.checked_sub(shared::time::minutes(5)).unwrap(),
-            status: shared::types::BackupStatus::Success,
-            original_size: 1_000_000,
-            compressed_size: 500_000,
-            deduplicated_size: 250_000,
             repo_unique_csize: 0,
             files_processed: 100,
-            duration_secs: 300,
-            error_message: None,
-            warnings: vec![],
             borg_version: None,
-            matched: true,
             archive_name: Some("archive-2026-01-01".to_string()),
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(
+                agent.id,
+                repo.id,
+                now.checked_sub(shared::time::minutes(5)).unwrap(),
+            )
         },
     )
-    .await
-    .unwrap();
+    .await;
 
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo.id,
-            schedule_id: None,
+        InsertReportParams {
             started_at: now.checked_sub(shared::time::minutes(20)).unwrap(),
-            finished_at: now.checked_sub(shared::time::minutes(15)).unwrap(),
-            status: shared::types::BackupStatus::Success,
             original_size: 2_000_000,
             compressed_size: 1_000_000,
             deduplicated_size: 500_000,
             repo_unique_csize: 0,
             files_processed: 200,
-            duration_secs: 300,
-            error_message: None,
-            warnings: vec![],
             borg_version: None,
-            matched: true,
             archive_name: Some("archive-2026-01-02".to_string()),
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(
+                agent.id,
+                repo.id,
+                now.checked_sub(shared::time::minutes(15)).unwrap(),
+            )
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     let names = db::list_archive_names_for_repo(&pool, repo.id)
         .await
@@ -10675,37 +9773,25 @@ async fn archive_names_and_delete_test(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn list_archive_names_needing_stats_filters_enriched(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "stats-needing-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "stats-needing-host").await;
     let now = Timestamp::now();
 
     let base = InsertReportParams {
-        agent_id: agent.id,
-        repo_id: repo.id,
-        schedule_id: None,
         started_at: now.checked_sub(shared::time::minutes(10)).unwrap(),
-        finished_at: now,
-        status: shared::types::BackupStatus::Success,
         original_size: 0,
         compressed_size: 0,
         deduplicated_size: 0,
         repo_unique_csize: 0,
         files_processed: 0,
         duration_secs: 0,
-        error_message: None,
-        warnings: vec![],
         borg_version: None,
-        matched: true,
         archive_name: Some("needs-stats".to_string()),
-        borg_command: None,
-        run_id: None,
+        ..test_report_params(agent.id, repo.id, now)
     };
     db::insert_backup_report(&pool, &base).await.unwrap();
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
+        InsertReportParams {
             started_at: now.checked_sub(shared::time::minutes(20)).unwrap(),
             original_size: 1_000,
             compressed_size: 500,
@@ -10715,11 +9801,10 @@ async fn list_archive_names_needing_stats_filters_enriched(pool: PgPool) {
             ..base.clone()
         },
     )
-    .await
-    .unwrap();
-    db::insert_backup_report(
+    .await;
+    insert_report(
         &pool,
-        &InsertReportParams {
+        InsertReportParams {
             started_at: now.checked_sub(shared::time::minutes(30)).unwrap(),
             original_size: 1_000,
             compressed_size: 500,
@@ -10729,8 +9814,7 @@ async fn list_archive_names_needing_stats_filters_enriched(pool: PgPool) {
             ..base.clone()
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     let needing = db::list_archive_names_needing_stats(&pool, repo.id)
         .await
@@ -10871,38 +9955,24 @@ async fn index_job_left_indexing_by_a_crash_is_claimed_again(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn delete_backup_reports_before_test(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "del-before-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "del-before-host").await;
     let now = Timestamp::now();
 
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo.id,
-            schedule_id: None,
+        InsertReportParams {
             started_at: now.checked_sub(shared::time::hours(2)).unwrap(),
-            finished_at: now.checked_sub(shared::time::hours(2)).unwrap(),
-            status: shared::types::BackupStatus::Success,
-            original_size: 1_000_000,
-            compressed_size: 500_000,
-            deduplicated_size: 250_000,
             repo_unique_csize: 0,
             files_processed: 100,
-            duration_secs: 300,
-            error_message: None,
-            warnings: vec![],
             borg_version: None,
-            matched: true,
-            archive_name: None,
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(
+                agent.id,
+                repo.id,
+                now.checked_sub(shared::time::hours(2)).unwrap(),
+            )
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     let cutoff = now.checked_sub(shared::time::hours(1)).unwrap();
     let deleted = db::delete_backup_reports_before(&pool, cutoff)
@@ -10921,41 +9991,29 @@ async fn delete_backup_reports_before_keeps_archive_rows(pool: PgPool) {
     // Imported/synced archives keep their original (old) borg start timestamp.
     // Age-based report retention must not delete them, or archives vanish from
     // the UI even though they still exist in borg.
-    let agent = db::insert_agent(&pool, "retain-archive-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "retain-archive-host").await;
     let old = Timestamp::now()
         .checked_sub(shared::time::days(365))
         .unwrap();
 
     let base = InsertReportParams {
-        agent_id: agent.id,
-        repo_id: repo.id,
-        schedule_id: None,
         started_at: old,
-        finished_at: old,
-        status: shared::types::BackupStatus::Success,
         original_size: 0,
         compressed_size: 0,
         deduplicated_size: 0,
         repo_unique_csize: 0,
         files_processed: 0,
         duration_secs: 0,
-        error_message: None,
-        warnings: vec![],
         borg_version: None,
-        matched: true,
         archive_name: Some("imported-archive-2025".to_string()),
-        borg_command: None,
-        run_id: None,
+        ..test_report_params(agent.id, repo.id, old)
     };
     db::insert_backup_report(&pool, &base).await.unwrap();
 
     // A pure run-history row with no archive should still be pruned.
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
+        InsertReportParams {
             started_at: old.checked_add(shared::time::seconds(1)).unwrap(),
             finished_at: old.checked_add(shared::time::seconds(1)).unwrap(),
             status: shared::types::BackupStatus::Failed,
@@ -10963,8 +10021,7 @@ async fn delete_backup_reports_before_keeps_archive_rows(pool: PgPool) {
             ..base.clone()
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     let cutoff = Timestamp::now().checked_sub(shared::time::days(7)).unwrap();
     let deleted = db::delete_backup_reports_before(&pool, cutoff)
@@ -10981,68 +10038,45 @@ async fn delete_backup_reports_before_keeps_archive_rows(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn delete_backup_reports_with_archive_before_test(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "del-arch-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "del-arch-host").await;
     let now = Timestamp::now();
     let old = now.checked_sub(shared::time::days(100)).unwrap();
 
     // Old archived report -- should be deleted
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo.id,
-            schedule_id: None,
+        InsertReportParams {
             started_at: old,
-            finished_at: old,
-            status: shared::types::BackupStatus::Success,
             original_size: 100,
             compressed_size: 50,
             deduplicated_size: 25,
             repo_unique_csize: 0,
             files_processed: 10,
             duration_secs: 60,
-            error_message: None,
-            warnings: vec![],
             borg_version: None,
-            matched: true,
             archive_name: Some("old-archive".to_string()),
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(agent.id, repo.id, old)
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     // Recent archived report -- must be kept
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo.id,
-            schedule_id: None,
+        InsertReportParams {
             started_at: now,
-            finished_at: now,
-            status: shared::types::BackupStatus::Success,
             original_size: 200,
             compressed_size: 100,
             deduplicated_size: 50,
             repo_unique_csize: 0,
             files_processed: 20,
             duration_secs: 120,
-            error_message: None,
-            warnings: vec![],
             borg_version: None,
-            matched: true,
             archive_name: Some("recent-archive".to_string()),
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(agent.id, repo.id, now)
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     let cutoff = now.checked_sub(shared::time::days(30)).unwrap();
     let deleted = db::delete_backup_reports_with_archive_before(&pool, cutoff)
@@ -11060,68 +10094,30 @@ async fn delete_backup_reports_with_archive_before_test(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn delete_backup_reports_with_archive_before_keeps_null_archive(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "del-arch-null-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "del-arch-null-host").await;
     let now = Timestamp::now();
     let old = now.checked_sub(shared::time::days(100)).unwrap();
 
     // Old report with NULL archive_name - not deleted by this function
-    db::insert_backup_report(
-        &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo.id,
-            schedule_id: None,
-            started_at: old,
-            finished_at: old,
-            status: shared::types::BackupStatus::Failed,
-            original_size: 0,
-            compressed_size: 0,
-            deduplicated_size: 0,
-            repo_unique_csize: 0,
-            files_processed: 0,
-            duration_secs: 0,
-            error_message: Some("error".to_string()),
-            warnings: vec![],
-            borg_version: None,
-            matched: true,
-            archive_name: None,
-            borg_command: None,
-            run_id: None,
-        },
-    )
-    .await
-    .unwrap();
+    insert_report(&pool, failed_report_params(agent.id, repo.id, old, "error")).await;
 
     // Old report with archive_name -- should be deleted
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo.id,
-            schedule_id: None,
+        InsertReportParams {
             started_at: old,
-            finished_at: old,
-            status: shared::types::BackupStatus::Success,
             original_size: 100,
             compressed_size: 50,
             deduplicated_size: 25,
             repo_unique_csize: 0,
             files_processed: 10,
             duration_secs: 60,
-            error_message: None,
-            warnings: vec![],
             borg_version: None,
-            matched: true,
             archive_name: Some("archived-report".to_string()),
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(agent.id, repo.id, old)
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     let cutoff = now.checked_sub(shared::time::days(30)).unwrap();
     let deleted = db::delete_backup_reports_with_archive_before(&pool, cutoff)
@@ -11140,38 +10136,29 @@ async fn delete_backup_reports_with_archive_before_keeps_null_archive(pool: PgPo
 
 #[sqlx::test(migrations = "./migrations")]
 async fn delete_backup_reports_with_archive_before_boundary_exact(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "arch-exact-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "arch-exact-host").await;
     let now = Timestamp::now();
 
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo.id,
-            schedule_id: None,
+        InsertReportParams {
             started_at: now.checked_sub(shared::time::days(30)).unwrap(),
-            finished_at: now.checked_sub(shared::time::days(30)).unwrap(),
-            status: shared::types::BackupStatus::Success,
             original_size: 100,
             compressed_size: 50,
             deduplicated_size: 25,
             repo_unique_csize: 0,
             files_processed: 10,
             duration_secs: 60,
-            error_message: None,
-            warnings: vec![],
             borg_version: None,
-            matched: true,
             archive_name: Some("exact-boundary-archive".to_string()),
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(
+                agent.id,
+                repo.id,
+                now.checked_sub(shared::time::days(30)).unwrap(),
+            )
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     let cutoff = now.checked_sub(shared::time::days(30)).unwrap();
     let deleted = db::delete_backup_reports_with_archive_before(&pool, cutoff)
@@ -11187,44 +10174,34 @@ async fn delete_backup_reports_with_archive_before_boundary_exact(pool: PgPool) 
 
 #[sqlx::test(migrations = "./migrations")]
 async fn delete_backup_reports_with_archive_before_one_sec_before(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "arch-1s-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "arch-1s-host").await;
     let now = Timestamp::now();
 
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo.id,
-            schedule_id: None,
+        InsertReportParams {
             started_at: now
                 .checked_sub(shared::time::days(30))
                 .and_then(|dt| dt.checked_sub(shared::time::seconds(1)))
                 .unwrap(),
-            finished_at: now
-                .checked_sub(shared::time::days(30))
-                .and_then(|dt| dt.checked_sub(shared::time::seconds(1)))
-                .unwrap(),
-            status: shared::types::BackupStatus::Success,
             original_size: 100,
             compressed_size: 50,
             deduplicated_size: 25,
             repo_unique_csize: 0,
             files_processed: 10,
             duration_secs: 60,
-            error_message: None,
-            warnings: vec![],
             borg_version: None,
-            matched: true,
             archive_name: Some("one-sec-before-archive".to_string()),
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(
+                agent.id,
+                repo.id,
+                now.checked_sub(shared::time::days(30))
+                    .and_then(|dt| dt.checked_sub(shared::time::seconds(1)))
+                    .unwrap(),
+            )
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     let cutoff = now.checked_sub(shared::time::days(30)).unwrap();
     let deleted = db::delete_backup_reports_with_archive_before(&pool, cutoff)
@@ -11243,38 +10220,19 @@ async fn delete_backup_reports_with_archive_before_one_sec_before(pool: PgPool) 
 
 #[sqlx::test(migrations = "./migrations")]
 async fn delete_backup_reports_before_boundary_exact(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "fail-exact-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "fail-exact-host").await;
     let now = Timestamp::now();
 
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo.id,
-            schedule_id: None,
-            started_at: now.checked_sub(shared::time::days(7)).unwrap(),
-            finished_at: now.checked_sub(shared::time::days(7)).unwrap(),
-            status: shared::types::BackupStatus::Failed,
-            original_size: 0,
-            compressed_size: 0,
-            deduplicated_size: 0,
-            repo_unique_csize: 0,
-            files_processed: 0,
-            duration_secs: 0,
-            error_message: Some("timeout".to_string()),
-            warnings: vec![],
-            borg_version: None,
-            matched: true,
-            archive_name: None,
-            borg_command: None,
-            run_id: None,
-        },
+        failed_report_params(
+            agent.id,
+            repo.id,
+            now.checked_sub(shared::time::days(7)).unwrap(),
+            "timeout",
+        ),
     )
-    .await
-    .unwrap();
+    .await;
 
     let cutoff = now.checked_sub(shared::time::days(7)).unwrap();
     let deleted = db::delete_backup_reports_before(&pool, cutoff)
@@ -11293,23 +10251,13 @@ async fn delete_backup_reports_before_boundary_exact(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn delete_backup_reports_before_one_sec_before(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "fail-1s-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "fail-1s-host").await;
     let now = Timestamp::now();
 
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo.id,
-            schedule_id: None,
+        InsertReportParams {
             started_at: now
-                .checked_sub(shared::time::days(7))
-                .and_then(|dt| dt.checked_sub(shared::time::seconds(1)))
-                .unwrap(),
-            finished_at: now
                 .checked_sub(shared::time::days(7))
                 .and_then(|dt| dt.checked_sub(shared::time::seconds(1)))
                 .unwrap(),
@@ -11321,16 +10269,17 @@ async fn delete_backup_reports_before_one_sec_before(pool: PgPool) {
             files_processed: 0,
             duration_secs: 0,
             error_message: Some("timeout".to_string()),
-            warnings: vec![],
             borg_version: None,
-            matched: true,
-            archive_name: None,
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(
+                agent.id,
+                repo.id,
+                now.checked_sub(shared::time::days(7))
+                    .and_then(|dt| dt.checked_sub(shared::time::seconds(1)))
+                    .unwrap(),
+            )
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     let cutoff = now.checked_sub(shared::time::days(7)).unwrap();
     let deleted = db::delete_backup_reports_before(&pool, cutoff)
@@ -11347,6 +10296,36 @@ async fn delete_backup_reports_before_one_sec_before(pool: PgPool) {
     assert_eq!(reports.len(), 0);
 }
 
+/// `base` and a copy of it a second later: two failures to clean up.
+#[cfg(test)]
+async fn insert_two_failures(pool: &PgPool, base: &InsertReportParams, now: Timestamp) {
+    db::insert_backup_report(pool, base).await.unwrap();
+    insert_report(
+        pool,
+        InsertReportParams {
+            started_at: now.checked_add(shared::time::seconds(1)).unwrap(),
+            finished_at: now.checked_add(shared::time::seconds(1)).unwrap(),
+            ..base.clone()
+        },
+    )
+    .await;
+}
+
+/// What cleaning up failed reports must leave: the success, and the failure
+/// that still links to an archive.
+#[cfg(test)]
+fn assert_success_and_archived_failure_survive(remaining: &[db::ReportRow]) {
+    assert_eq!(
+        remaining.len(),
+        2,
+        "the success and archived-failed reports must survive"
+    );
+    let mut remaining_statuses: Vec<String> =
+        remaining.iter().map(|r| r.status.to_string()).collect();
+    remaining_statuses.sort_unstable();
+    assert_eq!(remaining_statuses, vec!["failed", "success"]);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn delete_failed_backup_reports_for_agent_test(pool: PgPool) {
     let agent = db::insert_agent(&pool, "clean-failed-host", None, "hash", None, None)
@@ -11358,79 +10337,46 @@ async fn delete_failed_backup_reports_for_agent_test(pool: PgPool) {
     let repo = create_test_repo(&pool).await;
     let now = Timestamp::now();
 
-    let base = InsertReportParams {
-        agent_id: agent.id,
-        repo_id: repo.id,
-        schedule_id: None,
-        started_at: now,
-        finished_at: now,
-        status: shared::types::BackupStatus::Failed,
-        original_size: 0,
-        compressed_size: 0,
-        deduplicated_size: 0,
-        repo_unique_csize: 0,
-        files_processed: 0,
-        duration_secs: 0,
-        error_message: Some("connection refused".to_string()),
-        warnings: vec![],
-        borg_version: None,
-        matched: true,
-        archive_name: None,
-        borg_command: None,
-        run_id: None,
-    };
+    let base = failed_report_params(agent.id, repo.id, now, "connection refused");
 
     // Two failed reports for the target agent -- both should be deleted.
-    db::insert_backup_report(&pool, &base).await.unwrap();
-    db::insert_backup_report(
-        &pool,
-        &InsertReportParams {
-            started_at: now.checked_add(shared::time::seconds(1)).unwrap(),
-            finished_at: now.checked_add(shared::time::seconds(1)).unwrap(),
-            ..base.clone()
-        },
-    )
-    .await
-    .unwrap();
+    insert_two_failures(&pool, &base, now).await;
 
     // A successful report for the same agent must be kept.
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
+        InsertReportParams {
             status: shared::types::BackupStatus::Success,
             error_message: None,
             archive_name: Some("kept-archive".to_string()),
             ..base.clone()
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     // A failed report for a different agent must be untouched.
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
+        InsertReportParams {
             agent_id: other_agent.id,
             ..base.clone()
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     // A failed report that still carries an archive_name - e.g. borg create
     // succeeded but a later prune/compact/post-backup hook failed the run
     // overall - must be excluded from both the count and the delete, so
     // "clean up failed backups" can never discard the only report row
     // linking to a retained archive.
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
+        InsertReportParams {
             archive_name: Some("orphan-risk-archive".to_string()),
             ..base.clone()
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     assert_eq!(
         db::count_failed_backup_reports_for_agent(&pool, agent.id, None)
@@ -11456,15 +10402,7 @@ async fn delete_failed_backup_reports_for_agent_test(pool: PgPool) {
     let remaining = db::list_reports_for_agent(&pool, agent.id, None, 10, 0, None)
         .await
         .unwrap();
-    assert_eq!(
-        remaining.len(),
-        2,
-        "the success and archived-failed reports must survive"
-    );
-    let mut remaining_statuses: Vec<String> =
-        remaining.iter().map(|r| r.status.to_string()).collect();
-    remaining_statuses.sort_unstable();
-    assert_eq!(remaining_statuses, vec!["failed", "success"]);
+    assert_success_and_archived_failure_survive(&remaining);
 
     let other_remaining = db::list_reports_for_agent(&pool, other_agent.id, None, 10, 0, None)
         .await
@@ -11479,35 +10417,9 @@ async fn delete_failed_backup_reports_for_schedule_test(pool: PgPool) {
         &pool,
         repo.id,
         &ScheduleParams {
-            wake_override: ScheduleWakeOverride::HostDefault,
-            name: "other-schedule",
-            schedule_type: shared::types::ScheduleType::Backup,
             cron_expression: "0 4 * * *",
-            enabled: true,
-            canary_enabled: false,
-            vm_snapshot_enabled: false,
-            database_backup_enabled: false,
-            exclude_patterns_raw: "",
-            include_patterns_raw: "",
-            file_change_patterns_raw: "",
-            ignore_global_excludes: false,
-            keep_hourly: 24,
-            keep_daily: 7,
-            keep_weekly: 4,
-            keep_monthly: 6,
-            keep_yearly: 1,
-            compact_enabled: true,
             rate_limit_kbps: None,
-            pre_backup_commands: &[],
-            post_backup_commands: &[],
-            hook_timeout_seconds: 60,
-            missed_backup_threshold: 3,
-            catch_up_min_lead_minutes: 120,
-            on_failure: shared::types::OnFailure::Stop,
-            fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-            lvm_snapshot_percent: 10,
-            files_mode: shared::types::ScheduleFilesMode::Host,
-            run_host_commands: true,
+            ..test_schedule_params("other-schedule")
         },
         None,
     )
@@ -11516,82 +10428,52 @@ async fn delete_failed_backup_reports_for_schedule_test(pool: PgPool) {
     let now = Timestamp::now();
 
     let base = InsertReportParams {
-        agent_id: agent.id,
-        repo_id: repo.id,
         schedule_id: Some(schedule.id),
-        started_at: now,
-        finished_at: now,
-        status: shared::types::BackupStatus::Failed,
-        original_size: 0,
-        compressed_size: 0,
-        deduplicated_size: 0,
-        repo_unique_csize: 0,
-        files_processed: 0,
-        duration_secs: 0,
-        error_message: Some("connection refused".to_string()),
-        warnings: vec![],
-        borg_version: None,
-        matched: true,
-        archive_name: None,
-        borg_command: None,
-        run_id: None,
+        ..failed_report_params(agent.id, repo.id, now, "connection refused")
     };
 
     // Two failed reports for the target schedule -- both should be deleted.
-    db::insert_backup_report(&pool, &base).await.unwrap();
-    db::insert_backup_report(
-        &pool,
-        &InsertReportParams {
-            started_at: now.checked_add(shared::time::seconds(1)).unwrap(),
-            finished_at: now.checked_add(shared::time::seconds(1)).unwrap(),
-            ..base.clone()
-        },
-    )
-    .await
-    .unwrap();
+    insert_two_failures(&pool, &base, now).await;
 
     // A successful report for the same schedule must be kept.
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
+        InsertReportParams {
             status: shared::types::BackupStatus::Success,
             error_message: None,
             archive_name: Some("kept-archive".to_string()),
             ..base.clone()
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     // A failed report for a different schedule must be untouched. Needs its
     // own started_at: the upsert conflict target is (repo_id, agent_id,
     // started_at) for archive-less rows and does not include schedule_id, so
     // reusing `now` here would silently reassign the first failed report's
     // schedule_id instead of inserting a second row.
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
+        InsertReportParams {
             schedule_id: Some(other_schedule.id),
             started_at: now.checked_add(shared::time::seconds(2)).unwrap(),
             finished_at: now.checked_add(shared::time::seconds(2)).unwrap(),
             ..base.clone()
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     // A failed report that still carries an archive_name (create succeeded,
     // a later prune/compact/post-backup hook failed the run overall) must be
     // excluded from both the count and the delete.
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
+        InsertReportParams {
             archive_name: Some("orphan-risk-archive".to_string()),
             ..base.clone()
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     assert_eq!(
         db::count_failed_backup_reports_for_schedule(&pool, schedule.id)
@@ -11617,15 +10499,7 @@ async fn delete_failed_backup_reports_for_schedule_test(pool: PgPool) {
     let remaining = db::list_reports_for_schedule(&pool, schedule.id, 10, 0)
         .await
         .unwrap();
-    assert_eq!(
-        remaining.len(),
-        2,
-        "the success and archived-failed reports must survive"
-    );
-    let mut remaining_statuses: Vec<String> =
-        remaining.iter().map(|r| r.status.to_string()).collect();
-    remaining_statuses.sort_unstable();
-    assert_eq!(remaining_statuses, vec!["failed", "success"]);
+    assert_success_and_archived_failure_survive(&remaining);
 
     let other_remaining = db::list_reports_for_schedule(&pool, other_schedule.id, 10, 0)
         .await
@@ -11655,14 +10529,7 @@ async fn delete_system_events_before_keeps_recent(pool: PgPool) {
         "system event created after cutoff must not be deleted"
     );
 
-    let events = db::get_system_events(
-        &pool,
-        10,
-        AcknowledgedFilter::All,
-        db::SystemEventScope::default(),
-    )
-    .await
-    .unwrap();
+    let events = all_system_events(&pool).await;
     assert_eq!(events.len(), 1);
 }
 
@@ -11740,14 +10607,7 @@ async fn delete_system_events_before_deletes_old(pool: PgPool) {
         "system event must be deleted with future cutoff"
     );
 
-    let events = db::get_system_events(
-        &pool,
-        10,
-        AcknowledgedFilter::All,
-        db::SystemEventScope::default(),
-    )
-    .await
-    .unwrap();
+    let events = all_system_events(&pool).await;
     assert!(events.is_empty());
 }
 
@@ -11777,25 +10637,30 @@ fn compute_retention_fallbacks(
     )
 }
 
+/// [`compute_retention_fallbacks`] over the retention settings as stored.
+#[cfg(test)]
+async fn stored_retention_fallbacks(pool: &PgPool) -> (i64, i64, i64, i64) {
+    let legacy_raw = db::get_setting(pool, "retention_days").await.unwrap();
+    let report_raw = db::get_setting(pool, "report_retention_days")
+        .await
+        .unwrap();
+    let failed_raw = db::get_setting(pool, "failed_report_retention_days")
+        .await
+        .unwrap();
+    let event_raw = db::get_setting(pool, "system_event_retention_days")
+        .await
+        .unwrap();
+
+    compute_retention_fallbacks(legacy_raw, report_raw, failed_raw, event_raw)
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn retention_fallback_new_settings_unset_uses_legacy(pool: PgPool) {
     db::set_setting(&pool, "retention_days", "30")
         .await
         .unwrap();
 
-    let legacy_raw = db::get_setting(&pool, "retention_days").await.unwrap();
-    let report_raw = db::get_setting(&pool, "report_retention_days")
-        .await
-        .unwrap();
-    let failed_raw = db::get_setting(&pool, "failed_report_retention_days")
-        .await
-        .unwrap();
-    let event_raw = db::get_setting(&pool, "system_event_retention_days")
-        .await
-        .unwrap();
-
-    let (ret, report, failed, events) =
-        compute_retention_fallbacks(legacy_raw, report_raw, failed_raw, event_raw);
+    let (ret, report, failed, events) = stored_retention_fallbacks(&pool).await;
 
     assert_eq!(ret, 30);
     assert_eq!(
@@ -11827,19 +10692,7 @@ async fn retention_fallback_new_settings_take_precedence(pool: PgPool) {
         .await
         .unwrap();
 
-    let legacy_raw = db::get_setting(&pool, "retention_days").await.unwrap();
-    let report_raw = db::get_setting(&pool, "report_retention_days")
-        .await
-        .unwrap();
-    let failed_raw = db::get_setting(&pool, "failed_report_retention_days")
-        .await
-        .unwrap();
-    let event_raw = db::get_setting(&pool, "system_event_retention_days")
-        .await
-        .unwrap();
-
-    let (ret, report, failed, events) =
-        compute_retention_fallbacks(legacy_raw, report_raw, failed_raw, event_raw);
+    let (ret, report, failed, events) = stored_retention_fallbacks(&pool).await;
 
     assert_eq!(ret, 30);
     assert_eq!(report, 180, "explicit report_retention_days must be used");
@@ -11855,19 +10708,7 @@ async fn retention_fallback_new_settings_take_precedence(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn retention_fallback_nothing_set_uses_defaults(pool: PgPool) {
-    let legacy_raw = db::get_setting(&pool, "retention_days").await.unwrap();
-    let report_raw = db::get_setting(&pool, "report_retention_days")
-        .await
-        .unwrap();
-    let failed_raw = db::get_setting(&pool, "failed_report_retention_days")
-        .await
-        .unwrap();
-    let event_raw = db::get_setting(&pool, "system_event_retention_days")
-        .await
-        .unwrap();
-
-    let (ret, report, failed, events) =
-        compute_retention_fallbacks(legacy_raw, report_raw, failed_raw, event_raw);
+    let (ret, report, failed, events) = stored_retention_fallbacks(&pool).await;
 
     assert_eq!(ret, 7, "default retention_days must be 7");
     assert_eq!(
@@ -11896,19 +10737,7 @@ async fn retention_fallback_new_settings_without_legacy(pool: PgPool) {
         .await
         .unwrap();
 
-    let legacy_raw = db::get_setting(&pool, "retention_days").await.unwrap();
-    let report_raw = db::get_setting(&pool, "report_retention_days")
-        .await
-        .unwrap();
-    let failed_raw = db::get_setting(&pool, "failed_report_retention_days")
-        .await
-        .unwrap();
-    let event_raw = db::get_setting(&pool, "system_event_retention_days")
-        .await
-        .unwrap();
-
-    let (ret, report, failed, events) =
-        compute_retention_fallbacks(legacy_raw, report_raw, failed_raw, event_raw);
+    let (ret, report, failed, events) = stored_retention_fallbacks(&pool).await;
 
     assert_eq!(ret, 7, "default retention_days must be 7");
     assert_eq!(report, 100);
@@ -12024,20 +10853,7 @@ async fn audit_filter_by_action(pool: PgPool) {
     .await
     .unwrap();
 
-    let (items, total) = db::audit::list_audit_entries(
-        &pool,
-        &db::audit::AuditEntryFilters {
-            page: 1,
-            per_page: 50,
-            filter_user_id: None,
-            filter_action: Some("key_export"),
-            filter_target_type: None,
-            filter_from: None,
-            filter_to: None,
-        },
-    )
-    .await
-    .unwrap();
+    let (items, total) = audit_entries_with_action(&pool, "key_export").await;
 
     assert_eq!(total, 1);
     assert_eq!(items.first().unwrap().event, AuditEvent::KeyExport {});
@@ -12049,46 +10865,40 @@ async fn recovery_clears_stuck_importing_and_error(pool: PgPool) {
     // importing = true and an import_error are left in the DB.
     let repo = create_test_repo(&pool).await;
 
-    db::set_repo_importing(&pool, repo.id, true).await.unwrap();
-    db::set_repo_import_error(&pool, repo.id, Some("previous crash"))
-        .await
-        .unwrap();
-
-    let stats = db::get_repo_with_stats(&pool, repo.id).await.unwrap();
+    let stats = set_import_state(&pool, repo.id, true, Some("previous crash")).await;
     assert!(stats.importing);
     assert_eq!(stats.import_error.as_deref(), Some("previous crash"));
 
     // These are the exact DB calls the startup recovery task in main.rs makes
     // after sync_existing_archives completes (or fails).
-    db::set_repo_importing(&pool, repo.id, false).await.unwrap();
-    db::set_repo_import_error(&pool, repo.id, None)
-        .await
-        .unwrap();
-
-    let stats = db::get_repo_with_stats(&pool, repo.id).await.unwrap();
+    let stats = set_import_state(&pool, repo.id, false, None).await;
     assert!(!stats.importing);
     assert!(stats.import_error.is_none());
 }
 
-#[sqlx::test(migrations = "./migrations")]
-async fn cancel_backup_report_updates_started_row(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "cancel-host", None, "hash", None, None)
+/// Cancels the agent's running backup to the repository and lists the
+/// agent's reports afterwards.
+#[cfg(test)]
+async fn cancel_and_list_reports(pool: &PgPool, agent_id: i64, repo_id: i64) -> Vec<db::ReportRow> {
+    db::cancel_backup_report(pool, agent_id, repo_id)
         .await
         .unwrap();
-    let repo = create_test_repo(&pool).await;
+
+    db::list_reports_for_agent(pool, agent_id, None, 10, 0, None)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn cancel_backup_report_updates_started_row(pool: PgPool) {
+    let (agent, repo) = agent_and_test_repo(&pool, "cancel-host").await;
 
     let started_at = Timestamp::now();
     db::insert_backup_started(&pool, agent.id, repo.id, None, started_at, None, None)
         .await
         .unwrap();
 
-    db::cancel_backup_report(&pool, agent.id, repo.id)
-        .await
-        .unwrap();
-
-    let reports = db::list_reports_for_agent(&pool, agent.id, None, 10, 0, None)
-        .await
-        .unwrap();
+    let reports = cancel_and_list_reports(&pool, agent.id, repo.id).await;
     assert_eq!(reports.len(), 1);
     assert_eq!(
         reports.first().unwrap().status,
@@ -12098,46 +10908,24 @@ async fn cancel_backup_report_updates_started_row(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn cancel_backup_report_ignores_already_completed(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "cancel-done-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "cancel-done-host").await;
     let now = Timestamp::now();
 
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent.id,
-            repo_id: repo.id,
-            schedule_id: None,
-            started_at: now.checked_sub(shared::time::minutes(5)).unwrap(),
-            finished_at: now,
-            status: shared::types::BackupStatus::Success,
+        InsertReportParams {
             original_size: 0,
             compressed_size: 0,
             deduplicated_size: 0,
             repo_unique_csize: 0,
             files_processed: 0,
-            duration_secs: 300,
-            error_message: None,
-            warnings: vec![],
             borg_version: None,
-            matched: true,
-            archive_name: None,
-            borg_command: None,
-            run_id: None,
+            ..test_report_params(agent.id, repo.id, now)
         },
     )
-    .await
-    .unwrap();
+    .await;
 
-    db::cancel_backup_report(&pool, agent.id, repo.id)
-        .await
-        .unwrap();
-
-    let reports = db::list_reports_for_agent(&pool, agent.id, None, 10, 0, None)
-        .await
-        .unwrap();
+    let reports = cancel_and_list_reports(&pool, agent.id, repo.id).await;
     assert_eq!(reports.len(), 1);
     assert_eq!(
         reports.first().unwrap().status,
@@ -12212,14 +11000,10 @@ async fn run_id_update_scoped_to_agent(pool: PgPool) {
     );
 
     // Only agent_a sends BackupCompleted.
-    db::insert_backup_report(
+    insert_report(
         &pool,
-        &InsertReportParams {
-            agent_id: agent_a.id,
-            repo_id: repo.id,
-            schedule_id: None,
+        InsertReportParams {
             started_at: now,
-            finished_at: now.checked_add(shared::time::minutes(10)).unwrap(),
             status: shared::types::BackupStatus::Failed,
             original_size: 0,
             compressed_size: 0,
@@ -12228,16 +11012,16 @@ async fn run_id_update_scoped_to_agent(pool: PgPool) {
             files_processed: 0,
             duration_secs: 600,
             error_message: Some("lock wait timed out".to_string()),
-            warnings: vec![],
             borg_version: None,
-            matched: true,
-            archive_name: None,
-            borg_command: None,
             run_id: Some(run_id.to_string()),
+            ..test_report_params(
+                agent_a.id,
+                repo.id,
+                now.checked_add(shared::time::minutes(10)).unwrap(),
+            )
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     // agent_b's record must still be 'pending' - not bulk-failed by agent_a's report.
     let b_reports = db::list_reports_for_agent(&pool, agent_b.id, None, 10, 0, None)
@@ -12481,16 +11265,13 @@ async fn check_repo_permission_view_all_is_view_only(pool: PgPool) {
     let repo = db::insert_repo(
         &pool,
         &InsertRepoParams {
-            name: "view-all-repo",
             repo_path: "/backups/view-all",
             ssh_user: "user",
             ssh_host: "host.local",
-            ssh_port: 22,
             passphrase_encrypted: b"enc",
             compression: "none",
             encryption: "none",
-            owner_id: None,
-            sync_schedule: None,
+            ..test_repo_params("view-all-repo")
         },
     )
     .await
@@ -12580,14 +11361,7 @@ async fn validate_agent_repo_rejects_and_logs_security_event(pool: PgPool) {
     .await
     .unwrap();
 
-    let events = db::get_system_events(
-        &pool,
-        10,
-        AcknowledgedFilter::All,
-        db::SystemEventScope::default(),
-    )
-    .await
-    .unwrap();
+    let events = all_system_events(&pool).await;
     let security_events: Vec<_> = events
         .iter()
         .filter(|e| e.event_type == shared::types::SystemEventType::SecurityViolation)
@@ -13283,27 +12057,45 @@ async fn query_dir_returns_nothing_for_unknown_archives_and_directories(pool: Pg
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
-async fn deleting_an_archive_gcs_only_its_orphaned_directory_paths(pool: PgPool) {
-    let repo = create_test_repo(&pool).await;
+/// The test repository with `daily-1` and `daily-2` both indexing the
+/// same `shared` directory.
+#[cfg(test)]
+async fn repo_with_two_archives_sharing_a_dir(pool: &PgPool) -> RepoRow {
+    let repo = create_test_repo(pool).await;
+    for archive in ["daily-1", "daily-2"] {
+        seed_archive_dir(
+            pool,
+            repo.id,
+            archive,
+            "shared",
+            &[dir_entry("a", "-")],
+            2000,
+        )
+        .await;
+    }
+    repo
+}
+
+/// The test repository with one archive, `daily-1`, fully indexed.
+#[cfg(test)]
+async fn repo_with_one_indexed_archive(pool: &PgPool) -> RepoRow {
+    let repo = create_test_repo(pool).await;
     seed_archive_dir(
-        &pool,
+        pool,
         repo.id,
         "daily-1",
-        "shared",
+        "etc",
         &[dir_entry("a", "-")],
         2000,
     )
     .await;
-    seed_archive_dir(
-        &pool,
-        repo.id,
-        "daily-2",
-        "shared",
-        &[dir_entry("a", "-")],
-        2000,
-    )
-    .await;
+    mark_index_done(pool, repo.id, "daily-1", 4000, None).await;
+    repo
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn deleting_an_archive_gcs_only_its_orphaned_directory_paths(pool: PgPool) {
+    let repo = repo_with_two_archives_sharing_a_dir(&pool).await;
     seed_archive_dir(
         &pool,
         repo.id,
@@ -13336,25 +12128,7 @@ async fn deleting_an_archive_gcs_only_its_orphaned_directory_paths(pool: PgPool)
 
 #[sqlx::test(migrations = "./migrations")]
 async fn deleting_all_repo_archive_data_clears_the_content_index(pool: PgPool) {
-    let repo = create_test_repo(&pool).await;
-    seed_archive_dir(
-        &pool,
-        repo.id,
-        "daily-1",
-        "shared",
-        &[dir_entry("a", "-")],
-        2000,
-    )
-    .await;
-    seed_archive_dir(
-        &pool,
-        repo.id,
-        "daily-2",
-        "shared",
-        &[dir_entry("a", "-")],
-        2000,
-    )
-    .await;
+    let repo = repo_with_two_archives_sharing_a_dir(&pool).await;
 
     db::delete_all_repo_archive_data(&pool, repo.id)
         .await
@@ -13646,10 +12420,7 @@ async fn get_repo_by_id_includes_power_fields(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn run_events_list_in_chronological_order(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "run-events-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "run-events-host").await;
     let run_id = "test-run-123";
 
     db::run_events::insert_run_event(
@@ -13711,10 +12482,7 @@ async fn run_events_list_in_chronological_order(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn run_events_for_unrelated_run_id_are_not_returned(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "run-events-host-a", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "run-events-host-a").await;
     db::run_events::insert_run_event(
         &pool,
         "run-a",
@@ -13808,10 +12576,7 @@ async fn insert_test_run_event(pool: &PgPool, agent_id: i64, repo_id: i64, occur
 
 #[sqlx::test(migrations = "./migrations")]
 async fn delete_run_events_before_deletes_old(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "run-events-retention-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "run-events-retention-host").await;
     let old = Timestamp::now()
         .checked_sub(shared::time::days(120))
         .unwrap();
@@ -13828,10 +12593,7 @@ async fn delete_run_events_before_deletes_old(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn delete_run_events_before_keeps_recent(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "run-events-retention-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "run-events-retention-host").await;
     let before_insert = Timestamp::now();
     insert_test_run_event(&pool, agent.id, repo.id, before_insert).await;
 
@@ -13861,35 +12623,8 @@ async fn schedule_hook_commands_decode_legacy_bare_strings(pool: PgPool) {
         &pool,
         repo.id,
         &ScheduleParams {
-            wake_override: ScheduleWakeOverride::HostDefault,
-            name: "legacy-hook-commands",
-            schedule_type: shared::types::ScheduleType::Backup,
-            cron_expression: "0 3 * * *",
-            enabled: true,
-            canary_enabled: false,
-            vm_snapshot_enabled: false,
-            database_backup_enabled: false,
-            exclude_patterns_raw: "",
-            include_patterns_raw: "",
-            file_change_patterns_raw: "",
-            ignore_global_excludes: false,
-            keep_hourly: 24,
-            keep_daily: 7,
-            keep_weekly: 4,
-            keep_monthly: 6,
-            keep_yearly: 1,
-            compact_enabled: true,
             rate_limit_kbps: None,
-            pre_backup_commands: &[],
-            post_backup_commands: &[],
-            hook_timeout_seconds: 60,
-            missed_backup_threshold: 3,
-            catch_up_min_lead_minutes: 120,
-            on_failure: shared::types::OnFailure::Stop,
-            fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-            lvm_snapshot_percent: 10,
-            files_mode: shared::types::ScheduleFilesMode::Host,
-            run_host_commands: true,
+            ..test_schedule_params("legacy-hook-commands")
         },
         None,
     )
@@ -14332,34 +13067,8 @@ async fn schedule_insert_persists_the_wake_override(pool: PgPool) {
         repo.id,
         &ScheduleParams {
             wake_override: ScheduleWakeOverride::Enabled,
-            catch_up_min_lead_minutes: 120,
-            name: "wake-override-schedule",
-            schedule_type: shared::types::ScheduleType::Backup,
-            cron_expression: "0 3 * * *",
-            enabled: true,
-            canary_enabled: false,
-            vm_snapshot_enabled: false,
-            database_backup_enabled: false,
-            exclude_patterns_raw: "",
-            include_patterns_raw: "",
-            file_change_patterns_raw: "",
-            ignore_global_excludes: false,
-            keep_hourly: 24,
-            keep_daily: 7,
-            keep_weekly: 4,
-            keep_monthly: 6,
-            keep_yearly: 1,
-            compact_enabled: true,
             rate_limit_kbps: None,
-            pre_backup_commands: &[],
-            post_backup_commands: &[],
-            hook_timeout_seconds: 60,
-            missed_backup_threshold: 3,
-            on_failure: shared::types::OnFailure::Stop,
-            fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-            lvm_snapshot_percent: 10,
-            files_mode: shared::types::ScheduleFilesMode::Host,
-            run_host_commands: true,
+            ..test_schedule_params("wake-override-schedule")
         },
         None,
     )
@@ -14380,34 +13089,9 @@ async fn schedule_wake_override_defaults_to_the_host_and_round_trips_an_update(p
         schedule.id,
         &ScheduleParams {
             wake_override: ScheduleWakeOverride::Enabled,
-            catch_up_min_lead_minutes: 120,
-            name: &schedule.name,
-            schedule_type: shared::types::ScheduleType::Backup,
             cron_expression: &schedule.cron_expression,
-            enabled: true,
-            canary_enabled: false,
-            vm_snapshot_enabled: false,
-            database_backup_enabled: false,
-            exclude_patterns_raw: "",
-            include_patterns_raw: "",
-            file_change_patterns_raw: "",
-            ignore_global_excludes: false,
-            keep_hourly: 24,
-            keep_daily: 7,
-            keep_weekly: 4,
-            keep_monthly: 6,
-            keep_yearly: 1,
-            compact_enabled: true,
             rate_limit_kbps: None,
-            pre_backup_commands: &[],
-            post_backup_commands: &[],
-            hook_timeout_seconds: 60,
-            missed_backup_threshold: 3,
-            on_failure: shared::types::OnFailure::Stop,
-            fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-            lvm_snapshot_percent: 10,
-            files_mode: shared::types::ScheduleFilesMode::Host,
-            run_host_commands: true,
+            ..test_schedule_params(&schedule.name)
         },
     )
     .await
@@ -14551,16 +13235,9 @@ async fn repositories_on_one_hostname_share_one_repo_host(pool: PgPool) {
     let second = db::insert_repo(
         &pool,
         &InsertRepoParams {
-            name: "second-repo",
             repo_path: "/backups/second",
             ssh_user: "other-user",
-            ssh_host: "storage.local",
-            ssh_port: 22,
-            passphrase_encrypted: b"encrypted_data",
-            compression: "lz4",
-            encryption: "repokey",
-            owner_id: None,
-            sync_schedule: None,
+            ..test_repo_params("second-repo")
         },
     )
     .await
@@ -14585,16 +13262,9 @@ async fn repositories_on_one_hostname_share_one_repo_host(pool: PgPool) {
 async fn repos_by_host_groups_every_repository_under_its_host(pool: PgPool) {
     fn params<'a>(name: &'a str, ssh_host: &'a str) -> InsertRepoParams<'a> {
         InsertRepoParams {
-            name,
             repo_path: "/backups/grouped",
-            ssh_user: "backup",
             ssh_host,
-            ssh_port: 22,
-            passphrase_encrypted: b"encrypted_data",
-            compression: "lz4",
-            encryption: "repokey",
-            owner_id: None,
-            sync_schedule: None,
+            ..test_repo_params(name)
         }
     }
     let nas_b = db::insert_repo(&pool, &params("b-repo", "nas.local"))
@@ -14630,16 +13300,9 @@ async fn a_repository_cannot_use_another_port_on_a_known_host(pool: PgPool) {
     let err = db::insert_repo(
         &pool,
         &InsertRepoParams {
-            name: "wrong-port-repo",
             repo_path: "/backups/other",
-            ssh_user: "backup",
-            ssh_host: "storage.local",
             ssh_port: 2222,
-            passphrase_encrypted: b"encrypted_data",
-            compression: "lz4",
-            encryption: "repokey",
-            owner_id: None,
-            sync_schedule: None,
+            ..test_repo_params("wrong-port-repo")
         },
     )
     .await
@@ -14665,16 +13328,8 @@ async fn host_settings_apply_to_every_repository_on_it(pool: PgPool) {
     let second = db::insert_repo(
         &pool,
         &InsertRepoParams {
-            name: "sibling-repo",
             repo_path: "/backups/sibling",
-            ssh_user: "backup",
-            ssh_host: "storage.local",
-            ssh_port: 22,
-            passphrase_encrypted: b"encrypted_data",
-            compression: "lz4",
-            encryption: "repokey",
-            owner_id: None,
-            sync_schedule: None,
+            ..test_repo_params("sibling-repo")
         },
     )
     .await
@@ -14754,16 +13409,8 @@ async fn a_pinned_key_is_shared_by_every_repository_on_the_host(pool: PgPool) {
     let second = db::insert_repo(
         &pool,
         &InsertRepoParams {
-            name: "key-sibling",
             repo_path: "/backups/key-sibling",
-            ssh_user: "backup",
-            ssh_host: "storage.local",
-            ssh_port: 22,
-            passphrase_encrypted: b"encrypted_data",
-            compression: "lz4",
-            encryption: "repokey",
-            owner_id: None,
-            sync_schedule: None,
+            ..test_repo_params("key-sibling")
         },
     )
     .await
@@ -14879,16 +13526,9 @@ async fn renaming_a_repo_host_onto_another_quota_is_refused(pool: PgPool) {
 async fn a_new_repository_pins_its_hosts_first_key_and_never_replaces_it(pool: PgPool) {
     fn params(name: &str) -> InsertRepoParams<'_> {
         InsertRepoParams {
-            name,
             repo_path: "/backups/first-trust",
-            ssh_user: "backup",
             ssh_host: "fresh.local",
-            ssh_port: 22,
-            passphrase_encrypted: b"encrypted_data",
-            compression: "lz4",
-            encryption: "repokey",
-            owner_id: None,
-            sync_schedule: None,
+            ..test_repo_params(name)
         }
     }
 
@@ -14933,16 +13573,9 @@ async fn repo_host_names_are_unique_and_hosts_in_use_are_kept(pool: PgPool) {
     let other = db::insert_repo(
         &pool,
         &InsertRepoParams {
-            name: "other-host-repo",
             repo_path: "/backups/other",
-            ssh_user: "backup",
             ssh_host: "other.local",
-            ssh_port: 22,
-            passphrase_encrypted: b"encrypted_data",
-            compression: "lz4",
-            encryption: "repokey",
-            owner_id: None,
-            sync_schedule: None,
+            ..test_repo_params("other-host-repo")
         },
     )
     .await
@@ -14984,16 +13617,10 @@ async fn repo_catch_up_candidates_group_under_their_host(pool: PgPool) {
     let sibling = db::insert_repo(
         &pool,
         &InsertRepoParams {
-            name: "catch-up-sibling",
             repo_path: "/backups/catch-up-sibling",
-            ssh_user: "backup",
             ssh_host: &repo.ssh_host,
             ssh_port: repo.ssh_port,
-            passphrase_encrypted: b"encrypted_data",
-            compression: "lz4",
-            encryption: "repokey",
-            owner_id: None,
-            sync_schedule: None,
+            ..test_repo_params("catch-up-sibling")
         },
     )
     .await
@@ -15047,25 +13674,50 @@ async fn repo_catch_up_candidates_group_under_their_host(pool: PgPool) {
     );
 }
 
-/// When the repositories on one host split evenly between two pinned keys,
-/// the host keeps the key of the one written to most recently - the key known
-/// to work today - rather than that of whichever repository was added last.
-#[sqlx::test(migrations = false)]
-async fn the_repo_hosts_migration_breaks_a_key_tie_by_the_latest_write(pool: PgPool) {
+/// The schema migration that introduced repository hosts.
+#[cfg(test)]
+const REPO_HOSTS_MIGRATION: i64 = 20_260_926_120_000;
+
+/// A connection to a database migrated up to, but not including, the
+/// repository hosts migration, to write data from before it.
+#[cfg(test)]
+async fn migrated_to_just_before_repo_hosts(
+    pool: &PgPool,
+) -> sqlx::pool::PoolConnection<sqlx::Postgres> {
     use sqlx::migrate::Migrate;
 
-    const REPO_HOSTS_MIGRATION: i64 = 20_260_926_120_000;
-    let migrator = sqlx::migrate!("./migrations");
     let mut conn = pool.acquire().await.unwrap();
     conn.ensure_migrations_table(MIGRATIONS_TABLE)
         .await
         .unwrap();
-    for migration in migrator
+    for migration in sqlx::migrate!("./migrations")
         .iter()
         .filter(|m| m.version < REPO_HOSTS_MIGRATION && m.migration_type.is_up_migration())
     {
         conn.apply(MIGRATIONS_TABLE, migration).await.unwrap();
     }
+    conn
+}
+
+/// Runs the repository hosts migration and every one after it.
+#[cfg(test)]
+async fn finish_migrating_from_repo_hosts(mut conn: sqlx::pool::PoolConnection<sqlx::Postgres>) {
+    use sqlx::migrate::Migrate;
+
+    for migration in sqlx::migrate!("./migrations")
+        .iter()
+        .filter(|m| m.version >= REPO_HOSTS_MIGRATION && m.migration_type.is_up_migration())
+    {
+        conn.apply(MIGRATIONS_TABLE, migration).await.unwrap();
+    }
+}
+
+/// When the repositories on one host split evenly between two pinned keys,
+/// the host keeps the key of the one written to most recently - the key known
+/// to work today - rather than that of whichever repository was added last.
+#[sqlx::test(migrations = false)]
+async fn the_repo_hosts_migration_breaks_a_key_tie_by_the_latest_write(pool: PgPool) {
+    let mut conn = migrated_to_just_before_repo_hosts(&pool).await;
 
     sqlx::query(
         "INSERT INTO repos (name, repo_path, ssh_user, ssh_host, ssh_port, passphrase_encrypted, \
@@ -15085,13 +13737,7 @@ async fn the_repo_hosts_migration_breaks_a_key_tie_by_the_latest_write(pool: PgP
     .await
     .unwrap();
 
-    for migration in migrator
-        .iter()
-        .filter(|m| m.version >= REPO_HOSTS_MIGRATION && m.migration_type.is_up_migration())
-    {
-        conn.apply(MIGRATIONS_TABLE, migration).await.unwrap();
-    }
-    drop(conn);
+    finish_migrating_from_repo_hosts(conn).await;
 
     let host = db::repo_hosts::find_repo_host_by_name(&pool, "tie")
         .await
@@ -15107,20 +13753,7 @@ async fn the_repo_hosts_migration_breaks_a_key_tie_by_the_latest_write(pool: PgP
 /// everything it had to decide is written to the Activity Log.
 #[sqlx::test(migrations = false)]
 async fn the_repo_hosts_migration_groups_aliases_and_logs_what_it_decided(pool: PgPool) {
-    use sqlx::migrate::Migrate;
-
-    const REPO_HOSTS_MIGRATION: i64 = 20_260_926_120_000;
-    let migrator = sqlx::migrate!("./migrations");
-    let mut conn = pool.acquire().await.unwrap();
-    conn.ensure_migrations_table(MIGRATIONS_TABLE)
-        .await
-        .unwrap();
-    for migration in migrator
-        .iter()
-        .filter(|m| m.version < REPO_HOSTS_MIGRATION && m.migration_type.is_up_migration())
-    {
-        conn.apply(MIGRATIONS_TABLE, migration).await.unwrap();
-    }
+    let mut conn = migrated_to_just_before_repo_hosts(&pool).await;
 
     sqlx::query(
         "INSERT INTO repos (name, repo_path, ssh_user, ssh_host, ssh_port, passphrase_encrypted, \
@@ -15143,13 +13776,7 @@ async fn the_repo_hosts_migration_groups_aliases_and_logs_what_it_decided(pool: 
         .await
         .unwrap();
 
-    for migration in migrator
-        .iter()
-        .filter(|m| m.version >= REPO_HOSTS_MIGRATION && m.migration_type.is_up_migration())
-    {
-        conn.apply(MIGRATIONS_TABLE, migration).await.unwrap();
-    }
-    drop(conn);
+    finish_migrating_from_repo_hosts(conn).await;
 
     let hosts = db::repo_hosts::list_repo_hosts(&pool).await.unwrap();
     let names: Vec<&str> = hosts.iter().map(|h| h.host.ssh_host.as_str()).collect();
@@ -15536,19 +14163,30 @@ async fn a_dependency_catch_up_survives_retries_and_ends_on_a_report(pool: PgPoo
     );
 }
 
-#[sqlx::test(migrations = "./migrations")]
-async fn recording_a_probe_covers_every_target_waiting_on_that_dependency(pool: PgPool) {
-    let (agent, _, schedule) = create_test_schedule(&pool).await;
-    let nas = create_test_dependency(&pool, "nas-media", None).await;
+/// The schedule's backup of the agent starts waiting on the dependency now.
+#[cfg(test)]
+async fn mark_dependency_wait_now(
+    pool: &PgPool,
+    schedule_id: i64,
+    agent_id: i64,
+    dependency_id: i64,
+) {
     db::dependency_catch_ups::mark_dependency_catch_up(
-        &pool,
-        schedule.id,
-        agent.id,
-        nas.id,
+        pool,
+        schedule_id,
+        agent_id,
+        dependency_id,
         Timestamp::now(),
     )
     .await
     .unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn recording_a_probe_covers_every_target_waiting_on_that_dependency(pool: PgPool) {
+    let (agent, _, schedule) = create_test_schedule(&pool).await;
+    let nas = create_test_dependency(&pool, "nas-media", None).await;
+    mark_dependency_wait_now(&pool, schedule.id, agent.id, nas.id).await;
     let at = Timestamp::now().trunc_subsecs(0);
     db::dependency_catch_ups::record_dependency_catch_up_probe(&pool, nas.id, at)
         .await
@@ -15578,15 +14216,7 @@ async fn marking_a_dependency_always_online_drops_its_catch_ups(pool: PgPool) {
         .unwrap();
     assert!(saved.intermittent);
     assert_eq!(saved.catch_up_give_up_minutes, 1440);
-    db::dependency_catch_ups::mark_dependency_catch_up(
-        &pool,
-        schedule.id,
-        agent.id,
-        nas.id,
-        Timestamp::now(),
-    )
-    .await
-    .unwrap();
+    mark_dependency_wait_now(&pool, schedule.id, agent.id, nas.id).await;
 
     machine_settings::update_dependency_host_availability(
         &pool,
@@ -15656,15 +14286,7 @@ async fn deleting_a_dependency_frees_its_schedules_and_waits(pool: PgPool) {
     db::dependency_hosts::replace_schedule_dependencies(&pool, schedule.id, &[(agent.id, nas.id)])
         .await
         .unwrap();
-    db::dependency_catch_ups::mark_dependency_catch_up(
-        &pool,
-        schedule.id,
-        agent.id,
-        nas.id,
-        Timestamp::now(),
-    )
-    .await
-    .unwrap();
+    mark_dependency_wait_now(&pool, schedule.id, agent.id, nas.id).await;
 
     db::dependency_hosts::delete_dependency_host(&pool, nas.id)
         .await
@@ -15952,17 +14574,7 @@ async fn eviction_releases_the_repo_lock_between_batches(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn index_eviction_is_off_until_a_retention_is_configured(pool: PgPool) {
-    let repo = create_test_repo(&pool).await;
-    seed_archive_dir(
-        &pool,
-        repo.id,
-        "daily-1",
-        "etc",
-        &[dir_entry("a", "-")],
-        2000,
-    )
-    .await;
-    mark_index_done(&pool, repo.id, "daily-1", 4000, None).await;
+    repo_with_one_indexed_archive(&pool).await;
     let repo_lock = server::RepoLock::default();
     let run = || server::archive_index::eviction::run_index_eviction(&pool, &repo_lock);
 
@@ -15992,10 +14604,7 @@ struct CapturedLogs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 #[cfg(test)]
 impl std::io::Write for CapturedLogs {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend_from_slice(buf);
+        self.buffer().extend_from_slice(buf);
         Ok(buf.len())
     }
 
@@ -16006,14 +14615,14 @@ impl std::io::Write for CapturedLogs {
 
 #[cfg(test)]
 impl CapturedLogs {
+    fn buffer(&self) -> std::sync::MutexGuard<'_, Vec<u8>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn text(&self) -> String {
-        String::from_utf8_lossy(
-            &self
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
-        .into_owned()
+        String::from_utf8_lossy(&self.buffer()).into_owned()
     }
 }
 
@@ -16022,17 +14631,7 @@ impl CapturedLogs {
 /// log rather than silently.
 #[sqlx::test(migrations = "./migrations")]
 async fn an_out_of_range_index_retention_is_logged_and_keeps_every_index(pool: PgPool) {
-    let repo = create_test_repo(&pool).await;
-    seed_archive_dir(
-        &pool,
-        repo.id,
-        "daily-1",
-        "etc",
-        &[dir_entry("a", "-")],
-        2000,
-    )
-    .await;
-    mark_index_done(&pool, repo.id, "daily-1", 4000, None).await;
+    repo_with_one_indexed_archive(&pool).await;
     let repo_lock = server::RepoLock::default();
 
     for value in ["4294967296", "-5"] {
@@ -16220,10 +14819,7 @@ async fn restore_status(pool: &PgPool, id: uuid::Uuid) -> shared::types::Restore
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_recorded_restore_is_pending_with_its_request(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "restore-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "restore-host").await;
 
     let id = insert_test_restore(&pool, agent.id, repo.id).await;
 
@@ -16257,10 +14853,7 @@ async fn a_recorded_restore_is_pending_with_its_request(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_restore_is_claimed_only_once(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "claim-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "claim-host").await;
     let id = insert_test_restore(&pool, agent.id, repo.id).await;
 
     let claimed = db::restore_runs::claim_restore_run(&pool, id, Some("instance-a"))
@@ -16294,10 +14887,7 @@ async fn a_restore_is_claimed_only_once(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_restore_that_could_not_be_sent_waits_again(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "resend-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "resend-host").await;
     let id = insert_test_restore(&pool, agent.id, repo.id).await;
     db::restore_runs::claim_restore_run(&pool, id, Some("instance-a"))
         .await
@@ -16336,10 +14926,7 @@ fn test_database_restore() -> shared::database::DatabaseRestore {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_database_restore_is_recorded_and_claimed_with_its_dump(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "database-restore-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "database-restore-host").await;
     let restore = test_database_restore();
 
     let id = db::restore_runs::insert_database_restore_run(
@@ -16399,10 +14986,7 @@ async fn a_database_restore_is_recorded_and_claimed_with_its_dump(pool: PgPool) 
 /// restore, never both and never neither.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_restore_is_files_or_a_database_but_not_both(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "restore-kind-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "restore-kind-host").await;
     let id = insert_test_restore(&pool, agent.id, repo.id).await;
     let database = serde_json::to_value(test_database_restore()).unwrap();
 
@@ -16490,10 +15074,7 @@ async fn a_restore_is_finished_only_by_its_agent_and_only_once(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_failed_restore_keeps_its_reason(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "fail-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "fail-host").await;
     let id = insert_test_restore(&pool, agent.id, repo.id).await;
     db::restore_runs::claim_restore_run(&pool, id, None)
         .await
@@ -16525,10 +15106,7 @@ async fn a_failed_restore_keeps_its_reason(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn only_restores_handed_to_another_instance_are_lost(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "lost-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "lost-host").await;
     let earlier = insert_test_restore(&pool, agent.id, repo.id).await;
     let current = insert_test_restore(&pool, agent.id, repo.id).await;
     let waiting = insert_test_restore(&pool, agent.id, repo.id).await;
@@ -16568,10 +15146,7 @@ async fn only_restores_handed_to_another_instance_are_lost(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn an_agent_naming_no_instance_loses_every_running_restore(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "old-agent-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "old-agent-host").await;
     let id = insert_test_restore(&pool, agent.id, repo.id).await;
     db::restore_runs::claim_restore_run(&pool, id, None)
         .await
@@ -16586,10 +15161,7 @@ async fn an_agent_naming_no_instance_loses_every_running_restore(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn only_a_waiting_restore_can_be_cancelled(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "cancel-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "cancel-host").await;
     let waiting = insert_test_restore(&pool, agent.id, repo.id).await;
     let running = insert_test_restore(&pool, agent.id, repo.id).await;
     db::restore_runs::claim_restore_run(&pool, running, None)
@@ -16618,10 +15190,7 @@ async fn only_a_waiting_restore_can_be_cancelled(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn restores_are_listed_newest_first(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "list-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "list-host").await;
     let first = insert_test_restore(&pool, agent.id, repo.id).await;
     sqlx::query!(
         "UPDATE restore_runs SET created_at = NOW() - INTERVAL '1 hour' WHERE id = $1",
@@ -17130,15 +15699,7 @@ async fn a_schedule_that_waits_for_a_dependency_keeps_its_catch_up(pool: PgPool)
 
     let (agent, _, schedule) = create_test_schedule(&pool).await;
     let nas = create_test_dependency(&pool, "nas-media", None).await;
-    db::dependency_catch_ups::mark_dependency_catch_up(
-        &pool,
-        schedule.id,
-        agent.id,
-        nas.id,
-        Timestamp::now(),
-    )
-    .await
-    .unwrap();
+    mark_dependency_wait_now(&pool, schedule.id, agent.id, nas.id).await;
     db::machines::replace_schedule_machine_wake(
         &pool,
         schedule.id,
@@ -17306,15 +15867,7 @@ async fn every_dependency_link_and_wait_is_listed_at_once(pool: PgPool) {
             .unwrap(),
         Vec::<DependencyLink>::new()
     );
-    db::dependency_catch_ups::mark_dependency_catch_up(
-        &pool,
-        schedule.id,
-        agent.id,
-        by_host.id,
-        Timestamp::now(),
-    )
-    .await
-    .unwrap();
+    mark_dependency_wait_now(&pool, schedule.id, agent.id, by_host.id).await;
     assert_eq!(
         db::dependency_hosts::list_all_dependency_waits(&pool)
             .await
@@ -18129,32 +16682,22 @@ async fn archives_for_an_agent_include_the_hosts_its_patterns_claim(pool: PgPool
         (claimed.id, "db-01-archive"),
         (unrelated.id, "mail-01-archive"),
     ] {
-        db::insert_backup_report(
+        insert_report(
             &pool,
-            &InsertReportParams {
-                agent_id,
-                repo_id: repo.id,
-                schedule_id: None,
+            InsertReportParams {
                 started_at: Timestamp::now(),
-                finished_at: Timestamp::now(),
-                status: shared::types::BackupStatus::Success,
                 original_size: 0,
                 compressed_size: 0,
                 deduplicated_size: 0,
                 repo_unique_csize: 0,
                 files_processed: 0,
                 duration_secs: 0,
-                error_message: None,
-                warnings: vec![],
                 borg_version: None,
-                matched: true,
                 archive_name: Some(archive_name.to_string()),
-                borg_command: None,
-                run_id: None,
+                ..test_report_params(agent_id, repo.id, Timestamp::now())
             },
         )
-        .await
-        .unwrap();
+        .await;
     }
 
     let archives = db::get_archives_for_agent_with_patterns(&pool, owner.id)
@@ -18172,10 +16715,7 @@ async fn archives_for_an_agent_include_the_hosts_its_patterns_claim(pool: PgPool
 
 #[sqlx::test(migrations = "./migrations")]
 async fn archives_for_an_agent_without_patterns_are_its_own(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "no-patterns-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "no-patterns-host").await;
     insert_test_report(&pool, agent.id, repo.id).await;
 
     let archives = db::get_archives_for_agent_with_patterns(&pool, agent.id)
@@ -18347,10 +16887,7 @@ async fn a_schedule_run_that_cannot_be_recorded_is_not_advanced(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn cancelling_all_active_backups_leaves_finished_ones(pool: PgPool) {
-    let agent = db::insert_agent(&pool, "cancel-all-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    let repo = create_test_repo(&pool).await;
+    let (agent, repo) = agent_and_test_repo(&pool, "cancel-all-host").await;
     let finished_on = db::insert_agent(&pool, "cancel-all-done", None, "hash", None, None)
         .await
         .unwrap();

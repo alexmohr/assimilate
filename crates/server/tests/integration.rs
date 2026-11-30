@@ -14179,7 +14179,8 @@ async fn test_a_repo_host_that_is_also_a_dependency_is_one_machine_of_the_schedu
 
 /// A schedule's own choice for each machine it needs: refused for a machine it
 /// does not need, twice for one machine, or to wait for an agent; once set,
-/// the machine names the schedule among those that override it.
+/// the machine names the schedule among those that override it. The viewer
+/// may read the repository, which is what lets them see its host's machine.
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_schedule_machine_choices_are_validated_and_listed_on_the_machine() {
@@ -14190,6 +14191,7 @@ async fn test_schedule_machine_choices_are_validated_and_listed_on_the_machine()
         .await
         .unwrap();
     let repo_id = insert_test_repo(&pool, "choice-repo").await;
+    grant_repo_view(&pool, "integration-viewer", repo_id).await;
     let schedule_id = insert_test_schedule(&pool, agent.id, repo_id).await;
     let repo_host_id = repo_host_id_of(&pool, repo_id).await;
     let agent_machine = agent.machine_id;

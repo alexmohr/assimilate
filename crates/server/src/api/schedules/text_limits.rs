@@ -38,8 +38,8 @@ macro_rules! schedule_text_fields_from {
                 Self {
                     name: req.name.as_deref(),
                     cron_expression: &req.cron_expression,
-                    exclude_patterns_raw: req.exclude_patterns_raw.as_deref(),
-                    include_patterns_raw: req.include_patterns_raw.as_deref(),
+                    exclude_patterns_raw: req.settings.exclude_patterns_raw.as_deref(),
+                    include_patterns_raw: req.settings.include_patterns_raw.as_deref(),
                     file_change_patterns_raw: req.file_change_patterns_raw.as_deref(),
                     backup_sources: req.backup_sources.as_deref(),
                     backup_sources_per_agent: req.backup_sources_per_agent.as_deref(),

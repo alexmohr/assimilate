@@ -5,11 +5,14 @@ import type {
   OnFailure,
   ScheduleResponse,
   ScheduleType as GeneratedScheduleType,
+  ScheduleViewResponse,
 } from './generated'
 
 export type ScheduleType = GeneratedScheduleType
 export type ScheduleFailureAction = OnFailure
 export type ScheduleRow = ScheduleResponse
+/** A schedule as the schedule endpoints serve it, with its cron expression's status. */
+export type ScheduleView = ScheduleViewResponse
 
 /**
  * One repository a schedule writes into, resolved to its name.

@@ -477,6 +477,38 @@ pub enum ScheduleWakeOverride {
     Disabled,
 }
 
+/// Whether a schedule's saved cron expression can still be evaluated.
+///
+/// The parser has grown stricter over time, so a schedule saved under an
+/// older version can hold an expression the scheduler now refuses. Such a
+/// schedule never comes due again until its expression is corrected, which is
+/// why the API reports it instead of leaving only a server log line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[ts(export)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum CronStatus {
+    /// The expression parses and the scheduler can work out its next run.
+    Valid,
+    /// The expression no longer parses, so the schedule never runs.
+    Invalid {
+        /// The parser's explanation, to show next to the expression.
+        reason: String,
+    },
+}
+
+/// A schedule as the schedule endpoints serve it: the schedule itself, plus
+/// whether its saved cron expression still parses.
+#[derive(Debug, Clone, Serialize, TS, ToSchema)]
+#[ts(export)]
+pub struct ScheduleViewResponse {
+    /// The schedule as stored.
+    #[serde(flatten)]
+    pub schedule: crate::responses::ScheduleResponse,
+    /// Whether `cron_expression` still parses, and the parser's reason when it
+    /// does not.
+    pub cron_status: CronStatus,
+}
+
 /// Where a backup schedule's files come from.
 ///
 /// A host defines its own file set under Sources > Files: paths, excludes,

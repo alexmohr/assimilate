@@ -30,6 +30,7 @@ function input(overrides: Partial<ScheduleRowHealthInput> = {}): ScheduleRowHeal
     enabled: true,
     disabledLabel: 'Enabled',
     autoDisabled: false,
+    cronError: null,
     running: false,
     entries: [entry()],
     overdueTitle: 'web-01 — last backup: Nov 1',
@@ -229,5 +230,17 @@ describe('scheduleRowHealth runIssue', () => {
       scheduleRowHealth(input({ enabled: false, disabledLabel: 'Disabled', entries: failed }))
         .runIssue,
     ).toBeUndefined()
+  })
+
+  it('reads Invalid cron for an expression that no longer parses, even when disabled', () => {
+    const cronError = 'invalid cron expression: bare L in day-of-week'
+    for (const overrides of [{}, { enabled: false, disabledLabel: 'Disabled' }]) {
+      expect(scheduleRowHealth(input({ ...overrides, cronError }))).toEqual({
+        label: 'Invalid cron',
+        tone: 'danger',
+        title: cronError,
+        problem: true,
+      })
+    }
   })
 })

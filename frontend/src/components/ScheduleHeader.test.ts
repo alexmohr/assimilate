@@ -5,14 +5,15 @@ import { describe, expect, it } from 'vitest'
 import { renderWithPlugins } from '../test-utils'
 import { clickMenuItemStartingWith, menuLabels, openMenu } from '../test-utils/overflowMenu'
 import ScheduleHeader from './ScheduleHeader.vue'
-import type { ScheduleRow } from '../types/schedule'
+import type { ScheduleView } from '../types/schedule'
 
 const SCHEDULE = {
   id: 1,
   name: 'Nightly production backup',
   schedule_type: 'backup',
   enabled: true,
-} as unknown as ScheduleRow
+  cron_status: { status: 'valid' },
+} as unknown as ScheduleView
 
 function mount(
   scheduleOverrides: Record<string, unknown> = {},
@@ -144,5 +145,13 @@ describe('ScheduleHeader', () => {
   it('shows no waiting badge when nothing waits', () => {
     expect(mount({}, { dependencyWait: null }).text()).not.toContain('Waiting for')
     expect(mount().text()).not.toContain('Waiting for')
+  })
+
+  it('flags a saved cron expression that no longer parses, with the reason on hover', () => {
+    const reason = 'invalid cron expression: day-of-week field contains a month name'
+    const badge = mount({ cron_status: { status: 'invalid', reason } }).find('.badge--danger')
+    expect(badge.text()).toContain('Invalid cron expression')
+    expect(badge.attributes('title')).toBe(reason)
+    expect(mount().find('.badge--danger').exists()).toBe(false)
   })
 })

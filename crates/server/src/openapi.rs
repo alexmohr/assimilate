@@ -34,7 +34,10 @@ use crate::{
         permissions::UpsertPermissionRequest,
         quota::UpsertQuotaRequest,
         repos::{CreateRepoRequest, InitRepoRequest, UpdateRepoRequest},
-        schedules::{CreateScheduleRequest, RunScheduleRequest, UpdateScheduleRequest},
+        schedules::{
+            CreateScheduleRequest, RunScheduleRequest, ScheduleSettingsRequest,
+            UpdateScheduleRequest,
+        },
         search::{SearchEntry, SearchResponse},
         server_quotas::UpsertServerQuotaRequest,
         system::{
@@ -321,8 +324,11 @@ use crate::{
         shared::responses::DeployJobState,
         CreateScheduleRequest,
         UpdateScheduleRequest,
+        ScheduleSettingsRequest,
         RunScheduleRequest,
         ScheduleRow,
+        crate::api::schedules::ScheduleView,
+        shared::types::CronStatus,
         ScheduleTargetRow,
         DryRunRequest,
         DryRunFileEntry,

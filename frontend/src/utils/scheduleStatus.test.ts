@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import { describe, expect, it } from 'vitest'
-import { scheduleDisabledLabel } from './scheduleStatus'
+import { scheduleCronError, scheduleDisabledLabel } from './scheduleStatus'
 
 describe('scheduleDisabledLabel', () => {
   it('renders an enabled schedule as Enabled regardless of stale failure fields', () => {
@@ -43,5 +43,19 @@ describe('scheduleDisabledLabel', () => {
         consecutive_failures: 0,
       }),
     ).toBe('Disabled')
+  })
+})
+
+describe('scheduleCronError', () => {
+  it('is null for an expression that parses', () => {
+    expect(scheduleCronError({ cron_status: { status: 'valid' } })).toBeNull()
+  })
+
+  it('gives the parser reason for one that no longer does', () => {
+    expect(
+      scheduleCronError({
+        cron_status: { status: 'invalid', reason: 'month name in day-of-week' },
+      }),
+    ).toBe('month name in day-of-week')
   })
 })

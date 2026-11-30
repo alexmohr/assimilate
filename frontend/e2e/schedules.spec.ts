@@ -1190,6 +1190,25 @@ test.describe('Schedules management', () => {
     await expect(row.locator('.sched-next')).toHaveText('Disabled')
   })
 
+  test('a saved cron expression that no longer parses shows as Invalid cron', async ({ page }) => {
+    // Seeded by seed-demo.sh with '0 0 * * jan', which an older parser saved
+    // and ran on Mondays; it is disabled, so it sits in the folded Disabled group.
+    await loginAsAdmin(page)
+    await page.goto('/schedules')
+    await page.waitForLoadState('networkidle')
+    const id = await scheduleIdByName(page, 'Stale cron demo')
+
+    await openDisabledGroup(page)
+    const card = scheduleRow(page, id)
+    await expect(healthChip(card)).toHaveText('Invalid cron')
+
+    await card.click()
+    await expect(page).toHaveURL(new RegExp(`/schedules/${id}$`))
+    const badge = page.locator('.detail-header .badge--danger')
+    await expect(badge).toHaveText('Invalid cron expression')
+    await expect(badge).toHaveAttribute('title', /invalid cron expression/)
+  })
+
   test('a schedule auto-disabled by a local/config error (not an unreachable agent) shows the error variant', async ({
     page,
   }) => {

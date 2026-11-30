@@ -2,7 +2,12 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import { apiClient } from './client'
-import type { ScheduleFailureAction, ScheduleRow, ScheduleType } from '../types/schedule'
+import type {
+  ScheduleFailureAction,
+  ScheduleRow,
+  ScheduleType,
+  ScheduleView,
+} from '../types/schedule'
 import type {
   CronPreviewResponse,
   DeleteFailedReportsResponse,
@@ -124,28 +129,28 @@ export async function previewCron(cronExpression: string): Promise<CronPreviewRe
   return response.data
 }
 
-export async function listSchedules(options?: { timeout?: number }): Promise<ScheduleRow[]> {
-  const response = await apiClient.get<ScheduleRow[]>('/schedules', {
+export async function listSchedules(options?: { timeout?: number }): Promise<ScheduleView[]> {
+  const response = await apiClient.get<ScheduleView[]>('/schedules', {
     timeout: options?.timeout,
   })
   return response.data
 }
 
-export async function getSchedule(id: number | string): Promise<ScheduleRow> {
-  const response = await apiClient.get<ScheduleRow>(`/schedules/${id}`)
+export async function getSchedule(id: number | string): Promise<ScheduleView> {
+  const response = await apiClient.get<ScheduleView>(`/schedules/${id}`)
   return response.data
 }
 
-export async function createSchedule(data: CreateScheduleRequest): Promise<ScheduleRow> {
-  const response = await apiClient.post<ScheduleRow>('/schedules', data)
+export async function createSchedule(data: CreateScheduleRequest): Promise<ScheduleView> {
+  const response = await apiClient.post<ScheduleView>('/schedules', data)
   return response.data
 }
 
 export async function updateSchedule(
   id: number | string,
   data: UpdateScheduleRequest,
-): Promise<ScheduleRow> {
-  const response = await apiClient.put<ScheduleRow>(`/schedules/${id}`, data)
+): Promise<ScheduleView> {
+  const response = await apiClient.put<ScheduleView>(`/schedules/${id}`, data)
   return response.data
 }
 

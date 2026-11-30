@@ -54,6 +54,19 @@ fn split_source(root: &Path) -> Result<(PathBuf, Vec<OsString>), LiveReadRefusal
         .ok_or(LiveReadRefusal::NotRegularFile)
 }
 
+/// Runs a platform's blocking `walk` from `root` along `names` off the
+/// async runtime.
+async fn off_runtime(
+    root: PathBuf,
+    names: Vec<OsString>,
+    walk: fn(&Path, &[OsString]) -> Result<std::fs::File, Unopened>,
+) -> Result<File, Unopened> {
+    tokio::task::spawn_blocking(move || walk(&root, &names))
+        .await
+        .map_err(|_| Unopened::Refused(LiveReadRefusal::Unreadable))?
+        .map(File::from_std)
+}
+
 #[cfg(unix)]
 mod platform {
     use std::{
@@ -81,10 +94,7 @@ mod platform {
     /// no link below `root` is followed, and renaming or replacing a
     /// directory on the way meanwhile cannot lead outside `root` either.
     pub(super) async fn beneath(root: PathBuf, names: Vec<OsString>) -> Result<File, Unopened> {
-        tokio::task::spawn_blocking(move || walk(&root, &names))
-            .await
-            .map_err(|_| Unopened::Refused(LiveReadRefusal::Unreadable))?
-            .map(File::from_std)
+        super::off_runtime(root, names, walk).await
     }
 
     fn walk(root: &Path, names: &[OsString]) -> Result<std::fs::File, Unopened> {
@@ -146,46 +156,9 @@ mod platform {
 }
 
 #[cfg(windows)]
-mod platform {
-    use std::{ffi::OsString, path::PathBuf};
-
-    use shared::live_file::LiveReadRefusal;
-    use tokio::fs::File;
-
-    use super::Unopened;
-
-    /// Opens a link or junction itself instead of what it points to.
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-
-    /// Opens the regular file `names` lead to from the directory `root`,
-    /// refusing it when any name on the way is a link or a junction. Windows
-    /// has no `openat`, so the names are checked one after another before
-    /// the file is opened, and the file itself is opened without following
-    /// a link.
-    pub(super) async fn beneath(root: PathBuf, names: Vec<OsString>) -> Result<File, Unopened> {
-        let mut path = root;
-        for name in &names {
-            path.push(name);
-            if tokio::fs::symlink_metadata(&path)
-                .await?
-                .file_type()
-                .is_symlink()
-            {
-                return Err(Unopened::ThroughLink);
-            }
-        }
-        // Checked before opening as well as after: Windows refuses to open
-        // a directory as a file at all, which would read as unreadable.
-        if names.is_empty() || !tokio::fs::symlink_metadata(&path).await?.is_file() {
-            return Err(Unopened::Refused(LiveReadRefusal::NotRegularFile));
-        }
-        Ok(tokio::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)
-            .await?)
-    }
-}
+mod windows;
+#[cfg(windows)]
+use self::windows as platform;
 
 /// Opens the regular file `names` lead to from the source `root`, without
 /// following a link anywhere below `root`. With no names, `root` is the

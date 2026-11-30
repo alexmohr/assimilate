@@ -134,6 +134,9 @@ fn contents(bytes: Vec<u8>, modified: Option<Timestamp>) -> LiveFile {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    mod windows;
+
     use super::*;
 
     /// A backup source holding `etc/app.conf`, and the archive path of it.
@@ -329,13 +332,11 @@ mod tests {
         assert_eq!(configured_sources(None), Vec::<PathBuf>::new());
     }
 
-    #[cfg(unix)]
     fn refused(reason: LiveReadRefusal) -> LiveFile {
         LiveFile::Refused { reason }
     }
 
     /// A directory outside every source holding `secret`.
-    #[cfg(unix)]
     async fn outside() -> tempfile::TempDir {
         let outside = tempfile::tempdir().unwrap();
         tokio::fs::write(outside.path().join("secret"), "s3cret")
@@ -432,7 +433,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_path_through_a_file_is_not_a_regular_file() {
         let (_dir, root, _path) = source().await;

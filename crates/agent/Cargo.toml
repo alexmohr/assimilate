@@ -49,13 +49,17 @@ nix = { workspace = true, features = ["fs", "mount", "sched", "user"] }
 which = { workspace = true }
 
 # The Windows service (service.rs), and the named-pipe ACLs and console
-# interrupt shared with the server.
+# interrupt shared with the server. A file read live is opened one name at a
+# time relative to the folder before it (live_file/open/windows.rs), which
+# only the native NtCreateFile offers.
 [target.'cfg(windows)'.dependencies]
 windows-service = { workspace = true }
+windows-sys = { workspace = true, features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_System_IO"] }
 
-# tests/windows_borg_cancel.rs gives itself a console.
+# tests/windows_borg_cancel.rs gives itself a console, and the live file
+# tests make junctions.
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { workspace = true }
+windows-sys = { workspace = true, features = ["Win32_System_Ioctl", "Win32_System_SystemServices"] }
 
 [build-dependencies]
 jiff = { workspace = true }

@@ -59,7 +59,9 @@ impl FromStr for ArchivePath {
     type Err = NotASourcePath;
 
     /// Parses an archive path; one that names nothing, or that holds `..`
-    /// or a NUL byte, is refused.
+    /// or a NUL byte, is refused. The handlers validate the path before it
+    /// gets here, but the source check must not depend on that: an
+    /// `ArchivePath` holds no `..` wherever it came from.
     fn from_str(path: &str) -> Result<Self, Self::Err> {
         if path.contains('\0') {
             return Err(NotASourcePath);

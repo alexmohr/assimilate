@@ -26,20 +26,45 @@ use tower::{Service, ServiceExt};
 const TEST_SESSION_ID: &str = "test-integration-session-id-00000000";
 static BORG_BINARY_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
+/// Points `BORG_BINARY` at a fake borg script while it lives and puts the
+/// previous value back on drop. Hold `borg_binary_lock` for as long as it lives.
 struct BorgBinaryGuard {
     previous: Option<String>,
 }
 
+#[cfg(test)]
+impl BorgBinaryGuard {
+    /// Writes `script` as an executable `borg` into `dir` and points `BORG_BINARY` at it.
+    async fn install(dir: &std::path::Path, script: &str) -> Self {
+        let borg_path = dir.join("borg");
+        tokio::fs::write(&borg_path, script).await.unwrap();
+        tokio::fs::set_permissions(&borg_path, std::fs::Permissions::from_mode(0o755))
+            .await
+            .unwrap();
+        let previous = std::env::var("BORG_BINARY").ok();
+        // SAFETY: tests serialize BORG_BINARY changes with borg_binary_lock.
+        unsafe { std::env::set_var("BORG_BINARY", &borg_path) };
+        Self { previous }
+    }
+}
+
 impl Drop for BorgBinaryGuard {
     fn drop(&mut self) {
-        if let Some(previous) = self.previous.clone() {
-            // SAFETY: tests serialize BORG_BINARY changes with a process-local lock.
-            unsafe { std::env::set_var("BORG_BINARY", previous) };
-        } else {
-            // SAFETY: tests serialize BORG_BINARY changes with a process-local lock.
-            unsafe { std::env::remove_var("BORG_BINARY") };
+        match self.previous.take() {
+            // SAFETY: tests serialize BORG_BINARY changes with borg_binary_lock.
+            Some(previous) => unsafe { std::env::set_var("BORG_BINARY", previous) },
+            // SAFETY: tests serialize BORG_BINARY changes with borg_binary_lock.
+            None => unsafe { std::env::remove_var("BORG_BINARY") },
         }
     }
+}
+
+/// [`BorgBinaryGuard::install`]s `script` into a fresh temp dir, which the caller keeps alive.
+#[cfg(test)]
+async fn install_borg_script(script: &str) -> (TempDir, BorgBinaryGuard) {
+    let tempdir = tempfile::tempdir().unwrap();
+    let guard = BorgBinaryGuard::install(tempdir.path(), script).await;
+    (tempdir, guard)
 }
 
 /// Sets one of the fake borg script's `FAKE_BORG_*` switches and clears it on
@@ -93,6 +118,19 @@ fn json_post_request_with_connect_info(uri: &str, body: &Value) -> Request<Body>
         .insert(axum::extract::ConnectInfo::<std::net::SocketAddr>(
             "127.0.0.1:54321".parse().unwrap(),
         ));
+    req
+}
+
+/// [`json_post_request_with_connect_info`], sent as the session `session_id`.
+#[cfg(test)]
+fn session_post_request_with_connect_info(
+    uri: &str,
+    body: &Value,
+    session_id: &str,
+) -> Request<Body> {
+    let mut req = json_post_request_with_connect_info(uri, body);
+    req.headers_mut()
+        .insert("cookie", format!("session={session_id}").parse().unwrap());
     req
 }
 
@@ -751,32 +789,140 @@ async fn create_test_user_and_session(pool: &PgPool) {
     .await
     .unwrap();
 
-    let admin_role_id: i64 = sqlx::query_scalar("SELECT id FROM roles WHERE name = 'admin'")
+    grant_role(pool, user_id, "admin").await;
+
+    upsert_session(pool, user_id, TEST_SESSION_ID).await;
+}
+
+/// Inserts the admin `username`, who need not change their password, and returns its id.
+#[cfg(test)]
+async fn insert_admin_user(pool: &PgPool, username: &str) -> i64 {
+    let user_id: i64 = sqlx::query_scalar(
+        "INSERT INTO users (username, password_hash, must_change_password) VALUES ($1, \
+         '$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx', false) RETURNING id",
+    )
+    .bind(username)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    grant_role(pool, user_id, "admin").await;
+    user_id
+}
+
+/// Gives `user_id` the built-in role called `role_name`, if it doesn't have it yet.
+#[cfg(test)]
+async fn grant_role(pool: &PgPool, user_id: i64, role_name: &str) {
+    let role_id: i64 = sqlx::query_scalar("SELECT id FROM roles WHERE name = $1")
+        .bind(role_name)
         .fetch_one(pool)
         .await
         .unwrap();
 
     sqlx::query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING")
         .bind(user_id)
-        .bind(admin_role_id)
+        .bind(role_id)
         .execute(pool)
         .await
         .unwrap();
+}
 
+/// Inserts the session `session_id` for `user_id`, valid for the next 24 hours.
+#[cfg(test)]
+async fn insert_session(pool: &PgPool, user_id: i64, session_id: &str) {
     let expires = Timestamp::now()
         .checked_add(shared::time::hours(24))
         .unwrap();
-    let hashed_id = hash_token(TEST_SESSION_ID);
+    sqlx::query("INSERT INTO sessions (id, user_id, expires_at) VALUES ($1, $2, $3)")
+        .bind(hash_token(session_id))
+        .bind(user_id)
+        .bind(expires)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// Inserts the session `session_id` for `user_id`, last used at `last_seen_at`,
+/// and returns the hash it is stored under.
+#[cfg(test)]
+async fn insert_session_last_seen(
+    pool: &PgPool,
+    user_id: i64,
+    session_id: &str,
+    expires_at: Timestamp,
+    last_seen_at: Timestamp,
+    remember_me: bool,
+) -> String {
+    let hashed_id = hash_token(session_id);
+    sqlx::query(
+        "INSERT INTO sessions (id, user_id, expires_at, last_seen_at, remember_me) VALUES ($1, \
+         $2, $3, $4, $5)",
+    )
+    .bind(&hashed_id)
+    .bind(user_id)
+    .bind(expires_at)
+    .bind(last_seen_at)
+    .bind(remember_me)
+    .execute(pool)
+    .await
+    .unwrap();
+    hashed_id
+}
+
+/// Stores the session `session_id` for `user_id`, valid for the next 24 hours,
+/// or renews it when it already exists.
+#[cfg(test)]
+async fn upsert_session(pool: &PgPool, user_id: i64, session_id: &str) {
+    let expires = Timestamp::now()
+        .checked_add(shared::time::hours(24))
+        .unwrap();
     sqlx::query(
         "INSERT INTO sessions (id, user_id, expires_at) VALUES ($1, $2, $3) ON CONFLICT (id) DO \
          UPDATE SET expires_at = EXCLUDED.expires_at",
     )
-    .bind(&hashed_id)
+    .bind(hash_token(session_id))
     .bind(user_id)
     .bind(expires)
     .execute(pool)
     .await
     .unwrap();
+}
+
+/// A migrated database with only the integration admin and its session in it.
+#[cfg(test)]
+async fn setup_authed_pool() -> PgPool {
+    let pool = setup_pool().await;
+    clean_tables(&pool).await;
+    create_test_user_and_session(&pool).await;
+    pool
+}
+
+/// Creates the integration admin's session in `pool` and builds the test app on it.
+#[cfg(test)]
+async fn authed_app_on(pool: &PgPool) -> Router {
+    create_test_user_and_session(pool).await;
+    build_test_app(pool.clone())
+}
+
+/// The test app on a database holding only the integration admin and its session.
+#[cfg(test)]
+async fn authed_app() -> Router {
+    authed_test_app().await.1
+}
+
+/// [`setup_authed_pool`] plus the test app built on it.
+#[cfg(test)]
+async fn authed_test_app() -> (PgPool, Router) {
+    let pool = setup_authed_pool().await;
+    let app = build_test_app(pool.clone());
+    (pool, app)
+}
+
+/// [`authed_test_app`], also handing back the app's [`server::AppState`].
+#[cfg(test)]
+async fn authed_test_app_with_state() -> (PgPool, Router, server::AppState) {
+    let pool = setup_authed_pool().await;
+    let (app, state) = build_test_app_with_state(pool.clone());
+    (pool, app, state)
 }
 
 #[cfg(test)]
@@ -863,19 +1009,34 @@ esac
 "#
     );
 
-    let borg_path = tempdir.path().join("borg");
-    tokio::fs::write(&borg_path, script).await.unwrap();
-    let mut permissions = tokio::fs::metadata(&borg_path).await.unwrap().permissions();
-    permissions.set_mode(0o755);
-    tokio::fs::set_permissions(&borg_path, permissions)
-        .await
-        .unwrap();
+    let guard = BorgBinaryGuard::install(tempdir.path(), &script).await;
+    (tempdir, guard)
+}
 
-    let previous = std::env::var("BORG_BINARY").ok();
-    // SAFETY: tests serialize BORG_BINARY changes with a process-local lock.
-    unsafe { std::env::set_var("BORG_BINARY", &borg_path) };
+const EMPTY_ARCHIVE_LIST: &str = r#"{"archives": []}"#;
+const EMPTY_REPO_INFO: &str = r#"{
+  "cache": {
+    "stats": {
+      "total_size": 0,
+      "total_csize": 0,
+      "unique_csize": 0,
+      "total_chunks": 0,
+      "total_unique_chunks": 0
+    }
+  }
+}"#;
 
-    (tempdir, BorgBinaryGuard { previous })
+/// Installs [`install_fake_borg`] serving a repository that holds no archives.
+#[cfg(test)]
+async fn install_empty_fake_borg() -> (TempDir, BorgBinaryGuard) {
+    install_fake_borg(
+        EMPTY_ARCHIVE_LIST,
+        EMPTY_ARCHIVE_LIST,
+        EMPTY_REPO_INFO,
+        "",
+        "",
+    )
+    .await
 }
 
 /// Installs a fake borg where `list` returns an empty archive set immediately
@@ -884,7 +1045,6 @@ esac
 /// to hang forever with `importing = true`.
 #[cfg(test)]
 async fn install_borg_empty_list_hanging_info() -> (TempDir, BorgBinaryGuard) {
-    let tempdir = tempfile::tempdir().unwrap();
     let script = concat!(
         "#!/bin/sh\n",
         "case \"$1\" in\n",
@@ -897,17 +1057,7 @@ async fn install_borg_empty_list_hanging_info() -> (TempDir, BorgBinaryGuard) {
         "  *) exit 1;;\n",
         "esac\n",
     );
-    let borg_path = tempdir.path().join("borg");
-    tokio::fs::write(&borg_path, script).await.unwrap();
-    let mut permissions = tokio::fs::metadata(&borg_path).await.unwrap().permissions();
-    permissions.set_mode(0o755);
-    tokio::fs::set_permissions(&borg_path, permissions)
-        .await
-        .unwrap();
-    let previous = std::env::var("BORG_BINARY").ok();
-    // SAFETY: tests serialise BORG_BINARY changes with a process-local lock.
-    unsafe { std::env::set_var("BORG_BINARY", &borg_path) };
-    (tempdir, BorgBinaryGuard { previous })
+    install_borg_script(script).await
 }
 
 /// Installs a fake borg whose `list` returns an empty archive list after
@@ -915,7 +1065,6 @@ async fn install_borg_empty_list_hanging_info() -> (TempDir, BorgBinaryGuard) {
 /// repo syncs concurrently instead of sequentially.
 #[cfg(test)]
 async fn install_slow_borg_list(delay_secs: u64) -> (TempDir, BorgBinaryGuard) {
-    let tempdir = tempfile::tempdir().unwrap();
     let info_json = concat!(
         r#"{"cache":{"stats":{"total_size":0,"total_csize":0,"#,
         r#""unique_csize":0,"total_chunks":0,"total_unique_chunks":0}}}"#
@@ -933,36 +1082,14 @@ case "$1" in
 esac
 "#
     );
-    let borg_path = tempdir.path().join("borg");
-    tokio::fs::write(&borg_path, script).await.unwrap();
-    let mut permissions = tokio::fs::metadata(&borg_path).await.unwrap().permissions();
-    permissions.set_mode(0o755);
-    tokio::fs::set_permissions(&borg_path, permissions)
-        .await
-        .unwrap();
-    let previous = std::env::var("BORG_BINARY").ok();
-    // SAFETY: tests serialise BORG_BINARY changes with a process-local lock.
-    unsafe { std::env::set_var("BORG_BINARY", &borg_path) };
-    (tempdir, BorgBinaryGuard { previous })
+    install_borg_script(&script).await
 }
 
 /// Installs a fake borg whose `list` hangs, to exercise the query timeout.
 #[cfg(test)]
 async fn install_hanging_borg() -> (TempDir, BorgBinaryGuard) {
-    let tempdir = tempfile::tempdir().unwrap();
-    let script = "#!/bin/sh\ncase \"$1\" in\n  list) sleep 60 ;;\n  *) exit 1 ;;\nesac\n";
-    let borg_path = tempdir.path().join("borg");
-    tokio::fs::write(&borg_path, script).await.unwrap();
-    let mut permissions = tokio::fs::metadata(&borg_path).await.unwrap().permissions();
-    permissions.set_mode(0o755);
-    tokio::fs::set_permissions(&borg_path, permissions)
+    install_borg_script("#!/bin/sh\ncase \"$1\" in\n  list) sleep 60 ;;\n  *) exit 1 ;;\nesac\n")
         .await
-        .unwrap();
-
-    let previous = std::env::var("BORG_BINARY").ok();
-    // SAFETY: tests serialize BORG_BINARY changes with a process-local lock.
-    unsafe { std::env::set_var("BORG_BINARY", &borg_path) };
-    (tempdir, BorgBinaryGuard { previous })
 }
 
 /// Polls `install_fake_borg`'s call log until `subcommand` has been invoked
@@ -1101,6 +1228,86 @@ async fn reset_system_settings(pool: &PgPool) {
 }
 
 /// Inserts a repo directly into DB, bypassing the API (which requires SSH connectivity).
+/// Records a backup by `agent_id` to `repo_id` that finished with `status`.
+#[cfg(test)]
+async fn insert_finished_report(pool: &PgPool, agent_id: i64, repo_id: i64, status: &str) {
+    sqlx::query(
+        "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, matched) \
+         VALUES ($1, $2, NOW(), NOW(), $3, true)",
+    )
+    .bind(agent_id)
+    .bind(repo_id)
+    .bind(status)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Records a failed backup by `agent_id` to `repo_id`, and returns its id.
+#[cfg(test)]
+async fn insert_failed_report(pool: &PgPool, agent_id: i64, repo_id: i64) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, matched) \
+         VALUES ($1, $2, NOW(), NOW(), 'failed', true) RETURNING id",
+    )
+    .bind(agent_id)
+    .bind(repo_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Records a backup by `agent_id` to `repo_id` that is still running, and returns its id.
+#[cfg(test)]
+async fn insert_started_report(pool: &PgPool, agent_id: i64, repo_id: i64) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status) VALUES \
+         ($1, $2, NOW(), NOW(), 'started') RETURNING id",
+    )
+    .bind(agent_id)
+    .bind(repo_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// The status the backup report `report_id` is in.
+#[cfg(test)]
+async fn backup_report_status(pool: &PgPool, report_id: i64) -> String {
+    sqlx::query_scalar("SELECT status FROM backup_reports WHERE id = $1")
+        .bind(report_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// Records a successful backup by `agent_id` to `repo_id` that created `archive_name`.
+#[cfg(test)]
+async fn insert_archive_report(pool: &PgPool, agent_id: i64, repo_id: i64, archive_name: &str) {
+    sqlx::query(
+        "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, matched, \
+         archive_name) VALUES ($1, $2, NOW(), NOW(), 'success', true, $3)",
+    )
+    .bind(agent_id)
+    .bind(repo_id)
+    .bind(archive_name)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Inserts an agent named `hostname` and returns its id.
+#[cfg(test)]
+async fn insert_test_agent(pool: &PgPool, hostname: &str) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO agents (hostname, agent_token_hash) VALUES ($1, 'hash') RETURNING id",
+    )
+    .bind(hostname)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 #[cfg(test)]
 async fn insert_test_repo(pool: &PgPool, name: &str) -> i64 {
     let encryption_key = shared::crypto::derive_key(b"test-secret-key-for-integration").unwrap();
@@ -1174,6 +1381,59 @@ async fn put_agent_power(
     oneshot(app, get_request(&format!("/api/agents/{hostname}"))).await
 }
 
+/// The integration admin's app with a fresh agent named `power-host`, whose
+/// last deploy used the SSH user `last_ssh_user` (`None`: never deployed).
+#[cfg(test)]
+async fn power_host_app(last_ssh_user: Option<&str>) -> Router {
+    let (pool, app) = authed_test_app().await;
+    server::db::insert_agent(&pool, "power-host", None, "hash", None, None)
+        .await
+        .unwrap();
+    if let Some(last_ssh_user) = last_ssh_user {
+        sqlx::query("UPDATE agents SET last_ssh_user = $1 WHERE hostname = 'power-host'")
+            .bind(last_ssh_user)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    app
+}
+
+/// Copies every field of the `overrides` object over the `base` object.
+#[cfg(test)]
+fn merged(mut base: Value, overrides: Value) -> Value {
+    let Value::Object(overrides) = overrides else {
+        panic!("overrides must be a JSON object, got {overrides}");
+    };
+    base.as_object_mut().unwrap().extend(overrides);
+    base
+}
+
+/// An agent power body with wake, shutdown and agent start all off and no SSH
+/// host, but for the fields in `wake` (merged into its `wake` object) and in
+/// `fields` (merged into the body).
+#[cfg(test)]
+fn agent_power_body(wake: Value, fields: Value) -> Value {
+    let wake = merged(
+        json!({
+            "wake_enabled": false,
+            "wake_mac_address": null,
+            "wake_broadcast_address": null,
+            "shutdown_after_backup": false
+        }),
+        wake,
+    );
+    merged(
+        json!({
+            "wake": wake,
+            "start_agent_enabled": false,
+            "stop_agent_after_backup": false,
+            "ssh_host": null
+        }),
+        fields,
+    )
+}
+
 /// Sets a repository host's wake settings through its machine. Returns the
 /// refusal, or the host as it now reads.
 #[cfg(test)]
@@ -1242,6 +1502,12 @@ fn get_request(uri: &str) -> Request<Body> {
         .unwrap()
 }
 
+/// The JSON body of a `GET` of `uri`, whatever its status.
+#[cfg(test)]
+async fn get_json(app: &mut Router, uri: &str) -> Value {
+    body_json(oneshot(app, get_request(uri)).await).await
+}
+
 #[cfg(test)]
 fn delete_request(uri: &str) -> Request<Body> {
     Request::builder()
@@ -1269,10 +1535,7 @@ fn post_request_without_body(uri: &str) -> Request<Body> {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_agent_crud() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app().await;
 
     let req = json_request(
         "POST",
@@ -1311,29 +1574,17 @@ async fn test_agent_crud() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_update_agent_power_rejects_wake_enabled_without_mac() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
-
-    server::db::insert_agent(&pool, "power-host", None, "hash", None, None)
-        .await
-        .unwrap();
+    let mut app = power_host_app(None).await;
 
     let resp = put_agent_power(
         &mut app,
         "power-host",
-        json!({
-            "wake": {
-                "wake_enabled": true,
-                "wake_mac_address": null,
-                "wake_broadcast_address": null,
-                "shutdown_after_backup": false
-            },
-            "start_agent_enabled": false,
-            "stop_agent_after_backup": false,
-            "ssh_host": null
-        }),
+        agent_power_body(
+            json!({
+                "wake_enabled": true
+            }),
+            json!({}),
+        ),
     )
     .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
@@ -1342,14 +1593,7 @@ async fn test_update_agent_power_rejects_wake_enabled_without_mac() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_update_agent_power_rejects_malformed_mac_even_with_wake_disabled() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
-
-    server::db::insert_agent(&pool, "power-host", None, "hash", None, None)
-        .await
-        .unwrap();
+    let mut app = power_host_app(None).await;
 
     // The UI keeps a MAC typed while wake was on in the form even after the
     // toggle is switched off, so this combination must not be able to reach
@@ -1357,17 +1601,12 @@ async fn test_update_agent_power_rejects_malformed_mac_even_with_wake_disabled()
     let resp = put_agent_power(
         &mut app,
         "power-host",
-        json!({
-            "wake": {
-                "wake_enabled": false,
-                "wake_mac_address": "not-a-mac",
-                "wake_broadcast_address": null,
-                "shutdown_after_backup": false
-            },
-            "start_agent_enabled": false,
-            "stop_agent_after_backup": false,
-            "ssh_host": null
-        }),
+        agent_power_body(
+            json!({
+                "wake_mac_address": "not-a-mac"
+            }),
+            json!({}),
+        ),
     )
     .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
@@ -1376,29 +1615,17 @@ async fn test_update_agent_power_rejects_malformed_mac_even_with_wake_disabled()
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_update_agent_power_rejects_malformed_broadcast_address() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
-
-    server::db::insert_agent(&pool, "power-host", None, "hash", None, None)
-        .await
-        .unwrap();
+    let mut app = power_host_app(None).await;
 
     let resp = put_agent_power(
         &mut app,
         "power-host",
-        json!({
-            "wake": {
-                "wake_enabled": false,
-                "wake_mac_address": null,
-                "wake_broadcast_address": "not-an-ip",
-                "shutdown_after_backup": false
-            },
-            "start_agent_enabled": false,
-            "stop_agent_after_backup": false,
-            "ssh_host": null
-        }),
+        agent_power_body(
+            json!({
+                "wake_broadcast_address": "not-an-ip"
+            }),
+            json!({}),
+        ),
     )
     .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
@@ -1411,29 +1638,17 @@ async fn test_update_agent_power_rejects_malformed_broadcast_address() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_update_agent_power_rejects_shutdown_without_a_mac_address() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
-
-    server::db::insert_agent(&pool, "power-host", None, "hash", None, None)
-        .await
-        .unwrap();
+    let mut app = power_host_app(None).await;
 
     let resp = put_agent_power(
         &mut app,
         "power-host",
-        json!({
-            "wake": {
-                "wake_enabled": false,
-                "wake_mac_address": null,
-                "wake_broadcast_address": null,
+        agent_power_body(
+            json!({
                 "shutdown_after_backup": true
-            },
-            "start_agent_enabled": false,
-            "stop_agent_after_backup": false,
-            "ssh_host": null
-        }),
+            }),
+            json!({}),
+        ),
     )
     .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
@@ -1442,29 +1657,17 @@ async fn test_update_agent_power_rejects_shutdown_without_a_mac_address() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_update_agent_power_rejects_start_agent_without_ssh_host() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
-
-    server::db::insert_agent(&pool, "power-host", None, "hash", None, None)
-        .await
-        .unwrap();
+    let mut app = power_host_app(None).await;
 
     let resp = put_agent_power(
         &mut app,
         "power-host",
-        json!({
-            "wake": {
-                "wake_enabled": false,
-                "wake_mac_address": null,
-                "wake_broadcast_address": null,
-                "shutdown_after_backup": false
-            },
-            "start_agent_enabled": true,
-            "stop_agent_after_backup": false,
-            "ssh_host": null
-        }),
+        agent_power_body(
+            json!({}),
+            json!({
+                "start_agent_enabled": true
+            }),
+        ),
     )
     .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
@@ -1473,34 +1676,19 @@ async fn test_update_agent_power_rejects_start_agent_without_ssh_host() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_update_agent_power_rejects_start_agent_with_empty_service_name() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
-
-    server::db::insert_agent(&pool, "power-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE agents SET last_ssh_user = 'root' WHERE hostname = 'power-host'")
-        .execute(&pool)
-        .await
-        .unwrap();
+    let mut app = power_host_app(Some("root")).await;
 
     let resp = put_agent_power(
         &mut app,
         "power-host",
-        json!({
-            "wake": {
-                "wake_enabled": false,
-                "wake_mac_address": null,
-                "wake_broadcast_address": null,
-                "shutdown_after_backup": false
-            },
-            "start_agent_enabled": true,
-            "stop_agent_after_backup": false,
-            "ssh_host": "192.168.1.10",
-            "agent_service_name": "   "
-        }),
+        agent_power_body(
+            json!({}),
+            json!({
+                "start_agent_enabled": true,
+                "ssh_host": "192.168.1.10",
+                "agent_service_name": "   "
+            }),
+        ),
     )
     .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
@@ -1509,14 +1697,7 @@ async fn test_update_agent_power_rejects_start_agent_with_empty_service_name() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_update_agent_power_rejects_ipv6_broadcast_address() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
-
-    server::db::insert_agent(&pool, "power-host", None, "hash", None, None)
-        .await
-        .unwrap();
+    let mut app = power_host_app(None).await;
 
     // Wake-on-LAN has no real IPv6 equivalent (IPv6 uses multicast, not
     // broadcast), and send_wol_packet binds an IPv4-only UdpSocket, so a
@@ -1525,17 +1706,12 @@ async fn test_update_agent_power_rejects_ipv6_broadcast_address() {
     let resp = put_agent_power(
         &mut app,
         "power-host",
-        json!({
-            "wake": {
-                "wake_enabled": false,
-                "wake_mac_address": null,
-                "wake_broadcast_address": "::1",
-                "shutdown_after_backup": false
-            },
-            "start_agent_enabled": false,
-            "stop_agent_after_backup": false,
-            "ssh_host": null
-        }),
+        agent_power_body(
+            json!({
+                "wake_broadcast_address": "::1"
+            }),
+            json!({}),
+        ),
     )
     .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
@@ -1544,14 +1720,7 @@ async fn test_update_agent_power_rejects_ipv6_broadcast_address() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_update_agent_power_rejects_shutdown_after_backup_without_ssh_host() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
-
-    server::db::insert_agent(&pool, "power-host", None, "hash", None, None)
-        .await
-        .unwrap();
+    let mut app = power_host_app(None).await;
 
     // A wake-only host (agent already runs as a persistent service, so
     // start_agent_enabled stays off) still needs an SSH destination to shut
@@ -1559,17 +1728,14 @@ async fn test_update_agent_power_rejects_shutdown_after_backup_without_ssh_host(
     let resp = put_agent_power(
         &mut app,
         "power-host",
-        json!({
-            "wake": {
+        agent_power_body(
+            json!({
                 "wake_enabled": true,
                 "wake_mac_address": "3C:97:0E:2B:9A:44",
-                "wake_broadcast_address": null,
                 "shutdown_after_backup": true
-            },
-            "start_agent_enabled": false,
-            "stop_agent_after_backup": false,
-            "ssh_host": null
-        }),
+            }),
+            json!({}),
+        ),
     )
     .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
@@ -1579,36 +1745,24 @@ async fn test_update_agent_power_rejects_shutdown_after_backup_without_ssh_host(
 #[ignore = "requires DATABASE_URL"]
 async fn test_update_agent_power_accepts_shutdown_after_backup_without_start_agent_given_ssh_host()
 {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
-
-    server::db::insert_agent(&pool, "power-host", None, "hash", None, None)
-        .await
-        .unwrap();
     // shutdown_after_backup always goes over SSH regardless of
     // start_agent_enabled, so it needs the same recorded last_ssh_user
     // start_agent_enabled requires -- see the rejection test below.
-    sqlx::query("UPDATE agents SET last_ssh_user = 'root' WHERE hostname = 'power-host'")
-        .execute(&pool)
-        .await
-        .unwrap();
+    let mut app = power_host_app(Some("root")).await;
 
     let resp = put_agent_power(
         &mut app,
         "power-host",
-        json!({
-            "wake": {
+        agent_power_body(
+            json!({
                 "wake_enabled": true,
                 "wake_mac_address": "3C:97:0E:2B:9A:44",
-                "wake_broadcast_address": null,
                 "shutdown_after_backup": true
-            },
-            "start_agent_enabled": false,
-            "stop_agent_after_backup": false,
-            "ssh_host": "192.168.1.10"
-        }),
+            }),
+            json!({
+                "ssh_host": "192.168.1.10"
+            }),
+        ),
     )
     .await;
     assert_eq!(resp.status(), StatusCode::OK);
@@ -1617,30 +1771,22 @@ async fn test_update_agent_power_accepts_shutdown_after_backup_without_start_age
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_update_agent_power_rejects_shutdown_after_backup_without_recorded_ssh_user() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
-
     // No deploy has ever happened for this agent, so last_ssh_user is NULL.
-    server::db::insert_agent(&pool, "power-host", None, "hash", None, None)
-        .await
-        .unwrap();
+    let mut app = power_host_app(None).await;
 
     let resp = put_agent_power(
         &mut app,
         "power-host",
-        json!({
-            "wake": {
+        agent_power_body(
+            json!({
                 "wake_enabled": true,
                 "wake_mac_address": "3C:97:0E:2B:9A:44",
-                "wake_broadcast_address": null,
                 "shutdown_after_backup": true
-            },
-            "start_agent_enabled": false,
-            "stop_agent_after_backup": false,
-            "ssh_host": "192.168.1.10"
-        }),
+            }),
+            json!({
+                "ssh_host": "192.168.1.10"
+            }),
+        ),
     )
     .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
@@ -1649,30 +1795,19 @@ async fn test_update_agent_power_rejects_shutdown_after_backup_without_recorded_
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_update_agent_power_rejects_start_agent_without_recorded_ssh_user() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
-
     // No deploy has ever happened for this agent, so last_ssh_user is NULL.
-    server::db::insert_agent(&pool, "power-host", None, "hash", None, None)
-        .await
-        .unwrap();
+    let mut app = power_host_app(None).await;
 
     let resp = put_agent_power(
         &mut app,
         "power-host",
-        json!({
-            "wake": {
-                "wake_enabled": false,
-                "wake_mac_address": null,
-                "wake_broadcast_address": null,
-                "shutdown_after_backup": false
-            },
-            "start_agent_enabled": true,
-            "stop_agent_after_backup": false,
-            "ssh_host": "192.168.1.10"
-        }),
+        agent_power_body(
+            json!({}),
+            json!({
+                "start_agent_enabled": true,
+                "ssh_host": "192.168.1.10"
+            }),
+        ),
     )
     .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
@@ -1681,34 +1816,19 @@ async fn test_update_agent_power_rejects_start_agent_without_recorded_ssh_user()
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_update_agent_power_rejects_ssh_port_out_of_range() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
-
-    server::db::insert_agent(&pool, "power-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE agents SET last_ssh_user = 'root' WHERE hostname = 'power-host'")
-        .execute(&pool)
-        .await
-        .unwrap();
+    let mut app = power_host_app(Some("root")).await;
 
     let resp = put_agent_power(
         &mut app,
         "power-host",
-        json!({
-            "wake": {
-                "wake_enabled": false,
-                "wake_mac_address": null,
-                "wake_broadcast_address": null,
-                "shutdown_after_backup": false
-            },
-            "start_agent_enabled": true,
-            "stop_agent_after_backup": false,
-            "ssh_host": "192.168.1.10",
-            "ssh_port": 99999
-        }),
+        agent_power_body(
+            json!({}),
+            json!({
+                "start_agent_enabled": true,
+                "ssh_host": "192.168.1.10",
+                "ssh_port": 99999
+            }),
+        ),
     )
     .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
@@ -1717,36 +1837,27 @@ async fn test_update_agent_power_rejects_ssh_port_out_of_range() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_update_agent_power_persists_and_returns_nested_settings() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
-
-    server::db::insert_agent(&pool, "power-host", None, "hash", None, None)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE agents SET last_ssh_user = 'root' WHERE hostname = 'power-host'")
-        .execute(&pool)
-        .await
-        .unwrap();
+    let mut app = power_host_app(Some("root")).await;
 
     let resp = put_agent_power(
         &mut app,
         "power-host",
-        json!({
-            "wake": {
+        agent_power_body(
+            json!({
                 "wake_enabled": true,
                 "wake_mac_address": "3C:97:0E:2B:9A:44",
                 "wake_broadcast_address": "192.168.1.255",
                 "wake_timeout_seconds": 240,
                 "shutdown_after_backup": true
-            },
-            "start_agent_enabled": true,
-            "stop_agent_after_backup": true,
-            "ssh_host": "192.168.1.10",
-            "ssh_port": 2222,
-            "agent_service_name": "assimilate-agent"
-        }),
+            }),
+            json!({
+                "start_agent_enabled": true,
+                "stop_agent_after_backup": true,
+                "ssh_host": "192.168.1.10",
+                "ssh_port": 2222,
+                "agent_service_name": "assimilate-agent"
+            }),
+        ),
     )
     .await;
     assert_eq!(resp.status(), StatusCode::OK);
@@ -1781,10 +1892,7 @@ async fn test_update_agent_power_persists_and_returns_nested_settings() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_update_repo_power_rejects_wake_enabled_without_mac() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "power-repo-1").await;
 
@@ -1807,10 +1915,7 @@ async fn test_update_repo_power_rejects_wake_enabled_without_mac() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_update_repo_power_rejects_malformed_mac_even_with_wake_disabled() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "power-repo-2").await;
 
@@ -1840,10 +1945,7 @@ async fn test_update_repo_power_rejects_malformed_mac_even_with_wake_disabled() 
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_update_repo_power_allows_shutdown_with_a_mac_but_wake_off() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "power-repo-shutdown-no-wake").await;
 
@@ -1871,10 +1973,7 @@ async fn test_update_repo_power_allows_shutdown_with_a_mac_but_wake_off() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_update_repo_power_rejects_malformed_broadcast_address() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "power-repo-3").await;
 
@@ -1897,10 +1996,7 @@ async fn test_update_repo_power_rejects_malformed_broadcast_address() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_update_repo_power_persists_and_returns_settings() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "power-repo-2").await;
 
@@ -2021,6 +2117,20 @@ async fn insert_session_with_role(pool: &PgPool, label: &str, can_view_all_repos
     session_id
 }
 
+/// GETs the repository list at `uri` as `session_id` and returns its entry for `repo_id`.
+#[cfg(test)]
+async fn listed_repo_as(app: &mut Router, uri: &str, session_id: &str, repo_id: i64) -> Value {
+    let resp = oneshot(app, get_request_as(uri, session_id)).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = body_json(resp).await;
+    body.as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r.get("id").unwrap() == repo_id)
+        .expect("repo visible to any authenticated viewer")
+        .clone()
+}
+
 #[cfg(test)]
 fn get_request_as(uri: &str, session_id: &str) -> Request<Body> {
     Request::builder()
@@ -2038,10 +2148,7 @@ fn get_request_as(uri: &str, session_id: &str) -> Request<Body> {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_agent_responses_redact_wake_secrets_for_non_privileged_viewer() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let agent = server::db::insert_agent(&pool, "wake-secret-host", None, "hash", None, None)
         .await
@@ -2121,10 +2228,7 @@ async fn test_agent_responses_redact_wake_secrets_for_non_privileged_viewer() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_repo_responses_redact_wake_secrets_for_non_privileged_viewer() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "wake-secret-repo").await;
 
@@ -2161,15 +2265,7 @@ async fn test_repo_responses_redact_wake_secrets_for_non_privileged_viewer() {
     assert!(power.get("wake_broadcast_address").unwrap().is_null());
     assert_eq!(power.get("wake_enabled").unwrap(), true);
 
-    let resp = oneshot(&mut app, get_request_as("/api/repos", &viewer_session)).await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = body_json(resp).await;
-    let repo = body
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r.get("id").unwrap() == repo_id)
-        .expect("repo visible to any authenticated viewer");
+    let repo = listed_repo_as(&mut app, "/api/repos", &viewer_session, repo_id).await;
     assert!(
         repo.get("power")
             .unwrap()
@@ -2179,19 +2275,7 @@ async fn test_repo_responses_redact_wake_secrets_for_non_privileged_viewer() {
         "list_repos must also redact the MAC address for a non-privileged viewer"
     );
 
-    let resp = oneshot(
-        &mut app,
-        get_request_as("/api/repos/stats", &viewer_session),
-    )
-    .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = body_json(resp).await;
-    let repo = body
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r.get("id").unwrap() == repo_id)
-        .expect("repo visible to any authenticated viewer");
+    let repo = listed_repo_as(&mut app, "/api/repos/stats", &viewer_session, repo_id).await;
     assert!(
         repo.get("power")
             .unwrap()
@@ -2244,10 +2328,7 @@ async fn test_auth_me_reports_wake_secret_visibility_per_permission() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_list_run_events_returns_chronological_order() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let agent = server::db::insert_agent(&pool, "run-events-host", None, "hash", None, None)
         .await
@@ -2299,10 +2380,7 @@ async fn test_list_run_events_returns_chronological_order() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_list_run_events_for_unknown_run_returns_empty_array() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let agent = server::db::insert_agent(&pool, "run-events-host-2", None, "hash", None, None)
         .await
@@ -2322,10 +2400,7 @@ async fn test_list_run_events_for_unknown_run_returns_empty_array() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_notification_channels_list() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app().await;
 
     let req = get_request("/api/notifications/channels");
     let resp = oneshot(&mut app, req).await;
@@ -2337,10 +2412,7 @@ async fn test_notification_channels_list() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_notification_channel_create_webhook() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app().await;
 
     let req = json_request(
         "POST",
@@ -2379,12 +2451,25 @@ async fn create_channel(app: &mut Router, body: Value) -> Value {
     body_json(resp).await
 }
 
+/// Creates the webhook channel `hook` and returns its id.
+#[cfg(test)]
+async fn create_hook_channel(app: &mut Router) -> i64 {
+    let created = create_channel(
+        app,
+        json!({
+            "name": "hook",
+            "channel_type": "webhook",
+            "config": { "url": "https://hooks.example.com/notify" },
+        }),
+    )
+    .await;
+    created.get("id").and_then(Value::as_i64).unwrap()
+}
+
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_notification_channel_web_push_pushes_to_its_creator_not_a_client_chosen_user() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
     let admin_id = integration_admin_id(&pool).await;
     let other_user_id = admin_id.checked_add(1000).unwrap();
     let mut app = build_test_app(pool.clone());
@@ -2425,21 +2510,9 @@ async fn test_notification_channel_web_push_pushes_to_its_creator_not_a_client_c
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_notification_channel_update_rejects_a_config_for_another_transport() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
-    let created = create_channel(
-        &mut app,
-        json!({
-            "name": "hook",
-            "channel_type": "webhook",
-            "config": { "url": "https://hooks.example.com/notify" },
-        }),
-    )
-    .await;
-    let id = created.get("id").and_then(Value::as_i64).unwrap();
+    let id = create_hook_channel(&mut app).await;
 
     let resp = oneshot(
         &mut app,
@@ -2467,10 +2540,7 @@ async fn test_notification_channel_update_rejects_a_config_for_another_transport
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_notification_channel_test_reports_a_refused_delivery_and_a_missing_channel() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO notification_channels (name, channel_type, config, enabled) VALUES \
          ('loopback-hook', 'webhook', $1, true) RETURNING id",
@@ -2498,21 +2568,9 @@ async fn test_notification_channel_test_reports_a_refused_delivery_and_a_missing
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_notification_channel_update_rejects_a_config_it_cannot_parse() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
-    let created = create_channel(
-        &mut app,
-        json!({
-            "name": "hook",
-            "channel_type": "webhook",
-            "config": { "url": "https://hooks.example.com/notify" },
-        }),
-    )
-    .await;
-    let id = created.get("id").and_then(Value::as_i64).unwrap();
+    let id = create_hook_channel(&mut app).await;
 
     for body in [
         json!({ "config": { "url": "https://elsewhere.example.com" } }),
@@ -2542,21 +2600,9 @@ async fn test_notification_channel_update_rejects_a_config_it_cannot_parse() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_notification_rule_create_rejects_an_unknown_event_type() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app().await;
 
-    let created = create_channel(
-        &mut app,
-        json!({
-            "name": "hook",
-            "channel_type": "webhook",
-            "config": { "url": "https://hooks.example.com/notify" },
-        }),
-    )
-    .await;
-    let channel_id = created.get("id").and_then(Value::as_i64).unwrap();
+    let channel_id = create_hook_channel(&mut app).await;
 
     let resp = oneshot(
         &mut app,
@@ -2588,21 +2634,9 @@ async fn test_notification_rule_create_rejects_an_unknown_event_type() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_notification_deliveries_list_returns_the_recorded_event() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
-    let created = create_channel(
-        &mut app,
-        json!({
-            "name": "hook",
-            "channel_type": "webhook",
-            "config": { "url": "https://hooks.example.com/notify" },
-        }),
-    )
-    .await;
-    let channel_id = created.get("id").and_then(Value::as_i64).unwrap();
+    let channel_id = create_hook_channel(&mut app).await;
     sqlx::query(
         "INSERT INTO notification_deliveries (channel_id, event_type, payload, status, \
          attempted_at) VALUES ($1, 'backup_failed', $2, 'failed', NOW())",
@@ -2630,10 +2664,7 @@ async fn test_notification_deliveries_list_returns_the_recorded_event() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_preferences_round_trip_and_reject_an_unknown_theme() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app().await;
 
     let resp = oneshot(&mut app, get_request("/api/auth/preferences")).await;
     assert_eq!(resp.status(), StatusCode::OK);
@@ -2668,10 +2699,7 @@ async fn test_preferences_round_trip_and_reject_an_unknown_theme() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_audit_log_returns_each_entry_as_its_action_and_details() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
     server::db::audit::insert_audit_entry(
         &pool,
         &server::db::audit::NewAuditEntry {
@@ -2776,10 +2804,7 @@ fn config_has_password_field(channel: &Value) -> bool {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_email_channel_password_is_encrypted_and_never_returned() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let (mut app, state) = build_test_app_with_state(pool.clone());
+    let (pool, mut app, state) = authed_test_app_with_state().await;
 
     let (id, created) = create_email_channel(&mut app, SMTP_SECRET).await;
     assert!(!created.to_string().contains(SMTP_SECRET));
@@ -2807,10 +2832,7 @@ async fn test_email_channel_password_is_encrypted_and_never_returned() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_email_channel_without_password_reports_none_stored() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let (mut app, state) = build_test_app_with_state(pool.clone());
+    let (pool, mut app, state) = authed_test_app_with_state().await;
 
     let (id, created) = create_email_channel(&mut app, "").await;
     assert_eq!(has_password(&created), Some(false));
@@ -2821,10 +2843,7 @@ async fn test_email_channel_without_password_reports_none_stored() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_email_channel_update_without_password_keeps_the_stored_one() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let (mut app, state) = build_test_app_with_state(pool.clone());
+    let (pool, mut app, state) = authed_test_app_with_state().await;
     let (id, _) = create_email_channel(&mut app, SMTP_SECRET).await;
     let uri = format!("/api/notifications/channels/{id}");
 
@@ -2867,10 +2886,7 @@ async fn test_email_channel_update_without_password_keeps_the_stored_one() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_email_channel_new_host_requires_the_password_again() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let (mut app, state) = build_test_app_with_state(pool.clone());
+    let (pool, mut app, state) = authed_test_app_with_state().await;
     let (id, _) = create_email_channel(&mut app, SMTP_SECRET).await;
 
     let moved = email_channel_config("smtp.attacker.example", None);
@@ -2913,10 +2929,7 @@ async fn test_email_channel_new_host_requires_the_password_again() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_email_channel_new_port_or_security_requires_the_password_again() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let (mut app, state) = build_test_app_with_state(pool.clone());
+    let (pool, mut app, state) = authed_test_app_with_state().await;
     let (id, _) = create_email_channel(&mut app, SMTP_SECRET).await;
 
     for (port, security) in [(2525, "starttls"), (587, "none")] {
@@ -3033,10 +3046,7 @@ fn stored_header(name: &str, value: Option<&str>) -> (String, Option<String>) {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_webhook_header_values_are_encrypted_and_never_returned() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let (mut app, state) = build_test_app_with_state(pool.clone());
+    let (pool, mut app, state) = authed_test_app_with_state().await;
 
     let (id, created) = create_webhook_channel(
         &mut app,
@@ -3078,10 +3088,7 @@ async fn test_webhook_header_values_are_encrypted_and_never_returned() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_webhook_update_keeps_blank_header_values() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let (mut app, state) = build_test_app_with_state(pool.clone());
+    let (pool, mut app, state) = authed_test_app_with_state().await;
     let (id, _) = create_webhook_channel(
         &mut app,
         &json!({ "Authorization": WEBHOOK_SECRET, "X-Team": "ops" }),
@@ -3159,10 +3166,7 @@ async fn test_webhook_update_keeps_blank_header_values() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_webhook_new_host_requires_the_header_values_again() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let (mut app, state) = build_test_app_with_state(pool.clone());
+    let (pool, mut app, state) = authed_test_app_with_state().await;
     let (id, _) =
         create_webhook_channel(&mut app, &json!({ "Authorization": WEBHOOK_SECRET })).await;
     let uri = format!("/api/notifications/channels/{id}");
@@ -3215,10 +3219,7 @@ async fn test_webhook_new_host_requires_the_header_values_again() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_webhook_headers_are_never_stored_for_email_and_rejected_when_invalid() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     // An email config has no `headers` field, so a stray one is dropped when the request is
     // parsed: nothing of it is stored or returned.
@@ -3274,10 +3275,7 @@ async fn test_webhook_headers_are_never_stored_for_email_and_rejected_when_inval
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_tunnels_list() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app().await;
 
     let req = get_request("/api/tunnels");
     let resp = oneshot(&mut app, req).await;
@@ -3289,10 +3287,7 @@ async fn test_tunnels_list() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_tunnel_create() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let agent_id: i64 = sqlx::query_scalar(
         "INSERT INTO agents (hostname, display_name, agent_token_hash) VALUES ('tunnel-host', \
@@ -3324,10 +3319,7 @@ async fn test_tunnel_create() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_delete_agent() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app().await;
 
     let req = json_request(
         "POST",
@@ -3349,10 +3341,7 @@ async fn test_delete_agent() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_repo_update() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "update-repo").await;
 
@@ -3374,10 +3363,7 @@ async fn test_repo_update() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_repo_accept_ssh_host_key() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "accept-host-key-repo").await;
     let repo_host_id = repo_host_id_of(&pool, repo_id).await;
@@ -3407,10 +3393,7 @@ async fn test_repo_accept_ssh_host_key() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_repo_delete() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "delete-repo").await;
 
@@ -3426,19 +3409,10 @@ async fn test_repo_delete() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_list_archives_deduplicates_archive_names() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "archive-list-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('archive-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "archive-host").await;
 
     for (started_at, finished_at, original_size, archive_name) in [
         (
@@ -3507,19 +3481,10 @@ async fn test_list_archives_deduplicates_archive_names() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_list_archives_names_the_schedule_that_created_each() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "archive-schedule-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('schedule-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "schedule-host").await;
     let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
 
     for (started_at, archive_name, schedule) in [
@@ -3618,21 +3583,16 @@ async fn test_health_reports_background_tasks_in_flight() {
     assert_eq!(body.get("background_ops_in_flight").unwrap(), false);
 }
 
-#[tokio::test]
-#[ignore = "requires DATABASE_URL"]
-async fn test_sync_repo_unreachable_returns_error_and_clears_importing() {
-    // sync_repo now accepts the sync request immediately (202) and runs the
-    // actual sync in a background task. The test verifies that the background
-    // task clears importing and stores the error message.
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let (mut app, state) = build_test_app_with_state(pool.clone());
-
-    let repo_id = insert_test_repo(&pool, "sync-accepted-repo").await;
-
+/// Starts a sync of `repo_id`, waits for its import to finish and returns the
+/// repository as it then reads.
+#[cfg(test)]
+async fn sync_repo_until_imported(
+    app: &mut Router,
+    pool: &PgPool,
+    repo_id: i64,
+) -> server::db::RepoWithStatsRow {
     let req = json_request("POST", &format!("/api/repos/{repo_id}/sync"), None);
-    let resp = oneshot(&mut app, req).await;
+    let resp = oneshot(app, req).await;
     assert_eq!(
         resp.status(),
         StatusCode::ACCEPTED,
@@ -3640,11 +3600,24 @@ async fn test_sync_repo_unreachable_returns_error_and_clears_importing() {
         resp.status()
     );
 
-    wait_for_import_completion(&pool, repo_id).await;
+    wait_for_import_completion(pool, repo_id).await;
 
-    let stats = server::db::get_repo_with_stats(&pool, repo_id)
+    server::db::get_repo_with_stats(pool, repo_id)
         .await
-        .unwrap();
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_sync_repo_unreachable_returns_error_and_clears_importing() {
+    // sync_repo now accepts the sync request immediately (202) and runs the
+    // actual sync in a background task. The test verifies that the background
+    // task clears importing and stores the error message.
+    let (pool, mut app, state) = authed_test_app_with_state().await;
+
+    let repo_id = insert_test_repo(&pool, "sync-accepted-repo").await;
+
+    let stats = sync_repo_until_imported(&mut app, &pool, repo_id).await;
     assert!(
         !stats.importing,
         "importing should be cleared after sync fails"
@@ -3667,9 +3640,7 @@ async fn test_sync_repo_unreachable_returns_error_and_clears_importing() {
 #[ignore = "requires DATABASE_URL"]
 async fn test_sync_repo_times_out_on_hanging_borg_and_clears_importing() {
     let _borg_lock = borg_binary_lock().await;
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
 
     // A borg that never returns must not hang the import forever.
     let (_borg_dir, _borg_guard) = install_hanging_borg().await;
@@ -3752,9 +3723,7 @@ fn item(items: &[Value], index: usize) -> &Value {
 #[ignore = "requires DATABASE_URL"]
 async fn test_search_archive_reads_borgs_listing() {
     let _borg_lock = borg_binary_lock().await;
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
     let (_borg_dir, _borg_guard) = install_fake_borg("{}", "{}", "{}", "", LISTED_LINES).await;
     let mut app = build_test_app(pool.clone());
     let repo_id = insert_test_repo(&pool, "search-repo").await;
@@ -3807,9 +3776,7 @@ async fn test_search_archive_reads_borgs_listing() {
 #[ignore = "requires DATABASE_URL"]
 async fn test_cross_archive_search_lists_each_path_once() {
     let _borg_lock = borg_binary_lock().await;
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
     let archives = r#"{"archives": [
         {"name": "daily-1", "start": "2026-03-04T02:00:00"},
         {"name": "daily-2", "start": "2026-03-05T02:00:00"}
@@ -3838,50 +3805,84 @@ async fn test_cross_archive_search_lists_each_path_once() {
     );
 }
 
+/// Builds the test app on `pool` with an agent `hostname` that backed up to a
+/// new repository `repo_name`, creating its archive `delete-me`. Returns the
+/// app, its state and the repository's id.
+#[cfg(test)]
+async fn app_with_deletable_archive(
+    pool: &PgPool,
+    hostname: &str,
+    repo_name: &str,
+) -> (Router, server::AppState, i64) {
+    let (app, state) = build_test_app_with_state(pool.clone());
+    let agent_id = insert_test_agent(pool, hostname).await;
+    let repo_id = insert_test_repo(pool, repo_name).await;
+    insert_archive_report(pool, agent_id, repo_id, "delete-me").await;
+    (app, state, repo_id)
+}
+
+/// Asks the API to delete `archive_name` from `repo_id`, which it accepts to run in the background.
+#[cfg(test)]
+async fn request_archive_delete(app: &mut Router, repo_id: i64, archive_name: &str) {
+    let req = delete_request(&format!("/api/repos/{repo_id}/archives/{archive_name}"));
+    let resp = oneshot(app, req).await;
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+}
+
+/// How many archive deletions from `repo_id` the audit log holds.
+#[cfg(test)]
+async fn delete_archive_audit_rows(pool: &PgPool, repo_id: i64) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_log WHERE action = 'delete_archive' AND target_id = $1",
+    )
+    .bind(repo_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Waits up to `within` for the audit log to hold `expected` archive deletions from `repo_id`.
+#[cfg(test)]
+async fn wait_for_delete_archive_audits(
+    pool: &PgPool,
+    repo_id: i64,
+    expected: i64,
+    within: std::time::Duration,
+) -> Result<(), tokio::time::error::Elapsed> {
+    tokio::time::timeout(within, async {
+        while delete_archive_audit_rows(pool, repo_id).await != expected {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+}
+
+/// The next message on the UI broadcast channel, skipping over any lag.
+#[cfg(test)]
+async fn next_ui_broadcast(
+    ws_rx: &mut tokio::sync::broadcast::Receiver<shared::protocol::ServerToUi>,
+) -> shared::protocol::ServerToUi {
+    loop {
+        match ws_rx.recv().await {
+            Ok(m) => return m,
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+            Err(e) => panic!("ui broadcast channel closed unexpectedly: {e}"),
+        }
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_delete_archive_runs_in_background() {
-    use tokio::time::{Duration, timeout};
+    use tokio::time::Duration;
 
     let _borg_lock = borg_binary_lock().await;
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
 
-    let empty_list = r#"{"archives": []}"#;
-    let info_repo_json = r#"{
-  "cache": {
-    "stats": {
-      "total_size": 0,
-      "total_csize": 0,
-      "unique_csize": 0,
-      "total_chunks": 0,
-      "total_unique_chunks": 0
-    }
-  }
-}"#;
-    let (_borg_dir, _borg_guard) =
-        install_fake_borg(empty_list, empty_list, info_repo_json, "", "").await;
+    let (_borg_dir, _borg_guard) = install_empty_fake_borg().await;
 
-    let (mut app, state) = build_test_app_with_state(pool.clone());
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('del-host', 'hash') RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let repo_id = insert_test_repo(&pool, "delete-archive-repo").await;
-
-    sqlx::query(
-        "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, matched, \
-         archive_name) VALUES ($1, $2, NOW(), NOW(), 'success', true, $3)",
-    )
-    .bind(agent_id)
-    .bind(repo_id)
-    .bind("delete-me")
-    .execute(&pool)
-    .await
-    .unwrap();
+    let (mut app, state, repo_id) =
+        app_with_deletable_archive(&pool, "del-host", "delete-archive-repo").await;
     let delete_archive_id: i64 = sqlx::query_scalar(
         "INSERT INTO archives (repo_id, name) VALUES ($1, $2) ON CONFLICT (repo_id, name) DO \
          UPDATE SET name = EXCLUDED.name RETURNING id",
@@ -3900,32 +3901,16 @@ async fn test_delete_archive_runs_in_background() {
     .await
     .unwrap();
 
-    let req = delete_request(&format!("/api/repos/{repo_id}/archives/delete-me"));
-    let resp = oneshot(&mut app, req).await;
-    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    request_archive_delete(&mut app, repo_id, "delete-me").await;
 
     // Waiting for the audit entry confirms the borg delete and DB cleanup ran.
     // It is not the end of the task, though: finalize_archive_deletion goes on
     // to refresh the archive list and clear the import-progress state after
     // writing it, which is why the tracker wait at the end of this test is what
     // actually bounds the task.
-    timeout(Duration::from_secs(10), async {
-        loop {
-            let audit_rows: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM audit_log WHERE action = 'delete_archive' AND target_id = $1",
-            )
-            .bind(repo_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            if audit_rows == 1 {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("background deletion should write an audit entry for this repo");
+    wait_for_delete_archive_audits(&pool, repo_id, 1, Duration::from_secs(10))
+        .await
+        .expect("background deletion should write an audit entry for this repo");
 
     let remaining: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM backup_reports WHERE repo_id = $1 AND archive_name = $2",
@@ -3965,49 +3950,14 @@ async fn test_delete_archive_runs_in_background() {
 #[ignore = "requires DATABASE_URL"]
 async fn test_delete_archive_runs_compact_afterwards() {
     let _borg_lock = borg_binary_lock().await;
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
 
-    let empty_list = r#"{"archives": []}"#;
-    let info_repo_json = r#"{
-  "cache": {
-    "stats": {
-      "total_size": 0,
-      "total_csize": 0,
-      "unique_csize": 0,
-      "total_chunks": 0,
-      "total_unique_chunks": 0
-    }
-  }
-}"#;
-    let (borg_dir, _borg_guard) =
-        install_fake_borg(empty_list, empty_list, info_repo_json, "", "").await;
+    let (borg_dir, _borg_guard) = install_empty_fake_borg().await;
 
-    let (mut app, state) = build_test_app_with_state(pool.clone());
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('compact-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let repo_id = insert_test_repo(&pool, "delete-archive-compact-repo").await;
+    let (mut app, state, repo_id) =
+        app_with_deletable_archive(&pool, "compact-host", "delete-archive-compact-repo").await;
 
-    sqlx::query(
-        "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, matched, \
-         archive_name) VALUES ($1, $2, NOW(), NOW(), 'success', true, $3)",
-    )
-    .bind(agent_id)
-    .bind(repo_id)
-    .bind("delete-me")
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let req = delete_request(&format!("/api/repos/{repo_id}/archives/delete-me"));
-    let resp = oneshot(&mut app, req).await;
-    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    request_archive_delete(&mut app, repo_id, "delete-me").await;
 
     // A single delete should trigger exactly one compact once it finishes.
     let count = wait_for_calls_log_count(&borg_dir, "compact", 1).await;
@@ -4038,44 +3988,13 @@ async fn delete_archive_with_failing_borg(
     fail_env: &'static str,
     repo_name: &str,
 ) -> FailingBorgDelete {
-    let empty_list = r#"{"archives": []}"#;
-    let info_repo_json = r#"{
-  "cache": {
-    "stats": {
-      "total_size": 0,
-      "total_csize": 0,
-      "unique_csize": 0,
-      "total_chunks": 0,
-      "total_unique_chunks": 0
-    }
-  }
-}"#;
-    let fake_borg = install_fake_borg(empty_list, empty_list, info_repo_json, "", "").await;
+    let fake_borg = install_empty_fake_borg().await;
     let fail = FakeBorgEnvGuard::set(fail_env, "2");
 
-    let (mut app, state) = build_test_app_with_state(pool.clone());
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ($1, 'hash') RETURNING id",
-    )
-    .bind(format!("{repo_name}-host"))
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    let repo_id = insert_test_repo(pool, repo_name).await;
-    sqlx::query(
-        "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, matched, \
-         archive_name) VALUES ($1, $2, NOW(), NOW(), 'success', true, $3)",
-    )
-    .bind(agent_id)
-    .bind(repo_id)
-    .bind("delete-me")
-    .execute(pool)
-    .await
-    .unwrap();
+    let (mut app, state, repo_id) =
+        app_with_deletable_archive(pool, &format!("{repo_name}-host"), repo_name).await;
 
-    let req = delete_request(&format!("/api/repos/{repo_id}/archives/delete-me"));
-    let resp = oneshot(&mut app, req).await;
-    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    request_archive_delete(&mut app, repo_id, "delete-me").await;
     FailingBorgDelete {
         state,
         repo_id,
@@ -4121,12 +4040,10 @@ async fn wait_for_repo_system_events(pool: &PgPool, event_type: &str, repo_id: i
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_delete_archive_logs_system_event_when_compact_fails() {
-    use tokio::time::{Duration, timeout};
+    use tokio::time::Duration;
 
     let _borg_lock = borg_binary_lock().await;
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
     sqlx::query("DELETE FROM system_events WHERE event_type = 'archive_compact_failed'")
         .execute(&pool)
         .await
@@ -4141,23 +4058,9 @@ async fn test_delete_archive_logs_system_event_when_compact_fails() {
 
     // The delete itself must still succeed even though the compact that
     // follows it fails.
-    timeout(Duration::from_secs(10), async {
-        loop {
-            let audit_rows: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM audit_log WHERE action = 'delete_archive' AND target_id = $1",
-            )
-            .bind(repo_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            if audit_rows == 1 {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("the delete should complete even though the follow-up compact fails");
+    wait_for_delete_archive_audits(&pool, repo_id, 1, Duration::from_secs(10))
+        .await
+        .expect("the delete should complete even though the follow-up compact fails");
 
     let event_rows = wait_for_repo_system_events(&pool, "archive_compact_failed", repo_id).await;
     assert_eq!(event_rows, 1);
@@ -4179,9 +4082,7 @@ async fn test_delete_archive_logs_system_event_when_compact_fails() {
 #[ignore = "requires DATABASE_URL"]
 async fn a_failed_archive_delete_logs_a_system_event_about_its_repository() {
     let _borg_lock = borg_binary_lock().await;
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
     let deletion = delete_archive_with_failing_borg(
         &pool,
         "FAKE_BORG_DELETE_EXIT",
@@ -4203,9 +4104,7 @@ async fn a_failed_archive_delete_logs_a_system_event_about_its_repository() {
 #[ignore = "requires DATABASE_URL"]
 async fn test_delete_archive_finishes_when_post_delete_refresh_fails() {
     let _borg_lock = borg_binary_lock().await;
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
 
     let empty_list = r#"{"archives": []}"#;
     let (borg_dir, _borg_guard) = install_fake_borg(empty_list, empty_list, "{}", "", "").await;
@@ -4214,30 +4113,14 @@ async fn test_delete_archive_finishes_when_post_delete_refresh_fails() {
     // archive-list refresh fails on its first attempt instead of retrying.
     let _list_exit = FakeBorgEnvGuard::set("FAKE_BORG_LIST_EXIT", "2");
 
-    let (mut app, state) = build_test_app_with_state(pool.clone());
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('refresh-fail-host', 'hash') \
-         RETURNING id",
+    let (mut app, state, repo_id) = app_with_deletable_archive(
+        &pool,
+        "refresh-fail-host",
+        "delete-archive-refresh-fail-repo",
     )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let repo_id = insert_test_repo(&pool, "delete-archive-refresh-fail-repo").await;
+    .await;
 
-    sqlx::query(
-        "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, matched, \
-         archive_name) VALUES ($1, $2, NOW(), NOW(), 'success', true, $3)",
-    )
-    .bind(agent_id)
-    .bind(repo_id)
-    .bind("delete-me")
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let req = delete_request(&format!("/api/repos/{repo_id}/archives/delete-me"));
-    let resp = oneshot(&mut app, req).await;
-    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    request_archive_delete(&mut app, repo_id, "delete-me").await;
 
     // The failed refresh must not stop the deletion from finishing: the
     // compact that follows it still runs.
@@ -4257,13 +4140,7 @@ async fn test_delete_archive_finishes_when_post_delete_refresh_fails() {
         "a non-lock list failure should not be retried"
     );
 
-    let audit_rows: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM audit_log WHERE action = 'delete_archive' AND target_id = $1",
-    )
-    .bind(repo_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let audit_rows = delete_archive_audit_rows(&pool, repo_id).await;
     assert_eq!(audit_rows, 1, "the delete should still be audited");
 
     let remaining: i64 = sqlx::query_scalar(
@@ -4283,51 +4160,19 @@ async fn test_delete_archive_transitions_straight_to_compact_without_a_stale_dra
     use tokio::time::{Duration, timeout};
 
     let _borg_lock = borg_binary_lock().await;
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
 
-    let empty_list = r#"{"archives": []}"#;
-    let info_repo_json = r#"{
-  "cache": {
-    "stats": {
-      "total_size": 0,
-      "total_csize": 0,
-      "unique_csize": 0,
-      "total_chunks": 0,
-      "total_unique_chunks": 0
-    }
-  }
-}"#;
-    let (_borg_dir, _borg_guard) =
-        install_fake_borg(empty_list, empty_list, info_repo_json, "", "").await;
+    let (_borg_dir, _borg_guard) = install_empty_fake_borg().await;
 
-    let (mut app, state) = build_test_app_with_state(pool.clone());
+    let (mut app, state, repo_id) = app_with_deletable_archive(
+        &pool,
+        "broadcast-order-host",
+        "delete-archive-broadcast-order-repo",
+    )
+    .await;
     let mut ws_rx = state.ui_broadcast.subscribe();
 
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('broadcast-order-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let repo_id = insert_test_repo(&pool, "delete-archive-broadcast-order-repo").await;
-
-    sqlx::query(
-        "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, matched, \
-         archive_name) VALUES ($1, $2, NOW(), NOW(), 'success', true, $3)",
-    )
-    .bind(agent_id)
-    .bind(repo_id)
-    .bind("delete-me")
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let req = delete_request(&format!("/api/repos/{repo_id}/archives/delete-me"));
-    let resp = oneshot(&mut app, req).await;
-    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    request_archive_delete(&mut app, repo_id, "delete-me").await;
 
     // Collect every RepoOpChanged kind broadcast for this repo (as
     // Option<RepoOpKind>, None meaning "op cleared") until the compact
@@ -4335,13 +4180,7 @@ async fn test_delete_archive_transitions_straight_to_compact_without_a_stale_dra
     let mut kinds: Vec<Option<shared::protocol::RepoOpKind>> = Vec::new();
     timeout(Duration::from_secs(10), async {
         loop {
-            let msg = loop {
-                match ws_rx.recv().await {
-                    Ok(m) => break m,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(e) => panic!("ui broadcast channel closed unexpectedly: {e}"),
-                }
-            };
+            let msg = next_ui_broadcast(&mut ws_rx).await;
             if let shared::protocol::ServerToUi::RepoOpChanged { repo_id: rid, op } = msg
                 && rid == repo_id
             {
@@ -4406,64 +4245,26 @@ async fn test_delete_archive_does_not_broadcast_a_drained_op_before_it_ever_begi
     use tokio::time::{Duration, timeout};
 
     let _borg_lock = borg_binary_lock().await;
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
 
-    let empty_list = r#"{"archives": []}"#;
-    let info_repo_json = r#"{
-  "cache": {
-    "stats": {
-      "total_size": 0,
-      "total_csize": 0,
-      "unique_csize": 0,
-      "total_chunks": 0,
-      "total_unique_chunks": 0
-    }
-  }
-}"#;
-    let (_borg_dir, _borg_guard) =
-        install_fake_borg(empty_list, empty_list, info_repo_json, "", "").await;
+    let (_borg_dir, _borg_guard) = install_empty_fake_borg().await;
 
-    let (mut app, state) = build_test_app_with_state(pool.clone());
+    let (mut app, state, repo_id) = app_with_deletable_archive(
+        &pool,
+        "enqueue-broadcast-host",
+        "delete-archive-enqueue-broadcast-repo",
+    )
+    .await;
     let mut ws_rx = state.ui_broadcast.subscribe();
 
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('enqueue-broadcast-host', \
-         'hash') RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let repo_id = insert_test_repo(&pool, "delete-archive-enqueue-broadcast-repo").await;
-
-    sqlx::query(
-        "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, matched, \
-         archive_name) VALUES ($1, $2, NOW(), NOW(), 'success', true, $3)",
-    )
-    .bind(agent_id)
-    .bind(repo_id)
-    .bind("delete-me")
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let req = delete_request(&format!("/api/repos/{repo_id}/archives/delete-me"));
-    let resp = oneshot(&mut app, req).await;
-    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    request_archive_delete(&mut app, repo_id, "delete-me").await;
 
     // The first RepoOpChanged broadcast for this repo must already report
     // the delete as active - never a cleared (`None`) op sent while it was
     // merely queued.
     let first_kind = timeout(Duration::from_secs(10), async {
         loop {
-            let msg = loop {
-                match ws_rx.recv().await {
-                    Ok(m) => break m,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(e) => panic!("ui broadcast channel closed unexpectedly: {e}"),
-                }
-            };
+            let msg = next_ui_broadcast(&mut ws_rx).await;
             if let shared::protocol::ServerToUi::RepoOpChanged { repo_id: rid, op } = msg
                 && rid == repo_id
             {
@@ -4497,51 +4298,19 @@ async fn test_delete_archive_broadcasts_archive_deleted_before_data_changed() {
     use tokio::time::{Duration, timeout};
 
     let _borg_lock = borg_binary_lock().await;
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
 
-    let empty_list = r#"{"archives": []}"#;
-    let info_repo_json = r#"{
-  "cache": {
-    "stats": {
-      "total_size": 0,
-      "total_csize": 0,
-      "unique_csize": 0,
-      "total_chunks": 0,
-      "total_unique_chunks": 0
-    }
-  }
-}"#;
-    let (_borg_dir, _borg_guard) =
-        install_fake_borg(empty_list, empty_list, info_repo_json, "", "").await;
+    let (_borg_dir, _borg_guard) = install_empty_fake_borg().await;
 
-    let (mut app, state) = build_test_app_with_state(pool.clone());
+    let (mut app, state, repo_id) = app_with_deletable_archive(
+        &pool,
+        "archive-deleted-host",
+        "archive-deleted-broadcast-repo",
+    )
+    .await;
     let mut ws_rx = state.ui_broadcast.subscribe();
 
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('archive-deleted-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let repo_id = insert_test_repo(&pool, "archive-deleted-broadcast-repo").await;
-
-    sqlx::query(
-        "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, matched, \
-         archive_name) VALUES ($1, $2, NOW(), NOW(), 'success', true, $3)",
-    )
-    .bind(agent_id)
-    .bind(repo_id)
-    .bind("delete-me")
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let req = delete_request(&format!("/api/repos/{repo_id}/archives/delete-me"));
-    let resp = oneshot(&mut app, req).await;
-    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    request_archive_delete(&mut app, repo_id, "delete-me").await;
 
     // The precise ArchiveDeleted event must name the deleted archive and
     // arrive before the generic DataChanged refresh signal - a client
@@ -4552,13 +4321,7 @@ async fn test_delete_archive_broadcasts_archive_deleted_before_data_changed() {
         let mut data_changed_at = None;
         let mut position = 0usize;
         loop {
-            let msg = loop {
-                match ws_rx.recv().await {
-                    Ok(m) => break m,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(e) => panic!("ui broadcast channel closed unexpectedly: {e}"),
-                }
-            };
+            let msg = next_ui_broadcast(&mut ws_rx).await;
             match msg {
                 shared::protocol::ServerToUi::ArchiveDeleted {
                     repo_id: rid,
@@ -4598,35 +4361,15 @@ async fn test_delete_archive_broadcasts_archive_deleted_before_data_changed() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_delete_multiple_archives_queues_without_conflict() {
-    use tokio::time::{Duration, timeout};
+    use tokio::time::Duration;
 
     let _borg_lock = borg_binary_lock().await;
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
 
-    let empty_list = r#"{"archives": []}"#;
-    let info_repo_json = r#"{
-  "cache": {
-    "stats": {
-      "total_size": 0,
-      "total_csize": 0,
-      "unique_csize": 0,
-      "total_chunks": 0,
-      "total_unique_chunks": 0
-    }
-  }
-}"#;
-    let (borg_dir, _borg_guard) =
-        install_fake_borg(empty_list, empty_list, info_repo_json, "", "").await;
+    let (borg_dir, _borg_guard) = install_empty_fake_borg().await;
 
     let (mut app, state) = build_test_app_with_state(pool.clone());
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('multi-del', 'hash') RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "multi-del").await;
     let repo_id = insert_test_repo(&pool, "multi-delete-repo").await;
 
     let names = ["arch-a", "arch-b", "arch-c"];
@@ -4654,21 +4397,12 @@ async fn test_delete_multiple_archives_queues_without_conflict() {
         );
     }
 
-    timeout(Duration::from_secs(15), async {
-        loop {
-            let done: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM audit_log WHERE action = 'delete_archive' AND target_id = $1",
-            )
-            .bind(repo_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            if done == i64::try_from(names.len()).unwrap_or(i64::MAX) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
+    wait_for_delete_archive_audits(
+        &pool,
+        repo_id,
+        i64::try_from(names.len()).unwrap_or(i64::MAX),
+        Duration::from_secs(15),
+    )
     .await
     .expect("all queued deletions should eventually complete");
 
@@ -4703,10 +4437,7 @@ async fn test_delete_multiple_archives_queues_without_conflict() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_sync_repo_returns_409_when_already_importing() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "sync-conflict-repo").await;
 
@@ -4854,9 +4585,7 @@ async fn assert_stale_archive_purged(pool: &PgPool, repo_id: i64) {
 #[ignore = "requires DATABASE_URL"]
 async fn test_sync_repo_indexes_new_archive_after_success() {
     let _borg_lock = borg_binary_lock().await;
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
 
     let list_json = r#"{
   "archives": [
@@ -4953,10 +4682,7 @@ async fn test_sync_repo_indexes_new_archive_after_success() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_stats_summary_returns_200() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app().await;
 
     let req = get_request("/api/stats/summary");
     let resp = oneshot(&mut app, req).await;
@@ -4971,10 +4697,7 @@ async fn test_stats_summary_returns_200() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_storage_breakdown_empty() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app().await;
 
     let req = get_request("/api/stats/storage-breakdown");
     let resp = oneshot(&mut app, req).await;
@@ -4986,10 +4709,7 @@ async fn test_storage_breakdown_empty() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_storage_breakdown_with_data() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "breakdown-repo").await;
     server::db::update_repo_info_stats(
@@ -5039,9 +4759,7 @@ async fn test_storage_breakdown_with_data() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_reset_import_clears_state() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
     // Plain `build_test_app`: `reset_import` cancels the in-flight import task and
     // clears the DB flags synchronously, spawning no tracked background work, so a
     // tracker wait here would return instantly and prove nothing.
@@ -5075,9 +4793,7 @@ async fn test_reset_import_clears_state() {
 #[ignore = "requires DATABASE_URL"]
 async fn test_reset_import_cancels_active_sync() {
     let _borg_lock = borg_binary_lock().await;
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
     let (_borg_dir, _borg_guard) = install_slow_borg_list(30).await;
 
     let mut app = build_test_app(pool.clone());
@@ -5147,29 +4863,10 @@ async fn test_sessions_stored_as_hashes_not_plaintext(pool: sqlx::PgPool) {
     .await
     .unwrap();
 
-    let admin_role_id: i64 = sqlx::query_scalar("SELECT id FROM roles WHERE name = 'admin'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    grant_role(&pool, user_id, "admin").await;
 
-    sqlx::query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING")
-        .bind(user_id)
-        .bind(admin_role_id)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let expires = Timestamp::now()
-        .checked_add(shared::time::hours(24))
-        .unwrap();
-    let hashed_id = server::api::tokens::hash_token(plaintext_id);
-    sqlx::query("INSERT INTO sessions (id, user_id, expires_at) VALUES ($1, $2, $3)")
-        .bind(&hashed_id)
-        .bind(user_id)
-        .bind(expires)
-        .execute(&pool)
-        .await
-        .unwrap();
+    insert_session(&pool, user_id, plaintext_id).await;
+    let hashed_id = hash_token(plaintext_id);
 
     // Verify the stored session id is NOT the plaintext value
     let stored_id: String = sqlx::query_scalar("SELECT id FROM sessions WHERE user_id = $1")
@@ -5203,8 +4900,6 @@ async fn test_sessions_stored_as_hashes_not_plaintext(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_login_response_includes_role(pool: sqlx::PgPool) {
-    use std::net::SocketAddr;
-
     let mut app = build_test_app(pool.clone());
 
     // Create a test user with a known bcrypt hash and the 'viewer' role.
@@ -5240,16 +4935,7 @@ async fn test_login_response_includes_role(pool: sqlx::PgPool) {
     // extensions, so we must provide one.
     let body =
         serde_json::json!({ "username": "login-role-viewer", "password": "viewer-password" });
-    let mut req = Request::builder()
-        .uri("/api/auth/login")
-        .method("POST")
-        .header("content-type", "application/json")
-        .body(Body::from(serde_json::to_string(&body).unwrap()))
-        .unwrap();
-    req.extensions_mut()
-        .insert(axum::extract::ConnectInfo::<SocketAddr>(
-            "127.0.0.1:54321".parse().unwrap(),
-        ));
+    let req = json_post_request_with_connect_info("/api/auth/login", &body);
     let resp = oneshot(&mut app, req).await;
     assert_eq!(resp.status(), StatusCode::OK, "login should succeed");
 
@@ -5444,27 +5130,7 @@ async fn test_ip_rate_limit_middleware_returns_429_after_limit_exceeded() {
 async fn test_session_idle_timeout_revokes_inactive_session(pool: sqlx::PgPool) {
     let mut app = build_test_app_with_idle_timeout(pool.clone(), 1).0;
 
-    let user_id: i64 = sqlx::query_scalar(
-        "INSERT INTO users (username, password_hash, must_change_password)
-         VALUES ('idle-timeout-user', \
-         '$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx', false)
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    let admin_role_id: i64 = sqlx::query_scalar("SELECT id FROM roles WHERE name = 'admin'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-
-    sqlx::query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING")
-        .bind(user_id)
-        .bind(admin_role_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+    let user_id = insert_admin_user(&pool, "idle-timeout-user").await;
 
     let expires = Timestamp::now()
         .checked_add(shared::time::hours(24))
@@ -5473,24 +5139,10 @@ async fn test_session_idle_timeout_revokes_inactive_session(pool: sqlx::PgPool) 
         .checked_sub(shared::time::minutes(2))
         .unwrap();
     let session_id = "idle-timeout-session-id-00000000000";
-    let hashed_id = hash_token(session_id);
-    sqlx::query(
-        "INSERT INTO sessions (id, user_id, expires_at, last_seen_at) VALUES ($1, $2, $3, $4)",
-    )
-    .bind(&hashed_id)
-    .bind(user_id)
-    .bind(expires)
-    .bind(idle_since)
-    .execute(&pool)
-    .await
-    .unwrap();
+    let hashed_id =
+        insert_session_last_seen(&pool, user_id, session_id, expires, idle_since, false).await;
 
-    let req = Request::builder()
-        .uri("/api/auth/me")
-        .method("GET")
-        .header("cookie", format!("session={session_id}"))
-        .body(Body::empty())
-        .unwrap();
+    let req = get_request_as("/api/auth/me", session_id);
     let resp = oneshot(&mut app, req).await;
     assert_eq!(
         resp.status(),
@@ -5512,27 +5164,7 @@ async fn test_session_idle_timeout_revokes_inactive_session(pool: sqlx::PgPool) 
 async fn test_session_idle_timeout_exempts_remember_me_session(pool: sqlx::PgPool) {
     let mut app = build_test_app_with_idle_timeout(pool.clone(), 1).0;
 
-    let user_id: i64 = sqlx::query_scalar(
-        "INSERT INTO users (username, password_hash, must_change_password)
-         VALUES ('remember-me-idle-user', \
-         '$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx', false)
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    let admin_role_id: i64 = sqlx::query_scalar("SELECT id FROM roles WHERE name = 'admin'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-
-    sqlx::query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING")
-        .bind(user_id)
-        .bind(admin_role_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+    let user_id = insert_admin_user(&pool, "remember-me-idle-user").await;
 
     // Idle far beyond the configured 1-minute idle timeout, but still well
     // within the session's own (remember-me) absolute expiry.
@@ -5541,25 +5173,10 @@ async fn test_session_idle_timeout_exempts_remember_me_session(pool: sqlx::PgPoo
         .checked_sub(shared::time::hours(9))
         .unwrap();
     let session_id = "remember-me-idle-session-id-000000000";
-    let hashed_id = hash_token(session_id);
-    sqlx::query(
-        "INSERT INTO sessions (id, user_id, expires_at, last_seen_at, remember_me) VALUES ($1, \
-         $2, $3, $4, true)",
-    )
-    .bind(&hashed_id)
-    .bind(user_id)
-    .bind(expires)
-    .bind(idle_since)
-    .execute(&pool)
-    .await
-    .unwrap();
+    let hashed_id =
+        insert_session_last_seen(&pool, user_id, session_id, expires, idle_since, true).await;
 
-    let req = Request::builder()
-        .uri("/api/auth/me")
-        .method("GET")
-        .header("cookie", format!("session={session_id}"))
-        .body(Body::empty())
-        .unwrap();
+    let req = get_request_as("/api/auth/me", session_id);
     let resp = oneshot(&mut app, req).await;
     assert_eq!(
         resp.status(),
@@ -5583,47 +5200,12 @@ async fn test_session_idle_timeout_exempts_remember_me_session(pool: sqlx::PgPoo
 async fn test_session_idle_timeout_resets_on_activity(pool: sqlx::PgPool) {
     let mut app = build_test_app_with_idle_timeout(pool.clone(), 10).0;
 
-    let user_id: i64 = sqlx::query_scalar(
-        "INSERT INTO users (username, password_hash, must_change_password)
-         VALUES ('idle-active-user', \
-         '$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx', false)
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let user_id = insert_admin_user(&pool, "idle-active-user").await;
 
-    let admin_role_id: i64 = sqlx::query_scalar("SELECT id FROM roles WHERE name = 'admin'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-
-    sqlx::query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING")
-        .bind(user_id)
-        .bind(admin_role_id)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let expires = Timestamp::now()
-        .checked_add(shared::time::hours(24))
-        .unwrap();
     let session_id = "idle-active-session-id-000000000000";
-    let hashed_id = hash_token(session_id);
-    sqlx::query("INSERT INTO sessions (id, user_id, expires_at) VALUES ($1, $2, $3)")
-        .bind(&hashed_id)
-        .bind(user_id)
-        .bind(expires)
-        .execute(&pool)
-        .await
-        .unwrap();
+    insert_session(&pool, user_id, session_id).await;
 
-    let req = Request::builder()
-        .uri("/api/auth/me")
-        .method("GET")
-        .header("cookie", format!("session={session_id}"))
-        .body(Body::empty())
-        .unwrap();
+    let req = get_request_as("/api/auth/me", session_id);
     let resp = oneshot(&mut app, req).await;
     assert_eq!(
         resp.status(),
@@ -5672,25 +5254,10 @@ async fn test_me_can_upgrade_agent_reflects_admin_bypass(pool: sqlx::PgPool) {
         .await
         .expect("assign role");
 
-    let expires = Timestamp::now()
-        .checked_add(shared::time::hours(24))
-        .unwrap();
     let session_id = "admin-bypass-me-session-0000000000";
-    let hashed_id = hash_token(session_id);
-    sqlx::query("INSERT INTO sessions (id, user_id, expires_at) VALUES ($1, $2, $3)")
-        .bind(&hashed_id)
-        .bind(user.id)
-        .bind(expires)
-        .execute(&pool)
-        .await
-        .unwrap();
+    insert_session(&pool, user.id, session_id).await;
 
-    let req = Request::builder()
-        .uri("/api/auth/me")
-        .method("GET")
-        .header("cookie", format!("session={session_id}"))
-        .body(Body::empty())
-        .unwrap();
+    let req = get_request_as("/api/auth/me", session_id);
     let resp = oneshot(&mut app, req).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_json(resp).await;
@@ -5701,6 +5268,52 @@ async fn test_me_can_upgrade_agent_reflects_admin_bypass(pool: sqlx::PgPool) {
     );
 }
 
+/// Inserts the user `username` with the password `password` and returns its id.
+#[cfg(test)]
+async fn insert_user_with_password(pool: &PgPool, username: &str, password: &str) -> i64 {
+    let password_hash = server::api::helpers::hash_password(password.to_string())
+        .await
+        .unwrap();
+    sqlx::query_scalar("INSERT INTO users (username, password_hash) VALUES ($1, $2) RETURNING id")
+        .bind(username)
+        .bind(&password_hash)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// Turns TOTP on for `user_id` with the shared `secret` and the hashed `recovery_codes`.
+#[cfg(test)]
+async fn enable_test_totp(
+    pool: &PgPool,
+    state: &server::AppState,
+    user_id: i64,
+    secret: &[u8],
+    recovery_codes: Vec<String>,
+) {
+    let encrypted =
+        shared::crypto::encrypt_passphrase(&hex::encode(secret), &state.encryption_key).unwrap();
+    server::db::set_user_totp_secret(pool, user_id, &encrypted, &recovery_codes)
+        .await
+        .unwrap();
+    server::db::enable_user_totp(pool, user_id, 0)
+        .await
+        .unwrap();
+}
+
+/// The authenticator a user would set up with the TOTP `secret`.
+#[cfg(test)]
+fn test_totp(secret: Vec<u8>) -> totp_rs::Totp {
+    totp_rs::Builder::new()
+        .with_algorithm(totp_rs::Algorithm::SHA1)
+        .with_digits(6)
+        .with_skew(1)
+        .with_step_duration(30)
+        .with_secret(secret)
+        .build()
+        .unwrap()
+}
+
 /// Regression test: for a TOTP-enabled account, entering the correct
 /// password alone must NOT clear the account's password-lockout escalation
 /// state or record a successful `login_attempts` row -- login isn't
@@ -5709,35 +5322,14 @@ async fn test_me_can_upgrade_agent_reflects_admin_bypass(pool: sqlx::PgPool) {
 #[ignore = "requires DATABASE_URL"]
 #[sqlx::test(migrations = "./migrations")]
 async fn test_totp_login_defers_lockout_clear_until_totp_step_succeeds(pool: sqlx::PgPool) {
-    use std::net::SocketAddr;
-
-    use totp_rs::{Algorithm, Builder};
-
     let (mut app, state) = build_test_app_with_state(pool.clone());
 
     let username = "totp-defer-lockout-user";
     let password = "correct-horse-battery-staple";
-    let password_hash = server::api::helpers::hash_password(password.to_string())
-        .await
-        .unwrap();
-    let user_id: i64 = sqlx::query_scalar(
-        "INSERT INTO users (username, password_hash) VALUES ($1, $2) RETURNING id",
-    )
-    .bind(username)
-    .bind(&password_hash)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let user_id = insert_user_with_password(&pool, username, password).await;
 
     let secret = vec![0x55u8; 20];
-    let encrypted =
-        shared::crypto::encrypt_passphrase(&hex::encode(&secret), &state.encryption_key).unwrap();
-    server::db::set_user_totp_secret(&pool, user_id, &encrypted, &[])
-        .await
-        .unwrap();
-    server::db::enable_user_totp(&pool, user_id, 0)
-        .await
-        .unwrap();
+    enable_test_totp(&pool, &state, user_id, &secret, Vec::new()).await;
 
     // Simulate an account that has previously been through a lockout cycle
     // (escalation level 2) but whose lockout has since expired -- a
@@ -5755,16 +5347,7 @@ async fn test_totp_login_defers_lockout_clear_until_totp_step_succeeds(pool: sql
     // Step 1: correct password. Should succeed with totp_required, but must
     // not touch the lockout state or record a success yet.
     let body = serde_json::json!({ "username": username, "password": password });
-    let mut req = Request::builder()
-        .uri("/api/auth/login")
-        .method("POST")
-        .header("content-type", "application/json")
-        .body(Body::from(serde_json::to_string(&body).unwrap()))
-        .unwrap();
-    req.extensions_mut()
-        .insert(axum::extract::ConnectInfo::<SocketAddr>(
-            "127.0.0.1:54321".parse().unwrap(),
-        ));
+    let req = json_post_request_with_connect_info("/api/auth/login", &body);
     let resp = oneshot(&mut app, req).await;
     assert_eq!(
         resp.status(),
@@ -5804,14 +5387,7 @@ async fn test_totp_login_defers_lockout_clear_until_totp_step_succeeds(pool: sql
     );
 
     // Step 2: complete login with the correct TOTP code.
-    let totp = Builder::new()
-        .with_algorithm(Algorithm::SHA1)
-        .with_digits(6)
-        .with_skew(1)
-        .with_step_duration(30)
-        .with_secret(secret)
-        .build()
-        .unwrap();
+    let totp = test_totp(secret);
     let code = totp.generate_current().to_string();
     let body = serde_json::json!({ "code": code, "temp_token": temp_token });
     let req = json_post_request_with_connect_info("/api/auth/totp/verify-login", &body);
@@ -5851,27 +5427,13 @@ async fn test_totp_login_defers_lockout_clear_until_totp_step_succeeds(pool: sql
 #[ignore = "requires DATABASE_URL"]
 #[sqlx::test(migrations = "./migrations")]
 async fn test_totp_recovery_resets_lockout_state_on_success(pool: sqlx::PgPool) {
-    use std::net::SocketAddr;
-
     let (mut app, state) = build_test_app_with_state(pool.clone());
 
     let username = "totp-recovery-lockout-user";
     let password = "correct-horse-battery-staple";
-    let password_hash = server::api::helpers::hash_password(password.to_string())
-        .await
-        .unwrap();
-    let user_id: i64 = sqlx::query_scalar(
-        "INSERT INTO users (username, password_hash) VALUES ($1, $2) RETURNING id",
-    )
-    .bind(username)
-    .bind(&password_hash)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let user_id = insert_user_with_password(&pool, username, password).await;
 
     let secret = vec![0x66u8; 20];
-    let encrypted =
-        shared::crypto::encrypt_passphrase(&hex::encode(&secret), &state.encryption_key).unwrap();
     let recovery_code = "abcd-1234-ef56-7890";
     let normalized_code = recovery_code.replace('-', "").to_lowercase();
     let recovery_code_hash = tokio::task::spawn_blocking(move || {
@@ -5879,12 +5441,7 @@ async fn test_totp_recovery_resets_lockout_state_on_success(pool: sqlx::PgPool) 
     })
     .await
     .unwrap();
-    server::db::set_user_totp_secret(&pool, user_id, &encrypted, &[recovery_code_hash])
-        .await
-        .unwrap();
-    server::db::enable_user_totp(&pool, user_id, 0)
-        .await
-        .unwrap();
+    enable_test_totp(&pool, &state, user_id, &secret, vec![recovery_code_hash]).await;
 
     // Simulate an account that previously went through a lockout cycle
     // (escalation level 2), currently expired but not yet reset.
@@ -5899,16 +5456,7 @@ async fn test_totp_recovery_resets_lockout_state_on_success(pool: sqlx::PgPool) 
 
     // Password step.
     let body = serde_json::json!({ "username": username, "password": password });
-    let mut req = Request::builder()
-        .uri("/api/auth/login")
-        .method("POST")
-        .header("content-type", "application/json")
-        .body(Body::from(serde_json::to_string(&body).unwrap()))
-        .unwrap();
-    req.extensions_mut()
-        .insert(axum::extract::ConnectInfo::<SocketAddr>(
-            "127.0.0.1:54321".parse().unwrap(),
-        ));
+    let req = json_post_request_with_connect_info("/api/auth/login", &body);
     let resp = oneshot(&mut app, req).await;
     assert_eq!(
         resp.status(),
@@ -5959,8 +5507,6 @@ async fn test_totp_recovery_resets_lockout_state_on_success(pool: sqlx::PgPool) 
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_totp_login_rejects_replayed_code_within_window(pool: sqlx::PgPool) {
-    use totp_rs::{Algorithm, Builder};
-
     let (mut app, state) = build_test_app_with_state(pool.clone());
 
     let user_id: i64 = sqlx::query_scalar(
@@ -5972,23 +5518,9 @@ async fn test_totp_login_rejects_replayed_code_within_window(pool: sqlx::PgPool)
     .unwrap();
 
     let secret = vec![0x42u8; 20];
-    let encrypted =
-        shared::crypto::encrypt_passphrase(&hex::encode(&secret), &state.encryption_key).unwrap();
-    server::db::set_user_totp_secret(&pool, user_id, &encrypted, &[])
-        .await
-        .unwrap();
-    server::db::enable_user_totp(&pool, user_id, 0)
-        .await
-        .unwrap();
+    enable_test_totp(&pool, &state, user_id, &secret, Vec::new()).await;
 
-    let totp = Builder::new()
-        .with_algorithm(Algorithm::SHA1)
-        .with_digits(6)
-        .with_skew(1)
-        .with_step_duration(30)
-        .with_secret(secret)
-        .build()
-        .unwrap();
+    let totp = test_totp(secret);
     let code = totp.generate_current().to_string();
 
     let expires = Timestamp::now()
@@ -6045,8 +5577,6 @@ async fn test_totp_login_rejects_replayed_code_within_window(pool: sqlx::PgPool)
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_totp_login_accepts_different_code_from_next_step(pool: sqlx::PgPool) {
-    use totp_rs::{Algorithm, Builder};
-
     let (mut app, state) = build_test_app_with_state(pool.clone());
 
     let user_id: i64 = sqlx::query_scalar(
@@ -6058,23 +5588,9 @@ async fn test_totp_login_accepts_different_code_from_next_step(pool: sqlx::PgPoo
     .unwrap();
 
     let secret = vec![0x77u8; 20];
-    let encrypted =
-        shared::crypto::encrypt_passphrase(&hex::encode(&secret), &state.encryption_key).unwrap();
-    server::db::set_user_totp_secret(&pool, user_id, &encrypted, &[])
-        .await
-        .unwrap();
-    server::db::enable_user_totp(&pool, user_id, 0)
-        .await
-        .unwrap();
+    enable_test_totp(&pool, &state, user_id, &secret, Vec::new()).await;
 
-    let totp = Builder::new()
-        .with_algorithm(Algorithm::SHA1)
-        .with_digits(6)
-        .with_skew(1)
-        .with_step_duration(30)
-        .with_secret(secret)
-        .build()
-        .unwrap();
+    let totp = test_totp(secret);
 
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -6149,8 +5665,6 @@ async fn test_totp_login_accepts_different_code_from_next_step(pool: sqlx::PgPoo
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_totp_login_locks_account_after_repeated_failed_codes(pool: sqlx::PgPool) {
-    use totp_rs::{Algorithm, Builder};
-
     let (mut app, state) = build_test_app_with_state(pool.clone());
 
     let user_id: i64 = sqlx::query_scalar(
@@ -6162,23 +5676,9 @@ async fn test_totp_login_locks_account_after_repeated_failed_codes(pool: sqlx::P
     .unwrap();
 
     let secret = vec![0x11u8; 20];
-    let encrypted =
-        shared::crypto::encrypt_passphrase(&hex::encode(&secret), &state.encryption_key).unwrap();
-    server::db::set_user_totp_secret(&pool, user_id, &encrypted, &[])
-        .await
-        .unwrap();
-    server::db::enable_user_totp(&pool, user_id, 0)
-        .await
-        .unwrap();
+    enable_test_totp(&pool, &state, user_id, &secret, Vec::new()).await;
 
-    let totp = Builder::new()
-        .with_algorithm(Algorithm::SHA1)
-        .with_digits(6)
-        .with_skew(1)
-        .with_step_duration(30)
-        .with_secret(secret)
-        .build()
-        .unwrap();
+    let totp = test_totp(secret);
     let valid_code = totp.generate_current().to_string();
     // Guaranteed-wrong code: differs from the valid one in the first digit
     // (wrapping so it's never identical even in the 9xxxxx case).
@@ -6256,14 +5756,7 @@ async fn test_totp_disable_locks_account_after_repeated_wrong_passwords(pool: sq
     .unwrap();
 
     let secret = vec![0x33u8; 20];
-    let encrypted =
-        shared::crypto::encrypt_passphrase(&hex::encode(&secret), &state.encryption_key).unwrap();
-    server::db::set_user_totp_secret(&pool, user_id, &encrypted, &[])
-        .await
-        .unwrap();
-    server::db::enable_user_totp(&pool, user_id, 0)
-        .await
-        .unwrap();
+    enable_test_totp(&pool, &state, user_id, &secret, Vec::new()).await;
 
     let session_id = "totp-disable-lockout-session-0000000";
     let expires = Timestamp::now()
@@ -6285,17 +5778,8 @@ async fn test_totp_disable_locks_account_after_repeated_wrong_passwords(pool: sq
     // account-locked after repeated failures.
     for attempt in 0..5 {
         let body = serde_json::json!({ "password": "wrong-password" });
-        let mut req = Request::builder()
-            .uri("/api/auth/totp/disable")
-            .method("POST")
-            .header("content-type", "application/json")
-            .header("cookie", format!("session={session_id}"))
-            .body(Body::from(serde_json::to_string(&body).unwrap()))
-            .unwrap();
-        req.extensions_mut()
-            .insert(axum::extract::ConnectInfo::<std::net::SocketAddr>(
-                "127.0.0.1:54321".parse().unwrap(),
-            ));
+        let req =
+            session_post_request_with_connect_info("/api/auth/totp/disable", &body, session_id);
         let resp = oneshot(&mut app, req).await;
         assert_eq!(
             resp.status(),
@@ -6305,17 +5789,7 @@ async fn test_totp_disable_locks_account_after_repeated_wrong_passwords(pool: sq
     }
 
     let body = serde_json::json!({ "password": "correct-horse-battery" });
-    let mut req = Request::builder()
-        .uri("/api/auth/totp/disable")
-        .method("POST")
-        .header("content-type", "application/json")
-        .header("cookie", format!("session={session_id}"))
-        .body(Body::from(serde_json::to_string(&body).unwrap()))
-        .unwrap();
-    req.extensions_mut()
-        .insert(axum::extract::ConnectInfo::<std::net::SocketAddr>(
-            "127.0.0.1:54321".parse().unwrap(),
-        ));
+    let req = session_post_request_with_connect_info("/api/auth/totp/disable", &body, session_id);
     let resp = oneshot(&mut app, req).await;
     assert_eq!(
         resp.status(),
@@ -6336,18 +5810,9 @@ async fn test_revoke_session_rejects_own_current_session(pool: sqlx::PgPool) {
     .await
     .unwrap();
 
-    let expires = Timestamp::now()
-        .checked_add(shared::time::hours(24))
-        .unwrap();
     let session_id = "revoke-self-session-id-0000000000000";
+    insert_session(&pool, user_id, session_id).await;
     let hashed_id = hash_token(session_id);
-    sqlx::query("INSERT INTO sessions (id, user_id, expires_at) VALUES ($1, $2, $3)")
-        .bind(&hashed_id)
-        .bind(user_id)
-        .bind(expires)
-        .execute(&pool)
-        .await
-        .unwrap();
 
     let req = Request::builder()
         .uri(format!("/api/auth/sessions/{hashed_id}"))
@@ -6375,18 +5840,8 @@ async fn test_revoke_session_returns_404_for_unknown_session(pool: sqlx::PgPool)
     .await
     .unwrap();
 
-    let expires = Timestamp::now()
-        .checked_add(shared::time::hours(24))
-        .unwrap();
     let session_id = "revoke-unknown-caller-session-id-000";
-    let hashed_id = hash_token(session_id);
-    sqlx::query("INSERT INTO sessions (id, user_id, expires_at) VALUES ($1, $2, $3)")
-        .bind(&hashed_id)
-        .bind(user_id)
-        .bind(expires)
-        .execute(&pool)
-        .await
-        .unwrap();
+    insert_session(&pool, user_id, session_id).await;
 
     let req = Request::builder()
         .uri("/api/auth/sessions/this-session-id-does-not-exist")
@@ -6468,16 +5923,9 @@ async fn insert_test_schedule(pool: &sqlx::PgPool, agent_id: i64, repo_id: i64) 
 /// /api/schedules/{id}` handler and reflected back in the response body.
 #[sqlx::test(migrations = "./migrations")]
 async fn test_schedule_update_persists_hook_timeout_seconds(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('hook-timeout-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "hook-timeout-host").await;
     let repo_id = insert_test_repo(&pool, "hook-timeout-repo").await;
     let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
 
@@ -6510,16 +5958,9 @@ async fn test_schedule_update_persists_hook_timeout_seconds(pool: sqlx::PgPool) 
 /// percent is refused.
 #[sqlx::test(migrations = "./migrations")]
 async fn test_schedule_fs_snapshot_settings_are_saved_and_validated(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('fs-snapshot-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "fs-snapshot-host").await;
     let repo_id = insert_test_repo(&pool, "fs-snapshot-repo").await;
     let create = |percent: u8| {
         json_request(
@@ -6547,22 +5988,7 @@ async fn test_schedule_fs_snapshot_settings_are_saved_and_validated(pool: sqlx::
     assert_eq!(body.get("lvm_snapshot_percent").unwrap(), 20);
     let schedule_id = body.get("id").unwrap().as_i64().unwrap();
 
-    let update = |changes: serde_json::Value| {
-        let mut payload = json!({
-            "cron_expression": "0 3 * * *",
-            "enabled": false,
-            "agent_ids": [agent_id],
-        });
-        payload
-            .as_object_mut()
-            .unwrap()
-            .extend(changes.as_object().unwrap().clone());
-        json_request(
-            "PUT",
-            &format!("/api/schedules/{schedule_id}"),
-            Some(payload),
-        )
-    };
+    let update = |changes| schedule_update_request(schedule_id, agent_id, changes);
     let resp = oneshot(&mut app, update(json!({ "fs_snapshot": "best_effort" }))).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_json(resp).await;
@@ -6589,8 +6015,7 @@ async fn test_schedule_fs_snapshot_settings_are_saved_and_validated(pool: sqlx::
 async fn creating_a_schedule_of_each_hosts_files_needs_every_host_to_list_paths(
     pool: sqlx::PgPool,
 ) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     let with_paths: i64 = sqlx::query_scalar(
         "INSERT INTO agents (hostname, agent_token_hash, default_backup_paths) VALUES \
@@ -6599,13 +6024,7 @@ async fn creating_a_schedule_of_each_hosts_files_needs_every_host_to_list_paths(
     .fetch_one(&pool)
     .await
     .unwrap();
-    let without_paths: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('create-bare-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let without_paths = insert_test_agent(&pool, "create-bare-host").await;
     let repo_id = insert_test_repo(&pool, "create-paths-repo").await;
     let create = |agent_ids: &[i64]| {
         json_request(
@@ -6681,40 +6100,83 @@ async fn creating_a_schedule_of_each_hosts_files_needs_every_host_to_list_paths(
     assert_eq!(resp.status(), StatusCode::CREATED);
 }
 
+/// A `PUT` of `schedule_id` as a disabled 03:00 schedule for `agent_id`, with `changes` on top.
+#[cfg(test)]
+fn schedule_update_request(schedule_id: i64, agent_id: i64, changes: Value) -> Request<Body> {
+    let payload = merged(
+        json!({
+            "cron_expression": "0 3 * * *",
+            "enabled": false,
+            "agent_ids": [agent_id],
+        }),
+        changes,
+    );
+    json_request(
+        "PUT",
+        &format!("/api/schedules/{schedule_id}"),
+        Some(payload),
+    )
+}
+
+/// The scheduler's failure bookkeeping for `schedule_id`: whether it is enabled,
+/// whether it was auto-disabled for an unreachable agent, which agent caused
+/// that, and how many runs failed in a row.
+#[cfg(test)]
+async fn schedule_failure_bookkeeping(
+    pool: &PgPool,
+    schedule_id: i64,
+) -> (bool, bool, Option<i64>, i32) {
+    sqlx::query_as(
+        "SELECT enabled, auto_disabled_agent_unreachable, auto_disabled_by_agent_id, \
+         consecutive_failures FROM schedules WHERE id = $1",
+    )
+    .bind(schedule_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Adds `agent_id` as the second target of `schedule_id`.
+#[cfg(test)]
+async fn add_schedule_target(pool: &PgPool, schedule_id: i64, agent_id: i64) {
+    sqlx::query(
+        "INSERT INTO schedule_targets (schedule_id, agent_id, execution_order) VALUES ($1, $2, 1)",
+    )
+    .bind(schedule_id)
+    .bind(agent_id)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Marks `schedule_id` as auto-disabled by the scheduler after three runs that
+/// failed because `agent_id` could not be reached.
+#[cfg(test)]
+async fn auto_disable_schedule_for(pool: &PgPool, schedule_id: i64, agent_id: i64) {
+    sqlx::query(
+        "UPDATE schedules SET enabled = false, auto_disabled_agent_unreachable = true, \
+         auto_disabled_by_agent_id = $2, consecutive_failures = 3, \
+         failure_streak_pure_connectivity = true WHERE id = $1",
+    )
+    .bind(schedule_id)
+    .bind(agent_id)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 /// An edit is held to the same rule as a create: a backup schedule has to
 /// be left with something to back up. Before this, only creating one was
 /// checked, so a schedule could be edited into reading nothing at all.
 #[sqlx::test(migrations = "./migrations")]
 async fn an_edit_cannot_leave_a_backup_schedule_with_nothing_to_back_up(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('edit-sources-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "edit-sources-host").await;
     let repo_id = insert_test_repo(&pool, "edit-sources-repo").await;
     let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
 
-    let update = |changes: serde_json::Value| {
-        let mut payload = json!({
-            "cron_expression": "0 3 * * *",
-            "enabled": false,
-            "agent_ids": [agent_id],
-        });
-        payload
-            .as_object_mut()
-            .unwrap()
-            .extend(changes.as_object().unwrap().clone());
-        json_request(
-            "PUT",
-            &format!("/api/schedules/{schedule_id}"),
-            Some(payload),
-        )
-    };
+    let update = |changes| schedule_update_request(schedule_id, agent_id, changes);
 
     // Own files with no path, and no files with neither VMs nor databases.
     let resp = oneshot(
@@ -6788,13 +6250,7 @@ async fn an_edit_cannot_leave_a_backup_schedule_with_nothing_to_back_up(pool: sq
 
     // Staying on the hosts' files, retargeting is not checked: a schedule
     // can be moved to a host whose paths are set up afterwards.
-    let bare_host: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('edit-sources-bare', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let bare_host = insert_test_agent(&pool, "edit-sources-bare").await;
     let resp = oneshot(
         &mut app,
         json_request(
@@ -6858,16 +6314,9 @@ async fn an_edit_cannot_leave_a_backup_schedule_with_nothing_to_back_up(pool: sq
 async fn saving_an_enabled_schedule_with_its_targets_unchanged_skips_the_reachability_probe(
     pool: sqlx::PgPool,
 ) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('unreachable-repo-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "unreachable-repo-host").await;
     // `insert_test_repo` points at "storage.local", which never resolves in
     // the test environment, so any SSH probe against it fails.
     let repo_id = insert_test_repo(&pool, "unreachable-repo").await;
@@ -6927,16 +6376,9 @@ async fn saving_an_enabled_schedule_with_its_targets_unchanged_skips_the_reachab
 /// constraint).
 #[sqlx::test(migrations = "./migrations")]
 async fn test_schedule_update_rejects_invalid_hook_timeout_seconds(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('bad-hook-timeout-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "bad-hook-timeout-host").await;
     let repo_id = insert_test_repo(&pool, "bad-hook-timeout-repo").await;
     let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
 
@@ -6961,16 +6403,9 @@ async fn test_schedule_update_rejects_invalid_hook_timeout_seconds(pool: sqlx::P
 /// still give up in a minute.
 #[sqlx::test(migrations = "./migrations")]
 async fn test_schedule_update_persists_per_command_hook_timeout(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('cmd-timeout-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "cmd-timeout-host").await;
     let repo_id = insert_test_repo(&pool, "cmd-timeout-repo").await;
     let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
 
@@ -7027,16 +6462,9 @@ async fn test_schedule_update_persists_per_command_hook_timeout(pool: sqlx::PgPo
 /// heard of.
 #[sqlx::test(migrations = "./migrations")]
 async fn test_schedule_update_accepts_bare_string_hook_commands(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('legacy-cmd-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "legacy-cmd-host").await;
     let repo_id = insert_test_repo(&pool, "legacy-cmd-repo").await;
     let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
 
@@ -7071,16 +6499,9 @@ async fn test_schedule_update_accepts_bare_string_hook_commands(pool: sqlx::PgPo
 /// timeout exists to prevent.
 #[sqlx::test(migrations = "./migrations")]
 async fn test_schedule_update_rejects_out_of_range_command_timeout(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('bad-cmd-timeout-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "bad-cmd-timeout-host").await;
     let repo_id = insert_test_repo(&pool, "bad-cmd-timeout-repo").await;
     let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
 
@@ -7110,8 +6531,7 @@ async fn test_schedule_update_rejects_out_of_range_command_timeout(pool: sqlx::P
 /// targeting that host regardless of what those schedules set.
 #[sqlx::test(migrations = "./migrations")]
 async fn test_agent_update_persists_per_command_hook_timeout(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     sqlx::query("INSERT INTO agents (hostname, agent_token_hash) VALUES ('defaults-host', 'hash')")
         .execute(&pool)
@@ -7144,8 +6564,7 @@ async fn test_agent_update_persists_per_command_hook_timeout(pool: sqlx::PgPool)
 /// The same bound applies to an agent's defaults, through the agent handler.
 #[sqlx::test(migrations = "./migrations")]
 async fn test_agent_update_rejects_out_of_range_command_timeout(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     sqlx::query(
         "INSERT INTO agents (hostname, agent_token_hash) VALUES ('bad-defaults-host', 'hash')",
@@ -7171,16 +6590,9 @@ async fn test_agent_update_rejects_out_of_range_command_timeout(pool: sqlx::PgPo
 /// back in the response body.
 #[sqlx::test(migrations = "./migrations")]
 async fn test_schedule_update_persists_missed_backup_threshold(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('missed-threshold-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "missed-threshold-host").await;
     let repo_id = insert_test_repo(&pool, "missed-threshold-repo").await;
     let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
 
@@ -7213,16 +6625,9 @@ async fn test_schedule_update_persists_missed_backup_threshold(pool: sqlx::PgPoo
 /// less clearly, by the `missed_backup_threshold > 0` CHECK constraint).
 #[sqlx::test(migrations = "./migrations")]
 async fn test_schedule_update_rejects_invalid_missed_backup_threshold(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('bad-missed-threshold-host', \
-         'hash') RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "bad-missed-threshold-host").await;
     let repo_id = insert_test_repo(&pool, "bad-missed-threshold-repo").await;
     let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
 
@@ -7246,16 +6651,9 @@ async fn test_schedule_update_rejects_invalid_missed_backup_threshold(pool: sqlx
 /// actually crossed it and been auto-disabled.
 #[sqlx::test(migrations = "./migrations")]
 async fn test_health_summary_exposes_missed_backup_counters(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('health-missed-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "health-missed-host").await;
     let repo_id = insert_test_repo(&pool, "health-missed-repo").await;
     let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
     sqlx::query(
@@ -7285,16 +6683,9 @@ async fn test_health_summary_exposes_missed_backup_counters(pool: sqlx::PgPool) 
 /// nags about work in progress.
 #[sqlx::test(migrations = "./migrations")]
 async fn test_health_summary_target_is_not_overdue_while_backup_runs(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('health-running-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "health-running-host").await;
     let repo_id = insert_test_repo(&pool, "health-running-repo").await;
     let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
     sqlx::query("UPDATE schedules SET cron_expression = '0 * * * *' WHERE id = $1")
@@ -7358,16 +6749,9 @@ async fn test_health_summary_target_is_not_overdue_while_backup_runs(pool: sqlx:
 /// it then throws almost all of away.
 #[sqlx::test(migrations = "./migrations")]
 async fn test_health_summary_can_be_scoped_to_one_schedule(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('health-scope-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "health-scope-host").await;
     let repo_id = insert_test_repo(&pool, "health-scope-repo").await;
     let wanted_schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
     let other_schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
@@ -7407,62 +6791,25 @@ async fn test_health_summary_can_be_scoped_to_one_schedule(pool: sqlx::PgPool) {
 async fn test_schedule_update_clears_auto_disable_bookkeeping_for_dropped_agent(
     pool: sqlx::PgPool,
 ) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
-    let old_agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('retarget-old-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let new_agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('retarget-new-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let old_agent_id = insert_test_agent(&pool, "retarget-old-host").await;
+    let new_agent_id = insert_test_agent(&pool, "retarget-new-host").await;
 
     let repo_id = insert_test_repo(&pool, "retarget-repo").await;
     let schedule_id = insert_test_schedule(&pool, old_agent_id, repo_id).await;
 
     // Simulate the scheduler having already auto-disabled this schedule after
     // repeated failures against the old (now permanently broken) agent.
-    sqlx::query(
-        "UPDATE schedules SET enabled = false, auto_disabled_agent_unreachable = true, \
-         auto_disabled_by_agent_id = $2, consecutive_failures = 3, \
-         failure_streak_pure_connectivity = true WHERE id = $1",
-    )
-    .bind(schedule_id)
-    .bind(old_agent_id)
-    .execute(&pool)
-    .await
-    .unwrap();
+    auto_disable_schedule_for(&pool, schedule_id, old_agent_id).await;
 
     // The realistic remediation: retarget to a working agent, leaving `enabled`
     // unchanged (false) in the same request.
-    let req = json_request(
-        "PUT",
-        &format!("/api/schedules/{schedule_id}"),
-        Some(json!({
-            "cron_expression": "0 3 * * *",
-            "enabled": false,
-            "agent_ids": [new_agent_id],
-        })),
-    );
+    let req = schedule_update_request(schedule_id, new_agent_id, json!({}));
     let resp = oneshot(&mut app, req).await;
     assert_eq!(resp.status(), StatusCode::OK);
 
-    let row: (bool, bool, Option<i64>, i32) = sqlx::query_as(
-        "SELECT enabled, auto_disabled_agent_unreachable, auto_disabled_by_agent_id, \
-         consecutive_failures FROM schedules WHERE id = $1",
-    )
-    .bind(schedule_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let row = schedule_failure_bookkeeping(&pool, schedule_id).await;
     assert!(!row.0, "retargeting alone must not re-enable the schedule");
     assert!(
         !row.1,
@@ -7493,69 +6840,25 @@ async fn test_schedule_update_clears_auto_disable_bookkeeping_for_dropped_agent(
 async fn test_schedule_update_does_not_reset_bookkeeping_when_only_a_sibling_target_is_dropped(
     pool: sqlx::PgPool,
 ) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
-    let causing_agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('multi-http-causing', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let sibling_agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('multi-http-sibling', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let causing_agent_id = insert_test_agent(&pool, "multi-http-causing").await;
+    let sibling_agent_id = insert_test_agent(&pool, "multi-http-sibling").await;
 
     let repo_id = insert_test_repo(&pool, "multi-http-repo").await;
     let schedule_id = insert_test_schedule(&pool, causing_agent_id, repo_id).await;
-    sqlx::query(
-        "INSERT INTO schedule_targets (schedule_id, agent_id, execution_order) VALUES ($1, $2, 1)",
-    )
-    .bind(schedule_id)
-    .bind(sibling_agent_id)
-    .execute(&pool)
-    .await
-    .unwrap();
+    add_schedule_target(&pool, schedule_id, sibling_agent_id).await;
 
     // Simulate the scheduler having already auto-disabled this schedule because of
     // causing_agent_id specifically, with sibling_agent_id an unrelated, healthy target.
-    sqlx::query(
-        "UPDATE schedules SET enabled = false, auto_disabled_agent_unreachable = true, \
-         auto_disabled_by_agent_id = $2, consecutive_failures = 3, \
-         failure_streak_pure_connectivity = true WHERE id = $1",
-    )
-    .bind(schedule_id)
-    .bind(causing_agent_id)
-    .execute(&pool)
-    .await
-    .unwrap();
+    auto_disable_schedule_for(&pool, schedule_id, causing_agent_id).await;
 
     // Drop only the unrelated sibling; the causing agent stays a target.
-    let req = json_request(
-        "PUT",
-        &format!("/api/schedules/{schedule_id}"),
-        Some(json!({
-            "cron_expression": "0 3 * * *",
-            "enabled": false,
-            "agent_ids": [causing_agent_id],
-        })),
-    );
+    let req = schedule_update_request(schedule_id, causing_agent_id, json!({}));
     let resp = oneshot(&mut app, req).await;
     assert_eq!(resp.status(), StatusCode::OK);
 
-    let row: (bool, bool, Option<i64>, i32) = sqlx::query_as(
-        "SELECT enabled, auto_disabled_agent_unreachable, auto_disabled_by_agent_id, \
-         consecutive_failures FROM schedules WHERE id = $1",
-    )
-    .bind(schedule_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let row = schedule_failure_bookkeeping(&pool, schedule_id).await;
     assert!(!row.0);
     assert!(
         row.1,
@@ -7573,67 +6876,23 @@ async fn test_schedule_update_does_not_reset_bookkeeping_when_only_a_sibling_tar
 async fn test_schedule_update_clears_bookkeeping_when_causing_agent_dropped_multi_target(
     pool: sqlx::PgPool,
 ) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
-    let causing_agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('multi-http-causing-2', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let sibling_agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('multi-http-sibling-2', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let causing_agent_id = insert_test_agent(&pool, "multi-http-causing-2").await;
+    let sibling_agent_id = insert_test_agent(&pool, "multi-http-sibling-2").await;
 
     let repo_id = insert_test_repo(&pool, "multi-http-repo-2").await;
     let schedule_id = insert_test_schedule(&pool, causing_agent_id, repo_id).await;
-    sqlx::query(
-        "INSERT INTO schedule_targets (schedule_id, agent_id, execution_order) VALUES ($1, $2, 1)",
-    )
-    .bind(schedule_id)
-    .bind(sibling_agent_id)
-    .execute(&pool)
-    .await
-    .unwrap();
+    add_schedule_target(&pool, schedule_id, sibling_agent_id).await;
 
-    sqlx::query(
-        "UPDATE schedules SET enabled = false, auto_disabled_agent_unreachable = true, \
-         auto_disabled_by_agent_id = $2, consecutive_failures = 3, \
-         failure_streak_pure_connectivity = true WHERE id = $1",
-    )
-    .bind(schedule_id)
-    .bind(causing_agent_id)
-    .execute(&pool)
-    .await
-    .unwrap();
+    auto_disable_schedule_for(&pool, schedule_id, causing_agent_id).await;
 
     // Drop the causing agent; the unrelated sibling stays a target.
-    let req = json_request(
-        "PUT",
-        &format!("/api/schedules/{schedule_id}"),
-        Some(json!({
-            "cron_expression": "0 3 * * *",
-            "enabled": false,
-            "agent_ids": [sibling_agent_id],
-        })),
-    );
+    let req = schedule_update_request(schedule_id, sibling_agent_id, json!({}));
     let resp = oneshot(&mut app, req).await;
     assert_eq!(resp.status(), StatusCode::OK);
 
-    let row: (bool, bool, Option<i64>, i32) = sqlx::query_as(
-        "SELECT enabled, auto_disabled_agent_unreachable, auto_disabled_by_agent_id, \
-         consecutive_failures FROM schedules WHERE id = $1",
-    )
-    .bind(schedule_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let row = schedule_failure_bookkeeping(&pool, schedule_id).await;
     assert!(!row.0, "retargeting alone must not re-enable the schedule");
     assert!(
         !row.1,
@@ -7645,8 +6904,7 @@ async fn test_schedule_update_clears_bookkeeping_when_causing_agent_dropped_mult
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_global_excludes_get_initially_empty(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     let resp = oneshot(&mut app, get_request("/api/excludes")).await;
     assert_eq!(resp.status(), StatusCode::OK);
@@ -7656,8 +6914,7 @@ async fn test_global_excludes_get_initially_empty(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_global_excludes_roundtrip_preserves_blank_lines_and_comments(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     let raw = "# System paths\n/proc\n/sys\n\n# Cache\n*.cache\npp:__pycache__";
 
@@ -7680,8 +6937,7 @@ async fn test_global_excludes_roundtrip_preserves_blank_lines_and_comments(pool:
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_global_excludes_overwrite_replaces_fully(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     for text in &["first\nsecond\nthird", "only-this-one"] {
         let resp = oneshot(
@@ -7751,8 +7007,7 @@ async fn test_global_excludes_put_forbidden_for_non_admin(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_global_excludes_change_is_audited_with_before_and_after(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     for text in ["*.tmp", "*.tmp\n/var/cache"] {
         let resp = oneshot(
@@ -7797,8 +7052,7 @@ async fn test_global_excludes_change_is_audited_with_before_and_after(pool: sqlx
 /// schedule inside the loop.
 #[sqlx::test(migrations = "./migrations")]
 async fn test_calendar_upcoming_schedule_includes_target_hostname(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     let agent_id: i64 = sqlx::query_scalar(
         "INSERT INTO agents (hostname, agent_token_hash) VALUES ('calendar-host', 'hash-cal') \
@@ -7854,10 +7108,33 @@ async fn test_calendar_upcoming_schedule_includes_target_hostname(pool: sqlx::Pg
     );
 }
 
+/// The backup sources of `schedule_id`, as its sources endpoint reports them.
+#[cfg(test)]
+async fn schedule_sources(app: &mut Router, schedule_id: i64) -> Value {
+    let resp = oneshot(
+        app,
+        get_request(&format!("/api/schedules/{schedule_id}/sources")),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    body_json(resp).await
+}
+
+/// The per-agent overrides of `schedule_id` listed under `field` of its sources.
+#[cfg(test)]
+async fn per_agent_patterns(app: &mut Router, schedule_id: i64, field: &str) -> Vec<Value> {
+    schedule_sources(app, schedule_id)
+        .await
+        .get(field)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn test_per_agent_excludes_roundtrip_preserves_raw_text(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     // Set up agent and repo directly
     let agent_id: i64 = sqlx::query_scalar(
@@ -7883,19 +7160,7 @@ async fn test_per_agent_excludes_roundtrip_preserves_raw_text(pool: sqlx::PgPool
     .await
     .unwrap();
 
-    let resp = oneshot(
-        &mut app,
-        get_request(&format!("/api/schedules/{schedule_id}/sources")),
-    )
-    .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = body_json(resp).await;
-
-    let per_agent = body
-        .get("exclude_patterns_per_agent")
-        .unwrap()
-        .as_array()
-        .unwrap();
+    let per_agent = per_agent_patterns(&mut app, schedule_id, "exclude_patterns_per_agent").await;
     assert_eq!(per_agent.len(), 1);
     assert_eq!(
         per_agent.first().unwrap().get("agent_id").unwrap(),
@@ -7906,8 +7171,7 @@ async fn test_per_agent_excludes_roundtrip_preserves_raw_text(pool: sqlx::PgPool
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_per_agent_includes_roundtrip_preserves_raw_text(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     let agent_id: i64 = sqlx::query_scalar(
         "INSERT INTO agents (hostname, agent_token_hash) VALUES ('inc-host', 'hash-inc') \
@@ -7932,19 +7196,7 @@ async fn test_per_agent_includes_roundtrip_preserves_raw_text(pool: sqlx::PgPool
     .await
     .unwrap();
 
-    let resp = oneshot(
-        &mut app,
-        get_request(&format!("/api/schedules/{schedule_id}/sources")),
-    )
-    .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = body_json(resp).await;
-
-    let per_agent = body
-        .get("include_patterns_per_agent")
-        .unwrap()
-        .as_array()
-        .unwrap();
+    let per_agent = per_agent_patterns(&mut app, schedule_id, "include_patterns_per_agent").await;
     assert_eq!(per_agent.len(), 1);
     assert_eq!(
         per_agent.first().unwrap().get("agent_id").unwrap(),
@@ -7959,8 +7211,7 @@ async fn test_per_agent_includes_roundtrip_preserves_raw_text(pool: sqlx::PgPool
 /// elsewhere - actually runs.
 #[sqlx::test(migrations = "./migrations")]
 async fn test_create_schedule_with_per_agent_include_patterns(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     let agent_id: i64 = sqlx::query_scalar(
         "INSERT INTO agents (hostname, agent_token_hash) VALUES ('create-inc-host', \
@@ -7991,18 +7242,7 @@ async fn test_create_schedule_with_per_agent_include_patterns(pool: sqlx::PgPool
     let body = body_json(resp).await;
     let schedule_id = body.get("id").unwrap().as_i64().unwrap();
 
-    let resp = oneshot(
-        &mut app,
-        get_request(&format!("/api/schedules/{schedule_id}/sources")),
-    )
-    .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = body_json(resp).await;
-    let per_agent = body
-        .get("include_patterns_per_agent")
-        .unwrap()
-        .as_array()
-        .unwrap();
+    let per_agent = per_agent_patterns(&mut app, schedule_id, "include_patterns_per_agent").await;
     assert_eq!(per_agent.len(), 1);
     assert_eq!(
         per_agent.first().unwrap().get("agent_id").unwrap(),
@@ -8023,8 +7263,7 @@ async fn test_create_schedule_with_per_agent_include_patterns(pool: sqlx::PgPool
 async fn test_export_import_schedule_target_roundtrip_preserves_per_agent_overrides(
     pool: sqlx::PgPool,
 ) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     let agent_id: i64 = sqlx::query_scalar(
         "INSERT INTO agents (hostname, agent_token_hash) VALUES ('roundtrip-host', \
@@ -8134,14 +7373,73 @@ async fn test_export_import_schedule_target_roundtrip_preserves_per_agent_overri
     );
 }
 
+/// The configuration export, as the API hands it out.
+#[cfg(test)]
+async fn export_config(app: &mut Router) -> Value {
+    let resp = oneshot(app, get_request("/api/config/export")).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    body_json(resp).await
+}
+
+/// The hosts of the configuration export.
+#[cfg(test)]
+async fn exported_hosts(app: &mut Router) -> Vec<Value> {
+    export_config(app)
+        .await
+        .get("hosts")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// A schedule as a configuration export lists it: an enabled 03:00 backup that
+/// runs its targets in parallel, keeps 7 daily, 4 weekly and 6 monthly
+/// archives, compacts, and has no hooks, excludes or rate limit, but for the
+/// `fields` given.
+#[cfg(test)]
+fn exported_schedule(fields: Value) -> Value {
+    merged(
+        json!({
+            "schedule_type": "backup",
+            "cron_expression": "0 3 * * *",
+            "enabled": true,
+            "canary_enabled": false,
+            "execution_mode": "parallel",
+            "on_failure": "stop",
+            "exclude_patterns_raw": "",
+            "ignore_global_excludes": false,
+            "keep_hourly": 0,
+            "keep_daily": 7,
+            "keep_weekly": 4,
+            "keep_monthly": 6,
+            "keep_yearly": 0,
+            "compact_enabled": true,
+            "rate_limit_kbps": null,
+            "pre_backup_commands": [],
+            "post_backup_commands": [],
+        }),
+        fields,
+    )
+}
+
+/// Imports the configuration `payload` and returns the import's summary.
+#[cfg(test)]
+async fn import_config(app: &mut Router, payload: Value) -> Value {
+    let resp = oneshot(
+        app,
+        json_request("POST", "/api/config/import", Some(payload)),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    body_json(resp).await
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn test_export_config_empty(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
-    let resp = oneshot(&mut app, get_request("/api/config/export")).await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = body_json(resp).await;
+    let body = export_config(&mut app).await;
     assert_eq!(body.get("version").unwrap(), 1);
     assert!(body.get("exported_at").unwrap().is_string());
     assert_eq!(body.get("hosts").unwrap().as_array().unwrap().len(), 0);
@@ -8150,8 +7448,7 @@ async fn test_export_config_empty(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_export_config_with_hosts(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     sqlx::query(
         "INSERT INTO agents (hostname, display_name, agent_token_hash, default_backup_paths, \
@@ -8162,10 +7459,7 @@ async fn test_export_config_with_hosts(pool: sqlx::PgPool) {
     .await
     .unwrap();
 
-    let resp = oneshot(&mut app, get_request("/api/config/export")).await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = body_json(resp).await;
-    let hosts = body.get("hosts").unwrap().as_array().unwrap();
+    let hosts = exported_hosts(&mut app).await;
     assert_eq!(hosts.len(), 1);
     assert_eq!(
         hosts.first().unwrap().get("hostname").unwrap(),
@@ -8209,8 +7503,7 @@ async fn test_export_config_with_hosts(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_export_config_skips_imported_token_hosts(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     sqlx::query(
         "INSERT INTO agents (hostname, agent_token_hash) VALUES ('real-host', 'real-token'), \
@@ -8220,18 +7513,14 @@ async fn test_export_config_skips_imported_token_hosts(pool: sqlx::PgPool) {
     .await
     .unwrap();
 
-    let resp = oneshot(&mut app, get_request("/api/config/export")).await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = body_json(resp).await;
-    let hosts = body.get("hosts").unwrap().as_array().unwrap();
+    let hosts = exported_hosts(&mut app).await;
     assert_eq!(hosts.len(), 1);
     assert_eq!(hosts.first().unwrap().get("hostname").unwrap(), "real-host");
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_import_config_creates_hosts(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     let payload = json!({
         "version": 1,
@@ -8250,13 +7539,7 @@ async fn test_import_config_creates_hosts(pool: sqlx::PgPool) {
         "schedules": []
     });
 
-    let resp = oneshot(
-        &mut app,
-        json_request("POST", "/api/config/import", Some(payload)),
-    )
-    .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = body_json(resp).await;
+    let body = import_config(&mut app, payload).await;
     assert_eq!(body.get("hosts_created").unwrap(), 1);
     assert_eq!(body.get("hosts_updated").unwrap(), 0);
     assert_eq!(body.get("schedules_created").unwrap(), 0);
@@ -8271,8 +7554,7 @@ async fn test_import_config_creates_hosts(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_import_config_updates_existing_host(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     sqlx::query(
         "INSERT INTO agents (hostname, agent_token_hash) VALUES ('existing-host', 'real-token')",
@@ -8298,13 +7580,7 @@ async fn test_import_config_updates_existing_host(pool: sqlx::PgPool) {
         "schedules": []
     });
 
-    let resp = oneshot(
-        &mut app,
-        json_request("POST", "/api/config/import", Some(payload)),
-    )
-    .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = body_json(resp).await;
+    let body = import_config(&mut app, payload).await;
     assert_eq!(body.get("hosts_created").unwrap(), 0);
     assert_eq!(body.get("hosts_updated").unwrap(), 1);
 }
@@ -8317,8 +7593,7 @@ async fn test_import_config_updates_existing_host(pool: sqlx::PgPool) {
 /// unique index instead of updating its own row.
 #[sqlx::test(migrations = "./migrations")]
 async fn test_import_config_round_trip_preserves_hosts_sharing_a_hostname(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     sqlx::query(
         "INSERT INTO agents (hostname, domain, display_name, agent_token_hash) VALUES \
@@ -8359,8 +7634,7 @@ async fn test_import_config_round_trip_preserves_hosts_sharing_a_hostname(pool: 
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_import_config_rejects_wrong_version(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     let payload = json!({
         "version": 999,
@@ -8404,8 +7678,7 @@ fn repo_import_payload(name: &str, host: &str, port: i64, provider: Option<&str>
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_import_config_creates_a_provider_host_with_its_provider(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     let payload = repo_import_payload("offsite", "u1.your-storagebox.de", 23, Some("hetzner"));
     let resp = oneshot(
@@ -8437,8 +7710,7 @@ async fn test_import_config_creates_a_provider_host_with_its_provider(pool: sqlx
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_import_config_without_a_provider_is_a_generic_host(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     let payload = repo_import_payload("plain", "nas.lan", 22, None);
     let resp = oneshot(
@@ -8455,8 +7727,7 @@ async fn test_import_config_without_a_provider_is_a_generic_host(pool: sqlx::PgP
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_import_config_refuses_a_provider_on_the_wrong_port(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     let payload = repo_import_payload("offsite", "u1.your-storagebox.de", 22, Some("hetzner"));
     let resp = oneshot(
@@ -8470,8 +7741,7 @@ async fn test_import_config_refuses_a_provider_on_the_wrong_port(pool: sqlx::PgP
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_provider_presets_endpoint_lists_every_provider(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     let resp = oneshot(&mut app, get_request("/api/repo-hosts/providers")).await;
 
@@ -8497,8 +7767,7 @@ async fn test_provider_presets_endpoint_lists_every_provider(pool: sqlx::PgPool)
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_import_config_warns_on_missing_repo(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     sqlx::query(
         "INSERT INTO agents (hostname, agent_token_hash) VALUES ('sched-host', 'real-token')",
@@ -8512,25 +7781,8 @@ async fn test_import_config_warns_on_missing_repo(pool: sqlx::PgPool) {
         "exported_at": "2026-01-01T00:00:00Z",
         "hosts": [],
         "schedules": [
-            {
+            exported_schedule(json!({
                 "name": "orphan-schedule",
-                "schedule_type": "backup",
-                "cron_expression": "0 3 * * *",
-                "enabled": true,
-                "canary_enabled": false,
-                "execution_mode": "parallel",
-                "on_failure": "stop",
-                "exclude_patterns_raw": "",
-                "ignore_global_excludes": false,
-                "keep_hourly": 0,
-                "keep_daily": 7,
-                "keep_weekly": 4,
-                "keep_monthly": 6,
-                "keep_yearly": 0,
-                "compact_enabled": true,
-                "rate_limit_kbps": null,
-                "pre_backup_commands": [],
-                "post_backup_commands": [],
                 "repo_name": "nonexistent-repo",
                 "backup_sources": [],
                 "targets": [
@@ -8541,17 +7793,11 @@ async fn test_import_config_warns_on_missing_repo(pool: sqlx::PgPool) {
                         "exclude_patterns": ""
                     }
                 ]
-            }
+            }))
         ]
     });
 
-    let resp = oneshot(
-        &mut app,
-        json_request("POST", "/api/config/import", Some(payload)),
-    )
-    .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = body_json(resp).await;
+    let body = import_config(&mut app, payload).await;
     assert_eq!(body.get("schedules_created").unwrap(), 0);
     let warnings = body.get("warnings").unwrap().as_array().unwrap();
     assert_ne!(warnings.len(), 0);
@@ -8565,8 +7811,7 @@ async fn test_import_config_warns_on_missing_repo(pool: sqlx::PgPool) {
 /// nothing at all.
 #[sqlx::test(migrations = "./migrations")]
 async fn importing_an_older_export_keeps_what_its_backups_read(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
     insert_test_repo(&pool, "older-repo").await;
 
     let full: i64 = sqlx::query_scalar(
@@ -8600,25 +7845,11 @@ async fn importing_an_older_export_keeps_what_its_backups_read(pool: sqlx::PgPoo
         "version": 1,
         "exported_at": "2026-01-01T00:00:00Z",
         "hosts": [],
-        "schedules": [{
+        "schedules": [exported_schedule(json!({
             "name": "older-schedule",
-            "schedule_type": "backup",
-            "cron_expression": "0 3 * * *",
             "enabled": false,
-            "canary_enabled": false,
-            "execution_mode": "parallel",
-            "on_failure": "stop",
             "exclude_patterns_raw": "*.tmp",
-            "ignore_global_excludes": false,
-            "keep_hourly": 0,
-            "keep_daily": 7,
-            "keep_weekly": 4,
-            "keep_monthly": 6,
-            "keep_yearly": 0,
-            "compact_enabled": true,
-            "rate_limit_kbps": null,
             "pre_backup_commands": ["sync"],
-            "post_backup_commands": [],
             "repo_name": "older-repo",
             "backup_sources": [],
             "targets": [
@@ -8629,7 +7860,7 @@ async fn importing_an_older_export_keeps_what_its_backups_read(pool: sqlx::PgPoo
                 { "hostname": "older-split", "execution_order": 2, "backup_sources": ["/opt"],
                   "exclude_patterns": "*.log", "file_change_patterns": "/opt/db/** ignore" }
             ]
-        }]
+        }))]
     });
     let resp = oneshot(
         &mut app,
@@ -8742,8 +7973,7 @@ async fn importing_an_older_export_keeps_what_its_backups_read(pool: sqlx::PgPoo
 /// repositories sharing a tag share one tag row.
 #[sqlx::test(migrations = "./migrations")]
 async fn importing_creates_placeholder_hosts_and_reuses_tags(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
     let repo = |name: &str, path: &str| {
         json!({
             "name": name,
@@ -8767,26 +7997,10 @@ async fn importing_creates_placeholder_hosts_and_reuses_tags(pool: sqlx::PgPool)
         "exported_at": "2026-06-01T00:00:00Z",
         "hosts": [],
         "repos": [repo("ghost-repo", "/backups/ghost"), repo("ghost-repo-2", "/backups/ghost2")],
-        "schedules": [{
+        "schedules": [exported_schedule(json!({
             "name": "ghost-schedule",
-            "schedule_type": "backup",
-            "cron_expression": "0 3 * * *",
             "enabled": false,
-            "canary_enabled": false,
-            "execution_mode": "parallel",
-            "on_failure": "stop",
             "files_mode": "own",
-            "exclude_patterns_raw": "",
-            "ignore_global_excludes": false,
-            "keep_hourly": 0,
-            "keep_daily": 7,
-            "keep_weekly": 4,
-            "keep_monthly": 6,
-            "keep_yearly": 0,
-            "compact_enabled": true,
-            "rate_limit_kbps": null,
-            "pre_backup_commands": [],
-            "post_backup_commands": [],
             "repo_name": "ghost-repo",
             "backup_sources": ["/srv"],
             "targets": [{
@@ -8797,15 +8011,9 @@ async fn importing_creates_placeholder_hosts_and_reuses_tags(pool: sqlx::PgPool)
                 "include_patterns": "/srv/keep",
                 "file_change_patterns": "/srv/db/** ignore"
             }]
-        }]
+        }))]
     });
-    let resp = oneshot(
-        &mut app,
-        json_request("POST", "/api/config/import", Some(payload)),
-    )
-    .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = body_json(resp).await;
+    let body = import_config(&mut app, payload).await;
     assert_eq!(body.get("schedules_created").unwrap(), 1);
     let warnings = body.get("warnings").unwrap().to_string();
     assert!(
@@ -8846,8 +8054,7 @@ async fn importing_creates_placeholder_hosts_and_reuses_tags(pool: sqlx::PgPool)
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_import_config_creates_schedule_with_matching_repo(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     let repo_id = insert_test_repo(&pool, "import-repo").await;
     let _ = repo_id;
@@ -8864,25 +8071,9 @@ async fn test_import_config_creates_schedule_with_matching_repo(pool: sqlx::PgPo
         "exported_at": "2026-01-01T00:00:00Z",
         "hosts": [],
         "schedules": [
-            {
+            exported_schedule(json!({
                 "name": "import-schedule",
-                "schedule_type": "backup",
-                "cron_expression": "0 3 * * *",
-                "enabled": true,
-                "canary_enabled": false,
-                "execution_mode": "parallel",
-                "on_failure": "stop",
-                "exclude_patterns_raw": "",
-                "ignore_global_excludes": false,
-                "keep_hourly": 0,
-                "keep_daily": 7,
-                "keep_weekly": 4,
-                "keep_monthly": 6,
-                "keep_yearly": 0,
-                "compact_enabled": true,
-                "rate_limit_kbps": null,
                 "pre_backup_commands": ["/usr/bin/pre.sh"],
-                "post_backup_commands": [],
                 "repo_name": "import-repo",
                 "backup_sources": ["/home"],
                 "targets": [
@@ -8893,17 +8084,11 @@ async fn test_import_config_creates_schedule_with_matching_repo(pool: sqlx::PgPo
                         "exclude_patterns": "*.tmp"
                     }
                 ]
-            }
+            }))
         ]
     });
 
-    let resp = oneshot(
-        &mut app,
-        json_request("POST", "/api/config/import", Some(payload)),
-    )
-    .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = body_json(resp).await;
+    let body = import_config(&mut app, payload).await;
     assert_eq!(body.get("schedules_created").unwrap(), 1);
     assert_eq!(body.get("warnings").unwrap().as_array().unwrap().len(), 0);
 }
@@ -8915,8 +8100,7 @@ async fn test_import_config_creates_schedule_with_matching_repo(pool: sqlx::PgPo
 /// verbatim.
 #[sqlx::test(migrations = "./migrations")]
 async fn test_import_config_clamps_out_of_range_hook_timeout_seconds(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     insert_test_repo(&pool, "import-repo-clamp").await;
 
@@ -8933,25 +8117,8 @@ async fn test_import_config_clamps_out_of_range_hook_timeout_seconds(pool: sqlx:
         "exported_at": "2026-01-01T00:00:00Z",
         "hosts": [],
         "schedules": [
-            {
+            exported_schedule(json!({
                 "name": "import-schedule-too-high",
-                "schedule_type": "backup",
-                "cron_expression": "0 3 * * *",
-                "enabled": true,
-                "canary_enabled": false,
-                "execution_mode": "parallel",
-                "on_failure": "stop",
-                "exclude_patterns_raw": "",
-                "ignore_global_excludes": false,
-                "keep_hourly": 0,
-                "keep_daily": 7,
-                "keep_weekly": 4,
-                "keep_monthly": 6,
-                "keep_yearly": 0,
-                "compact_enabled": true,
-                "rate_limit_kbps": null,
-                "pre_backup_commands": [],
-                "post_backup_commands": [],
                 "hook_timeout_seconds": 999_999_999,
                 "repo_name": "import-repo-clamp",
                 "backup_sources": ["/home"],
@@ -8963,26 +8130,10 @@ async fn test_import_config_clamps_out_of_range_hook_timeout_seconds(pool: sqlx:
                         "exclude_patterns": ""
                     }
                 ]
-            },
-            {
+            })),
+            exported_schedule(json!({
                 "name": "import-schedule-too-low",
-                "schedule_type": "backup",
                 "cron_expression": "0 4 * * *",
-                "enabled": true,
-                "canary_enabled": false,
-                "execution_mode": "parallel",
-                "on_failure": "stop",
-                "exclude_patterns_raw": "",
-                "ignore_global_excludes": false,
-                "keep_hourly": 0,
-                "keep_daily": 7,
-                "keep_weekly": 4,
-                "keep_monthly": 6,
-                "keep_yearly": 0,
-                "compact_enabled": true,
-                "rate_limit_kbps": null,
-                "pre_backup_commands": [],
-                "post_backup_commands": [],
                 "hook_timeout_seconds": -5,
                 "repo_name": "import-repo-clamp",
                 "backup_sources": ["/home"],
@@ -8994,17 +8145,11 @@ async fn test_import_config_clamps_out_of_range_hook_timeout_seconds(pool: sqlx:
                         "exclude_patterns": ""
                     }
                 ]
-            }
+            }))
         ]
     });
 
-    let resp = oneshot(
-        &mut app,
-        json_request("POST", "/api/config/import", Some(payload)),
-    )
-    .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = body_json(resp).await;
+    let body = import_config(&mut app, payload).await;
     assert_eq!(body.get("schedules_created").unwrap(), 2);
 
     let timeouts: Vec<i32> = sqlx::query_scalar(
@@ -9023,8 +8168,7 @@ async fn test_import_config_clamps_out_of_range_hook_timeout_seconds(pool: sqlx:
 /// rejecting the whole upload.
 #[sqlx::test(migrations = "./migrations")]
 async fn test_import_config_clamps_out_of_range_lvm_snapshot_percent(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     insert_test_repo(&pool, "import-repo-lvm").await;
 
@@ -9041,25 +8185,8 @@ async fn test_import_config_clamps_out_of_range_lvm_snapshot_percent(pool: sqlx:
         "exported_at": "2026-01-01T00:00:00Z",
         "hosts": [],
         "schedules": [
-            {
+            exported_schedule(json!({
                 "name": "import-lvm-too-high",
-                "schedule_type": "backup",
-                "cron_expression": "0 3 * * *",
-                "enabled": true,
-                "canary_enabled": false,
-                "execution_mode": "parallel",
-                "on_failure": "stop",
-                "exclude_patterns_raw": "",
-                "ignore_global_excludes": false,
-                "keep_hourly": 0,
-                "keep_daily": 7,
-                "keep_weekly": 4,
-                "keep_monthly": 6,
-                "keep_yearly": 0,
-                "compact_enabled": true,
-                "rate_limit_kbps": null,
-                "pre_backup_commands": [],
-                "post_backup_commands": [],
                 "fs_snapshot": "best_effort",
                 "lvm_snapshot_percent": 250,
                 "repo_name": "import-repo-lvm",
@@ -9072,26 +8199,10 @@ async fn test_import_config_clamps_out_of_range_lvm_snapshot_percent(pool: sqlx:
                         "exclude_patterns": ""
                     }
                 ]
-            },
-            {
+            })),
+            exported_schedule(json!({
                 "name": "import-lvm-too-low",
-                "schedule_type": "backup",
                 "cron_expression": "0 4 * * *",
-                "enabled": true,
-                "canary_enabled": false,
-                "execution_mode": "parallel",
-                "on_failure": "stop",
-                "exclude_patterns_raw": "",
-                "ignore_global_excludes": false,
-                "keep_hourly": 0,
-                "keep_daily": 7,
-                "keep_weekly": 4,
-                "keep_monthly": 6,
-                "keep_yearly": 0,
-                "compact_enabled": true,
-                "rate_limit_kbps": null,
-                "pre_backup_commands": [],
-                "post_backup_commands": [],
                 "fs_snapshot": "best_effort",
                 "lvm_snapshot_percent": 0,
                 "repo_name": "import-repo-lvm",
@@ -9104,17 +8215,11 @@ async fn test_import_config_clamps_out_of_range_lvm_snapshot_percent(pool: sqlx:
                         "exclude_patterns": ""
                     }
                 ]
-            }
+            }))
         ]
     });
 
-    let resp = oneshot(
-        &mut app,
-        json_request("POST", "/api/config/import", Some(payload)),
-    )
-    .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = body_json(resp).await;
+    let body = import_config(&mut app, payload).await;
     assert_eq!(body.get("schedules_created").unwrap(), 2);
 
     let percents: Vec<i16> = sqlx::query_scalar(
@@ -9134,8 +8239,7 @@ async fn test_import_config_clamps_out_of_range_lvm_snapshot_percent(pool: sqlx:
 /// upload.
 #[sqlx::test(migrations = "./migrations")]
 async fn test_import_config_clamps_out_of_range_command_timeout(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     insert_test_repo(&pool, "import-repo-cmd-clamp").await;
 
@@ -9152,29 +8256,13 @@ async fn test_import_config_clamps_out_of_range_command_timeout(pool: sqlx::PgPo
         "exported_at": "2026-01-01T00:00:00Z",
         "hosts": [],
         "schedules": [
-            {
+            exported_schedule(json!({
                 "name": "import-schedule-cmd-clamp",
-                "schedule_type": "backup",
-                "cron_expression": "0 3 * * *",
-                "enabled": true,
-                "canary_enabled": false,
-                "execution_mode": "parallel",
-                "on_failure": "stop",
-                "exclude_patterns_raw": "",
-                "ignore_global_excludes": false,
-                "keep_hourly": 0,
-                "keep_daily": 7,
-                "keep_weekly": 4,
-                "keep_monthly": 6,
-                "keep_yearly": 0,
-                "compact_enabled": true,
-                "rate_limit_kbps": null,
                 "pre_backup_commands": [
                     {"command": "sleep 1", "timeout_seconds": 999_999_999},
                     {"command": "sleep 2", "timeout_seconds": 0},
                     "systemctl stop app",
                 ],
-                "post_backup_commands": [],
                 "hook_timeout_seconds": 60,
                 "repo_name": "import-repo-cmd-clamp",
                 "backup_sources": ["/home"],
@@ -9186,7 +8274,7 @@ async fn test_import_config_clamps_out_of_range_command_timeout(pool: sqlx::PgPo
                         "exclude_patterns": ""
                     }
                 ]
-            }
+            }))
         ]
     });
 
@@ -9215,8 +8303,7 @@ async fn test_import_config_clamps_out_of_range_command_timeout(pool: sqlx::PgPo
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_export_then_import_roundtrip(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     sqlx::query(
         "INSERT INTO agents (hostname, display_name, agent_token_hash, default_backup_paths, \
@@ -9227,22 +8314,14 @@ async fn test_export_then_import_roundtrip(pool: sqlx::PgPool) {
     .await
     .unwrap();
 
-    let resp = oneshot(&mut app, get_request("/api/config/export")).await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let export = body_json(resp).await;
+    let export = export_config(&mut app).await;
 
     sqlx::query("DELETE FROM agents WHERE hostname = 'roundtrip-host'")
         .execute(&pool)
         .await
         .unwrap();
 
-    let resp = oneshot(
-        &mut app,
-        json_request("POST", "/api/config/import", Some(export)),
-    )
-    .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = body_json(resp).await;
+    let body = import_config(&mut app, export).await;
     assert_eq!(body.get("hosts_created").unwrap(), 1);
 
     let paths: Vec<String> = sqlx::query_scalar(
@@ -9256,8 +8335,7 @@ async fn test_export_then_import_roundtrip(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_import_config_repo_with_tags(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     let payload = json!({
         "version": 1,
@@ -9284,13 +8362,7 @@ async fn test_import_config_repo_with_tags(pool: sqlx::PgPool) {
         ]
     });
 
-    let resp = oneshot(
-        &mut app,
-        json_request("POST", "/api/config/import", Some(payload)),
-    )
-    .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = body_json(resp).await;
+    let body = import_config(&mut app, payload).await;
     assert_eq!(body.get("repos_created").unwrap(), 1);
 
     let repo_id: i64 = sqlx::query_scalar("SELECT id FROM repos WHERE name = 'tagged-repo'")
@@ -9298,12 +8370,18 @@ async fn test_import_config_repo_with_tags(pool: sqlx::PgPool) {
         .await
         .unwrap();
 
+    assert_tagged_critical_and_production(&pool, repo_id).await;
+}
+
+/// Asserts that `repo_id` carries exactly the repository tags `critical` and `production`.
+#[cfg(test)]
+async fn assert_tagged_critical_and_production(pool: &PgPool, repo_id: i64) {
     let tag_rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT t.name, t.scope FROM tags t JOIN repo_tags rt ON rt.tag_id = t.id WHERE \
          rt.repo_id = $1 ORDER BY t.name",
     )
     .bind(repo_id)
-    .fetch_all(&pool)
+    .fetch_all(pool)
     .await
     .unwrap();
 
@@ -9316,6 +8394,18 @@ async fn test_import_config_repo_with_tags(pool: sqlx::PgPool) {
         tag_rows.get(1).unwrap(),
         &("production".to_string(), "repo".to_string())
     );
+}
+
+/// The agents `schedule_id` has a pending backup report for.
+#[cfg(test)]
+async fn pending_report_agents(pool: &PgPool, schedule_id: i64) -> Vec<i64> {
+    sqlx::query_scalar(
+        "SELECT agent_id FROM backup_reports WHERE schedule_id = $1 AND status = 'pending'",
+    )
+    .bind(schedule_id)
+    .fetch_all(pool)
+    .await
+    .unwrap()
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -9399,9 +8489,7 @@ async fn test_export_then_import_repo_roundtrip(pool: sqlx::PgPool) {
 
     // Export config
     let mut app = build_test_app(pool.clone());
-    let resp = oneshot(&mut app, get_request("/api/config/export")).await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let export = body_json(resp).await;
+    let export = export_config(&mut app).await;
 
     // The export must contain one repo
     let repos = export.get("repos").and_then(|v| v.as_array()).unwrap();
@@ -9466,13 +8554,7 @@ async fn test_export_then_import_repo_roundtrip(pool: sqlx::PgPool) {
         .unwrap();
 
     // Re-import the same export
-    let resp = oneshot(
-        &mut app,
-        json_request("POST", "/api/config/import", Some(export)),
-    )
-    .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = body_json(resp).await;
+    let body = import_config(&mut app, export).await;
     assert_eq!(body.get("repos_created").unwrap(), 1);
 
     // Verify the repo was restored
@@ -9511,23 +8593,7 @@ async fn test_export_then_import_repo_roundtrip(pool: sqlx::PgPool) {
     assert_eq!(critical_action, "block_backups");
 
     // Check tags (scope must be 'repo', not 'global')
-    let tag_rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT t.name, t.scope FROM tags t JOIN repo_tags rt ON rt.tag_id = t.id WHERE \
-         rt.repo_id = $1 ORDER BY t.name",
-    )
-    .bind(new_repo_id)
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    assert_eq!(tag_rows.len(), 2);
-    assert_eq!(
-        tag_rows.first().unwrap(),
-        &("critical".to_string(), "repo".to_string())
-    );
-    assert_eq!(
-        tag_rows.get(1).unwrap(),
-        &("production".to_string(), "repo".to_string())
-    );
+    assert_tagged_critical_and_production(&pool, new_repo_id).await;
 
     // Repo was created without a sync schedule; re-import must preserve null
     let imported_sync_schedule: Option<String> =
@@ -9649,13 +8715,7 @@ async fn test_import_repo_updates_existing(pool: sqlx::PgPool) {
     });
 
     let mut app = build_test_app(pool.clone());
-    let resp = oneshot(
-        &mut app,
-        json_request("POST", "/api/config/import", Some(payload)),
-    )
-    .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = body_json(resp).await;
+    let body = import_config(&mut app, payload).await;
     assert_eq!(body.get("repos_updated").unwrap(), 1);
     assert_eq!(body.get("repos_created").unwrap(), 0);
 
@@ -9780,13 +8840,7 @@ async fn test_import_repo_clears_sync_schedule(pool: sqlx::PgPool) {
     });
 
     let mut app = build_test_app(pool.clone());
-    let resp = oneshot(
-        &mut app,
-        json_request("POST", "/api/config/import", Some(payload)),
-    )
-    .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = body_json(resp).await;
+    let body = import_config(&mut app, payload).await;
     assert_eq!(body.get("repos_updated").unwrap(), 1);
 
     // Verify the repo still exists (single row)
@@ -9825,32 +8879,69 @@ async fn create_non_admin_user_and_session(pool: &PgPool) {
     .await
     .unwrap();
 
-    let viewer_role_id: i64 = sqlx::query_scalar("SELECT id FROM roles WHERE name = 'viewer'")
+    grant_role(pool, user_id, "viewer").await;
+
+    upsert_session(pool, user_id, NON_ADMIN_SESSION_ID).await;
+}
+
+/// The id of the `integration-viewer` user [`create_non_admin_user_and_session`] creates.
+#[cfg(test)]
+async fn viewer_user_id(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
+        .bind("integration-viewer")
         .fetch_one(pool)
         .await
-        .unwrap();
+        .unwrap()
+}
 
-    sqlx::query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING")
-        .bind(user_id)
-        .bind(viewer_role_id)
-        .execute(pool)
-        .await
-        .unwrap();
-
-    let expires = Timestamp::now()
-        .checked_add(shared::time::hours(24))
-        .unwrap();
-    let hashed_id = server::api::tokens::hash_token(NON_ADMIN_SESSION_ID);
+/// Lets `integration-viewer` see `repo_id` and change the schedules that write to it.
+#[cfg(test)]
+async fn let_viewer_modify_schedules_on(pool: &PgPool, repo_id: i64) {
     sqlx::query(
-        "INSERT INTO sessions (id, user_id, expires_at) VALUES ($1, $2, $3) ON CONFLICT (id) DO \
-         UPDATE SET expires_at = EXCLUDED.expires_at",
+        "INSERT INTO repo_permissions (user_id, repo_id, can_view, can_modify_schedules) VALUES \
+         ($1, $2, true, true)",
     )
-    .bind(&hashed_id)
-    .bind(user_id)
-    .bind(expires)
+    .bind(viewer_user_id(pool).await)
+    .bind(repo_id)
     .execute(pool)
     .await
     .unwrap();
+}
+
+/// Adds `repo_id` to `schedule_id` as a second, optional copy.
+#[cfg(test)]
+async fn add_optional_schedule_copy(pool: &PgPool, schedule_id: i64, repo_id: i64) {
+    sqlx::query(
+        "INSERT INTO schedule_repos (schedule_id, repo_id, execution_order, required) VALUES ($1, \
+         $2, 1, FALSE)",
+    )
+    .bind(schedule_id)
+    .bind(repo_id)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A clean database with only `integration-viewer` and its session, and the test app on it.
+#[cfg(test)]
+async fn non_admin_test_app() -> (PgPool, Router) {
+    let pool = setup_pool().await;
+    clean_tables(&pool).await;
+    create_non_admin_user_and_session(&pool).await;
+    let app = build_test_app(pool.clone());
+    (pool, app)
+}
+
+/// A JSON `PUT` of `body` to `uri` as `integration-viewer`.
+#[cfg(test)]
+fn non_admin_put_request(uri: &str, body: &Value) -> Request<Body> {
+    Request::builder()
+        .uri(uri)
+        .method("PUT")
+        .header("cookie", format!("session={NON_ADMIN_SESSION_ID}"))
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
 }
 
 #[cfg(test)]
@@ -9967,8 +9058,7 @@ async fn delete_agent_forbidden_for_non_admin(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn delete_agent_allowed_for_admin(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
     sqlx::query("INSERT INTO agents (hostname, agent_token_hash) VALUES ('admin-host', 'hash')")
         .execute(&pool)
@@ -10034,32 +9124,9 @@ async fn create_must_change_password_user_and_session(pool: &PgPool) {
     .await
     .unwrap();
 
-    let admin_role_id: i64 = sqlx::query_scalar("SELECT id FROM roles WHERE name = 'admin'")
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    grant_role(pool, user_id, "admin").await;
 
-    sqlx::query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING")
-        .bind(user_id)
-        .bind(admin_role_id)
-        .execute(pool)
-        .await
-        .unwrap();
-
-    let expires = Timestamp::now()
-        .checked_add(shared::time::hours(24))
-        .unwrap();
-    let hashed_id = server::api::tokens::hash_token(MCP_SESSION_ID);
-    sqlx::query(
-        "INSERT INTO sessions (id, user_id, expires_at) VALUES ($1, $2, $3) ON CONFLICT (id) DO \
-         UPDATE SET expires_at = EXCLUDED.expires_at",
-    )
-    .bind(&hashed_id)
-    .bind(user_id)
-    .bind(expires)
-    .execute(pool)
-    .await
-    .unwrap();
+    upsert_session(pool, user_id, MCP_SESSION_ID).await;
 }
 
 #[cfg(test)]
@@ -10109,10 +9176,7 @@ async fn must_change_password_allows_me_endpoint() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_list_schedules_for_repo() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "sched-repo-endpoint").await;
     let agent_id: i64 = sqlx::query_scalar(
@@ -10157,10 +9221,7 @@ async fn test_list_schedules_for_repo() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_run_schedule_now_restricted_to_agent_ids() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let (mut app, state) = build_test_app_with_state(pool.clone());
+    let (pool, mut app, state) = authed_test_app_with_state().await;
 
     let repo_id = insert_test_repo(&pool, "run-now-repo").await;
     let agent_a: i64 = sqlx::query_scalar(
@@ -10196,13 +9257,7 @@ async fn test_run_schedule_now_restricted_to_agent_ids() {
     let resp = oneshot(&mut app, req).await;
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
 
-    let pending_agents: Vec<i64> = sqlx::query_scalar(
-        "SELECT agent_id FROM backup_reports WHERE schedule_id = $1 AND status = 'pending'",
-    )
-    .bind(schedule_id)
-    .fetch_all(&pool)
-    .await
-    .unwrap();
+    let pending_agents = pending_report_agents(&pool, schedule_id).await;
     assert_eq!(pending_agents, vec![agent_a]);
 
     // An agent_id that isn't a target of this schedule is rejected.
@@ -10257,32 +9312,17 @@ async fn test_run_schedule_now_restricted_to_agent_ids() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_run_schedule_now_without_a_body_runs_every_target() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let (mut app, state) = build_test_app_with_state(pool.clone());
+    let (pool, mut app, state) = authed_test_app_with_state().await;
 
     let repo_id = insert_test_repo(&pool, "run-now-no-body-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('run-now-no-body', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "run-now-no-body").await;
     let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
 
     let req = post_request_without_body(&format!("/api/schedules/{schedule_id}/run"));
     let resp = oneshot(&mut app, req).await;
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
 
-    let pending_agents: Vec<i64> = sqlx::query_scalar(
-        "SELECT agent_id FROM backup_reports WHERE schedule_id = $1 AND status = 'pending'",
-    )
-    .bind(schedule_id)
-    .fetch_all(&pool)
-    .await
-    .unwrap();
+    let pending_agents = pending_report_agents(&pool, schedule_id).await;
     assert_eq!(pending_agents, vec![agent_id]);
 
     // The manual run is dispatched to a tracked background task; wait for it
@@ -10301,30 +9341,13 @@ async fn test_run_schedule_now_without_a_body_runs_every_target() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_run_schedule_now_covers_every_target_repository() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let primary = insert_test_repo(&pool, "run-now-primary-repo").await;
     let offsite = insert_test_repo(&pool, "run-now-offsite-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('run-now-two-targets', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "run-now-two-targets").await;
     let schedule_id = insert_test_schedule(&pool, agent_id, primary).await;
-    sqlx::query(
-        "INSERT INTO schedule_repos (schedule_id, repo_id, execution_order, required) VALUES ($1, \
-         $2, 1, false)",
-    )
-    .bind(schedule_id)
-    .bind(offsite)
-    .execute(&pool)
-    .await
-    .unwrap();
+    add_optional_schedule_copy(&pool, schedule_id, offsite).await;
 
     let req = post_request_without_body(&format!("/api/schedules/{schedule_id}/run"));
     let resp = oneshot(&mut app, req).await;
@@ -10352,31 +9375,14 @@ async fn test_run_schedule_now_covers_every_target_repository() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_run_schedule_now_restricted_to_repo_ids() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let (mut app, state) = build_test_app_with_state(pool.clone());
+    let (pool, mut app, state) = authed_test_app_with_state().await;
 
     let primary = insert_test_repo(&pool, "run-now-retry-primary").await;
     let offsite = insert_test_repo(&pool, "run-now-retry-offsite").await;
     let unrelated = insert_test_repo(&pool, "run-now-retry-unrelated").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('run-now-retry', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "run-now-retry").await;
     let schedule_id = insert_test_schedule(&pool, agent_id, primary).await;
-    sqlx::query(
-        "INSERT INTO schedule_repos (schedule_id, repo_id, execution_order, required) VALUES ($1, \
-         $2, 1, false)",
-    )
-    .bind(schedule_id)
-    .bind(offsite)
-    .execute(&pool)
-    .await
-    .unwrap();
+    add_optional_schedule_copy(&pool, schedule_id, offsite).await;
 
     let req = json_request(
         "POST",
@@ -10419,45 +9425,15 @@ async fn test_run_schedule_now_restricted_to_repo_ids() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn running_a_schedule_needs_permission_on_every_target_repository() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_non_admin_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = non_admin_test_app().await;
 
     let granted_repo = insert_test_repo(&pool, "run-perm-granted-repo").await;
     let ungranted_repo = insert_test_repo(&pool, "run-perm-ungranted-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('run-perm-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "run-perm-host").await;
     let schedule_id = insert_test_schedule(&pool, agent_id, granted_repo).await;
-    sqlx::query(
-        "INSERT INTO schedule_repos (schedule_id, repo_id, execution_order, required) VALUES ($1, \
-         $2, 1, FALSE)",
-    )
-    .bind(schedule_id)
-    .bind(ungranted_repo)
-    .execute(&pool)
-    .await
-    .unwrap();
+    add_optional_schedule_copy(&pool, schedule_id, ungranted_repo).await;
 
-    let user_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
-        .bind("integration-viewer")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO repo_permissions (user_id, repo_id, can_view, can_modify_schedules) VALUES \
-         ($1, $2, true, true)",
-    )
-    .bind(user_id)
-    .bind(granted_repo)
-    .execute(&pool)
-    .await
-    .unwrap();
+    let_viewer_modify_schedules_on(&pool, granted_repo).await;
 
     let req = Request::builder()
         .uri(format!("/api/schedules/{schedule_id}/run"))
@@ -10496,37 +9472,10 @@ async fn retrying_one_repository_needs_permission_only_on_that_repository() {
 
     let granted_repo = insert_test_repo(&pool, "retry-perm-granted-repo").await;
     let ungranted_repo = insert_test_repo(&pool, "retry-perm-ungranted-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('retry-perm-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "retry-perm-host").await;
     let schedule_id = insert_test_schedule(&pool, agent_id, granted_repo).await;
-    sqlx::query(
-        "INSERT INTO schedule_repos (schedule_id, repo_id, execution_order, required) VALUES ($1, \
-         $2, 1, FALSE)",
-    )
-    .bind(schedule_id)
-    .bind(ungranted_repo)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let user_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
-        .bind("integration-viewer")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO repo_permissions (user_id, repo_id, can_view, can_modify_schedules) VALUES \
-         ($1, $2, true, true)",
-    )
-    .bind(user_id)
-    .bind(granted_repo)
-    .execute(&pool)
-    .await
-    .unwrap();
+    add_optional_schedule_copy(&pool, schedule_id, ungranted_repo).await;
+    let_viewer_modify_schedules_on(&pool, granted_repo).await;
 
     let retry = |repo_id: i64| {
         Request::builder()
@@ -10569,10 +9518,7 @@ async fn retrying_one_repository_needs_permission_only_on_that_repository() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_run_schedule_now_allows_duplicate_agent_ids() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let (mut app, state) = build_test_app_with_state(pool.clone());
+    let (pool, mut app, state) = authed_test_app_with_state().await;
 
     let repo_id = insert_test_repo(&pool, "run-now-dup-repo").await;
     let agent_id: i64 = sqlx::query_scalar(
@@ -10611,30 +9557,13 @@ async fn test_run_schedule_now_allows_duplicate_agent_ids() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_cancel_running_backup_marks_report_cancelled_when_agent_offline() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "cancel-offline-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('cancel-offline-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "cancel-offline-host").await;
     let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
 
-    let backup_report_id: i64 = sqlx::query_scalar(
-        "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status) VALUES \
-         ($1, $2, NOW(), NOW(), 'started') RETURNING id",
-    )
-    .bind(agent_id)
-    .bind(repo_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let backup_report_id = insert_started_report(&pool, agent_id, repo_id).await;
 
     let req = json_request(
         "POST",
@@ -10644,11 +9573,7 @@ async fn test_cancel_running_backup_marks_report_cancelled_when_agent_offline() 
     let resp = oneshot(&mut app, req).await;
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
 
-    let status: String = sqlx::query_scalar("SELECT status FROM backup_reports WHERE id = $1")
-        .bind(backup_report_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let status = backup_report_status(&pool, backup_report_id).await;
     assert_eq!(
         status, "cancelled",
         "offline-agent fallback must cancel the in-progress backup report"
@@ -10663,29 +9588,12 @@ async fn test_cancel_running_backup_marks_report_cancelled_when_agent_offline() 
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_cancel_agent_backup_marks_report_cancelled_when_agent_offline() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "cancel-agent-offline-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('cancel-agent-offline-host', \
-         'hash') RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "cancel-agent-offline-host").await;
 
-    let backup_report_id: i64 = sqlx::query_scalar(
-        "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status) VALUES \
-         ($1, $2, NOW(), NOW(), 'started') RETURNING id",
-    )
-    .bind(agent_id)
-    .bind(repo_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let backup_report_id = insert_started_report(&pool, agent_id, repo_id).await;
 
     let req = json_request(
         "POST",
@@ -10695,11 +9603,7 @@ async fn test_cancel_agent_backup_marks_report_cancelled_when_agent_offline() {
     let resp = oneshot(&mut app, req).await;
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
 
-    let status: String = sqlx::query_scalar("SELECT status FROM backup_reports WHERE id = $1")
-        .bind(backup_report_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let status = backup_report_status(&pool, backup_report_id).await;
     assert_eq!(
         status, "cancelled",
         "offline-agent fallback must cancel the in-progress backup report"
@@ -10709,10 +9613,7 @@ async fn test_cancel_agent_backup_marks_report_cancelled_when_agent_offline() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_cancel_agent_backup_unknown_hostname_returns_not_found() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "cancel-agent-404-repo").await;
 
@@ -10730,19 +9631,10 @@ async fn test_cancel_agent_backup_unknown_hostname_returns_not_found() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_delete_failed_reports_removes_only_failed_agent_reports() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "delete-failed-agent-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('delete-failed-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "delete-failed-host").await;
 
     for status in ["failed", "success"] {
         sqlx::query(
@@ -10795,10 +9687,7 @@ async fn test_delete_failed_reports_removes_only_failed_agent_reports() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn delete_failed_reports_forbidden_for_non_admin() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_non_admin_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = non_admin_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "delete-failed-agent-forbidden-repo").await;
     let agent_id: i64 = sqlx::query_scalar(
@@ -10831,19 +9720,10 @@ async fn delete_failed_reports_forbidden_for_non_admin() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_delete_failed_schedule_reports_removes_only_failed_schedule_reports() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "delete-failed-schedule-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('delete-failed-sched-host', \
-         'hash') RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "delete-failed-sched-host").await;
     let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
 
     for status in ["failed", "success"] {
@@ -10901,19 +9781,10 @@ async fn test_delete_failed_schedule_reports_removes_only_failed_schedule_report
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn delete_failed_schedule_reports_forbidden_without_repo_permission() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_non_admin_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = non_admin_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "failed-sched-forbidden-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('failed-sched-forbidden-host', \
-         'hash') RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "failed-sched-forbidden-host").await;
     let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
 
     let req = non_admin_delete_request(&format!("/api/schedules/{schedule_id}/reports/failed"));
@@ -10934,19 +9805,10 @@ async fn delete_failed_schedule_reports_forbidden_without_repo_permission() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_failed_report_count_is_not_bounded_by_the_report_list_limit() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "count-unbounded-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('count-unbounded-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "count-unbounded-host").await;
 
     for _ in 0..3 {
         sqlx::query(
@@ -10986,19 +9848,10 @@ async fn test_failed_report_count_is_not_bounded_by_the_report_list_limit() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_agent_reports_endpoint_honors_offset_and_reports_total() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "reports-offset-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('reports-offset-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "reports-offset-host").await;
 
     // Staggered started_at so DESC ordering is deterministic: index 0 is
     // newest (NOW()), index 4 is oldest (NOW() - 4 minutes).
@@ -11062,19 +9915,10 @@ async fn test_agent_reports_endpoint_honors_offset_and_reports_total() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_reports_endpoints_reject_out_of_range_pagination_over_http() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "reports-badrange-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('reports-badrange-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "reports-badrange-host").await;
     let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
 
     for (path, query) in [
@@ -11098,40 +9942,30 @@ async fn test_reports_endpoints_reject_out_of_range_pagination_over_http() {
 
 // -- activity acknowledgement --
 
+/// Acknowledges the activity entry of the backup report `report_id`.
+#[cfg(test)]
+async fn acknowledge_activity(app: &mut Router, report_id: i64) {
+    let req = post_request_without_body(&format!("/api/stats/activity/{report_id}/acknowledge"));
+    let resp = oneshot(app, req).await;
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+}
+
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_acknowledge_and_unacknowledge_activity_entry() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "acknowledge-activity-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('acknowledge-activity-host', \
-         'hash') RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let report_id: i64 = sqlx::query_scalar(
-        "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, matched) \
-         VALUES ($1, $2, NOW(), NOW(), 'failed', true) RETURNING id",
-    )
-    .bind(agent_id)
-    .bind(repo_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "acknowledge-activity-host").await;
+    let report_id = insert_failed_report(&pool, agent_id, repo_id).await;
 
-    let req = post_request_without_body(&format!("/api/stats/activity/{report_id}/acknowledge"));
-    let resp = oneshot(&mut app, req).await;
-    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    acknowledge_activity(&mut app, report_id).await;
 
-    let req = get_request("/api/stats/activity?hostname=acknowledge-activity-host");
-    let resp = oneshot(&mut app, req).await;
-    let rows: Value =
-        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let rows = get_json(
+        &mut app,
+        "/api/stats/activity?hostname=acknowledge-activity-host",
+    )
+    .await;
     assert_eq!(
         rows.as_array()
             .unwrap()
@@ -11146,10 +9980,11 @@ async fn test_acknowledge_and_unacknowledge_activity_entry() {
     let resp = oneshot(&mut app, req).await;
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
 
-    let req = get_request("/api/stats/activity?hostname=acknowledge-activity-host");
-    let resp = oneshot(&mut app, req).await;
-    let rows: Value =
-        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let rows = get_json(
+        &mut app,
+        "/api/stats/activity?hostname=acknowledge-activity-host",
+    )
+    .await;
     assert_eq!(
         rows.as_array()
             .unwrap()
@@ -11164,10 +9999,7 @@ async fn test_acknowledge_and_unacknowledge_activity_entry() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn acknowledge_activity_entry_forbidden_without_repo_permission() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_non_admin_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = non_admin_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "acknowledge-activity-forbidden-repo").await;
     let agent_id: i64 = sqlx::query_scalar(
@@ -11177,15 +10009,7 @@ async fn acknowledge_activity_entry_forbidden_without_repo_permission() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    let report_id: i64 = sqlx::query_scalar(
-        "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, matched) \
-         VALUES ($1, $2, NOW(), NOW(), 'failed', true) RETURNING id",
-    )
-    .bind(agent_id)
-    .bind(repo_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let report_id = insert_failed_report(&pool, agent_id, repo_id).await;
 
     let req = non_admin_post_request_without_body(&format!(
         "/api/stats/activity/{report_id}/acknowledge"
@@ -11215,19 +10039,10 @@ async fn acknowledge_activity_entry_forbidden_without_repo_permission() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn acknowledge_activity_entry_rejects_a_successful_report() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "acknowledge-success-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('acknowledge-success-host', \
-         'hash') RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "acknowledge-success-host").await;
     let report_id: i64 = sqlx::query_scalar(
         "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, matched) \
          VALUES ($1, $2, NOW(), NOW(), 'success', true) RETURNING id",
@@ -11263,66 +10078,33 @@ async fn acknowledge_activity_entry_rejects_a_successful_report() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn activity_feed_hides_acknowledged_entries_behind_a_filter() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "ack-filter-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('ack-filter-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let report_id: i64 = sqlx::query_scalar(
-        "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, matched) \
-         VALUES ($1, $2, NOW(), NOW(), 'failed', true) RETURNING id",
-    )
-    .bind(agent_id)
-    .bind(repo_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "ack-filter-host").await;
+    let report_id = insert_failed_report(&pool, agent_id, repo_id).await;
 
-    let req = post_request_without_body(&format!("/api/stats/activity/{report_id}/acknowledge"));
-    assert_eq!(
-        oneshot(&mut app, req).await.status(),
-        StatusCode::NO_CONTENT
-    );
+    acknowledge_activity(&mut app, report_id).await;
 
-    let req = get_request("/api/stats/activity?acknowledged=unacknowledged");
-    let resp = oneshot(&mut app, req).await;
-    let rows: Value =
-        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let rows = get_json(&mut app, "/api/stats/activity?acknowledged=unacknowledged").await;
     assert!(
         rows.as_array().unwrap().is_empty(),
         "an acknowledged run must not come back in the default Activity Log feed"
     );
 
-    let req = get_request("/api/stats/activity?acknowledged=acknowledged");
-    let resp = oneshot(&mut app, req).await;
-    let rows: Value =
-        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let rows = get_json(&mut app, "/api/stats/activity?acknowledged=acknowledged").await;
     assert_eq!(rows.as_array().unwrap().len(), 1);
 
     // No filter at all still means "everything", so the dashboard's own
     // history queries are unaffected.
-    let req = get_request("/api/stats/activity");
-    let resp = oneshot(&mut app, req).await;
-    let rows: Value =
-        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let rows = get_json(&mut app, "/api/stats/activity").await;
     assert_eq!(rows.as_array().unwrap().len(), 1);
 }
 
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn acknowledge_and_unacknowledge_a_failed_periodic_sync() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let event_id: i64 = sqlx::query_scalar(
         "INSERT INTO system_events (event_type, hostname, message) VALUES ('repo_sync_failed', \
@@ -11332,10 +10114,7 @@ async fn acknowledge_and_unacknowledge_a_failed_periodic_sync() {
     .await
     .unwrap();
 
-    let req = get_request("/api/stats/system-events");
-    let resp = oneshot(&mut app, req).await;
-    let rows: Value =
-        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let rows = get_json(&mut app, "/api/stats/system-events").await;
     let event = rows.as_array().unwrap().first().unwrap();
     assert_eq!(event.get("severity").unwrap(), "failed");
     assert_eq!(event.get("acknowledgeable").unwrap(), true);
@@ -11348,10 +10127,11 @@ async fn acknowledge_and_unacknowledge_a_failed_periodic_sync() {
         StatusCode::NO_CONTENT
     );
 
-    let req = get_request("/api/stats/system-events?acknowledged=unacknowledged");
-    let resp = oneshot(&mut app, req).await;
-    let rows: Value =
-        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let rows = get_json(
+        &mut app,
+        "/api/stats/system-events?acknowledged=unacknowledged",
+    )
+    .await;
     assert_eq!(rows.as_array().unwrap().len(), 0);
 
     let req = delete_request(&format!("/api/stats/system-events/{event_id}/acknowledge"));
@@ -11360,19 +10140,18 @@ async fn acknowledge_and_unacknowledge_a_failed_periodic_sync() {
         StatusCode::NO_CONTENT
     );
 
-    let req = get_request("/api/stats/system-events?acknowledged=unacknowledged");
-    let resp = oneshot(&mut app, req).await;
-    let rows: Value =
-        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let rows = get_json(
+        &mut app,
+        "/api/stats/system-events?acknowledged=unacknowledged",
+    )
+    .await;
     assert_eq!(rows.as_array().unwrap().len(), 1);
 }
 
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn acknowledge_system_event_rejects_an_informational_event_and_a_non_admin() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
     create_non_admin_user_and_session(&pool).await;
     let mut app = build_test_app(pool.clone());
 
@@ -11411,30 +10190,12 @@ async fn acknowledge_system_event_rejects_an_informational_event_and_a_non_admin
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn acknowledge_all_clears_every_outstanding_warning_and_failure() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "ack-all-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('ack-all-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "ack-all-host").await;
     for status in ["failed", "warning", "success"] {
-        sqlx::query(
-            "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, \
-             matched) VALUES ($1, $2, NOW(), NOW(), $3, true)",
-        )
-        .bind(agent_id)
-        .bind(repo_id)
-        .bind(status)
-        .execute(&pool)
-        .await
-        .unwrap();
+        insert_finished_report(&pool, agent_id, repo_id, status).await;
     }
     sqlx::query(
         "INSERT INTO system_events (event_type, message) VALUES ('repo_sync_failed', 'Periodic \
@@ -11477,20 +10238,11 @@ async fn acknowledge_all_clears_every_outstanding_warning_and_failure() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn acknowledge_all_scoped_to_a_repo_and_window_leaves_the_rest_outstanding() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let scoped_repo_id = insert_test_repo(&pool, "ack-scope-repo").await;
     let other_repo_id = insert_test_repo(&pool, "ack-scope-other-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('ack-scope-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "ack-scope-host").await;
     // In the window and in scope; in scope but older than the window; in the
     // window but in another repository.
     for (repo_id, age_days) in [
@@ -11564,19 +10316,10 @@ async fn acknowledge_all_scoped_to_a_repo_and_window_leaves_the_rest_outstanding
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn acknowledge_all_leaves_repos_the_caller_may_not_touch_alone() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_non_admin_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = non_admin_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "ack-all-forbidden-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('ack-all-forbidden-host', \
-         'hash') RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "ack-all-forbidden-host").await;
     sqlx::query(
         "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, matched) \
          VALUES ($1, $2, NOW(), NOW(), 'failed', true)",
@@ -11626,27 +10369,14 @@ async fn acknowledge_all_leaves_repos_the_caller_may_not_touch_alone() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn bulk_and_per_entry_acknowledge_agree_on_who_may_touch_what() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_non_admin_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = non_admin_test_app().await;
 
     let granted_repo = insert_test_repo(&pool, "agreement-granted-repo").await;
     let view_only_repo = insert_test_repo(&pool, "agreement-view-only-repo").await;
     let ungranted_repo = insert_test_repo(&pool, "agreement-ungranted-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('agreement-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "agreement-host").await;
 
-    let user_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
-        .bind("integration-viewer")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let user_id = viewer_user_id(&pool).await;
     // A grant that carries can_modify_schedules, and one that deliberately
     // does not - the case a `can_view_all_repos`-style view permission
     // produces, which must not widen either path.
@@ -11737,45 +10467,15 @@ async fn bulk_and_per_entry_acknowledge_agree_on_who_may_touch_what() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn a_secondary_target_the_caller_cannot_reach_does_not_block_editing_a_schedule() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_non_admin_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = non_admin_test_app().await;
 
     let granted_repo = insert_test_repo(&pool, "targets-granted-repo").await;
     let ungranted_repo = insert_test_repo(&pool, "targets-ungranted-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('targets-perm-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "targets-perm-host").await;
     let schedule_id = insert_test_schedule(&pool, agent_id, granted_repo).await;
-    sqlx::query(
-        "INSERT INTO schedule_repos (schedule_id, repo_id, execution_order, required) VALUES ($1, \
-         $2, 1, FALSE)",
-    )
-    .bind(schedule_id)
-    .bind(ungranted_repo)
-    .execute(&pool)
-    .await
-    .unwrap();
+    add_optional_schedule_copy(&pool, schedule_id, ungranted_repo).await;
 
-    let user_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
-        .bind("integration-viewer")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO repo_permissions (user_id, repo_id, can_view, can_modify_schedules) VALUES \
-         ($1, $2, true, true)",
-    )
-    .bind(user_id)
-    .bind(granted_repo)
-    .execute(&pool)
-    .await
-    .unwrap();
+    let_viewer_modify_schedules_on(&pool, granted_repo).await;
 
     // Renaming it, resending the target list exactly as it already is.
     // Left disabled so the save stops at the permission check rather than the
@@ -11789,13 +10489,7 @@ async fn a_secondary_target_the_caller_cannot_reach_does_not_block_editing_a_sch
             { "repo_id": ungranted_repo, "required": false },
         ],
     });
-    let req = Request::builder()
-        .uri(format!("/api/schedules/{schedule_id}"))
-        .method("PUT")
-        .header("cookie", format!("session={NON_ADMIN_SESSION_ID}"))
-        .header("content-type", "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap();
+    let req = non_admin_put_request(&format!("/api/schedules/{schedule_id}"), &body);
     let resp = oneshot(&mut app, req).await;
     assert_eq!(
         resp.status(),
@@ -11813,13 +10507,7 @@ async fn a_secondary_target_the_caller_cannot_reach_does_not_block_editing_a_sch
             { "repo_id": third_repo, "required": false },
         ],
     });
-    let req = Request::builder()
-        .uri(format!("/api/schedules/{schedule_id}"))
-        .method("PUT")
-        .header("cookie", format!("session={NON_ADMIN_SESSION_ID}"))
-        .header("content-type", "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap();
+    let req = non_admin_put_request(&format!("/api/schedules/{schedule_id}"), &body);
     let resp = oneshot(&mut app, req).await;
     assert_eq!(
         resp.status(),
@@ -11835,58 +10523,22 @@ async fn a_secondary_target_the_caller_cannot_reach_does_not_block_editing_a_sch
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn dropping_a_target_the_caller_has_no_permission_on_is_refused() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_non_admin_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = non_admin_test_app().await;
 
     let granted_repo = insert_test_repo(&pool, "drop-granted-repo").await;
     let ungranted_repo = insert_test_repo(&pool, "drop-ungranted-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('drop-target-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "drop-target-host").await;
     let schedule_id = insert_test_schedule(&pool, agent_id, granted_repo).await;
-    sqlx::query(
-        "INSERT INTO schedule_repos (schedule_id, repo_id, execution_order, required) VALUES ($1, \
-         $2, 1, FALSE)",
-    )
-    .bind(schedule_id)
-    .bind(ungranted_repo)
-    .execute(&pool)
-    .await
-    .unwrap();
+    add_optional_schedule_copy(&pool, schedule_id, ungranted_repo).await;
 
-    let user_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
-        .bind("integration-viewer")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO repo_permissions (user_id, repo_id, can_view, can_modify_schedules) VALUES \
-         ($1, $2, true, true)",
-    )
-    .bind(user_id)
-    .bind(granted_repo)
-    .execute(&pool)
-    .await
-    .unwrap();
+    let_viewer_modify_schedules_on(&pool, granted_repo).await;
 
     let body = serde_json::json!({
         "cron_expression": "0 3 * * *",
         "enabled": false,
         "repo_targets": [{ "repo_id": granted_repo, "required": true }],
     });
-    let req = Request::builder()
-        .uri(format!("/api/schedules/{schedule_id}"))
-        .method("PUT")
-        .header("cookie", format!("session={NON_ADMIN_SESSION_ID}"))
-        .header("content-type", "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap();
+    let req = non_admin_put_request(&format!("/api/schedules/{schedule_id}"), &body);
     let resp = oneshot(&mut app, req).await;
     assert_eq!(
         resp.status(),
@@ -11968,22 +10620,13 @@ async fn grant_non_admin_schedule_permission(pool: &PgPool, repo_id: i64) {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn creating_a_schedule_on_an_agent_the_caller_cannot_see_is_refused() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_non_admin_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = non_admin_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "hidden-agent-create-repo").await;
     grant_non_admin_schedule_permission(&pool, repo_id).await;
     grant_non_admin_create_schedule(&pool).await;
     let foreign_agent = insert_foreign_private_agent(&pool, "hidden-agent-create-host").await;
-    let visible_agent: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('shared-agent-create-host', \
-         'hash') RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let visible_agent = insert_test_agent(&pool, "shared-agent-create-host").await;
     // A schedule on a repository the caller may read already backs it up,
     // which is what makes it visible to them.
     let_user_see_agent(&pool, "integration-viewer", visible_agent).await;
@@ -12047,10 +10690,7 @@ async fn creating_a_schedule_on_an_agent_the_caller_cannot_see_is_refused() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn adding_an_agent_the_caller_cannot_see_to_a_schedule_is_refused() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_non_admin_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = non_admin_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "hidden-agent-update-repo").await;
     grant_non_admin_schedule_permission(&pool, repo_id).await;
@@ -12104,10 +10744,7 @@ async fn adding_an_agent_the_caller_cannot_see_to_a_schedule_is_refused() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn reading_a_schedule_the_caller_cannot_see_is_refused() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_non_admin_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = non_admin_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "hidden-schedule-repo").await;
     let agent_id = insert_foreign_private_agent(&pool, "hidden-schedule-host").await;
@@ -12123,13 +10760,7 @@ async fn reading_a_schedule_the_caller_cannot_see_is_refused() {
         .execute(&pool)
         .await
         .unwrap();
-    let shared_agent: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('shared-schedule-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let shared_agent = insert_test_agent(&pool, "shared-schedule-host").await;
     // Visibility follows the repository grant: the hidden schedule's
     // repository is not granted, this one's is.
     let visible_repo = insert_test_repo(&pool, "visible-schedule-repo").await;
@@ -12393,10 +11024,7 @@ async fn a_forced_password_change_does_not_ask_for_the_current_password() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn an_admin_password_reset_signs_the_user_out_everywhere() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
     let user = insert_password_test_user(&pool, "pw-reset-user", "old-passw0rd", false).await;
     server::db::insert_api_token(&pool, user.id, "pw-reset-token", &hash_token("tok-2"))
         .await
@@ -12423,18 +11051,12 @@ async fn an_admin_password_reset_signs_the_user_out_everywhere() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn a_group_grant_lets_its_members_read_a_repository() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
     create_non_admin_user_and_session(&pool).await;
     let mut app = build_test_app(pool.clone());
 
     let repo_id = insert_test_repo(&pool, "group-granted-repo").await;
-    let member_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
-        .bind("integration-viewer")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let member_id = viewer_user_id(&pool).await;
     let group = server::db::insert_group(&pool, "granted-team", None)
         .await
         .unwrap();
@@ -12517,10 +11139,7 @@ async fn a_group_grant_lets_its_members_read_a_repository() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn setting_a_group_grant_needs_an_admin() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_non_admin_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = non_admin_test_app().await;
     let repo_id = insert_test_repo(&pool, "group-grant-admin-repo").await;
     let group = server::db::insert_group(&pool, "self-granted-team", None)
         .await
@@ -12592,9 +11211,7 @@ async fn view_all_agents_shows_an_agent_no_schedule_backs_up_yet() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn dashboard_statistics_cover_only_readable_repositories() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
     create_non_admin_user_and_session(&pool).await;
     let mut app = build_test_app(pool.clone());
     let readable = insert_test_repo(&pool, "stats-readable-repo").await;
@@ -12628,17 +11245,8 @@ async fn dashboard_statistics_cover_only_readable_repositories() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn storage_health_and_trend_statistics_cover_only_readable_repositories() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_non_admin_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('stats-scope-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let (pool, mut app) = non_admin_test_app().await;
+    let agent_id = insert_test_agent(&pool, "stats-scope-host").await;
     let readable = insert_test_repo(&pool, "stats-scope-readable").await;
     let hidden = insert_test_repo(&pool, "stats-scope-hidden").await;
     grant_repo_view(&pool, "integration-viewer", readable).await;
@@ -12716,30 +11324,13 @@ async fn storage_health_and_trend_statistics_cover_only_readable_repositories() 
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn a_schedule_copying_into_a_readable_repository_is_visible() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_non_admin_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('copy-target-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let (pool, mut app) = non_admin_test_app().await;
+    let agent_id = insert_test_agent(&pool, "copy-target-host").await;
     let primary = insert_test_repo(&pool, "copy-primary-hidden").await;
     let copy = insert_test_repo(&pool, "copy-secondary-readable").await;
     grant_repo_view(&pool, "integration-viewer", copy).await;
     let schedule_id = insert_test_schedule(&pool, agent_id, primary).await;
-    sqlx::query(
-        "INSERT INTO schedule_repos (schedule_id, repo_id, execution_order, required) VALUES ($1, \
-         $2, 1, false)",
-    )
-    .bind(schedule_id)
-    .bind(copy)
-    .execute(&pool)
-    .await
-    .unwrap();
+    add_optional_schedule_copy(&pool, schedule_id, copy).await;
 
     let resp = oneshot(&mut app, non_admin_get_request("/api/schedules")).await;
     assert_eq!(resp.status(), StatusCode::OK);
@@ -12785,9 +11376,7 @@ async fn a_schedule_copying_into_a_readable_repository_is_visible() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn repository_system_events_reach_only_readers_of_the_repository() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
     create_non_admin_user_and_session(&pool).await;
     let mut app = build_test_app(pool.clone());
     let readable = insert_test_repo(&pool, "events-readable-repo").await;
@@ -12847,9 +11436,7 @@ async fn repository_system_events_reach_only_readers_of_the_repository() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn a_hidden_agent_is_hidden_from_every_non_admin_view() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
     let session = insert_session_with_role(&pool, "hidden-all-agents", true).await;
     let mut app = build_test_app(pool.clone());
     sqlx::query(
@@ -12910,19 +11497,10 @@ async fn view_all_repos_lists_every_agent() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn creating_a_schedule_needs_the_create_schedule_capability() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_non_admin_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = non_admin_test_app().await;
     let repo_id = insert_test_repo(&pool, "no-create-capability-repo").await;
     grant_non_admin_schedule_permission(&pool, repo_id).await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('no-create-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "no-create-host").await;
 
     let resp = oneshot(
         &mut app,
@@ -12956,20 +11534,11 @@ async fn creating_a_schedule_needs_the_create_schedule_capability() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn acknowledge_all_reaches_only_the_repos_the_caller_was_granted() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_non_admin_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = non_admin_test_app().await;
 
     let granted_repo = insert_test_repo(&pool, "ack-all-granted-repo").await;
     let ungranted_repo = insert_test_repo(&pool, "ack-all-ungranted-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('ack-all-partial-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "ack-all-partial-host").await;
     for repo_id in [granted_repo, ungranted_repo] {
         sqlx::query(
             "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, \
@@ -12982,20 +11551,7 @@ async fn acknowledge_all_reaches_only_the_repos_the_caller_was_granted() {
         .unwrap();
     }
 
-    let user_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
-        .bind("integration-viewer")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO repo_permissions (user_id, repo_id, can_view, can_modify_schedules) VALUES \
-         ($1, $2, true, true)",
-    )
-    .bind(user_id)
-    .bind(granted_repo)
-    .execute(&pool)
-    .await
-    .unwrap();
+    let_viewer_modify_schedules_on(&pool, granted_repo).await;
 
     let req = non_admin_get_request("/api/stats/activity/outstanding");
     let resp = oneshot(&mut app, req).await;
@@ -13039,10 +11595,7 @@ async fn acknowledge_all_reaches_only_the_repos_the_caller_was_granted() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn unacknowledging_an_informational_system_event_is_rejected() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let event_id: i64 = sqlx::query_scalar(
         "INSERT INTO system_events (event_type, message) VALUES ('repo_sync', 'nothing wrong') \
@@ -13071,31 +11624,14 @@ async fn unacknowledging_an_informational_system_event_is_rejected() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn outstanding_acknowledgements_report_the_callers_own_reach() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
     create_non_admin_user_and_session(&pool).await;
     let mut app = build_test_app(pool.clone());
 
     let repo_id = insert_test_repo(&pool, "outstanding-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('outstanding-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "outstanding-host").await;
     for status in ["failed", "warning", "success"] {
-        sqlx::query(
-            "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, \
-             matched) VALUES ($1, $2, NOW(), NOW(), $3, true)",
-        )
-        .bind(agent_id)
-        .bind(repo_id)
-        .bind(status)
-        .execute(&pool)
-        .await
-        .unwrap();
+        insert_finished_report(&pool, agent_id, repo_id, status).await;
     }
     sqlx::query(
         "INSERT INTO system_events (event_type, message) VALUES ('repo_sync_failed', 'boom'), \
@@ -13139,19 +11675,10 @@ async fn outstanding_acknowledgements_report_the_callers_own_reach() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn acknowledging_a_failed_run_drops_its_dashboard_finding() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "ack-finding-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('ack-finding-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "ack-finding-host").await;
     let schedule_id: i64 = sqlx::query_scalar(
         "INSERT INTO schedules (repo_id, name, cron_expression, enabled) VALUES ($1, \
          'ack-finding-schedule', '0 3 * * *', true) RETURNING id",
@@ -13203,11 +11730,7 @@ async fn acknowledging_a_failed_run_drops_its_dashboard_finding() {
     );
     let before = before.as_i64().unwrap();
 
-    let req = post_request_without_body(&format!("/api/stats/activity/{report_id}/acknowledge"));
-    assert_eq!(
-        oneshot(&mut app, req).await.status(),
-        StatusCode::NO_CONTENT
-    );
+    acknowledge_activity(&mut app, report_id).await;
 
     let req = get_request("/api/stats/dashboard-overview");
     let resp = oneshot(&mut app, req).await;
@@ -13260,9 +11783,7 @@ async fn test_sync_empty_repo_does_not_hang_when_borg_info_hangs() {
 
     let (_borg_dir, _borg_guard) = install_borg_empty_list_hanging_info().await;
 
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
     server::db::set_setting(&pool, "borg_query_timeout_secs", "1")
         .await
         .unwrap();
@@ -13323,16 +11844,7 @@ async fn seed_synced_archive(pool: &PgPool, repo_id: i64, agent_host: &str, arch
     .fetch_one(pool)
     .await
     .unwrap();
-    sqlx::query(
-        "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, matched, \
-         archive_name) VALUES ($1, $2, NOW(), NOW(), 'success', true, $3)",
-    )
-    .bind(agent_id)
-    .bind(repo_id)
-    .bind(archive_name)
-    .execute(pool)
-    .await
-    .unwrap();
+    insert_archive_report(pool, agent_id, repo_id, archive_name).await;
     sqlx::query(
         "INSERT INTO archives (repo_id, name) VALUES ($1, $2) ON CONFLICT (repo_id, name) DO \
          UPDATE SET name = EXCLUDED.name",
@@ -13381,10 +11893,7 @@ async fn test_sync_refuses_to_prune_all_archives_when_borg_list_returns_empty() 
     let (_borg_dir, _borg_guard) =
         install_fake_borg(empty_list, info_repo_json, info_repo_json, "", "").await;
 
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let (mut app, state) = build_test_app_with_state(pool.clone());
+    let (pool, mut app, state) = authed_test_app_with_state().await;
 
     let repo_id = insert_test_repo(&pool, "spurious-empty-list-repo").await;
     seed_synced_archive(&pool, repo_id, "spurious-host", "keep-me").await;
@@ -13466,9 +11975,7 @@ async fn test_scheduler_dispatches_repo_syncs_concurrently() {
 
     let _borg_lock = borg_binary_lock().await;
 
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
 
     let (_borg_dir, _borg_guard) = install_slow_borg_list(BORG_DELAY_SECS).await;
 
@@ -13547,9 +12054,7 @@ async fn test_scheduler_dispatches_repo_syncs_concurrently() {
 #[ignore = "requires DATABASE_URL"]
 async fn test_sync_fetches_missing_hostname_via_borg_info() {
     let _borg_lock = borg_binary_lock().await;
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
 
     let list_json = r#"{
   "archives": [
@@ -13649,9 +12154,7 @@ async fn test_sync_fetches_missing_hostname_via_borg_info() {
 #[ignore = "requires DATABASE_URL"]
 async fn test_sync_returns_error_on_malformed_borg_list_json() {
     let _borg_lock = borg_binary_lock().await;
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
 
     let info_repo_json = r#"{"cache": {"stats": {"total_size": 0, "total_csize": 0}}}"#;
 
@@ -13662,20 +12165,7 @@ async fn test_sync_returns_error_on_malformed_borg_list_json() {
     let (mut app, state) = build_test_app_with_state(pool.clone());
     let repo_id = insert_test_repo(&pool, "malformed-json-repo").await;
 
-    let req = json_request("POST", &format!("/api/repos/{repo_id}/sync"), None);
-    let resp = oneshot(&mut app, req).await;
-    assert_eq!(
-        resp.status(),
-        StatusCode::ACCEPTED,
-        "sync should be accepted immediately, got {}",
-        resp.status()
-    );
-
-    wait_for_import_completion(&pool, repo_id).await;
-
-    let stats = server::db::get_repo_with_stats(&pool, repo_id)
-        .await
-        .unwrap();
+    let stats = sync_repo_until_imported(&mut app, &pool, repo_id).await;
     assert!(
         stats.import_error.is_some(),
         "import_error should be set after malformed JSON sync fails"
@@ -13699,9 +12189,7 @@ async fn test_sync_returns_error_on_malformed_borg_list_json() {
 #[ignore = "requires DATABASE_URL"]
 async fn test_sync_returns_error_when_borg_list_json_has_no_archives_key() {
     let _borg_lock = borg_binary_lock().await;
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
 
     let info_repo_json = r#"{"cache": {"stats": {"total_size": 0, "total_csize": 0}}}"#;
 
@@ -13718,20 +12206,7 @@ async fn test_sync_returns_error_when_borg_list_json_has_no_archives_key() {
     let (mut app, state) = build_test_app_with_state(pool.clone());
     let repo_id = insert_test_repo(&pool, "missing-archives-key-repo").await;
 
-    let req = json_request("POST", &format!("/api/repos/{repo_id}/sync"), None);
-    let resp = oneshot(&mut app, req).await;
-    assert_eq!(
-        resp.status(),
-        StatusCode::ACCEPTED,
-        "sync should be accepted immediately, got {}",
-        resp.status()
-    );
-
-    wait_for_import_completion(&pool, repo_id).await;
-
-    let stats = server::db::get_repo_with_stats(&pool, repo_id)
-        .await
-        .unwrap();
+    let stats = sync_repo_until_imported(&mut app, &pool, repo_id).await;
     assert!(
         stats.import_error.is_some(),
         "import_error should be set after no-archives-key sync fails"
@@ -13746,6 +12221,29 @@ async fn test_sync_returns_error_when_borg_list_json_has_no_archives_key() {
         .await;
 }
 
+/// `PUT`s the system settings `body`.
+#[cfg(test)]
+async fn put_settings(app: &mut Router, body: Value) -> axum::response::Response {
+    oneshot(app, json_request("PUT", "/api/system/settings", Some(body))).await
+}
+
+/// Asserts that the settings `body` holds every value the full `PUT` in
+/// [`test_update_settings_partial_put_reflects_persisted_values_not_request_defaults`] set.
+#[cfg(test)]
+fn assert_full_settings(body: &Value) {
+    assert_eq!(body.get("report_retention_days").unwrap(), 45);
+    assert_eq!(body.get("failed_report_retention_days").unwrap(), 200);
+    assert_eq!(body.get("system_event_retention_days").unwrap(), 30);
+    assert_eq!(
+        body.get("notification_delivery_retention_days").unwrap(),
+        15
+    );
+    assert_eq!(body.get("run_event_retention_days").unwrap(), 45);
+    assert_eq!(body.get("session_idle_timeout_minutes").unwrap(), 60);
+    assert_eq!(body.get("timezone").unwrap(), "UTC");
+    assert_eq!(body.get("borg_query_timeout_secs").unwrap(), 120);
+}
+
 /// Regression test for the stale-echo bug: `PUT /api/system/settings` used to
 /// build its response from the request body's fields (falling back to
 /// request-derived defaults for omitted optional fields) instead of reading
@@ -13755,11 +12253,7 @@ async fn test_sync_returns_error_when_borg_list_json_has_no_archives_key() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_update_settings_partial_put_reflects_persisted_values_not_request_defaults() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app().await;
 
     // First PUT sets every optional field to a non-default value.
     let full_body = json!({
@@ -13773,28 +12267,16 @@ async fn test_update_settings_partial_put_reflects_persisted_values_not_request_
         "borg_query_timeout_secs": 120,
         "session_idle_timeout_minutes": 60,
     });
-    let req = json_request("PUT", "/api/system/settings", Some(full_body));
-    let resp = oneshot(&mut app, req).await;
+    let resp = put_settings(&mut app, full_body).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_json(resp).await;
-    assert_eq!(body.get("report_retention_days").unwrap(), 45);
-    assert_eq!(body.get("failed_report_retention_days").unwrap(), 200);
-    assert_eq!(body.get("system_event_retention_days").unwrap(), 30);
-    assert_eq!(
-        body.get("notification_delivery_retention_days").unwrap(),
-        15
-    );
-    assert_eq!(body.get("run_event_retention_days").unwrap(), 45);
-    assert_eq!(body.get("session_idle_timeout_minutes").unwrap(), 60);
-    assert_eq!(body.get("timezone").unwrap(), "UTC");
-    assert_eq!(body.get("borg_query_timeout_secs").unwrap(), 120);
+    assert_full_settings(&body);
 
     // Second PUT omits all the optional fields except the required
     // retention_days. Their values must still reflect what was persisted
     // above, not request-derived defaults (0/365/90/absent/300/system-tz).
     let partial_body = json!({ "retention_days": 7 });
-    let req = json_request("PUT", "/api/system/settings", Some(partial_body));
-    let resp = oneshot(&mut app, req).await;
+    let resp = put_settings(&mut app, partial_body).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_json(resp).await;
     assert_eq!(
@@ -13843,17 +12325,7 @@ async fn test_update_settings_partial_put_reflects_persisted_values_not_request_
     let resp = oneshot(&mut app, req).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_json(resp).await;
-    assert_eq!(body.get("report_retention_days").unwrap(), 45);
-    assert_eq!(body.get("failed_report_retention_days").unwrap(), 200);
-    assert_eq!(body.get("system_event_retention_days").unwrap(), 30);
-    assert_eq!(
-        body.get("notification_delivery_retention_days").unwrap(),
-        15
-    );
-    assert_eq!(body.get("run_event_retention_days").unwrap(), 45);
-    assert_eq!(body.get("session_idle_timeout_minutes").unwrap(), 60);
-    assert_eq!(body.get("timezone").unwrap(), "UTC");
-    assert_eq!(body.get("borg_query_timeout_secs").unwrap(), 120);
+    assert_full_settings(&body);
 }
 
 /// The archive content-index retention defaults to "keep forever" (`0`), is
@@ -13862,11 +12334,7 @@ async fn test_update_settings_partial_put_reflects_persisted_values_not_request_
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_archive_index_retention_setting_round_trips() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app().await;
 
     let resp = oneshot(&mut app, get_request("/api/system/settings")).await;
     assert_eq!(resp.status(), StatusCode::OK);
@@ -13924,11 +12392,7 @@ async fn test_archive_index_retention_setting_round_trips() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_archive_index_retention_setting_rejects_values_beyond_u32() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     for oversized in [i64::from(u32::MAX) + 1, i64::MAX] {
         let body = json!({ "retention_days": 7, "archive_index_retention_days": oversized });
@@ -14028,9 +12492,7 @@ async fn browse_indexed_archive(
 #[ignore = "requires DATABASE_URL"]
 async fn test_browsing_an_evicted_archive_index_rebuilds_it() {
     let _borg_lock = borg_binary_lock().await;
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
 
     let json_lines = concat!(
         r#"{"type":"-","path":"docs/notes.txt","size":3,"#,
@@ -14072,11 +12534,7 @@ async fn test_browsing_an_evicted_archive_index_rebuilds_it() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_an_archive_never_indexed_reports_a_pending_index() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
     let repo_id = insert_test_repo(&pool, "never-indexed-repo").await;
 
     let resp = oneshot(
@@ -14099,11 +12557,7 @@ async fn test_an_archive_never_indexed_reports_a_pending_index() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_borg_query_timeout_setting_defaults_round_trips_and_validates() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let resp = oneshot(&mut app, get_request("/api/system/settings")).await;
     assert_eq!(resp.status(), StatusCode::OK);
@@ -14169,11 +12623,7 @@ async fn test_borg_query_timeout_setting_defaults_round_trips_and_validates() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_update_settings_rejected_request_writes_nothing() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     for body in [
         json!({ "retention_days": 21, "report_retention_days": 5,
@@ -14212,11 +12662,7 @@ async fn test_update_settings_rejected_request_writes_nothing() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_settings_report_the_effective_secure_cookies_value() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app().await;
     let resp = oneshot(&mut app, get_request("/api/system/settings")).await;
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(body_json(resp).await.get("secure_cookies").unwrap(), true);
@@ -14239,21 +12685,16 @@ async fn test_settings_report_the_effective_secure_cookies_value() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_update_settings_public_url_persists_validates_and_clears() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let mut app = authed_app().await;
 
-    let mut app = build_test_app(pool.clone());
-
-    let req = json_request(
-        "PUT",
-        "/api/system/settings",
-        Some(json!({
+    let resp = put_settings(
+        &mut app,
+        json!({
             "retention_days": 7,
             "public_url": "https://backups.example.com/",
-        })),
-    );
-    let resp = oneshot(&mut app, req).await;
+        }),
+    )
+    .await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_json(resp).await;
     assert_eq!(
@@ -14263,12 +12704,7 @@ async fn test_update_settings_public_url_persists_validates_and_clears() {
     );
 
     // Omitting public_url on a later PUT must not reset it.
-    let req = json_request(
-        "PUT",
-        "/api/system/settings",
-        Some(json!({ "retention_days": 7 })),
-    );
-    let resp = oneshot(&mut app, req).await;
+    let resp = put_settings(&mut app, json!({ "retention_days": 7 })).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_json(resp).await;
     assert_eq!(
@@ -14281,15 +12717,14 @@ async fn test_update_settings_public_url_persists_validates_and_clears() {
     // come from the parsed/normalized form rather than the raw input, or a
     // stray space would end up embedded in every notification's
     // activity_url.
-    let req = json_request(
-        "PUT",
-        "/api/system/settings",
-        Some(json!({
+    let resp = put_settings(
+        &mut app,
+        json!({
             "retention_days": 7,
             "public_url": " https://backups.example.org/ ",
-        })),
-    );
-    let resp = oneshot(&mut app, req).await;
+        }),
+    )
+    .await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_json(resp).await;
     assert_eq!(
@@ -14299,54 +12734,45 @@ async fn test_update_settings_public_url_persists_validates_and_clears() {
     );
 
     // A non-http(s) scheme is rejected.
-    let req = json_request(
-        "PUT",
-        "/api/system/settings",
-        Some(json!({ "retention_days": 7, "public_url": "ftp://backups.example.com" })),
-    );
-    let resp = oneshot(&mut app, req).await;
+    let resp = put_settings(
+        &mut app,
+        json!({ "retention_days": 7, "public_url": "ftp://backups.example.com" }),
+    )
+    .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
     // A URL with a path is rejected -- it must be a bare origin, since
     // build_absolute_activity_url concatenates it directly with the Activity
     // Log's own path.
-    let req = json_request(
-        "PUT",
-        "/api/system/settings",
-        Some(json!({ "retention_days": 7, "public_url": "https://backups.example.com/app" })),
-    );
-    let resp = oneshot(&mut app, req).await;
+    let resp = put_settings(
+        &mut app,
+        json!({ "retention_days": 7, "public_url": "https://backups.example.com/app" }),
+    )
+    .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
     // A URL with a query string is rejected for the same reason.
-    let req = json_request(
-        "PUT",
-        "/api/system/settings",
-        Some(json!({ "retention_days": 7, "public_url": "https://backups.example.com?x=1" })),
-    );
-    let resp = oneshot(&mut app, req).await;
+    let resp = put_settings(
+        &mut app,
+        json!({ "retention_days": 7, "public_url": "https://backups.example.com?x=1" }),
+    )
+    .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
     // A URL with embedded credentials is rejected -- otherwise they'd be
     // stored verbatim and end up in every notification's activity_url.
-    let req = json_request(
-        "PUT",
-        "/api/system/settings",
-        Some(json!({
+    let resp = put_settings(
+        &mut app,
+        json!({
             "retention_days": 7,
             "public_url": "https://user:pass@backups.example.com",
-        })),
-    );
-    let resp = oneshot(&mut app, req).await;
+        }),
+    )
+    .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
     // The public_url from before these rejected attempts must be unchanged.
-    let req = json_request(
-        "PUT",
-        "/api/system/settings",
-        Some(json!({ "retention_days": 7 })),
-    );
-    let resp = oneshot(&mut app, req).await;
+    let resp = put_settings(&mut app, json!({ "retention_days": 7 })).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_json(resp).await;
     assert_eq!(
@@ -14355,12 +12781,7 @@ async fn test_update_settings_public_url_persists_validates_and_clears() {
     );
 
     // An empty string clears it.
-    let req = json_request(
-        "PUT",
-        "/api/system/settings",
-        Some(json!({ "retention_days": 7, "public_url": "" })),
-    );
-    let resp = oneshot(&mut app, req).await;
+    let resp = put_settings(&mut app, json!({ "retention_days": 7, "public_url": "" })).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_json(resp).await;
     assert!(body.get("public_url").is_none());
@@ -14373,10 +12794,7 @@ async fn test_update_settings_public_url_persists_validates_and_clears() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_agent_vms_defaults_and_settings_round_trip() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     sqlx::query("INSERT INTO agents (hostname, agent_token_hash) VALUES ('vm-host', 'hash')")
         .execute(&pool)
@@ -14435,10 +12853,7 @@ async fn test_agent_vms_defaults_and_settings_round_trip() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_agent_vm_settings_partial_update_keeps_selection() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     sqlx::query("INSERT INTO agents (hostname, agent_token_hash) VALUES ('vm-sel', 'hash')")
         .execute(&pool)
@@ -14491,10 +12906,7 @@ async fn test_agent_vm_settings_partial_update_keeps_selection() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_scan_agent_vms_without_a_connected_agent_fails_cleanly() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     sqlx::query("INSERT INTO agents (hostname, agent_token_hash) VALUES ('vm-offline', 'hash')")
         .execute(&pool)
@@ -14523,10 +12935,7 @@ async fn test_scan_agent_vms_without_a_connected_agent_fails_cleanly() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_snapshot_agent_vm_without_a_connected_agent_fails_cleanly() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     sqlx::query("INSERT INTO agents (hostname, agent_token_hash) VALUES ('vm-offline', 'hash')")
         .execute(&pool)
@@ -14556,10 +12965,7 @@ async fn test_snapshot_agent_vm_without_a_connected_agent_fails_cleanly() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_snapshot_agent_vm_rejects_an_unsafe_domain_name() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     sqlx::query("INSERT INTO agents (hostname, agent_token_hash) VALUES ('vm-offline', 'hash')")
         .execute(&pool)
@@ -14583,10 +12989,7 @@ async fn test_snapshot_agent_vm_rejects_an_unsafe_domain_name() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_agent_vms_unknown_host_is_not_found() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app().await;
 
     let response = oneshot(&mut app, get_request("/api/agents/no-such-host/vms")).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -14595,10 +12998,7 @@ async fn test_agent_vms_unknown_host_is_not_found() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_update_agent_power_allows_shutdown_with_a_mac_but_wake_off() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let agent = server::db::insert_agent(&pool, "power-host", None, "hash", None, None)
         .await
@@ -14635,16 +13035,9 @@ async fn test_update_agent_power_allows_shutdown_with_a_mac_but_wake_off() {
 /// silent reset to the host default would quietly undo the setting.
 #[sqlx::test(migrations = "./migrations")]
 async fn test_schedule_update_leaves_wake_override_alone_when_omitted(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('wake-keep-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "wake-keep-host").await;
     let repo_id = insert_test_repo(&pool, "wake-keep-repo").await;
     let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
 
@@ -14679,16 +13072,9 @@ async fn test_schedule_update_leaves_wake_override_alone_when_omitted(pool: sqlx
 /// string the scheduler would later have to guess at.
 #[sqlx::test(migrations = "./migrations")]
 async fn test_schedule_update_rejects_an_unknown_wake_override(pool: sqlx::PgPool) {
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app_on(&pool).await;
 
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('wake-bogus-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "wake-bogus-host").await;
     let repo_id = insert_test_repo(&pool, "wake-bogus-repo").await;
     let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
 
@@ -14719,10 +13105,7 @@ async fn test_schedule_update_rejects_an_unknown_wake_override(pool: sqlx::PgPoo
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_repo_hosts_list_their_repositories() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let first = insert_test_repo(&pool, "host-list-a").await;
     let second = insert_test_repo(&pool, "host-list-b").await;
@@ -14763,10 +13146,7 @@ async fn test_repo_hosts_list_their_repositories() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_repo_host_rename_moves_its_repositories() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "rename-host-repo").await;
     let repo_host_id = repo_host_id_of(&pool, repo_id).await;
@@ -14822,10 +13202,7 @@ async fn test_repo_host_rename_moves_its_repositories() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_repo_host_in_use_cannot_be_deleted() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "delete-host-repo").await;
     let repo_host_id = repo_host_id_of(&pool, repo_id).await;
@@ -14852,10 +13229,7 @@ async fn test_repo_host_in_use_cannot_be_deleted() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_repo_host_availability_applies_to_its_repositories() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "availability-host-repo").await;
     let repo_host_id = repo_host_id_of(&pool, repo_id).await;
@@ -14991,10 +13365,7 @@ async fn machine_id_at(app: &mut Router, uri: &str) -> i64 {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_dependency_hosts_crud_and_validation() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app().await;
 
     let resp = create_dependency(
         &mut app,
@@ -15077,10 +13448,7 @@ async fn test_dependency_hosts_crud_and_validation() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_dependency_host_power() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
     let id = create_dependency_id(&mut app, "nas-media", 445).await;
     let own_machine = machine_id_at(&mut app, &format!("/api/dependency-hosts/{id}")).await;
     let put = |path: String, body: Value| json_request("PUT", &path, Some(body));
@@ -15163,10 +13531,7 @@ async fn test_dependency_host_power() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_dependency_host_availability() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
     let id = create_dependency_id(&mut app, "nas-media", 445).await;
     let put = |path: String, body: Value| json_request("PUT", &path, Some(body));
     let repo_host_id = waking_repo_host(&pool, &mut app).await;
@@ -15250,10 +13615,7 @@ async fn test_dependency_host_availability() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_saved_dependency_test_records_the_answer() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let resp = create_dependency(
@@ -15303,10 +13665,7 @@ async fn test_saved_dependency_test_records_the_answer() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_dependency_address_test_connects_to_the_port() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let test = || {
@@ -15335,9 +13694,7 @@ async fn test_dependency_address_test_connects_to_the_port() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_dependency_hosts_are_read_only_and_redacted_for_a_viewer() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
     create_non_admin_user_and_session(&pool).await;
     let mut app = build_test_app(pool.clone());
     let id = create_dependency_id(&mut app, "nas-media", 445).await;
@@ -15407,9 +13764,7 @@ fn non_admin_json_request(method: &str, uri: &str, body: &Value) -> Request<Body
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_machine_pane_names_its_roles_and_who_overrides_it() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
     create_non_admin_user_and_session(&pool).await;
     let mut app = build_test_app(pool.clone());
     let agent = server::db::insert_agent(&pool, "pane-agent", None, "hash", None, None)
@@ -15470,10 +13825,7 @@ async fn test_machine_pane_names_its_roles_and_who_overrides_it() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_an_intermittent_agents_machine_lists_its_waits_until_marked_always_online() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
     let agent = server::db::insert_agent(&pool, "laptop-01", None, "hash", None, None)
         .await
         .unwrap();
@@ -15550,10 +13902,7 @@ async fn test_an_intermittent_agents_machine_lists_its_waits_until_marked_always
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_checking_a_repo_host_nothing_waits_for_asks_it_anyway() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
     let repo_id = insert_test_repo(&pool, "check-now-repo").await;
     let repo_host_id = repo_host_id_of(&pool, repo_id).await;
     // A port bound and then released refuses the connection at once.
@@ -15597,10 +13946,7 @@ async fn test_checking_a_repo_host_nothing_waits_for_asks_it_anyway() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_a_repo_hosts_machine_marked_always_online_drops_its_waits() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
     let agent = server::db::insert_agent(&pool, "nas-writer", None, "hash", None, None)
         .await
         .unwrap();
@@ -15652,10 +13998,7 @@ async fn test_a_repo_hosts_machine_marked_always_online_drops_its_waits() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_a_repo_host_that_is_also_a_dependency_is_one_machine_of_the_schedule() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
     let agent = server::db::insert_agent(&pool, "both-roles-agent", None, "hash", None, None)
         .await
         .unwrap();
@@ -15733,9 +14076,7 @@ async fn test_a_repo_host_that_is_also_a_dependency_is_one_machine_of_the_schedu
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_schedule_machine_choices_are_validated_and_listed_on_the_machine() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
     create_non_admin_user_and_session(&pool).await;
     let mut app = build_test_app(pool.clone());
     let agent = server::db::insert_agent(&pool, "choice-agent", None, "hash", None, None)
@@ -15827,9 +14168,7 @@ async fn test_schedule_machine_choices_are_validated_and_listed_on_the_machine()
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_repo_host_dependencies_show_on_its_schedules() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
     create_non_admin_user_and_session(&pool).await;
     let mut app = build_test_app(pool.clone());
     let agent = server::db::insert_agent(&pool, "deps-agent", None, "hash", None, None)
@@ -15907,10 +14246,7 @@ async fn test_repo_host_dependencies_show_on_its_schedules() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_schedule_and_agent_dependencies_round_trip() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let agent = server::db::insert_agent(&pool, "media-store-01", None, "hash", None, None)
         .await
@@ -16010,19 +14346,10 @@ async fn test_schedule_and_agent_dependencies_round_trip() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_create_and_update_reject_over_length_strings_over_http() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let repo_id = insert_test_repo(&pool, "max-len-repo").await;
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('max-len-host', 'hash') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let agent_id = insert_test_agent(&pool, "max-len-host").await;
 
     let cases = over_length_cases(agent_id, repo_id)
         .into_iter()
@@ -16227,10 +14554,7 @@ async fn assert_over_length_rejected(
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_more_endpoints_reject_over_length_strings_over_http() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let agent_ids: Vec<i64> = sqlx::query_scalar(
         "INSERT INTO agents (hostname, agent_token_hash) VALUES ('max-len-host', 'hash'), \
@@ -16454,9 +14778,7 @@ fn over_length_group_tunnel_push_cases(
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_agent_databases_settings_and_sources_round_trip() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
     create_non_admin_user_and_session(&pool).await;
     let mut app = build_test_app(pool.clone());
 
@@ -16556,10 +14878,7 @@ async fn test_agent_databases_settings_and_sources_round_trip() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_agent_databases_refuse_bad_input_and_offline_scans() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     sqlx::query("INSERT INTO agents (hostname, agent_token_hash) VALUES ('db-bad', 'hash')")
         .execute(&pool)
@@ -16718,10 +15037,7 @@ const PEER: &str = "203.0.113.7:40000";
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_metrics_endpoint_is_off_until_enabled() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
     let token = insert_token_with_scope(
         &pool,
         "monitoring-token-off",
@@ -16743,10 +15059,7 @@ async fn test_metrics_endpoint_is_off_until_enabled() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_monitoring_token_created_through_the_api_scrapes_metrics() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
     server::db::insert_agent(&pool, "metrics-host", None, "hash", None, None)
         .await
         .unwrap();
@@ -16796,10 +15109,7 @@ async fn test_monitoring_token_created_through_the_api_scrapes_metrics() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_metrics_refuses_sessions_full_tokens_and_unknown_tokens() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
     let full = insert_token_with_scope(
         &pool,
         "full-token-for-metrics",
@@ -16866,10 +15176,7 @@ async fn insert_token_expiring(
 async fn test_an_expired_token_is_refused_over_http() {
     use shared::types::ApiTokenScope;
 
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
     assert_eq!(
         set_metrics_settings(&mut app, json!({ "enabled": true }))
             .await
@@ -16920,10 +15227,7 @@ async fn test_an_expired_token_is_refused_over_http() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_monitoring_token_is_refused_by_every_other_endpoint() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
     let monitoring = insert_token_with_scope(
         &pool,
         "monitoring-token-scope",
@@ -16994,10 +15298,7 @@ async fn test_monitoring_token_is_refused_by_every_other_endpoint() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_metrics_allowed_network_scrapes_without_a_token() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app().await;
 
     let resp = set_metrics_settings(
         &mut app,
@@ -17029,10 +15330,7 @@ async fn test_metrics_allowed_network_scrapes_without_a_token() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_metrics_settings_reject_an_invalid_network() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let mut app = authed_app().await;
 
     let resp = set_metrics_settings(
         &mut app,
@@ -17083,10 +15381,7 @@ fn deploy_body(ssh_host: &str, ssh_port: u16, unit: Option<&str>) -> Value {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_deploy_to_an_unreachable_host_reports_the_ssh_failure() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
     server::db::insert_agent(&pool, "deploy-host", None, "hash", None, None)
         .await
         .unwrap();
@@ -17151,10 +15446,7 @@ async fn test_deploy_to_an_unreachable_host_reports_the_ssh_failure() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_a_second_deploy_while_one_runs_is_a_conflict() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
     server::db::insert_agent(&pool, "busy-host", None, "hash", None, None)
         .await
         .unwrap();
@@ -17208,10 +15500,7 @@ async fn test_a_second_deploy_while_one_runs_is_a_conflict() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_a_deploy_result_is_read_until_it_is_dismissed() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
     server::db::insert_agent(&pool, "dismiss-host", None, "hash", None, None)
         .await
         .unwrap();
@@ -17396,20 +15685,8 @@ case "$1" in
 esac
 "#
             );
-            let borg_path = dir.path().join("borg");
-            tokio::fs::write(&borg_path, script).await.unwrap();
-            let mut permissions = tokio::fs::metadata(&borg_path).await.unwrap().permissions();
-            permissions.set_mode(0o755);
-            tokio::fs::set_permissions(&borg_path, permissions)
-                .await
-                .unwrap();
-            let previous = std::env::var("BORG_BINARY").ok();
-            // SAFETY: tests serialize BORG_BINARY changes with a process-local lock.
-            unsafe { std::env::set_var("BORG_BINARY", &borg_path) };
-            Self {
-                dir,
-                _guard: BorgBinaryGuard { previous },
-            }
+            let guard = BorgBinaryGuard::install(dir.path(), &script).await;
+            Self { dir, _guard: guard }
         }
 
         async fn read(&self, file: &str) -> String {
@@ -19098,9 +17375,7 @@ async fn exec_borg_audit_entries(pool: &PgPool, repo_id: i64) -> Vec<(String, Va
 #[ignore = "requires DATABASE_URL"]
 async fn test_exec_borg_refuses_an_option_that_runs_a_command() {
     let _borg_lock = borg_binary_lock().await;
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
     let (borg_dir, _borg_guard) = install_fake_borg(r#"{"archives": []}"#, "", "", "", "").await;
     let mut app = build_test_app(pool.clone());
     let repo_id = insert_test_repo(&pool, "exec-rsh-repo").await;
@@ -19136,9 +17411,7 @@ async fn test_exec_borg_refuses_an_option_that_runs_a_command() {
 #[ignore = "requires DATABASE_URL"]
 async fn test_exec_borg_runs_an_allowed_command_and_audits_it() {
     let _borg_lock = borg_binary_lock().await;
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
+    let pool = setup_authed_pool().await;
     let (borg_dir, _borg_guard) = install_fake_borg("nightly-1\nnightly-2", "", "", "", "").await;
     let mut app = build_test_app(pool.clone());
     let repo_id = insert_test_repo(&pool, "exec-allowed-repo").await;
@@ -19266,10 +17539,7 @@ async fn assert_archive_tags_look_missing(app: &mut Router, session_id: &str, re
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_archive_tags_are_limited_to_repositories_the_caller_may_read() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let tagger = insert_session_with_role(&pool, "archive-tagger", false).await;
     sqlx::query("UPDATE roles SET can_manage_tags = true WHERE name = $1")
@@ -19356,10 +17626,7 @@ async fn test_archive_tags_are_limited_to_repositories_the_caller_may_read() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_archive_tags_need_the_manage_tags_permission() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
 
     let viewer = insert_viewer_only_session(&pool, "archive-tag-viewer").await;
     let readable = insert_test_repo(&pool, "tag-viewer-readable-repo").await;
@@ -19390,10 +17657,7 @@ async fn test_archive_tags_need_the_manage_tags_permission() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_admin_tagging_an_archive_in_a_missing_repository_is_not_found() {
-    let pool = setup_pool().await;
-    clean_tables(&pool).await;
-    create_test_user_and_session(&pool).await;
-    let mut app = build_test_app(pool.clone());
+    let (pool, mut app) = authed_test_app().await;
     let repo_id = insert_test_repo(&pool, "tag-missing-neighbour").await;
 
     let resp = oneshot(

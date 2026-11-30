@@ -5918,6 +5918,46 @@ async fn insert_test_schedule(pool: &sqlx::PgPool, agent_id: i64, repo_id: i64) 
     schedule_id
 }
 
+/// A schedule saved before the cron parser became stricter can hold an
+/// expression it now refuses, and never runs again. The schedule list and
+/// detail report that, with the parser's reason, so the UI can point at it; a
+/// schedule whose expression parses reads as valid.
+#[sqlx::test(migrations = "./migrations")]
+async fn schedules_report_a_saved_cron_expression_that_no_longer_parses(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+
+    let agent_id = insert_test_agent(&pool, "stale-cron-host").await;
+    let repo_id = insert_test_repo(&pool, "stale-cron-repo").await;
+    let stale = insert_test_schedule(&pool, agent_id, repo_id).await;
+    let fine = insert_test_schedule(&pool, agent_id, repo_id).await;
+    // Written straight to the table: the API refuses the expression on save.
+    sqlx::query("UPDATE schedules SET cron_expression = '0 0 * * jan' WHERE id = $1")
+        .bind(stale)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let reason = shared::schedule::validate_cron("0 0 * * jan").unwrap_err();
+    let invalid = json!({ "status": "invalid", "reason": reason });
+    let valid = json!({ "status": "valid" });
+
+    let detail = get_json(&mut app, &format!("/api/schedules/{stale}")).await;
+    assert_eq!(detail.get("cron_status"), Some(&invalid));
+    assert_eq!(detail.get("cron_expression").unwrap(), "0 0 * * jan");
+
+    let listed = get_json(&mut app, "/api/schedules").await;
+    let status_of = |id: i64| {
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s.get("id").unwrap() == id)
+            .and_then(|s| s.get("cron_status"))
+            .cloned()
+    };
+    assert_eq!(status_of(stale), Some(invalid));
+    assert_eq!(status_of(fine), Some(valid));
+}
+
 /// The `hook_timeout_seconds` field (the timeout applied to each pre/post-backup
 /// hook command on the agent) must be persisted through the actual `PUT
 /// /api/schedules/{id}` handler and reflected back in the response body.

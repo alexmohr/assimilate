@@ -47,8 +47,8 @@ import SortControls from '../components/SortControls.vue'
 import BaseSegmented, { type SegmentedOption } from '../components/BaseSegmented.vue'
 import FilterSyntaxHelp from '../components/FilterSyntaxHelp.vue'
 import type { AgentRow } from '../types/agent'
-import { scheduleDisabledLabel } from '../utils/scheduleStatus'
-import type { ScheduleRow } from '../types/schedule'
+import { scheduleCronError, scheduleDisabledLabel } from '../utils/scheduleStatus'
+import type { ScheduleRow, ScheduleView } from '../types/schedule'
 import { scheduleTypeShortLabel } from '../utils/scheduleType'
 import type { Repo } from '../types/repo'
 
@@ -77,7 +77,7 @@ const ACTIVITY_WINDOW_DAYS = 30
 // rows, so a multi-agent schedule still gets its last ten firings.
 const RECENT_RUNS_PER_SCHEDULE = 10
 
-const schedules = ref<ScheduleRow[]>([])
+const schedules = ref<ScheduleView[]>([])
 const repos = ref<Repo[]>([])
 const agents = ref<AgentRow[]>([])
 const health = ref<ScheduleHealthEntry[]>([])
@@ -301,7 +301,7 @@ const overlapNotices = computed<OverlapNotice[]>(() =>
   }),
 )
 
-interface EnrichedSchedule extends ScheduleRow {
+interface EnrichedSchedule extends ScheduleView {
   hostLabels: string[]
   repo: Repo | null
   repoNames: string[]
@@ -339,6 +339,7 @@ const enrichedSchedules = computed<EnrichedSchedule[]>(() =>
       enabled: s.enabled,
       disabledLabel: scheduleDisabledLabel(s),
       autoDisabled: !s.enabled && (s.auto_disabled_agent_unreachable || s.consecutive_failures > 0),
+      cronError: scheduleCronError(s),
       running: entries.some((h) => h.last_status != null && RUNNING_STATUSES.has(h.last_status)),
       entries,
       overdueTitle: overdueMessage(overdueEntries),

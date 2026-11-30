@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-import type { ScheduleRow } from '../types/schedule'
+import type { ScheduleRow, ScheduleView } from '../types/schedule'
 
 /**
  * Label for a disabled schedule's status pill, distinguishing why it's off. The
@@ -39,4 +39,19 @@ export function catchUpPendingTitle(count: number): string {
   return count === 1
     ? 'One host missed a run while it was offline; it runs when that host reconnects'
     : `${count} hosts missed a run while they were offline; each runs when that host reconnects`
+}
+
+/**
+ * Why a schedule's saved cron expression no longer parses, or null when it
+ * does. The parser has grown stricter over time (a month name in the weekday
+ * field, a bare `L` there), and a schedule still saved with such an
+ * expression never runs until it is corrected. Only the schedule endpoints
+ * report it; a schedule from elsewhere (a repository's schedule list) reads
+ * as parsing.
+ */
+export function scheduleCronError(
+  schedule: Partial<Pick<ScheduleView, 'cron_status'>>,
+): string | null {
+  const status = schedule.cron_status
+  return status?.status === 'invalid' ? status.reason : null
 }

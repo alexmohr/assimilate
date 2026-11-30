@@ -6,7 +6,7 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use shared::{
     hooks::{HookCommand, MAX_HOOK_COMMAND_TIMEOUT_SECONDS},
     protocol::ServerToAgent,
@@ -17,10 +17,10 @@ use shared::{
         PerAgentIncludePatternsResponse, ReportListResponse, ScheduleBackupSourcesResponse,
         ScheduleCatchUpSourcesResponse, ScheduleRepoResponse, ScheduleTargetResponse,
     },
-    schedule::{calculate_next_run, validate_cron},
+    schedule::{calculate_next_run, cron_status, validate_cron},
     snapshot::{DEFAULT_LVM_SNAPSHOT_PERCENT, FsSnapshotMode, is_valid_lvm_snapshot_percent},
     time::Timestamp,
-    types::{OnFailure, RepoId, ScheduleFilesMode, ScheduleType, ScheduleWakeOverride},
+    types::{CronStatus, OnFailure, RepoId, ScheduleFilesMode, ScheduleType, ScheduleWakeOverride},
 };
 use sqlx::PgPool;
 
@@ -28,6 +28,30 @@ mod text_limits;
 
 use self::text_limits::ScheduleTextFields;
 use super::reports::row_to_report_response;
+
+/// A schedule as the API serves it: the stored row, plus whether its cron
+/// expression still parses. The parser has become stricter over time, and a
+/// schedule saved with an expression it now refuses never runs again, so the
+/// UI has to be able to point at it.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct ScheduleView {
+    /// The schedule as stored.
+    #[serde(flatten)]
+    pub schedule: ScheduleRow,
+    /// Whether `cron_expression` still parses, and the parser's reason when
+    /// it does not.
+    pub cron_status: CronStatus,
+}
+
+impl From<ScheduleRow> for ScheduleView {
+    fn from(schedule: ScheduleRow) -> Self {
+        let cron_status = cron_status(&schedule.cron_expression);
+        Self {
+            schedule,
+            cron_status,
+        }
+    }
+}
 
 impl From<db::ScheduleTargetRow> for ScheduleTargetResponse {
     fn from(t: db::ScheduleTargetRow) -> Self {
@@ -168,28 +192,12 @@ pub struct ScheduleRepoInput {
     pub required: Option<bool>,
 }
 
-/// Request payload for creating a new backup schedule.
+/// The settings [`CreateScheduleRequest`] and [`UpdateScheduleRequest`] share.
+/// Every one is optional: left out on create it takes its default, left out on
+/// update it keeps the schedule's current value.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
-pub struct CreateScheduleRequest {
-    /// IDs of agents to assign as targets.
-    pub agent_ids: Vec<i64>,
-    /// Repository ID to back up to. When `repo_targets` is given, this is
-    /// ignored in favour of that list's first *required* entry, which becomes
-    /// the schedule's denormalised primary.
-    pub repo_id: i64,
-    /// Every repository this schedule writes into, in write order. Omit for a
-    /// single-target schedule writing to `repo_id`.
-    pub repo_targets: Option<Vec<ScheduleRepoInput>>,
-    /// Optional display name for the schedule.
-    pub name: Option<String>,
-    /// Schedule type (backup, check, verify).
-    #[schema(value_type = Option<String>)]
-    pub schedule_type: Option<ScheduleType>,
-    /// Cron expression defining the schedule.
-    pub cron_expression: String,
-    /// Whether the schedule is enabled (defaults to true).
-    pub enabled: Option<bool>,
-    /// Whether canary backups are enabled (defaults to true).
+pub struct ScheduleSettingsRequest {
+    /// Whether canary backups are enabled (defaults to true on create).
     pub canary_enabled: Option<bool>,
     /// Whether this schedule stages the host's virtual machines before
     /// backing up: the ones each host includes.
@@ -236,6 +244,44 @@ pub struct CreateScheduleRequest {
     pub post_backup_commands: Option<Vec<HookCommand>>,
     /// Timeout in seconds applied to each pre/post-backup hook command.
     pub hook_timeout_seconds: Option<i32>,
+}
+
+impl ScheduleSettingsRequest {
+    /// The pre- and post-backup commands a new schedule starts with, none
+    /// where the request names none, once each is known to be valid.
+    fn new_hook_commands(&self) -> Result<(Vec<HookCommand>, Vec<HookCommand>), ApiError> {
+        let pre_backup_commands = self.pre_backup_commands.clone().unwrap_or_default();
+        let post_backup_commands = self.post_backup_commands.clone().unwrap_or_default();
+        validate_hook_commands(&pre_backup_commands)?;
+        validate_hook_commands(&post_backup_commands)?;
+        Ok((pre_backup_commands, post_backup_commands))
+    }
+}
+
+/// Request payload for creating a new backup schedule.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct CreateScheduleRequest {
+    /// IDs of agents to assign as targets.
+    pub agent_ids: Vec<i64>,
+    /// Repository ID to back up to. When `repo_targets` is given, this is
+    /// ignored in favour of that list's first *required* entry, which becomes
+    /// the schedule's denormalised primary.
+    pub repo_id: i64,
+    /// Every repository this schedule writes into, in write order. Omit for a
+    /// single-target schedule writing to `repo_id`.
+    pub repo_targets: Option<Vec<ScheduleRepoInput>>,
+    /// Optional display name for the schedule.
+    pub name: Option<String>,
+    /// Schedule type (backup, check, verify).
+    #[schema(value_type = Option<String>)]
+    pub schedule_type: Option<ScheduleType>,
+    /// Cron expression defining the schedule.
+    pub cron_expression: String,
+    /// Whether the schedule is enabled (defaults to true).
+    pub enabled: Option<bool>,
+    /// The settings creating and updating a schedule both take.
+    #[serde(flatten)]
+    pub settings: ScheduleSettingsRequest,
     /// How many consecutive missed backups this schedule tolerates before it
     /// is marked failed and auto-disabled (defaults to 3).
     pub missed_backup_threshold: Option<i32>,
@@ -280,53 +326,9 @@ pub struct UpdateScheduleRequest {
     pub repo_targets: Option<Vec<ScheduleRepoInput>>,
     /// Whether the schedule is enabled.
     pub enabled: Option<bool>,
-    /// Whether canary backups are enabled.
-    pub canary_enabled: Option<bool>,
-    /// Whether this schedule stages the host's virtual machines before
-    /// backing up: the ones each host includes.
-    pub vm_snapshot_enabled: Option<bool>,
-    /// Whether this schedule dumps the host's databases into its archive.
-    pub database_backup_enabled: Option<bool>,
-    /// Whether this schedule's backups read from filesystem snapshots of
-    /// their sources.
-    pub fs_snapshot: Option<FsSnapshotMode>,
-    /// Size of an LVM snapshot, in percent of the volume it snapshots: 1 to
-    /// 100.
-    pub lvm_snapshot_percent: Option<u8>,
-    /// Where the schedule's files come from: each host's own file set, the
-    /// schedule's own set instead, or none. Left out on create, a schedule
-    /// that sends paths of its own takes its own files and any other takes
-    /// each host's.
-    pub files_mode: Option<ScheduleFilesMode>,
-    /// Whether a schedule taking each host's files runs the hosts' pre- and
-    /// post-backup commands (defaults to true).
-    pub run_host_commands: Option<bool>,
-    /// Raw exclude pattern text.
-    pub exclude_patterns_raw: Option<String>,
-    /// Raw include pattern text, rescuing paths from a broader exclude.
-    pub include_patterns_raw: Option<String>,
-    /// Whether to ignore global excludes.
-    pub ignore_global_excludes: Option<bool>,
-    /// Number of hourly backups to keep.
-    pub keep_hourly: Option<i32>,
-    /// Number of daily backups to keep.
-    pub keep_daily: Option<i32>,
-    /// Number of weekly backups to keep.
-    pub keep_weekly: Option<i32>,
-    /// Number of monthly backups to keep.
-    pub keep_monthly: Option<i32>,
-    /// Number of yearly backups to keep.
-    pub keep_yearly: Option<i32>,
-    /// Whether compaction is enabled.
-    pub compact_enabled: Option<bool>,
-    /// Rate limit in KB/s.
-    pub rate_limit_kbps: Option<u32>,
-    /// Commands to run before the backup.
-    pub pre_backup_commands: Option<Vec<HookCommand>>,
-    /// Commands to run after the backup.
-    pub post_backup_commands: Option<Vec<HookCommand>>,
-    /// Timeout in seconds applied to each pre/post-backup hook command.
-    pub hook_timeout_seconds: Option<i32>,
+    /// The settings creating and updating a schedule both take.
+    #[serde(flatten)]
+    pub settings: ScheduleSettingsRequest,
     /// How many consecutive missed backups this schedule tolerates before it
     /// is marked failed and auto-disabled.
     pub missed_backup_threshold: Option<i32>,
@@ -383,10 +385,12 @@ fn resolve_effective_schedule_values(
     existing: &db::ScheduleRow,
 ) -> Result<EffectiveScheduleValues, ApiError> {
     let pre_backup_commands = req
+        .settings
         .pre_backup_commands
         .clone()
         .unwrap_or_else(|| existing.pre_backup_commands.0.clone());
     let post_backup_commands = req
+        .settings
         .post_backup_commands
         .clone()
         .unwrap_or_else(|| existing.post_backup_commands.0.clone());
@@ -396,17 +400,18 @@ fn resolve_effective_schedule_values(
     Ok(EffectiveScheduleValues {
         name: req.name.clone().unwrap_or_else(|| existing.name.clone()),
         exclude_patterns_raw: effective_raw(
-            req.exclude_patterns_raw.as_ref(),
+            req.settings.exclude_patterns_raw.as_ref(),
             &existing.exclude_patterns_raw,
         ),
         include_patterns_raw: effective_raw(
-            req.include_patterns_raw.as_ref(),
+            req.settings.include_patterns_raw.as_ref(),
             &existing.include_patterns_raw,
         ),
         pre_backup_commands,
         post_backup_commands,
         hook_timeout_seconds: validate_hook_timeout_seconds(
-            req.hook_timeout_seconds
+            req.settings
+                .hook_timeout_seconds
                 .unwrap_or(existing.hook_timeout_seconds),
         )?,
         missed_backup_threshold: validate_missed_backup_threshold(
@@ -427,7 +432,7 @@ fn resolve_effective_schedule_values(
     tag = "Schedules",
     operation_id = "listSchedules",
     responses(
-        (status = 200, description = "List of schedules", body = Vec<crate::db::ScheduleRow>),
+        (status = 200, description = "List of schedules", body = Vec<ScheduleView>),
         (status = 401, description = "Unauthorized"),
     )
 )]
@@ -439,12 +444,13 @@ fn resolve_effective_schedule_values(
 pub async fn list_schedules(
     State(state): State<AppState>,
     auth: AuthUser,
-) -> Result<Json<Vec<ScheduleRow>>, ApiError> {
+) -> Result<Json<Vec<ScheduleView>>, ApiError> {
     let scope = visible_schedules(&state.pool, auth.user_id).await?;
     let visible = db::list_schedules(&state.pool)
         .await?
         .into_iter()
         .filter(|schedule| scope.allows(schedule.id))
+        .map(ScheduleView::from)
         .collect();
     Ok(Json(visible))
 }
@@ -495,8 +501,13 @@ async fn ensure_backup_sources_available(
             "agent_ids must contain at least one entry".into(),
         ));
     }
-    let files_mode = req.files_mode.unwrap_or_else(|| default_files_mode(req));
-    if req.files_mode.is_none() && files_mode == ScheduleFilesMode::Host && sets_own_file_rules(req)
+    let files_mode = req
+        .settings
+        .files_mode
+        .unwrap_or_else(|| default_files_mode(req));
+    if req.settings.files_mode.is_none()
+        && files_mode == ScheduleFilesMode::Host
+        && sets_own_file_rules(req)
     {
         return Err(ApiError::BadRequest(
             "excludes, include patterns, file change patterns and commands are only used with the \
@@ -510,8 +521,8 @@ async fn ensure_backup_sources_available(
     } else {
         true
     };
-    let takes_vms_or_databases =
-        req.vm_snapshot_enabled.unwrap_or(false) || req.database_backup_enabled.unwrap_or(false);
+    let takes_vms_or_databases = req.settings.vm_snapshot_enabled.unwrap_or(false)
+        || req.settings.database_backup_enabled.unwrap_or(false);
     backup_sources_problem(files_mode, has_own_paths, takes_vms_or_databases, || {
         hosts_have_paths
     })
@@ -529,11 +540,11 @@ fn sets_own_file_rules(req: &CreateScheduleRequest) -> bool {
     }
     let text = |raw: &Option<String>| raw.as_deref().is_some_and(has_patterns);
     let commands = |list: &Option<Vec<HookCommand>>| list.as_ref().is_some_and(|l| !l.is_empty());
-    text(&req.exclude_patterns_raw)
-        || text(&req.include_patterns_raw)
+    text(&req.settings.exclude_patterns_raw)
+        || text(&req.settings.include_patterns_raw)
         || text(&req.file_change_patterns_raw)
-        || commands(&req.pre_backup_commands)
-        || commands(&req.post_backup_commands)
+        || commands(&req.settings.pre_backup_commands)
+        || commands(&req.settings.post_backup_commands)
         || req
             .exclude_patterns_per_agent
             .as_ref()
@@ -579,7 +590,7 @@ async fn ensure_updated_backup_sources_available(
     if existing.schedule_type != ScheduleType::Backup {
         return Ok(());
     }
-    let files_mode = req.files_mode.unwrap_or(existing.files_mode);
+    let files_mode = req.settings.files_mode.unwrap_or(existing.files_mode);
     let shared_paths = match &req.backup_sources {
         Some(paths) => !paths.is_empty(),
         None => !db::list_backup_sources_for_schedule(&state.pool, existing.id)
@@ -594,9 +605,11 @@ async fn ensure_updated_backup_sources_available(
             .any(|entry| !entry.paths.is_empty()),
     };
     let takes_vms_or_databases = req
+        .settings
         .vm_snapshot_enabled
         .unwrap_or(existing.vm_snapshot_enabled)
         || req
+            .settings
             .database_backup_enabled
             .unwrap_or(existing.database_backup_enabled);
     let host_has_paths = if files_mode == ScheduleFilesMode::Host {
@@ -702,7 +715,7 @@ fn primary_target(targets: &[(i64, bool)]) -> Option<i64> {
     operation_id = "createSchedule",
     request_body = CreateScheduleRequest,
     responses(
-        (status = 201, description = "Schedule created", body = crate::db::ScheduleRow),
+        (status = 201, description = "Schedule created", body = ScheduleView),
         (status = 400, description = "Bad request"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
@@ -724,7 +737,7 @@ pub async fn create_schedule(
     State(state): State<AppState>,
     auth: AuthUser,
     ApiJson(req): ApiJson<CreateScheduleRequest>,
-) -> Result<(StatusCode, Json<ScheduleRow>), ApiError> {
+) -> Result<(StatusCode, Json<ScheduleView>), ApiError> {
     let effective = db::get_effective_permissions(&state.pool, auth.user_id).await?;
     if !(effective.can_create_schedule || effective.can_delete_repo) {
         return Err(ApiError::Forbidden(
@@ -748,9 +761,10 @@ pub async fn create_schedule(
     // Before any field is taken out of `req`, which would leave it partially
     // moved and unborrowable.
     ensure_backup_sources_available(&state, &req, schedule_type).await?;
+    let settings = &req.settings;
 
-    let exclude_patterns_raw = req.exclude_patterns_raw.clone().unwrap_or_default();
-    let include_patterns_raw = req.include_patterns_raw.clone().unwrap_or_default();
+    let exclude_patterns_raw = settings.exclude_patterns_raw.clone().unwrap_or_default();
+    let include_patterns_raw = settings.include_patterns_raw.clone().unwrap_or_default();
     let enabled = req.enabled.unwrap_or(true);
     if enabled {
         for (repo_id, _) in &repo_targets {
@@ -759,20 +773,17 @@ pub async fn create_schedule(
     }
 
     let on_failure = req.on_failure.unwrap_or_default();
-    let pre_backup_commands = req.pre_backup_commands.clone().unwrap_or_default();
-    let post_backup_commands = req.post_backup_commands.clone().unwrap_or_default();
-    validate_hook_commands(&pre_backup_commands)?;
-    validate_hook_commands(&post_backup_commands)?;
+    let (pre_backup_commands, post_backup_commands) = settings.new_hook_commands()?;
     let hook_timeout_seconds =
-        validate_hook_timeout_seconds(req.hook_timeout_seconds.unwrap_or(60))?;
+        validate_hook_timeout_seconds(settings.hook_timeout_seconds.unwrap_or(60))?;
     let missed_backup_threshold =
         validate_missed_backup_threshold(req.missed_backup_threshold.unwrap_or(3))?;
     let catch_up_min_lead_minutes =
         validate_catch_up_min_lead_minutes(req.catch_up_min_lead_minutes.unwrap_or(120))?;
-    let lvm_snapshot_percent = validate_lvm_snapshot_percent(
-        req.lvm_snapshot_percent
-            .unwrap_or(DEFAULT_LVM_SNAPSHOT_PERCENT),
-    )?;
+    let lvm_percent = settings
+        .lvm_snapshot_percent
+        .unwrap_or(DEFAULT_LVM_SNAPSHOT_PERCENT);
+    let lvm_snapshot_percent = validate_lvm_snapshot_percent(lvm_percent)?;
 
     let params = ScheduleParams {
         wake_override: req.wake_override.unwrap_or_default(),
@@ -780,23 +791,25 @@ pub async fn create_schedule(
         schedule_type,
         cron_expression: &req.cron_expression,
         enabled,
-        canary_enabled: req.canary_enabled.unwrap_or(true),
-        vm_snapshot_enabled: req.vm_snapshot_enabled.unwrap_or(false),
-        database_backup_enabled: req.database_backup_enabled.unwrap_or(false),
-        fs_snapshot: req.fs_snapshot.unwrap_or_default(),
+        canary_enabled: settings.canary_enabled.unwrap_or(true),
+        vm_snapshot_enabled: settings.vm_snapshot_enabled.unwrap_or(false),
+        database_backup_enabled: settings.database_backup_enabled.unwrap_or(false),
+        fs_snapshot: settings.fs_snapshot.unwrap_or_default(),
         lvm_snapshot_percent,
-        files_mode: req.files_mode.unwrap_or_else(|| default_files_mode(&req)),
-        run_host_commands: req.run_host_commands.unwrap_or(true),
+        files_mode: settings
+            .files_mode
+            .unwrap_or_else(|| default_files_mode(&req)),
+        run_host_commands: settings.run_host_commands.unwrap_or(true),
         exclude_patterns_raw: &exclude_patterns_raw,
         include_patterns_raw: &include_patterns_raw,
-        ignore_global_excludes: req.ignore_global_excludes.unwrap_or(false),
-        keep_hourly: req.keep_hourly.unwrap_or(24),
-        keep_daily: req.keep_daily.unwrap_or(7),
-        keep_weekly: req.keep_weekly.unwrap_or(4),
-        keep_monthly: req.keep_monthly.unwrap_or(6),
-        keep_yearly: req.keep_yearly.unwrap_or(0),
-        compact_enabled: req.compact_enabled.unwrap_or(true),
-        rate_limit_kbps: convert_rate_limit(req.rate_limit_kbps)?,
+        ignore_global_excludes: settings.ignore_global_excludes.unwrap_or(false),
+        keep_hourly: settings.keep_hourly.unwrap_or(24),
+        keep_daily: settings.keep_daily.unwrap_or(7),
+        keep_weekly: settings.keep_weekly.unwrap_or(4),
+        keep_monthly: settings.keep_monthly.unwrap_or(6),
+        keep_yearly: settings.keep_yearly.unwrap_or(0),
+        compact_enabled: settings.compact_enabled.unwrap_or(true),
+        rate_limit_kbps: convert_rate_limit(settings.rate_limit_kbps)?,
         file_change_patterns_raw: req.file_change_patterns_raw.as_deref().unwrap_or(""),
         pre_backup_commands: &pre_backup_commands,
         post_backup_commands: &post_backup_commands,
@@ -841,7 +854,7 @@ pub async fn create_schedule(
 
     config_assembler::push_config_to_all_schedule_targets(&state, schedule.id).await;
 
-    Ok((StatusCode::CREATED, Json(schedule)))
+    Ok((StatusCode::CREATED, Json(schedule.into())))
 }
 
 #[utoipa::path(
@@ -851,7 +864,7 @@ pub async fn create_schedule(
     operation_id = "getSchedule",
     params(("id" = i64, Path, description = "Schedule ID")),
     responses(
-        (status = 200, description = "Schedule details", body = crate::db::ScheduleRow),
+        (status = 200, description = "Schedule details", body = ScheduleView),
         (status = 401, description = "Unauthorized"),
         (status = 404, description = "Not found"),
     )
@@ -865,9 +878,9 @@ pub async fn get_schedule(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<i64>,
-) -> Result<Json<ScheduleRow>, ApiError> {
+) -> Result<Json<ScheduleView>, ApiError> {
     let schedule = get_visible_schedule(&state.pool, &auth, id).await?;
-    Ok(Json(schedule))
+    Ok(Json(schedule.into()))
 }
 
 /// What an update leaves a schedule pointed at, worked out once so the
@@ -1028,7 +1041,7 @@ fn repos_needing_permission(plan: &RepoTargetPlan, existing_primary: Option<i64>
     params(("id" = i64, Path, description = "Schedule ID")),
     request_body = UpdateScheduleRequest,
     responses(
-        (status = 200, description = "Updated schedule", body = crate::db::ScheduleRow),
+        (status = 200, description = "Updated schedule", body = ScheduleView),
         (status = 400, description = "Bad request"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
@@ -1047,7 +1060,7 @@ pub async fn update_schedule(
     auth: AuthUser,
     Path(id): Path<i64>,
     ApiJson(req): ApiJson<UpdateScheduleRequest>,
-) -> Result<Json<ScheduleRow>, ApiError> {
+) -> Result<Json<ScheduleView>, ApiError> {
     ScheduleTextFields::from(&req).validate()?;
     let existing = db::get_schedule_by_id(&state.pool, id).await?;
     check_schedule_edit_permission(&state, &auth, &existing).await?;
@@ -1068,7 +1081,7 @@ pub async fn update_schedule(
         check_targets_reachable(&state.pool, &target_plan, existing.repo_id).await?;
     }
 
-    let lvm_snapshot_percent = match req.lvm_snapshot_percent {
+    let lvm_snapshot_percent = match req.settings.lvm_snapshot_percent {
         Some(percent) => validate_lvm_snapshot_percent(percent)?,
         None => existing.lvm_snapshot_percent,
     };
@@ -1079,27 +1092,38 @@ pub async fn update_schedule(
         schedule_type: existing.schedule_type,
         cron_expression: &req.cron_expression,
         enabled,
-        canary_enabled: req.canary_enabled.unwrap_or(existing.canary_enabled),
+        canary_enabled: req
+            .settings
+            .canary_enabled
+            .unwrap_or(existing.canary_enabled),
         vm_snapshot_enabled: req
+            .settings
             .vm_snapshot_enabled
             .unwrap_or(existing.vm_snapshot_enabled),
         database_backup_enabled: req
+            .settings
             .database_backup_enabled
             .unwrap_or(existing.database_backup_enabled),
-        fs_snapshot: req.fs_snapshot.unwrap_or(existing.fs_snapshot),
+        fs_snapshot: req.settings.fs_snapshot.unwrap_or(existing.fs_snapshot),
         lvm_snapshot_percent,
-        files_mode: req.files_mode.unwrap_or(existing.files_mode),
-        run_host_commands: req.run_host_commands.unwrap_or(existing.run_host_commands),
+        files_mode: req.settings.files_mode.unwrap_or(existing.files_mode),
+        run_host_commands: req
+            .settings
+            .run_host_commands
+            .unwrap_or(existing.run_host_commands),
         exclude_patterns_raw: &values.exclude_patterns_raw,
         include_patterns_raw: &values.include_patterns_raw,
-        ignore_global_excludes: req.ignore_global_excludes.unwrap_or(false),
-        keep_hourly: req.keep_hourly.unwrap_or(existing.keep_hourly),
-        keep_daily: req.keep_daily.unwrap_or(existing.keep_daily),
-        keep_weekly: req.keep_weekly.unwrap_or(existing.keep_weekly),
-        keep_monthly: req.keep_monthly.unwrap_or(existing.keep_monthly),
-        keep_yearly: req.keep_yearly.unwrap_or(existing.keep_yearly),
-        compact_enabled: req.compact_enabled.unwrap_or(existing.compact_enabled),
-        rate_limit_kbps: match convert_rate_limit(req.rate_limit_kbps)? {
+        ignore_global_excludes: req.settings.ignore_global_excludes.unwrap_or(false),
+        keep_hourly: req.settings.keep_hourly.unwrap_or(existing.keep_hourly),
+        keep_daily: req.settings.keep_daily.unwrap_or(existing.keep_daily),
+        keep_weekly: req.settings.keep_weekly.unwrap_or(existing.keep_weekly),
+        keep_monthly: req.settings.keep_monthly.unwrap_or(existing.keep_monthly),
+        keep_yearly: req.settings.keep_yearly.unwrap_or(existing.keep_yearly),
+        compact_enabled: req
+            .settings
+            .compact_enabled
+            .unwrap_or(existing.compact_enabled),
+        rate_limit_kbps: match convert_rate_limit(req.settings.rate_limit_kbps)? {
             Some(v) => Some(v),
             None => existing.rate_limit_kbps,
         },
@@ -1134,7 +1158,7 @@ pub async fn update_schedule(
 
     config_assembler::push_config_to_all_schedule_targets(&state, schedule.id).await;
 
-    Ok(Json(schedule))
+    Ok(Json(schedule.into()))
 }
 
 /// Checks the caller can see every agent an update adds to the schedule.
@@ -1659,6 +1683,24 @@ async fn schedule_run_repo_ids(
     Ok(targets)
 }
 
+/// The schedule `id`, once it is known to write to a repository whose
+/// schedules the caller may modify - what starting or cancelling one of its
+/// runs takes.
+async fn schedule_the_caller_may_run(
+    pool: &PgPool,
+    auth: &AuthUser,
+    id: i64,
+) -> Result<ScheduleRow, ApiError> {
+    let schedule = db::get_schedule_by_id(pool, id).await?;
+    let Some(schedule_repo_id) = schedule.repo_id else {
+        return Err(ApiError::BadRequest(
+            "schedule has no repository assigned".into(),
+        ));
+    };
+    check_repo_permission(pool, auth, schedule_repo_id, |p| p.can_modify_schedules).await?;
+    Ok(schedule)
+}
+
 #[utoipa::path(
     post,
     path = "/api/schedules/{id}/run",
@@ -1690,16 +1732,7 @@ pub async fn run_schedule_now(
     Path(id): Path<i64>,
     payload: Option<Json<RunScheduleRequest>>,
 ) -> Result<StatusCode, ApiError> {
-    let schedule = db::get_schedule_by_id(&state.pool, id).await?;
-    let Some(schedule_repo_id) = schedule.repo_id else {
-        return Err(ApiError::BadRequest(
-            "schedule has no repository assigned".into(),
-        ));
-    };
-    check_repo_permission(&state.pool, &auth, schedule_repo_id, |p| {
-        p.can_modify_schedules
-    })
-    .await?;
+    let schedule = schedule_the_caller_may_run(&state.pool, &auth, id).await?;
 
     let (agent_ids, requested_repo_ids) =
         payload.map_or((None, None), |Json(p)| (p.agent_ids, p.repo_ids));
@@ -1808,16 +1841,7 @@ pub async fn cancel_running_backup(
     auth: AuthUser,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
-    let schedule = db::get_schedule_by_id(&state.pool, id).await?;
-    let Some(schedule_repo_id) = schedule.repo_id else {
-        return Err(ApiError::BadRequest(
-            "schedule has no repository assigned".into(),
-        ));
-    };
-    check_repo_permission(&state.pool, &auth, schedule_repo_id, |p| {
-        p.can_modify_schedules
-    })
-    .await?;
+    let schedule = schedule_the_caller_may_run(&state.pool, &auth, id).await?;
 
     let targets = db::get_schedule_targets_for_run(&state.pool, id).await?;
     // A run in flight can be on any of the schedule's targets, and each

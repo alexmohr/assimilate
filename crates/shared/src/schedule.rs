@@ -8,7 +8,7 @@ use jiff::{
     tz::{AmbiguousOffset, TimeZone},
 };
 
-use crate::time::Timestamp;
+use crate::{time::Timestamp, types::CronStatus};
 
 /// Upper bound on how far a local time is rolled forward out of a DST gap.
 /// Regular DST gaps are one hour; the largest real-world gap (Samoa skipping
@@ -96,6 +96,16 @@ pub fn validate_cron(expression: &str) -> Result<(), String> {
         .parse::<Cron>()
         .map_err(|e| format!("invalid cron expression: {e}"))?;
     Ok(())
+}
+
+/// Whether `expression` still parses as a cron expression, and why not when
+/// it does not.
+#[must_use]
+pub fn cron_status(expression: &str) -> CronStatus {
+    validate_cron(expression).map_or_else(
+        |reason| CronStatus::Invalid { reason },
+        |()| CronStatus::Valid,
+    )
 }
 
 /// Parse a timezone string (IANA format like "Europe/Berlin") into a [`TimeZone`].
@@ -268,6 +278,19 @@ mod tests {
         assert!(validate_cron("0 0 L * *").is_ok());
         assert!(validate_cron("0 0 * * L").is_err());
         assert!(validate_cron("0 0 * * 1,L").is_err());
+    }
+
+    #[test]
+    fn cron_status_reports_an_expression_the_parser_now_refuses() {
+        assert_eq!(cron_status("0 2 * * MON-FRI"), CronStatus::Valid);
+        let CronStatus::Invalid { reason } = cron_status("0 0 * * jan") else {
+            panic!("a month name in day-of-week must be reported as invalid");
+        };
+        assert_eq!(reason, validate_cron("0 0 * * jan").unwrap_err());
+        assert!(matches!(
+            cron_status("0 0 * * L"),
+            CronStatus::Invalid { .. }
+        ));
     }
 
     #[test]

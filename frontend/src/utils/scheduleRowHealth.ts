@@ -12,6 +12,8 @@ export interface ScheduleRowHealthInput {
   disabledLabel: string
   /** Disabled by the scheduler after repeated misses or errors, not by a person. */
   autoDisabled: boolean
+  /** `scheduleCronError()`: why the saved cron expression no longer parses. */
+  cronError: string | null
   running: boolean
   /** Every `/stats/health` entry of the schedule, one per target. */
   entries: readonly ScheduleHealthEntry[]
@@ -40,12 +42,18 @@ export interface ScheduleRowHealth {
  * Folds a schedule's state into a single chip. Problems that can coexist -
  * overdue, a failed or warned run, missed runs, an overlap with another agent
  * - are joined into one label ("Overdue · 1/3 missed") so a row never carries
- * a row of chips; otherwise the most telling state wins: running, disabled,
- * an offline agent, a pending catch-up, and finally Healthy.
+ * a row of chips; otherwise the most telling state wins: running, a cron
+ * expression that no longer parses, disabled, an offline agent, a pending
+ * catch-up, and finally Healthy.
  */
 export function scheduleRowHealth(input: ScheduleRowHealthInput): ScheduleRowHealth {
   if (input.running) {
     return { label: 'Running', tone: 'accent', title: '', problem: false }
+  }
+  // Checked before "Disabled": such a schedule never comes due again, whether
+  // or not it is switched on, until its expression is corrected.
+  if (input.cronError !== null) {
+    return { label: 'Invalid cron', tone: 'danger', title: input.cronError, problem: true }
   }
   if (!input.enabled) {
     return {

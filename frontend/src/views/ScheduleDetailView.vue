@@ -69,7 +69,7 @@ import type { ScheduleAgentOverrides, ScheduleFormState } from '../types/schedul
 import BaseSpinner from '../components/BaseSpinner.vue'
 import type { AgentRow } from '../types/agent'
 import type { ReportRow } from '../types/report'
-import type { ScheduleRepoOption, ScheduleRow, ScheduleType } from '../types/schedule'
+import type { ScheduleRepoOption, ScheduleRow, ScheduleType, ScheduleView } from '../types/schedule'
 import { scheduleTypeLabel } from '../utils/scheduleType'
 import type { HealthSummaryResponse } from '../types/generated/HealthSummaryResponse'
 import type {
@@ -106,7 +106,7 @@ watch(
 
 const { isAdmin, canViewWakeSecrets } = storeToRefs(useAuthStore())
 
-const schedule = ref<ScheduleRow | null>(null)
+const schedule = ref<ScheduleView | null>(null)
 const agents = ref<AgentRow[]>([])
 const repos = ref<Repo[]>([])
 const repo = computed(() => repos.value.find((r) => r.id === primaryRepoId.value) ?? null)

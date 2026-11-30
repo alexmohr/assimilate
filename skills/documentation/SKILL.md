@@ -77,7 +77,7 @@ The `seed-demo.sh` script populates every documented scenario:
 * **Desktop app**: `laptop-01`, registered the way the desktop app registers its own agent (display name `This computer`), never connected; the desktop startup page (`desktop/splash/index.html`) and desktop mode (a faked `/api/system/mode` answer) are captured by the screenshot script without further seed data
 * **Repositories**: 3 repos with different compression (lz4, zstd), encryption (repokey-blake2), and quotas configured
 * **Config-imported repository**: `offsite-imported`, created by a config import at the end of the seed, so it has no passphrase and stays importing until one is entered with **Set passphrase** (`demo-passphrase-123`)
-* **Schedules**: Daily, hourly, and weekly with varying retention policies, rate limits, pre-backup commands, and backup sources
+* **Schedules**: Daily, hourly, and weekly with varying retention policies, rate limits, pre-backup commands, and backup sources; `Stale cron demo` holds a cron expression the parser now refuses, for the Invalid cron chip
 * **Backup reports**: 30 days of daily backups (including 1 warning, 1 failure), 72 hours of hourly DB backups (1 failure), 12 weeks of weekly media backups (including 1 unexplained warning and 1 failed pre-backup hook command, with its stdout/stderr in `error_message`) — all with realistic sizes/durations
 * **Hostname aliases**: Glob pattern `web-server-*` on `web-server-01` for the unmatched archive scenario
 * **Tags**: Host tags (production, staging) and repo tags (critical, archival)

@@ -6,8 +6,8 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 <script setup lang="ts">
 import DetailHeader from './DetailHeader.vue'
 import OverflowMenu from './OverflowMenu.vue'
-import { scheduleDisabledLabel } from '../utils/scheduleStatus'
-import type { ScheduleRow } from '../types/schedule'
+import { scheduleCronError, scheduleDisabledLabel } from '../utils/scheduleStatus'
+import type { ScheduleView } from '../types/schedule'
 
 /**
  * The schedule detail page's identity block, shown above the tab strip and so
@@ -21,7 +21,7 @@ import type { ScheduleRow } from '../types/schedule'
  * Danger Zone card below the form.
  */
 defineProps<{
-  schedule: ScheduleRow
+  schedule: ScheduleView
   /** "Backup" / "Integrity check" / "Verify (extract dry-run)", already resolved by the parent. */
   typeLabel: string
   /** Cron expression rendered in words, e.g. "Daily at 02:00". */
@@ -62,6 +62,14 @@ const emit = defineEmits<{
       >
         <span class="badge-dot" />
         {{ scheduleDisabledLabel(schedule) }}
+      </span>
+      <span
+        v-if="scheduleCronError(schedule) !== null"
+        class="badge badge--danger"
+        :title="scheduleCronError(schedule) ?? undefined"
+      >
+        <span class="badge-dot" />
+        Invalid cron expression
       </span>
       <span
         v-if="backupRunning"

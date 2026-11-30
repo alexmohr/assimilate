@@ -807,6 +807,26 @@ WHERE EXISTS (SELECT 1 FROM schedules WHERE name = 'Auto-disabled demo');
 SQL
 
 api POST "/api/schedules" "{
+    \"name\": \"Stale cron demo\",
+    \"agent_ids\": [$DISABLED_ONLY_ID],
+    \"repo_id\": $REPO_DAILY_ID,
+    \"cron_expression\": \"0 0 * * 1\",
+    \"enabled\": false,
+    \"keep_hourly\": 0,
+    \"keep_daily\": 7,
+    \"keep_weekly\": 4,
+    \"keep_monthly\": 6,
+    \"backup_sources\": [\"/srv/stale-cron-demo\"]
+}" > /dev/null
+
+# Demonstrates the "Invalid cron" chip and badge (docs/scheduling.md#cron-expression-builder):
+# a month name in the weekday field, which earlier versions saved and ran on
+# Mondays. The API refuses it now, so it is written the way an old database
+# still holds it.
+PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -v ON_ERROR_STOP=1 -c \
+    "UPDATE schedules SET cron_expression = '0 0 * * jan' WHERE name = 'Stale cron demo'" > /dev/null
+
+api POST "/api/schedules" "{
     \"name\": \"Catch-up on reconnect demo\",
     \"agent_ids\": [$AUTO_DISABLED_ID],
     \"repo_id\": $REPO_DAILY_ID,

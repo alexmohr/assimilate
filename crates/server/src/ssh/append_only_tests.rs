@@ -622,6 +622,13 @@ impl Fixture {
     pub(crate) async fn scoped<T>(&self, future: impl Future<Output = T>) -> T {
         TEST_KEY_DIR.scope(self.key_dir(), future).await
     }
+
+    /// Restricts the server's key on this host to the repositories `repos`,
+    /// logging in with that key.
+    async fn enable_with_server_key(&self, repos: &[&str]) -> Result<(), SetupError> {
+        self.scoped(enable(self.login(), &paths(repos), Access::ServerKey))
+            .await
+    }
 }
 
 fn paths(names: &[&str]) -> Vec<String> {
@@ -636,13 +643,9 @@ fn lines_with(text: &str, needle: &str) -> usize {
 async fn turning_it_on_restricts_the_servers_key_and_lets_the_maintenance_key_in() {
     let host = Fixture::start(HostOptions::default()).await;
 
-    host.scoped(enable(
-        host.login(),
-        &paths(&["/srv/borg/a"]),
-        Access::ServerKey,
-    ))
-    .await
-    .expect("enable");
+    host.enable_with_server_key(&["/srv/borg/a"])
+        .await
+        .expect("enable");
 
     let text = host.authorized_keys();
     let maintenance = host.maintenance().await;
@@ -675,13 +678,9 @@ async fn the_file_as_it_was_is_kept_once_and_other_keys_survive() {
     .await;
     let before = host.authorized_keys();
 
-    host.scoped(enable(
-        host.login(),
-        &paths(&["/srv/borg/a"]),
-        Access::ServerKey,
-    ))
-    .await
-    .expect("enable");
+    host.enable_with_server_key(&["/srv/borg/a"])
+        .await
+        .expect("enable");
 
     let text = host.authorized_keys();
     assert!(
@@ -696,35 +695,23 @@ async fn the_file_as_it_was_is_kept_once_and_other_keys_survive() {
     );
 
     // A second run does not replace the copy with the first run's result.
-    host.scoped(enable(
-        host.login(),
-        &paths(&["/srv/borg/a", "/srv/borg/b"]),
-        Access::ServerKey,
-    ))
-    .await
-    .expect("reapply");
+    host.enable_with_server_key(&["/srv/borg/a", "/srv/borg/b"])
+        .await
+        .expect("reapply");
     assert_eq!(host.file(BACKUP_COPY), Some(before));
 }
 
 #[tokio::test]
 async fn a_new_repository_is_let_in_through_the_maintenance_key() {
     let host = Fixture::start(HostOptions::default()).await;
-    host.scoped(enable(
-        host.login(),
-        &paths(&["/srv/borg/a"]),
-        Access::ServerKey,
-    ))
-    .await
-    .expect("enable");
+    host.enable_with_server_key(&["/srv/borg/a"])
+        .await
+        .expect("enable");
     // The server's own key is restricted now, so only the maintenance key can
     // edit the file: this is what lets a second repository be added.
-    host.scoped(enable(
-        host.login(),
-        &paths(&["/srv/borg/a", "/srv/borg/b"]),
-        Access::ServerKey,
-    ))
-    .await
-    .expect("reapply through the maintenance key");
+    host.enable_with_server_key(&["/srv/borg/a", "/srv/borg/b"])
+        .await
+        .expect("reapply through the maintenance key");
     let text = host.authorized_keys();
     assert!(
         text.contains("'/srv/borg/a'") && text.contains("'/srv/borg/b'"),
@@ -742,13 +729,7 @@ async fn a_host_that_ignores_the_maintenance_key_is_left_as_it_was() {
     .await;
     let before = host.authorized_keys();
 
-    let result = host
-        .scoped(enable(
-            host.login(),
-            &paths(&["/srv/borg/a"]),
-            Access::ServerKey,
-        ))
-        .await;
+    let result = host.enable_with_server_key(&["/srv/borg/a"]).await;
 
     assert!(
         matches!(result, Err(SetupError::MaintenanceKeyRejected)),
@@ -776,13 +757,7 @@ async fn the_servers_key_is_never_restricted_before_the_maintenance_key_is_prove
     })
     .await;
 
-    let _ = host
-        .scoped(enable(
-            host.login(),
-            &paths(&["/srv/borg/a"]),
-            Access::ServerKey,
-        ))
-        .await;
+    let _ = host.enable_with_server_key(&["/srv/borg/a"]).await;
 
     assert_ne!(
         authorized_keys::restriction_of(&host.authorized_keys(), &host.backup),
@@ -798,13 +773,7 @@ async fn a_host_that_refuses_the_servers_key_asks_for_the_password_once() {
     })
     .await;
 
-    let result = host
-        .scoped(enable(
-            host.login(),
-            &paths(&["/srv/borg/a"]),
-            Access::ServerKey,
-        ))
-        .await;
+    let result = host.enable_with_server_key(&["/srv/borg/a"]).await;
     assert!(
         matches!(result, Err(SetupError::NeedsPassword)),
         "{result:?}"
@@ -871,13 +840,7 @@ async fn a_path_that_cannot_go_in_a_forced_command_is_refused_before_the_host_is
     let host = Fixture::start(HostOptions::default()).await;
     let before = host.authorized_keys();
 
-    let result = host
-        .scoped(enable(
-            host.login(),
-            &paths(&["/srv/bo\"rg"]),
-            Access::ServerKey,
-        ))
-        .await;
+    let result = host.enable_with_server_key(&["/srv/bo\"rg"]).await;
 
     assert!(matches!(result, Err(SetupError::Keys(_))), "{result:?}");
     assert_eq!(host.authorized_keys(), before);
@@ -893,13 +856,9 @@ async fn turning_it_off_restores_the_plain_key_and_removes_the_maintenance_key()
         ..HostOptions::default()
     })
     .await;
-    host.scoped(enable(
-        host.login(),
-        &paths(&["/srv/borg/a"]),
-        Access::ServerKey,
-    ))
-    .await
-    .expect("enable");
+    host.enable_with_server_key(&["/srv/borg/a"])
+        .await
+        .expect("enable");
 
     host.scoped(disable(host.login(), Access::ServerKey))
         .await
@@ -955,13 +914,9 @@ async fn the_check_notices_that_the_restriction_was_removed_by_hand() {
 #[tokio::test]
 async fn the_check_notices_a_repository_the_restriction_does_not_cover() {
     let host = Fixture::start(HostOptions::default()).await;
-    host.scoped(enable(
-        host.login(),
-        &paths(&["/srv/borg/a"]),
-        Access::ServerKey,
-    ))
-    .await
-    .expect("enable");
+    host.enable_with_server_key(&["/srv/borg/a"])
+        .await
+        .expect("enable");
 
     let result = host
         .scoped(check(
@@ -995,13 +950,9 @@ async fn a_restricted_key_is_not_given_the_sftp_subsystem_by_the_stand_in() {
     // Guards the stand-in itself: the tests above are only meaningful if a
     // restricted key really cannot use SFTP, as on a real host.
     let host = Fixture::start(HostOptions::default()).await;
-    host.scoped(enable(
-        host.login(),
-        &paths(&["/srv/borg/a"]),
-        Access::ServerKey,
-    ))
-    .await
-    .expect("enable");
+    host.enable_with_server_key(&["/srv/borg/a"])
+        .await
+        .expect("enable");
     let before = host.sftp_refused();
 
     let session = host
@@ -1037,13 +988,7 @@ async fn a_server_key_that_is_already_restricted_asks_for_the_password() {
     .await;
     let before = host.authorized_keys();
 
-    let result = host
-        .scoped(enable(
-            host.login(),
-            &paths(&["/srv/borg/a"]),
-            Access::ServerKey,
-        ))
-        .await;
+    let result = host.enable_with_server_key(&["/srv/borg/a"]).await;
 
     assert!(
         matches!(result, Err(SetupError::NeedsPassword)),
@@ -1057,13 +1002,7 @@ async fn a_host_that_does_not_keep_what_is_written_is_reported() {
     let host = Fixture::start(HostOptions::default()).await;
     host.fault(|f| f.drop_writes = true);
 
-    let result = host
-        .scoped(enable(
-            host.login(),
-            &paths(&["/srv/borg/a"]),
-            Access::ServerKey,
-        ))
-        .await;
+    let result = host.enable_with_server_key(&["/srv/borg/a"]).await;
 
     assert!(matches!(result, Err(SetupError::NotWritten)), "{result:?}");
     assert!(
@@ -1080,13 +1019,7 @@ async fn a_maintenance_key_that_does_not_stick_is_reported_and_the_file_is_put_b
     // dropping it leaves the file empty until it is put back.
     host.fault(|f| f.drop_keys_write = Some(0));
 
-    let result = host
-        .scoped(enable(
-            host.login(),
-            &paths(&["/srv/borg/a"]),
-            Access::ServerKey,
-        ))
-        .await;
+    let result = host.enable_with_server_key(&["/srv/borg/a"]).await;
 
     assert!(matches!(result, Err(SetupError::NotWritten)), "{result:?}");
     assert_eq!(
@@ -1103,13 +1036,7 @@ async fn a_restriction_that_does_not_stick_is_reported_and_the_file_is_put_back(
     // dropped, which leaves the file empty until it is put back.
     host.fault(|f| f.drop_keys_write = Some(1));
 
-    let result = host
-        .scoped(enable(
-            host.login(),
-            &paths(&["/srv/borg/a"]),
-            Access::ServerKey,
-        ))
-        .await;
+    let result = host.enable_with_server_key(&["/srv/borg/a"]).await;
 
     assert!(matches!(result, Err(SetupError::NotWritten)), "{result:?}");
     assert_eq!(
@@ -1124,13 +1051,9 @@ async fn turning_it_off_with_a_write_that_does_not_stick_puts_the_file_back() {
     let host = Fixture::start(HostOptions::default()).await;
     // Count the writes to the file without dropping any.
     host.fault(|f| f.drop_keys_write = Some(usize::MAX));
-    host.scoped(enable(
-        host.login(),
-        &paths(&["/srv/borg/a"]),
-        Access::ServerKey,
-    ))
-    .await
-    .expect("enable");
+    host.enable_with_server_key(&["/srv/borg/a"])
+        .await
+        .expect("enable");
     let restricted = host.authorized_keys();
     // The next write to the file is the one turning it off.
     let next = host.keys_writes();
@@ -1170,13 +1093,7 @@ async fn an_authorized_keys_file_that_cannot_be_looked_up_is_an_error() {
     let host = Fixture::start(HostOptions::default()).await;
     host.fault(|f| f.deny_stat = Some(AUTHORIZED_KEYS.to_owned()));
 
-    let result = host
-        .scoped(enable(
-            host.login(),
-            &paths(&["/srv/borg/a"]),
-            Access::ServerKey,
-        ))
-        .await;
+    let result = host.enable_with_server_key(&["/srv/borg/a"]).await;
 
     assert!(
         matches!(result, Err(SetupError::Ssh(super::SshError::Sftp(_)))),
@@ -1196,13 +1113,9 @@ async fn a_copy_that_cannot_be_kept_does_not_stop_the_setup() {
             }
         });
 
-        host.scoped(enable(
-            host.login(),
-            &paths(&["/srv/borg/a"]),
-            Access::ServerKey,
-        ))
-        .await
-        .unwrap_or_else(|e| panic!("{fault}: {e:?}"));
+        host.enable_with_server_key(&["/srv/borg/a"])
+            .await
+            .unwrap_or_else(|e| panic!("{fault}: {e:?}"));
 
         assert_eq!(
             authorized_keys::restriction_of(&host.authorized_keys(), &host.backup),
@@ -1243,13 +1156,7 @@ async fn a_rejected_maintenance_key_is_taken_back_out_even_if_putting_the_file_b
     // The first write adds the maintenance key; putting the file back fails.
     host.fault(|f| f.fail_writes_to = Some((AUTHORIZED_KEYS.to_owned(), 1)));
 
-    let result = host
-        .scoped(enable(
-            host.login(),
-            &paths(&["/srv/borg/a"]),
-            Access::ServerKey,
-        ))
-        .await;
+    let result = host.enable_with_server_key(&["/srv/borg/a"]).await;
 
     assert!(
         matches!(result, Err(SetupError::MaintenanceKeyRejected)),
@@ -1267,13 +1174,7 @@ async fn a_host_that_refuses_the_restricted_key_is_put_back() {
     let host = Fixture::start(HostOptions::default()).await;
     host.fault(|f| f.refuse_backup_when = Some(Restriction::AppendOnly));
 
-    let result = host
-        .scoped(enable(
-            host.login(),
-            &paths(&["/srv/borg/a"]),
-            Access::ServerKey,
-        ))
-        .await;
+    let result = host.enable_with_server_key(&["/srv/borg/a"]).await;
 
     assert!(
         matches!(result, Err(SetupError::BackupKeyRejected)),
@@ -1295,13 +1196,7 @@ async fn a_host_that_refuses_the_restricted_key_and_the_undo_is_reported_as_refu
         f.fail_writes_to = Some((AUTHORIZED_KEYS.to_owned(), 2));
     });
 
-    let result = host
-        .scoped(enable(
-            host.login(),
-            &paths(&["/srv/borg/a"]),
-            Access::ServerKey,
-        ))
-        .await;
+    let result = host.enable_with_server_key(&["/srv/borg/a"]).await;
 
     assert!(
         matches!(result, Err(SetupError::BackupKeyRejected)),
@@ -1312,13 +1207,9 @@ async fn a_host_that_refuses_the_restricted_key_and_the_undo_is_reported_as_refu
 #[tokio::test]
 async fn turning_it_off_puts_the_restriction_back_when_the_host_refuses_the_plain_key() {
     let host = Fixture::start(HostOptions::default()).await;
-    host.scoped(enable(
-        host.login(),
-        &paths(&["/srv/borg/a"]),
-        Access::ServerKey,
-    ))
-    .await
-    .expect("enable");
+    host.enable_with_server_key(&["/srv/borg/a"])
+        .await
+        .expect("enable");
     let enabled = host.authorized_keys();
     host.fault(|f| f.refuse_backup_when = Some(Restriction::Unrestricted));
 
@@ -1338,13 +1229,9 @@ async fn turning_it_off_puts_the_restriction_back_when_the_host_refuses_the_plai
 #[tokio::test]
 async fn turning_it_off_reports_a_host_that_refuses_the_plain_key_and_the_undo() {
     let host = Fixture::start(HostOptions::default()).await;
-    host.scoped(enable(
-        host.login(),
-        &paths(&["/srv/borg/a"]),
-        Access::ServerKey,
-    ))
-    .await
-    .expect("enable");
+    host.enable_with_server_key(&["/srv/borg/a"])
+        .await
+        .expect("enable");
     host.fault(|f| {
         f.refuse_backup_when = Some(Restriction::Unrestricted);
         // Turning it off writes once; putting the file back would be the

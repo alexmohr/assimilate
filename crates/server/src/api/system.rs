@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use axum::{Json, extract::State};
+use rand::{rand_core::UnwrapErr, rngs::SysRng};
 use serde::{Deserialize, Serialize};
 use shared::{
     protocol::{ServerToAgent, ServerToUi},
@@ -11,7 +12,7 @@ use shared::{
     types::RepoId,
 };
 use sqlx::PgPool;
-use ssh_key::{Algorithm, LineEnding, rand_core::OsRng};
+use ssh_key::{Algorithm, LineEnding};
 
 use super::{
     deploy::{agent_binary_dir, query_available_agent_version},
@@ -150,8 +151,9 @@ pub async fn ssh_regenerate_key(
                   executor"
     )]
     tokio::task::spawn_blocking(move || -> Result<(), ApiError> {
-        let private_key = ssh_key::PrivateKey::random(&mut OsRng, Algorithm::Ed25519)
-            .map_err(|e| ApiError::Internal(format!("failed to generate key: {e}")))?;
+        let private_key =
+            ssh_key::PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
+                .map_err(|e| ApiError::Internal(format!("failed to generate key: {e}")))?;
 
         let private_pem = private_key
             .to_openssh(LineEnding::LF)

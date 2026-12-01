@@ -675,8 +675,23 @@ fn build_test_app_with_idle_timeout(
         .merge(test_app_text_limit_routes())
         .merge(test_app_append_only_routes())
         .merge(test_app_borg_console_routes())
+        .merge(test_app_server_ssh_key_routes())
         .with_state(state.clone());
     (router, state)
+}
+
+/// The server's own SSH key pair.
+#[cfg(test)]
+fn test_app_server_ssh_key_routes() -> Router<server::AppState> {
+    Router::new()
+        .route(
+            "/api/system/ssh-public-key",
+            get(server::api::system::ssh_public_key),
+        )
+        .route(
+            "/api/system/ssh-regenerate-key",
+            post(server::api::system::ssh_regenerate_key),
+        )
 }
 
 /// A repository's Borg console.
@@ -15624,6 +15639,58 @@ async fn test_a_deploy_result_is_read_until_it_is_dismissed() {
     );
 }
 
+/// Regenerating the server's SSH key replaces both halves on disk: the new
+/// private key parses, is readable only by its owner and belongs to the
+/// public key the endpoint returns, which is also what the public-key endpoint
+/// serves from then on.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_regenerating_the_server_ssh_key_replaces_both_halves() {
+    let _borg_lock = borg_binary_lock().await;
+    let keys = append_only::KeyDir::new().await;
+    let dir = keys.dir.path();
+    let old_public = tokio::fs::read_to_string(dir.join("id_ed25519.pub"))
+        .await
+        .unwrap();
+    let (_pool, mut app) = authed_test_app().await;
+
+    let resp = oneshot(
+        &mut app,
+        post_request_without_body("/api/system/ssh-regenerate-key"),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let returned = body_json(resp)
+        .await
+        .get("public_key")
+        .and_then(Value::as_str)
+        .unwrap()
+        .to_string();
+    assert_ne!(returned, old_public.trim());
+    assert!(returned.ends_with(" assimilate-server"), "{returned}");
+
+    let private_pem = tokio::fs::read_to_string(dir.join("id_ed25519"))
+        .await
+        .unwrap();
+    let private_key = ssh_key::PrivateKey::from_openssh(&private_pem).unwrap();
+    assert_eq!(private_key.algorithm(), ssh_key::Algorithm::Ed25519);
+    let public_key = ssh_key::PublicKey::from_openssh(&returned).unwrap();
+    assert_eq!(private_key.public_key().key_data(), public_key.key_data());
+    let mode = tokio::fs::metadata(dir.join("id_ed25519"))
+        .await
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    let served =
+        body_json(oneshot(&mut app, get_request("/api/system/ssh-public-key")).await).await;
+    assert_eq!(
+        served.get("public_key").and_then(Value::as_str),
+        Some(returned.as_str())
+    );
+}
+
 /// Append-only repositories: server-side maintenance, queued deletions and the
 /// settings endpoints.
 #[cfg(test)]
@@ -15632,12 +15699,12 @@ mod append_only {
 
     /// Points `SSH_KEY_DIR` at a fresh directory holding the server's own key,
     /// as `docker-entrypoint.sh` leaves it, until dropped.
-    struct KeyDir {
-        dir: TempDir,
+    pub(super) struct KeyDir {
+        pub(super) dir: TempDir,
     }
 
     impl KeyDir {
-        async fn new() -> Self {
+        pub(super) async fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let key = ssh_key::PrivateKey::random(
                 &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),

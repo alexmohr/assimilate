@@ -283,10 +283,13 @@ mod tests {
     #[test]
     fn cron_status_reports_an_expression_the_parser_now_refuses() {
         assert_eq!(cron_status("0 2 * * MON-FRI"), CronStatus::Valid);
-        let CronStatus::Invalid { reason } = cron_status("0 0 * * jan") else {
-            panic!("a month name in day-of-week must be reported as invalid");
-        };
-        assert_eq!(reason, validate_cron("0 0 * * jan").unwrap_err());
+        assert_eq!(
+            cron_status("0 0 * * jan"),
+            CronStatus::Invalid {
+                reason: validate_cron("0 0 * * jan").unwrap_err(),
+            },
+            "a month name in day-of-week must be reported as invalid"
+        );
         assert!(matches!(
             cron_status("0 0 * * L"),
             CronStatus::Invalid { .. }

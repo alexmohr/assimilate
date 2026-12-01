@@ -9409,6 +9409,41 @@ async fn test_run_schedule_now_covers_every_target_repository() {
     );
 }
 
+/// A schedule whose repository was deleted keeps existing with `repo_id`
+/// set to NULL (the foreign key is `ON DELETE SET NULL`). Running or
+/// cancelling it has no repository to check permissions against or write to,
+/// so both are refused up front instead of queueing a run with no target.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_run_and_cancel_refuse_a_schedule_without_a_repository() {
+    let (pool, mut app) = authed_test_app().await;
+
+    let repo_id = insert_test_repo(&pool, "run-now-orphaned-repo").await;
+    let agent_id = insert_test_agent(&pool, "run-now-orphaned").await;
+    let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
+    sqlx::query("DELETE FROM repos WHERE id = $1")
+        .bind(repo_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    for action in ["run", "cancel"] {
+        let req = post_request_without_body(&format!("/api/schedules/{schedule_id}/{action}"));
+        let resp = oneshot(&mut app, req).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{action}");
+        let body = body_json(resp).await;
+        assert_eq!(
+            body.get("error").and_then(Value::as_str),
+            Some("schedule has no repository assigned"),
+            "{action}"
+        );
+    }
+    assert_eq!(
+        pending_report_agents(&pool, schedule_id).await,
+        Vec::<i64>::new()
+    );
+}
+
 /// Retrying one failed copy from the Logs tab names its (host, repository)
 /// pair: only that repository is queued, not the copies that succeeded, and a
 /// repository the schedule does not write is refused.

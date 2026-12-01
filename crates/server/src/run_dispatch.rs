@@ -642,24 +642,7 @@ mod tests {
         let agent = crate::test_support::update_agent_power(
             pool,
             agent.id,
-            crate::test_support::AgentPowerPatch {
-                wake: crate::db::machines::MachinePowerPatch {
-                    wake_enabled: true,
-                    wake_mac_address: Some("3C:97:0E:2B:9A:44"),
-                    wake_broadcast_address: None,
-                    wake_timeout_seconds: 180,
-                    shutdown_after_backup: true,
-                },
-                process: crate::db::AgentProcessPatch {
-                    start_agent_enabled: false,
-                    stop_agent_after_backup: false,
-                    // Nothing listens here -- the SSH attempt is expected to
-                    // fail, only the run-event trail is under test.
-                    ssh_host: Some("127.0.0.1"),
-                    ssh_port: 1,
-                    agent_service_name: "assimilate-agent",
-                },
-            },
+            crate::test_support::unanswered_shutdown_power(true),
         )
         .await
         .unwrap();

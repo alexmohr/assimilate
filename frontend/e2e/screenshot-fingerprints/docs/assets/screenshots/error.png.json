@@ -1,5 +1,5 @@
 {
   "test": "settings pages",
   "pages": ["frontend/src/views/ErrorView.vue"],
-  "fingerprint": "11a8567e077a90438fac2d253f0fdbdf217ee3458b00f51fdf47d6c0a18d42f1"
+  "fingerprint": "e69831e175297308de89a0ec8f0f581d63378515439bef620cc553711e0c9ccc"
 }

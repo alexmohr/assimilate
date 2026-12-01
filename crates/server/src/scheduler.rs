@@ -2023,34 +2023,39 @@ async fn record_schedule_failure_once(
     }
 }
 
-/// Dispatches a [`notifications::EventType::ScheduleAutoDisabled`] event so a
-/// configured channel (email/webhook/push) can alert on this the same way it
-/// already can for a failed/warning backup - `record_schedule_failure_once`
-/// only ever wrote a system event before, which never leaves the Activity page.
-/// Looks up the repo name for the event payload rather than threading it all
-/// the way through `SequentialTargetCtx`/`DueScheduleRow`, since this is the
-/// only place along the sequential-execution path that needs it.
-async fn dispatch_schedule_auto_disabled_notification(
-    ctx: &SequentialTargetCtx<'_>,
+/// The parts of a schedule-level notification that differ between the
+/// auto-disabled and agent-offline alerts; everything else is taken from the
+/// sequential-execution context.
+struct ScheduleNotification<'a> {
+    event_type: crate::notifications::EventType,
     agent_id: i64,
     repo_id: i64,
-    hostname: &str,
-    schedule_id: i64,
-    reason: &str,
-) {
-    let repo_name = db::get_repo_name(ctx.pool, repo_id)
+    hostname: &'a str,
+    status: &'static str,
+    error_message: String,
+}
+
+/// Builds the notification for one target of the running schedule and hands
+/// it to the configured channels. Looks up the repo name for the event payload
+/// rather than threading it all the way through `SequentialTargetCtx`/
+/// `DueScheduleRow`, since only these alerts need it.
+async fn dispatch_schedule_notification(
+    ctx: &SequentialTargetCtx<'_>,
+    notification: ScheduleNotification<'_>,
+) -> Result<(), crate::notifications::NotificationError> {
+    let repo_name = db::get_repo_name(ctx.pool, notification.repo_id)
         .await
         .unwrap_or_default();
     let event = crate::notifications::NotificationEvent {
-        event_type: crate::notifications::EventType::ScheduleAutoDisabled,
-        hostname: hostname.to_owned(),
+        event_type: notification.event_type,
+        hostname: notification.hostname.to_owned(),
         repo_name,
-        status: "auto_disabled".to_owned(),
-        error_message: Some(reason.to_owned()),
+        status: notification.status.to_owned(),
+        error_message: Some(notification.error_message),
         timestamp: ctx.now,
-        repo_id: Some(repo_id),
-        agent_id: Some(agent_id),
-        schedule_id: Some(schedule_id),
+        repo_id: Some(notification.repo_id),
+        agent_id: Some(notification.agent_id),
+        schedule_id: Some(ctx.schedule_id),
         schedule_name: Some(ctx.schedule_name.to_owned()),
         archive_name: None,
         run_id: None,
@@ -2063,9 +2068,30 @@ async fn dispatch_schedule_auto_disabled_notification(
         next_run_at: None,
         activity_url: None,
     };
-    if let Err(e) =
-        crate::notifications::dispatch(ctx.notification_service, event, ctx.task_registry).await
-    {
+    crate::notifications::dispatch(ctx.notification_service, event, ctx.task_registry).await
+}
+
+/// Dispatches a [`notifications::EventType::ScheduleAutoDisabled`] event so a
+/// configured channel (email/webhook/push) can alert on this the same way it
+/// already can for a failed/warning backup - `record_schedule_failure_once`
+/// only ever wrote a system event before, which never leaves the Activity page.
+async fn dispatch_schedule_auto_disabled_notification(
+    ctx: &SequentialTargetCtx<'_>,
+    agent_id: i64,
+    repo_id: i64,
+    hostname: &str,
+    schedule_id: i64,
+    reason: &str,
+) {
+    let notification = ScheduleNotification {
+        event_type: crate::notifications::EventType::ScheduleAutoDisabled,
+        agent_id,
+        repo_id,
+        hostname,
+        status: "auto_disabled",
+        error_message: reason.to_owned(),
+    };
+    if let Err(e) = dispatch_schedule_notification(ctx, notification).await {
         tracing::error!(
             schedule_id,
             error = %e,
@@ -2128,34 +2154,15 @@ async fn dispatch_agent_offline_notification(
         );
     }
 
-    let repo_name = db::get_repo_name(ctx.pool, repo_id)
-        .await
-        .unwrap_or_default();
-    let event = crate::notifications::NotificationEvent {
+    let notification = ScheduleNotification {
         event_type,
-        hostname: hostname.to_owned(),
-        repo_name,
-        status: status.to_owned(),
-        error_message: Some(format!("agent '{hostname}' is offline")),
-        timestamp: ctx.now,
-        repo_id: Some(repo_id),
-        agent_id: Some(agent_id),
-        schedule_id: Some(schedule_id),
-        schedule_name: Some(ctx.schedule_name.to_owned()),
-        archive_name: None,
-        run_id: None,
-        duration_secs: None,
-        original_size: None,
-        compressed_size: None,
-        deduplicated_size: None,
-        files_processed: None,
-        warnings: Vec::new(),
-        next_run_at: None,
-        activity_url: None,
+        agent_id,
+        repo_id,
+        hostname,
+        status,
+        error_message: format!("agent '{hostname}' is offline"),
     };
-    if let Err(e) =
-        crate::notifications::dispatch(ctx.notification_service, event, ctx.task_registry).await
-    {
+    if let Err(e) = dispatch_schedule_notification(ctx, notification).await {
         tracing::error!(
             schedule_id,
             error = %e,
@@ -2223,7 +2230,7 @@ async fn await_target_completion(
 
 #[cfg(test)]
 mod tests {
-    use std::{os::unix::fs::PermissionsExt, sync::OnceLock, time::Duration};
+    use std::{sync::OnceLock, time::Duration};
 
     use shared::types::AcknowledgedFilter;
     use tempfile::TempDir;
@@ -2240,7 +2247,7 @@ mod tests {
     /// Clears `var` on drop, panic or not - so a failed `assert_eq!` partway through
     /// [`interval_overrides_read_env_and_fall_back_to_defaults`]'s loop can't leak an
     /// override into every later test in the same `cargo test` process. Same hazard
-    /// class `BorgBinaryGuard` below guards against for `BORG_BINARY`.
+    /// class `crate::borg::acquire_test_binary_gate` guards against for the borg binary.
     struct EnvVarClearGuard(&'static str);
 
     impl Drop for EnvVarClearGuard {
@@ -2255,7 +2262,7 @@ mod tests {
     // `shared::borg::kill_escalation_delay_reads_env_override_and_falls_back_to_default`).
     // Also races `run_returns_promptly_when_shutdown_token_is_cancelled`, which reads
     // these same four vars from a concurrently-scheduled task - guarded by
-    // `scheduler_env_lock()`, same pattern as `BORG_BINARY_LOCK` below.
+    // `scheduler_env_lock()`, same pattern as `crate::borg::acquire_test_binary_gate`.
     #[tokio::test]
     async fn interval_overrides_read_env_and_fall_back_to_defaults() {
         let _guard = scheduler_env_lock().await;
@@ -2313,50 +2320,7 @@ mod tests {
     async fn run_returns_promptly_when_shutdown_token_is_cancelled() {
         let _guard = scheduler_env_lock().await;
         let pool = sqlx::PgPool::connect_lazy("postgres://localhost/nonexistent_test_db").unwrap();
-        let ui_broadcast = UiBroadcast::new();
-        let state = AppState {
-            pool: pool.clone(),
-            encryption_key: shared::crypto::derive_key(b"scheduler-shutdown-test-key").unwrap(),
-            channel_keys: std::sync::Arc::new(crate::test_support::test_channel_key().into()),
-            registry: AgentRegistry::new(),
-            ui_broadcast: ui_broadcast.clone(),
-            tunnel_manager: TunnelManager::new(
-                pool.clone(),
-                ui_broadcast,
-                "127.0.0.1:0".parse().unwrap(),
-            ),
-            log_buffer: crate::log_buffer::LogBuffer::default(),
-            notification_service: crate::test_support::test_notification_service(pool),
-            completion_bus: CompletionBus::new(),
-            repo_op_tracker: RepoOpTracker::default(),
-            background_task_tracker: crate::background_tasks::BackgroundTaskTracker::default(),
-            repo_lock: RepoLock::default(),
-            import_tasks: crate::ImportTaskRegistry::default(),
-            pending_dryruns: crate::new_pending_map(),
-            pending_vm_scans: crate::new_pending_map(),
-            pending_database_scans: crate::new_pending_map(),
-            pending_vm_builds: crate::new_pending_map(),
-            pending_vm_stages: crate::new_pending_map(),
-            pending_migrations: crate::new_pending_map(),
-            pending_deletes: crate::new_pending_map(),
-            pending_live_reads: crate::new_pending_map(),
-            shutdown_token: tokio_util::sync::CancellationToken::new(),
-            client_ip_resolver: crate::client_ip::ClientIpResolver::new(),
-            ui_origins: crate::ws::ui_origin::UiOriginPolicy::default(),
-            task_registry: shared::task_registry::TaskRegistry::default(),
-            user_rate_limiter: crate::rate_limit::UserRateLimiter::new(
-                60,
-                std::time::Duration::from_mins(1),
-            ),
-            session_idle_timeout_minutes: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(
-                480,
-            )),
-            power_sessions: crate::power::PowerSessionTracker::default(),
-            deployment_mode: shared::types::DeploymentMode::default(),
-            cookie_security: crate::cookies::CookieSecurity::default(),
-            metrics: crate::metrics::MetricsState::default(),
-            deploy_jobs: crate::deploy_jobs::DeployJobs::default(),
-        };
+        let state = crate::test_support::build_test_state(pool, b"scheduler-shutdown-test-key");
         let shutdown_token = state.shutdown_token.clone();
 
         let handle = tokio::spawn(run(state));
@@ -2373,8 +2337,8 @@ mod tests {
 
     /// Serializes tests that mutate the process-wide `SCHEDULER_*_INTERVAL_SECS` env
     /// vars against each other and against `run()` reading them from a concurrently-
-    /// scheduled task - same hazard class `BORG_BINARY_LOCK` below guards against for
-    /// `BORG_BINARY`.
+    /// scheduled task - same hazard class `crate::borg::acquire_test_binary_gate`
+    /// guards against for the borg binary.
     async fn scheduler_env_lock() -> tokio::sync::MutexGuard<'static, ()> {
         SCHEDULER_ENV_LOCK
             .get_or_init(|| Mutex::new(()))
@@ -2382,34 +2346,15 @@ mod tests {
             .await
     }
 
-    static BORG_BINARY_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-
-    struct BorgBinaryGuard {
-        previous: Option<String>,
-    }
-
-    impl Drop for BorgBinaryGuard {
-        fn drop(&mut self) {
-            if let Some(previous) = self.previous.clone() {
-                // SAFETY: tests serialize BORG_BINARY changes with a process-local lock.
-                unsafe { std::env::set_var("BORG_BINARY", previous) };
-            } else {
-                // SAFETY: tests serialize BORG_BINARY changes with a process-local lock.
-                unsafe { std::env::remove_var("BORG_BINARY") };
-            }
-        }
-    }
-
-    async fn borg_binary_lock() -> tokio::sync::MutexGuard<'static, ()> {
-        BORG_BINARY_LOCK.get_or_init(|| Mutex::new(())).lock().await
-    }
-
-    async fn install_fake_borg(
+    /// Installs a fake borg whose `list` and `info` print the given JSON, the
+    /// way a repository sync reads them. Hold
+    /// [`acquire_test_binary_gate`](crate::borg::acquire_test_binary_gate)
+    /// for the whole test.
+    async fn install_sync_borg(
         list_json: &str,
         info_all_json: &str,
         info_repo_json: &str,
-    ) -> (TempDir, BorgBinaryGuard) {
-        let tempdir = tempfile::tempdir().unwrap();
+    ) -> (TempDir, crate::borg::TestBinaryOverrideGuard) {
         let script = format!(
             r#"#!/bin/sh
 set -eu
@@ -2445,20 +2390,130 @@ EOF
 esac
 "#
         );
+        crate::test_support::install_fake_borg(&script).await
+    }
 
-        let borg_path = tempdir.path().join("borg");
-        tokio::fs::write(&borg_path, script).await.unwrap();
-        let mut permissions = tokio::fs::metadata(&borg_path).await.unwrap().permissions();
-        permissions.set_mode(0o755);
-        tokio::fs::set_permissions(&borg_path, permissions)
-            .await
-            .unwrap();
+    /// What `borg info` reports for a repository holding some data.
+    const POPULATED_REPO_INFO_JSON: &str = r#"{
+  "cache": {
+    "stats": {
+      "total_size": 1000,
+      "total_csize": 600,
+      "unique_csize": 500,
+      "total_chunks": 10,
+      "unique_chunks": 8
+    }
+  }
+}"#;
 
-        let previous = std::env::var("BORG_BINARY").ok();
-        // SAFETY: tests serialize BORG_BINARY changes with a process-local lock.
-        unsafe { std::env::set_var("BORG_BINARY", &borg_path) };
+    /// A `borg list --json` listing of one archive named `name`, made on `hostname`.
+    fn one_archive_listing(name: &str, hostname: &str) -> String {
+        format!(
+            concat!(
+                r#"{{"archives":[{{"name":"{name}","hostname":"{hostname}","#,
+                r#""start":"2026-06-05T10:00:00Z","end":"2026-06-05T10:05:00Z","#,
+                r#""duration":300.0,"stats":{{"original_size":1000,"compressed_size":500,"#,
+                r#""deduplicated_size":250,"nfiles":2}}}}]}}"#,
+            ),
+            name = name,
+            hostname = hostname,
+        )
+    }
 
-        (tempdir, BorgBinaryGuard { previous })
+    /// The passphrase every fixture repository uses, encrypted with `key`.
+    fn encrypted_test_pass(key: &[u8; 32]) -> Vec<u8> {
+        shared::crypto::encrypt_passphrase("test-pass", key).unwrap()
+    }
+
+    /// What sets one fixture repository apart from another.
+    struct TestRepo<'a> {
+        name: &'a str,
+        repo_path: &'a str,
+        ssh_host: &'a str,
+        passphrase_encrypted: &'a [u8],
+        encryption: &'a str,
+    }
+
+    impl<'a> TestRepo<'a> {
+        /// A repokey repository on the storage host the sync tests use.
+        fn on_storage(name: &'a str, repo_path: &'a str, passphrase_encrypted: &'a [u8]) -> Self {
+            Self {
+                name,
+                repo_path,
+                ssh_host: "storage.local",
+                passphrase_encrypted,
+                encryption: "repokey",
+            }
+        }
+
+        /// An unencrypted repository on `ssh_host`, the kind the tick tests
+        /// assemble a config for.
+        fn unencrypted(
+            name: &'a str,
+            repo_path: &'a str,
+            ssh_host: &'a str,
+            passphrase_encrypted: &'a [u8],
+        ) -> Self {
+            Self {
+                name,
+                repo_path,
+                ssh_host,
+                passphrase_encrypted,
+                encryption: "none",
+            }
+        }
+    }
+
+    async fn insert_test_repo(pool: &sqlx::PgPool, repo: TestRepo<'_>) -> db::RepoRow {
+        db::insert_repo(
+            pool,
+            &InsertRepoParams {
+                name: repo.name,
+                repo_path: repo.repo_path,
+                ssh_user: "borg",
+                ssh_host: repo.ssh_host,
+                ssh_port: 22,
+                passphrase_encrypted: repo.passphrase_encrypted,
+                compression: "lz4",
+                encryption: repo.encryption,
+                owner_id: None,
+                sync_schedule: None,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn set_sync_schedule(pool: &sqlx::PgPool, repo_id: i64, cron: &str) {
+        sqlx::query!(
+            "UPDATE repos SET sync_schedule = $2 WHERE id = $1",
+            repo_id,
+            cron,
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// Runs one pass of `run_repo_sync` and waits for everything it started,
+    /// returning the tracker the pass claimed repositories in.
+    async fn run_repo_sync_and_wait(pool: &sqlx::PgPool, key: &[u8; 32]) -> RepoOpTracker {
+        let repo_op_tracker = RepoOpTracker::default();
+        let background_task_tracker = crate::background_tasks::BackgroundTaskTracker::default();
+        run_repo_sync(
+            pool,
+            key,
+            &UiBroadcast::new(),
+            &repo_op_tracker,
+            &RepoLock::default(),
+            &background_task_tracker,
+            &shared::task_registry::TaskRegistry::default(),
+        )
+        .await;
+        background_task_tracker
+            .assert_idle(Duration::from_secs(5))
+            .await;
+        repo_op_tracker
     }
 
     #[test]
@@ -2497,30 +2552,11 @@ esac
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn run_repo_sync_full_reimports_and_prunes_stale_archives(pool: sqlx::PgPool) {
-        let _borg_lock = borg_binary_lock().await;
-        let list_json: &str = concat!(
-            r#"{"archives":[{"name":"fresh-archive","hostname":"scheduler-test-host","#,
-            r#""start":"2026-06-05T10:00:00Z","end":"2026-06-05T10:05:00Z","#,
-            r#""duration":300.0,"stats":{"original_size":1000,"compressed_size":500,"#,
-            r#""deduplicated_size":250,"nfiles":2}}]}"#,
-        );
-        let info_repo_json = r#"{
-  "cache": {
-    "stats": {
-      "total_size": 1000,
-      "total_csize": 600,
-      "unique_csize": 500,
-      "total_chunks": 10,
-      "unique_chunks": 8
-    }
-  }
-}"#;
-
+        let _borg_lock = crate::borg::acquire_test_binary_gate().await;
+        let list_json = one_archive_listing("fresh-archive", "scheduler-test-host");
         let (_borg_dir, _borg_guard) =
-            install_fake_borg(list_json, list_json, info_repo_json).await;
+            install_sync_borg(&list_json, &list_json, POPULATED_REPO_INFO_JSON).await;
         let encryption_key = shared::crypto::derive_key(b"test-secret-key-for-scheduler").unwrap();
-        let passphrase_encrypted =
-            shared::crypto::encrypt_passphrase("test-pass", &encryption_key).unwrap();
         let agent = db::insert_agent(
             &pool,
             "scheduler-test-host",
@@ -2531,23 +2567,15 @@ esac
         )
         .await
         .unwrap();
-        let repo = db::insert_repo(
+        let repo = insert_test_repo(
             &pool,
-            &InsertRepoParams {
-                name: "scheduler-test-repo",
-                repo_path: "/backup/test",
-                ssh_user: "borg",
-                ssh_host: "storage.local",
-                ssh_port: 22,
-                passphrase_encrypted: &passphrase_encrypted,
-                compression: "lz4",
-                encryption: "repokey",
-                owner_id: None,
-                sync_schedule: None,
-            },
+            TestRepo::on_storage(
+                "scheduler-test-repo",
+                "/backup/test",
+                &encrypted_test_pass(&encryption_key),
+            ),
         )
-        .await
-        .unwrap();
+        .await;
 
         let stale_started_at = Timestamp::now().checked_sub(shared::time::days(1)).unwrap();
         let stale_finished_at = stale_started_at
@@ -2622,7 +2650,7 @@ esac
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn run_repo_sync_triggers_due_scheduled_sync_and_clears_repo_op(pool: sqlx::PgPool) {
-        let _borg_lock = borg_binary_lock().await;
+        let _borg_lock = crate::borg::acquire_test_binary_gate().await;
         let empty_list_json = r#"{"archives":[]}"#;
         let info_repo_json = r#"{
   "cache": {
@@ -2636,65 +2664,29 @@ esac
   }
 }"#;
         let (_borg_dir, _borg_guard) =
-            install_fake_borg(empty_list_json, empty_list_json, info_repo_json).await;
+            install_sync_borg(empty_list_json, empty_list_json, info_repo_json).await;
         let encryption_key =
             shared::crypto::derive_key(b"test-secret-key-for-scheduled-sync").unwrap();
-        let passphrase_encrypted =
-            shared::crypto::encrypt_passphrase("test-pass", &encryption_key).unwrap();
-        let repo = db::insert_repo(
+        let repo = insert_test_repo(
             &pool,
-            &InsertRepoParams {
-                name: "scheduled-sync-test-repo",
-                repo_path: "/backup/scheduled-sync-test",
-                ssh_user: "borg",
-                ssh_host: "storage.local",
-                ssh_port: 22,
-                passphrase_encrypted: &passphrase_encrypted,
-                compression: "lz4",
-                encryption: "repokey",
-                owner_id: None,
-                sync_schedule: None,
-            },
+            TestRepo::on_storage(
+                "scheduled-sync-test-repo",
+                "/backup/scheduled-sync-test",
+                &encrypted_test_pass(&encryption_key),
+            ),
         )
-        .await
-        .unwrap();
+        .await;
 
         // Every-minute cron with no prior sync (repo.last_synced_at is NULL) is
         // immediately due, so run_repo_sync must pick this repo up on this tick.
-        sqlx::query!(
-            "UPDATE repos SET sync_schedule = $2 WHERE id = $1",
-            repo.id,
-            "* * * * *",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        let ui_broadcast = UiBroadcast::new();
-        let repo_op_tracker = RepoOpTracker::default();
-        let repo_lock = RepoLock::default();
-        let background_task_tracker = crate::background_tasks::BackgroundTaskTracker::default();
-        let task_registry = shared::task_registry::TaskRegistry::default();
-
-        run_repo_sync(
-            &pool,
-            &encryption_key,
-            &ui_broadcast,
-            &repo_op_tracker,
-            &repo_lock,
-            &background_task_tracker,
-            &task_registry,
-        )
-        .await;
+        set_sync_schedule(&pool, repo.id, "* * * * *").await;
 
         // run_repo_sync only starts run_scheduled_repo_sync in the background. Its
         // background_task_tracker guard is now claimed synchronously before the spawn and held
         // for the whole task (including handle_scheduled_sync_success, which runs after
         // repo_op_tracker has already cleared), so assert_idle alone is sufficient to know
         // everything - not just repo_op_tracker's earlier-clearing entry - has finished.
-        background_task_tracker
-            .assert_idle(Duration::from_secs(5))
-            .await;
+        let repo_op_tracker = run_repo_sync_and_wait(&pool, &encryption_key).await;
         assert!(
             !repo_op_tracker.any_active().await,
             "repo_op_tracker should have cleared the scheduled sync's entry"
@@ -2719,56 +2711,22 @@ esac
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn run_repo_sync_leaves_a_repo_whose_next_sync_is_not_due(pool: sqlx::PgPool) {
-        let repo = db::insert_repo(
+        let repo = insert_test_repo(
             &pool,
-            &InsertRepoParams {
-                name: "not-due-test-repo",
-                repo_path: "/backup/not-due-test",
-                ssh_user: "borg",
-                ssh_host: "storage.local",
-                ssh_port: 22,
-                passphrase_encrypted: b"encrypted_data",
-                compression: "lz4",
-                encryption: "repokey",
-                owner_id: None,
-                sync_schedule: None,
-            },
+            TestRepo::on_storage(
+                "not-due-test-repo",
+                "/backup/not-due-test",
+                b"encrypted_data",
+            ),
         )
-        .await
-        .unwrap();
+        .await;
         // Once a year, on the first of January, and it synced a moment ago: the next
         // run is months away whatever day the test runs.
-        sqlx::query!(
-            "UPDATE repos SET sync_schedule = $2 WHERE id = $1",
-            repo.id,
-            "0 0 1 1 *",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        set_sync_schedule(&pool, repo.id, "0 0 1 1 *").await;
         db::update_repo_last_synced(&pool, repo.id).await.unwrap();
 
         let encryption_key = shared::crypto::derive_key(b"test-secret-key-for-not-due").unwrap();
-        let ui_broadcast = UiBroadcast::new();
-        let repo_op_tracker = RepoOpTracker::default();
-        let repo_lock = RepoLock::default();
-        let background_task_tracker = crate::background_tasks::BackgroundTaskTracker::default();
-        let task_registry = shared::task_registry::TaskRegistry::default();
-
-        run_repo_sync(
-            &pool,
-            &encryption_key,
-            &ui_broadcast,
-            &repo_op_tracker,
-            &repo_lock,
-            &background_task_tracker,
-            &task_registry,
-        )
-        .await;
-
-        background_task_tracker
-            .assert_idle(Duration::from_secs(5))
-            .await;
+        let repo_op_tracker = run_repo_sync_and_wait(&pool, &encryption_key).await;
         assert!(
             !repo_op_tracker.any_active().await,
             "a repo that is not due must not be claimed"
@@ -2782,77 +2740,25 @@ esac
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn run_repo_sync_records_archives_added_by_a_scheduled_sync(pool: sqlx::PgPool) {
-        let _borg_lock = borg_binary_lock().await;
-        let list_json: &str = concat!(
-            r#"{"archives":[{"name":"added-archive","hostname":"added-sync-host","#,
-            r#""start":"2026-06-05T10:00:00Z","end":"2026-06-05T10:05:00Z","#,
-            r#""duration":300.0,"stats":{"original_size":1000,"compressed_size":500,"#,
-            r#""deduplicated_size":250,"nfiles":2}}]}"#,
-        );
-        let info_repo_json = r#"{
-  "cache": {
-    "stats": {
-      "total_size": 1000,
-      "total_csize": 600,
-      "unique_csize": 500,
-      "total_chunks": 10,
-      "unique_chunks": 8
-    }
-  }
-}"#;
+        let _borg_lock = crate::borg::acquire_test_binary_gate().await;
+        let list_json = one_archive_listing("added-archive", "added-sync-host");
         let (_borg_dir, _borg_guard) =
-            install_fake_borg(list_json, list_json, info_repo_json).await;
+            install_sync_borg(&list_json, &list_json, POPULATED_REPO_INFO_JSON).await;
         let encryption_key = shared::crypto::derive_key(b"test-secret-key-for-added-sync").unwrap();
-        let passphrase_encrypted =
-            shared::crypto::encrypt_passphrase("test-pass", &encryption_key).unwrap();
         db::insert_agent(&pool, "added-sync-host", None, "hash", None, None)
             .await
             .unwrap();
-        let repo = db::insert_repo(
+        let repo = insert_test_repo(
             &pool,
-            &InsertRepoParams {
-                name: "added-sync-test-repo",
-                repo_path: "/backup/added-sync-test",
-                ssh_user: "borg",
-                ssh_host: "storage.local",
-                ssh_port: 22,
-                passphrase_encrypted: &passphrase_encrypted,
-                compression: "lz4",
-                encryption: "repokey",
-                owner_id: None,
-                sync_schedule: None,
-            },
-        )
-        .await
-        .unwrap();
-        sqlx::query!(
-            "UPDATE repos SET sync_schedule = $2 WHERE id = $1",
-            repo.id,
-            "* * * * *",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        let ui_broadcast = UiBroadcast::new();
-        let repo_op_tracker = RepoOpTracker::default();
-        let repo_lock = RepoLock::default();
-        let background_task_tracker = crate::background_tasks::BackgroundTaskTracker::default();
-        let task_registry = shared::task_registry::TaskRegistry::default();
-
-        run_repo_sync(
-            &pool,
-            &encryption_key,
-            &ui_broadcast,
-            &repo_op_tracker,
-            &repo_lock,
-            &background_task_tracker,
-            &task_registry,
+            TestRepo::on_storage(
+                "added-sync-test-repo",
+                "/backup/added-sync-test",
+                &encrypted_test_pass(&encryption_key),
+            ),
         )
         .await;
-        background_task_tracker
-            .assert_idle(Duration::from_secs(5))
-            .await;
+        set_sync_schedule(&pool, repo.id, "* * * * *").await;
+        run_repo_sync_and_wait(&pool, &encryption_key).await;
 
         let sync_events = sqlx::query_scalar!(
             "SELECT message FROM system_events WHERE event_type = $1",
@@ -2875,58 +2781,22 @@ esac
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn run_repo_sync_records_a_failed_scheduled_sync(pool: sqlx::PgPool) {
-        let _borg_lock = borg_binary_lock().await;
+        let _borg_lock = crate::borg::acquire_test_binary_gate().await;
         // Not JSON, so reading the archive list fails on the first attempt.
-        let (_borg_dir, _borg_guard) = install_fake_borg("not json", "not json", "not json").await;
+        let (_borg_dir, _borg_guard) = install_sync_borg("not json", "not json", "not json").await;
         let encryption_key =
             shared::crypto::derive_key(b"test-secret-key-for-failed-sync").unwrap();
-        let passphrase_encrypted =
-            shared::crypto::encrypt_passphrase("test-pass", &encryption_key).unwrap();
-        let repo = db::insert_repo(
+        let repo = insert_test_repo(
             &pool,
-            &InsertRepoParams {
-                name: "failed-sync-test-repo",
-                repo_path: "/backup/failed-sync-test",
-                ssh_user: "borg",
-                ssh_host: "storage.local",
-                ssh_port: 22,
-                passphrase_encrypted: &passphrase_encrypted,
-                compression: "lz4",
-                encryption: "repokey",
-                owner_id: None,
-                sync_schedule: None,
-            },
-        )
-        .await
-        .unwrap();
-        sqlx::query!(
-            "UPDATE repos SET sync_schedule = $2 WHERE id = $1",
-            repo.id,
-            "* * * * *",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        let ui_broadcast = UiBroadcast::new();
-        let repo_op_tracker = RepoOpTracker::default();
-        let repo_lock = RepoLock::default();
-        let background_task_tracker = crate::background_tasks::BackgroundTaskTracker::default();
-        let task_registry = shared::task_registry::TaskRegistry::default();
-
-        run_repo_sync(
-            &pool,
-            &encryption_key,
-            &ui_broadcast,
-            &repo_op_tracker,
-            &repo_lock,
-            &background_task_tracker,
-            &task_registry,
+            TestRepo::on_storage(
+                "failed-sync-test-repo",
+                "/backup/failed-sync-test",
+                &encrypted_test_pass(&encryption_key),
+            ),
         )
         .await;
-        background_task_tracker
-            .assert_idle(Duration::from_secs(5))
-            .await;
+        set_sync_schedule(&pool, repo.id, "* * * * *").await;
+        let repo_op_tracker = run_repo_sync_and_wait(&pool, &encryption_key).await;
         assert!(
             !repo_op_tracker.any_active().await,
             "repo_op_tracker should have cleared the failed sync's entry"
@@ -3008,25 +2878,15 @@ esac
     ) -> (db::RepoRow, db::ImportingGuard) {
         let encryption_key =
             shared::crypto::derive_key(b"test-secret-key-for-synced-repo").unwrap();
-        let passphrase_encrypted =
-            shared::crypto::encrypt_passphrase("test-pass", &encryption_key).unwrap();
-        let repo = db::insert_repo(
+        let repo = insert_test_repo(
             pool,
-            &InsertRepoParams {
+            TestRepo::on_storage(
                 name,
-                repo_path: &format!("/backup/{name}"),
-                ssh_user: "borg",
-                ssh_host: "storage.local",
-                ssh_port: 22,
-                passphrase_encrypted: &passphrase_encrypted,
-                compression: "lz4",
-                encryption: "repokey",
-                owner_id: None,
-                sync_schedule: None,
-            },
+                &format!("/backup/{name}"),
+                &encrypted_test_pass(&encryption_key),
+            ),
         )
-        .await
-        .unwrap();
+        .await;
         let importing_guard = db::ImportingGuard::acquire(
             pool,
             repo.id,
@@ -3105,76 +2965,158 @@ esac
     }
 
     async fn setup_due_schedule(pool: &sqlx::PgPool, key: &[u8; 32]) -> (i64, i64, i64) {
-        let passphrase_enc = shared::crypto::encrypt_passphrase("test-pass", key).unwrap();
         let agent = db::insert_agent(pool, TICK_TEST_HOSTNAME, None, "hash", None, None)
             .await
             .unwrap();
-        let repo = db::insert_repo(
-            pool,
-            &InsertRepoParams {
-                name: "tick-repo",
-                repo_path: "/backup/tick",
-                ssh_user: "borg",
-                ssh_host: "host.local",
-                ssh_port: 22,
-                passphrase_encrypted: &passphrase_enc,
-                compression: "lz4",
-                encryption: "none",
-                owner_id: None,
-                sync_schedule: None,
-            },
-        )
-        .await
-        .unwrap();
-        db::update_repo_ssh_host_key(pool, repo.id, "ssh-ed25519 AAAATICKTEST")
-            .await
-            .unwrap();
-        let schedule = db::insert_schedule(
+        let repo = insert_tick_repo(pool, key, "tick", "ssh-ed25519 AAAATICKTEST").await;
+        let schedule_id = insert_tick_schedule(
             pool,
             repo.id,
+            "tick-sched",
+            shared::types::OnFailure::Stop,
+            &[(agent.id, 0)],
+        )
+        .await;
+        make_due(pool, schedule_id).await;
+        (repo.id, schedule_id, agent.id)
+    }
+
+    /// An unencrypted repository named `{stem}-repo` at `/backup/{stem}` with a
+    /// pinned SSH host key, so a tick can assemble a config for it.
+    async fn insert_tick_repo(
+        pool: &sqlx::PgPool,
+        key: &[u8; 32],
+        stem: &str,
+        ssh_host_key: &str,
+    ) -> db::RepoRow {
+        let repo = insert_test_repo(
+            pool,
+            TestRepo::unencrypted(
+                &format!("{stem}-repo"),
+                &format!("/backup/{stem}"),
+                "host.local",
+                &encrypted_test_pass(key),
+            ),
+        )
+        .await;
+        db::update_repo_ssh_host_key(pool, repo.id, ssh_host_key)
+            .await
+            .unwrap();
+        repo
+    }
+
+    /// A backup schedule named `name` on `repo_id`, run nightly on `targets`.
+    async fn insert_tick_schedule(
+        pool: &sqlx::PgPool,
+        repo_id: i64,
+        name: &str,
+        on_failure: shared::types::OnFailure,
+        targets: &[(i64, i32)],
+    ) -> i64 {
+        let schedule = db::insert_schedule(
+            pool,
+            repo_id,
             &ScheduleParams {
-                wake_override: shared::types::ScheduleWakeOverride::HostDefault,
-                name: "tick-sched",
-                schedule_type: shared::types::ScheduleType::Backup,
-                cron_expression: "0 3 * * *",
-                enabled: true,
-                canary_enabled: false,
-                vm_snapshot_enabled: false,
-                database_backup_enabled: false,
-                fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-                lvm_snapshot_percent: 10,
-                files_mode: shared::types::ScheduleFilesMode::Host,
-                run_host_commands: true,
-                exclude_patterns_raw: "",
-                include_patterns_raw: "",
-                file_change_patterns_raw: "",
-                ignore_global_excludes: false,
-                keep_hourly: 24,
-                keep_daily: 7,
-                keep_weekly: 4,
-                keep_monthly: 6,
                 keep_yearly: 0,
-                compact_enabled: true,
-                rate_limit_kbps: None,
-                pre_backup_commands: &[],
-                post_backup_commands: &[],
-                hook_timeout_seconds: 60,
-                missed_backup_threshold: 3,
-                catch_up_min_lead_minutes: 120,
-                on_failure: shared::types::OnFailure::Stop,
+                on_failure,
+                ..ScheduleParams::for_test(name, "0 3 * * *")
             },
             None,
         )
         .await
         .unwrap();
-        db::insert_schedule_targets(pool, schedule.id, &[(agent.id, 0)])
+        db::insert_schedule_targets(pool, schedule.id, targets)
             .await
             .unwrap();
+        schedule.id
+    }
+
+    /// Records one failure of `schedule_id` against `agent_id` the way a tick
+    /// does, with the default auto-disable threshold.
+    async fn record_failure(
+        pool: &sqlx::PgPool,
+        schedule_id: i64,
+        agent_id: i64,
+        next: Timestamp,
+        agent_unreachable: bool,
+    ) -> db::ScheduleFailureOutcome {
+        db::record_schedule_failure(
+            pool,
+            schedule_id,
+            agent_id,
+            next,
+            MAX_CONSECUTIVE_FAILURES,
+            agent_unreachable,
+        )
+        .await
+        .unwrap()
+    }
+
+    /// Records `times` connectivity failures of `schedule_id` against
+    /// `agent_id`, each pushing the next run a day out.
+    async fn record_failures(pool: &sqlx::PgPool, schedule_id: i64, agent_id: i64, times: i32) {
+        for _ in 0..times {
+            let next = Timestamp::now().checked_add(shared::time::days(1)).unwrap();
+            record_failure(pool, schedule_id, agent_id, next, true).await;
+        }
+    }
+
+    /// Points `schedule_id` at `new_target` alone, the way an edit of its
+    /// targets does, telling the failure bookkeeping which agents it had before.
+    async fn retarget(pool: &sqlx::PgPool, schedule_id: i64, before: &[i64], new_target: i64) {
+        db::delete_schedule_targets(pool, schedule_id)
+            .await
+            .unwrap();
+        db::insert_schedule_targets(pool, schedule_id, &[(new_target, 0)])
+            .await
+            .unwrap();
+        db::reset_schedule_failure_tracking_if_target_dropped(
+            pool,
+            schedule_id,
+            before,
+            &[new_target],
+        )
+        .await
+        .unwrap();
+    }
+
+    /// Every schedule that is due right now.
+    async fn due_now(pool: &sqlx::PgPool) -> Vec<db::DueScheduleRow> {
+        db::list_due_schedules(pool, Timestamp::now())
+            .await
+            .unwrap()
+    }
+
+    /// The tick-test schedule with a second target, `sibling`, auto-disabled by
+    /// repeated connectivity failures of its first. Returns
+    /// `(schedule_id, causing_agent_id, sibling_agent_id)`.
+    async fn auto_disabled_by_the_first_of_two_targets(
+        pool: &sqlx::PgPool,
+        sibling: &str,
+    ) -> (i64, i64, i64) {
+        let (_, schedule_id, causing_agent_id) = setup_due_schedule(pool, &tick_test_key()).await;
+        let sibling_agent = db::insert_agent(pool, sibling, None, "hash", None, None)
+            .await
+            .unwrap();
+        db::insert_schedule_targets(pool, schedule_id, &[(sibling_agent.id, 1)])
+            .await
+            .unwrap();
+        record_failures(
+            pool,
+            schedule_id,
+            causing_agent_id,
+            MAX_CONSECUTIVE_FAILURES,
+        )
+        .await;
+        (schedule_id, causing_agent_id, sibling_agent.id)
+    }
+
+    /// Makes `schedule_id` due, as if its cron occurrence had arrived an hour ago.
+    async fn make_due(pool: &sqlx::PgPool, schedule_id: i64) {
         let past = Timestamp::now()
             .checked_sub(shared::time::hours(1))
             .unwrap();
-        db::set_next_run_at(pool, schedule.id, past).await.unwrap();
-        (repo.id, schedule.id, agent.id)
+        db::set_next_run_at(pool, schedule_id, past).await.unwrap();
     }
 
     async fn register_fake_agent(
@@ -3190,31 +3132,11 @@ esac
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn tick_with_nothing_due_returns_ok(pool: sqlx::PgPool) {
-        let key = tick_test_key();
-        let registry = AgentRegistry::new();
-        let tunnel = dummy_tunnel(pool.clone());
-        let bus = CompletionBus::new();
+        let fixture = TickFixture::new(&pool);
 
-        tick(&TickDeps {
-            pool: &pool,
-            registry: &registry,
-            encryption_key: &key,
-            tunnel_manager: &tunnel,
-            completion_bus: &bus,
-            repo_lock: &RepoLock::default(),
-            repo_op_tracker: &RepoOpTracker::default(),
-            ui_broadcast: &UiBroadcast::new(),
-            background_task_tracker: &crate::background_tasks::BackgroundTaskTracker::default(),
-            power_sessions: &crate::power::PowerSessionTracker::default(),
-            notification_service: &crate::test_support::test_notification_service(pool.clone()),
-            task_registry: &shared::task_registry::TaskRegistry::default(),
-        })
-        .await
-        .unwrap();
+        fixture.run(&pool).await;
 
-        let due = db::list_due_schedules(&pool, Timestamp::now())
-            .await
-            .unwrap();
+        let due = due_now(&pool).await;
         assert_eq!(
             due.len(),
             0,
@@ -3230,27 +3152,10 @@ esac
         let key = tick_test_key();
         let (repo_id, _, agent_id) = setup_due_schedule(&pool, &key).await;
 
-        let registry = AgentRegistry::new();
-        let mut rx = register_fake_agent(&registry, agent_id).await;
-        let tunnel = dummy_tunnel(pool.clone());
-        let bus = CompletionBus::new();
+        let fixture = TickFixture::new(&pool);
+        let mut rx = register_fake_agent(&fixture.registry, agent_id).await;
 
-        tick(&TickDeps {
-            pool: &pool,
-            registry: &registry,
-            encryption_key: &key,
-            tunnel_manager: &tunnel,
-            completion_bus: &bus,
-            repo_lock: &RepoLock::default(),
-            repo_op_tracker: &RepoOpTracker::default(),
-            ui_broadcast: &UiBroadcast::new(),
-            background_task_tracker: &crate::background_tasks::BackgroundTaskTracker::default(),
-            power_sessions: &crate::power::PowerSessionTracker::default(),
-            notification_service: &crate::test_support::test_notification_service(pool.clone()),
-            task_registry: &shared::task_registry::TaskRegistry::default(),
-        })
-        .await
-        .unwrap();
+        fixture.run(&pool).await;
 
         let first = rx
             .try_recv()
@@ -3282,27 +3187,10 @@ esac
         // Set global excludes raw text; tick must deliver the current value.
         db::set_global_excludes_raw(&pool, "*.tmp").await.unwrap();
 
-        let registry = AgentRegistry::new();
-        let mut rx = register_fake_agent(&registry, agent_id).await;
-        let tunnel = dummy_tunnel(pool.clone());
-        let bus = CompletionBus::new();
+        let fixture = TickFixture::new(&pool);
+        let mut rx = register_fake_agent(&fixture.registry, agent_id).await;
 
-        tick(&TickDeps {
-            pool: &pool,
-            registry: &registry,
-            encryption_key: &key,
-            tunnel_manager: &tunnel,
-            completion_bus: &bus,
-            repo_lock: &RepoLock::default(),
-            repo_op_tracker: &RepoOpTracker::default(),
-            ui_broadcast: &UiBroadcast::new(),
-            background_task_tracker: &crate::background_tasks::BackgroundTaskTracker::default(),
-            power_sessions: &crate::power::PowerSessionTracker::default(),
-            notification_service: &crate::test_support::test_notification_service(pool.clone()),
-            task_registry: &shared::task_registry::TaskRegistry::default(),
-        })
-        .await
-        .unwrap();
+        fixture.run(&pool).await;
 
         let msg = rx.try_recv().expect("expected ConfigUpdate");
         match msg {
@@ -3354,30 +3242,11 @@ esac
         let key = tick_test_key();
         let (_, schedule_id, _) = setup_due_schedule(&pool, &key).await;
 
-        let registry = AgentRegistry::new(); // no agent registered
-        let tunnel = dummy_tunnel(pool.clone());
-        let bus = CompletionBus::new();
+        let fixture = TickFixture::new(&pool); // no agent registered
 
-        tick(&TickDeps {
-            pool: &pool,
-            registry: &registry,
-            encryption_key: &key,
-            tunnel_manager: &tunnel,
-            completion_bus: &bus,
-            repo_lock: &RepoLock::default(),
-            repo_op_tracker: &RepoOpTracker::default(),
-            ui_broadcast: &UiBroadcast::new(),
-            background_task_tracker: &crate::background_tasks::BackgroundTaskTracker::default(),
-            power_sessions: &crate::power::PowerSessionTracker::default(),
-            notification_service: &crate::test_support::test_notification_service(pool.clone()),
-            task_registry: &shared::task_registry::TaskRegistry::default(),
-        })
-        .await
-        .unwrap();
+        fixture.run(&pool).await;
 
-        let due = db::list_due_schedules(&pool, Timestamp::now())
-            .await
-            .unwrap();
+        let due = due_now(&pool).await;
         assert!(
             !due.iter().any(|s| s.schedule_id == schedule_id),
             "schedule must back off to the next scheduled run, not stay due for the next tick"
@@ -3413,6 +3282,29 @@ esac
             mark_agent_intermittent(pool, agent_id).await;
         }
 
+        let channel_id = webhook_channel(pool, rules).await;
+
+        let fixture = TickFixture::new(pool); // no agent registered
+
+        fixture.run(pool).await;
+
+        let outstanding = fixture.outstanding_deliveries().await;
+        assert_eq!(
+            outstanding, 0,
+            "task_registry.shutdown must join the notification delivery task"
+        );
+
+        let deliveries = delivered_event_types(pool, channel_id).await;
+        OfflineMiss {
+            schedule_id,
+            agent_id,
+            deliveries,
+        }
+    }
+
+    /// A webhook channel that can never be delivered to, subscribed to each
+    /// of `rules`.
+    async fn webhook_channel(pool: &sqlx::PgPool, rules: &[&str]) -> i64 {
         let channel_id: i64 = sqlx::query_scalar!(
             "INSERT INTO notification_channels (name, channel_type, config, enabled) VALUES ($1, \
              'webhook', $2, true) RETURNING id",
@@ -3433,50 +3325,18 @@ esac
             .await
             .unwrap();
         }
+        channel_id
+    }
 
-        let registry = AgentRegistry::new(); // no agent registered
-        let tunnel = dummy_tunnel(pool.clone());
-        let bus = CompletionBus::new();
-        let notification_service = crate::test_support::test_notification_service(pool.clone());
-        let task_registry = shared::task_registry::TaskRegistry::default();
-
-        tick(&TickDeps {
-            pool,
-            registry: &registry,
-            encryption_key: &key,
-            tunnel_manager: &tunnel,
-            completion_bus: &bus,
-            repo_lock: &RepoLock::default(),
-            repo_op_tracker: &RepoOpTracker::default(),
-            ui_broadcast: &UiBroadcast::new(),
-            background_task_tracker: &crate::background_tasks::BackgroundTaskTracker::default(),
-            power_sessions: &crate::power::PowerSessionTracker::default(),
-            notification_service: &notification_service,
-            task_registry: &task_registry,
-        })
-        .await
-        .unwrap();
-
-        let outstanding = task_registry
-            .shutdown(std::time::Duration::from_secs(5))
-            .await;
-        assert_eq!(
-            outstanding, 0,
-            "task_registry.shutdown must join the notification delivery task"
-        );
-
-        let deliveries: Vec<String> = sqlx::query_scalar!(
+    /// The event types of every delivery to `channel_id`.
+    async fn delivered_event_types(pool: &sqlx::PgPool, channel_id: i64) -> Vec<String> {
+        sqlx::query_scalar!(
             "SELECT event_type FROM notification_deliveries WHERE channel_id = $1",
             channel_id,
         )
         .fetch_all(pool)
         .await
-        .unwrap();
-        OfflineMiss {
-            schedule_id,
-            agent_id,
-            deliveries,
-        }
+        .unwrap()
     }
 
     async fn system_event_count(pool: &sqlx::PgPool, event_type: &str) -> usize {
@@ -3567,12 +3427,7 @@ esac
 
     /// The occurrence the next tick will run, i.e. the `next_run_at` that came due.
     async fn due_occurrence(pool: &sqlx::PgPool) -> Timestamp {
-        db::list_due_schedules(pool, Timestamp::now())
-            .await
-            .unwrap()
-            .first()
-            .unwrap()
-            .due_at
+        due_now(pool).await.first().unwrap().due_at
     }
 
     /// Fetches a target's pending catch-up marker, for the tests below.
@@ -3654,6 +3509,27 @@ esac
                 task_registry: &self.task_registry,
             }
         }
+
+        /// Runs one `tick()` against `pool` with everything this fixture owns.
+        async fn run(&self, pool: &sqlx::PgPool) {
+            tick(&self.deps(pool)).await.unwrap();
+        }
+
+        /// Makes `schedule_id` due and ticks, `times` times over.
+        async fn miss_runs(&self, pool: &sqlx::PgPool, schedule_id: i64, times: i32) {
+            for _ in 0..times {
+                make_due(pool, schedule_id).await;
+                self.run(pool).await;
+            }
+        }
+
+        /// Waits for the notification deliveries the ticks started, returning
+        /// how many were still running when it gave up.
+        async fn outstanding_deliveries(&self) -> usize {
+            self.task_registry
+                .shutdown(std::time::Duration::from_secs(5))
+                .await
+        }
     }
 
     /// The occurrence an agent marked as not always online misses because it is
@@ -3697,10 +3573,7 @@ esac
 
         let mut last_due_at = None;
         for _ in 0..35 {
-            let past = Timestamp::now()
-                .checked_sub(shared::time::hours(1))
-                .unwrap();
-            db::set_next_run_at(&pool, schedule_id, past).await.unwrap();
+            make_due(&pool, schedule_id).await;
             last_due_at = Some(due_occurrence(&pool).await);
             tick(&fixture.deps(&pool)).await.unwrap();
         }
@@ -3751,29 +3624,12 @@ esac
             .await
             .unwrap();
 
-        let registry = AgentRegistry::new(); // no agent registered
-        let tunnel = dummy_tunnel(pool.clone());
-        let bus = CompletionBus::new();
-        let background_task_tracker = crate::background_tasks::BackgroundTaskTracker::default();
+        let fixture = TickFixture::new(&pool); // no agent registered
 
-        tick(&TickDeps {
-            pool: &pool,
-            registry: &registry,
-            encryption_key: &key,
-            tunnel_manager: &tunnel,
-            completion_bus: &bus,
-            repo_lock: &RepoLock::default(),
-            repo_op_tracker: &RepoOpTracker::default(),
-            ui_broadcast: &UiBroadcast::new(),
-            background_task_tracker: &background_task_tracker,
-            power_sessions: &crate::power::PowerSessionTracker::default(),
-            notification_service: &crate::test_support::test_notification_service(pool.clone()),
-            task_registry: &shared::task_registry::TaskRegistry::default(),
-        })
-        .await
-        .unwrap();
+        fixture.run(&pool).await;
         assert!(
-            background_task_tracker
+            fixture
+                .background_task_tracker
                 .wait_until_idle(std::time::Duration::from_secs(5))
                 .await,
             "the tick's background task must finish before asserting on its writes"
@@ -3820,32 +3676,15 @@ esac
             .await
             .unwrap();
 
-        let registry = AgentRegistry::new(); // no agent registered
-        let tunnel = dummy_tunnel(pool.clone());
-        let bus = CompletionBus::new();
-        let background_task_tracker = crate::background_tasks::BackgroundTaskTracker::default();
+        let fixture = TickFixture::new(&pool); // no agent registered
 
-        tick(&TickDeps {
-            pool: &pool,
-            registry: &registry,
-            encryption_key: &key,
-            tunnel_manager: &tunnel,
-            completion_bus: &bus,
-            repo_lock: &RepoLock::default(),
-            repo_op_tracker: &RepoOpTracker::default(),
-            ui_broadcast: &UiBroadcast::new(),
-            background_task_tracker: &background_task_tracker,
-            power_sessions: &crate::power::PowerSessionTracker::default(),
-            notification_service: &crate::test_support::test_notification_service(pool.clone()),
-            task_registry: &shared::task_registry::TaskRegistry::default(),
-        })
-        .await
-        .unwrap();
+        fixture.run(&pool).await;
         // tick() returns as soon as the *first* target has been attempted, and
         // that one is best-effort here, so the required target's failure is
         // still being written when it does.
         assert!(
-            background_task_tracker
+            fixture
+                .background_task_tracker
                 .wait_until_idle(std::time::Duration::from_secs(5))
                 .await,
             "the tick's background task must finish before asserting on its writes"
@@ -3877,30 +3716,11 @@ esac
         .await
         .unwrap();
 
-        let registry = AgentRegistry::new(); // no agent registered
-        let tunnel = dummy_tunnel(pool.clone());
-        let bus = CompletionBus::new();
+        let fixture = TickFixture::new(&pool); // no agent registered
 
-        tick(&TickDeps {
-            pool: &pool,
-            registry: &registry,
-            encryption_key: &key,
-            tunnel_manager: &tunnel,
-            completion_bus: &bus,
-            repo_lock: &RepoLock::default(),
-            repo_op_tracker: &RepoOpTracker::default(),
-            ui_broadcast: &UiBroadcast::new(),
-            background_task_tracker: &crate::background_tasks::BackgroundTaskTracker::default(),
-            power_sessions: &crate::power::PowerSessionTracker::default(),
-            notification_service: &crate::test_support::test_notification_service(pool.clone()),
-            task_registry: &shared::task_registry::TaskRegistry::default(),
-        })
-        .await
-        .unwrap();
+        fixture.run(&pool).await;
 
-        let due = db::list_due_schedules(&pool, Timestamp::now())
-            .await
-            .unwrap();
+        let due = due_now(&pool).await;
         assert!(
             !due.iter().any(|s| s.schedule_id == schedule_id),
             "an unevaluatable cron must still back off next_run_at, not stay due for the next \
@@ -3926,35 +3746,14 @@ esac
         let key = tick_test_key();
         let (_, schedule_id, _) = setup_due_schedule(&pool, &key).await;
 
-        let registry = AgentRegistry::new(); // no agent registered
-        let tunnel = dummy_tunnel(pool.clone());
-        let bus = CompletionBus::new();
-        let ui_broadcast = UiBroadcast::new();
-        let mut ui_rx = ui_broadcast.subscribe();
+        let fixture = TickFixture::new(&pool); // no agent registered
+        let mut ui_rx = fixture.ui_broadcast.subscribe();
 
         for attempt in 1..=MAX_CONSECUTIVE_FAILURES {
             // Simulate the missed run's cron occurrence having arrived again.
-            let past = Timestamp::now()
-                .checked_sub(shared::time::hours(1))
-                .unwrap();
-            db::set_next_run_at(&pool, schedule_id, past).await.unwrap();
+            make_due(&pool, schedule_id).await;
 
-            tick(&TickDeps {
-                pool: &pool,
-                registry: &registry,
-                encryption_key: &key,
-                tunnel_manager: &tunnel,
-                completion_bus: &bus,
-                repo_lock: &RepoLock::default(),
-                repo_op_tracker: &RepoOpTracker::default(),
-                ui_broadcast: &ui_broadcast,
-                background_task_tracker: &crate::background_tasks::BackgroundTaskTracker::default(),
-                power_sessions: &crate::power::PowerSessionTracker::default(),
-                notification_service: &crate::test_support::test_notification_service(pool.clone()),
-                task_registry: &shared::task_registry::TaskRegistry::default(),
-            })
-            .await
-            .unwrap();
+            fixture.run(&pool).await;
 
             let (consecutive_failures, enabled, auto_disabled) =
                 schedule_failure_state(&pool, schedule_id).await;
@@ -3968,9 +3767,7 @@ esac
             }
         }
 
-        let due = db::list_due_schedules(&pool, Timestamp::now())
-            .await
-            .unwrap();
+        let due = due_now(&pool).await;
         assert!(
             !due.iter().any(|s| s.schedule_id == schedule_id),
             "a disabled schedule must never be selected as due again"
@@ -4019,69 +3816,21 @@ esac
         let key = tick_test_key();
         let (_, schedule_id, _) = setup_due_schedule(&pool, &key).await;
 
-        let channel_id: i64 = sqlx::query_scalar!(
-            "INSERT INTO notification_channels (name, channel_type, config, enabled) VALUES ($1, \
-             'webhook', $2, true) RETURNING id",
-            "test-webhook",
-            serde_json::json!({ "url": "http://127.0.0.1:1/unreachable" }),
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        sqlx::query!(
-            "INSERT INTO notification_rules (channel_id, event_type, enabled) VALUES ($1, \
-             'schedule_auto_disabled', true)",
-            channel_id,
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        let channel_id = webhook_channel(&pool, &["schedule_auto_disabled"]).await;
 
-        let registry = AgentRegistry::new(); // no agent registered
-        let tunnel = dummy_tunnel(pool.clone());
-        let bus = CompletionBus::new();
-        let notification_service = crate::test_support::test_notification_service(pool.clone());
-        let task_registry = shared::task_registry::TaskRegistry::default();
+        let fixture = TickFixture::new(&pool); // no agent registered
 
-        for _ in 0..MAX_CONSECUTIVE_FAILURES {
-            let past = Timestamp::now()
-                .checked_sub(shared::time::hours(1))
-                .unwrap();
-            db::set_next_run_at(&pool, schedule_id, past).await.unwrap();
-
-            tick(&TickDeps {
-                pool: &pool,
-                registry: &registry,
-                encryption_key: &key,
-                tunnel_manager: &tunnel,
-                completion_bus: &bus,
-                repo_lock: &RepoLock::default(),
-                repo_op_tracker: &RepoOpTracker::default(),
-                ui_broadcast: &UiBroadcast::new(),
-                background_task_tracker: &crate::background_tasks::BackgroundTaskTracker::default(),
-                power_sessions: &crate::power::PowerSessionTracker::default(),
-                notification_service: &notification_service,
-                task_registry: &task_registry,
-            })
-            .await
-            .unwrap();
-        }
-
-        let outstanding = task_registry
-            .shutdown(std::time::Duration::from_secs(5))
+        fixture
+            .miss_runs(&pool, schedule_id, MAX_CONSECUTIVE_FAILURES)
             .await;
+
+        let outstanding = fixture.outstanding_deliveries().await;
         assert_eq!(
             outstanding, 0,
             "task_registry.shutdown must join the notification delivery task"
         );
 
-        let delivery_event_types: Vec<String> = sqlx::query_scalar!(
-            "SELECT event_type FROM notification_deliveries WHERE channel_id = $1",
-            channel_id,
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap();
+        let delivery_event_types = delivered_event_types(&pool, channel_id).await;
         assert_eq!(
             delivery_event_types,
             vec!["schedule_auto_disabled".to_owned()],
@@ -4104,69 +3853,25 @@ esac
         // always-online one would report each miss as a failure instead.
         mark_agent_intermittent(&pool, agent_id).await;
 
-        let channel_id: i64 = sqlx::query_scalar!(
-            "INSERT INTO notification_channels (name, channel_type, config, enabled) VALUES ($1, \
-             'webhook', $2, true) RETURNING id",
-            "test-webhook",
-            serde_json::json!({ "url": "http://127.0.0.1:1/unreachable" }),
+        let channel_id = webhook_channel(
+            &pool,
+            &["backup_skipped_agent_offline", "schedule_auto_disabled"],
         )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        sqlx::query!(
-            "INSERT INTO notification_rules (channel_id, event_type, enabled) VALUES ($1, \
-             'backup_skipped_agent_offline', true), ($1, 'schedule_auto_disabled', true)",
-            channel_id,
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        .await;
 
-        let registry = AgentRegistry::new(); // no agent registered
-        let tunnel = dummy_tunnel(pool.clone());
-        let bus = CompletionBus::new();
-        let notification_service = crate::test_support::test_notification_service(pool.clone());
-        let task_registry = shared::task_registry::TaskRegistry::default();
+        let fixture = TickFixture::new(&pool); // no agent registered
 
-        for _ in 0..MAX_CONSECUTIVE_FAILURES {
-            let past = Timestamp::now()
-                .checked_sub(shared::time::hours(1))
-                .unwrap();
-            db::set_next_run_at(&pool, schedule_id, past).await.unwrap();
-
-            tick(&TickDeps {
-                pool: &pool,
-                registry: &registry,
-                encryption_key: &key,
-                tunnel_manager: &tunnel,
-                completion_bus: &bus,
-                repo_lock: &RepoLock::default(),
-                repo_op_tracker: &RepoOpTracker::default(),
-                ui_broadcast: &UiBroadcast::new(),
-                background_task_tracker: &crate::background_tasks::BackgroundTaskTracker::default(),
-                power_sessions: &crate::power::PowerSessionTracker::default(),
-                notification_service: &notification_service,
-                task_registry: &task_registry,
-            })
-            .await
-            .unwrap();
-        }
-
-        let outstanding = task_registry
-            .shutdown(std::time::Duration::from_secs(5))
+        fixture
+            .miss_runs(&pool, schedule_id, MAX_CONSECUTIVE_FAILURES)
             .await;
+
+        let outstanding = fixture.outstanding_deliveries().await;
         assert_eq!(
             outstanding, 0,
             "task_registry.shutdown must join every notification delivery task"
         );
 
-        let mut delivery_event_types: Vec<String> = sqlx::query_scalar!(
-            "SELECT event_type FROM notification_deliveries WHERE channel_id = $1",
-            channel_id,
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap();
+        let mut delivery_event_types = delivered_event_types(&pool, channel_id).await;
         delivery_event_types.sort();
 
         let mut expected: Vec<String> =
@@ -4201,32 +3906,12 @@ esac
         .await
         .unwrap();
 
-        let registry = AgentRegistry::new(); // no agent registered
-        let tunnel = dummy_tunnel(pool.clone());
-        let bus = CompletionBus::new();
+        let fixture = TickFixture::new(&pool); // no agent registered
 
         for attempt in 1..=custom_threshold {
-            let past = Timestamp::now()
-                .checked_sub(shared::time::hours(1))
-                .unwrap();
-            db::set_next_run_at(&pool, schedule_id, past).await.unwrap();
+            make_due(&pool, schedule_id).await;
 
-            tick(&TickDeps {
-                pool: &pool,
-                registry: &registry,
-                encryption_key: &key,
-                tunnel_manager: &tunnel,
-                completion_bus: &bus,
-                repo_lock: &RepoLock::default(),
-                repo_op_tracker: &RepoOpTracker::default(),
-                ui_broadcast: &UiBroadcast::new(),
-                background_task_tracker: &crate::background_tasks::BackgroundTaskTracker::default(),
-                power_sessions: &crate::power::PowerSessionTracker::default(),
-                notification_service: &crate::test_support::test_notification_service(pool.clone()),
-                task_registry: &shared::task_registry::TaskRegistry::default(),
-            })
-            .await
-            .unwrap();
+            fixture.run(&pool).await;
 
             let (consecutive_failures, enabled, _) =
                 schedule_failure_state(&pool, schedule_id).await;
@@ -4266,25 +3951,13 @@ esac
         let next = Timestamp::now()
             .checked_add(shared::time::hours(1))
             .unwrap();
-        db::record_schedule_failure(
-            pool,
-            schedule_id,
-            agent_id,
-            next,
-            MAX_CONSECUTIVE_FAILURES,
-            true,
-        )
-        .await
-        .unwrap();
+        record_failure(pool, schedule_id, agent_id, next, true).await;
         let (consecutive_failures, enabled, _) = schedule_failure_state(pool, schedule_id).await;
         assert_eq!(consecutive_failures, 1);
         assert!(enabled, "a single failure must not disable the schedule");
 
         // Make the schedule due again for the recovering tick.
-        let past = Timestamp::now()
-            .checked_sub(shared::time::hours(1))
-            .unwrap();
-        db::set_next_run_at(pool, schedule_id, past).await.unwrap();
+        make_due(pool, schedule_id).await;
         (repo_id, schedule_id, agent_id)
     }
 
@@ -4297,28 +3970,10 @@ esac
         let key = tick_test_key();
         let (repo_id, schedule_id, agent_id) = due_schedule_with_one_miss(&pool, &key).await;
 
-        let registry = AgentRegistry::new();
-        let mut rx = register_fake_agent(&registry, agent_id).await;
-        let tunnel = dummy_tunnel(pool.clone());
-        let bus = CompletionBus::new();
-        let background_task_tracker = crate::background_tasks::BackgroundTaskTracker::default();
+        let fixture = TickFixture::new(&pool);
+        let mut rx = register_fake_agent(&fixture.registry, agent_id).await;
 
-        tick(&TickDeps {
-            pool: &pool,
-            registry: &registry,
-            encryption_key: &key,
-            tunnel_manager: &tunnel,
-            completion_bus: &bus,
-            repo_lock: &RepoLock::default(),
-            repo_op_tracker: &RepoOpTracker::default(),
-            ui_broadcast: &UiBroadcast::new(),
-            background_task_tracker: &background_task_tracker,
-            power_sessions: &crate::power::PowerSessionTracker::default(),
-            notification_service: &crate::test_support::test_notification_service(pool.clone()),
-            task_registry: &shared::task_registry::TaskRegistry::default(),
-        })
-        .await
-        .unwrap();
+        fixture.run(&pool).await;
 
         // `tick` returns once the first target has been attempted; its backup
         // is still waiting on the completion that is published below.
@@ -4339,13 +3994,14 @@ esac
         while let Ok(message) = rx.try_recv() {
             drop(message);
         }
-        bus.publish(completion_bus::OperationOutcome {
+        fixture.bus.publish(completion_bus::OperationOutcome {
             agent_id,
             repo_id,
             success: true,
         });
         assert!(
-            background_task_tracker
+            fixture
+                .background_task_tracker
                 .wait_until_idle(std::time::Duration::from_secs(5))
                 .await,
             "the tick's background task must finish"
@@ -4369,30 +4025,12 @@ esac
             .await
             .unwrap();
 
-        let registry = AgentRegistry::new();
-        let mut rx = register_fake_agent(&registry, agent_id).await;
-        // Connected as far as the registry can tell, but nothing is listening.
-        drop(register_fake_agent(&registry, broken.id).await);
-        let tunnel = dummy_tunnel(pool.clone());
-        let bus = CompletionBus::new();
-        let background_task_tracker = crate::background_tasks::BackgroundTaskTracker::default();
+        let fixture = TickFixture::new(&pool);
+        let mut rx = register_fake_agent(&fixture.registry, agent_id).await;
+        // Connected as far as the fixture.registry can tell, but nothing is listening.
+        drop(register_fake_agent(&fixture.registry, broken.id).await);
 
-        tick(&TickDeps {
-            pool: &pool,
-            registry: &registry,
-            encryption_key: &key,
-            tunnel_manager: &tunnel,
-            completion_bus: &bus,
-            repo_lock: &RepoLock::default(),
-            repo_op_tracker: &RepoOpTracker::default(),
-            ui_broadcast: &UiBroadcast::new(),
-            background_task_tracker: &background_task_tracker,
-            power_sessions: &crate::power::PowerSessionTracker::default(),
-            notification_service: &crate::test_support::test_notification_service(pool.clone()),
-            task_registry: &shared::task_registry::TaskRegistry::default(),
-        })
-        .await
-        .unwrap();
+        fixture.run(&pool).await;
 
         // The healthy target is dispatched first; finish its backup so the
         // tick moves on to the one that fails.
@@ -4406,13 +4044,14 @@ esac
                 other => drop(other),
             }
         }
-        bus.publish(completion_bus::OperationOutcome {
+        fixture.bus.publish(completion_bus::OperationOutcome {
             agent_id,
             repo_id,
             success: true,
         });
         assert!(
-            background_task_tracker
+            fixture
+                .background_task_tracker
                 .wait_until_idle(std::time::Duration::from_secs(10))
                 .await,
             "the tick's background task must finish"
@@ -4439,28 +4078,10 @@ esac
         let key = tick_test_key();
         let (repo_id, schedule_id, agent_id) = due_schedule_with_one_miss(&pool, &key).await;
 
-        let registry = AgentRegistry::new();
-        let mut rx = register_fake_agent(&registry, agent_id).await;
-        let tunnel = dummy_tunnel(pool.clone());
-        let bus = CompletionBus::new();
-        let background_task_tracker = crate::background_tasks::BackgroundTaskTracker::default();
+        let fixture = TickFixture::new(&pool);
+        let mut rx = register_fake_agent(&fixture.registry, agent_id).await;
 
-        tick(&TickDeps {
-            pool: &pool,
-            registry: &registry,
-            encryption_key: &key,
-            tunnel_manager: &tunnel,
-            completion_bus: &bus,
-            repo_lock: &RepoLock::default(),
-            repo_op_tracker: &RepoOpTracker::default(),
-            ui_broadcast: &UiBroadcast::new(),
-            background_task_tracker: &background_task_tracker,
-            power_sessions: &crate::power::PowerSessionTracker::default(),
-            notification_service: &crate::test_support::test_notification_service(pool.clone()),
-            task_registry: &shared::task_registry::TaskRegistry::default(),
-        })
-        .await
-        .unwrap();
+        fixture.run(&pool).await;
 
         let trigger = loop {
             match rx.recv().await.expect("expected messages for the target") {
@@ -4475,13 +4096,14 @@ esac
             ),
             "expected RunBackupNow, got: {trigger:?}"
         );
-        bus.publish(completion_bus::OperationOutcome {
+        fixture.bus.publish(completion_bus::OperationOutcome {
             agent_id,
             repo_id,
             success: true,
         });
         assert!(
-            background_task_tracker
+            fixture
+                .background_task_tracker
                 .wait_until_idle(std::time::Duration::from_secs(5))
                 .await,
             "the tick's background task must finish"
@@ -4507,39 +4129,20 @@ esac
     #[sqlx::test(migrations = "./migrations")]
     async fn tick_auto_disables_but_does_not_mark_unreachable_on_config_error(pool: sqlx::PgPool) {
         let key = tick_test_key();
-        let (_, schedule_id, _) = setup_due_schedule(&pool, &key).await;
-        let agent_id = db::get_agent_by_hostname(&pool, TICK_TEST_HOSTNAME, None)
-            .await
-            .unwrap()
-            .id;
+        let (_, schedule_id, agent_id) = setup_due_schedule(&pool, &key).await;
 
         // A different encryption key than the one the passphrase was encrypted with
         // makes config assembly fail deterministically every tick - simulating a
         // corrupted encrypted passphrase without touching the DB directly.
         let wrong_key = [7u8; 32];
-        let registry = AgentRegistry::new();
-        let tunnel = dummy_tunnel(pool.clone());
-        let bus = CompletionBus::new();
+        let fixture = TickFixture::new(&pool);
 
         for attempt in 1..=MAX_CONSECUTIVE_FAILURES {
-            let past = Timestamp::now()
-                .checked_sub(shared::time::hours(1))
-                .unwrap();
-            db::set_next_run_at(&pool, schedule_id, past).await.unwrap();
+            make_due(&pool, schedule_id).await;
 
             tick(&TickDeps {
-                pool: &pool,
-                registry: &registry,
                 encryption_key: &wrong_key,
-                tunnel_manager: &tunnel,
-                completion_bus: &bus,
-                repo_lock: &RepoLock::default(),
-                repo_op_tracker: &RepoOpTracker::default(),
-                ui_broadcast: &UiBroadcast::new(),
-                background_task_tracker: &crate::background_tasks::BackgroundTaskTracker::default(),
-                power_sessions: &crate::power::PowerSessionTracker::default(),
-                notification_service: &crate::test_support::test_notification_service(pool.clone()),
-                task_registry: &shared::task_registry::TaskRegistry::default(),
+                ..fixture.deps(&pool)
             })
             .await
             .unwrap();
@@ -4585,37 +4188,13 @@ esac
         pool: sqlx::PgPool,
     ) {
         let key = tick_test_key();
-        let (_, schedule_id, _) = setup_due_schedule(&pool, &key).await;
-        let agent_id = db::get_agent_by_hostname(&pool, TICK_TEST_HOSTNAME, None)
-            .await
-            .unwrap()
-            .id;
+        let (_, schedule_id, agent_id) = setup_due_schedule(&pool, &key).await;
         let next = Timestamp::now().checked_add(shared::time::days(1)).unwrap();
 
         // Two connectivity failures, then a config-error failure that crosses the
         // threshold and actually disables the schedule.
-        for _ in 0..MAX_CONSECUTIVE_FAILURES - 1 {
-            db::record_schedule_failure(
-                &pool,
-                schedule_id,
-                agent_id,
-                next,
-                MAX_CONSECUTIVE_FAILURES,
-                true,
-            )
-            .await
-            .unwrap();
-        }
-        let outcome = db::record_schedule_failure(
-            &pool,
-            schedule_id,
-            agent_id,
-            next,
-            MAX_CONSECUTIVE_FAILURES,
-            false,
-        )
-        .await
-        .unwrap();
+        record_failures(&pool, schedule_id, agent_id, MAX_CONSECUTIVE_FAILURES - 1).await;
+        let outcome = record_failure(&pool, schedule_id, agent_id, next, false).await;
         assert!(outcome.auto_disabled);
 
         let (_, enabled, auto_disabled) = schedule_failure_state(&pool, schedule_id).await;
@@ -4653,11 +4232,7 @@ esac
         pool: sqlx::PgPool,
     ) {
         let key = tick_test_key();
-        let (_, schedule_id, _) = setup_due_schedule(&pool, &key).await;
-        let agent_id = db::get_agent_by_hostname(&pool, TICK_TEST_HOSTNAME, None)
-            .await
-            .unwrap()
-            .id;
+        let (_, schedule_id, agent_id) = setup_due_schedule(&pool, &key).await;
         let next = Timestamp::now().checked_add(shared::time::days(1)).unwrap();
 
         // Simulates a concurrent human/quota disable landing between this schedule
@@ -4672,16 +4247,7 @@ esac
         .await
         .unwrap();
 
-        let outcome = db::record_schedule_failure(
-            &pool,
-            schedule_id,
-            agent_id,
-            next,
-            MAX_CONSECUTIVE_FAILURES,
-            true,
-        )
-        .await
-        .unwrap();
+        let outcome = record_failure(&pool, schedule_id, agent_id, next, true).await;
         assert_eq!(outcome.consecutive_failures, 1);
         assert!(
             !outcome.auto_disabled,
@@ -4701,45 +4267,14 @@ esac
         pool: sqlx::PgPool,
     ) {
         let key = tick_test_key();
-        let (_, schedule_id, _) = setup_due_schedule(&pool, &key).await;
-        let agent_id = db::get_agent_by_hostname(&pool, TICK_TEST_HOSTNAME, None)
-            .await
-            .unwrap()
-            .id;
+        let (_, schedule_id, agent_id) = setup_due_schedule(&pool, &key).await;
         let next = Timestamp::now().checked_add(shared::time::days(1)).unwrap();
 
         // Connectivity failure, then a config-error failure, then a connectivity
         // failure again that crosses the threshold and disables the schedule.
-        db::record_schedule_failure(
-            &pool,
-            schedule_id,
-            agent_id,
-            next,
-            MAX_CONSECUTIVE_FAILURES,
-            true,
-        )
-        .await
-        .unwrap();
-        db::record_schedule_failure(
-            &pool,
-            schedule_id,
-            agent_id,
-            next,
-            MAX_CONSECUTIVE_FAILURES,
-            false,
-        )
-        .await
-        .unwrap();
-        let outcome = db::record_schedule_failure(
-            &pool,
-            schedule_id,
-            agent_id,
-            next,
-            MAX_CONSECUTIVE_FAILURES,
-            true,
-        )
-        .await
-        .unwrap();
+        record_failure(&pool, schedule_id, agent_id, next, true).await;
+        record_failure(&pool, schedule_id, agent_id, next, false).await;
+        let outcome = record_failure(&pool, schedule_id, agent_id, next, true).await;
         assert!(outcome.auto_disabled);
         assert!(
             !outcome.auto_disabled_agent_unreachable,
@@ -4784,32 +4319,15 @@ esac
         let key = tick_test_key();
         let (_, schedule_id, _) = setup_due_schedule(&pool, &key).await;
         let wrong_key = [7u8; 32];
-        let registry = AgentRegistry::new(); // no agent registered - every tick is a
-        // connectivity failure once the key is
-        // correct again
-        let tunnel = dummy_tunnel(pool.clone());
-        let bus = CompletionBus::new();
-        let ui_broadcast = UiBroadcast::new();
-
-        let past = Timestamp::now()
-            .checked_sub(shared::time::hours(1))
-            .unwrap();
+        // No agent registered - every tick is a connectivity failure once the key is
+        // correct again.
+        let fixture = TickFixture::new(&pool);
 
         // Tick 1: config error (wrong key) - marks the streak impure.
-        db::set_next_run_at(&pool, schedule_id, past).await.unwrap();
+        make_due(&pool, schedule_id).await;
         tick(&TickDeps {
-            pool: &pool,
-            registry: &registry,
             encryption_key: &wrong_key,
-            tunnel_manager: &tunnel,
-            completion_bus: &bus,
-            repo_lock: &RepoLock::default(),
-            repo_op_tracker: &RepoOpTracker::default(),
-            ui_broadcast: &ui_broadcast,
-            background_task_tracker: &crate::background_tasks::BackgroundTaskTracker::default(),
-            power_sessions: &crate::power::PowerSessionTracker::default(),
-            notification_service: &crate::test_support::test_notification_service(pool.clone()),
-            task_registry: &shared::task_registry::TaskRegistry::default(),
+            ..fixture.deps(&pool)
         })
         .await
         .unwrap();
@@ -4817,23 +4335,8 @@ esac
         // Ticks 2 and 3: connectivity failures (correct key, no agent connected) -
         // tick 3 crosses MAX_CONSECUTIVE_FAILURES and disables the schedule.
         for _ in 2..=MAX_CONSECUTIVE_FAILURES {
-            db::set_next_run_at(&pool, schedule_id, past).await.unwrap();
-            tick(&TickDeps {
-                pool: &pool,
-                registry: &registry,
-                encryption_key: &key,
-                tunnel_manager: &tunnel,
-                completion_bus: &bus,
-                repo_lock: &RepoLock::default(),
-                repo_op_tracker: &RepoOpTracker::default(),
-                ui_broadcast: &ui_broadcast,
-                background_task_tracker: &crate::background_tasks::BackgroundTaskTracker::default(),
-                power_sessions: &crate::power::PowerSessionTracker::default(),
-                notification_service: &crate::test_support::test_notification_service(pool.clone()),
-                task_registry: &shared::task_registry::TaskRegistry::default(),
-            })
-            .await
-            .unwrap();
+            make_due(&pool, schedule_id).await;
+            fixture.run(&pool).await;
         }
 
         let (consecutive_failures, enabled, auto_disabled) =
@@ -4879,29 +4382,13 @@ esac
     #[sqlx::test(migrations = "./migrations")]
     async fn retargeting_clears_auto_disable_bookkeeping_for_the_dropped_agent(pool: sqlx::PgPool) {
         let key = tick_test_key();
-        let (_, schedule_id, _) = setup_due_schedule(&pool, &key).await;
-        let old_agent_id = db::get_agent_by_hostname(&pool, TICK_TEST_HOSTNAME, None)
-            .await
-            .unwrap()
-            .id;
+        let (_, schedule_id, old_agent_id) = setup_due_schedule(&pool, &key).await;
         let new_agent =
             db::insert_agent(&pool, "retarget-test-new-agent", None, "hash", None, None)
                 .await
                 .unwrap();
-        let next = Timestamp::now().checked_add(shared::time::days(1)).unwrap();
 
-        for _ in 0..MAX_CONSECUTIVE_FAILURES {
-            db::record_schedule_failure(
-                &pool,
-                schedule_id,
-                old_agent_id,
-                next,
-                MAX_CONSECUTIVE_FAILURES,
-                true,
-            )
-            .await
-            .unwrap();
-        }
+        record_failures(&pool, schedule_id, old_agent_id, MAX_CONSECUTIVE_FAILURES).await;
         let (_, enabled, auto_disabled) = schedule_failure_state(&pool, schedule_id).await;
         assert!(
             !enabled && auto_disabled,
@@ -4909,20 +4396,7 @@ esac
         );
 
         // Retarget the schedule away from the broken agent, the realistic remediation.
-        db::delete_schedule_targets(&pool, schedule_id)
-            .await
-            .unwrap();
-        db::insert_schedule_targets(&pool, schedule_id, &[(new_agent.id, 0)])
-            .await
-            .unwrap();
-        db::reset_schedule_failure_tracking_if_target_dropped(
-            &pool,
-            schedule_id,
-            &[old_agent_id],
-            &[new_agent.id],
-        )
-        .await
-        .unwrap();
+        retarget(&pool, schedule_id, &[old_agent_id], new_agent.id).await;
 
         let (consecutive_failures, still_enabled, auto_disabled) =
             schedule_failure_state(&pool, schedule_id).await;
@@ -4954,11 +4428,7 @@ esac
         pool: sqlx::PgPool,
     ) {
         let key = tick_test_key();
-        let (_, schedule_id, _) = setup_due_schedule(&pool, &key).await;
-        let old_agent_id = db::get_agent_by_hostname(&pool, TICK_TEST_HOSTNAME, None)
-            .await
-            .unwrap()
-            .id;
+        let (_, schedule_id, old_agent_id) = setup_due_schedule(&pool, &key).await;
         let new_agent = db::insert_agent(
             &pool,
             "retarget-partial-new-agent",
@@ -4969,40 +4439,21 @@ esac
         )
         .await
         .unwrap();
-        let next = Timestamp::now().checked_add(shared::time::days(1)).unwrap();
 
         // One failure short of the threshold - still enabled, not yet auto-disabled.
-        for _ in 0..MAX_CONSECUTIVE_FAILURES - 1 {
-            db::record_schedule_failure(
-                &pool,
-                schedule_id,
-                old_agent_id,
-                next,
-                MAX_CONSECUTIVE_FAILURES,
-                true,
-            )
-            .await
-            .unwrap();
-        }
+        record_failures(
+            &pool,
+            schedule_id,
+            old_agent_id,
+            MAX_CONSECUTIVE_FAILURES - 1,
+        )
+        .await;
         let (consecutive_failures, enabled, auto_disabled) =
             schedule_failure_state(&pool, schedule_id).await;
         assert_eq!(consecutive_failures, MAX_CONSECUTIVE_FAILURES - 1);
         assert!(enabled && !auto_disabled, "must not be disabled yet");
 
-        db::delete_schedule_targets(&pool, schedule_id)
-            .await
-            .unwrap();
-        db::insert_schedule_targets(&pool, schedule_id, &[(new_agent.id, 0)])
-            .await
-            .unwrap();
-        db::reset_schedule_failure_tracking_if_target_dropped(
-            &pool,
-            schedule_id,
-            &[old_agent_id],
-            &[new_agent.id],
-        )
-        .await
-        .unwrap();
+        retarget(&pool, schedule_id, &[old_agent_id], new_agent.id).await;
 
         let (consecutive_failures, enabled, _) = schedule_failure_state(&pool, schedule_id).await;
         assert_eq!(
@@ -5021,11 +4472,7 @@ esac
     #[sqlx::test(migrations = "./migrations")]
     async fn retargeting_does_not_clear_a_config_error_failure_streak(pool: sqlx::PgPool) {
         let key = tick_test_key();
-        let (_, schedule_id, _) = setup_due_schedule(&pool, &key).await;
-        let old_agent_id = db::get_agent_by_hostname(&pool, TICK_TEST_HOSTNAME, None)
-            .await
-            .unwrap()
-            .id;
+        let (_, schedule_id, old_agent_id) = setup_due_schedule(&pool, &key).await;
         let new_agent =
             db::insert_agent(&pool, "retarget-config-new-agent", None, "hash", None, None)
                 .await
@@ -5033,35 +4480,13 @@ esac
         let next = Timestamp::now().checked_add(shared::time::days(1)).unwrap();
 
         // A config/data failure taints the streak's purity, one short of the threshold.
-        db::record_schedule_failure(
-            &pool,
-            schedule_id,
-            old_agent_id,
-            next,
-            MAX_CONSECUTIVE_FAILURES,
-            false,
-        )
-        .await
-        .unwrap();
+        record_failure(&pool, schedule_id, old_agent_id, next, false).await;
         let (consecutive_failures, enabled, auto_disabled) =
             schedule_failure_state(&pool, schedule_id).await;
         assert_eq!(consecutive_failures, 1);
         assert!(enabled && !auto_disabled);
 
-        db::delete_schedule_targets(&pool, schedule_id)
-            .await
-            .unwrap();
-        db::insert_schedule_targets(&pool, schedule_id, &[(new_agent.id, 0)])
-            .await
-            .unwrap();
-        db::reset_schedule_failure_tracking_if_target_dropped(
-            &pool,
-            schedule_id,
-            &[old_agent_id],
-            &[new_agent.id],
-        )
-        .await
-        .unwrap();
+        retarget(&pool, schedule_id, &[old_agent_id], new_agent.id).await;
 
         let (consecutive_failures, enabled, _) = schedule_failure_state(&pool, schedule_id).await;
         assert_eq!(
@@ -5080,50 +4505,19 @@ esac
     async fn retargeting_a_multi_target_schedule_does_not_reset_if_causing_agent_still_targeted(
         pool: sqlx::PgPool,
     ) {
-        let key = tick_test_key();
-        let (_, schedule_id, _) = setup_due_schedule(&pool, &key).await;
-        let causing_agent_id = db::get_agent_by_hostname(&pool, TICK_TEST_HOSTNAME, None)
-            .await
-            .unwrap()
-            .id;
-        let sibling_agent = db::insert_agent(&pool, "multi-drop-sibling", None, "hash", None, None)
-            .await
-            .unwrap();
-        db::insert_schedule_targets(&pool, schedule_id, &[(sibling_agent.id, 1)])
-            .await
-            .unwrap();
-        let next = Timestamp::now().checked_add(shared::time::days(1)).unwrap();
-
-        for _ in 0..MAX_CONSECUTIVE_FAILURES {
-            db::record_schedule_failure(
-                &pool,
-                schedule_id,
-                causing_agent_id,
-                next,
-                MAX_CONSECUTIVE_FAILURES,
-                true,
-            )
-            .await
-            .unwrap();
-        }
+        let (schedule_id, causing_agent_id, sibling_agent_id) =
+            auto_disabled_by_the_first_of_two_targets(&pool, "multi-drop-sibling").await;
         let (_, enabled, auto_disabled) = schedule_failure_state(&pool, schedule_id).await;
         assert!(!enabled && auto_disabled, "setup must auto-disable it");
 
         // Drop only the unrelated sibling; the causing agent stays a target.
-        db::delete_schedule_targets(&pool, schedule_id)
-            .await
-            .unwrap();
-        db::insert_schedule_targets(&pool, schedule_id, &[(causing_agent_id, 0)])
-            .await
-            .unwrap();
-        db::reset_schedule_failure_tracking_if_target_dropped(
+        retarget(
             &pool,
             schedule_id,
-            &[causing_agent_id, sibling_agent.id],
-            &[causing_agent_id],
+            &[causing_agent_id, sibling_agent_id],
+            causing_agent_id,
         )
-        .await
-        .unwrap();
+        .await;
 
         let (consecutive_failures, enabled, auto_disabled) =
             schedule_failure_state(&pool, schedule_id).await;
@@ -5143,50 +4537,19 @@ esac
     async fn retargeting_a_multi_target_schedule_resets_when_the_causing_agent_is_dropped(
         pool: sqlx::PgPool,
     ) {
-        let key = tick_test_key();
-        let (_, schedule_id, _) = setup_due_schedule(&pool, &key).await;
-        let causing_agent_id = db::get_agent_by_hostname(&pool, TICK_TEST_HOSTNAME, None)
-            .await
-            .unwrap()
-            .id;
-        let sibling_agent = db::insert_agent(&pool, "multi-drop-causing", None, "hash", None, None)
-            .await
-            .unwrap();
-        db::insert_schedule_targets(&pool, schedule_id, &[(sibling_agent.id, 1)])
-            .await
-            .unwrap();
-        let next = Timestamp::now().checked_add(shared::time::days(1)).unwrap();
-
-        for _ in 0..MAX_CONSECUTIVE_FAILURES {
-            db::record_schedule_failure(
-                &pool,
-                schedule_id,
-                causing_agent_id,
-                next,
-                MAX_CONSECUTIVE_FAILURES,
-                true,
-            )
-            .await
-            .unwrap();
-        }
+        let (schedule_id, causing_agent_id, sibling_agent_id) =
+            auto_disabled_by_the_first_of_two_targets(&pool, "multi-drop-causing").await;
         let (_, enabled, auto_disabled) = schedule_failure_state(&pool, schedule_id).await;
         assert!(!enabled && auto_disabled, "setup must auto-disable it");
 
         // Drop the causing agent; the unrelated sibling stays a target.
-        db::delete_schedule_targets(&pool, schedule_id)
-            .await
-            .unwrap();
-        db::insert_schedule_targets(&pool, schedule_id, &[(sibling_agent.id, 0)])
-            .await
-            .unwrap();
-        db::reset_schedule_failure_tracking_if_target_dropped(
+        retarget(
             &pool,
             schedule_id,
-            &[causing_agent_id, sibling_agent.id],
-            &[sibling_agent.id],
+            &[causing_agent_id, sibling_agent_id],
+            sibling_agent_id,
         )
-        .await
-        .unwrap();
+        .await;
 
         let (consecutive_failures, still_enabled, auto_disabled) =
             schedule_failure_state(&pool, schedule_id).await;
@@ -5208,25 +4571,15 @@ esac
     #[sqlx::test(migrations = "./migrations")]
     async fn reconnect_reenables_only_auto_disabled_schedules(pool: sqlx::PgPool) {
         let key = tick_test_key();
-        let (_, auto_disabled_schedule_id, _) = setup_due_schedule(&pool, &key).await;
-        let agent_id = db::get_agent_by_hostname(&pool, TICK_TEST_HOSTNAME, None)
-            .await
-            .unwrap()
-            .id;
+        let (_, auto_disabled_schedule_id, agent_id) = setup_due_schedule(&pool, &key).await;
 
-        for _ in 0..MAX_CONSECUTIVE_FAILURES {
-            let next = Timestamp::now().checked_add(shared::time::days(1)).unwrap();
-            db::record_schedule_failure(
-                &pool,
-                auto_disabled_schedule_id,
-                agent_id,
-                next,
-                MAX_CONSECUTIVE_FAILURES,
-                true,
-            )
-            .await
-            .unwrap();
-        }
+        record_failures(
+            &pool,
+            auto_disabled_schedule_id,
+            agent_id,
+            MAX_CONSECUTIVE_FAILURES,
+        )
+        .await;
         let (_, enabled, auto_disabled) =
             schedule_failure_state(&pool, auto_disabled_schedule_id).await;
         assert!(!enabled && auto_disabled, "setup must have disabled it");
@@ -5241,35 +4594,9 @@ esac
                 .repo_id
                 .unwrap(),
             &ScheduleParams {
-                wake_override: shared::types::ScheduleWakeOverride::HostDefault,
-                name: "human-disabled-sched",
-                schedule_type: shared::types::ScheduleType::Backup,
-                cron_expression: "0 3 * * *",
                 enabled: false,
-                canary_enabled: false,
-                vm_snapshot_enabled: false,
-                database_backup_enabled: false,
-                fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-                lvm_snapshot_percent: 10,
-                files_mode: shared::types::ScheduleFilesMode::Host,
-                run_host_commands: true,
-                exclude_patterns_raw: "",
-                include_patterns_raw: "",
-                file_change_patterns_raw: "",
-                ignore_global_excludes: false,
-                keep_hourly: 24,
-                keep_daily: 7,
-                keep_weekly: 4,
-                keep_monthly: 6,
                 keep_yearly: 0,
-                compact_enabled: true,
-                rate_limit_kbps: None,
-                pre_backup_commands: &[],
-                post_backup_commands: &[],
-                hook_timeout_seconds: 60,
-                missed_backup_threshold: 3,
-                catch_up_min_lead_minutes: 120,
-                on_failure: shared::types::OnFailure::Stop,
+                ..ScheduleParams::for_test("human-disabled-sched", "0 3 * * *")
             },
             None,
         )
@@ -5309,25 +4636,9 @@ esac
     #[sqlx::test(migrations = "./migrations")]
     async fn set_schedule_enabled_clears_stale_auto_disabled_flag(pool: sqlx::PgPool) {
         let key = tick_test_key();
-        let (_, schedule_id, _) = setup_due_schedule(&pool, &key).await;
-        let agent_id = db::get_agent_by_hostname(&pool, TICK_TEST_HOSTNAME, None)
-            .await
-            .unwrap()
-            .id;
+        let (_, schedule_id, agent_id) = setup_due_schedule(&pool, &key).await;
 
-        for _ in 0..MAX_CONSECUTIVE_FAILURES {
-            let next = Timestamp::now().checked_add(shared::time::days(1)).unwrap();
-            db::record_schedule_failure(
-                &pool,
-                schedule_id,
-                agent_id,
-                next,
-                MAX_CONSECUTIVE_FAILURES,
-                true,
-            )
-            .await
-            .unwrap();
-        }
+        record_failures(&pool, schedule_id, agent_id, MAX_CONSECUTIVE_FAILURES).await;
         let (_, enabled, auto_disabled) = schedule_failure_state(&pool, schedule_id).await;
         assert!(
             !enabled && auto_disabled,
@@ -5377,7 +4688,6 @@ esac
         pool: sqlx::PgPool,
     ) {
         let key = tick_test_key();
-        let passphrase_enc = shared::crypto::encrypt_passphrase("test-pass", &key).unwrap();
         let unreachable_agent =
             db::insert_agent(&pool, "continue-test-unreachable", None, "hash", None, None)
                 .await
@@ -5386,104 +4696,28 @@ esac
             db::insert_agent(&pool, "continue-test-reachable", None, "hash", None, None)
                 .await
                 .unwrap();
-        let repo = db::insert_repo(
-            &pool,
-            &InsertRepoParams {
-                name: "continue-test-repo",
-                repo_path: "/backup/continue-test",
-                ssh_user: "borg",
-                ssh_host: "host.local",
-                ssh_port: 22,
-                passphrase_encrypted: &passphrase_enc,
-                compression: "lz4",
-                encryption: "none",
-                owner_id: None,
-                sync_schedule: None,
-            },
-        )
-        .await
-        .unwrap();
-        db::update_repo_ssh_host_key(&pool, repo.id, "ssh-ed25519 AAAACONTINUETEST")
-            .await
-            .unwrap();
-        let schedule = db::insert_schedule(
+        let repo =
+            insert_tick_repo(&pool, &key, "continue-test", "ssh-ed25519 AAAACONTINUETEST").await;
+        let schedule_id = insert_tick_schedule(
             &pool,
             repo.id,
-            &ScheduleParams {
-                wake_override: shared::types::ScheduleWakeOverride::HostDefault,
-                name: "continue-test-sched",
-                schedule_type: shared::types::ScheduleType::Backup,
-                cron_expression: "0 3 * * *",
-                enabled: true,
-                canary_enabled: false,
-                vm_snapshot_enabled: false,
-                database_backup_enabled: false,
-                fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-                lvm_snapshot_percent: 10,
-                files_mode: shared::types::ScheduleFilesMode::Host,
-                run_host_commands: true,
-                exclude_patterns_raw: "",
-                include_patterns_raw: "",
-                file_change_patterns_raw: "",
-                ignore_global_excludes: false,
-                keep_hourly: 24,
-                keep_daily: 7,
-                keep_weekly: 4,
-                keep_monthly: 6,
-                keep_yearly: 0,
-                compact_enabled: true,
-                rate_limit_kbps: None,
-                pre_backup_commands: &[],
-                post_backup_commands: &[],
-                hook_timeout_seconds: 60,
-                missed_backup_threshold: 3,
-                catch_up_min_lead_minutes: 120,
-                on_failure: shared::types::OnFailure::Continue,
-            },
-            None,
-        )
-        .await
-        .unwrap();
-        let schedule_id = schedule.id;
-        db::insert_schedule_targets(
-            &pool,
-            schedule_id,
+            "continue-test-sched",
+            shared::types::OnFailure::Continue,
             &[(unreachable_agent.id, 0), (reachable_agent.id, 1)],
         )
-        .await
-        .unwrap();
+        .await;
 
-        let registry = AgentRegistry::new();
+        let fixture = TickFixture::new(&pool);
         let (tx, mut rx) = mpsc::channel(32);
-        registry
+        fixture
+            .registry
             .register(reachable_agent.id, tx, false, None, None)
             .await;
-        let tunnel = dummy_tunnel(pool.clone());
-        let bus = CompletionBus::new();
-        let background_task_tracker = crate::background_tasks::BackgroundTaskTracker::default();
 
         for attempt in 1..=MAX_CONSECUTIVE_FAILURES {
-            let past = Timestamp::now()
-                .checked_sub(shared::time::hours(1))
-                .unwrap();
-            db::set_next_run_at(&pool, schedule_id, past).await.unwrap();
+            make_due(&pool, schedule_id).await;
 
-            tick(&TickDeps {
-                pool: &pool,
-                registry: &registry,
-                encryption_key: &key,
-                tunnel_manager: &tunnel,
-                completion_bus: &bus,
-                repo_lock: &RepoLock::default(),
-                repo_op_tracker: &RepoOpTracker::default(),
-                ui_broadcast: &UiBroadcast::new(),
-                background_task_tracker: &background_task_tracker,
-                power_sessions: &crate::power::PowerSessionTracker::default(),
-                notification_service: &crate::test_support::test_notification_service(pool.clone()),
-                task_registry: &shared::task_registry::TaskRegistry::default(),
-            })
-            .await
-            .unwrap();
+            fixture.run(&pool).await;
 
             // tick() only waits for the first target (the unreachable one, which is
             // what lets the assertions below run right after it returns) - the
@@ -5510,13 +4744,14 @@ esac
                 ),
                 "expected RunBackupNow for the reachable target, got: {trigger:?}"
             );
-            bus.publish(completion_bus::OperationOutcome {
+            fixture.bus.publish(completion_bus::OperationOutcome {
                 agent_id: reachable_agent.id,
                 repo_id: repo.id,
                 success: true,
             });
             assert!(
-                background_task_tracker
+                fixture
+                    .background_task_tracker
                     .wait_until_idle(std::time::Duration::from_secs(5))
                     .await,
                 "the tick's background task must finish before the next iteration"
@@ -5551,7 +4786,6 @@ esac
     #[sqlx::test(migrations = "./migrations")]
     async fn reconnect_only_reenables_for_the_agent_that_caused_the_disable(pool: sqlx::PgPool) {
         let key = tick_test_key();
-        let passphrase_enc = shared::crypto::encrypt_passphrase("test-pass", &key).unwrap();
         let broken_agent =
             db::insert_agent(&pool, "scoped-reconnect-broken", None, "hash", None, None)
                 .await
@@ -5560,86 +4794,29 @@ esac
             db::insert_agent(&pool, "scoped-reconnect-flaky", None, "hash", None, None)
                 .await
                 .unwrap();
-        let repo = db::insert_repo(
+        let repo = insert_tick_repo(
             &pool,
-            &InsertRepoParams {
-                name: "scoped-reconnect-repo",
-                repo_path: "/backup/scoped-reconnect",
-                ssh_user: "borg",
-                ssh_host: "host.local",
-                ssh_port: 22,
-                passphrase_encrypted: &passphrase_enc,
-                compression: "lz4",
-                encryption: "none",
-                owner_id: None,
-                sync_schedule: None,
-            },
+            &key,
+            "scoped-reconnect",
+            "ssh-ed25519 AAAASCOPEDTEST",
         )
-        .await
-        .unwrap();
-        db::update_repo_ssh_host_key(&pool, repo.id, "ssh-ed25519 AAAASCOPEDTEST")
-            .await
-            .unwrap();
-        let schedule = db::insert_schedule(
+        .await;
+        let schedule_id = insert_tick_schedule(
             &pool,
             repo.id,
-            &ScheduleParams {
-                wake_override: shared::types::ScheduleWakeOverride::HostDefault,
-                name: "scoped-reconnect-sched",
-                schedule_type: shared::types::ScheduleType::Backup,
-                cron_expression: "0 3 * * *",
-                enabled: true,
-                canary_enabled: false,
-                vm_snapshot_enabled: false,
-                database_backup_enabled: false,
-                fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-                lvm_snapshot_percent: 10,
-                files_mode: shared::types::ScheduleFilesMode::Host,
-                run_host_commands: true,
-                exclude_patterns_raw: "",
-                include_patterns_raw: "",
-                file_change_patterns_raw: "",
-                ignore_global_excludes: false,
-                keep_hourly: 24,
-                keep_daily: 7,
-                keep_weekly: 4,
-                keep_monthly: 6,
-                keep_yearly: 0,
-                compact_enabled: true,
-                rate_limit_kbps: None,
-                pre_backup_commands: &[],
-                post_backup_commands: &[],
-                hook_timeout_seconds: 60,
-                missed_backup_threshold: 3,
-                catch_up_min_lead_minutes: 120,
-                on_failure: shared::types::OnFailure::Continue,
-            },
-            None,
-        )
-        .await
-        .unwrap();
-        let schedule_id = schedule.id;
-        db::insert_schedule_targets(
-            &pool,
-            schedule_id,
+            "scoped-reconnect-sched",
+            shared::types::OnFailure::Continue,
             &[(broken_agent.id, 0), (flaky_agent.id, 1)],
         )
-        .await
-        .unwrap();
+        .await;
 
-        for _ in 0..MAX_CONSECUTIVE_FAILURES {
-            let next = Timestamp::now().checked_add(shared::time::days(1)).unwrap();
-            db::record_schedule_failure(
-                &pool,
-                schedule_id,
-                broken_agent.id,
-                next,
-                MAX_CONSECUTIVE_FAILURES,
-                true,
-            )
-            .await
-            .unwrap();
-        }
+        record_failures(
+            &pool,
+            schedule_id,
+            broken_agent.id,
+            MAX_CONSECUTIVE_FAILURES,
+        )
+        .await;
         let (_, enabled, auto_disabled) = schedule_failure_state(&pool, schedule_id).await;
         assert!(
             !enabled && auto_disabled,
@@ -5693,57 +4870,15 @@ esac
         pool: sqlx::PgPool,
     ) {
         let key = tick_test_key();
-        let (_, schedule_id, _) = setup_due_schedule(&pool, &key).await;
-        let agent_id = db::get_agent_by_hostname(&pool, TICK_TEST_HOSTNAME, None)
-            .await
-            .unwrap()
-            .id;
+        let (_, schedule_id, agent_id) = setup_due_schedule(&pool, &key).await;
 
         let unrelated_edit_params = |enabled: bool| ScheduleParams {
-            wake_override: shared::types::ScheduleWakeOverride::HostDefault,
-            name: "tick-sched-renamed",
-            schedule_type: shared::types::ScheduleType::Backup,
-            cron_expression: "0 3 * * *",
             enabled,
-            canary_enabled: false,
-            vm_snapshot_enabled: false,
-            database_backup_enabled: false,
-            fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-            lvm_snapshot_percent: 10,
-            files_mode: shared::types::ScheduleFilesMode::Host,
-            run_host_commands: true,
-            exclude_patterns_raw: "",
-            include_patterns_raw: "",
-            file_change_patterns_raw: "",
-            ignore_global_excludes: false,
-            keep_hourly: 24,
-            keep_daily: 7,
-            keep_weekly: 4,
-            keep_monthly: 6,
             keep_yearly: 0,
-            compact_enabled: true,
-            rate_limit_kbps: None,
-            pre_backup_commands: &[],
-            post_backup_commands: &[],
-            hook_timeout_seconds: 60,
-            missed_backup_threshold: 3,
-            catch_up_min_lead_minutes: 120,
-            on_failure: shared::types::OnFailure::Stop,
+            ..ScheduleParams::for_test("tick-sched-renamed", "0 3 * * *")
         };
 
-        for _ in 0..MAX_CONSECUTIVE_FAILURES {
-            let next = Timestamp::now().checked_add(shared::time::days(1)).unwrap();
-            db::record_schedule_failure(
-                &pool,
-                schedule_id,
-                agent_id,
-                next,
-                MAX_CONSECUTIVE_FAILURES,
-                true,
-            )
-            .await
-            .unwrap();
-        }
+        record_failures(&pool, schedule_id, agent_id, MAX_CONSECUTIVE_FAILURES).await;
         let (_, enabled, auto_disabled) = schedule_failure_state(&pool, schedule_id).await;
         assert!(
             !enabled && auto_disabled,
@@ -5774,19 +4909,7 @@ esac
 
         // Auto-disable it again, then this time actually flip `enabled` through the
         // same edit form - a real transition must still clear the bookkeeping.
-        for _ in 0..MAX_CONSECUTIVE_FAILURES {
-            let next = Timestamp::now().checked_add(shared::time::days(1)).unwrap();
-            db::record_schedule_failure(
-                &pool,
-                schedule_id,
-                agent_id,
-                next,
-                MAX_CONSECUTIVE_FAILURES,
-                true,
-            )
-            .await
-            .unwrap();
-        }
+        record_failures(&pool, schedule_id, agent_id, MAX_CONSECUTIVE_FAILURES).await;
         db::update_schedule(&pool, schedule_id, &unrelated_edit_params(true))
             .await
             .unwrap();
@@ -5803,78 +4926,22 @@ esac
     /// Like `setup_due_schedule`, but with two targets so `tick()` dispatches
     /// through `run_sequential_schedule` for more than a single agent.
     async fn setup_due_sequential_schedule(pool: &sqlx::PgPool, key: &[u8; 32]) -> (i64, i64, i64) {
-        let passphrase_enc = shared::crypto::encrypt_passphrase("test-pass", key).unwrap();
         let agent1 = db::insert_agent(pool, "tick-test-agent-1", None, "hash", None, None)
             .await
             .unwrap();
         let agent2 = db::insert_agent(pool, "tick-test-agent-2", None, "hash", None, None)
             .await
             .unwrap();
-        let repo = db::insert_repo(
-            pool,
-            &InsertRepoParams {
-                name: "tick-sequential-repo",
-                repo_path: "/backup/tick-sequential",
-                ssh_user: "borg",
-                ssh_host: "host.local",
-                ssh_port: 22,
-                passphrase_encrypted: &passphrase_enc,
-                compression: "lz4",
-                encryption: "none",
-                owner_id: None,
-                sync_schedule: None,
-            },
-        )
-        .await
-        .unwrap();
-        db::update_repo_ssh_host_key(pool, repo.id, "ssh-ed25519 AAAATICKTEST")
-            .await
-            .unwrap();
-        let schedule = db::insert_schedule(
+        let repo = insert_tick_repo(pool, key, "tick-sequential", "ssh-ed25519 AAAATICKTEST").await;
+        let schedule_id = insert_tick_schedule(
             pool,
             repo.id,
-            &ScheduleParams {
-                wake_override: shared::types::ScheduleWakeOverride::HostDefault,
-                name: "tick-sequential-sched",
-                schedule_type: shared::types::ScheduleType::Backup,
-                cron_expression: "0 3 * * *",
-                enabled: true,
-                canary_enabled: false,
-                vm_snapshot_enabled: false,
-                database_backup_enabled: false,
-                fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-                lvm_snapshot_percent: 10,
-                files_mode: shared::types::ScheduleFilesMode::Host,
-                run_host_commands: true,
-                exclude_patterns_raw: "",
-                include_patterns_raw: "",
-                file_change_patterns_raw: "",
-                ignore_global_excludes: false,
-                keep_hourly: 24,
-                keep_daily: 7,
-                keep_weekly: 4,
-                keep_monthly: 6,
-                keep_yearly: 0,
-                compact_enabled: true,
-                rate_limit_kbps: None,
-                pre_backup_commands: &[],
-                post_backup_commands: &[],
-                hook_timeout_seconds: 60,
-                missed_backup_threshold: 3,
-                catch_up_min_lead_minutes: 120,
-                on_failure: shared::types::OnFailure::Stop,
-            },
-            None,
+            "tick-sequential-sched",
+            shared::types::OnFailure::Stop,
+            &[(agent1.id, 0), (agent2.id, 1)],
         )
-        .await
-        .unwrap();
-        db::insert_schedule_targets(pool, schedule.id, &[(agent1.id, 0), (agent2.id, 1)])
-            .await
-            .unwrap();
-        let past = Timestamp::now()
-            .checked_sub(shared::time::hours(1))
-            .unwrap();
-        db::set_next_run_at(pool, schedule.id, past).await.unwrap();
+        .await;
+        make_due(pool, schedule_id).await;
         (repo.id, agent1.id, agent2.id)
     }
 
@@ -5889,35 +4956,22 @@ esac
         let key = tick_test_key();
         let (repo_id, agent1_id, agent2_id) = setup_due_sequential_schedule(&pool, &key).await;
 
-        let registry = AgentRegistry::new();
+        let fixture = TickFixture::new(&pool);
         let (tx1, mut rx1) = mpsc::channel(32);
-        registry.register(agent1_id, tx1, false, None, None).await;
+        fixture
+            .registry
+            .register(agent1_id, tx1, false, None, None)
+            .await;
         let (tx2, mut rx2) = mpsc::channel(32);
-        registry.register(agent2_id, tx2, false, None, None).await;
+        fixture
+            .registry
+            .register(agent2_id, tx2, false, None, None)
+            .await;
 
-        let tunnel = dummy_tunnel(pool.clone());
-        let bus = CompletionBus::new();
-        let background_task_tracker = crate::background_tasks::BackgroundTaskTracker::default();
-
-        tick(&TickDeps {
-            pool: &pool,
-            registry: &registry,
-            encryption_key: &key,
-            tunnel_manager: &tunnel,
-            completion_bus: &bus,
-            repo_lock: &RepoLock::default(),
-            repo_op_tracker: &RepoOpTracker::default(),
-            ui_broadcast: &UiBroadcast::new(),
-            background_task_tracker: &background_task_tracker,
-            power_sessions: &crate::power::PowerSessionTracker::default(),
-            notification_service: &crate::test_support::test_notification_service(pool.clone()),
-            task_registry: &shared::task_registry::TaskRegistry::default(),
-        })
-        .await
-        .unwrap();
+        fixture.run(&pool).await;
 
         assert!(
-            background_task_tracker.any_active(),
+            fixture.background_task_tracker.any_active(),
             "the spawned sequential-schedule task must be tracked immediately after tick() \
              returns, not only once it gets its first poll"
         );
@@ -5941,7 +4995,7 @@ esac
             ),
             "expected RunBackupNow for the first target, got: {first_trigger:?}"
         );
-        bus.publish(completion_bus::OperationOutcome {
+        fixture.bus.publish(completion_bus::OperationOutcome {
             agent_id: agent1_id,
             repo_id,
             success: true,
@@ -5964,14 +5018,15 @@ esac
             ),
             "expected RunBackupNow for the second target, got: {second_trigger:?}"
         );
-        bus.publish(completion_bus::OperationOutcome {
+        fixture.bus.publish(completion_bus::OperationOutcome {
             agent_id: agent2_id,
             repo_id,
             success: true,
         });
 
         assert!(
-            background_task_tracker
+            fixture
+                .background_task_tracker
                 .wait_until_idle(std::time::Duration::from_secs(5))
                 .await,
             "background_task_tracker must go idle once both targets have completed"
@@ -6018,24 +5073,7 @@ esac
         let stale_agent = crate::test_support::update_agent_power(
             &pool,
             inserted.id,
-            crate::test_support::AgentPowerPatch {
-                wake: crate::db::machines::MachinePowerPatch {
-                    wake_enabled: true,
-                    wake_mac_address: Some("3C:97:0E:2B:9A:44"),
-                    wake_broadcast_address: None,
-                    wake_timeout_seconds: 180,
-                    shutdown_after_backup: false,
-                },
-                process: crate::db::AgentProcessPatch {
-                    start_agent_enabled: false,
-                    stop_agent_after_backup: false,
-                    // Nothing listens here -- the SSH attempt is expected to
-                    // fail, only the run-event trail is under test.
-                    ssh_host: Some("127.0.0.1"),
-                    ssh_port: 1,
-                    agent_service_name: "assimilate-agent",
-                },
-            },
+            crate::test_support::unanswered_shutdown_power(false),
         )
         .await
         .unwrap();
@@ -6043,24 +5081,7 @@ esac
         crate::test_support::update_agent_power(
             &pool,
             inserted.id,
-            crate::test_support::AgentPowerPatch {
-                wake: crate::db::machines::MachinePowerPatch {
-                    wake_enabled: true,
-                    wake_mac_address: Some("3C:97:0E:2B:9A:44"),
-                    wake_broadcast_address: None,
-                    wake_timeout_seconds: 180,
-                    shutdown_after_backup: true,
-                },
-                process: crate::db::AgentProcessPatch {
-                    start_agent_enabled: false,
-                    stop_agent_after_backup: false,
-                    // Nothing listens here -- the SSH attempt is expected to
-                    // fail, only the run-event trail is under test.
-                    ssh_host: Some("127.0.0.1"),
-                    ssh_port: 1,
-                    agent_service_name: "assimilate-agent",
-                },
-            },
+            crate::test_support::unanswered_shutdown_power(true),
         )
         .await
         .unwrap();
@@ -6159,22 +5180,92 @@ esac
     }
 
     async fn tick_once(pool: &sqlx::PgPool, registry: &AgentRegistry, key: &[u8; 32]) {
-        let tunnel = dummy_tunnel(pool.clone());
-        let bus = CompletionBus::new();
+        let fixture = TickFixture::new(pool);
         tick(&TickDeps {
-            pool,
             registry,
             encryption_key: key,
-            tunnel_manager: &tunnel,
-            completion_bus: &bus,
-            repo_lock: &RepoLock::default(),
-            repo_op_tracker: &RepoOpTracker::default(),
-            ui_broadcast: &UiBroadcast::new(),
-            background_task_tracker: &crate::background_tasks::BackgroundTaskTracker::default(),
-            power_sessions: &crate::power::PowerSessionTracker::default(),
-            notification_service: &crate::test_support::test_notification_service(pool.clone()),
-            task_registry: &shared::task_registry::TaskRegistry::default(),
+            ..fixture.deps(pool)
         })
+        .await
+        .unwrap();
+    }
+
+    /// Runs one tick with `agent_id` connected, returning the registry it is
+    /// connected through and what it was sent.
+    async fn tick_with_connected_agent(
+        pool: &sqlx::PgPool,
+        key: &[u8; 32],
+        agent_id: i64,
+    ) -> (
+        AgentRegistry,
+        mpsc::Receiver<shared::protocol::ServerToAgent>,
+    ) {
+        let registry = AgentRegistry::new();
+        let rx = register_fake_agent(&registry, agent_id).await;
+        tick_once(pool, &registry, key).await;
+        (registry, rx)
+    }
+
+    /// The status of the backup report the schedule's run left.
+    async fn report_status(pool: &sqlx::PgPool, schedule_id: i64) -> String {
+        sqlx::query_scalar!(
+            "SELECT status FROM backup_reports WHERE schedule_id = $1",
+            schedule_id,
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    /// The type of every backup-related system event.
+    async fn backup_event_types(pool: &sqlx::PgPool) -> Vec<String> {
+        sqlx::query_scalar!("SELECT event_type FROM system_events WHERE event_type LIKE 'backup_%'")
+            .fetch_all(pool)
+            .await
+            .unwrap()
+    }
+
+    /// Every run event, oldest first, as who it was about and what happened.
+    async fn run_timeline(
+        pool: &sqlx::PgPool,
+    ) -> Vec<(shared::types::RunEventTarget, shared::types::RunEventType)> {
+        sqlx::query!(
+            "SELECT target AS \"target: shared::types::RunEventTarget\", event_type AS \
+             \"event_type: shared::types::RunEventType\" FROM backup_run_events ORDER BY id"
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| (e.target, e.event_type))
+        .collect()
+    }
+
+    /// Sets `schedule_id` to wait for `machine_id` without waking it.
+    async fn wait_for_machine(pool: &sqlx::PgPool, schedule_id: i64, machine_id: i64) {
+        db::machines::replace_schedule_machine_wake(
+            pool,
+            schedule_id,
+            &[db::machines::ScheduleMachineWake {
+                machine_id,
+                mode: shared::types::MachineWakeMode::Wait,
+            }],
+        )
+        .await
+        .unwrap();
+    }
+
+    /// Marks `machine_id` as not always online, rechecked every quarter hour.
+    async fn mark_machine_intermittent(pool: &sqlx::PgPool, machine_id: i64) {
+        db::machines::update_machine_availability(
+            pool,
+            machine_id,
+            db::machines::MachineAvailabilityPatch {
+                intermittent: true,
+                catch_up_recheck_minutes: 15,
+                catch_up_give_up_minutes: 0,
+            },
+        )
         .await
         .unwrap();
     }
@@ -6190,10 +5281,7 @@ esac
         let (_, schedule_id, agent_id) = setup_due_schedule(&pool, &key).await;
         let dependency_id =
             require_dependency(&pool, schedule_id, agent_id, closed_port().await, true).await;
-        let registry = AgentRegistry::new();
-        let mut rx = register_fake_agent(&registry, agent_id).await;
-
-        tick_once(&pool, &registry, &key).await;
+        let (_registry, mut rx) = tick_with_connected_agent(&pool, &key, agent_id).await;
 
         assert!(
             rx.try_recv().is_err(),
@@ -6213,12 +5301,7 @@ esac
                 .unwrap_or_default()
                 .contains("dependency 'nas-media' did not answer")
         );
-        let events: Vec<String> = sqlx::query_scalar!(
-            "SELECT event_type FROM system_events WHERE event_type LIKE 'backup_%'"
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap();
+        let events = backup_event_types(&pool).await;
         assert_eq!(events, vec!["backup_skipped_dependency_offline".to_owned()]);
         let waiting = db::dependency_catch_ups::list_dependency_catch_up_candidates(
             &pool,
@@ -6266,26 +5349,12 @@ esac
         let key = tick_test_key();
         let (_, schedule_id, agent_id) = setup_due_schedule(&pool, &key).await;
         require_dependency(&pool, schedule_id, agent_id, closed_port().await, false).await;
-        let registry = AgentRegistry::new();
-        let mut rx = register_fake_agent(&registry, agent_id).await;
-
-        tick_once(&pool, &registry, &key).await;
+        let (_registry, mut rx) = tick_with_connected_agent(&pool, &key, agent_id).await;
 
         assert!(rx.try_recv().is_err());
-        let status: String = sqlx::query_scalar!(
-            "SELECT status FROM backup_reports WHERE schedule_id = $1",
-            schedule_id,
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let status = report_status(&pool, schedule_id).await;
         assert_eq!(status, "failed");
-        let events: Vec<String> = sqlx::query_scalar!(
-            "SELECT event_type FROM system_events WHERE event_type LIKE 'backup_%'"
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap();
+        let events = backup_event_types(&pool).await;
         assert_eq!(events, vec!["backup_failed_dependency_offline".to_owned()]);
         let waiting = db::dependency_catch_ups::list_dependency_catch_up_candidates(
             &pool,
@@ -6309,10 +5378,7 @@ esac
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         require_dependency(&pool, schedule_id, agent_id, port, true).await;
-        let registry = AgentRegistry::new();
-        let mut rx = register_fake_agent(&registry, agent_id).await;
-
-        tick_once(&pool, &registry, &key).await;
+        let (_registry, mut rx) = tick_with_connected_agent(&pool, &key, agent_id).await;
 
         assert!(matches!(
             rx.try_recv(),
@@ -6345,36 +5411,13 @@ esac
             .await
             .unwrap()
             .machine_id;
-        db::machines::replace_schedule_machine_wake(
-            &pool,
-            schedule_id,
-            &[db::machines::ScheduleMachineWake {
-                machine_id,
-                mode: shared::types::MachineWakeMode::Wait,
-            }],
-        )
-        .await
-        .unwrap();
-        let registry = AgentRegistry::new();
-        let mut rx = register_fake_agent(&registry, agent_id).await;
-
-        tick_once(&pool, &registry, &key).await;
+        wait_for_machine(&pool, schedule_id, machine_id).await;
+        let (_registry, mut rx) = tick_with_connected_agent(&pool, &key, agent_id).await;
 
         assert!(rx.try_recv().is_err());
-        let status: String = sqlx::query_scalar!(
-            "SELECT status FROM backup_reports WHERE schedule_id = $1",
-            schedule_id,
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let status = report_status(&pool, schedule_id).await;
         assert_eq!(status, "skipped");
-        let events: Vec<String> = sqlx::query_scalar!(
-            "SELECT event_type FROM system_events WHERE event_type LIKE 'backup_%'"
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap();
+        let events = backup_event_types(&pool).await;
         assert_eq!(events, vec!["backup_waiting_for_host".to_owned()]);
         let waiting = db::dependency_catch_ups::list_dependency_catch_up_candidates(
             &pool,
@@ -6413,16 +5456,7 @@ esac
         let key = tick_test_key();
         let (repo_id, schedule_id, agent_id) = setup_due_schedule(&pool, &key).await;
         let repo_machine = put_repo_host_out_of_reach(&pool, repo_id).await;
-        db::machines::replace_schedule_machine_wake(
-            &pool,
-            schedule_id,
-            &[db::machines::ScheduleMachineWake {
-                machine_id: repo_machine,
-                mode: shared::types::MachineWakeMode::Wait,
-            }],
-        )
-        .await
-        .unwrap();
+        wait_for_machine(&pool, schedule_id, repo_machine).await;
         // The agent would be woken if the run got that far.
         crate::test_support::update_agent_power(
             &pool,
@@ -6446,21 +5480,9 @@ esac
         )
         .await
         .unwrap();
-        let registry = AgentRegistry::new();
+        tick_once(&pool, &AgentRegistry::new(), &key).await;
 
-        tick_once(&pool, &registry, &key).await;
-
-        let timeline: Vec<(shared::types::RunEventTarget, shared::types::RunEventType)> =
-            sqlx::query!(
-                "SELECT target AS \"target: shared::types::RunEventTarget\", event_type AS \
-                 \"event_type: shared::types::RunEventType\" FROM backup_run_events ORDER BY id"
-            )
-            .fetch_all(&pool)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|e| (e.target, e.event_type))
-            .collect();
+        let timeline = run_timeline(&pool).await;
         assert_eq!(
             timeline,
             vec![(
@@ -6483,12 +5505,7 @@ esac
                 .unwrap_or_default()
                 .contains("which this schedule never wakes")
         );
-        let events: Vec<String> = sqlx::query_scalar!(
-            "SELECT event_type FROM system_events WHERE event_type LIKE 'backup_%'"
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap();
+        let events = backup_event_types(&pool).await;
         assert_eq!(events, vec!["backup_waiting_for_host".to_owned()]);
         let waiting = db::catch_up::list_repo_catch_up_candidates(
             &pool,
@@ -6514,32 +5531,14 @@ esac
         let key = tick_test_key();
         let (repo_id, _, agent_id) = setup_due_schedule(&pool, &key).await;
         let repo_machine = put_repo_host_out_of_reach(&pool, repo_id).await;
-        db::machines::update_machine_availability(
-            &pool,
-            repo_machine,
-            db::machines::MachineAvailabilityPatch {
-                intermittent: true,
-                catch_up_recheck_minutes: 15,
-                catch_up_give_up_minutes: 0,
-            },
-        )
-        .await
-        .unwrap();
-        let registry = AgentRegistry::new();
-        let mut rx = register_fake_agent(&registry, agent_id).await;
-
-        tick_once(&pool, &registry, &key).await;
+        mark_machine_intermittent(&pool, repo_machine).await;
+        let (_registry, mut rx) = tick_with_connected_agent(&pool, &key, agent_id).await;
 
         assert!(
             rx.try_recv().is_err(),
             "nothing may be sent to the agent for a repository that is not there"
         );
-        let events: Vec<String> = sqlx::query_scalar!(
-            "SELECT event_type FROM system_events WHERE event_type LIKE 'backup_%'"
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap();
+        let events = backup_event_types(&pool).await;
         assert_eq!(events, vec!["backup_skipped_repo_offline".to_owned()]);
     }
 
@@ -6552,10 +5551,7 @@ esac
         let key = tick_test_key();
         let (repo_id, _, agent_id) = setup_due_schedule(&pool, &key).await;
         put_repo_host_out_of_reach(&pool, repo_id).await;
-        let registry = AgentRegistry::new();
-        let mut rx = register_fake_agent(&registry, agent_id).await;
-
-        tick_once(&pool, &registry, &key).await;
+        let (_registry, mut rx) = tick_with_connected_agent(&pool, &key, agent_id).await;
 
         assert!(matches!(
             rx.try_recv(),
@@ -6604,20 +5600,8 @@ esac
         .await
         .unwrap();
         let waited_machine = put_repo_host_out_of_reach(&pool, waited_repo).await;
-        db::machines::replace_schedule_machine_wake(
-            &pool,
-            schedule_id,
-            &[db::machines::ScheduleMachineWake {
-                machine_id: waited_machine,
-                mode: shared::types::MachineWakeMode::Wait,
-            }],
-        )
-        .await
-        .unwrap();
-        let registry = AgentRegistry::new();
-        let mut rx = register_fake_agent(&registry, agent_id).await;
-
-        tick_once(&pool, &registry, &key).await;
+        wait_for_machine(&pool, schedule_id, waited_machine).await;
+        let (_registry, mut rx) = tick_with_connected_agent(&pool, &key, agent_id).await;
 
         assert!(matches!(
             rx.try_recv(),
@@ -6644,17 +5628,7 @@ esac
         let key = tick_test_key();
         let (repo_id, schedule_id, agent_id) = setup_due_schedule(&pool, &key).await;
         let repo_machine = put_repo_host_out_of_reach(&pool, repo_id).await;
-        db::machines::update_machine_availability(
-            &pool,
-            repo_machine,
-            db::machines::MachineAvailabilityPatch {
-                intermittent: true,
-                catch_up_recheck_minutes: 15,
-                catch_up_give_up_minutes: 0,
-            },
-        )
-        .await
-        .unwrap();
+        mark_machine_intermittent(&pool, repo_machine).await;
         db::machines::update_machine_power(
             &pool,
             repo_machine,
@@ -6668,26 +5642,13 @@ esac
         )
         .await
         .unwrap();
-        let registry = AgentRegistry::new();
-        let mut rx = register_fake_agent(&registry, agent_id).await;
-
-        tick_once(&pool, &registry, &key).await;
+        let (_registry, mut rx) = tick_with_connected_agent(&pool, &key, agent_id).await;
 
         assert!(
             rx.try_recv().is_err(),
             "nothing may be sent to the agent for a repository that did not come up"
         );
-        let timeline: Vec<(shared::types::RunEventTarget, shared::types::RunEventType)> =
-            sqlx::query!(
-                "SELECT target AS \"target: shared::types::RunEventTarget\", event_type AS \
-                 \"event_type: shared::types::RunEventType\" FROM backup_run_events ORDER BY id"
-            )
-            .fetch_all(&pool)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|e| (e.target, e.event_type))
-            .collect();
+        let timeline = run_timeline(&pool).await;
         assert!(
             timeline.contains(&(
                 shared::types::RunEventTarget::Repository,
@@ -6695,20 +5656,9 @@ esac
             )),
             "the host was woken before it was given up on: {timeline:?}"
         );
-        let status: String = sqlx::query_scalar!(
-            "SELECT status FROM backup_reports WHERE schedule_id = $1",
-            schedule_id,
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let status = report_status(&pool, schedule_id).await;
         assert_eq!(status, "skipped");
-        let events: Vec<String> = sqlx::query_scalar!(
-            "SELECT event_type FROM system_events WHERE event_type LIKE 'backup_%'"
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap();
+        let events = backup_event_types(&pool).await;
         assert_eq!(events, vec!["backup_skipped_repo_offline".to_owned()]);
         let waiting = db::catch_up::list_repo_catch_up_candidates(
             &pool,
@@ -6736,10 +5686,7 @@ esac
         .await
         .unwrap();
         require_dependency(&pool, schedule_id, agent_id, closed_port().await, true).await;
-        let registry = AgentRegistry::new();
-        let mut rx = register_fake_agent(&registry, agent_id).await;
-
-        tick_once(&pool, &registry, &key).await;
+        let (_registry, mut rx) = tick_with_connected_agent(&pool, &key, agent_id).await;
 
         assert!(matches!(
             rx.try_recv(),

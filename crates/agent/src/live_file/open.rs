@@ -71,10 +71,7 @@ async fn off_runtime(
 mod platform {
     use std::{
         ffi::{OsStr, OsString},
-        os::{
-            fd::{AsRawFd as _, FromRawFd as _, OwnedFd},
-            unix::fs::OpenOptionsExt as _,
-        },
+        os::{fd::OwnedFd, unix::fs::OpenOptionsExt as _},
         path::{Path, PathBuf},
     };
 
@@ -105,12 +102,8 @@ mod platform {
             open_at(&dir, name, OFlag::O_DIRECTORY).map_err(unopened)
         })?;
         // Checked before opening, so a pipe or a device is never opened.
-        let stat = fstatat(
-            Some(dir.as_raw_fd()),
-            name.as_os_str(),
-            AtFlags::AT_SYMLINK_NOFOLLOW,
-        )
-        .map_err(unopened)?;
+        let stat =
+            fstatat(&dir, name.as_os_str(), AtFlags::AT_SYMLINK_NOFOLLOW).map_err(unopened)?;
         match SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT {
             SFlag::S_IFREG => {}
             SFlag::S_IFLNK => return Err(Unopened::ThroughLink),
@@ -133,15 +126,12 @@ mod platform {
 
     /// Opens `name` inside `dir` for reading, refusing a link.
     fn open_at(dir: &OwnedFd, name: &OsStr, flags: OFlag) -> Result<OwnedFd, Errno> {
-        let fd = openat(
-            Some(dir.as_raw_fd()),
+        openat(
+            dir,
             name,
             flags | OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
             Mode::empty(),
-        )?;
-        // SAFETY: `openat` has just returned `fd` as a new descriptor, which
-        // nothing else owns or closes.
-        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+        )
     }
 
     /// Why opening one name on the way failed. `O_NOFOLLOW` reports a link

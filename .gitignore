@@ -43,8 +43,9 @@ tools/opencode-harness/.state.json
 __pycache__/
 *.pyc
 
-# Claude Code
-.claude/
+# Claude Code: only the shared, committed settings file is tracked.
+.claude/*
+!.claude/settings.json
 /playwright-report/
 
 # REUSE sidecar files for sqlx offline cache

@@ -11,6 +11,12 @@ jobs:
   no-ai-banners:
     name: No AI Banners
     runs-on: ubuntu-26.04
+    # pull-requests: write lets the strip step below remove the hosted agent
+    # environment's footer from the PR description. Fork PRs get a read-only
+    # token regardless, and the strip step handles that.
+    permissions:
+      contents: read
+      pull-requests: write
     env:
       AI_TOOLS: 'claude|copilot|chatgpt|openai|anthropic|gemini|cursor|codeium|tabnine|amazon.?q|codewhisperer|devin|aider|cody|continue\.dev'
       # The repository's own agent account may author commits on PRs opened
@@ -114,11 +120,43 @@ jobs:
             exit 1
           fi
           echo "All linked commits authored by PR opener '$PR_AUTHOR'."
+      # A hosted coding-agent environment appends one fixed attribution
+      # footer to every PR description it writes, which AGENTS.md forbids.
+      # Remove exactly that trailing footer (see strip-pr-footer.js) from the
+      # live description, not the event payload, which may predate it. An
+      # edit made with GITHUB_TOKEN starts no new workflow run, so the check
+      # below reads the stripped text from here. If the PATCH fails (a fork
+      # PR's read-only token), the check runs on the original description,
+      # so the footer can't be dropped from the check without being dropped
+      # from the PR.
+      - name: Strip environment footer from PR description
+        id: strip
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ORIGINAL="$RUNNER_TEMP/pr-body.txt"
+          STRIPPED="$RUNNER_TEMP/pr-body-stripped.txt"
+          gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}" > "$RUNNER_TEMP/pr.json"
+          jq -j '.body // ""' "$RUNNER_TEMP/pr.json" > "$ORIGINAL"
+          node .github/scripts/strip-pr-footer.js "$ORIGINAL" "$STRIPPED"
+          if cmp -s "$ORIGINAL" "$STRIPPED"; then
+            echo "No environment footer in the PR description."
+            echo "body-file=$ORIGINAL" >> "$GITHUB_OUTPUT"
+          elif jq -n --rawfile body "$STRIPPED" '{body: $body}' \
+              | gh api -X PATCH "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}" --input - > /dev/null; then
+            echo "Removed the environment footer from the PR description."
+            echo "body-file=$STRIPPED" >> "$GITHUB_OUTPUT"
+          else
+            echo "body-file=$ORIGINAL" >> "$GITHUB_OUTPUT"
+            echo "::warning::Could not update the PR description; checking it unchanged."
+          fi
       - name: Check PR description for AI banners
         if: github.event_name == 'pull_request'
         env:
-          PR_BODY: ${{ github.event.pull_request.body }}
+          BODY_FILE: ${{ steps.strip.outputs.body-file }}
         run: |
+          PR_BODY=$(cat "$BODY_FILE")
           AI_PATTERN="co-authored-by:.*($AI_TOOLS)|generated (with|by).*($AI_TOOLS)|claude-session:|claude\.ai/code|github\.com/features/copilot|aider\.chat"
           if echo "$PR_BODY" | grep -iEq "$AI_PATTERN"; then
             echo "AI banner found in PR description:"

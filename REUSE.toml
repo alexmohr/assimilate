@@ -9,7 +9,7 @@ SPDX-FileCopyrightText = "2026 Alexander Mohr"
 SPDX-License-Identifier = "Apache-2.0"
 
 [[annotations]]
-path = [".gitignore", ".dockerignore", ".env.example"]
+path = [".gitignore", ".dockerignore", ".env.example", ".claude/settings.json"]
 SPDX-FileCopyrightText = "2026 Alexander Mohr"
 SPDX-License-Identifier = "Apache-2.0"
 

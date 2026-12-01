@@ -11,7 +11,8 @@
 
 use std::path::{Path, PathBuf};
 
-use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey, PublicKey, rand_core::OsRng};
+use rand::{rand_core::UnwrapErr, rngs::SysRng};
+use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey, PublicKey};
 use tokio::io::AsyncWriteExt;
 
 use super::{SshError, ssh_key_dir};
@@ -65,7 +66,7 @@ async fn ensure_key_at(path: &Path) -> Result<PrivateKey, SshError> {
         return Ok(key);
     }
 
-    let key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519)
+    let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
         .map_err(|e| key_error("failed to generate the maintenance key", e))?;
     let pem = key
         .to_openssh(LineEnding::LF)
@@ -214,7 +215,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(MAINTENANCE_KEY_FILE);
         let theirs = ensure_key_at(&path).await.unwrap();
-        let ours = PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap();
+        let ours = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();
 
         let used = keep_stored(Stored::AlreadyThere, ours, &path)
             .await
@@ -226,7 +227,7 @@ mod tests {
     #[tokio::test]
     async fn a_key_that_vanished_after_it_was_found_stored_is_reported() {
         let dir = tempfile::tempdir().unwrap();
-        let ours = PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap();
+        let ours = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();
 
         let result = keep_stored(
             Stored::AlreadyThere,
@@ -268,7 +269,7 @@ mod tests {
 
     #[test]
     fn a_fingerprint_is_a_sha256_one() {
-        let key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap();
+        let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();
         assert!(fingerprint(key.public_key()).starts_with("SHA256:"));
     }
 }

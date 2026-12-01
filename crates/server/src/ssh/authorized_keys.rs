@@ -385,12 +385,13 @@ fn classify(options: &str) -> Restriction {
 
 #[cfg(test)]
 mod tests {
-    use ssh_key::{Algorithm, PrivateKey, rand_core::OsRng};
+    use rand::{rand_core::UnwrapErr, rngs::SysRng};
+    use ssh_key::{Algorithm, PrivateKey};
 
     use super::*;
 
     fn key(comment: &str) -> PublicKey {
-        let mut key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519)
+        let mut key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
             .unwrap()
             .public_key()
             .clone();

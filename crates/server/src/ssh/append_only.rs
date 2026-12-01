@@ -470,7 +470,8 @@ pub fn restriction_covers(text: &str, backup: &PublicKey, repo_paths: &[String])
 
 #[cfg(test)]
 mod tests {
-    use ssh_key::{Algorithm, PrivateKey, rand_core::OsRng};
+    use rand::{rand_core::UnwrapErr, rngs::SysRng};
+    use ssh_key::{Algorithm, PrivateKey};
 
     use super::*;
 
@@ -515,7 +516,7 @@ mod tests {
     }
 
     fn key() -> PublicKey {
-        let mut key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519)
+        let mut key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
             .unwrap()
             .public_key()
             .clone();

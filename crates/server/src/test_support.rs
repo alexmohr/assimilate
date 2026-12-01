@@ -28,8 +28,11 @@ use tokio::{
 /// that need a `russh` key round-trip this through an OpenSSH PEM instead of
 /// converting it directly.
 pub(crate) fn generate_ed25519_key() -> ssh_key::PrivateKey {
-    ssh_key::PrivateKey::random(&mut ssh_key::rand_core::OsRng, ssh_key::Algorithm::Ed25519)
-        .expect("generate test key")
+    ssh_key::PrivateKey::random(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        ssh_key::Algorithm::Ed25519,
+    )
+    .expect("generate test key")
 }
 
 /// Every audit log entry in `pool`, newest first.

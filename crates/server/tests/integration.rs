@@ -15605,7 +15605,7 @@ mod append_only {
         async fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let key = ssh_key::PrivateKey::random(
-                &mut ssh_key::rand_core::OsRng,
+                &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
                 ssh_key::Algorithm::Ed25519,
             )
             .unwrap();

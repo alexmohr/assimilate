@@ -43,7 +43,7 @@ base64 = "0.23"
 snow = "0.10"
 glob-match = "0.2"
 which = "8"
-ssh-key = { version = "0.6", features = ["ed25519", "std", "rand_core"] }
+ssh-key = { version = "=0.7.0-rc.12", features = ["ed25519", "std", "rand_core"] }
 lz4_flex = "0.14"
 nix = { version = "0.32", features = ["signal", "process"] }
 windows-service = "0.8"

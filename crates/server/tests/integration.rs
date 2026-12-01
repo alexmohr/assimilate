@@ -14818,35 +14818,31 @@ async fn scoped_machines(pool: &PgPool, app: &mut Router) -> ScopedMachines {
 /// it.
 #[cfg(test)]
 async fn widen_seen_schedule(pool: &PgPool, fx: &ScopedMachines) {
-    sqlx::query(
-        "INSERT INTO schedule_targets (schedule_id, agent_id, execution_order) VALUES ($1, $2, 1)",
-    )
-    .bind(fx.seen_schedule)
-    .bind(fx.other_agent)
-    .execute(pool)
-    .await
-    .unwrap();
+    add_schedule_target(pool, fx.seen_schedule, fx.other_agent).await;
+    hide_agent(pool, fx.other_agent).await;
+    add_optional_schedule_copy(pool, fx.seen_schedule, fx.other_repo).await;
+    let_viewer_modify_granted_schedules(pool).await;
+}
+
+/// Hides `agent_id` from everyone but an admin.
+#[cfg(test)]
+async fn hide_agent(pool: &PgPool, agent_id: i64) {
     sqlx::query("UPDATE agents SET is_hidden = true WHERE id = $1")
-        .bind(fx.other_agent)
+        .bind(agent_id)
         .execute(pool)
         .await
         .unwrap();
-    sqlx::query(
-        "INSERT INTO schedule_repos (schedule_id, repo_id, execution_order, required) VALUES ($1, \
-         $2, 1, FALSE)",
-    )
-    .bind(fx.seen_schedule)
-    .bind(fx.other_repo)
-    .execute(pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "UPDATE repo_permissions SET can_modify_schedules = true WHERE user_id = (SELECT id FROM \
-         users WHERE username = 'integration-viewer')",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
+}
+
+/// Lets `integration-viewer` change the schedules of every repository it has
+/// already been granted.
+#[cfg(test)]
+async fn let_viewer_modify_granted_schedules(pool: &PgPool) {
+    sqlx::query("UPDATE repo_permissions SET can_modify_schedules = true WHERE user_id = $1")
+        .bind(viewer_user_id(pool).await)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 /// A user who is not an admin reads the machine of an agent they see and of
@@ -14987,26 +14983,11 @@ async fn test_schedule_dependencies_only_take_what_the_editor_sees() {
     create_non_admin_user_and_session(&pool).await;
     let mut app = build_test_app(pool.clone());
     let fx = scoped_dependencies(&pool, &mut app).await;
-    sqlx::query(
-        "UPDATE repo_permissions SET can_modify_schedules = true WHERE user_id = (SELECT id FROM \
-         users WHERE username = 'integration-viewer')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    let_viewer_modify_granted_schedules(&pool).await;
     // The hidden agent is a target of the seen schedule too, but hidden from
     // everyone but an admin, with a dependency of its own there.
-    sqlx::query("INSERT INTO schedule_targets (schedule_id, agent_id) VALUES ($1, $2)")
-        .bind(fx.seen_schedule)
-        .bind(fx.hidden_agent)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE agents SET is_hidden = true WHERE id = $1")
-        .bind(fx.hidden_agent)
-        .execute(&pool)
-        .await
-        .unwrap();
+    add_schedule_target(&pool, fx.seen_schedule, fx.hidden_agent).await;
+    hide_agent(&pool, fx.hidden_agent).await;
     sqlx::query(
         "INSERT INTO schedule_dependencies (schedule_id, agent_id, dependency_host_id) VALUES \
          ($1, $2, $3)",

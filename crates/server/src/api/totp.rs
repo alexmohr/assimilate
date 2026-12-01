@@ -170,6 +170,13 @@ fn generate_totp_secret() -> Vec<u8> {
     secret
 }
 
+/// The code an authenticator app shows at `time` (Unix seconds), as text.
+/// totp-rs zero-pads it to the configured digit count, so a code below
+/// 100000 keeps its leading zeros and still matches what the user types.
+fn code_at(totp: &Totp, time: u64) -> String {
+    totp.generate(time).to_string()
+}
+
 /// Compares two strings in constant time (with respect to their contents),
 /// to avoid leaking how many leading bytes of a guessed TOTP code matched
 /// the real one through response-timing differences.
@@ -221,7 +228,7 @@ fn verify_totp_code(
         let Some(step_time) = step_u64.checked_mul(totp.step()) else {
             continue;
         };
-        if constant_time_str_eq(&totp.generate(step_time).to_string(), code) {
+        if constant_time_str_eq(&code_at(&totp, step_time), code) {
             return Ok(Some(step));
         }
     }
@@ -754,6 +761,16 @@ mod tests {
         let secret = generate_totp_secret();
         let totp = create_totp(&secret);
         assert!(totp.is_ok());
+    }
+
+    /// RFC 6238 Appendix B, SHA-1, T = 1111111109: the 8-digit code is
+    /// 07081804, so the 6-digit code is its last six digits, which begin
+    /// with a zero.
+    #[test]
+    fn a_code_with_a_leading_zero_keeps_it() {
+        let totp = create_totp(b"12345678901234567890").unwrap();
+
+        assert_eq!(code_at(&totp, 1_111_111_109), "081804");
     }
 
     #[test]

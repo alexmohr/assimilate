@@ -141,6 +141,12 @@ Send a JSON POST request to any URL when events fire:
 - **Headers** — optional name/value pairs sent with every request (e.g. `Authorization`
   with the value `Bearer ...`). Click **+ Add header** for each one.
 
+The URL must resolve to a public address. A webhook to a private, loopback, link-local or
+carrier-grade NAT address (including a Tailscale address in `100.64.0.0/10`) fails to
+deliver, and redirects are not followed. See
+[Outbound notification requests](security.md#outbound-notification-requests) for every
+blocked range.
+
 #### Stored header values
 
 Every header value is treated as a secret, because it is usually an API token. Header

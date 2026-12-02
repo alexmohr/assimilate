@@ -260,6 +260,21 @@ Every HTTP response from the server carries a standard set of hardening headers,
 | `Permissions-Policy` | `geolocation=(), camera=(), microphone=()` | Disables browser features the app never uses. |
 | `Strict-Transport-Security` | `max-age=63072000; includeSubDomains` | Sent only when `ASSIMILATE_SECURE_COOKIES` is enabled (the default), since that setting already signals a TLS deployment. See [Configuration](configuration.md). |
 
+## Outbound Notification Requests
+
+Webhook URLs and Web Push endpoints are chosen by users, and any signed-in user can register a push endpoint, so the server checks every address such a request would go to. Before each request it resolves the host, refuses the request if any resolved address is not public, and then connects only to the addresses it checked. Redirects are not followed.
+
+The blocked addresses are:
+
+| Family | Blocked blocks |
+|--------|----------------|
+| IPv4 | `0.0.0.0/8`, private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), shared address space `100.64.0.0/10` (carrier-grade NAT, and the addresses Tailscale gives its peers), loopback `127.0.0.0/8`, link-local `169.254.0.0/16` (including cloud metadata endpoints), `192.0.0.0/24`, documentation (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`), `192.88.99.0/24`, benchmarking `198.18.0.0/15`, multicast `224.0.0.0/4`, and reserved `240.0.0.0/4` including broadcast |
+| IPv6 | `::/96` (unspecified, loopback and IPv4-compatible addresses), local-use NAT64 `64:ff9b:1::/48`, discard `100::/64`, `2001::/23` (including Teredo), documentation `3fff::/20`, `5f00::/16`, unique-local `fc00::/7`, link-local `fe80::/10`, site-local `fec0::/10`, and multicast `ff00::/8` |
+
+An IPv6 address that carries an IPv4 address is judged by that IPv4 address: IPv4-mapped (`::ffff:a.b.c.d`), IPv4-translated (`::ffff:0:a.b.c.d`), NAT64 (`64:ff9b::a.b.c.d`) and 6to4 (`2002::/16`).
+
+A delivery to a blocked address fails with an error saying the URL resolves to a private or reserved address. There is no setting to allow one, so a webhook receiver on your own network or on a Tailscale address has to be reachable at a public address.
+
 ## Sensitive Data Handling
 
 - Repository passphrases are never logged or transmitted in plaintext. They are decrypted in memory only when passed to the borg subprocess.

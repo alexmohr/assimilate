@@ -755,10 +755,6 @@ fn agent_routes() -> Router<AppState> {
                 .delete(api::deploy::dismiss_deploy),
         )
         .route(
-            "/api/agents/{hostname}/service-unit",
-            post(api::deploy::fetch_service_unit),
-        )
-        .route(
             "/api/agents/{hostname}/tunnel",
             get(api::tunnels::get_agent_tunnel),
         )

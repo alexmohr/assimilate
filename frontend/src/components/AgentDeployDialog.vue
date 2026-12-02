@@ -6,17 +6,11 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted } from 'vue'
 import { ArrowRight, Upload, KeyRound, CheckCircle } from '@lucide/vue'
-import { previewAgentServiceUnit } from '../api/agents'
-import type { ServiceUnitPreviewResponse } from '../api/agents'
 import { useAgentDeploy } from '../composables/useAgentDeploy'
 import { useEscapeKey } from '../composables/useEscapeKey'
-import { extractError } from '../utils/error'
 import AgentDeployProgress from './AgentDeployProgress.vue'
 import BaseModal from './BaseModal.vue'
-import BaseDisclosure from './BaseDisclosure.vue'
 import ModalFormActions from './ModalFormActions.vue'
-
-const DEFAULT_INSTALL_PATH = '/usr/local/bin/assimilate-agent'
 
 const props = defineProps<{
   hostname: string
@@ -51,9 +45,6 @@ const showAvailableVersion = computed(
   () => !!props.availableVersion && props.availableVersion !== props.agentVersion,
 )
 
-const fetchServiceLoading = ref(false)
-const fetchServiceError = ref<string | null>(null)
-const serviceContentTouched = ref(false)
 // The deploy runs on the server; the dialog only follows it. Reopening the
 // dialog picks a running or recent one up again.
 const {
@@ -73,72 +64,14 @@ const deployForm = reactive({
   ssh_port: 22,
   ssh_password: '',
   server_url: '',
-  install_path: DEFAULT_INSTALL_PATH,
-  systemd_service_content: '',
-})
-
-function defaultSystemdUnit(execPath: string): string {
-  return `[Unit]
-Description=Assimilate Backup Agent
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-ExecStart=${execPath}
-Environment=BORG_SERVER_URL=<will be set automatically>
-EnvironmentFile=/etc/assimilate-agent.env
-Environment=BORG_SERVER_KEY=<will be set automatically>
-Environment=BORG_HOSTNAME=<will be set automatically>
-Restart=on-failure
-RestartSec=10
-
-[Install]
-WantedBy=multi-user.target
-`
-}
-
-// Drives the Default / Customized badge on the collapsed disclosure, so a
-// user can tell whether there's anything non-standard inside without opening it.
-const hasCustomUnit = computed(() => {
-  const expected = defaultSystemdUnit(deployForm.install_path.trim() || DEFAULT_INSTALL_PATH)
-  return deployForm.systemd_service_content.trim() !== expected.trim()
 })
 
 onMounted(() => {
   deployForm.ssh_host = props.hostname
   deployForm.ssh_user = props.lastSshUser || 'root'
   deployForm.server_url = window.location.origin
-  deployForm.systemd_service_content = defaultSystemdUnit(DEFAULT_INSTALL_PATH)
-  void loadExistingServiceUnit({ silent: true })
   void deploy.resume()
 })
-
-async function loadExistingServiceUnit(options: { silent?: boolean } = {}): Promise<void> {
-  if (!deployForm.ssh_host) return
-  fetchServiceLoading.value = true
-  if (!options.silent) fetchServiceError.value = null
-  try {
-    const res: ServiceUnitPreviewResponse = await previewAgentServiceUnit(props.hostname, {
-      ssh_host: deployForm.ssh_host.trim(),
-      ssh_user: deployForm.ssh_user.trim(),
-      ssh_port: deployForm.ssh_port,
-      ssh_password: deployForm.ssh_password || undefined,
-    })
-    // A silent (auto-triggered) load must not clobber content the user has already
-    // started editing while the request was in flight.
-    if (options.silent && serviceContentTouched.value) return
-    if (res.content) {
-      deployForm.systemd_service_content = res.content
-    } else if (!options.silent) {
-      fetchServiceError.value = 'No existing service unit found on remote host.'
-    }
-  } catch (e: unknown) {
-    if (!options.silent) fetchServiceError.value = extractError(e)
-  } finally {
-    fetchServiceLoading.value = false
-  }
-}
 
 function dialogTitle(): string {
   if (isRedeploy.value) return 'Redeploy'
@@ -164,8 +97,6 @@ async function submitDeploy(): Promise<void> {
     ssh_port: deployForm.ssh_port,
     ssh_password: deployForm.ssh_password || undefined,
     server_url: deployForm.server_url.trim(),
-    install_path: deployForm.install_path.trim() || undefined,
-    systemd_service_content: deployForm.systemd_service_content.trim() || undefined,
     force: isRedeploy.value || undefined,
   })
 }
@@ -242,7 +173,7 @@ function close(): void {
         </li>
         <li>
           <KeyRound :size="14" />
-          <span>A new agent token is generated and written into the service unit.</span>
+          <span>A new agent token is generated and written to a file only root can read.</span>
         </li>
         <li>
           <CheckCircle :size="14" />
@@ -256,7 +187,7 @@ function close(): void {
         </p>
         <p class="deploy-note">
           This will also install and enable the <code>assimilate-agent</code> systemd service on the
-          target machine. You can customize the service unit below.
+          target machine.
         </p>
       </template>
 
@@ -312,55 +243,13 @@ function close(): void {
           Hosts with an enabled SSH tunnel automatically use that tunnel instead.
         </span>
       </div>
-      <div class="field">
-        <label class="field-label">Install path</label>
-        <input
-          v-model="deployForm.install_path"
-          class="input mono"
-          placeholder="/usr/local/bin/assimilate-agent"
-        />
-      </div>
-
-      <div class="field">
-        <BaseDisclosure
-          title="Systemd service unit"
-          :badge="hasCustomUnit ? 'Customized' : 'Default'"
-          :default-open="!agentVersion"
-        >
-          <div class="disclosure-actions">
-            <button
-              class="btn btn-sm btn-ghost"
-              type="button"
-              :disabled="fetchServiceLoading || !deployForm.ssh_host"
-              @click="loadExistingServiceUnit()"
-            >
-              {{ fetchServiceLoading ? 'Loading...' : 'Load from remote' }}
-            </button>
-          </div>
-          <textarea
-            v-model="deployForm.systemd_service_content"
-            class="input mono service-textarea"
-            rows="12"
-            spellcheck="false"
-            @input="serviceContentTouched = true"
-          />
-          <span class="field-hint">
-            The <code>BORG_SERVER_URL</code>, <code>BORG_SERVER_KEY</code> and
-            <code>BORG_HOSTNAME</code> environment variables are set automatically, replacing any
-            value in custom content. <code>BORG_HOSTNAME</code> is the hostname this agent is
-            registered under. A newly generated agent token is written to
-            <code>/etc/assimilate-agent.env</code>, readable by root only, and the unit loads it
-            from there. When loaded from a remote host, a token in the unit is shown as
-            <code>[REDACTED]</code> and removed on deploy.
-          </span>
-          <span
-            v-if="fetchServiceError"
-            class="field-hint field-hint-error"
-          >
-            {{ fetchServiceError }}
-          </span>
-        </BaseDisclosure>
-      </div>
+      <p class="field-hint deploy-unit-note">
+        A host that already has an <code>assimilate-agent</code> service keeps its unit: its own
+        settings stay, the binary goes where the unit starts it from, and only
+        <code>BORG_SERVER_URL</code>, <code>BORG_SERVER_KEY</code>, <code>BORG_HOSTNAME</code> and
+        the token file are set. A host without one gets the default unit, with the binary at
+        <code>/usr/local/bin/assimilate-agent</code>.
+      </p>
     </template>
 
     <template v-else-if="deployStatus.state === 'succeeded'">
@@ -533,21 +422,6 @@ function close(): void {
 
 .field-label-row .field-label {
   margin-bottom: 0;
-}
-
-.disclosure-actions {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: var(--space-3);
-}
-
-.service-textarea {
-  font-size: var(--fs-xs);
-  line-height: 1.5;
-  resize: vertical;
-  min-height: 180px;
-  white-space: pre;
-  overflow-x: auto;
 }
 
 .deploy-success-msg {

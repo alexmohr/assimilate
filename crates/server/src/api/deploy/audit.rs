@@ -81,8 +81,6 @@ impl DeployAudit {
             ssh_user: started.ssh_user.to_owned(),
             ssh_port: started.ssh_port,
             server_url: started.server_url.to_owned(),
-            install_path: started.install_path.to_owned(),
-            custom_unit: started.custom_unit,
             force: started.force,
         })
         .await;
@@ -122,8 +120,6 @@ pub(super) struct StartedDeploy<'a> {
     pub(super) ssh_user: &'a str,
     pub(super) ssh_port: u16,
     pub(super) server_url: &'a str,
-    pub(super) install_path: &'a str,
-    pub(super) custom_unit: bool,
     pub(super) force: bool,
 }
 
@@ -190,8 +186,6 @@ mod tests {
                 ssh_user: "root",
                 ssh_port: 22,
                 server_url: "wss://backup.example",
-                install_path: "/usr/local/bin/assimilate-agent",
-                custom_unit: false,
                 force: false,
             })
             .await;

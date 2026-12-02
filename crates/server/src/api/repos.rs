@@ -2551,6 +2551,29 @@ mod tests {
         assert!(saw_data_changed, "the UI is told the import ended");
     }
 
+    /// Resetting and re-syncing a repository that is already syncing is
+    /// refused, rather than deleting its archive data under the running sync.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn reset_and_sync_is_refused_while_a_sync_runs(pool: PgPool) {
+        let state = crate::test_support::build_test_state(pool.clone(), b"reset-and-sync-busy");
+        let repo_id = crate::test_support::insert_test_repo(&state, "reset-busy").await;
+        db::set_repo_importing(&pool, repo_id, true).await.unwrap();
+
+        let result = reset_and_sync_repo(
+            State(state),
+            admin(),
+            Query(SyncQuery { build_index: false }),
+            Path(repo_id),
+        )
+        .await;
+
+        assert!(
+            matches!(&result, Err(ApiError::Conflict(msg)) if msg.contains("already in progress")),
+            "a second sync is refused"
+        );
+    }
+
     /// A fake borg that says which remote borg it was told to run.
     const REMOTE_PATH_BORG: &str =
         "#!/bin/sh\nprintf 'remote=%s\\n' \"${BORG_REMOTE_PATH:-none}\"\n";

@@ -33,6 +33,19 @@ pub enum LoginMethod {
     RecoveryCode,
 }
 
+/// How an agent deploy ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentDeployOutcome {
+    /// Every step finished and the restarted agent connected back.
+    Succeeded,
+    /// Nothing was done: the agent already ran the version on offer.
+    Skipped,
+    /// A step failed; the agent's current token stays valid.
+    Failed,
+}
+
 /// An audited action and its details, stored as the adjacent `action` and
 /// `details` columns of the `audit_log` table and sent the same way.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
@@ -257,6 +270,40 @@ pub enum AuditEvent {
         hostname: String,
         /// The agent's domain, if it has one.
         domain: Option<String>,
+    },
+    /// A deploy of the agent over SSH was started: a first install, an
+    /// upgrade or a redeploy. Neither the SSH password nor the agent token is
+    /// recorded.
+    StartAgentDeploy {
+        /// The agent's hostname.
+        hostname: String,
+        /// The agent's domain, if it has one.
+        domain: Option<String>,
+        /// The host the deploy connects to over SSH.
+        ssh_host: String,
+        /// The SSH user it connects as.
+        ssh_user: String,
+        /// The SSH port it connects to.
+        ssh_port: u16,
+        /// The server URL the deployed agent is told to connect to.
+        server_url: String,
+        /// Where the agent binary is installed.
+        install_path: String,
+        /// Whether the request brought its own systemd unit.
+        custom_unit: bool,
+        /// Whether the deploy was forced on an agent that is already current.
+        force: bool,
+    },
+    /// An agent deploy over SSH ended. The agent token is never recorded.
+    FinishAgentDeploy {
+        /// The agent's hostname.
+        hostname: String,
+        /// The agent's domain, if it has one.
+        domain: Option<String>,
+        /// How it ended.
+        outcome: AgentDeployOutcome,
+        /// Why it failed; absent unless it did.
+        error: Option<String>,
     },
     /// A notification channel was created.
     CreateNotificationChannel {
@@ -554,6 +601,42 @@ mod tests {
         assert_eq!(
             AuditEvent::from_stored(&action, Some(details)).unwrap(),
             event
+        );
+    }
+
+    #[test]
+    fn an_agent_deploy_records_where_it_went_and_how_it_ended() {
+        let started = AuditEvent::StartAgentDeploy {
+            hostname: "web-01".to_owned(),
+            domain: None,
+            ssh_host: "10.0.0.5".to_owned(),
+            ssh_user: "root".to_owned(),
+            ssh_port: 22,
+            server_url: "wss://backup.example".to_owned(),
+            install_path: "/usr/local/bin/assimilate-agent".to_owned(),
+            custom_unit: false,
+            force: true,
+        };
+        let (action, details) = started.to_stored().unwrap();
+        assert_eq!(action, "start_agent_deploy");
+        assert_eq!(details.get("ssh_host"), Some(&json!("10.0.0.5")));
+        assert_eq!(
+            AuditEvent::from_stored(&action, Some(details)).unwrap(),
+            started
+        );
+
+        let finished = AuditEvent::FinishAgentDeploy {
+            hostname: "web-01".to_owned(),
+            domain: Some("lab".to_owned()),
+            outcome: AgentDeployOutcome::Failed,
+            error: Some("connection refused".to_owned()),
+        };
+        let (action, details) = finished.to_stored().unwrap();
+        assert_eq!(action, "finish_agent_deploy");
+        assert_eq!(details.get("outcome"), Some(&json!("failed")));
+        assert_eq!(
+            AuditEvent::from_stored(&action, Some(details)).unwrap(),
+            finished
         );
     }
 

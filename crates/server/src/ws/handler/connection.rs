@@ -144,6 +144,9 @@ pub(crate) struct AuthenticatedAgent {
 /// and a connecting agent only ever reports its OS hostname -- never which
 /// domain it belongs to -- so the presented token, not the hostname alone,
 /// is what identifies which specific agent this connection is for.
+///
+/// A token a deploy left pending is accepted beside the agent's current one,
+/// and the first connection that presents it makes it the agent's only token.
 pub(crate) async fn verify_agent_token(
     pool: &PgPool,
     hostname: &str,
@@ -151,20 +154,33 @@ pub(crate) async fn verify_agent_token(
 ) -> Option<AuthenticatedAgent> {
     let candidates = db::get_agent_token_hashes(pool, hostname).await.ok()?;
     for candidate in candidates {
-        let token = token.to_owned();
-        let hash = candidate.agent_token_hash;
-        let verified = tokio::task::spawn_blocking(move || bcrypt::verify(&token, &hash))
-            .await
-            .unwrap_or(Ok(false))
-            .unwrap_or(false);
-        if verified {
-            return Some(AuthenticatedAgent {
-                id: candidate.id,
-                hostname: candidate.hostname,
-            });
+        let agent = AuthenticatedAgent {
+            id: candidate.id,
+            hostname: candidate.hostname,
+        };
+        if token_matches(token, candidate.agent_token_hash).await {
+            return Some(agent);
+        }
+        let Some(pending) = candidate.pending_token_hash else {
+            continue;
+        };
+        if token_matches(token, pending.clone()).await {
+            if let Err(e) = db::promote_pending_agent_token(pool, agent.id, &pending).await {
+                tracing::warn!(hostname = %agent.hostname, error = %e, "failed to retire the agent's previous token");
+            }
+            return Some(agent);
         }
     }
     None
+}
+
+/// Whether `token` hashes to `hash`, checked off the async executor.
+async fn token_matches(token: &str, hash: String) -> bool {
+    let token = token.to_owned();
+    tokio::task::spawn_blocking(move || bcrypt::verify(&token, &hash))
+        .await
+        .unwrap_or(Ok(false))
+        .unwrap_or(false)
 }
 
 /// Looks up the agent's token hash and verifies the presented token.
@@ -732,5 +748,78 @@ pub(super) async fn ping_loop(
         if sender.send(ServerToAgent::Ping).await.is_err() {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sqlx::PgPool;
+
+    use super::verify_agent_token;
+    use crate::db;
+
+    const CURRENT: &str = "the-running-agents-token";
+    const STAGED: &str = "the-token-a-deploy-installs";
+
+    async fn agent_with_a_staged_token(pool: &PgPool) -> i64 {
+        let current = bcrypt::hash(CURRENT, 4).expect("hash");
+        let agent = db::insert_agent(pool, "staged-host", None, &current, None, None)
+            .await
+            .expect("insert agent");
+        let staged = bcrypt::hash(STAGED, 4).expect("hash");
+        db::set_pending_agent_token(pool, agent.id, &staged)
+            .await
+            .expect("stage token");
+        agent.id
+    }
+
+    /// While a deploy is under way the running agent keeps connecting with the
+    /// token it has, and the staged token is not yet the only one.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_current_token_works_while_a_staged_one_waits(pool: PgPool) {
+        let id = agent_with_a_staged_token(&pool).await;
+
+        let agent = verify_agent_token(&pool, "staged-host", CURRENT).await;
+
+        assert_eq!(agent.map(|a| a.id), Some(id));
+        let candidates = db::get_agent_token_hashes(&pool, "staged-host")
+            .await
+            .expect("candidates");
+        assert!(
+            candidates
+                .first()
+                .is_some_and(|c| c.pending_token_hash.is_some()),
+            "the staged token still waits for the deployed agent"
+        );
+        assert!(
+            verify_agent_token(&pool, "staged-host", "a-guess")
+                .await
+                .is_none()
+        );
+    }
+
+    /// The deployed agent's first connection with the staged token makes it
+    /// the agent's only token: the one it replaced stops working.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_first_connection_with_the_staged_token_retires_the_old_one(pool: PgPool) {
+        let id = agent_with_a_staged_token(&pool).await;
+
+        let agent = verify_agent_token(&pool, "staged-host", STAGED).await;
+
+        assert_eq!(agent.map(|a| a.id), Some(id));
+        assert!(
+            verify_agent_token(&pool, "staged-host", CURRENT)
+                .await
+                .is_none(),
+            "the replaced token no longer authenticates"
+        );
+        assert_eq!(
+            verify_agent_token(&pool, "staged-host", STAGED)
+                .await
+                .map(|a| a.id),
+            Some(id)
+        );
     }
 }

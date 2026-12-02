@@ -28,7 +28,7 @@ Each entry is one row: a status dot, the user and the action, under them the res
 
 ## Recorded Actions
 
-Each action records a fixed set of details. Sign-ins and the user, role, permission, token and notification changes below also record the IP address the request came from.
+Each action records a fixed set of details. Sign-ins, agent deploys, and the user, role, permission, token and notification changes below also record the IP address the request came from.
 
 ### Archives and repository keys
 
@@ -83,6 +83,15 @@ A login is recorded only once it completes, so an account with two-factor authen
 | `create_enrollment_token` | `enrollment_token` | the `hostname` the token is restricted to, if any, and when it expires `expires_at`. Never the token |
 | `use_enrollment_token` | `enrollment_token` | the `hostname` and `domain` of the host that enrolled with it. Recorded for `system`, since no signed-in user acts. Neither token is recorded |
 | `revoke_enrollment_token` | `enrollment_token` | the `hostname` the token was restricted to, if any |
+
+### Agents
+
+| Action | Resource | Details |
+|--------|----------|---------|
+| `start_agent_deploy` | `agent` | the agent's `hostname` and `domain`, the `ssh_host`, `ssh_user` and `ssh_port` the [deploy](agents.md#ssh-deploy-from-dashboard) connects to, the `server_url` the agent is told to use, the `install_path`, whether the request brought its own systemd unit (`custom_unit`) and whether it was forced (`force`). Never the SSH password or the agent token |
+| `finish_agent_deploy` | `agent` | the agent's `hostname` and `domain`, the `outcome` (`succeeded`, `skipped` when the agent already ran the version on offer, or `failed`) and, for a failed deploy, the `error` |
+
+Every deploy, upgrade and redeploy records both entries, a skipped one included, so an entry for each request shows who deployed which agent to which host. `finish_agent_deploy` is written when the deploy ends, which can be minutes after it started; the IP address on it is empty, since no request is under way by then.
 
 ### Notifications
 

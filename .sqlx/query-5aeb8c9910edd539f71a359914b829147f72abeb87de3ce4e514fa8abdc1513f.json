@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE agents SET agent_token_hash = $2 WHERE id = $1 RETURNING id",
+  "query": "UPDATE agents SET agent_token_hash = $2, pending_token_hash = NULL WHERE id = $1 RETURNING id",
   "describe": {
     "columns": [
       {
@@ -25,5 +25,5 @@
       false
     ]
   },
-  "hash": "5d1a4ef586c28c2717ff1ecb4fb5d7e0743679725cbb1d4327a3bada4ea7714f"
+  "hash": "5aeb8c9910edd539f71a359914b829147f72abeb87de3ce4e514fa8abdc1513f"
 }

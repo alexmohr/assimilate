@@ -403,8 +403,8 @@ function close(): void {
             v-else
             class="deploy-version-info"
           >
-            The new agent token is only shown to the user who started the deploy. The agent already
-            runs with it.
+            The new agent token is only shown to the user who started the deploy, and only if they
+            are an admin. The agent already runs with it.
           </p>
         </template>
       </div>

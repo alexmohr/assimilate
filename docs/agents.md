@@ -355,9 +355,13 @@ The dashboard can push the agent binary and install a systemd unit on a remote m
     | Server URL | URL the agent will use to connect back to the server |
     | Install path | Binary destination (default: `/usr/local/bin/assimilate-agent`) |
 
-3. Click **Deploy**. The server copies the binary, writes the systemd unit, and regenerates the agent token automatically. The unit sets `BORG_HOSTNAME` to the hostname the agent is registered under, so the agent logs in under that name whatever the machine calls itself. The token goes in `/etc/assimilate-agent.env`, which the unit loads with `EnvironmentFile=`, so it does not show up in `systemctl show`, which every user on the host can run. The binary, the unit and the token file are uploaded over SFTP to private temporary files and installed owned by root, so the SSH user cannot replace what systemd runs as root: the binary with mode 0755, and the unit and the token file readable by root only. None of them is ever written through a command. A sudo password goes to `sudo` on its standard input, never on the command line, which every user on the host can read.
+3. Click **Deploy**. The server copies the binary, writes the systemd unit, and gives the agent a new token automatically. The unit sets `BORG_HOSTNAME` to the hostname the agent is registered under, so the agent logs in under that name whatever the machine calls itself. The token goes in `/etc/assimilate-agent.env`, which the unit loads with `EnvironmentFile=`, so it does not show up in `systemctl show`, which every user on the host can run. The binary, the unit and the token file are uploaded over SFTP to private temporary files and installed owned by root, so the SSH user cannot replace what systemd runs as root: the binary with mode 0755, and the unit and the token file readable by root only. None of them is ever written through a command. A sudo password goes to `sudo` on its standard input, never on the command line, which every user on the host can read.
 
 If the agent is already at the latest version, the deploy is skipped and the existing token is preserved. The SSH user entered is remembered for this agent and prefilled the next time the dialog is opened.
+
+#### The agent's token during a deploy
+
+The new token does not replace the agent's current one when the deploy starts. The server keeps both: the agent that is running keeps connecting with the token it has, and the first connection that presents the new token, from the restarted agent, makes it the agent's only token. A deploy that fails or is stopped before then, for example because the host cannot be reached or refuses the install, therefore never locks out the agent that is running. A later deploy, or **Regenerate token**, replaces a new token that was never used.
 
 #### Following a deploy
 
@@ -373,12 +377,14 @@ Each finished step shows how long it took. The deploy only counts as done once t
 
 You can close the dialog while a deploy runs: it carries on, and opening the dialog again shows where it has got to. A deploy that fails stops at the step that failed, shows the reason from the host, and leaves the later steps untouched. Nothing is restarted when it fails before step 4, so the agent keeps running the version it had. **Try again** returns to the form.
 
-The new agent token is shown when the deploy has finished, to the user who started it only. It stays available until you press **Done** or close the dialog, until a newer deploy of the same agent starts, or for ten minutes, whichever comes first. A newer deploy gives the agent a token of its own, so the earlier one stops working. An agent has one deploy at a time: starting another while one runs is refused. The server keeps this state in memory, so a deploy in progress when the server restarts is no longer followed, although whatever it had already done on the host stays done.
+The agent reads its new token from the token file the deploy installed, so nobody needs to copy it. An admin who started the deploy sees it when the deploy has finished; a user who deploys with the [Upgrade Agent](access-control.md#roles) permission never does, since the token would let them connect as the agent and receive its repositories' passphrases. It stays available until you press **Done** or close the dialog, until a newer deploy of the same agent starts, or for ten minutes, whichever comes first. A newer deploy gives the agent a token of its own, so the earlier one stops working once the agent connects with the newer one. An agent has one deploy at a time: starting another while one runs is refused. The server keeps this state in memory, so a deploy in progress when the server restarts is no longer followed, although whatever it had already done on the host stays done.
 
 Because the request that starts a deploy answers at once, a reverse proxy with a short timeout in front of the server can no longer cut a deploy short or make it look failed when it succeeded.
 
+Every deploy writes two entries to the [audit log](audit-log.md#agents): one when it starts, with the SSH host, user and port, the server URL and the install path, and one with its outcome. Neither records the SSH password or the token.
+
 !!! note
-    SSH deploy requires admin privileges. The server uses the same Ed25519 key pair used for [SSH Agent Forwarding](ssh-agent-forwarding.md).
+    SSH deploy requires an admin or the [Upgrade Agent](access-control.md#roles) permission, and an agent the user can see: a hidden agent is the admin's alone, and anyone else is told it does not exist. The server uses the same Ed25519 key pair used for [SSH Agent Forwarding](ssh-agent-forwarding.md).
 
 ### Agents Older Than the Server
 
@@ -430,7 +436,7 @@ Once an agent is already running the latest version, the header no longer offers
 
 ## Token Management
 
-Each agent has exactly one active token. Tokens are stored as bcrypt hashes — the plaintext is never persisted.
+Each agent has exactly one active token, plus, while an SSH deploy is installing a new one, that new token until the agent first connects with it (see [The agent's token during a deploy](#the-agents-token-during-a-deploy)). Tokens are stored as bcrypt hashes — the plaintext is never persisted.
 
 To regenerate a token:
 
@@ -441,7 +447,7 @@ To regenerate a token:
 !!! warning
     Regenerating a token **immediately invalidates the old one**. The running agent will be disconnected and will fail to reconnect until it is restarted with the new token. Update `BORG_AGENT_TOKEN` in the agent's environment or its token file (`/etc/assimilate-agent.env` for an agent installed with **Deploy agent**) before restarting.
 
-SSH deploy automatically regenerates the token as part of the deployment process. The [desktop app](desktop.md) doesn't offer **Regenerate token**: it issues its own agent a fresh token every time it starts.
+SSH deploy automatically gives the agent a new token as part of the deployment process, and retires the old one once the restarted agent connects with the new one. The [desktop app](desktop.md) doesn't offer **Regenerate token**: it issues its own agent a fresh token every time it starts.
 
 ## Agent Restart
 

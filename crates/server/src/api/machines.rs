@@ -190,14 +190,64 @@ impl WaitScope {
     }
 }
 
-/// Leaves out of `roles` what `viewer` may not see - an agent they do not
-/// see, a repository host they read no repository on, a dependency they may
-/// not see - and returns what decides which waits on the rest they see. A
-/// machine with no role left for them reads as not found.
+/// Which of a machine's roles a viewer sees: an agent they see, a repository
+/// host they read a repository on, a dependency they may see. Someone who
+/// sees every dependency sees every role.
+enum RoleScope {
+    All,
+    Only(Box<VisibleRoles>),
+}
+
+/// The agents, repository hosts and dependencies a viewer who does not see
+/// every role sees.
+struct VisibleRoles {
+    agents: ReadScope,
+    repo_hosts: ReadScope,
+    dependencies: read_scope::DependencyHostScope,
+}
+
+impl RoleScope {
+    async fn load(state: &AppState, viewer: &AuthUser) -> Result<Self, ApiError> {
+        let dependencies = read_scope::dependency_host_scope(&state.pool, viewer.user_id).await?;
+        if matches!(dependencies, read_scope::DependencyHostScope::All) {
+            return Ok(Self::All);
+        }
+        Ok(Self::Only(Box::new(VisibleRoles {
+            agents: read_scope::visible_agents(&state.pool, viewer.user_id).await?,
+            repo_hosts: read_scope::visible_repo_hosts(&state.pool, viewer.user_id).await?,
+            dependencies,
+        })))
+    }
+
+    /// `roles` without those the viewer may not see.
+    fn visible(&self, mut roles: MachineRoles) -> MachineRoles {
+        if let Self::Only(scope) = self {
+            roles.agent = roles.agent.filter(|a| scope.agents.allows(a.id));
+            roles.repo_host = roles.repo_host.filter(|h| scope.repo_hosts.allows(h.id));
+            roles
+                .dependencies
+                .retain(|d| scope.dependencies.allows(d.id));
+        }
+        roles
+    }
+
+    /// A machine's shut-down setting as the viewer may see it. Only an
+    /// agent's or a repository host's machine is shut down, so the setting on
+    /// a machine whose such roles are all hidden from the viewer would name
+    /// them; it reads as off.
+    fn shutdown_after_backup(&self, roles: &MachineRoles, stored: bool) -> bool {
+        stored && (!roles.can_shut_down() || self.visible(roles.clone()).can_shut_down())
+    }
+}
+
+/// Leaves out of `roles` what `viewer` may not see, per [`RoleScope`], and
+/// returns what decides which waits on the rest they see. A machine with no
+/// role left for someone who does not see every role reads as not found.
 async fn visible_roles(
     state: &AppState,
     machine_id: i64,
-    mut roles: MachineRoles,
+    roles: &MachineRoles,
+    role_scope: &RoleScope,
     viewer: &AuthUser,
 ) -> Result<(MachineRoles, WaitScope), ApiError> {
     let scope = WaitScope {
@@ -205,15 +255,12 @@ async fn visible_roles(
         agents: read_scope::visible_agents(&state.pool, viewer.user_id).await?,
         repos: read_scope::readable_repos(&state.pool, viewer.user_id).await?,
     };
-    let dependencies = read_scope::dependency_host_scope(&state.pool, viewer.user_id).await?;
-    if matches!(dependencies, read_scope::DependencyHostScope::All) {
-        return Ok((roles, scope));
-    }
-    let repo_hosts = read_scope::visible_repo_hosts(&state.pool, viewer.user_id).await?;
-    roles.agent = roles.agent.filter(|a| scope.agents.allows(a.id));
-    roles.repo_host = roles.repo_host.filter(|h| repo_hosts.allows(h.id));
-    roles.dependencies.retain(|d| dependencies.allows(d.id));
-    if roles.agent.is_none() && roles.repo_host.is_none() && roles.dependencies.is_empty() {
+    let roles = role_scope.visible(roles.clone());
+    if matches!(role_scope, RoleScope::Only(_))
+        && roles.agent.is_none()
+        && roles.repo_host.is_none()
+        && roles.dependencies.is_empty()
+    {
         return Err(ApiError::NotFound(format!(
             "machine {machine_id} not found"
         )));
@@ -230,17 +277,14 @@ async fn machine_response(
     viewer: &AuthUser,
 ) -> Result<MachineResponse, ApiError> {
     let machine = db::machines::get_machine(&state.pool, machine_id).await?;
-    let roles = db::machines::get_machine_roles(&state.pool, machine_id).await?;
-    let hidden_shut_down_role = roles.can_shut_down();
-    let (roles, wait_scope) = visible_roles(state, machine_id, roles, viewer).await?;
-    let can_shut_down = roles.can_shut_down();
-    let hidden_shut_down_role = hidden_shut_down_role && !can_shut_down;
+    let all_roles = db::machines::get_machine_roles(&state.pool, machine_id).await?;
+    let role_scope = RoleScope::load(state, viewer).await?;
+    let (roles, wait_scope) =
+        visible_roles(state, machine_id, &all_roles, &role_scope, viewer).await?;
     let permissions = db::get_effective_permissions(&state.pool, viewer.user_id).await?;
     let mut power = wake_settings_response(&machine, permissions.can_view_wake_secrets());
-    // Only an agent's or a repository host's machine is shut down, so the
-    // setting on a machine whose such roles the viewer may not see would name
-    // them.
-    power.shutdown_after_backup &= !hidden_shut_down_role;
+    power.shutdown_after_backup =
+        role_scope.shutdown_after_backup(&all_roles, machine.shutdown_after_backup);
     let schedule_overrides = if permissions.can_delete_repo {
         db::machines::list_machine_schedule_overrides(&state.pool, machine_id)
             .await?
@@ -260,7 +304,7 @@ async fn machine_response(
         label: roles.label(),
         roles: roles_response(&roles),
         power,
-        can_shut_down,
+        can_shut_down: roles.can_shut_down(),
         availability: MachineAvailabilityResponse {
             intermittent: machine.intermittent,
             catch_up_recheck_minutes: machine.catch_up_recheck_minutes,
@@ -622,8 +666,10 @@ async fn schedule_machines_response(
     let choices = db::machines::list_schedule_machine_wake(&state.pool, schedule_id).await?;
     let mut out = Vec::new();
     let scope = ScheduleMachineScope::load(state, viewer).await?;
+    let role_scope = RoleScope::load(state, viewer).await?;
     for machine in schedule_machines(state, schedule_id, &scope).await? {
         let row = db::machines::get_machine(&state.pool, machine.machine_id).await?;
+        let all_roles = db::machines::get_machine_roles(&state.pool, machine.machine_id).await?;
         out.push(ScheduleMachineResponse {
             machine_id: machine.machine_id,
             label: machine.label,
@@ -632,7 +678,8 @@ async fn schedule_machines_response(
             power: ScheduleMachinePowerResponse {
                 wake_enabled: row.wake_enabled,
                 has_mac_address: !show_secrets || row.wake_mac_address.is_some(),
-                shutdown_after_backup: row.shutdown_after_backup,
+                shutdown_after_backup: role_scope
+                    .shutdown_after_backup(&all_roles, row.shutdown_after_backup),
             },
             intermittent: row.intermittent,
             mode: choices
@@ -829,5 +876,39 @@ mod tests {
         assert!(hidden.wake_enabled);
         let shown = wake_settings_response(&machine, true);
         assert_eq!(shown.wake_mac_address.as_deref(), Some("9C:B6:D0:1A:44:7F"));
+    }
+
+    fn sees_only(agents: &[i64], repo_hosts: &[i64]) -> RoleScope {
+        RoleScope::Only(Box::new(VisibleRoles {
+            agents: ReadScope::Only(agents.iter().copied().collect()),
+            repo_hosts: ReadScope::Only(repo_hosts.iter().copied().collect()),
+            dependencies: read_scope::DependencyHostScope::Only(
+                read_scope::VisibleDependencies::default(),
+            ),
+        }))
+    }
+
+    #[test]
+    fn a_shut_down_setting_only_hidden_roles_allow_reads_as_off() {
+        let roles = MachineRoles {
+            agent: Some(agent(Some("web-01"), Some("root"))),
+            repo_host: Some(MachineRepoHostRole {
+                id: 7,
+                ssh_host: "store.lan".to_owned(),
+            }),
+            dependencies: Vec::new(),
+        };
+        assert!(RoleScope::All.shutdown_after_backup(&roles, true));
+        assert!(!RoleScope::All.shutdown_after_backup(&roles, false));
+        assert!(!sees_only(&[], &[]).shutdown_after_backup(&roles, true));
+        assert!(sees_only(&[1], &[]).shutdown_after_backup(&roles, true));
+        assert!(sees_only(&[], &[7]).shutdown_after_backup(&roles, true));
+        assert!(!sees_only(&[1], &[7]).shutdown_after_backup(&roles, false));
+    }
+
+    #[test]
+    fn a_shut_down_setting_no_role_allows_is_shown_as_stored() {
+        let roles = MachineRoles::default();
+        assert!(sees_only(&[], &[]).shutdown_after_backup(&roles, true));
     }
 }

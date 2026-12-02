@@ -20,6 +20,8 @@ use shared::{responses::DeployStep, ssh_host_keys::SshHostKeyScan};
 use tokio::io::AsyncWriteExt;
 use tracing::{info, warn};
 
+use self::agent_unit::AgentUnit;
+
 /// Errors that can occur while connecting to, authenticating with, or
 /// running commands on a remote host over SSH/SFTP.
 #[derive(Debug, thiserror::Error)]
@@ -1161,8 +1163,6 @@ pub struct DeployAgentParams<'a> {
     pub port: u16,
     /// Local directory containing the agent binaries to choose from by architecture.
     pub binary_dir: &'a std::path::Path,
-    /// Destination path for the agent binary on the remote host.
-    pub remote_path: &'a str,
     /// WebSocket URL the deployed agent should connect back to.
     pub server_url: &'a str,
     /// Agent authentication token, installed in the root-only
@@ -1172,8 +1172,6 @@ pub struct DeployAgentParams<'a> {
     pub server_key: &'a str,
     /// Password for the initial SSH connection; omit to log in with the admin key.
     pub password: Option<&'a str>,
-    /// Custom systemd unit file contents; falls back to [`default_unit_content`] when unset.
-    pub systemd_service_content: Option<&'a str>,
     /// The hostname the agent is registered under, which the deployed agent
     /// reports as `BORG_HOSTNAME` instead of the host's own name.
     pub agent_hostname: &'a str,
@@ -1444,16 +1442,16 @@ fn join_lines(lines: &[String], original: &str) -> String {
 }
 
 /// Redacts the value of any `BORG_AGENT_TOKEN` environment assignment in systemd unit
-/// file content, so a real token read from a remote host is never returned to API
-/// callers. Handles both a single assignment per `Environment=` line and systemd's
-/// space-separated multi-assignment form (`Environment=A=1 BORG_AGENT_TOKEN=secret`),
-/// redacting only the matching assignment and leaving the rest of the line intact.
+/// file content, so a real token read from a remote host never reaches a log. Handles
+/// both a single assignment per `Environment=` line and systemd's space-separated
+/// multi-assignment form (`Environment=A=1 BORG_AGENT_TOKEN=secret`), redacting only
+/// the matching assignment and leaving the rest of the line intact.
 /// Only `Environment=` lines are processed -- non-`Environment=` lines are passed
 /// through unchanged regardless of their content.
 ///
 /// Unlike [`replace_or_insert_environment`], this never inserts a line when the key is
 /// absent - content without a token assignment is returned unchanged.
-pub(crate) fn redact_agent_token(content: &str) -> String {
+fn redact_agent_token(content: &str) -> String {
     rewrite_agent_token(content, Some("BORG_AGENT_TOKEN=[REDACTED]"))
 }
 
@@ -1589,15 +1587,13 @@ pub async fn deploy_agent(
         server_key: params.server_key,
         agent_hostname: params.agent_hostname,
     };
-    let unit_content = params.systemd_service_content.map_or_else(
-        || default_unit_content(params.remote_path, &env),
-        |custom| inject_env_vars(custom, &env),
-    );
     let session =
         admin::connect_or_password(params.host, params.user, params.port, params.password).await?;
     let sftp = open_sftp(&session).await?;
 
     let arch = detect_remote_arch(&session).await?;
+    let existing = read_existing_unit(&session, params.password).await?;
+    let unit = AgentUnit::plan(existing.as_deref(), &env)?;
 
     // Everything from here is about getting the binary onto the host: finding
     // the one for its architecture here counts with uploading it, since a
@@ -1627,7 +1623,7 @@ pub async fn deploy_agent(
     // missing directories or permission issues (SFTP reports these as "No such file").
     let uploaded = upload_private(&sftp, Upload::Binary, &binary_data).await?;
     on_step(DeployStep::Install);
-    let install = install_cmd(&uploaded, params.remote_path, "0755");
+    let install = install_cmd(&uploaded, &unit.binary_path, "0755");
     let (exit_code, _, stderr) =
         exec_with_sudo_fallback(&session, &install, params.password).await?;
     if exit_code != 0 {
@@ -1647,7 +1643,7 @@ pub async fn deploy_agent(
         )));
     }
 
-    let uploaded = upload_private(&sftp, Upload::Unit, unit_content.as_bytes()).await?;
+    let uploaded = upload_private(&sftp, Upload::Unit, unit.content.as_bytes()).await?;
     let install = install_cmd(&uploaded, UNIT_PATH, "0600");
     let (exit_code, _, stderr) =
         exec_with_sudo_fallback(&session, &install, params.password).await?;
@@ -1758,43 +1754,20 @@ async fn shut_down(session: &client::Handle<SshClientHandler>) -> Result<(), Ssh
     Ok(())
 }
 
-/// Parameters for reading a single file's contents from a remote host over SSH.
-pub struct ReadFileParams<'a> {
-    /// Hostname or IP address of the remote machine to read from.
-    pub host: &'a str,
-    /// SSH user to authenticate as on the remote machine.
-    pub user: &'a str,
-    /// SSH port to connect to.
-    pub port: u16,
-    /// Password for the initial SSH connection; omit to log in with the admin key.
-    pub password: Option<&'a str>,
-    /// Absolute path of the remote file to read.
-    pub path: &'a str,
-}
-
-/// Reads a remote file's contents via `cat`, falling back to `sudo cat` when
-/// the initial read is denied. Returns `Ok(None)` if the file does not exist.
-///
-/// # Errors
-///
-/// Returns an error if the underlying operation fails.
-pub async fn read_remote_file(params: &ReadFileParams<'_>) -> Result<Option<String>, SshError> {
-    let session =
-        admin::connect_or_password(params.host, params.user, params.port, params.password).await?;
-
-    let cat_cmd = format!("cat {}", shell_escape(params.path));
-    let (exit_code, stdout, _stderr) =
-        exec_with_sudo_fallback(&session, &cat_cmd, params.password).await?;
-
-    if exit_code != 0 {
-        return Ok(None);
-    }
-
-    Ok(Some(stdout))
+/// The agent unit the host has now, read as root; `None` when it has none.
+async fn read_existing_unit(
+    session: &client::Handle<SshClientHandler>,
+    password: Option<&str>,
+) -> Result<Option<String>, SshError> {
+    let cat_cmd = format!("cat {}", shell_escape(UNIT_PATH));
+    let (exit_code, stdout, _stderr) = exec_with_sudo_fallback(session, &cat_cmd, password).await?;
+    Ok((exit_code == 0 && !stdout.trim().is_empty()).then_some(stdout))
 }
 
 /// Logging in to agent hosts with the admin key.
 pub(crate) mod admin;
+/// The systemd unit a deploy installs.
+mod agent_unit;
 /// Setting append-only access up on, checking and removing it from a host.
 pub mod append_only;
 /// Editing a host's `authorized_keys` for append-only access.

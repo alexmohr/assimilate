@@ -23,7 +23,6 @@ import {
   listAgents,
   listAgentTags,
   mergeAgent,
-  previewAgentServiceUnit,
   regenerateAgentToken,
   restartAgent,
   unhideAgent,
@@ -222,26 +221,6 @@ describe('agents api', () => {
     )
   })
 
-  it('previews the service unit', async () => {
-    vi.mocked(apiClient.post).mockResolvedValue({ data: { content: null } })
-
-    await expect(
-      previewAgentServiceUnit('web-01', {
-        ssh_host: '10.0.0.1',
-        ssh_user: 'root',
-        ssh_port: 22,
-        ssh_password: 'secret',
-      }),
-    ).resolves.toEqual({ content: null })
-
-    expect(apiClient.post).toHaveBeenCalledWith('/agents/web-01/service-unit', {
-      ssh_host: '10.0.0.1',
-      ssh_user: 'root',
-      ssh_port: 22,
-      ssh_password: 'secret',
-    })
-  })
-
   it('deploys an agent', async () => {
     vi.mocked(apiClient.post).mockResolvedValue({
       data: { success: true, skipped: false, token: 'tok' },
@@ -254,8 +233,6 @@ describe('agents api', () => {
         ssh_port: 22,
         ssh_password: 'secret',
         server_url: 'http://server:8080',
-        install_path: '/usr/local/bin/assimilate-agent',
-        systemd_service_content: '[Unit]',
       }),
     ).resolves.toEqual({ success: true, skipped: false, token: 'tok' })
 
@@ -267,8 +244,6 @@ describe('agents api', () => {
         ssh_port: 22,
         ssh_password: 'secret',
         server_url: 'http://server:8080',
-        install_path: '/usr/local/bin/assimilate-agent',
-        systemd_service_content: '[Unit]',
       },
       { params: {} },
     )

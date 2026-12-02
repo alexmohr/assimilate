@@ -265,6 +265,7 @@ Every HTTP response from the server carries a standard set of hardening headers,
 - Repository passphrases are never logged or transmitted in plaintext. They are decrypted in memory only when passed to the borg subprocess.
 - API tokens and agent tokens are stored as hashes. The plaintext is never written to the database or logs.
 - Debug and trace output uses `[REDACTED]` placeholders wherever sensitive values would otherwise appear, including the contents of a file read live from a host.
+- A browser's Web Push subscription belongs to the user who registered it. Registering an endpoint another user already holds leaves that subscription and its keys untouched, so knowing someone's push endpoint URL is not enough to break or redirect their notifications. The request answers `204` either way, so it doesn't reveal whether the endpoint was someone else's. Removing a subscription only ever removes the caller's own.
 
 ## First-Run Security Checklist
 

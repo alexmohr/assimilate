@@ -30,6 +30,8 @@ pub mod patterns;
 /// Persisted holds on power-managed hosts, so a restart mid-run does not
 /// forget a machine it woke.
 pub mod power_holds;
+/// The browsers each user receives web push notifications on.
+pub mod push_subscriptions;
 /// Quota database queries.
 pub mod quota;
 /// Repository hosts: the machines borg writes to, and their address, key,

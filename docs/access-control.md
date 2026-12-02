@@ -52,7 +52,7 @@ Admins can create custom roles with any combination of these capabilities:
 | Manage Tags | Create and assign tags |
 | View All Repos | See every repository, schedule, agent, report and statistic regardless of per-repo permissions |
 | Manage Tunnels | Configure SSH reverse tunnels |
-| Upgrade Agent | Deploy, upgrade and redeploy the agent binary on remote hosts via SSH. Includes **View All Agents**, since deploying to a host needs seeing it, but not a hidden agent, which stays the admin's alone. Never shows the agent token a deploy generates, which would let the user connect as the agent and receive its passphrases; every deploy is [audited](audit-log.md#agents) |
+| Upgrade Agent | Deploy, upgrade and redeploy the agent binary on remote hosts via SSH. Includes **View All Agents**, since deploying to a host needs seeing it, but not a hidden agent, which stays the admin's alone. Only to the SSH host, port and user already recorded for the agent, since a deploy uploads the agent's new token to that host; an agent's first deploy needs an admin. The token itself is never shown. Every deploy is [audited](audit-log.md#agents) |
 | View All Agents | See every agent, including a new one no schedule backs up yet, and point schedules at it |
 
 ### Admin Bypass

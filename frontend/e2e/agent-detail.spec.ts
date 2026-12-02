@@ -164,7 +164,7 @@ test.describe('Agent detail', () => {
     await expect(page.locator('.deploy-success-msg')).toHaveText('Agent redeployed successfully.', {
       timeout: 15_000,
     })
-    await expect(page.locator('.token-text')).toHaveText('tok-redeploy-e2e')
+    await expect(page.locator('.token-text')).toHaveCount(0)
     expect(deployBody).toMatchObject({ force: true, ssh_host: '10.0.0.9' })
   })
 

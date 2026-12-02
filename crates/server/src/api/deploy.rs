@@ -19,10 +19,12 @@ use strum::IntoEnumIterator;
 use tracing::info;
 
 mod audit;
+mod destination;
 mod run;
 
 pub use audit::DeployRequester;
 use audit::{DeployAudit, StartedDeploy};
+use destination::RecordedDestination;
 use run::{DEPLOY_DEADLINE, DeployRun, RECONNECT_POLL, RECONNECT_TIMEOUT, run_deploy};
 
 use super::{
@@ -176,7 +178,16 @@ pub async fn deploy_agent(
     helpers::validate_non_empty(&req.ssh_user, "ssh_user")?;
     helpers::validate_non_empty(&req.server_url, "server_url")?;
     validate_deploy_lengths(&req)?;
-    read_scope::get_visible_agent(&state.pool, &auth, &hostname, query.domain.as_deref()).await?;
+    let agent =
+        read_scope::get_visible_agent(&state.pool, &auth, &hostname, query.domain.as_deref())
+            .await?;
+    if role == DeployRole::Upgrader {
+        RecordedDestination::from(&agent).require(
+            &req.ssh_host,
+            req.ssh_port.unwrap_or(22),
+            &req.ssh_user,
+        )?;
+    }
 
     let binary_dir = agent_binary_dir().await;
     let (status, started) = start_deploy(
@@ -188,7 +199,7 @@ pub async fn deploy_agent(
         binary_dir,
     )
     .await?;
-    Ok((status, Json(role.redact(started))))
+    Ok((status, Json(without_token(started))))
 }
 
 /// Starts the deploy `req` asks for, on behalf of `requester`, and returns how it
@@ -334,8 +345,8 @@ async fn begin_job(
 )]
 /// Read how the agent's deploy is going (requires `can_upgrade_agent` permission).
 ///
-/// The new agent token is included once the deploy has finished, for the user who
-/// started it only, and only if they are an admin.
+/// The new agent token is never included: the agent reads it from the token file the
+/// deploy installed, so nobody needs it.
 ///
 /// # Errors
 ///
@@ -347,14 +358,14 @@ pub async fn deploy_status(
     Query(query): Query<DomainQuery>,
 ) -> Result<Json<DeployStatusResponse>, ApiError> {
     ensure_agent_deploy_allowed(state.deployment_mode)?;
-    let role = require_upgrade_agent(&state.pool, auth.user_id).await?;
+    require_upgrade_agent(&state.pool, auth.user_id).await?;
     let agent =
         read_scope::get_visible_agent(&state.pool, &auth, &hostname, query.domain.as_deref())
             .await?;
     state
         .deploy_jobs
         .status(agent.id, auth.user_id)
-        .map(|status| Json(role.redact(status)))
+        .map(|status| Json(without_token(status)))
         .ok_or_else(|| {
             ApiError::NotFound("no deploy of this agent is running or recent".to_owned())
         })
@@ -541,27 +552,25 @@ fn ensure_agent_deploy_allowed(mode: DeploymentMode) -> Result<(), ApiError> {
     }
 }
 
-/// Who may deploy agents, and so what a deploy's status shows them.
+/// Who may deploy agents, and so where to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DeployRole {
-    /// An admin, who may read everything about an agent, its token included.
+    /// An admin, who may deploy to any SSH destination, a first install's
+    /// included.
     Admin,
-    /// A holder of **Upgrade Agent** who is not an admin: they may deploy, but
-    /// never learn the token, which would let them connect as the agent and
-    /// receive its repositories' passphrases.
+    /// A holder of **Upgrade Agent** who is not an admin: they may only deploy
+    /// to the SSH destination recorded for the agent.
     Upgrader,
 }
 
-impl DeployRole {
-    /// `status` as this caller may read it.
-    fn redact(self, status: DeployStatusResponse) -> DeployStatusResponse {
-        match self {
-            Self::Admin => status,
-            Self::Upgrader => DeployStatusResponse {
-                token: None,
-                ..status
-            },
-        }
+/// `status` as the API answers it: never with the agent token. The token
+/// would let whoever reads it connect as the agent and receive its
+/// repositories' passphrases, and the agent reads it from the token file the
+/// deploy installed, so nobody needs to.
+fn without_token(status: DeployStatusResponse) -> DeployStatusResponse {
+    DeployStatusResponse {
+        token: None,
+        ..status
     }
 }
 
@@ -658,21 +667,19 @@ mod tests {
         );
     }
 
-    /// Only an admin reads a deploy's token: a holder of **Upgrade Agent**
-    /// could otherwise connect as the agent and receive its passphrases.
+    /// Nobody reads a deploy's token through the API, an admin included:
+    /// whoever has it can connect as the agent and receive its passphrases.
     #[test]
-    fn only_an_admin_reads_a_deploys_token() {
+    fn the_api_never_answers_with_a_deploys_token() {
         let finished = DeployStatusResponse {
             token: Some("t0ken-s3cret".to_owned()),
             ..skipped_status(Some("1.2.0".to_owned()))
         };
 
-        let upgrader = DeployRole::Upgrader.redact(finished.clone());
-        let admin = DeployRole::Admin.redact(finished);
+        let answered = without_token(finished);
 
-        assert_eq!(upgrader.token, None);
-        assert_eq!(upgrader.available_version.as_deref(), Some("1.2.0"));
-        assert_eq!(admin.token.as_deref(), Some("t0ken-s3cret"));
+        assert_eq!(answered.token, None);
+        assert_eq!(answered.available_version.as_deref(), Some("1.2.0"));
     }
 
     #[test]

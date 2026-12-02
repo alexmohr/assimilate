@@ -123,7 +123,7 @@ Agents are keyed by **hostname**. Hostname alone is not always unique — two ho
 | `GET` / `PUT` / `DELETE` | `/api/agents/{hostname}` | Get, update, or delete an agent |
 | `POST` | `/api/agents/{hostname}/regenerate-token` | Issue a new agent token |
 | `POST` | `/api/agents/{hostname}/restart` | Send a restart command to the agent |
-| `POST` / `GET` / `DELETE` | `/api/agents/{hostname}/deploy` | Start pushing the agent binary and installing a systemd unit over SSH (answers `202` at once), read the deploy's steps and result, or dismiss the result. Needs an admin or **Upgrade Agent**, and an agent the caller can see; any other answers `404` like an agent that does not exist. The result's `token` is `null` except for an admin who started the deploy |
+| `POST` / `GET` / `DELETE` | `/api/agents/{hostname}/deploy` | Start pushing the agent binary and installing a systemd unit over SSH (answers `202` at once), read the deploy's steps and result, or dismiss the result. Needs an admin or **Upgrade Agent**, and an agent the caller can see; any other answers `404` like an agent that does not exist. A caller who is not an admin may only use the SSH host, port and user recorded for the agent (`403` otherwise). The result's `token` is always `null` |
 | `POST` | `/api/agents/{hostname}/service-unit` | Generate the systemd unit file for the agent |
 | `GET` / `POST` | `/api/agents/{hostname}/hostname-patterns` | List or add hostname alias patterns |
 | `DELETE` | `/api/agents/{hostname}/hostname-patterns/{pattern_id}` | Delete a hostname alias pattern |

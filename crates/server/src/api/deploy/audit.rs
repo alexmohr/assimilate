@@ -126,3 +126,53 @@ pub(super) struct StartedDeploy<'a> {
     pub(super) custom_unit: bool,
     pub(super) force: bool,
 }
+
+#[cfg(test)]
+mod tests {
+    use shared::audit::{AgentDeployOutcome, AuditEvent};
+    use sqlx::PgPool;
+
+    use super::{DeployAudit, DeployRequester};
+    use crate::{
+        api::audit_trail::ClientIp,
+        db,
+        test_support::{audit_events, insert_auth_user},
+    };
+
+    /// A deploy that ran is recorded as succeeded or failed, with why.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_deploy_that_ran_records_whether_it_succeeded(pool: PgPool) {
+        let agent = db::insert_agent(&pool, "audited-run", None, "hash", None, None)
+            .await
+            .expect("insert agent");
+        let user = insert_auth_user(&pool, "run-auditor").await;
+        let audit = DeployAudit::new(
+            &pool,
+            &DeployRequester::new(&user, ClientIp::default()),
+            &agent,
+        );
+
+        audit.ended(None).await;
+        audit.ended(Some("refused".to_owned())).await;
+
+        let outcomes: Vec<_> = audit_events(&pool)
+            .await
+            .into_iter()
+            .filter_map(|event| {
+                let AuditEvent::FinishAgentDeploy { outcome, error, .. } = event else {
+                    return None;
+                };
+                Some((outcome, error))
+            })
+            .collect();
+        // Newest first, as the audit log lists them.
+        assert_eq!(
+            outcomes,
+            [
+                (AgentDeployOutcome::Failed, Some("refused".to_owned())),
+                (AgentDeployOutcome::Succeeded, None),
+            ]
+        );
+    }
+}

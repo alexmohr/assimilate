@@ -16362,10 +16362,7 @@ async fn test_deploy_to_an_unreachable_host_reports_the_ssh_failure() {
             body.get("error").and_then(Value::as_str).is_some(),
             "{body}"
         );
-        assert!(
-            body.get("token").and_then(Value::as_str).is_some(),
-            "{body}"
-        );
+        assert_eq!(body.get("token"), Some(&Value::Null), "{body}");
         let steps: Vec<(&str, &str)> = body
             .get("steps")
             .and_then(Value::as_array)
@@ -16474,9 +16471,10 @@ async fn test_a_deploy_result_is_read_until_it_is_dismissed() {
         .expect("the deploy finishes");
     let again =
         body_json(oneshot(&mut app, get_request("/api/agents/dismiss-host/deploy")).await).await;
-    assert!(
-        again.get("token").and_then(Value::as_str).is_some(),
-        "a result read twice keeps its token: {again}"
+    assert_eq!(
+        again.get("token"),
+        Some(&Value::Null),
+        "the API never answers with the token: {again}"
     );
 
     let dismissed = oneshot(
@@ -16523,6 +16521,79 @@ async fn insert_upgrader_session(pool: &PgPool, label: &str) -> String {
     session_id
 }
 
+/// Records `host`:`port` as the agent's SSH host and `user` as the user it was
+/// last deployed as, as an admin's power settings and earlier deploy would.
+#[cfg(test)]
+async fn record_ssh_destination(pool: &PgPool, agent_id: i64, host: &str, port: i32, user: &str) {
+    sqlx::query("UPDATE agents SET ssh_host = $2, ssh_port = $3, last_ssh_user = $4 WHERE id = $1")
+        .bind(agent_id)
+        .bind(host)
+        .bind(port)
+        .bind(user)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// A holder of **Upgrade Agent** who is not an admin may only deploy to the
+/// SSH destination recorded for the agent: a deploy uploads the agent's new
+/// token to the host it connects to. Any other host, port or user is refused
+/// before a token is staged.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_an_upgrader_may_only_deploy_to_the_recorded_destination() {
+    let (pool, mut app) = authed_test_app().await;
+    let agent = server::db::insert_agent(&pool, "recorded-host", None, "hash", None, None)
+        .await
+        .unwrap();
+    let session = insert_upgrader_session(&pool, "destination-upgrader").await;
+    let deploy = |body: Value| {
+        request_as(
+            "POST",
+            "/api/agents/recorded-host/deploy",
+            &session,
+            Some(&body),
+        )
+    };
+
+    let resp = oneshot(&mut app, deploy(deploy_body("recorded-host", 22, None))).await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::FORBIDDEN,
+        "no SSH user is on record before an admin's first deploy"
+    );
+
+    record_ssh_destination(&pool, agent.id, "10.0.0.5", 2222, "borg").await;
+    for (host, port, user) in [
+        ("attacker.example", 22, "borg"),
+        ("10.0.0.5", 22, "borg"),
+        ("10.0.0.5", 2222, "root"),
+    ] {
+        let body = merged(deploy_body(host, port, None), json!({ "ssh_user": user }));
+        let resp = oneshot(&mut app, deploy(body)).await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::FORBIDDEN,
+            "{host}:{port} as {user}"
+        );
+    }
+
+    let pending = server::db::get_agent_token_hashes(&pool, "recorded-host")
+        .await
+        .unwrap()
+        .first()
+        .and_then(|agent| agent.pending_token_hash.clone());
+    assert_eq!(pending, None, "a refused deploy stages no token");
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_log WHERE target_type = 'agent' AND target_id = $1",
+    )
+    .bind(agent.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audited, 0, "a refused deploy never started");
+}
+
 /// Reads the deploy status of `hostname` as `session_id` until the deploy is
 /// no longer running.
 #[cfg(test)]
@@ -16557,9 +16628,10 @@ async fn test_an_upgrader_never_reads_the_token_and_a_failed_deploy_keeps_the_ag
     let (pool, mut app) = authed_test_app().await;
     let old_token = "the-running-agents-own-token";
     let old_hash = bcrypt::hash(old_token, 4).unwrap();
-    server::db::insert_agent(&pool, "upgrader-host", None, &old_hash, None, None)
+    let agent = server::db::insert_agent(&pool, "upgrader-host", None, &old_hash, None, None)
         .await
         .unwrap();
+    record_ssh_destination(&pool, agent.id, "127.0.0.1", 1, "root").await;
     let session = insert_upgrader_session(&pool, "deploy-upgrader").await;
 
     let resp = oneshot(
@@ -16656,14 +16728,9 @@ async fn test_a_deploy_is_audited_from_its_start_to_its_outcome() {
     )
     .await;
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
-    let status = finished_deploy_status(&mut app, "audited-host")
+    finished_deploy_status(&mut app, "audited-host")
         .await
         .expect("the deploy finishes");
-    let token = status
-        .get("token")
-        .and_then(Value::as_str)
-        .expect("the admin who started it reads the token")
-        .to_owned();
 
     let mut entries: Vec<(String, String, Value)> = Vec::new();
     for _ in 0..100 {
@@ -16706,8 +16773,14 @@ async fn test_a_deploy_is_audited_from_its_start_to_its_outcome() {
         outcome.get("error").and_then(Value::as_str).is_some(),
         "{outcome}"
     );
+    // A token is 64 hex digits; no recorded value is one.
     let recorded = format!("{entries:?}");
-    assert!(!recorded.contains(&token), "{recorded}");
+    assert!(
+        !recorded
+            .split(|c: char| !c.is_ascii_hexdigit())
+            .any(|word| word.len() >= 64),
+        "{recorded}"
+    );
 }
 
 /// Regenerating the server's SSH key replaces both halves on disk: the new

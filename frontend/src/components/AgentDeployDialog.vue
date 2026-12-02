@@ -393,18 +393,9 @@ function close(): void {
                   : `Deployed version: ${deployStatus.available_version}`
             }}
           </p>
-          <template v-if="deployStatus.token">
-            <p class="token-warning">A new agent token was generated for this deployment:</p>
-            <div class="token-box">
-              <code class="token-text">{{ deployStatus.token }}</code>
-            </div>
-          </template>
-          <p
-            v-else
-            class="deploy-version-info"
-          >
-            The new agent token is only shown to the user who started the deploy, and only if they
-            are an admin. The agent already runs with it.
+          <p class="deploy-version-info">
+            The agent runs with a new token, which the deploy wrote to a file on the host that only
+            root can read. It is never shown.
           </p>
         </template>
       </div>

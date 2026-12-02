@@ -822,4 +822,31 @@ mod tests {
             Some(id)
         );
     }
+
+    /// The staged token is the one the deployed agent holds, so it is let in
+    /// even when the database refuses to retire the old one; the next
+    /// connection tries again.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_staged_token_works_when_the_old_one_cannot_be_retired(pool: PgPool) {
+        let id = agent_with_a_staged_token(&pool).await;
+        sqlx::query!(
+            "ALTER TABLE agents ADD CONSTRAINT keep_pending_tokens CHECK (pending_token_hash IS \
+             NOT NULL) NOT VALID"
+        )
+        .execute(&pool)
+        .await
+        .expect("add constraint");
+
+        let agent = verify_agent_token(&pool, "staged-host", STAGED).await;
+
+        assert_eq!(agent.map(|a| a.id), Some(id));
+        assert_eq!(
+            verify_agent_token(&pool, "staged-host", CURRENT)
+                .await
+                .map(|a| a.id),
+            Some(id),
+            "the old token was not retired"
+        );
+    }
 }

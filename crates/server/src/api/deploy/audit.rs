@@ -156,22 +156,18 @@ mod tests {
         audit.ended(None).await;
         audit.ended(Some("refused".to_owned())).await;
 
-        let outcomes: Vec<_> = audit_events(&pool)
-            .await
-            .into_iter()
-            .filter_map(|event| {
-                let AuditEvent::FinishAgentDeploy { outcome, error, .. } = event else {
-                    return None;
-                };
-                Some((outcome, error))
-            })
-            .collect();
+        let finished = |outcome, error: Option<&str>| AuditEvent::FinishAgentDeploy {
+            hostname: "audited-run".to_owned(),
+            domain: None,
+            outcome,
+            error: error.map(str::to_owned),
+        };
         // Newest first, as the audit log lists them.
         assert_eq!(
-            outcomes,
+            audit_events(&pool).await,
             [
-                (AgentDeployOutcome::Failed, Some("refused".to_owned())),
-                (AgentDeployOutcome::Succeeded, None),
+                finished(AgentDeployOutcome::Failed, Some("refused")),
+                finished(AgentDeployOutcome::Succeeded, None),
             ]
         );
     }

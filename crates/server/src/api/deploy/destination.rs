@@ -112,10 +112,13 @@ mod tests {
     fn a_refusal_names_the_destinations_that_may_be_used() {
         let destination = recorded(Some(("10.0.0.5", 2222)), Some("borg"));
 
-        let Err(ApiError::Forbidden(message)) = destination.require("evil", 22, "borg") else {
-            panic!("refused");
-        };
+        let refused = destination.require("evil", 22, "borg");
 
+        assert!(
+            matches!(refused, Err(ApiError::Forbidden(_))),
+            "{refused:?}"
+        );
+        let message = format!("{refused:?}");
         assert!(message.contains("Web-01 (port 22)"), "{message}");
         assert!(message.contains("10.0.0.5 (port 2222)"), "{message}");
         assert!(message.contains("as borg"), "{message}");
@@ -125,10 +128,15 @@ mod tests {
     fn an_agent_never_deployed_over_ssh_needs_an_admin_first() {
         let destination = recorded(None, None);
 
-        let Err(ApiError::Forbidden(message)) = destination.require("web-01", 22, "root") else {
-            panic!("refused");
-        };
+        let refused = destination.require("web-01", 22, "root");
 
-        assert!(message.contains("only an admin"), "{message}");
+        assert!(
+            matches!(refused, Err(ApiError::Forbidden(_))),
+            "{refused:?}"
+        );
+        assert!(
+            format!("{refused:?}").contains("only an admin"),
+            "{refused:?}"
+        );
     }
 }

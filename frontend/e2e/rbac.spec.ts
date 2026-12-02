@@ -82,7 +82,8 @@ test.describe('RBAC - a viewer sees only the dependencies of what they see', () 
   test('lists files-01, needed by server-daily, but not nas-media, which only another schedule needs', async ({
     page,
   }) => {
-    // files-01 is required by the repository host server-daily lives on;
+    // files-01 is required by media-store-01's backup defaults, an agent
+    // "Fleet nightly demo" backs up into server-daily;
     // nas-media only by "Media share nightly", into media-weekly.
     await loginAsAdmin(page)
     const hiddenId = await seededIdByName(page, '/api/dependency-hosts', 'nas-media')
@@ -104,17 +105,17 @@ test.describe('RBAC - a viewer sees only the dependencies of what they see', () 
   })
 })
 
-test.describe('RBAC - a viewer sees only the roles of a machine they can see', () => {
-  test('the localhost machine leaves out nas-media, and nas-media power pane reads as not found', async ({
+test.describe('RBAC - a viewer sees a machine only through a role they can see', () => {
+  test('the machine of localhost and nas-media, and nas-media power pane, read as not found', async ({
     page,
   }) => {
     // nas-media shares the machine of the "localhost" repository host, which
-    // server-daily lives on; only "Media share nightly", into media-weekly,
-    // needs it. files-01, which the viewer sees, is on a machine of its own.
+    // holds no repository the viewer reads (server-daily lives on "demo"),
+    // and only "Media share nightly", into media-weekly, needs nas-media.
+    // files-01, which the viewer sees, is on a machine of its own.
     type Machine = {
       roles: { repo_host: { ssh_host: string } | null; dependencies: { name: string }[] }
     }
-    const dependencyNames = (machine: Machine) => machine.roles.dependencies.map((d) => d.name)
 
     await loginAsAdmin(page)
     const nasId = await seededIdByName(page, '/api/dependency-hosts', 'nas-media')
@@ -127,15 +128,12 @@ test.describe('RBAC - a viewer sees only the roles of a machine they can see', (
     expect(machineId).toBeDefined()
     const uri = `/api/machines/${machineId}`
     const asAdmin = (await (await page.request.get(uri)).json()) as Machine
-    expect(dependencyNames(asAdmin)).toContain('nas-media')
+    expect(asAdmin.roles.repo_host?.ssh_host).toBe('localhost')
+    expect(asAdmin.roles.dependencies.map((d) => d.name)).toContain('nas-media')
     await page.context().clearCookies()
 
     await loginAsViewer(page)
-    const response = await page.request.get(uri)
-    expect(response.status()).toBe(200)
-    const asViewer = (await response.json()) as Machine
-    expect(asViewer.roles.repo_host?.ssh_host).toBe('localhost')
-    expect(dependencyNames(asViewer)).not.toContain('nas-media')
+    expect((await page.request.get(uri)).status()).toBe(404)
 
     const detail = page.locator('.dependency-host-detail')
     await page.goto(`/dependency-hosts/${filesId}?section=power`)

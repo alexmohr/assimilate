@@ -1355,6 +1355,177 @@ mod tests {
         }
     }
 
+    /// A machine's wake settings for a test: whether a run wakes it by
+    /// default, at which MAC address, how long a run waits for it, and whether
+    /// it is shut down after a backup that woke it.
+    #[derive(Debug, Clone, Copy)]
+    struct Wake {
+        enabled: bool,
+        mac: Option<&'static str>,
+        timeout: i32,
+        shutdown: bool,
+    }
+
+    /// An agent's process settings for a test: whether a run starts and stops
+    /// it over SSH, and whether it has an SSH address at all - one that
+    /// refuses at once, [`UNREACHABLE_HOST`] on [`UNREACHABLE_PORT`].
+    #[derive(Debug, Clone, Copy)]
+    struct Process {
+        start: bool,
+        stop: bool,
+        over_ssh: bool,
+    }
+
+    /// Woken by default at a MAC address, waited for a second, not shut down.
+    const WAKE_ON_LAN: Wake = Wake {
+        enabled: true,
+        mac: Some("3C:97:0E:2B:9A:44"),
+        timeout: 1,
+        shutdown: false,
+    };
+
+    /// Neither started nor stopped over SSH, and without an SSH address.
+    const NOT_STARTED: Process = Process {
+        start: false,
+        stop: false,
+        over_ssh: false,
+    };
+
+    /// Started over SSH, at an address that refuses at once, and not stopped.
+    const STARTED_OVER_SSH: Process = Process {
+        start: true,
+        stop: false,
+        over_ssh: true,
+    };
+
+    /// The test agent, with `wake` and `process` as its power settings.
+    async fn agent_with_power(pool: &sqlx::PgPool, wake: Wake, process: Process) -> AgentRow {
+        crate::test_support::update_agent_power(
+            pool,
+            test_agent(pool).await.id,
+            crate::test_support::AgentPowerPatch {
+                wake: crate::db::machines::MachinePowerPatch {
+                    wake_enabled: wake.enabled,
+                    wake_mac_address: wake.mac,
+                    wake_broadcast_address: None,
+                    wake_timeout_seconds: wake.timeout,
+                    shutdown_after_backup: wake.shutdown,
+                },
+                process: crate::db::AgentProcessPatch {
+                    start_agent_enabled: process.start,
+                    stop_agent_after_backup: process.stop,
+                    ssh_host: process.over_ssh.then_some(UNREACHABLE_HOST),
+                    ssh_port: if process.over_ssh {
+                        UNREACHABLE_PORT
+                    } else {
+                        22
+                    },
+                    agent_service_name: "assimilate-agent",
+                },
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    /// `repo`, its host woken at `mac` by default, waited for `timeout`
+    /// seconds, and shut down after a backup that woke it if `shutdown`.
+    async fn with_repo_wake(
+        pool: &sqlx::PgPool,
+        repo: RepoRow,
+        mac: &'static str,
+        timeout: i32,
+        shutdown: bool,
+    ) -> RepoRow {
+        set_repo_host_power(
+            pool,
+            repo,
+            crate::test_support::RepoPowerPatch {
+                wake_enabled: true,
+                wake_mac_address: Some(mac),
+                wake_broadcast_address: None,
+                wake_timeout_seconds: timeout,
+                shutdown_after_backup: shutdown,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    /// The registry, power sessions and UI broadcast a run's power steps use,
+    /// and those steps for run `run-1`.
+    struct Power {
+        registry: AgentRegistry,
+        sessions: PowerSessionTracker,
+        bus: UiBroadcast,
+    }
+
+    impl Power {
+        fn new() -> Self {
+            Self {
+                registry: AgentRegistry::new(),
+                sessions: PowerSessionTracker::default(),
+                bus: UiBroadcast::new(),
+            }
+        }
+
+        fn ctx<'a>(&'a self, pool: &'a sqlx::PgPool) -> PowerCtx<'a> {
+            ctx(pool, &self.registry, &self.bus, &self.sessions)
+        }
+
+        async fn ensure_agent(
+            &self,
+            pool: &sqlx::PgPool,
+            agent: &AgentRow,
+            repo_id: i64,
+            wake: ScheduleWakeOverride,
+        ) -> AgentPowerOutcome {
+            ensure_agent_online(self.ctx(pool), agent, repo_id, "run-1", wake).await
+        }
+
+        async fn ensure_repo(
+            &self,
+            pool: &sqlx::PgPool,
+            repo: &RepoRow,
+            agent_id: i64,
+            wake: ScheduleWakeOverride,
+        ) -> RepoPowerOutcome {
+            ensure_repo_online(self.ctx(pool), repo, agent_id, "run-1", "repo-host", wake).await
+        }
+
+        async fn teardown_agent(&self, pool: &sqlx::PgPool, agent: &AgentRow, repo_id: i64) {
+            teardown_agent_power(self.ctx(pool), agent, repo_id, "run-1").await;
+        }
+
+        async fn teardown_repo(&self, pool: &sqlx::PgPool, repo: &RepoRow, agent_id: i64) {
+            teardown_repo_power(
+                self.ctx(pool),
+                repo,
+                repo.repo_host_id,
+                agent_id,
+                "run-1",
+                "repo-host",
+            )
+            .await;
+        }
+    }
+
+    /// The timeline run `run-1` recorded for `agent_id` and `repo_id`.
+    async fn timeline(
+        pool: &sqlx::PgPool,
+        agent_id: i64,
+        repo_id: i64,
+    ) -> Vec<db::run_events::RunEventRow> {
+        db::run_events::list_run_events(pool, "run-1", agent_id, repo_id)
+            .await
+            .unwrap()
+    }
+
+    /// What happened at each step of `events`, in order.
+    fn types_of(events: &[db::run_events::RunEventRow]) -> Vec<RunEventType> {
+        events.iter().map(|e| e.event_type).collect()
+    }
+
     /// A step of the run's timeline that cannot be stored (the database is down) is
     /// still announced to the open pages, stamped with the moment it happened.
     #[tokio::test]
@@ -1362,14 +1533,12 @@ mod tests {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy_with(sqlx::postgres::PgConnectOptions::new());
         pool.close().await;
-        let registry = AgentRegistry::new();
-        let sessions = PowerSessionTracker::default();
-        let bus = UiBroadcast::new();
-        let mut rx = bus.subscribe();
+        let power = Power::new();
+        let mut rx = power.bus.subscribe();
         let before = Timestamp::now();
 
         record_run_event(
-            ctx(&pool, &registry, &bus, &sessions),
+            power.ctx(&pool),
             RunEventSite {
                 run_id: "run-1",
                 agent_id: 4,
@@ -1412,78 +1581,36 @@ mod tests {
     ) {
         let agent = test_agent(&pool).await;
         let repo = test_repo(&pool).await;
-        let registry = AgentRegistry::new();
-        let sessions = PowerSessionTracker::default();
-        let bus = UiBroadcast::new();
+        let power = Power::new();
 
-        let outcome = ensure_agent_online(
-            ctx(&pool, &registry, &bus, &sessions),
-            &agent,
-            repo.id,
-            "run-1",
-            ScheduleWakeOverride::HostDefault,
-        )
-        .await;
+        let outcome = power
+            .ensure_agent(&pool, &agent, repo.id, ScheduleWakeOverride::HostDefault)
+            .await;
 
         assert!(!outcome.woke);
         assert!(!outcome.started_agent);
-        assert!(
-            db::run_events::list_run_events(&pool, "run-1", agent.id, repo.id)
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(timeline(&pool, agent.id, repo.id).await.is_empty());
     }
 
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn ensure_agent_online_is_a_noop_when_already_connected(pool: sqlx::PgPool) {
         let repo = test_repo(&pool).await;
-        let agent = crate::test_support::update_agent_power(
-            &pool,
-            test_agent(&pool).await.id,
-            crate::test_support::AgentPowerPatch {
-                wake: crate::db::machines::MachinePowerPatch {
-                    wake_enabled: true,
-                    wake_mac_address: Some("3C:97:0E:2B:9A:44"),
-                    wake_broadcast_address: None,
-                    wake_timeout_seconds: 1,
-                    shutdown_after_backup: false,
-                },
-                process: crate::db::AgentProcessPatch {
-                    start_agent_enabled: false,
-                    stop_agent_after_backup: false,
-                    ssh_host: None,
-                    ssh_port: 22,
-                    agent_service_name: "assimilate-agent",
-                },
-            },
-        )
-        .await
-        .unwrap();
+        let agent = agent_with_power(&pool, WAKE_ON_LAN, NOT_STARTED).await;
 
-        let registry = AgentRegistry::new();
+        let power = Power::new();
         let (tx, _rx) = tokio::sync::mpsc::channel(1);
-        registry.register(agent.id, tx, false, None, None).await;
-        let sessions = PowerSessionTracker::default();
-        let bus = UiBroadcast::new();
+        power
+            .registry
+            .register(agent.id, tx, false, None, None)
+            .await;
 
-        let outcome = ensure_agent_online(
-            ctx(&pool, &registry, &bus, &sessions),
-            &agent,
-            repo.id,
-            "run-1",
-            ScheduleWakeOverride::HostDefault,
-        )
-        .await;
+        let outcome = power
+            .ensure_agent(&pool, &agent, repo.id, ScheduleWakeOverride::HostDefault)
+            .await;
 
         assert!(!outcome.woke);
-        assert!(
-            db::run_events::list_run_events(&pool, "run-1", agent.id, repo.id)
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(timeline(&pool, agent.id, repo.id).await.is_empty());
     }
 
     #[ignore = "requires DATABASE_URL"]
@@ -1492,41 +1619,13 @@ mod tests {
         pool: sqlx::PgPool,
     ) {
         let repo = test_repo(&pool).await;
-        let agent = crate::test_support::update_agent_power(
-            &pool,
-            test_agent(&pool).await.id,
-            crate::test_support::AgentPowerPatch {
-                wake: crate::db::machines::MachinePowerPatch {
-                    wake_enabled: true,
-                    wake_mac_address: Some("3C:97:0E:2B:9A:44"),
-                    wake_broadcast_address: None,
-                    wake_timeout_seconds: 1,
-                    shutdown_after_backup: false,
-                },
-                process: crate::db::AgentProcessPatch {
-                    start_agent_enabled: true,
-                    stop_agent_after_backup: false,
-                    ssh_host: Some(UNREACHABLE_HOST),
-                    ssh_port: UNREACHABLE_PORT,
-                    agent_service_name: "assimilate-agent",
-                },
-            },
-        )
-        .await
-        .unwrap();
+        let agent = agent_with_power(&pool, WAKE_ON_LAN, STARTED_OVER_SSH).await;
 
-        let registry = AgentRegistry::new(); // never actually connects
-        let sessions = PowerSessionTracker::default();
-        let bus = UiBroadcast::new();
+        let power = Power::new();
 
-        let outcome = ensure_agent_online(
-            ctx(&pool, &registry, &bus, &sessions),
-            &agent,
-            repo.id,
-            "run-1",
-            ScheduleWakeOverride::HostDefault,
-        )
-        .await;
+        let outcome = power
+            .ensure_agent(&pool, &agent, repo.id, ScheduleWakeOverride::HostDefault)
+            .await;
 
         assert!(
             outcome.woke,
@@ -1539,10 +1638,8 @@ mod tests {
             "the SSH host refuses the connection"
         );
 
-        let events = db::run_events::list_run_events(&pool, "run-1", agent.id, repo.id)
-            .await
-            .unwrap();
-        let event_types: Vec<RunEventType> = events.iter().map(|e| e.event_type).collect();
+        let events = timeline(&pool, agent.id, repo.id).await;
+        let event_types = types_of(&events);
         assert_eq!(
             event_types,
             vec![RunEventType::ReachabilityCheck, RunEventType::WakeSent]
@@ -1564,27 +1661,14 @@ mod tests {
     async fn ensure_repo_online_is_a_noop_when_wake_disabled(pool: sqlx::PgPool) {
         let agent = test_agent(&pool).await;
         let repo = test_repo(&pool).await;
-        let registry = AgentRegistry::new();
-        let sessions = PowerSessionTracker::default();
-        let bus = UiBroadcast::new();
+        let power = Power::new();
 
-        let outcome = ensure_repo_online(
-            ctx(&pool, &registry, &bus, &sessions),
-            &repo,
-            agent.id,
-            "run-1",
-            "repo-host",
-            ScheduleWakeOverride::HostDefault,
-        )
-        .await;
+        let outcome = power
+            .ensure_repo(&pool, &repo, agent.id, ScheduleWakeOverride::HostDefault)
+            .await;
 
         assert!(!outcome.woke);
-        assert!(
-            db::run_events::list_run_events(&pool, "run-1", agent.id, repo.id)
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(timeline(&pool, agent.id, repo.id).await.is_empty());
     }
 
     /// A host that already answers SSH is not woken, and the run learns it
@@ -1604,42 +1688,17 @@ mod tests {
         )
         .await
         .unwrap();
-        let repo = set_repo_host_power(
-            &pool,
-            repo,
-            crate::test_support::RepoPowerPatch {
-                wake_enabled: true,
-                wake_mac_address: Some("9C:B6:D0:1A:44:7F"),
-                wake_broadcast_address: None,
-                wake_timeout_seconds: 1,
-                shutdown_after_backup: false,
-            },
-        )
-        .await
-        .unwrap();
-        let registry = AgentRegistry::new();
-        let sessions = PowerSessionTracker::default();
-        let bus = UiBroadcast::new();
+        let repo = with_repo_wake(&pool, repo, "9C:B6:D0:1A:44:7F", 1, false).await;
+        let power = Power::new();
 
-        let outcome = ensure_repo_online(
-            ctx(&pool, &registry, &bus, &sessions),
-            &repo,
-            agent.id,
-            "run-1",
-            "repo-host",
-            ScheduleWakeOverride::HostDefault,
-        )
-        .await;
+        let outcome = power
+            .ensure_repo(&pool, &repo, agent.id, ScheduleWakeOverride::HostDefault)
+            .await;
         server.shutdown().await;
 
         assert!(!outcome.woke);
         assert_eq!(outcome.reachable, Some(true));
-        assert!(
-            db::run_events::list_run_events(&pool, "run-1", agent.id, repo.id)
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(timeline(&pool, agent.id, repo.id).await.is_empty());
     }
 
     #[ignore = "requires DATABASE_URL"]
@@ -1648,33 +1707,14 @@ mod tests {
         pool: sqlx::PgPool,
     ) {
         let agent = test_agent(&pool).await;
-        let repo = set_repo_host_power(
-            &pool,
-            test_repo(&pool).await,
-            crate::test_support::RepoPowerPatch {
-                wake_enabled: true,
-                wake_mac_address: Some("9C:B6:D0:1A:44:7F"),
-                wake_broadcast_address: None,
-                wake_timeout_seconds: 1,
-                shutdown_after_backup: false,
-            },
-        )
-        .await
-        .unwrap();
+        let repo =
+            with_repo_wake(&pool, test_repo(&pool).await, "9C:B6:D0:1A:44:7F", 1, false).await;
 
-        let registry = AgentRegistry::new();
-        let sessions = PowerSessionTracker::default();
-        let bus = UiBroadcast::new();
+        let power = Power::new();
 
-        let outcome = ensure_repo_online(
-            ctx(&pool, &registry, &bus, &sessions),
-            &repo,
-            agent.id,
-            "run-1",
-            "repo-host",
-            ScheduleWakeOverride::HostDefault,
-        )
-        .await;
+        let outcome = power
+            .ensure_repo(&pool, &repo, agent.id, ScheduleWakeOverride::HostDefault)
+            .await;
 
         assert!(
             outcome.woke,
@@ -1683,10 +1723,8 @@ mod tests {
              how the reachability wait resolves"
         );
 
-        let events = db::run_events::list_run_events(&pool, "run-1", agent.id, repo.id)
-            .await
-            .unwrap();
-        let event_types: Vec<RunEventType> = events.iter().map(|e| e.event_type).collect();
+        let events = timeline(&pool, agent.id, repo.id).await;
+        let event_types = types_of(&events);
         assert_eq!(
             event_types,
             vec![RunEventType::ReachabilityCheck, RunEventType::WakeSent]
@@ -1719,27 +1757,15 @@ mod tests {
     ) {
         let agent = test_agent(&pool).await;
         let repo = test_repo(&pool).await;
-        let registry = AgentRegistry::new();
-        let sessions = PowerSessionTracker::default();
-        let bus = UiBroadcast::new();
-        sessions
+        let power = Power::new();
+        power
+            .sessions
             .begin(PowerHostKey::Agent(agent.id), false, false)
             .await;
 
-        teardown_agent_power(
-            ctx(&pool, &registry, &bus, &sessions),
-            &agent,
-            repo.id,
-            "run-1",
-        )
-        .await;
+        power.teardown_agent(&pool, &agent, repo.id).await;
 
-        assert!(
-            db::run_events::list_run_events(&pool, "run-1", agent.id, repo.id)
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(timeline(&pool, agent.id, repo.id).await.is_empty());
     }
 
     #[ignore = "requires DATABASE_URL"]
@@ -1748,49 +1774,33 @@ mod tests {
         pool: sqlx::PgPool,
     ) {
         let repo = test_repo(&pool).await;
-        let agent = crate::test_support::update_agent_power(
+        let agent = agent_with_power(
             &pool,
-            test_agent(&pool).await.id,
-            crate::test_support::AgentPowerPatch {
-                wake: crate::db::machines::MachinePowerPatch {
-                    wake_enabled: true,
-                    wake_mac_address: Some("3C:97:0E:2B:9A:44"),
-                    wake_broadcast_address: None,
-                    wake_timeout_seconds: 180,
-                    shutdown_after_backup: true,
-                },
-                process: crate::db::AgentProcessPatch {
-                    start_agent_enabled: false,
-                    stop_agent_after_backup: false,
-                    ssh_host: Some(UNREACHABLE_HOST),
-                    ssh_port: UNREACHABLE_PORT,
-                    agent_service_name: "assimilate-agent",
-                },
+            Wake {
+                enabled: true,
+                mac: Some("3C:97:0E:2B:9A:44"),
+                timeout: 180,
+                shutdown: true,
+            },
+            Process {
+                start: false,
+                stop: false,
+                over_ssh: true,
             },
         )
-        .await
-        .unwrap();
-        let registry = AgentRegistry::new();
-        let sessions = PowerSessionTracker::default();
-        let bus = UiBroadcast::new();
-        sessions
+        .await;
+        let power = Power::new();
+        power
+            .sessions
             .begin(PowerHostKey::Agent(agent.id), true, false)
             .await;
 
-        teardown_agent_power(
-            ctx(&pool, &registry, &bus, &sessions),
-            &agent,
-            repo.id,
-            "run-1",
-        )
-        .await;
+        power.teardown_agent(&pool, &agent, repo.id).await;
 
         // The SSH shutdown attempt fails (nothing listens on the port), so
         // only the attempt itself is recorded, not a HostOffline event.
-        let events = db::run_events::list_run_events(&pool, "run-1", agent.id, repo.id)
-            .await
-            .unwrap();
-        let event_types: Vec<RunEventType> = events.iter().map(|e| e.event_type).collect();
+        let events = timeline(&pool, agent.id, repo.id).await;
+        let event_types = types_of(&events);
         assert_eq!(event_types, vec![RunEventType::ShutdownSent]);
     }
 
@@ -1800,50 +1810,34 @@ mod tests {
         pool: sqlx::PgPool,
     ) {
         let repo = test_repo(&pool).await;
-        let agent = crate::test_support::update_agent_power(
+        let agent = agent_with_power(
             &pool,
-            test_agent(&pool).await.id,
-            crate::test_support::AgentPowerPatch {
-                wake: crate::db::machines::MachinePowerPatch {
-                    wake_enabled: false,
-                    wake_mac_address: None,
-                    wake_broadcast_address: None,
-                    wake_timeout_seconds: 180,
-                    shutdown_after_backup: false,
-                },
-                process: crate::db::AgentProcessPatch {
-                    start_agent_enabled: true,
-                    stop_agent_after_backup: true,
-                    ssh_host: Some(UNREACHABLE_HOST),
-                    ssh_port: UNREACHABLE_PORT,
-                    agent_service_name: "assimilate-agent",
-                },
+            Wake {
+                enabled: false,
+                mac: None,
+                timeout: 180,
+                shutdown: false,
+            },
+            Process {
+                start: true,
+                stop: true,
+                over_ssh: true,
             },
         )
-        .await
-        .unwrap();
-        let registry = AgentRegistry::new();
-        let sessions = PowerSessionTracker::default();
-        let bus = UiBroadcast::new();
-        sessions
+        .await;
+        let power = Power::new();
+        power
+            .sessions
             .begin(PowerHostKey::Agent(agent.id), false, true)
             .await;
 
-        teardown_agent_power(
-            ctx(&pool, &registry, &bus, &sessions),
-            &agent,
-            repo.id,
-            "run-1",
-        )
-        .await;
+        power.teardown_agent(&pool, &agent, repo.id).await;
 
         // The SSH stop attempt fails (nothing listens on the port), so only
         // the attempt itself is recorded, not the terminal AgentStopped
         // event that a successful stop records.
-        let events = db::run_events::list_run_events(&pool, "run-1", agent.id, repo.id)
-            .await
-            .unwrap();
-        let event_types: Vec<RunEventType> = events.iter().map(|e| e.event_type).collect();
+        let events = timeline(&pool, agent.id, repo.id).await;
+        let event_types = types_of(&events);
         assert_eq!(event_types, vec![RunEventType::AgentStopSent]);
     }
 
@@ -1860,50 +1854,30 @@ mod tests {
         pool: sqlx::PgPool,
     ) {
         let repo = test_repo(&pool).await;
-        let agent = crate::test_support::update_agent_power(
+        let agent = agent_with_power(
             &pool,
-            test_agent(&pool).await.id,
-            crate::test_support::AgentPowerPatch {
-                wake: crate::db::machines::MachinePowerPatch {
-                    wake_enabled: true,
-                    wake_mac_address: Some("3C:97:0E:2B:9A:44"),
-                    wake_broadcast_address: None,
-                    wake_timeout_seconds: 180,
-                    shutdown_after_backup: true,
-                },
-                process: crate::db::AgentProcessPatch {
-                    start_agent_enabled: true,
-                    stop_agent_after_backup: false,
-                    ssh_host: Some(UNREACHABLE_HOST),
-                    ssh_port: UNREACHABLE_PORT,
-                    agent_service_name: "assimilate-agent",
-                },
+            Wake {
+                enabled: true,
+                mac: Some("3C:97:0E:2B:9A:44"),
+                timeout: 180,
+                shutdown: true,
             },
+            STARTED_OVER_SSH,
         )
-        .await
-        .unwrap();
-        let registry = AgentRegistry::new();
-        let sessions = PowerSessionTracker::default();
-        let bus = UiBroadcast::new();
+        .await;
+        let power = Power::new();
         // This run started the agent process over SSH but never sent a
         // wake -- the host was already on the whole time.
-        sessions
+        power
+            .sessions
             .begin(PowerHostKey::Agent(agent.id), false, true)
             .await;
 
-        teardown_agent_power(
-            ctx(&pool, &registry, &bus, &sessions),
-            &agent,
-            repo.id,
-            "run-1",
-        )
-        .await;
+        power.teardown_agent(&pool, &agent, repo.id).await;
 
         // Neither branch fires: shutdown requires `woke`, and the
         // stop-agent branch requires `stop_agent_after_backup` (off here).
-        let events = db::run_events::list_run_events(&pool, "run-1", agent.id, repo.id)
-            .await
-            .unwrap();
+        let events = timeline(&pool, agent.id, repo.id).await;
         assert!(events.is_empty());
     }
 
@@ -1912,69 +1886,39 @@ mod tests {
     async fn teardown_repo_power_does_nothing_when_this_run_did_not_wake_it(pool: sqlx::PgPool) {
         let agent = test_agent(&pool).await;
         let repo = test_repo(&pool).await;
-        let registry = AgentRegistry::new();
-        let sessions = PowerSessionTracker::default();
-        let bus = UiBroadcast::new();
-        sessions
+        let power = Power::new();
+        power
+            .sessions
             .begin(PowerHostKey::RepoHost(repo.repo_host_id), false, false)
             .await;
 
-        teardown_repo_power(
-            ctx(&pool, &registry, &bus, &sessions),
-            &repo,
-            repo.repo_host_id,
-            agent.id,
-            "run-1",
-            "repo-host",
-        )
-        .await;
+        power.teardown_repo(&pool, &repo, agent.id).await;
 
-        assert!(
-            db::run_events::list_run_events(&pool, "run-1", agent.id, repo.id)
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(timeline(&pool, agent.id, repo.id).await.is_empty());
     }
 
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn teardown_repo_power_attempts_shutdown_when_this_run_woke_it(pool: sqlx::PgPool) {
         let agent = test_agent(&pool).await;
-        let repo = set_repo_host_power(
+        let repo = with_repo_wake(
             &pool,
             test_repo(&pool).await,
-            crate::test_support::RepoPowerPatch {
-                wake_enabled: true,
-                wake_mac_address: Some("9C:B6:D0:1A:44:7F"),
-                wake_broadcast_address: None,
-                wake_timeout_seconds: 180,
-                shutdown_after_backup: true,
-            },
+            "9C:B6:D0:1A:44:7F",
+            180,
+            true,
         )
-        .await
-        .unwrap();
-        let registry = AgentRegistry::new();
-        let sessions = PowerSessionTracker::default();
-        let bus = UiBroadcast::new();
-        sessions
+        .await;
+        let power = Power::new();
+        power
+            .sessions
             .begin(PowerHostKey::RepoHost(repo.repo_host_id), true, false)
             .await;
 
-        teardown_repo_power(
-            ctx(&pool, &registry, &bus, &sessions),
-            &repo,
-            repo.repo_host_id,
-            agent.id,
-            "run-1",
-            "repo-host",
-        )
-        .await;
+        power.teardown_repo(&pool, &repo, agent.id).await;
 
-        let events = db::run_events::list_run_events(&pool, "run-1", agent.id, repo.id)
-            .await
-            .unwrap();
-        let event_types: Vec<RunEventType> = events.iter().map(|e| e.event_type).collect();
+        let events = timeline(&pool, agent.id, repo.id).await;
+        let event_types = types_of(&events);
         assert_eq!(event_types, vec![RunEventType::ShutdownSent]);
     }
 
@@ -1986,46 +1930,26 @@ mod tests {
         pool: sqlx::PgPool,
     ) {
         let repo = test_repo(&pool).await;
-        let agent = crate::test_support::update_agent_power(
+        let agent = agent_with_power(
             &pool,
-            test_agent(&pool).await.id,
-            crate::test_support::AgentPowerPatch {
-                wake: crate::db::machines::MachinePowerPatch {
-                    wake_enabled: false,
-                    wake_mac_address: Some("3C:97:0E:2B:9A:44"),
-                    wake_broadcast_address: None,
-                    wake_timeout_seconds: 1,
-                    shutdown_after_backup: false,
-                },
-                process: crate::db::AgentProcessPatch {
-                    start_agent_enabled: false,
-                    stop_agent_after_backup: false,
-                    ssh_host: None,
-                    ssh_port: 22,
-                    agent_service_name: "assimilate-agent",
-                },
+            Wake {
+                enabled: false,
+                mac: Some("3C:97:0E:2B:9A:44"),
+                timeout: 1,
+                shutdown: false,
             },
-        )
-        .await
-        .unwrap();
-        let registry = AgentRegistry::new();
-        let sessions = PowerSessionTracker::default();
-        let bus = UiBroadcast::new();
-
-        let outcome = ensure_agent_online(
-            ctx(&pool, &registry, &bus, &sessions),
-            &agent,
-            repo.id,
-            "run-1",
-            ScheduleWakeOverride::Enabled,
+            NOT_STARTED,
         )
         .await;
+        let power = Power::new();
+
+        let outcome = power
+            .ensure_agent(&pool, &agent, repo.id, ScheduleWakeOverride::Enabled)
+            .await;
 
         assert!(outcome.woke);
-        let events = db::run_events::list_run_events(&pool, "run-1", agent.id, repo.id)
-            .await
-            .unwrap();
-        let event_types: Vec<RunEventType> = events.iter().map(|e| e.event_type).collect();
+        let events = timeline(&pool, agent.id, repo.id).await;
+        let event_types = types_of(&events);
         assert_eq!(
             event_types,
             vec![RunEventType::ReachabilityCheck, RunEventType::WakeSent]
@@ -2042,48 +1966,15 @@ mod tests {
         pool: sqlx::PgPool,
     ) {
         let repo = test_repo(&pool).await;
-        let agent = crate::test_support::update_agent_power(
-            &pool,
-            test_agent(&pool).await.id,
-            crate::test_support::AgentPowerPatch {
-                wake: crate::db::machines::MachinePowerPatch {
-                    wake_enabled: true,
-                    wake_mac_address: Some("3C:97:0E:2B:9A:44"),
-                    wake_broadcast_address: None,
-                    wake_timeout_seconds: 1,
-                    shutdown_after_backup: false,
-                },
-                process: crate::db::AgentProcessPatch {
-                    start_agent_enabled: false,
-                    stop_agent_after_backup: false,
-                    ssh_host: None,
-                    ssh_port: 22,
-                    agent_service_name: "assimilate-agent",
-                },
-            },
-        )
-        .await
-        .unwrap();
-        let registry = AgentRegistry::new();
-        let sessions = PowerSessionTracker::default();
-        let bus = UiBroadcast::new();
+        let agent = agent_with_power(&pool, WAKE_ON_LAN, NOT_STARTED).await;
+        let power = Power::new();
 
-        let outcome = ensure_agent_online(
-            ctx(&pool, &registry, &bus, &sessions),
-            &agent,
-            repo.id,
-            "run-1",
-            ScheduleWakeOverride::Disabled,
-        )
-        .await;
+        let outcome = power
+            .ensure_agent(&pool, &agent, repo.id, ScheduleWakeOverride::Disabled)
+            .await;
 
         assert!(!outcome.woke);
-        assert!(
-            db::run_events::list_run_events(&pool, "run-1", agent.id, repo.id)
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(timeline(&pool, agent.id, repo.id).await.is_empty());
     }
 
     /// `Disabled` is about waking only: an agent process that this run would
@@ -2095,50 +1986,20 @@ mod tests {
         pool: sqlx::PgPool,
     ) {
         let repo = test_repo(&pool).await;
-        let agent = crate::test_support::update_agent_power(
-            &pool,
-            test_agent(&pool).await.id,
-            crate::test_support::AgentPowerPatch {
-                wake: crate::db::machines::MachinePowerPatch {
-                    wake_enabled: true,
-                    wake_mac_address: Some("3C:97:0E:2B:9A:44"),
-                    wake_broadcast_address: None,
-                    wake_timeout_seconds: 1,
-                    shutdown_after_backup: false,
-                },
-                process: crate::db::AgentProcessPatch {
-                    start_agent_enabled: true,
-                    stop_agent_after_backup: false,
-                    ssh_host: Some(UNREACHABLE_HOST),
-                    ssh_port: UNREACHABLE_PORT,
-                    agent_service_name: "assimilate-agent",
-                },
-            },
-        )
-        .await
-        .unwrap();
-        let registry = AgentRegistry::new();
-        let sessions = PowerSessionTracker::default();
-        let bus = UiBroadcast::new();
+        let agent = agent_with_power(&pool, WAKE_ON_LAN, STARTED_OVER_SSH).await;
+        let power = Power::new();
 
-        let outcome = ensure_agent_online(
-            ctx(&pool, &registry, &bus, &sessions),
-            &agent,
-            repo.id,
-            "run-1",
-            ScheduleWakeOverride::Disabled,
-        )
-        .await;
+        let outcome = power
+            .ensure_agent(&pool, &agent, repo.id, ScheduleWakeOverride::Disabled)
+            .await;
 
         assert!(!outcome.woke);
         assert!(
             !outcome.started_agent,
             "the SSH host refuses the connection"
         );
-        let events = db::run_events::list_run_events(&pool, "run-1", agent.id, repo.id)
-            .await
-            .unwrap();
-        let event_types: Vec<RunEventType> = events.iter().map(|e| e.event_type).collect();
+        let events = timeline(&pool, agent.id, repo.id).await;
+        let event_types = types_of(&events);
         assert_eq!(
             event_types,
             vec![RunEventType::ReachabilityCheck],
@@ -2158,24 +2019,15 @@ mod tests {
     ) {
         let repo = test_repo(&pool).await;
         let agent = test_agent(&pool).await;
-        let registry = AgentRegistry::new();
-        let sessions = PowerSessionTracker::default();
-        let bus = UiBroadcast::new();
+        let power = Power::new();
 
-        let outcome = ensure_agent_online(
-            ctx(&pool, &registry, &bus, &sessions),
-            &agent,
-            repo.id,
-            "run-1",
-            ScheduleWakeOverride::Enabled,
-        )
-        .await;
+        let outcome = power
+            .ensure_agent(&pool, &agent, repo.id, ScheduleWakeOverride::Enabled)
+            .await;
 
         assert!(!outcome.woke);
-        let events = db::run_events::list_run_events(&pool, "run-1", agent.id, repo.id)
-            .await
-            .unwrap();
-        let event_types: Vec<RunEventType> = events.iter().map(|e| e.event_type).collect();
+        let events = timeline(&pool, agent.id, repo.id).await;
+        let event_types = types_of(&events);
         assert_eq!(
             event_types,
             vec![
@@ -2204,25 +2056,15 @@ mod tests {
         )
         .await
         .unwrap();
-        let registry = AgentRegistry::new();
-        let sessions = PowerSessionTracker::default();
-        let bus = UiBroadcast::new();
+        let power = Power::new();
 
-        let outcome = ensure_repo_online(
-            ctx(&pool, &registry, &bus, &sessions),
-            &repo,
-            agent.id,
-            "run-1",
-            "repo-host",
-            ScheduleWakeOverride::Enabled,
-        )
-        .await;
+        let outcome = power
+            .ensure_repo(&pool, &repo, agent.id, ScheduleWakeOverride::Enabled)
+            .await;
 
         assert!(outcome.woke);
-        let events = db::run_events::list_run_events(&pool, "run-1", agent.id, repo.id)
-            .await
-            .unwrap();
-        let event_types: Vec<RunEventType> = events.iter().map(|e| e.event_type).collect();
+        let events = timeline(&pool, agent.id, repo.id).await;
+        let event_types = types_of(&events);
         assert_eq!(
             event_types,
             vec![RunEventType::ReachabilityCheck, RunEventType::WakeSent]
@@ -2233,40 +2075,16 @@ mod tests {
     #[sqlx::test(migrations = "./migrations")]
     async fn ensure_repo_online_does_not_wake_when_the_schedule_disables_it(pool: sqlx::PgPool) {
         let agent = test_agent(&pool).await;
-        let repo = set_repo_host_power(
-            &pool,
-            test_repo(&pool).await,
-            crate::test_support::RepoPowerPatch {
-                wake_enabled: true,
-                wake_mac_address: Some("3C:97:0E:2B:9A:44"),
-                wake_broadcast_address: None,
-                wake_timeout_seconds: 1,
-                shutdown_after_backup: false,
-            },
-        )
-        .await
-        .unwrap();
-        let registry = AgentRegistry::new();
-        let sessions = PowerSessionTracker::default();
-        let bus = UiBroadcast::new();
+        let repo =
+            with_repo_wake(&pool, test_repo(&pool).await, "3C:97:0E:2B:9A:44", 1, false).await;
+        let power = Power::new();
 
-        let outcome = ensure_repo_online(
-            ctx(&pool, &registry, &bus, &sessions),
-            &repo,
-            agent.id,
-            "run-1",
-            "repo-host",
-            ScheduleWakeOverride::Disabled,
-        )
-        .await;
+        let outcome = power
+            .ensure_repo(&pool, &repo, agent.id, ScheduleWakeOverride::Disabled)
+            .await;
 
         assert!(!outcome.woke);
-        assert!(
-            db::run_events::list_run_events(&pool, "run-1", agent.id, repo.id)
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(timeline(&pool, agent.id, repo.id).await.is_empty());
     }
 
     #[ignore = "requires DATABASE_URL"]
@@ -2274,25 +2092,15 @@ mod tests {
     async fn ensure_repo_online_records_wake_unavailable_without_a_mac_address(pool: sqlx::PgPool) {
         let agent = test_agent(&pool).await;
         let repo = test_repo(&pool).await;
-        let registry = AgentRegistry::new();
-        let sessions = PowerSessionTracker::default();
-        let bus = UiBroadcast::new();
+        let power = Power::new();
 
-        let outcome = ensure_repo_online(
-            ctx(&pool, &registry, &bus, &sessions),
-            &repo,
-            agent.id,
-            "run-1",
-            "repo-host",
-            ScheduleWakeOverride::Enabled,
-        )
-        .await;
+        let outcome = power
+            .ensure_repo(&pool, &repo, agent.id, ScheduleWakeOverride::Enabled)
+            .await;
 
         assert!(!outcome.woke);
-        let events = db::run_events::list_run_events(&pool, "run-1", agent.id, repo.id)
-            .await
-            .unwrap();
-        let event_types: Vec<RunEventType> = events.iter().map(|e| e.event_type).collect();
+        let events = timeline(&pool, agent.id, repo.id).await;
+        let event_types = types_of(&events);
         assert_eq!(
             event_types,
             vec![

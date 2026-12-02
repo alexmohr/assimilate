@@ -255,7 +255,7 @@ Restore `paths` are archive paths, checked like download paths: no `..`, no lead
 | `GET` | `/api/schedules/{id}/catch-up` | List the schedule's agents and repository hosts that are marked as not always online |
 | `GET` / `PUT` | `/api/schedules/{id}/dependencies` | Get or set the [dependency hosts](dependency-hosts.md) each target agent the caller can see needs, and list the runs waiting on one. Setting a dependency the caller cannot see is refused with `400 unknown dependency` |
 | `GET` / `PUT` | `/api/agents/{hostname}/dependencies` | Get or set the dependency hosts an agent's files require (changes: admin only) |
-| `GET` / `PUT` | `/api/schedules/{id}/machines` | Get every [machine](power-management.md#per-schedule-overrides) a schedule needs, or set its own choice for each: `wake`, `no_wake` or `wait` (`wait` not for an agent's machine). The machines of agents and repositories the caller cannot see are left out, refused when set, and keep their choices when the caller sets the rest |
+| `GET` / `PUT` | `/api/schedules/{id}/machines` | Get every [machine](power-management.md#per-schedule-overrides) a schedule needs, or set its own choice for each: `wake`, `no_wake` or `wait` (`wait` not for an agent's machine). The machines of agents and repositories the caller cannot see are left out, refused when set, and keep their choices when the caller sets the rest. A listed machine's `power.shutdown_after_backup` is `false` when only an agent or repository host the caller cannot see lets it be shut down |
 | `GET` | `/api/schedules/{id}/targets` | List the schedule's target repositories |
 
 See [Scheduling](scheduling.md) for cron expression syntax and examples.

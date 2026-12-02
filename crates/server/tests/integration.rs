@@ -14762,32 +14762,27 @@ async fn test_dependency_hosts_the_caller_does_not_see_read_as_not_found() {
     assert_eq!(at(on_host, "/source"), "schedule");
 }
 
-/// A machine that is a dependency the viewer sees and a repository host they
-/// read nothing on shows the viewer only the dependency, and neither that the
-/// machine can be shut down nor that it is - either would name the hidden
-/// repository host. An admin still sees both.
-#[tokio::test]
-#[ignore = "requires DATABASE_URL"]
-async fn test_a_machine_hides_the_shut_down_of_a_role_the_caller_does_not_see() {
+/// [`ScopedDependencies`] with an admin's wake and shut-down set on the
+/// machine `on_hidden_host` shares with the repository host the viewer reads
+/// nothing on. Returns the app, the fixture and that machine's id.
+#[cfg(test)]
+async fn shut_down_machine_of_dependency_on_hidden_host() -> (Router, ScopedDependencies, i64) {
     let pool = setup_pool().await;
     clean_tables(&pool).await;
     create_test_user_and_session(&pool).await;
     create_non_admin_user_and_session(&pool).await;
     let mut app = build_test_app(pool.clone());
     let fx = scoped_dependencies(&pool, &mut app).await;
-    let uri = format!(
-        "/api/machines/{}",
-        machine_id_at(
-            &mut app,
-            &format!("/api/dependency-hosts/{}", fx.on_hidden_host)
-        )
-        .await
-    );
+    let machine_id = machine_id_at(
+        &mut app,
+        &format!("/api/dependency-hosts/{}", fx.on_hidden_host),
+    )
+    .await;
     let resp = oneshot(
         &mut app,
         json_request(
             "PUT",
-            &format!("{uri}/power"),
+            &format!("/api/machines/{machine_id}/power"),
             Some(json!({
                 "wake_enabled": true,
                 "wake_mac_address": "AA:BB:CC:DD:EE:FF",
@@ -14797,6 +14792,18 @@ async fn test_a_machine_hides_the_shut_down_of_a_role_the_caller_does_not_see() 
     )
     .await;
     assert_eq!(resp.status(), StatusCode::OK);
+    (app, fx, machine_id)
+}
+
+/// A machine that is a dependency the viewer sees and a repository host they
+/// read nothing on shows the viewer only the dependency, and neither that the
+/// machine can be shut down nor that it is - either would name the hidden
+/// repository host. An admin still sees both.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_a_machine_hides_the_shut_down_of_a_role_the_caller_does_not_see() {
+    let (mut app, _, machine_id) = shut_down_machine_of_dependency_on_hidden_host().await;
+    let uri = format!("/api/machines/{machine_id}");
 
     let resp = oneshot(&mut app, non_admin_get_request(&uri)).await;
     assert_eq!(resp.status(), StatusCode::OK);
@@ -14820,6 +14827,35 @@ async fn test_a_machine_hides_the_shut_down_of_a_role_the_caller_does_not_see() 
     );
     assert_eq!(at(&machine, "/can_shut_down"), true);
     assert_eq!(at(&machine, "/power/shutdown_after_backup"), true);
+}
+
+/// A schedule's machine whose only role there is a dependency, and whose
+/// other role is a repository host the viewer reads nothing on, does not show
+/// the viewer that it is shut down after backup - that would name the hidden
+/// host. An admin still sees it.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_schedule_machines_hide_the_shut_down_of_a_role_the_caller_does_not_see() {
+    let (mut app, fx, machine_id) = shut_down_machine_of_dependency_on_hidden_host().await;
+    let uri = format!("/api/schedules/{}/machines", fx.seen_schedule);
+    let shut_down_of = |body: &Value| {
+        at(body, "/machines")
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| at(m, "/machine_id") == machine_id)
+            .map(|m| at(m, "/power/shutdown_after_backup").clone())
+            .unwrap()
+    };
+
+    let resp = oneshot(&mut app, non_admin_get_request(&uri)).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        shut_down_of(&body_json(resp).await),
+        false,
+        "only the hidden repository host lets it be shut down"
+    );
+    assert_eq!(shut_down_of(&get_json(&mut app, &uri).await), true);
 }
 
 /// Two agents backing up into two repositories on two repository hosts, the

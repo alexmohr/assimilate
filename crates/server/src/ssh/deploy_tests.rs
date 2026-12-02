@@ -509,7 +509,7 @@ async fn a_hosts_own_unit_is_kept_and_its_binary_path_used() {
             .files
             .iter()
             .find(|(path, _)| path.starts_with(prefix))
-            .unwrap_or_else(|| panic!("{prefix} is uploaded"));
+            .expect("the file is uploaded");
         (path.clone(), String::from_utf8_lossy(contents).into_owned())
     };
     let (binary, _) = uploaded("/tmp/assimilate-agent-binary-");

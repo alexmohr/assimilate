@@ -5080,6 +5080,51 @@ async fn dashboard_summary_failure_warning_schedule_split(pool: PgPool) {
     );
 }
 
+/// Who holds `endpoint` and its `p256dh` key.
+#[cfg(test)]
+async fn push_subscription_holder(pool: &PgPool, endpoint: &str) -> (i64, String) {
+    let row = sqlx::query("SELECT user_id, p256dh FROM push_subscriptions WHERE endpoint = $1")
+        .bind(endpoint)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    (row.get("user_id"), row.get("p256dh"))
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn push_subscription_upsert_only_updates_the_holders_own_endpoint(pool: PgPool) {
+    use db::push_subscriptions::upsert_push_subscription;
+
+    let alice = db::insert_user(&pool, "push-alice", "hash").await.unwrap();
+    let bob = db::insert_user(&pool, "push-bob", "hash").await.unwrap();
+    let endpoint = "https://push.example.com/alice";
+
+    assert!(
+        upsert_push_subscription(&pool, alice.id, endpoint, "alice-1", "a")
+            .await
+            .unwrap()
+    );
+    assert!(
+        upsert_push_subscription(&pool, alice.id, endpoint, "alice-2", "a")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        push_subscription_holder(&pool, endpoint).await,
+        (alice.id, "alice-2".to_owned())
+    );
+
+    assert!(
+        !upsert_push_subscription(&pool, bob.id, endpoint, "bob", "b")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        push_subscription_holder(&pool, endpoint).await,
+        (alice.id, "alice-2".to_owned())
+    );
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn user_crud(pool: PgPool) {
     let user = db::insert_user(&pool, "testuser", "hashed_pw")

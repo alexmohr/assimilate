@@ -205,6 +205,8 @@ Browser push notifications appear even when the Assimilate tab is closed. They u
 
 When you create your first Web Push channel, the browser will prompt you to allow notifications. No separate subscription step is required.
 
+Each browser subscription belongs to the user who signed it up. If someone else signs in on the same browser, the subscription stays with its first user until the new user creates a Web Push channel or sends one a test, which replaces the browser's subscription with a new one of their own.
+
 Tapping a push notification opens the app to the most relevant page: a backup
 failure/warning opens the [Activity Log](#activity-log-deep-links) filtered to that run (or
 the host, if the exact run isn't known), a schedule auto-disabled or backup-skipped event

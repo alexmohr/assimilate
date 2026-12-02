@@ -2522,6 +2522,91 @@ async fn test_notification_channel_web_push_pushes_to_its_creator_not_a_client_c
     );
 }
 
+/// Subscribes the user holding `session_id` to web push on `endpoint` with `keys`.
+#[cfg(test)]
+async fn subscribe_push_as(app: &mut Router, session_id: &str, endpoint: &str, keys: &str) {
+    let body = json!({ "endpoint": endpoint, "keys": { "p256dh": keys, "auth": keys } });
+    let resp = oneshot(
+        app,
+        request_as(
+            "POST",
+            "/api/notifications/push/subscribe",
+            session_id,
+            Some(&body),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    assert!(
+        resp.into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .is_empty()
+    );
+}
+
+/// Who holds `endpoint`, and its keys.
+#[cfg(test)]
+async fn push_subscription_in_db(pool: &PgPool, endpoint: &str) -> (i64, String, String) {
+    sqlx::query_as("SELECT user_id, p256dh, auth FROM push_subscriptions WHERE endpoint = $1")
+        .bind(endpoint)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// A user who knows another user's push endpoint cannot overwrite its keys and so break
+/// that user's notifications; the answer is the same `204` either way, so it does not
+/// tell them the endpoint is someone else's. The holder's own re-subscribe still
+/// updates the keys, and the other user's own endpoint is stored for them.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_push_subscribe_cannot_overwrite_another_users_subscription() {
+    let pool = setup_authed_pool().await;
+    create_non_admin_user_and_session(&pool).await;
+    let admin_id = integration_admin_id(&pool).await;
+    let viewer_id = viewer_user_id(&pool).await;
+    let mut app = build_test_app(pool.clone());
+    // An IP literal resolves without DNS and passes the outbound check.
+    let endpoint = "https://1.1.1.1/push/owner-check-admin";
+    let viewer_endpoint = "https://1.1.1.1/push/owner-check-viewer";
+
+    subscribe_push_as(&mut app, TEST_SESSION_ID, endpoint, "admin-keys").await;
+    subscribe_push_as(&mut app, NON_ADMIN_SESSION_ID, endpoint, "viewer-keys").await;
+    assert_eq!(
+        push_subscription_in_db(&pool, endpoint).await,
+        (admin_id, "admin-keys".to_owned(), "admin-keys".to_owned())
+    );
+
+    subscribe_push_as(&mut app, TEST_SESSION_ID, endpoint, "new-admin-keys").await;
+    assert_eq!(
+        push_subscription_in_db(&pool, endpoint).await,
+        (
+            admin_id,
+            "new-admin-keys".to_owned(),
+            "new-admin-keys".to_owned()
+        )
+    );
+
+    subscribe_push_as(
+        &mut app,
+        NON_ADMIN_SESSION_ID,
+        viewer_endpoint,
+        "viewer-keys",
+    )
+    .await;
+    assert_eq!(
+        push_subscription_in_db(&pool, viewer_endpoint).await,
+        (
+            viewer_id,
+            "viewer-keys".to_owned(),
+            "viewer-keys".to_owned()
+        )
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_notification_channel_update_rejects_a_config_for_another_transport() {

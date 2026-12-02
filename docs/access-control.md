@@ -118,6 +118,8 @@ Everything a user who is not an admin can see follows from their `can_view` gran
 
 A resource the user cannot see is reported as not found, the same as one that does not exist, and is left out of every list, count and total. This covers single-item reads too: a repository's page, a schedule's settings and hook commands, an agent's page, virtual machines, hostname aliases and dependencies.
 
+When a user sets a schedule's dependencies or its choice for each machine, a repository they hold `can_modify_schedules` on counts as one they can see, so an editor without `can_view` there can still save the schedule's own dependencies and machine choices. Everything they read stays limited to what `can_view` shows them.
+
 ### Permission Resolution
 
 When evaluating whether a user can perform an action on a repository:

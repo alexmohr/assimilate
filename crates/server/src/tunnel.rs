@@ -57,20 +57,11 @@ impl client::Handler for TunnelSshHandler {
         &mut self,
         server_public_key: &PublicKeyOrCertificate,
     ) -> impl std::future::Future<Output = Result<bool, Self::Error>> {
-        let Some(expected) = &self.expected_host_key else {
-            return std::future::ready(Ok(true));
-        };
-        let Some(key) = crate::ssh::plain_host_key(server_public_key) else {
-            error!("tunnel SSH host certificates are not supported");
-            return std::future::ready(Ok(false));
-        };
-        let actual = key.to_openssh().unwrap_or_default();
-        if actual.trim() == expected.trim() {
-            std::future::ready(Ok(true))
-        } else {
-            tracing::error!("tunnel SSH host key mismatch: expected {expected}, got {actual}");
-            std::future::ready(Ok(false))
-        }
+        std::future::ready(Ok(crate::ssh::host_key_matches(
+            self.expected_host_key.as_deref(),
+            server_public_key,
+            "tunnel SSH",
+        )))
     }
 
     fn server_channel_open_forwarded_tcpip(
@@ -682,7 +673,7 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        ConnectionOutcome, TunnelConnectionParams, TunnelManager, TunnelState,
+        ConnectionOutcome, TunnelConnectionParams, TunnelManager, TunnelSshHandler, TunnelState,
         TunnelTaskCompletion, connect_and_forward, resolve_and_persist_host_key,
         run_connected_session, run_reconnect_loop, tunnel_ssh_config, tunnel_target_addr,
     };
@@ -1101,22 +1092,32 @@ mod tests {
         // liveness-check sleep.
         cancel.cancel();
 
-        let outcome = tokio::time::timeout(
+        let outcome = run_session_to_its_end(&mgr, &cancel, session).await;
+
+        assert!(matches!(outcome, ConnectionOutcome::Stop));
+        server.shutdown().await;
+    }
+
+    /// Runs the connected `session` of tunnel 1 until it ends, failing the
+    /// test if it does not within five seconds.
+    async fn run_session_to_its_end(
+        mgr: &TunnelManager,
+        cancel: &CancellationToken,
+        session: russh::client::Handle<TunnelSshHandler>,
+    ) -> ConnectionOutcome {
+        tokio::time::timeout(
             Duration::from_secs(5),
             run_connected_session(
-                &mgr,
+                mgr,
                 1,
                 "test-host",
-                &cancel,
+                cancel,
                 session,
                 Duration::from_millis(10),
             ),
         )
         .await
-        .expect("run_connected_session should not hang");
-
-        assert!(matches!(outcome, ConnectionOutcome::Stop));
-        server.shutdown().await;
+        .expect("run_connected_session should not hang")
     }
 
     /// Cancelling a session whose server already went away must still mark
@@ -1159,19 +1160,7 @@ mod tests {
 
         cancel.cancel();
 
-        let outcome = tokio::time::timeout(
-            Duration::from_secs(5),
-            run_connected_session(
-                &mgr,
-                1,
-                "test-host",
-                &cancel,
-                session,
-                Duration::from_millis(10),
-            ),
-        )
-        .await
-        .expect("run_connected_session should not hang");
+        let outcome = run_session_to_its_end(&mgr, &cancel, session).await;
 
         assert!(matches!(outcome, ConnectionOutcome::Stop));
     }

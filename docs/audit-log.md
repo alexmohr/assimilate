@@ -88,7 +88,7 @@ A login is recorded only once it completes, so an account with two-factor authen
 
 | Action | Resource | Details |
 |--------|----------|---------|
-| `start_agent_deploy` | `agent` | the agent's `hostname` and `domain`, the `ssh_host`, `ssh_user` and `ssh_port` the [deploy](agents.md#ssh-deploy-from-dashboard) connects to, the `server_url` the agent is told to use, the `install_path`, whether the request brought its own systemd unit (`custom_unit`) and whether it was forced (`force`). Never the SSH password or the agent token |
+| `start_agent_deploy` | `agent` | the agent's `hostname` and `domain`, the `ssh_host`, `ssh_user` and `ssh_port` the [deploy](agents.md#ssh-deploy-from-dashboard) connects to, the `server_url` the agent is told to use, and whether it was forced (`force`). Never the SSH password or the agent token |
 | `finish_agent_deploy` | `agent` | the agent's `hostname` and `domain`, the `outcome` (`succeeded`, `skipped` when the agent already ran the version on offer, or `failed`) and, for a failed deploy, the `error` |
 
 Every deploy, upgrade and redeploy records both entries, a skipped one included, so an entry for each request shows who deployed which agent to which host. `finish_agent_deploy` is written when the deploy ends, which can be minutes after it started; the IP address on it is empty, since no request is under way by then.

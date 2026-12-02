@@ -184,25 +184,12 @@ test('no deploy/upgrade button for a role without can_upgrade_agent', async ({ p
   await expectNoDeployAction(page)
 })
 
-test('deploy dialog prefills the last-used SSH user and auto-loads the remote unit', async ({
-  page,
-}) => {
+test('deploy dialog prefills the last-used SSH user and keeps the host unit', async ({ page }) => {
   await loginAsAdmin(page)
   await interceptAgentPage(
     page,
     { ...BASE_AGENT, agent_version: '0.1.0', last_ssh_user: 'deploy-user' },
     makeVersion(null, '0.2.0'),
-  )
-  await page.route(
-    (url) => url.pathname === '/api/agents/fixture-agent/service-unit',
-    async (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          content: '[Service]\nEnvironment=BORG_AGENT_TOKEN=[REDACTED]\n',
-        }),
-      }),
   )
   await openAgentPage(page)
 
@@ -217,44 +204,11 @@ test('deploy dialog prefills the last-used SSH user and auto-loads the remote un
 
   await expect(page.getByPlaceholder('root')).toHaveValue('deploy-user')
 
-  // The service unit editor is the largest control in the dialog and is
-  // rarely hand-edited, so it stays collapsed until asked for.
-  const unitToggle = page.getByRole('button', { name: /Systemd service unit/ })
-  await expect(unitToggle).toBeVisible()
-  await expect(page.locator('textarea.service-textarea')).toBeHidden()
-
-  await unitToggle.click()
-  await expect(page.locator('textarea.service-textarea')).toHaveValue(
-    /Environment=BORG_AGENT_TOKEN=\[REDACTED\]/,
-  )
-})
-
-// `systemctl show` gives every user on the host a unit's environment, so the
-// unit a first deploy installs loads the token from a root-only file instead.
-test('deploy dialog defaults to a unit that loads the token from its file', async ({ page }) => {
-  await loginAsAdmin(page)
-  await interceptAgentPage(
-    page,
-    { ...BASE_AGENT, agent_version: null, agent_commit_count: null },
-    makeVersion(null, null),
-  )
-  await page.route(
-    (url) => url.pathname === '/api/agents/fixture-agent/service-unit',
-    async (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ content: null }),
-      }),
-  )
-  await openAgentPage(page)
-
-  await (await deployAction(page, 'Deploy')).click()
-
-  // A first deploy opens the unit editor, since there is no unit to keep.
-  const unit = page.locator('textarea.service-textarea')
-  await expect(unit).toHaveValue(/EnvironmentFile=\/etc\/assimilate-agent\.env/)
-  await expect(unit).not.toHaveValue(/BORG_AGENT_TOKEN/)
+  // The host's own unit is the server's to read and keep: the dialog offers
+  // no unit editor or install path, and says what happens instead.
+  await expect(page.locator('textarea')).toHaveCount(0)
+  await expect(page.getByText('Install path')).toHaveCount(0)
+  await expect(page.locator('.deploy-unit-note')).toContainText('keeps its unit')
 })
 
 /** A deploy's five steps, the first ones as given and the rest pending. */
@@ -277,15 +231,6 @@ test('an upgrade runs on the server while the dialog follows its steps', async (
     page,
     { ...BASE_AGENT, agent_version: '0.1.0' },
     makeVersion(null, '0.2.0'),
-  )
-  await page.route(
-    (url) => url.pathname === '/api/agents/fixture-agent/service-unit',
-    async (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ content: null }),
-      }),
   )
   const base = { skipped: false, token: null, available_version: null, error: null }
   let reads = 0

@@ -754,10 +754,6 @@ fn agent_routes() -> Router<AppState> {
                 .delete(api::deploy::dismiss_deploy),
         )
         .route(
-            "/api/agents/{hostname}/service-unit",
-            post(api::deploy::fetch_service_unit),
-        )
-        .route(
             "/api/agents/{hostname}/tunnel",
             get(api::tunnels::get_agent_tunnel),
         )
@@ -1915,6 +1911,21 @@ mod tests {
             .import_error
     }
 
+    /// Resumes the interrupted import of a repository called `name`, run by a
+    /// fake borg that runs `script`, and waits for it to finish.
+    async fn resume_one_import(pool: &sqlx::PgPool, script: &str, name: &str) -> (FakeBorg, i64) {
+        let borg = FakeBorg::install(script).await;
+        let repo_id = insert_importing_repo(pool, name).await;
+
+        let state = test_app_state(pool.clone());
+        resume_interrupted_imports(state.clone()).await;
+        state
+            .background_task_tracker
+            .assert_idle(Duration::from_secs(5))
+            .await;
+        (borg, repo_id)
+    }
+
     /// Exercises `resume_interrupted_imports`/`resume_single_import` - the
     /// startup routine that resumes a repo left `importing = true` from before
     /// a server restart (e.g. after a crash). This was previously only ever
@@ -1927,16 +1938,7 @@ mod tests {
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn resume_interrupted_imports_clears_importing_flag_on_failure(pool: sqlx::PgPool) {
-        let borg = FakeBorg::install(FAILING_BORG).await;
-        let repo_id = insert_importing_repo(&pool, "resume-test-repo").await;
-
-        let state = test_app_state(pool.clone());
-        resume_interrupted_imports(state.clone()).await;
-
-        state
-            .background_task_tracker
-            .assert_idle(Duration::from_secs(5))
-            .await;
+        let (borg, repo_id) = resume_one_import(&pool, FAILING_BORG, "resume-test-repo").await;
 
         assert!(borg.ran().await);
         assert!(!is_importing(&pool, repo_id).await);
@@ -1971,15 +1973,8 @@ mod tests {
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn resume_interrupted_imports_clears_importing_flag_on_success(pool: sqlx::PgPool) {
-        let borg = FakeBorg::install(EMPTY_REPO_BORG).await;
-        let repo_id = insert_importing_repo(&pool, "resume-success-repo").await;
-
-        let state = test_app_state(pool.clone());
-        resume_interrupted_imports(state.clone()).await;
-        state
-            .background_task_tracker
-            .assert_idle(Duration::from_secs(5))
-            .await;
+        let (borg, repo_id) =
+            resume_one_import(&pool, EMPTY_REPO_BORG, "resume-success-repo").await;
 
         assert!(borg.ran().await);
         assert!(!is_importing(&pool, repo_id).await);

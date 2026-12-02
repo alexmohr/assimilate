@@ -47,6 +47,8 @@ struct Connection {
     reading: HashMap<ChannelId, (String, Vec<u8>)>,
     /// Commands containing this fail, as a host refusing them would.
     refuse: Option<&'static str>,
+    /// The agent unit the host has, which reading it prints.
+    unit: Option<&'static str>,
 }
 
 impl Connection {
@@ -61,6 +63,10 @@ impl Connection {
     ) -> Result<(), russh::Error> {
         if command.starts_with("uname") {
             session.data(channel, b"x86_64\n".to_vec())?;
+        }
+        let reads_unit = command.contains("cat ") && command.contains(UNIT_PATH);
+        if let Some(unit) = self.unit.filter(|_| reads_unit) {
+            session.data(channel, unit.as_bytes().to_vec())?;
         }
         let refused = self.refuse.is_some_and(|refuse| command.contains(refuse));
         if refused {
@@ -240,6 +246,7 @@ impl russh_sftp::server::Handler for Files {
 struct StandIn {
     recorded: Shared,
     refuse: Option<&'static str>,
+    unit: Option<&'static str>,
 }
 
 impl Server for StandIn {
@@ -251,6 +258,7 @@ impl Server for StandIn {
             sessions: HashMap::new(),
             reading: HashMap::new(),
             refuse: self.refuse,
+            unit: self.unit,
         }
     }
 }
@@ -258,6 +266,14 @@ impl Server for StandIn {
 /// Starts the stand-in host on a loopback port, refusing commands that
 /// contain `refuse`, and returns the port and what it records.
 pub(crate) async fn stand_in_host(refuse: Option<&'static str>) -> (u16, Shared) {
+    stand_in_host_with_unit(refuse, None).await
+}
+
+/// Like [`stand_in_host`], for a host that already has the agent unit `unit`.
+async fn stand_in_host_with_unit(
+    refuse: Option<&'static str>,
+    unit: Option<&'static str>,
+) -> (u16, Shared) {
     let recorded = Shared::default();
     let config = Arc::new(russh::server::Config {
         keys: vec![crate::test_support::generate_test_key()],
@@ -268,6 +284,7 @@ pub(crate) async fn stand_in_host(refuse: Option<&'static str>) -> (u16, Shared)
     let mut server = StandIn {
         recorded: Arc::clone(&recorded),
         refuse,
+        unit,
     };
     tokio::spawn(async move {
         let _ = server.run_on_socket(config, &listener).await;
@@ -373,12 +390,10 @@ async fn deploy_reporting_with(
             user: "deployer",
             port,
             binary_dir: binaries.path(),
-            remote_path: "/usr/local/bin/assimilate-agent",
             server_url: "wss://backup.example",
             token: "t0ken-s3cret",
             server_key: "S3rverKey=",
             password: Some("passw0rd-s3cret"),
-            systemd_service_content: None,
             agent_hostname: "Registered-Host",
         },
         &|step| steps.lock().expect("steps").push(step),
@@ -473,4 +488,46 @@ async fn a_refused_install_fails_the_deploy_with_the_hosts_reason() {
             recorded.commands
         );
     }
+}
+
+/// A host that already has an agent unit keeps it: the deploy installs the
+/// binary where that unit starts it from and writes the unit back with only
+/// the server's variables changed.
+#[tokio::test]
+async fn a_hosts_own_unit_is_kept_and_its_binary_path_used() {
+    let (port, recorded) = stand_in_host_with_unit(
+        None,
+        Some("[Service]\nUser=borg\nExecStart=/opt/agent/assimilate-agent\n"),
+    )
+    .await;
+
+    deploy_to(port).await.expect("deploy");
+
+    let recorded = recorded.lock().expect("recorded");
+    let uploaded = |prefix: &str| {
+        let (path, (contents, _)) = recorded
+            .files
+            .iter()
+            .find(|(path, _)| path.starts_with(prefix))
+            .unwrap_or_else(|| panic!("{prefix} is uploaded"));
+        (path.clone(), String::from_utf8_lossy(contents).into_owned())
+    };
+    let (binary, _) = uploaded("/tmp/assimilate-agent-binary-");
+    let (_, unit) = uploaded("/tmp/assimilate-agent-unit-");
+    let install = install_cmd(&binary, "/opt/agent/assimilate-agent", "0755");
+    assert!(
+        recorded.commands.iter().any(|command| command
+            .contains(&super::shell_escape(&format!("exec </dev/null; {install}")))),
+        "{:?}",
+        recorded.commands
+    );
+    assert!(unit.contains("User=borg"), "{unit}");
+    assert!(
+        unit.contains("ExecStart=/opt/agent/assimilate-agent"),
+        "{unit}"
+    );
+    assert!(
+        unit.contains("Environment=BORG_HOSTNAME=Registered-Host"),
+        "{unit}"
+    );
 }

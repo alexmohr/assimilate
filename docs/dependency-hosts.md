@@ -41,7 +41,7 @@ For a dependency they can see, they also see less:
 
 - **Used by** counts and rows cover only the schedules and agents they can see, and the runs waiting on it only those of their schedules and agents.
 - **Same machine as** names the repository host only when they can see a repository on that host.
-- A user who can edit a schedule can make it need only a dependency they can see. Any other dependency is refused as unknown, the same as one that does not exist. What the schedule needs for an agent they cannot see stays as it is.
+- A user who can edit a schedule can make it need only a dependency they can see. Any other dependency is refused as unknown, the same as one that does not exist. What the schedule needs for an agent they cannot see stays as it is. Here a repository they may change schedules on counts as one they can see, so an editor without **View** on it can still save the schedule's own dependencies.
 
 ## How a Run Uses a Dependency
 

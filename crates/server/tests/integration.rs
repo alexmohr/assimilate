@@ -14931,6 +14931,21 @@ async fn hide_agent(pool: &PgPool, agent_id: i64) {
 }
 
 /// Lets `integration-viewer` change the schedules of every repository it has
+/// already been granted, and takes its `can_view` there away: a grant of its
+/// own, which editing a schedule does not need.
+#[cfg(test)]
+async fn let_viewer_only_modify_granted_schedules(pool: &PgPool) {
+    sqlx::query(
+        "UPDATE repo_permissions SET can_view = false, can_modify_schedules = true WHERE user_id \
+         = $1",
+    )
+    .bind(viewer_user_id(pool).await)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Lets `integration-viewer` change the schedules of every repository it has
 /// already been granted.
 #[cfg(test)]
 async fn let_viewer_modify_granted_schedules(pool: &PgPool) {
@@ -15154,6 +15169,124 @@ async fn test_schedule_dependencies_only_take_what_the_editor_sees() {
         kept, expected,
         "the editor's choice replaces theirs, the hidden agent's stays"
     );
+}
+
+/// A user who may change a schedule without viewing its repository saves the
+/// dependencies of the schedule's own agents, as they could before
+/// dependencies were scoped to what a user sees; a hidden agent and a
+/// dependency nothing they may edit needs stay out of reach.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_a_schedule_editor_without_view_saves_its_dependencies() {
+    let pool = setup_pool().await;
+    clean_tables(&pool).await;
+    create_test_user_and_session(&pool).await;
+    create_non_admin_user_and_session(&pool).await;
+    let mut app = build_test_app(pool.clone());
+    let fx = scoped_dependencies(&pool, &mut app).await;
+    let_viewer_only_modify_granted_schedules(&pool).await;
+    add_schedule_target(&pool, fx.seen_schedule, fx.hidden_agent).await;
+    hide_agent(&pool, fx.hidden_agent).await;
+    let uri = format!("/api/schedules/{}/dependencies", fx.seen_schedule);
+    let put = |pairs: Value| non_admin_json_request("PUT", &uri, &json!({ "dependencies": pairs }));
+
+    let resp = oneshot(
+        &mut app,
+        put(json!([
+            { "agent_id": fx.seen_agent, "dependency_host_id": fx.shared },
+            { "agent_id": fx.seen_agent, "dependency_host_id": fx.seen_default }
+        ])),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let kept: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT agent_id, dependency_host_id FROM schedule_dependencies WHERE schedule_id = $1 \
+         ORDER BY dependency_host_id",
+    )
+    .bind(fx.seen_schedule)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let mut expected = vec![(fx.seen_agent, fx.shared), (fx.seen_agent, fx.seen_default)];
+    expected.sort_unstable_by_key(|pair| pair.1);
+    assert_eq!(kept, expected);
+
+    let resp = oneshot(
+        &mut app,
+        put(json!([{ "agent_id": fx.seen_agent, "dependency_host_id": fx.hidden }])),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(at(&body_json(resp).await, "/error"), "unknown dependency");
+    let resp = oneshot(
+        &mut app,
+        put(json!([{ "agent_id": fx.hidden_agent, "dependency_host_id": fx.seen }])),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "a hidden agent");
+}
+
+/// A user who may change a schedule without viewing its repository saves the
+/// choices for the machines of the schedule's own agents and of the
+/// repositories they may change schedules on; a hidden agent's machine and
+/// that of a repository they hold no grant on stay out of reach.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_a_schedule_editor_without_view_saves_its_machines() {
+    let pool = setup_pool().await;
+    clean_tables(&pool).await;
+    create_test_user_and_session(&pool).await;
+    create_non_admin_user_and_session(&pool).await;
+    let mut app = build_test_app(pool.clone());
+    let fx = scoped_machines(&pool, &mut app).await;
+    widen_seen_schedule(&pool, &fx).await;
+    let_viewer_only_modify_granted_schedules(&pool).await;
+    let uri = format!("/api/schedules/{}/machines", fx.seen_schedule);
+
+    let resp = oneshot(
+        &mut app,
+        non_admin_json_request(
+            "PUT",
+            &uri,
+            &json!({ "machines": [
+                { "machine_id": fx.seen_agent_machine, "mode": "no_wake" },
+                { "machine_id": fx.seen_repo_machine, "mode": "wait" }
+            ] }),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let saved: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT machine_id, mode FROM schedule_machine_wake WHERE schedule_id = $1 ORDER BY \
+         machine_id",
+    )
+    .bind(fx.seen_schedule)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let mut expected = vec![
+        (fx.seen_agent_machine, "no_wake".to_owned()),
+        (fx.seen_repo_machine, "wait".to_owned()),
+    ];
+    expected.sort_unstable();
+    assert_eq!(saved, expected);
+
+    for machine_id in [fx.other_agent_machine, fx.other_repo_machine] {
+        let resp = oneshot(
+            &mut app,
+            non_admin_json_request(
+                "PUT",
+                &uri,
+                &json!({ "machines": [{ "machine_id": machine_id, "mode": "wake" }] }),
+            ),
+        )
+        .await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "machine {machine_id}"
+        );
+    }
 }
 
 /// Every create/update path caps its user-supplied strings, so an oversized

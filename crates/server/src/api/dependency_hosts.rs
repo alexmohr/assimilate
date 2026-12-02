@@ -737,8 +737,10 @@ pub async fn get_schedule_dependencies(
     )
 )]
 /// Replace the dependency hosts a schedule sets for the agents the caller
-/// sees. Those an agent's backup defaults require apply on top and need not
-/// be listed; what it sets for an agent the caller does not see is kept.
+/// sees - with the repositories they may change schedules on counting as
+/// ones they read. Those an agent's backup defaults require apply on top and
+/// need not be listed; what it sets for an agent the caller does not see is
+/// kept.
 ///
 /// # Errors
 ///
@@ -753,8 +755,9 @@ pub async fn update_schedule_dependencies(
 ) -> Result<Json<ScheduleDependenciesResponse>, ApiError> {
     let schedule = db::get_schedule_by_id(&state.pool, id).await?;
     super::schedules::check_schedule_edit_permission(&state, &auth, &schedule).await?;
-    let agents = read_scope::visible_agents(&state.pool, auth.user_id).await?;
-    let dependencies = read_scope::dependency_host_scope(&state.pool, auth.user_id).await?;
+    let access = read_scope::RepoAccess::EditSchedules;
+    let agents = read_scope::agents_with(&state.pool, auth.user_id, access).await?;
+    let dependencies = read_scope::dependency_scope_with(&state.pool, auth.user_id, access).await?;
     let agent_ids: Vec<i64> = db::list_schedule_targets(&state.pool, id)
         .await?
         .into_iter()

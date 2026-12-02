@@ -39,7 +39,7 @@ use super::{
     agents::validate_host_wake,
     auth::{AuthUser, RequireAdmin},
     availability::{validate_give_up_minutes, validate_recheck_minutes},
-    read_scope::{self, ReadScope},
+    read_scope::{self, ReadScope, RepoAccess},
 };
 use crate::{
     AppState,
@@ -591,10 +591,15 @@ impl ScheduleMachineScope {
         }
     }
 
-    async fn load(state: &AppState, viewer: &AuthUser) -> Result<Self, ApiError> {
+    /// The agents and repositories `access` opens to `viewer`.
+    async fn load(
+        state: &AppState,
+        viewer: &AuthUser,
+        access: RepoAccess,
+    ) -> Result<Self, ApiError> {
         Ok(Self {
-            agents: read_scope::visible_agents(&state.pool, viewer.user_id).await?,
-            repos: read_scope::readable_repos(&state.pool, viewer.user_id).await?,
+            agents: read_scope::agents_with(&state.pool, viewer.user_id, access).await?,
+            repos: read_scope::repos_with(&state.pool, viewer.user_id, access).await?,
         })
     }
 }
@@ -665,7 +670,7 @@ async fn schedule_machines_response(
         .can_view_wake_secrets();
     let choices = db::machines::list_schedule_machine_wake(&state.pool, schedule_id).await?;
     let mut out = Vec::new();
-    let scope = ScheduleMachineScope::load(state, viewer).await?;
+    let scope = ScheduleMachineScope::load(state, viewer, RepoAccess::View).await?;
     let role_scope = RoleScope::load(state, viewer).await?;
     for machine in schedule_machines(state, schedule_id, &scope).await? {
         let row = db::machines::get_machine(&state.pool, machine.machine_id).await?;
@@ -735,9 +740,10 @@ pub async fn get_schedule_machines(
     )
 )]
 /// Replace the schedule's own choice for each machine it needs that the caller
-/// sees. A machine left out follows the schedule-wide wake setting; the
-/// choices for machines of agents and repositories the caller does not see
-/// are kept.
+/// sees - with the repositories they may change schedules on counting as
+/// ones they read. A machine left out follows the schedule-wide wake setting;
+/// the choices for machines of agents and repositories the caller does not
+/// see are kept.
 ///
 /// # Errors
 ///
@@ -755,7 +761,7 @@ pub async fn update_schedule_machines(
     let needed = schedule_machines(
         &state,
         id,
-        &ScheduleMachineScope::load(&state, &auth).await?,
+        &ScheduleMachineScope::load(&state, &auth, RepoAccess::EditSchedules).await?,
     )
     .await?;
     let mut choices: Vec<ScheduleMachineWake> = Vec::with_capacity(req.machines.len());

@@ -231,9 +231,16 @@ async fn machine_response(
 ) -> Result<MachineResponse, ApiError> {
     let machine = db::machines::get_machine(&state.pool, machine_id).await?;
     let roles = db::machines::get_machine_roles(&state.pool, machine_id).await?;
-    let can_shut_down = roles.agent.is_some() || roles.repo_host.is_some();
+    let hidden_shut_down_role = roles.can_shut_down();
     let (roles, wait_scope) = visible_roles(state, machine_id, roles, viewer).await?;
+    let can_shut_down = roles.can_shut_down();
+    let hidden_shut_down_role = hidden_shut_down_role && !can_shut_down;
     let permissions = db::get_effective_permissions(&state.pool, viewer.user_id).await?;
+    let mut power = wake_settings_response(&machine, permissions.can_view_wake_secrets());
+    // Only an agent's or a repository host's machine is shut down, so the
+    // setting on a machine whose such roles the viewer may not see would name
+    // them.
+    power.shutdown_after_backup &= !hidden_shut_down_role;
     let schedule_overrides = if permissions.can_delete_repo {
         db::machines::list_machine_schedule_overrides(&state.pool, machine_id)
             .await?
@@ -252,7 +259,7 @@ async fn machine_response(
         id: machine.id,
         label: roles.label(),
         roles: roles_response(&roles),
-        power: wake_settings_response(&machine, permissions.can_view_wake_secrets()),
+        power,
         can_shut_down,
         availability: MachineAvailabilityResponse {
             intermittent: machine.intermittent,
@@ -300,7 +307,7 @@ fn validate_shutdown(roles: &MachineRoles, shutdown_after_backup: bool) -> Resul
     if !shutdown_after_backup {
         return Ok(());
     }
-    if roles.agent.is_none() && roles.repo_host.is_none() {
+    if !roles.can_shut_down() {
         return Err(ApiError::BadRequest(
             "a machine that is only a dependency is never shut down".to_owned(),
         ));

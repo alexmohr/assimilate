@@ -14762,6 +14762,66 @@ async fn test_dependency_hosts_the_caller_does_not_see_read_as_not_found() {
     assert_eq!(at(on_host, "/source"), "schedule");
 }
 
+/// A machine that is a dependency the viewer sees and a repository host they
+/// read nothing on shows the viewer only the dependency, and neither that the
+/// machine can be shut down nor that it is - either would name the hidden
+/// repository host. An admin still sees both.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_a_machine_hides_the_shut_down_of_a_role_the_caller_does_not_see() {
+    let pool = setup_pool().await;
+    clean_tables(&pool).await;
+    create_test_user_and_session(&pool).await;
+    create_non_admin_user_and_session(&pool).await;
+    let mut app = build_test_app(pool.clone());
+    let fx = scoped_dependencies(&pool, &mut app).await;
+    let uri = format!(
+        "/api/machines/{}",
+        machine_id_at(
+            &mut app,
+            &format!("/api/dependency-hosts/{}", fx.on_hidden_host)
+        )
+        .await
+    );
+    let resp = oneshot(
+        &mut app,
+        json_request(
+            "PUT",
+            &format!("{uri}/power"),
+            Some(json!({
+                "wake_enabled": true,
+                "wake_mac_address": "AA:BB:CC:DD:EE:FF",
+                "shutdown_after_backup": true
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let resp = oneshot(&mut app, non_admin_get_request(&uri)).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let machine = body_json(resp).await;
+    assert_eq!(at(&machine, "/roles/repo_host"), &Value::Null);
+    assert_eq!(
+        names_of(at(&machine, "/roles/dependencies")),
+        ["scope-on-hidden-host"]
+    );
+    assert_eq!(
+        at(&machine, "/can_shut_down"),
+        false,
+        "only the hidden repository host lets it be shut down"
+    );
+    assert_eq!(at(&machine, "/power/shutdown_after_backup"), false);
+
+    let machine = get_json(&mut app, &uri).await;
+    assert_eq!(
+        at(&machine, "/roles/repo_host/ssh_host"),
+        "scope-hidden-store.lan"
+    );
+    assert_eq!(at(&machine, "/can_shut_down"), true);
+    assert_eq!(at(&machine, "/power/shutdown_after_backup"), true);
+}
+
 /// Two agents backing up into two repositories on two repository hosts, the
 /// non-admin viewer granted `can_view` on the first repository only.
 #[cfg(test)]

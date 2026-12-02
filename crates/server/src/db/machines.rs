@@ -225,6 +225,14 @@ impl MachineRoles {
             .or_else(|| self.dependencies.first().map(|d| d.name.clone()))
             .unwrap_or_default()
     }
+
+    /// Whether a role it plays lets it be shut down: an agent's or a
+    /// repository host's machine can be, a dependency is never shut down for
+    /// its own sake.
+    #[must_use]
+    pub fn can_shut_down(&self) -> bool {
+        self.agent.is_some() || self.repo_host.is_some()
+    }
 }
 
 /// # Errors

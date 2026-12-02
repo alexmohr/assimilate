@@ -1,5 +1,5 @@
 {
   "test": "desktop startup page",
   "pages": ["desktop/splash"],
-  "fingerprint": "feef9974ac799712e274731e324f8036ee2c3188df10d019cc14d81116f1d4e5"
+  "fingerprint": "d46b90021727ef1a3ce200aee1d3f41ee23f2bae92d26f136d82dc01341fd35b"
 }

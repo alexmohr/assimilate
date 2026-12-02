@@ -20,7 +20,9 @@
 //!
 //! - sees a dependency host that an agent they see needs when it runs a
 //!   schedule they see, or that the backup defaults of an agent they see
-//!   require. One nothing they see needs is admin-only;
+//!   require. One nothing they see needs is admin-only. A schedule needs a
+//!   dependency it sets itself, one its agents' backup defaults require, and
+//!   one a repository host it writes to requires;
 //! - sees which repository host a dependency shares a machine with only when
 //!   they may read a repository on that host.
 //!

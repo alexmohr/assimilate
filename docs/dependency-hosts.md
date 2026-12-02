@@ -35,7 +35,7 @@ Checking and waking a dependency are on its own page, not on the list.
 
 ## Who Can See a Dependency
 
-An admin sees every dependency. Anyone else sees one only when it is needed by a schedule they can see, for an agent they can see, or required by the files of an agent they can see. [What a User Can See](access-control.md#what-a-user-can-see) explains which schedules and agents those are. A dependency nothing they can see needs is not listed, and its page, its **Used by** section and its machine's **Power & dependencies** pane read as not found.
+An admin sees every dependency. Anyone else sees one only when it is needed by a schedule they can see, for an agent they can see, or required by the files of an agent they can see. A schedule needs a dependency it sets itself, one its agents' files require, and one [every backup to a repository host](#requiring-a-dependency) it writes to requires. [What a User Can See](access-control.md#what-a-user-can-see) explains which schedules and agents those are. A dependency nothing they can see needs is not listed, and its page, its **Used by** section and its machine's **Power & dependencies** pane read as not found.
 
 For a dependency they can see, they also see less:
 

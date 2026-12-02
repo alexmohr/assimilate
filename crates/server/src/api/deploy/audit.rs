@@ -132,7 +132,7 @@ mod tests {
     use shared::audit::{AgentDeployOutcome, AuditEvent};
     use sqlx::PgPool;
 
-    use super::{DeployAudit, DeployRequester};
+    use super::{DeployAudit, DeployRequester, StartedDeploy};
     use crate::{
         api::audit_trail::ClientIp,
         db,
@@ -169,6 +169,43 @@ mod tests {
                 finished(AgentDeployOutcome::Failed, Some("refused")),
                 finished(AgentDeployOutcome::Succeeded, None),
             ]
+        );
+    }
+
+    /// The outcome is recorded against the request that started the deploy,
+    /// its address included, though it is written when the deploy ends.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_outcome_carries_the_address_the_deploy_was_started_from(pool: PgPool) {
+        let agent = db::insert_agent(&pool, "audited-address", None, "hash", None, None)
+            .await
+            .expect("insert agent");
+        let user = insert_auth_user(&pool, "address-auditor").await;
+        let ip = ClientIp(Some("10.0.0.7".parse().expect("an address")));
+        let audit = DeployAudit::new(&pool, &DeployRequester::new(&user, ip), &agent);
+
+        audit
+            .started(StartedDeploy {
+                ssh_host: "web-01",
+                ssh_user: "root",
+                ssh_port: 22,
+                server_url: "wss://backup.example",
+                install_path: "/usr/local/bin/assimilate-agent",
+                custom_unit: false,
+                force: false,
+            })
+            .await;
+        audit.ended(None).await;
+
+        let addresses: Vec<_> = crate::test_support::audit_entries(&pool)
+            .await
+            .into_iter()
+            .map(|entry| entry.ip_address)
+            .collect();
+        assert_eq!(
+            addresses,
+            [Some("10.0.0.7".to_owned()), Some("10.0.0.7".to_owned())],
+            "the outcome and the start carry the same address"
         );
     }
 }

@@ -170,7 +170,7 @@ async function submitDeploy(): Promise<void> {
   })
 }
 
-/** Closes the dialog, dropping a finished deploy's token on the way out. */
+/** Closes the dialog, dismissing a finished deploy's result on the way out. */
 function close(): void {
   if (deployStatus.value?.state !== 'running') void deploy.dismiss()
   emit('close')

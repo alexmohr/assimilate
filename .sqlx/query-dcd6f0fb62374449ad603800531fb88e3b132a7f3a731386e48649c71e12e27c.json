@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, created_at)\n        VALUES ($1, $2, $3, $4, NOW())\n        ON CONFLICT (endpoint) DO UPDATE SET p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth\n        WHERE push_subscriptions.user_id = EXCLUDED.user_id\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dcd6f0fb62374449ad603800531fb88e3b132a7f3a731386e48649c71e12e27c"
+}

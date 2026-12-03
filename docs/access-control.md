@@ -125,7 +125,7 @@ When a user sets a schedule's dependencies or its choice for each machine, a rep
 When evaluating whether a user can perform an action on a repository:
 
 1. **Admin bypass** — if the user has `can_delete_repo` in any of their roles, the action is always allowed.
-2. **View All Repos** — a user with this capability may view any repository, but not change it.
+2. **View All Repos** — a user with this capability may view any repository, but not change it. That includes a repository's [storage quota](quotas.md): they read it, but only an admin sets it.
 3. **Direct user grant** — if the user has been granted the permission on the repository, it is allowed.
 4. **Group membership** — if any group the user belongs to has been granted the permission on the repository, it is allowed.
 5. **Deny by default** — if none of the above apply, the action is denied.

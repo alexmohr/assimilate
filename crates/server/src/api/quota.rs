@@ -6,9 +6,16 @@ use axum::{
     extract::{Path, State},
 };
 use serde::Deserialize;
-use shared::{responses::RepoQuotaResponse, types::QuotaAction};
+use shared::{
+    audit::{AuditEvent, QuotaLimits},
+    responses::RepoQuotaResponse,
+    types::QuotaAction,
+};
 
-use super::auth::AuthUser;
+use super::{
+    audit_trail::{self, Actor, AuditTarget, ClientIp},
+    auth::{AuthUser, RequireAdmin},
+};
 use crate::{
     AppState, db,
     error::{ApiError, ApiJson},
@@ -45,6 +52,20 @@ pub struct UpsertQuotaRequest {
     pub enabled: bool,
 }
 
+impl From<UpsertQuotaRequest> for QuotaLimits {
+    fn from(req: UpsertQuotaRequest) -> Self {
+        Self {
+            warn_bytes: req.warn_bytes,
+            critical_bytes: req.critical_bytes,
+            warn_action: req.warn_action,
+            critical_action: req.critical_action,
+            enabled: req.enabled,
+        }
+    }
+}
+
+/// Reading a quota's configuration is for those who read every repository: an
+/// admin and a holder of **View All Repos**.
 async fn require_operator_or_admin(state: &AppState, auth: &AuthUser) -> Result<(), ApiError> {
     let effective = db::get_effective_permissions(&state.pool, auth.user_id).await?;
     if effective.can_delete_repo || effective.can_view_all_repos {
@@ -102,28 +123,41 @@ pub async fn get_quota(
 )]
 /// Create or update a repository quota configuration.
 ///
+/// A quota's critical action can block a repository's backups or disable its
+/// schedules, so only an admin may change one, and each change is recorded in
+/// the audit log.
+///
 /// # Errors
 ///
-/// Returns an error if the underlying operation fails.
+/// Returns [`ApiError::Forbidden`] if the caller is not an admin, or an error
+/// if the underlying operation fails.
 pub async fn upsert_quota(
     State(state): State<AppState>,
-    auth: AuthUser,
+    RequireAdmin(admin): RequireAdmin,
+    ip: ClientIp,
     Path(repo_id): Path<i64>,
     ApiJson(req): ApiJson<UpsertQuotaRequest>,
 ) -> Result<Json<RepoQuotaResponse>, ApiError> {
-    require_operator_or_admin(&state, &auth).await?;
-
+    let limits = QuotaLimits::from(req);
     let quota: RepoQuotaResponse = db::quota::upsert_quota(
         &state.pool,
         repo_id,
-        req.warn_bytes,
-        req.critical_bytes,
-        req.warn_action,
-        req.critical_action,
-        req.enabled,
+        limits.warn_bytes,
+        limits.critical_bytes,
+        limits.warn_action,
+        limits.critical_action,
+        limits.enabled,
     )
     .await?
     .into();
+
+    audit_trail::record(
+        &state.pool,
+        Actor::new(&admin, ip),
+        Some(AuditTarget::Repo(repo_id)),
+        AuditEvent::SetRepoQuota { limits },
+    )
+    .await;
 
     Ok(Json(quota))
 }

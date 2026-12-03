@@ -793,6 +793,11 @@ pub async fn set_vapid_keys(
 /// Registers a web-push subscription for the authenticated user, validating that the push
 /// endpoint is a permitted outbound destination.
 ///
+/// Re-registering an endpoint the caller already holds updates its keys. An endpoint
+/// another user holds is left untouched, so nobody can overwrite another user's keys and
+/// break their notifications; the answer is the same `204` either way, so it doesn't tell
+/// the caller whose endpoint it was.
+///
 /// # Errors
 ///
 /// Returns [`ApiError::BadRequest`] if the request is invalid.
@@ -800,7 +805,7 @@ pub async fn subscribe_push(
     State(state): State<AppState>,
     user: AuthUser,
     ApiJson(req): ApiJson<SubscribePushRequest>,
-) -> Result<(StatusCode, Json<PushSubscription>), ApiError> {
+) -> Result<StatusCode, ApiError> {
     if req.endpoint.trim().is_empty() {
         return Err(ApiError::BadRequest(
             "endpoint must not be empty".to_owned(),
@@ -817,23 +822,24 @@ pub async fn subscribe_push(
             other => ApiError::Internal(other.to_string()),
         })?;
 
-    let sub: PushSubscription = sqlx::query_as!(
-        PushSubscription,
-        r#"
-        INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, created_at)
-        VALUES ($1, $2, $3, $4, NOW())
-        ON CONFLICT (endpoint) DO UPDATE SET p256dh = $3, auth = $4
-        RETURNING id, user_id, endpoint, p256dh, auth, user_agent, created_at
-        "#,
+    let stored = db::push_subscriptions::upsert_push_subscription(
+        &state.pool,
         user.user_id,
         &req.endpoint,
         &req.keys.p256dh,
         &req.keys.auth,
     )
-    .fetch_one(&state.pool)
     .await?;
+    if !stored {
+        // The endpoint is never logged: it is the address the browser's push
+        // service delivers to.
+        tracing::debug!(
+            user_id = user.user_id,
+            "push subscription endpoint is held by another user; left unchanged"
+        );
+    }
 
-    Ok((StatusCode::CREATED, Json(sub)))
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Removes the authenticated user's web-push subscription for a given endpoint.

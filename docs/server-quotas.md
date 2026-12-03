@@ -7,7 +7,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 A host storage quota (also called a server quota) applies a combined storage limit across every repository that shares the same SSH host, for the case where multiple repositories reside on one server with a shared disk quota. A per-repository [quota](quotas.md) can't see usage on sibling repositories, so a disk that's shared by several repos needs a limit evaluated against their *combined* size instead.
 
-A host's quota is set in the **Storage quota** section of its [repository host](repository-hosts.md) page, next to its connection and power settings, and requires admin access.
+A host's quota is set in the **Storage quota** section of its [repository host](repository-hosts.md) page, next to its connection and power settings, and requires admin access. Each change and removal is recorded in the [audit log](audit-log.md#storage-quotas).
 
 ![Storage quota section of a repository host page, showing the combined usage against the critical limit and the configured thresholds](assets/screenshots/repo-host-quota.png)
 

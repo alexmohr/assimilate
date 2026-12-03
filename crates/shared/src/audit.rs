@@ -11,9 +11,11 @@ use utoipa::ToSchema;
 
 mod console;
 mod grants;
+mod quota;
 
 pub use console::BorgConsoleSubcommand;
 pub use grants::{RepoPermission, RolePermission};
+pub use quota::QuotaLimits;
 
 use crate::{
     notifications::{ChannelType, EventType},
@@ -374,6 +376,24 @@ pub enum AuditEvent {
         /// The repository's name on `BorgBase`.
         name: String,
     },
+    /// A repository's storage quota was created or changed.
+    SetRepoQuota {
+        /// The limits it was set to.
+        limits: QuotaLimits,
+    },
+    /// The storage quota every repository on a repository host shares was
+    /// created or changed.
+    SetServerQuota {
+        /// The SSH host the quota applies to.
+        ssh_host: String,
+        /// The limits it was set to.
+        limits: QuotaLimits,
+    },
+    /// The storage quota of a repository host was removed.
+    DeleteServerQuota {
+        /// The SSH host the quota applied to.
+        ssh_host: String,
+    },
 }
 
 impl AuditEvent {
@@ -419,6 +439,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::types::QuotaAction;
 
     #[test]
     fn stored_columns_round_trip_for_an_event_with_details() {
@@ -637,6 +658,47 @@ mod tests {
         assert_eq!(
             AuditEvent::from_stored(&action, Some(details)).unwrap(),
             finished
+        );
+    }
+
+    #[test]
+    fn a_quota_change_round_trips_its_limits() {
+        let limits = QuotaLimits {
+            warn_bytes: Some(1_000),
+            critical_bytes: None,
+            warn_action: QuotaAction::NotifyOnly,
+            critical_action: QuotaAction::DisableSchedule,
+            enabled: true,
+        };
+        let event = AuditEvent::SetServerQuota {
+            ssh_host: "nas.local".to_owned(),
+            limits,
+        };
+        let (action, details) = event.to_stored().unwrap();
+        assert_eq!(action, "set_server_quota");
+        assert_eq!(
+            details,
+            json!({
+                "ssh_host": "nas.local",
+                "limits": {
+                    "warn_bytes": 1_000,
+                    "critical_bytes": null,
+                    "warn_action": "notify_only",
+                    "critical_action": "disable_schedule",
+                    "enabled": true,
+                },
+            })
+        );
+        assert_eq!(
+            AuditEvent::from_stored(&action, Some(details)).unwrap(),
+            event
+        );
+
+        let (action, details) = AuditEvent::SetRepoQuota { limits }.to_stored().unwrap();
+        assert_eq!(action, "set_repo_quota");
+        assert_eq!(
+            AuditEvent::from_stored(&action, Some(details)).unwrap(),
+            AuditEvent::SetRepoQuota { limits }
         );
     }
 

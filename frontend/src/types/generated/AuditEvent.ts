@@ -7,6 +7,7 @@ import type { DatabaseRestoreTarget } from "./DatabaseRestoreTarget";
 import type { DatabaseSourceId } from "./DatabaseSourceId";
 import type { EventType } from "./EventType";
 import type { LoginMethod } from "./LoginMethod";
+import type { QuotaLimits } from "./QuotaLimits";
 import type { RepoPermission } from "./RepoPermission";
 import type { RolePermission } from "./RolePermission";
 
@@ -561,5 +562,36 @@ export type AuditEvent =
        * The repository's name on `BorgBase`.
        */
       name: string;
+    };
+  }
+  | {
+    "action": "set_repo_quota";
+    "details": {
+      /**
+       * The limits it was set to.
+       */
+      limits: QuotaLimits;
+    };
+  }
+  | {
+    "action": "set_server_quota";
+    "details": {
+      /**
+       * The SSH host the quota applies to.
+       */
+      ssh_host: string;
+      /**
+       * The limits it was set to.
+       */
+      limits: QuotaLimits;
+    };
+  }
+  | {
+    "action": "delete_server_quota";
+    "details": {
+      /**
+       * The SSH host the quota applied to.
+       */
+      ssh_host: string;
     };
   };

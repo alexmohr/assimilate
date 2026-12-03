@@ -87,7 +87,7 @@ mod platform {
 
     /// Opens the regular file `names` lead to from the directory `root`.
     /// Each name is opened relative to the directory before it with
-    /// `O_NOFOLLOW`, and the walk holds each directory it passed open, so
+    /// `O_NOFOLLOW` while the directory before it is still held open, so
     /// no link below `root` is followed, and renaming or replacing a
     /// directory on the way meanwhile cannot lead outside `root` either.
     pub(super) async fn beneath(root: PathBuf, names: Vec<OsString>) -> Result<File, Unopened> {

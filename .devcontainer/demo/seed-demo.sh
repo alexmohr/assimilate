@@ -1501,7 +1501,9 @@ INSERT INTO audit_log (user_id, username, action, target_type, target_id, detail
     (1, 'admin', 'restore_database', 'archive', $REPO_HOURLY_ID, '{"archive":"db-server-01-2026-01-05T13:00:00","archive_path":"var/lib/assimilate/database-dumps/schedule-1/kubernetes/shop/orders-db/orders.pgdump","source":{"runtime":"kubernetes","namespace":"shop","name":"orders-db"},"database":"orders","target":{"mode":"new_database","name":"orders_restored"},"hostname":"db-server-01"}', '192.168.1.10', NOW() - interval '5 hours'),
     (1, 'admin', 'delete_archive', 'archive', $REPO_HOURLY_ID, '{"archive":"db-server-01-2026-01-05T13:00:00"}', '192.168.1.10', NOW() - interval '10 days'),
     (1, 'admin', 'exec_borg', 'repo', $REPO_DAILY_ID, '{"subcommand":"prune","args":["--dry-run","--list","--keep-daily","7"]}', '192.168.1.10', NOW() - interval '6 days'),
-    (1, 'admin', 'key_import', 'repo', $REPO_HOURLY_ID, '{}', '192.168.1.10', NOW() - interval '1 hour');
+    (1, 'admin', 'key_import', 'repo', $REPO_HOURLY_ID, '{}', '192.168.1.10', NOW() - interval '1 hour'),
+    (1, 'admin', 'set_repo_quota', 'repo', $REPO_HOURLY_ID, '{"limits":{"warn_bytes":5368709120,"critical_bytes":8589934592,"warn_action":"notify_only","critical_action":"disable_schedule","enabled":true}}', '192.168.1.10', NOW() - interval '27 days'),
+    (1, 'admin', 'set_server_quota', NULL, NULL, '{"ssh_host":"localhost","limits":{"warn_bytes":21474836480,"critical_bytes":32212254720,"warn_action":"notify_only","critical_action":"block_backups","enabled":true}}', '192.168.1.10', NOW() - interval '27 days' + interval '5 minutes');
 SQL
 
 # Sign-ins and changes to who can do what (docs/audit-log.md). The seed's own API

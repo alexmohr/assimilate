@@ -9,6 +9,8 @@ Storage quotas let you set warning and critical deduplicated storage thresholds 
 
 Storage quota configuration lives on the repository detail page, under **Settings → Storage quota**.
 
+Only an admin may create or change a quota, because its action can stop a repository's backups. A holder of **View All Repos** can read every repository's quota through the API but not change it, and a user who sees a repository only through a `can_view` grant does not see its quota at all. Every change is recorded in the [audit log](audit-log.md#storage-quotas) as `set_repo_quota`, with the thresholds and actions it set.
+
 ![Repository Detail with Quota](assets/screenshots/repo-detail.png)
 
 ## Configuring a Quota

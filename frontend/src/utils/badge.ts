@@ -83,6 +83,7 @@ export function auditActionTone(action: AuditEvent['action']): BadgeTone {
     case 'delete_notification_channel':
     case 'delete_notification_rule':
     case 'delete_borgbase_token':
+    case 'delete_server_quota':
       return 'danger'
     case 'restore_files':
     case 'restore_database':
@@ -106,6 +107,8 @@ export function auditActionTone(action: AuditEvent['action']): BadgeTone {
     case 'set_vapid_keys':
     case 'set_borgbase_token':
     case 'set_global_excludes':
+    case 'set_repo_quota':
+    case 'set_server_quota':
       return 'warning'
     case 'create_user':
     case 'create_group':

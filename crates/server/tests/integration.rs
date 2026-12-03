@@ -389,6 +389,15 @@ fn test_app_repo_host_routes() -> Router<server::AppState> {
             "/api/repo-hosts/{repo_host_id}/ssh-host-key",
             post(server::api::repo_hosts::accept_repo_host_key),
         )
+        .route(
+            "/api/server-quotas",
+            get(server::api::server_quotas::list_server_quotas),
+        )
+        .route(
+            "/api/server-quotas/{ssh_host}",
+            put(server::api::server_quotas::upsert_server_quota)
+                .delete(server::api::server_quotas::delete_server_quota),
+        )
 }
 
 #[cfg(test)]
@@ -401,6 +410,10 @@ fn test_app_repo_routes() -> Router<server::AppState> {
         .route(
             "/api/repos/stats",
             get(server::api::repos::list_repos_with_stats),
+        )
+        .route(
+            "/api/repos/{repo_id}/quota",
+            get(server::api::quota::get_quota).put(server::api::quota::upsert_quota),
         )
         .route(
             "/api/repos/{repo_id}",
@@ -18758,4 +18771,191 @@ async fn test_admin_tagging_an_archive_in_a_missing_repository_is_not_found() {
     )
     .await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+/// Every quota change in the audit log, oldest first, as its action, target
+/// type, target id and details.
+#[cfg(test)]
+async fn quota_audit_entries(pool: &PgPool) -> Vec<(String, Option<String>, Option<i64>, Value)> {
+    sqlx::query_as(
+        "SELECT action, target_type, target_id, details FROM audit_log WHERE action IN \
+         ('set_repo_quota', 'set_server_quota', 'delete_server_quota') ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// A quota body whose critical action stops the repository's backups.
+#[cfg(test)]
+fn blocking_quota_body() -> Value {
+    json!({
+        "warn_bytes": 1,
+        "critical_bytes": 2,
+        "warn_action": "notify_only",
+        "critical_action": "block_backups",
+        "enabled": true,
+    })
+}
+
+/// View All Repos is read-only: its holder reads any repository's quota but
+/// may not change it, since a quota's critical action can stop that
+/// repository's backups.
+#[sqlx::test(migrations = "./migrations")]
+async fn view_all_repos_reads_a_repo_quota_but_cannot_change_it(pool: sqlx::PgPool) {
+    let repo_id = insert_test_repo(&pool, "quota-guarded-repo").await;
+    server::db::quota::upsert_quota(
+        &pool,
+        repo_id,
+        Some(500),
+        Some(1_000),
+        shared::types::QuotaAction::NotifyOnly,
+        shared::types::QuotaAction::NotifyOnly,
+        true,
+    )
+    .await
+    .unwrap();
+    let reader = insert_session_with_role(&pool, "quota-reader", true).await;
+    let mut app = build_test_app(pool.clone());
+    let uri = format!("/api/repos/{repo_id}/quota");
+
+    let resp = oneshot(
+        &mut app,
+        request_as("PUT", &uri, &reader, Some(&blocking_quota_body())),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    let resp = oneshot(&mut app, get_request_as(&uri, &reader)).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let quota = body_json(resp).await;
+    assert_eq!(quota.get("critical_bytes").unwrap(), 1_000);
+    assert_eq!(quota.get("critical_action").unwrap(), "notify_only");
+    assert_eq!(quota_audit_entries(&pool).await, Vec::new());
+}
+
+/// Reading a quota's configuration stays with those who read every
+/// repository, as on the repository list: a viewer granted `can_view` on the
+/// repository sees the repository but not its quota.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_repo_viewer_cannot_read_or_change_its_quota(pool: sqlx::PgPool) {
+    let repo_id = insert_test_repo(&pool, "quota-viewed-repo").await;
+    create_non_admin_user_and_session(&pool).await;
+    grant_repo_view(&pool, "integration-viewer", repo_id).await;
+    let mut app = build_test_app(pool.clone());
+    let uri = format!("/api/repos/{repo_id}/quota");
+
+    let resp = oneshot(&mut app, get_request_as(&uri, NON_ADMIN_SESSION_ID)).await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    let resp = oneshot(
+        &mut app,
+        request_as(
+            "PUT",
+            &uri,
+            NON_ADMIN_SESSION_ID,
+            Some(&blocking_quota_body()),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert!(
+        server::db::quota::get_quota(&pool, repo_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_admin_repo_quota_change_is_audited(pool: sqlx::PgPool) {
+    let repo_id = insert_test_repo(&pool, "quota-audited-repo").await;
+    create_test_user_and_session(&pool).await;
+    let mut app = build_test_app(pool.clone());
+
+    let resp = oneshot(
+        &mut app,
+        json_request(
+            "PUT",
+            &format!("/api/repos/{repo_id}/quota"),
+            Some(blocking_quota_body()),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let quota = body_json(resp).await;
+    assert_eq!(quota.get("critical_action").unwrap(), "block_backups");
+
+    assert_eq!(
+        quota_audit_entries(&pool).await,
+        vec![(
+            "set_repo_quota".to_owned(),
+            Some("repo".to_owned()),
+            Some(repo_id),
+            json!({
+                "limits": {
+                    "warn_bytes": 1,
+                    "critical_bytes": 2,
+                    "warn_action": "notify_only",
+                    "critical_action": "block_backups",
+                    "enabled": true,
+                },
+            }),
+        )]
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_server_quota_is_admin_only_and_each_change_is_audited(pool: sqlx::PgPool) {
+    let reader = insert_session_with_role(&pool, "server-quota-reader", true).await;
+    create_test_user_and_session(&pool).await;
+    let mut app = build_test_app(pool.clone());
+    let uri = "/api/server-quotas/nas.local";
+
+    let resp = oneshot(
+        &mut app,
+        request_as("PUT", uri, &reader, Some(&blocking_quota_body())),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    let resp = oneshot(&mut app, request_as("DELETE", uri, &reader, None)).await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(quota_audit_entries(&pool).await, Vec::new());
+
+    let resp = oneshot(
+        &mut app,
+        json_request("PUT", uri, Some(blocking_quota_body())),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let resp = oneshot(&mut app, delete_request(uri)).await;
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    let resp = oneshot(&mut app, delete_request(uri)).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    assert_eq!(
+        quota_audit_entries(&pool).await,
+        vec![
+            (
+                "set_server_quota".to_owned(),
+                None,
+                None,
+                json!({
+                    "ssh_host": "nas.local",
+                    "limits": {
+                        "warn_bytes": 1,
+                        "critical_bytes": 2,
+                        "warn_action": "notify_only",
+                        "critical_action": "block_backups",
+                        "enabled": true,
+                    },
+                }),
+            ),
+            (
+                "delete_server_quota".to_owned(),
+                None,
+                None,
+                json!({ "ssh_host": "nas.local" }),
+            ),
+        ]
+    );
 }

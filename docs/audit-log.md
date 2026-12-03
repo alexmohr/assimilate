@@ -101,6 +101,14 @@ A login is recorded only once it completes, so an account with two-factor authen
 |--------|----------|---------|
 | `set_global_excludes` | none | the global exclude pattern text `before` and `after` the change |
 
+### Storage quotas
+
+| Action | Resource | Details |
+|--------|----------|---------|
+| `set_repo_quota` | `repo` | the `limits` the repository's quota was set to: `warn_bytes`, `critical_bytes`, `warn_action`, `critical_action` and `enabled` |
+| `set_server_quota` | none | the `ssh_host` of the [repository host](server-quotas.md) and the `limits` its quota was set to, as for `set_repo_quota` |
+| `delete_server_quota` | none | the `ssh_host` whose quota was removed |
+
 ### BorgBase
 
 | Action | Resource | Details |

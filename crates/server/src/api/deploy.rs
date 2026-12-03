@@ -435,8 +435,8 @@ fn skipped_status(version: Option<String>) -> DeployStatusResponse {
 /// token. The agent's current token keeps working beside it, so a deploy that
 /// fails or is abandoned never locks out the agent that is running; the first
 /// connection with the new token retires the old one. Returns the token, which
-/// the host being deployed to receives and, of the users, only an admin who
-/// started the deploy sees.
+/// only the host being deployed to receives; the API never returns it to any
+/// user, an admin included.
 async fn stage_agent_token(pool: &sqlx::PgPool, agent_id: i64) -> Result<String, ApiError> {
     let token = helpers::generate_random_hex(32);
     let hash = bcrypt::hash(&token, bcrypt::DEFAULT_COST)?;

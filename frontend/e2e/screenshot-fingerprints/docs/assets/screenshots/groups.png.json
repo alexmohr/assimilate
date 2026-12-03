@@ -1,5 +1,5 @@
 {
   "test": "settings pages",
   "pages": ["frontend/src/views/GroupsView.vue"],
-  "fingerprint": "a3dc5461df0caccb59e1762c47be3e6629522253c4a34fb44703e4dd03b16667"
+  "fingerprint": "7452e8feff543522cb2fe6e8a8668177b0f3e956e5cc534c1f6e5596f2dc3a2b"
 }

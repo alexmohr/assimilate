@@ -9,12 +9,6 @@ version = 2
 yanked = "deny"
 unmaintained = "workspace"
 ignore = [
-    # Marvin Attack timing sidechannel in the `rsa` crate. No fixed release
-    # exists yet. Pulled in transitively via web-push -> jwt-simple ->
-    # superboring and via russh/ssh-key; neither exposes RSA decryption with
-    # attacker-observable timing in this project (Ed25519 keys are used).
-    # Remove once rsa publishes a fix and the parents update.
-    "RUSTSEC-2023-0071",
     # Timing side channels in `crypto-bigint` 0.5, fixed only in 0.7.6 (which
     # is in use). 0.5.5 comes in through `elliptic-curve` 0.13, via
     # web-push-native -> jwt-simple 0.12 and p256 0.13, and via the server's

@@ -264,21 +264,13 @@ impl Drop for GracefulChild {
                 // tokio::spawn.
                 match tokio::runtime::Handle::try_current() {
                     Ok(rt_handle) => {
-                        let handle = rt_handle.spawn(async move {
-                            tokio::time::sleep(escalation_delay).await;
-
-                            // Send signal 0 (existence check) before escalating to SIGKILL.
-                            // If the process is already gone, skip SIGKILL to avoid hitting
-                            // a recycled PID.
-                            if nix::sys::signal::kill(nix_pid, None).is_err() {
-                                return;
-                            }
-
-                            let _ =
-                                nix::sys::signal::kill(nix_pid, nix::sys::signal::Signal::SIGKILL);
-
-                            run_break_lock(&binary, repo, &env, "SIGKILL").await;
-                        });
+                        let handle = rt_handle.spawn(escalate_to_sigkill(
+                            escalation_delay,
+                            nix_pid,
+                            binary,
+                            repo,
+                            env,
+                        ));
                         self.task_registry.register(handle);
                     }
                     Err(_) => {
@@ -435,6 +427,29 @@ async fn run_break_lock(
     {
         tracing::warn!(error = %e, reason, "borg: break-lock failed");
     }
+}
+
+/// Waits `delay` after a SIGTERM, then SIGKILLs `pid` if it is still there and breaks the
+/// lock the kill leaves on `repo`. A process already gone is left alone, so a recycled PID
+/// is never signalled.
+#[cfg(unix)]
+async fn escalate_to_sigkill(
+    delay: Duration,
+    pid: nix::unistd::Pid,
+    binary: PathBuf,
+    repo: Option<String>,
+    env: Vec<(String, String)>,
+) {
+    tokio::time::sleep(delay).await;
+
+    // Signal 0 only checks that the process exists.
+    if nix::sys::signal::kill(pid, None).is_err() {
+        return;
+    }
+
+    let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
+
+    run_break_lock(&binary, repo, &env, "SIGKILL").await;
 }
 
 /// Blocking equivalent of [`run_break_lock`], for the detached-thread fallback
@@ -861,6 +876,51 @@ mod tests {
             0,
             "an exited child needs no reaper"
         );
+    }
+
+    /// A process that is gone by the time the escalation delay ends is not signalled. No
+    /// process can have a PID above the kernel's maximum, so this one is gone for certain.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn escalation_leaves_a_process_that_is_already_gone() {
+        let gone = nix::unistd::Pid::from_raw(i32::MAX);
+        assert!(nix::sys::signal::kill(gone, None).is_err());
+
+        escalate_to_sigkill(
+            Duration::ZERO,
+            gone,
+            PathBuf::from("borg"),
+            Some("/nonexistent/repo".to_owned()),
+            Vec::new(),
+        )
+        .await;
+    }
+
+    /// A process still running once the escalation delay ends is killed with SIGKILL.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn escalation_sigkills_a_process_still_running() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let mut child = Command::new("sleep")
+            .arg("60")
+            .kill_on_drop(true)
+            .spawn()
+            .expect("failed to spawn sleep for test");
+        let pid = i32::try_from(child.id().expect("a running child has a pid")).unwrap();
+
+        escalate_to_sigkill(
+            Duration::ZERO,
+            nix::unistd::Pid::from_raw(pid),
+            PathBuf::from("true"),
+            None,
+            Vec::new(),
+        )
+        .await;
+
+        let status = child.wait().await.unwrap();
+        let signal = nix::sys::signal::Signal::try_from(status.signal().unwrap()).unwrap();
+        assert_eq!(signal, nix::sys::signal::Signal::SIGKILL);
     }
 
     #[tokio::test]

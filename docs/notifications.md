@@ -141,6 +141,12 @@ Send a JSON POST request to any URL when events fire:
 - **Headers** — optional name/value pairs sent with every request (e.g. `Authorization`
   with the value `Bearer ...`). Click **+ Add header** for each one.
 
+The URL must resolve to a public address. A webhook to a private, loopback, link-local or
+carrier-grade NAT address (including a Tailscale address in `100.64.0.0/10`) fails to
+deliver, and redirects are not followed. See
+[Outbound notification requests](security.md#outbound-notification-requests) for every
+blocked range.
+
 #### Stored header values
 
 Every header value is treated as a secret, because it is usually an API token. Header
@@ -204,6 +210,8 @@ moment it's created, so these fields are always present.
 Browser push notifications appear even when the Assimilate tab is closed. They use the [Web Push protocol](https://www.rfc-editor.org/rfc/rfc8030) with VAPID authentication — no Firebase or external push services needed.
 
 When you create your first Web Push channel, the browser will prompt you to allow notifications. No separate subscription step is required.
+
+Each browser subscription belongs to the user who signed it up. If someone else signs in on the same browser, the subscription stays with its first user until the new user creates a Web Push channel or sends one a test, which replaces the browser's subscription with a new one of their own.
 
 Tapping a push notification opens the app to the most relevant page: a backup
 failure/warning opens the [Activity Log](#activity-log-deep-links) filtered to that run (or

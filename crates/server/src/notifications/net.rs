@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 
+pub(crate) use self::ip::is_private_ip;
 use super::NotificationError;
+
+mod ip;
 
 /// The URL schemes callers care about telling apart, parsed at this one boundary rather
 /// than matched as raw strings everywhere a scheme needs checking (e.g. outbound webhook
@@ -20,33 +23,6 @@ impl From<&str> for Scheme {
             "http" => Self::Http,
             "https" => Self::Https,
             other => Self::Other(other.to_owned()),
-        }
-    }
-}
-
-pub(crate) fn is_private_ip(ip: IpAddr) -> bool {
-    // Unwrap IPv4-mapped IPv6 addresses (e.g. ::ffff:169.254.169.254)
-    // so they are checked against the IPv4 rules rather than treated as
-    // ordinary IPv6.
-    let ip = ip.to_canonical();
-
-    match ip {
-        IpAddr::V4(v4) => {
-            v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_documentation()
-                || v4.is_unspecified()
-        }
-        IpAddr::V6(v6) => {
-            v6.is_loopback() || v6.is_unspecified() || v6.is_unicast_link_local() || {
-                // Unique-local addresses (fc00::/7) -- the IPv6 equivalent
-                // of RFC 1918 private space.  Ipv6Addr::is_unique_local()
-                // is nightly-only, so check the first two hex digits.
-                let segments = v6.segments();
-                (segments[0] & 0xFE00) == 0xFC00
-            }
         }
     }
 }
@@ -170,6 +146,12 @@ mod tests {
     async fn validate_rejects_loopback_ip() {
         let result = validate_outbound_url("http://127.0.0.1/hook").await;
         assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("private/reserved"));
+    }
+
+    #[tokio::test]
+    async fn validate_rejects_metadata_endpoint_behind_nat64() {
+        let result = validate_outbound_url("http://[64:ff9b::a9fe:a9fe]/latest/meta-data/").await;
         assert!(result.unwrap_err().to_string().contains("private/reserved"));
     }
 

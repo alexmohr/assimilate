@@ -7,9 +7,16 @@ use axum::{
     http::StatusCode,
 };
 use serde::Deserialize;
-use shared::{responses::ServerQuotaResponse, types::QuotaAction};
+use shared::{
+    audit::{AuditEvent, QuotaLimits},
+    responses::ServerQuotaResponse,
+    types::QuotaAction,
+};
 
-use super::auth::RequireAdmin;
+use super::{
+    audit_trail::{self, Actor, ClientIp},
+    auth::RequireAdmin,
+};
 use crate::{
     AppState, db,
     error::{ApiError, ApiJson},
@@ -63,6 +70,18 @@ pub struct UpsertServerQuotaRequest {
     pub enabled: bool,
 }
 
+impl From<UpsertServerQuotaRequest> for QuotaLimits {
+    fn from(req: UpsertServerQuotaRequest) -> Self {
+        Self {
+            warn_bytes: req.warn_bytes,
+            critical_bytes: req.critical_bytes,
+            warn_action: req.warn_action,
+            critical_action: req.critical_action,
+            enabled: req.enabled,
+        }
+    }
+}
+
 #[utoipa::path(
     get,
     path = "/api/server-quotas",
@@ -103,7 +122,8 @@ pub async fn list_server_quotas(
         (status = 403, description = "Forbidden"),
     )
 )]
-/// Create or update the quota configuration for an SSH host.
+/// Create or update the quota configuration for an SSH host. Each change is
+/// recorded in the audit log.
 ///
 /// # Errors
 ///
@@ -112,21 +132,33 @@ pub async fn list_server_quotas(
 /// - [`ApiError::NotFound`]: the requested resource does not exist
 pub async fn upsert_server_quota(
     State(state): State<AppState>,
-    RequireAdmin(_admin): RequireAdmin,
+    RequireAdmin(admin): RequireAdmin,
+    ip: ClientIp,
     Path(ssh_host): Path<String>,
     ApiJson(req): ApiJson<UpsertServerQuotaRequest>,
 ) -> Result<Json<ServerQuotaResponse>, ApiError> {
+    let limits = QuotaLimits::from(req);
     db::server_quota::upsert_server_quota(
         &state.pool,
         &ssh_host,
-        req.warn_bytes,
-        req.critical_bytes,
-        req.warn_action,
-        req.critical_action,
-        req.enabled,
+        limits.warn_bytes,
+        limits.critical_bytes,
+        limits.warn_action,
+        limits.critical_action,
+        limits.enabled,
     )
     .await
     .map_err(ApiError::Database)?;
+    audit_trail::record(
+        &state.pool,
+        Actor::new(&admin, ip),
+        None,
+        AuditEvent::SetServerQuota {
+            ssh_host: ssh_host.clone(),
+            limits,
+        },
+    )
+    .await;
 
     let total_deduplicated_size =
         db::server_quota::total_deduplicated_size_for_ssh_host(&state.pool, &ssh_host, None)
@@ -164,7 +196,8 @@ pub async fn upsert_server_quota(
         (status = 404, description = "Quota not configured"),
     )
 )]
-/// Remove the quota configuration for an SSH host.
+/// Remove the quota configuration for an SSH host, recording the removal in
+/// the audit log.
 ///
 /// # Errors
 ///
@@ -173,18 +206,25 @@ pub async fn upsert_server_quota(
 /// - [`ApiError::NotFound`]: the requested resource does not exist
 pub async fn delete_server_quota(
     State(state): State<AppState>,
-    RequireAdmin(_admin): RequireAdmin,
+    RequireAdmin(admin): RequireAdmin,
+    ip: ClientIp,
     Path(ssh_host): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let deleted = db::server_quota::delete_server_quota(&state.pool, &ssh_host)
         .await
         .map_err(ApiError::Database)?;
 
-    if deleted {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(ApiError::NotFound(format!(
+    if !deleted {
+        return Err(ApiError::NotFound(format!(
             "server quota for {ssh_host} not found"
-        )))
+        )));
     }
+    audit_trail::record(
+        &state.pool,
+        Actor::new(&admin, ip),
+        None,
+        AuditEvent::DeleteServerQuota { ssh_host },
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
 }

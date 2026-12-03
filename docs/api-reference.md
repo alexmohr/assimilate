@@ -175,7 +175,7 @@ See [Agent Management](agents.md) for setup and configuration details.
 | `GET` | `/api/dependency-hosts/{dependency_host_id}/usage` | List the schedules and agents the caller can see that need the dependency. `404` for one the caller cannot see |
 | `GET` | `/api/repos/{repo_id}/schedules` | List schedules for the repository |
 | `GET` / `PUT` | `/api/repos/{repo_id}/tags` | Get or set repository tags |
-| `GET` / `PUT` | `/api/repos/{id}/quota` | Get or set the repository storage quota |
+| `GET` / `PUT` | `/api/repos/{id}/quota` | Get the repository storage quota (admin or View All Repos), or set it (admin only, audited) |
 | `GET` / `PUT` | `/api/repos/{repo_id}/append-only` | Get the [append-only](append-only.md) state, or turn it on or off for the repository's SSH login (admin only) |
 | `POST` | `/api/repos/{repo_id}/append-only/check` | Try both keys against the host and read its `authorized_keys` (admin only) |
 | `POST` | `/api/repos/{repo_id}/append-only/reapply` | Rewrite the host's `authorized_keys` for the login's repositories (admin only) |
@@ -282,7 +282,9 @@ See [Global Excludes](excludes.md) for pattern syntax and usage.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` / `PUT` | `/api/repos/{id}/quota` | Get or set a repository's quota thresholds |
+| `GET` / `PUT` | `/api/repos/{id}/quota` | Get a repository's quota thresholds (admin or View All Repos), or set them (admin only). Each change is [audited](audit-log.md#storage-quotas) |
+| `GET` | `/api/server-quotas` | List every SSH host with its combined usage and [host quota](server-quotas.md) (admin only) |
+| `PUT` / `DELETE` | `/api/server-quotas/{ssh_host}` | Set or remove an SSH host's quota (admin only). Each change is audited |
 
 See [Storage Quotas](quotas.md) for details.
 
@@ -318,6 +320,11 @@ A channel carries its transport as `channel_type` (`email`, `webhook` or `web_pu
 transport's `config`. To change a channel's configuration, send both fields together; the transport
 itself is fixed when the channel is created. A web push channel always pushes to the devices of the
 admin who created it, so its `config` only takes the content templates.
+
+`POST /api/notifications/push/subscribe` takes the browser's `PushSubscription` JSON (`endpoint`
+and `keys.p256dh`/`keys.auth`) and answers `204` with no body. Subscribing an endpoint you already
+hold updates its keys. An endpoint another user holds is left unchanged, and the answer is the same
+`204`. `unsubscribe` takes `{ "endpoint": ... }` and only removes your own subscription.
 
 An email channel's `config.smtp_password` is write-only. The server stores it encrypted, leaves it out of every response, and reports only a boolean `has_password` on the channel. On `PUT`, a missing or empty `smtp_password` keeps the saved password. Changing `smtp_host`, `smtp_port` or `security` without supplying the password again returns `400`, and so does `validate-smtp` with a `channel_id` and a blank password for any other host, port or security mode than the channel's.
 

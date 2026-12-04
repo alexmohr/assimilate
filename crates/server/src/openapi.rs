@@ -137,7 +137,6 @@ use crate::{
         crate::api::deploy::deploy_agent,
         crate::api::deploy::deploy_status,
         crate::api::deploy::dismiss_deploy,
-        crate::api::deploy::fetch_service_unit,
         crate::api::schedules::list_schedules,
         crate::api::schedules::preview_cron,
         crate::api::schedules::create_schedule,

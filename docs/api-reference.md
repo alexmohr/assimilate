@@ -66,10 +66,10 @@ Create and update endpoints cap the length of every free-form string they store.
 |----------------|-------|--------|
 | Name | 255 | Repository, schedule, tag, group, role, API token and notification channel names (including the repository names an imported schedule targets); display names; usernames; SSH users; SMTP users; email from and to addresses; agent service names; hostname patterns; cron expressions; timezones; wake MAC addresses |
 | Hostname | 253 | Agent hostnames, domains, SSH hosts, SMTP hosts, wake broadcast addresses |
-| Path | 4096 | Repository paths, backup sources, exclude pattern entries, install and VM directories |
+| Path | 4096 | Repository paths, backup sources, exclude pattern entries, VM directories |
 | URL | 2048 | Public URL, agent deploy server URL, web push endpoints, webhook URLs |
 | Description | 1024 | Group descriptions |
-| Text | 65536 | Multi-line pattern lists, hook command scripts (including per-agent ones), notification title and body templates, systemd unit content, SSH host keys |
+| Text | 65536 | Multi-line pattern lists, hook command scripts (including per-agent ones), notification title and body templates, SSH host keys |
 
 Passwords, passphrases and other secrets are not covered by these limits.
 
@@ -124,7 +124,6 @@ Agents are keyed by **hostname**. Hostname alone is not always unique — two ho
 | `POST` | `/api/agents/{hostname}/regenerate-token` | Issue a new agent token |
 | `POST` | `/api/agents/{hostname}/restart` | Send a restart command to the agent |
 | `POST` / `GET` / `DELETE` | `/api/agents/{hostname}/deploy` | Start pushing the agent binary and installing a systemd unit over SSH (answers `202` at once), read the deploy's steps and result, or dismiss the result. Needs an admin or **Upgrade Agent**, and an agent the caller can see; any other answers `404` like an agent that does not exist. A caller who is not an admin may only use the SSH host, port and user recorded for the agent (`403` otherwise). The result's `token` is always `null` |
-| `POST` | `/api/agents/{hostname}/service-unit` | Generate the systemd unit file for the agent |
 | `GET` / `POST` | `/api/agents/{hostname}/hostname-patterns` | List or add hostname alias patterns |
 | `DELETE` | `/api/agents/{hostname}/hostname-patterns/{pattern_id}` | Delete a hostname alias pattern |
 | `POST` | `/api/agents/{hostname}/merge-from/{source_id}` | Merge an imported placeholder agent into this one |

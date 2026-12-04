@@ -424,14 +424,6 @@ export type AuditEvent =
        */
       server_url: string;
       /**
-       * Where the agent binary is installed.
-       */
-      install_path: string;
-      /**
-       * Whether the request brought its own systemd unit.
-       */
-      custom_unit: boolean;
-      /**
        * Whether the deploy was forced on an agent that is already current.
        */
       force: boolean;

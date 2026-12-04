@@ -783,10 +783,6 @@ fn test_app_text_limit_routes() -> Router<server::AppState> {
                 .get(server::api::deploy::deploy_status)
                 .delete(server::api::deploy::dismiss_deploy),
         )
-        .route(
-            "/api/agents/{hostname}/service-unit",
-            post(server::api::deploy::fetch_service_unit),
-        )
         .route("/api/tags", post(server::api::tags::create_tag))
         .route("/api/tokens", post(server::api::tokens::create_token))
         .route("/api/groups", post(server::api::rbac::create_group))
@@ -15687,7 +15683,7 @@ async fn test_more_endpoints_reject_over_length_strings_over_http() {
     );
 }
 
-/// Like [`over_length_cases`], for the repo, agent, deploy, service-unit, tag
+/// Like [`over_length_cases`], for the repo, agent, deploy, tag
 /// and token endpoints; `source_id` is the agent merged into `max-len-host`.
 #[cfg(test)]
 fn more_over_length_cases(source_id: i64) -> Vec<(&'static str, String, Value, &'static str)> {
@@ -15731,22 +15727,9 @@ fn more_over_length_cases(source_id: i64) -> Vec<(&'static str, String, Value, &
             "/api/agents/max-len-host/deploy".to_owned(),
             json!({
                 "ssh_host": "web-01.example.com",
-                "server_url": "https://backup.example.com",
-                "install_path": "p".repeat(4097),
+                "server_url": format!("https://{}", "u".repeat(2048)),
             }),
-            "install_path",
-        ),
-        (
-            "POST",
-            "/api/agents/max-len-host/service-unit".to_owned(),
-            json!({ "ssh_host": "h".repeat(254) }),
-            "ssh_host",
-        ),
-        (
-            "POST",
-            "/api/agents/max-len-host/service-unit".to_owned(),
-            json!({ "ssh_host": "web-01.example.com", "ssh_user": name }),
-            "ssh_user",
+            "server_url",
         ),
         (
             "POST",
@@ -16412,21 +16395,20 @@ async fn finished_deploy_status(app: &mut axum::Router, hostname: &str) -> Optio
 }
 
 /// The body of a deploy request to `ssh_host:ssh_port`.
-fn deploy_body(ssh_host: &str, ssh_port: u16, unit: Option<&str>) -> Value {
+fn deploy_body(ssh_host: &str, ssh_port: u16) -> Value {
     json!({
         "ssh_host": ssh_host,
         "ssh_port": ssh_port,
         "ssh_user": "root",
         "server_url": "https://backup.example.com",
-        "systemd_service_content": unit,
         "force": true,
     })
 }
 
 /// A deploy runs on the server, not for the length of the request: the request
 /// starts it and answers at once, and the deploy to a host that refuses SSH
-/// still issues a fresh token and prepares the agent's unit, default or
-/// custom, then reports the failure in the step it failed in.
+/// still stages a fresh token, then reports the failure in the step it failed
+/// in.
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_deploy_to_an_unreachable_host_reports_the_ssh_failure() {
@@ -16435,56 +16417,51 @@ async fn test_deploy_to_an_unreachable_host_reports_the_ssh_failure() {
         .await
         .unwrap();
 
-    for unit in [
-        None,
-        Some("[Service]\nExecStart=/usr/local/bin/assimilate-agent\n"),
-    ] {
-        let resp = oneshot(
-            &mut app,
-            json_request(
-                "POST",
-                "/api/agents/deploy-host/deploy",
-                Some(deploy_body("127.0.0.1", 1, unit)),
-            ),
-        )
-        .await;
-        assert_eq!(resp.status(), StatusCode::ACCEPTED);
-        let started = body_json(resp).await;
-        assert_eq!(started.get("token"), Some(&Value::Null), "{started}");
+    let resp = oneshot(
+        &mut app,
+        json_request(
+            "POST",
+            "/api/agents/deploy-host/deploy",
+            Some(deploy_body("127.0.0.1", 1)),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    let started = body_json(resp).await;
+    assert_eq!(started.get("token"), Some(&Value::Null), "{started}");
 
-        let body = finished_deploy_status(&mut app, "deploy-host")
-            .await
-            .expect("the deploy finishes");
-        assert_eq!(body.get("state"), Some(&json!("failed")), "{body}");
-        assert!(
-            body.get("error").and_then(Value::as_str).is_some(),
-            "{body}"
-        );
-        assert_eq!(body.get("token"), Some(&Value::Null), "{body}");
-        let steps: Vec<(&str, &str)> = body
-            .get("steps")
-            .and_then(Value::as_array)
-            .expect("steps")
-            .iter()
-            .map(|s| {
-                (
-                    s.get("step").and_then(Value::as_str).unwrap(),
-                    s.get("status").and_then(Value::as_str).unwrap(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            steps,
-            [
-                ("connect", "failed"),
-                ("upload", "pending"),
-                ("install", "pending"),
-                ("restart", "pending"),
-                ("reconnect", "pending"),
-            ],
-            "{body}"
-        );
-    }
+    let body = finished_deploy_status(&mut app, "deploy-host")
+        .await
+        .expect("the deploy finishes");
+    assert_eq!(body.get("state"), Some(&json!("failed")), "{body}");
+    assert!(
+        body.get("error").and_then(Value::as_str).is_some(),
+        "{body}"
+    );
+    assert_eq!(body.get("token"), Some(&Value::Null), "{body}");
+    let steps: Vec<(&str, &str)> = body
+        .get("steps")
+        .and_then(Value::as_array)
+        .expect("steps")
+        .iter()
+        .map(|s| {
+            (
+                s.get("step").and_then(Value::as_str).unwrap(),
+                s.get("status").and_then(Value::as_str).unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            ("connect", "failed"),
+            ("upload", "pending"),
+            ("install", "pending"),
+            ("restart", "pending"),
+            ("reconnect", "pending"),
+        ],
+        "{body}"
+    );
 }
 
 /// An agent has one deploy at a time: a second request while one is still
@@ -16512,7 +16489,7 @@ async fn test_a_second_deploy_while_one_runs_is_a_conflict() {
         json_request(
             "POST",
             "/api/agents/busy-host/deploy",
-            Some(deploy_body("127.0.0.1", port, None)),
+            Some(deploy_body("127.0.0.1", port)),
         ),
     )
     .await;
@@ -16534,7 +16511,7 @@ async fn test_a_second_deploy_while_one_runs_is_a_conflict() {
         json_request(
             "POST",
             "/api/agents/busy-host/deploy",
-            Some(deploy_body("127.0.0.1", port, None)),
+            Some(deploy_body("127.0.0.1", port)),
         ),
     )
     .await;
@@ -16559,7 +16536,7 @@ async fn test_a_deploy_result_is_read_until_it_is_dismissed() {
         json_request(
             "POST",
             "/api/agents/dismiss-host/deploy",
-            Some(deploy_body("127.0.0.1", 1, None)),
+            Some(deploy_body("127.0.0.1", 1)),
         ),
     )
     .await;
@@ -16654,7 +16631,7 @@ async fn test_an_upgrader_may_only_deploy_to_the_recorded_destination() {
         )
     };
 
-    let resp = oneshot(&mut app, deploy(deploy_body("recorded-host", 22, None))).await;
+    let resp = oneshot(&mut app, deploy(deploy_body("recorded-host", 22))).await;
     assert_eq!(
         resp.status(),
         StatusCode::FORBIDDEN,
@@ -16667,7 +16644,7 @@ async fn test_an_upgrader_may_only_deploy_to_the_recorded_destination() {
         ("10.0.0.5", 22, "borg"),
         ("10.0.0.5", 2222, "root"),
     ] {
-        let body = merged(deploy_body(host, port, None), json!({ "ssh_user": user }));
+        let body = merged(deploy_body(host, port), json!({ "ssh_user": user }));
         let resp = oneshot(&mut app, deploy(body)).await;
         assert_eq!(
             resp.status(),
@@ -16738,7 +16715,7 @@ async fn test_an_upgrader_never_reads_the_token_and_a_failed_deploy_keeps_the_ag
             "POST",
             "/api/agents/upgrader-host/deploy",
             &session,
-            Some(&deploy_body("127.0.0.1", 1, None)),
+            Some(&deploy_body("127.0.0.1", 1)),
         ),
     )
     .await;
@@ -16773,7 +16750,7 @@ async fn test_an_upgrader_cannot_deploy_a_hidden_agent() {
         .await
         .unwrap();
     let session = insert_upgrader_session(&pool, "hidden-upgrader").await;
-    let body = deploy_body("127.0.0.1", 1, None);
+    let body = deploy_body("127.0.0.1", 1);
 
     for (method, host, body) in [
         ("POST", "hidden-deploy-host", Some(&body)),
@@ -16821,7 +16798,7 @@ async fn test_a_deploy_is_audited_from_its_start_to_its_outcome() {
         json_request(
             "POST",
             "/api/agents/audited-host/deploy",
-            Some(deploy_body("127.0.0.1", 1, None)),
+            Some(deploy_body("127.0.0.1", 1)),
         ),
     )
     .await;
@@ -16861,8 +16838,6 @@ async fn test_a_deploy_is_audited_from_its_start_to_its_outcome() {
             "ssh_user": "root",
             "ssh_port": 1,
             "server_url": "https://backup.example.com",
-            "install_path": "/usr/local/bin/assimilate-agent",
-            "custom_unit": false,
             "force": true,
         })
     );

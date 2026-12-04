@@ -20,6 +20,8 @@ use shared::responses::DeployStep;
 use tokio::io::AsyncWriteExt;
 use tracing::{info, warn};
 
+use self::agent_unit::AgentUnit;
+
 /// Errors that can occur while connecting to, authenticating with, or
 /// running commands on a remote host over SSH/SFTP.
 #[derive(Debug, thiserror::Error)]
@@ -134,6 +136,30 @@ pub(crate) struct SshClientHandler {
     pub expected_host_key: Option<String>,
 }
 
+/// Whether the host key `offered` is the `expected` one; any key when none is
+/// expected. A host certificate never is: host keys are pinned by their
+/// OpenSSH public key. `what` names the connection in the error logged for a
+/// key that does not match.
+pub(crate) fn host_key_matches(
+    expected: Option<&str>,
+    offered: &PublicKeyOrCertificate,
+    what: &str,
+) -> bool {
+    let Some(expected) = expected else {
+        return true;
+    };
+    let Some(key) = plain_host_key(offered) else {
+        tracing::error!("{what} host certificates are not supported");
+        return false;
+    };
+    let actual = key.to_openssh().unwrap_or_default();
+    let matches = actual.trim() == expected.trim();
+    if !matches {
+        tracing::error!("{what} host key mismatch: expected {expected}, got {actual}");
+    }
+    matches
+}
+
 impl client::Handler for SshClientHandler {
     type Error = russh::Error;
 
@@ -141,20 +167,11 @@ impl client::Handler for SshClientHandler {
         &mut self,
         server_public_key: &PublicKeyOrCertificate,
     ) -> impl std::future::Future<Output = Result<bool, Self::Error>> {
-        let Some(expected) = &self.expected_host_key else {
-            return std::future::ready(Ok(true));
-        };
-        let Some(key) = plain_host_key(server_public_key) else {
-            tracing::error!("SSH host certificates are not supported");
-            return std::future::ready(Ok(false));
-        };
-        let actual = key.to_openssh().unwrap_or_default();
-        if actual.trim() == expected.trim() {
-            std::future::ready(Ok(true))
-        } else {
-            tracing::error!("SSH host key mismatch: expected {expected}, got {actual}");
-            std::future::ready(Ok(false))
-        }
+        std::future::ready(Ok(host_key_matches(
+            self.expected_host_key.as_deref(),
+            server_public_key,
+            "SSH",
+        )))
     }
 }
 
@@ -485,6 +502,19 @@ pub(crate) async fn connect_with_key(
     .await
 }
 
+/// Opens an SSH connection to `host`, checking its host key against
+/// `expected_host_key`, before any authentication.
+async fn open_session(
+    host: &str,
+    port: u16,
+    expected_host_key: Option<String>,
+) -> Result<client::Handle<SshClientHandler>, SshError> {
+    let handler = SshClientHandler { expected_host_key };
+    client::connect(ssh_config(), (host, port), handler)
+        .await
+        .map_err(|e| SshError::Connection(format!("{host}:{port}: {e}")))
+}
+
 /// Connects and authenticates with the server's key for `role`.
 pub(crate) async fn connect_as(
     role: KeyRole,
@@ -493,12 +523,7 @@ pub(crate) async fn connect_as(
     port: u16,
     expected_host_key: Option<String>,
 ) -> Result<client::Handle<SshClientHandler>, SshError> {
-    let config = ssh_config();
-    let handler = SshClientHandler { expected_host_key };
-
-    let mut session = client::connect(config, (host, port), handler)
-        .await
-        .map_err(|e| SshError::Connection(format!("{host}:{port}: {e}")))?;
+    let mut session = open_session(host, port, expected_host_key).await?;
 
     let key = load_private_key(role).await?;
     let key_with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), None);
@@ -524,12 +549,7 @@ pub(crate) async fn connect_with_password_pinned(
     password: &str,
     expected_host_key: Option<String>,
 ) -> Result<client::Handle<SshClientHandler>, SshError> {
-    let config = ssh_config();
-    let handler = SshClientHandler { expected_host_key };
-
-    let mut session = client::connect(config, (host, port), handler)
-        .await
-        .map_err(|e| SshError::Connection(format!("{host}:{port}: {e}")))?;
+    let mut session = open_session(host, port, expected_host_key).await?;
 
     let auth_result = session
         .authenticate_password(user, password)
@@ -1019,8 +1039,6 @@ pub struct DeployAgentParams<'a> {
     pub port: u16,
     /// Local directory containing the agent binaries to choose from by architecture.
     pub binary_dir: &'a std::path::Path,
-    /// Destination path for the agent binary on the remote host.
-    pub remote_path: &'a str,
     /// WebSocket URL the deployed agent should connect back to.
     pub server_url: &'a str,
     /// Agent authentication token, installed in the root-only
@@ -1030,8 +1048,6 @@ pub struct DeployAgentParams<'a> {
     pub server_key: &'a str,
     /// Password for the initial SSH connection; omit to authenticate with the server's key.
     pub password: Option<&'a str>,
-    /// Custom systemd unit file contents; falls back to [`default_unit_content`] when unset.
-    pub systemd_service_content: Option<&'a str>,
     /// The hostname the agent is registered under, which the deployed agent
     /// reports as `BORG_HOSTNAME` instead of the host's own name.
     pub agent_hostname: &'a str,
@@ -1303,16 +1319,16 @@ fn join_lines(lines: &[String], original: &str) -> String {
 }
 
 /// Redacts the value of any `BORG_AGENT_TOKEN` environment assignment in systemd unit
-/// file content, so a real token read from a remote host is never returned to API
-/// callers. Handles both a single assignment per `Environment=` line and systemd's
-/// space-separated multi-assignment form (`Environment=A=1 BORG_AGENT_TOKEN=secret`),
-/// redacting only the matching assignment and leaving the rest of the line intact.
+/// file content, so a real token read from a remote host never reaches a log. Handles
+/// both a single assignment per `Environment=` line and systemd's space-separated
+/// multi-assignment form (`Environment=A=1 BORG_AGENT_TOKEN=secret`), redacting only
+/// the matching assignment and leaving the rest of the line intact.
 /// Only `Environment=` lines are processed -- non-`Environment=` lines are passed
 /// through unchanged regardless of their content.
 ///
 /// Unlike [`replace_or_insert_environment`], this never inserts a line when the key is
 /// absent - content without a token assignment is returned unchanged.
-pub(crate) fn redact_agent_token(content: &str) -> String {
+fn redact_agent_token(content: &str) -> String {
     rewrite_agent_token(content, Some("BORG_AGENT_TOKEN=[REDACTED]"))
 }
 
@@ -1448,10 +1464,6 @@ pub async fn deploy_agent(
         server_key: params.server_key,
         agent_hostname: params.agent_hostname,
     };
-    let unit_content = params.systemd_service_content.map_or_else(
-        || default_unit_content(params.remote_path, &env),
-        |custom| inject_env_vars(custom, &env),
-    );
     let session = match params.password {
         Some(pw) => connect_with_password(params.host, params.user, params.port, pw).await?,
         None => connect_with_key(params.host, params.user, params.port, None).await?,
@@ -1459,6 +1471,8 @@ pub async fn deploy_agent(
     let sftp = open_sftp(&session).await?;
 
     let arch = detect_remote_arch(&session).await?;
+    let existing = read_existing_unit(&session, params.password).await?;
+    let unit = AgentUnit::plan(existing.as_deref(), &env)?;
 
     // Everything from here is about getting the binary onto the host: finding
     // the one for its architecture here counts with uploading it, since a
@@ -1488,7 +1502,7 @@ pub async fn deploy_agent(
     // missing directories or permission issues (SFTP reports these as "No such file").
     let uploaded = upload_private(&sftp, Upload::Binary, &binary_data).await?;
     on_step(DeployStep::Install);
-    let install = install_cmd(&uploaded, params.remote_path, "0755");
+    let install = install_cmd(&uploaded, &unit.binary_path, "0755");
     let (exit_code, _, stderr) =
         exec_with_sudo_fallback(&session, &install, params.password).await?;
     if exit_code != 0 {
@@ -1508,7 +1522,7 @@ pub async fn deploy_agent(
         )));
     }
 
-    let uploaded = upload_private(&sftp, Upload::Unit, unit_content.as_bytes()).await?;
+    let uploaded = upload_private(&sftp, Upload::Unit, unit.content.as_bytes()).await?;
     let install = install_cmd(&uploaded, UNIT_PATH, "0600");
     let (exit_code, _, stderr) =
         exec_with_sudo_fallback(&session, &install, params.password).await?;
@@ -1605,43 +1619,18 @@ pub(crate) async fn shutdown_host(host: &str, user: &str, port: u16) -> Result<(
     Ok(())
 }
 
-/// Parameters for reading a single file's contents from a remote host over SSH.
-pub struct ReadFileParams<'a> {
-    /// Hostname or IP address of the remote machine to read from.
-    pub host: &'a str,
-    /// SSH user to authenticate as on the remote machine.
-    pub user: &'a str,
-    /// SSH port to connect to.
-    pub port: u16,
-    /// Password for the initial SSH connection; omit to authenticate with the server's key.
-    pub password: Option<&'a str>,
-    /// Absolute path of the remote file to read.
-    pub path: &'a str,
+/// The agent unit the host has now, read as root; `None` when it has none.
+async fn read_existing_unit(
+    session: &client::Handle<SshClientHandler>,
+    password: Option<&str>,
+) -> Result<Option<String>, SshError> {
+    let cat_cmd = format!("cat {}", shell_escape(UNIT_PATH));
+    let (exit_code, stdout, _stderr) = exec_with_sudo_fallback(session, &cat_cmd, password).await?;
+    Ok((exit_code == 0 && !stdout.trim().is_empty()).then_some(stdout))
 }
 
-/// Reads a remote file's contents via `cat`, falling back to `sudo cat` when
-/// the initial read is denied. Returns `Ok(None)` if the file does not exist.
-///
-/// # Errors
-///
-/// Returns an error if the underlying operation fails.
-pub async fn read_remote_file(params: &ReadFileParams<'_>) -> Result<Option<String>, SshError> {
-    let session = match params.password {
-        Some(pw) => connect_with_password(params.host, params.user, params.port, pw).await?,
-        None => connect_with_key(params.host, params.user, params.port, None).await?,
-    };
-
-    let cat_cmd = format!("cat {}", shell_escape(params.path));
-    let (exit_code, stdout, _stderr) =
-        exec_with_sudo_fallback(&session, &cat_cmd, params.password).await?;
-
-    if exit_code != 0 {
-        return Ok(None);
-    }
-
-    Ok(Some(stdout))
-}
-
+/// The systemd unit a deploy installs.
+mod agent_unit;
 /// Setting append-only access up on, checking and removing it from a host.
 pub mod append_only;
 /// Editing a host's `authorized_keys` for append-only access.

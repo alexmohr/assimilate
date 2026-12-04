@@ -8,7 +8,7 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use shared::{
     responses::{
         DeployJobState, DeployStatusResponse, DeployStep, DeployStepResponse, DeployStepStatus,
@@ -52,12 +52,8 @@ pub struct DeployAgentRequest {
     pub ssh_port: Option<u16>,
     /// Server URL the agent should connect to (e.g. `<ws://host:8080>`).
     pub server_url: String,
-    /// Remote install path for the binary.
-    pub install_path: Option<String>,
     /// Optional SSH password (key-based auth preferred).
     pub ssh_password: Option<String>,
-    /// Optional custom systemd service unit content.
-    pub systemd_service_content: Option<String>,
     /// Redeploy even if the agent already reports the latest version --
     /// e.g. after the host was reimaged or the installation was otherwise lost.
     #[serde(default)]
@@ -235,16 +231,11 @@ async fn start_deploy(
         agent.agent_version.as_deref(),
     );
 
-    let install_path = req
-        .install_path
-        .unwrap_or_else(|| DEFAULT_INSTALL_PATH.to_owned());
     let started = StartedDeploy {
         ssh_host: &req.ssh_host,
         ssh_user: &req.ssh_user,
         ssh_port: req.ssh_port.unwrap_or(22),
         server_url: &server_url,
-        install_path: &install_path,
-        custom_unit: req.systemd_service_content.is_some(),
         force: req.force,
     };
 
@@ -283,11 +274,9 @@ async fn start_deploy(
         ssh_port: req.ssh_port.unwrap_or(22),
         ssh_password: req.ssh_password,
         binary_dir,
-        install_path,
         server_url,
         token,
         server_key,
-        systemd_service_content: req.systemd_service_content,
         available_version,
         server_commit_count,
         reconnect_timeout: RECONNECT_TIMEOUT,
@@ -411,9 +400,6 @@ pub async fn dismiss_deploy(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Where the agent binary is installed unless the request says otherwise.
-const DEFAULT_INSTALL_PATH: &str = "/usr/local/bin/assimilate-agent";
-
 fn skipped_status(version: Option<String>) -> DeployStatusResponse {
     DeployStatusResponse {
         state: DeployJobState::Succeeded,
@@ -442,79 +428,6 @@ async fn stage_agent_token(pool: &sqlx::PgPool, agent_id: i64) -> Result<String,
     let hash = bcrypt::hash(&token, bcrypt::DEFAULT_COST)?;
     db::set_pending_agent_token(pool, agent_id, &hash).await?;
     Ok(token)
-}
-
-/// Request payload for fetching a systemd service unit from a remote host.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-pub struct FetchServiceUnitRequest {
-    /// SSH hostname or IP address.
-    pub ssh_host: String,
-    /// SSH user (defaults to "borg").
-    #[serde(default = "super::helpers::default_ssh_user")]
-    pub ssh_user: String,
-    /// SSH port (defaults to 22).
-    pub ssh_port: Option<u16>,
-    /// Optional SSH password.
-    pub ssh_password: Option<String>,
-}
-
-/// Content of a remote systemd service unit file.
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-pub struct FetchServiceUnitResponse {
-    /// Service unit file content, or None if not found.
-    pub content: Option<String>,
-}
-
-#[utoipa::path(
-    post,
-    path = "/api/agents/{hostname}/service-unit",
-    tag = "Deployment",
-    operation_id = "fetchServiceUnit",
-    params(
-        ("hostname" = String, Path, description = "Agent hostname"),
-    ),
-    request_body = FetchServiceUnitRequest,
-    responses(
-        (status = 200, description = "Service unit content or null if not present", body =
-            FetchServiceUnitResponse),
-        (status = 400, description = "Validation error"),
-        (status = 401, description = "Unauthorized"),
-        (status = 403, description = "Forbidden -- upgrade agent permission required, or the \
-            server runs in desktop mode"),
-    )
-)]
-/// Read the existing systemd service unit from a remote host via SSH
-/// (requires `can_upgrade_agent` permission).
-///
-/// # Errors
-///
-/// Returns [`ApiError::BadGateway`] if the upstream operation (e.g. SSH or borg) fails.
-pub async fn fetch_service_unit(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    Path(_hostname): Path<String>,
-    ApiJson(req): ApiJson<FetchServiceUnitRequest>,
-) -> Result<Json<FetchServiceUnitResponse>, ApiError> {
-    ensure_agent_deploy_allowed(state.deployment_mode)?;
-    require_upgrade_agent(&state.pool, auth.user_id).await?;
-    helpers::validate_non_empty(&req.ssh_host, "ssh_host")?;
-    helpers::validate_non_empty(&req.ssh_user, "ssh_user")?;
-    helpers::validate_max_len(&req.ssh_host, "ssh_host", MaxLen::Hostname)?;
-    helpers::validate_max_len(&req.ssh_user, "ssh_user", MaxLen::Name)?;
-
-    let port = req.ssh_port.unwrap_or(22);
-    let content = ssh::read_remote_file(&ssh::ReadFileParams {
-        host: &req.ssh_host,
-        user: &req.ssh_user,
-        port,
-        password: req.ssh_password.as_deref(),
-        path: "/etc/systemd/system/assimilate-agent.service",
-    })
-    .await
-    .map_err(|e| ApiError::BadGateway(e.to_string()))?
-    .map(|content| ssh::redact_agent_token(&content));
-
-    Ok(Json(FetchServiceUnitResponse { content }))
 }
 
 /// Whether a deploy request can be skipped as a no-op: the agent is already
@@ -593,13 +506,7 @@ async fn require_upgrade_agent(pool: &sqlx::PgPool, user_id: i64) -> Result<Depl
 fn validate_deploy_lengths(req: &DeployAgentRequest) -> Result<(), ApiError> {
     helpers::validate_max_len(&req.ssh_host, "ssh_host", MaxLen::Hostname)?;
     helpers::validate_max_len(&req.ssh_user, "ssh_user", MaxLen::Name)?;
-    helpers::validate_max_len(&req.server_url, "server_url", MaxLen::Url)?;
-    helpers::validate_opt_max_len(req.install_path.as_deref(), "install_path", MaxLen::Path)?;
-    helpers::validate_opt_max_len(
-        req.systemd_service_content.as_deref(),
-        "systemd_service_content",
-        MaxLen::Text,
-    )
+    helpers::validate_max_len(&req.server_url, "server_url", MaxLen::Url)
 }
 
 #[cfg(test)]
@@ -626,8 +533,6 @@ mod tests {
             "ssh_host": "a".repeat(MaxLen::Hostname.chars()),
             "ssh_user": "a".repeat(MaxLen::Name.chars()),
             "server_url": "a".repeat(MaxLen::Url.chars()),
-            "install_path": "a".repeat(MaxLen::Path.chars()),
-            "systemd_service_content": "a".repeat(MaxLen::Text.chars()),
         }));
         assert!(validate_deploy_lengths(&req).is_ok());
     }
@@ -638,8 +543,6 @@ mod tests {
             ("ssh_host", MaxLen::Hostname),
             ("ssh_user", MaxLen::Name),
             ("server_url", MaxLen::Url),
-            ("install_path", MaxLen::Path),
-            ("systemd_service_content", MaxLen::Text),
         ];
         for (field, max) in cases {
             let req = deploy_request(
@@ -836,11 +739,9 @@ mod tests {
                 ssh_port: port,
                 ssh_password: Some(USER_PASSWORD.to_owned()),
                 binary_dir: binaries.to_path_buf(),
-                install_path: "/usr/local/bin/assimilate-agent".to_owned(),
                 server_url: "wss://backup.example".to_owned(),
                 token: "t0ken-s3cret".to_owned(),
                 server_key: "S3rverKey=".to_owned(),
-                systemd_service_content: None,
                 available_version: Some("1.2.0".to_owned()),
                 server_commit_count: None,
                 reconnect_timeout,
@@ -1194,8 +1095,6 @@ mod tests {
                         ssh_user: "root".to_owned(),
                         ssh_port: 22,
                         server_url: "https://backup.example.com".to_owned(),
-                        install_path: "/usr/local/bin/assimilate-agent".to_owned(),
-                        custom_unit: false,
                         force: false,
                     },
                 ]
@@ -1209,9 +1108,7 @@ mod tests {
         use sqlx::PgPool;
 
         use super::{
-            super::{
-                DeployAgentRequest, FetchServiceUnitRequest, deploy_agent, fetch_service_unit,
-            },
+            super::{DeployAgentRequest, deploy_agent},
             empty_role_params,
         };
         use crate::{
@@ -1258,8 +1155,6 @@ mod tests {
                 ssh_port: None,
                 ssh_password: None,
                 server_url: "http://127.0.0.1:3000".to_owned(),
-                install_path: None,
-                systemd_service_content: None,
                 force: false,
             };
 
@@ -1269,28 +1164,6 @@ mod tests {
                 ClientIp::default(),
                 Path("desktop-host".to_owned()),
                 Query(DomainQuery { domain: None }),
-                ApiJson(request),
-            )
-            .await;
-
-            assert!(refused_for_desktop(result));
-        }
-
-        #[ignore = "requires DATABASE_URL"]
-        #[sqlx::test(migrations = "./migrations")]
-        async fn reading_the_service_unit_is_refused_in_desktop_mode(pool: PgPool) {
-            let auth = upgrader(&pool, "desktop-unit-user").await;
-            let request = FetchServiceUnitRequest {
-                ssh_host: "192.0.2.1".to_owned(),
-                ssh_user: "borg".to_owned(),
-                ssh_port: None,
-                ssh_password: None,
-            };
-
-            let result = fetch_service_unit(
-                State(desktop_state(&pool)),
-                auth,
-                Path("desktop-host".to_owned()),
                 ApiJson(request),
             )
             .await;

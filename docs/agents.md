@@ -340,7 +340,7 @@ The dashboard can push the agent binary and install a systemd unit on a remote m
 **Prerequisites:**
 
 - The server's SSH public key must be in `~/.ssh/authorized_keys` on the remote machine. The key is shown under **System** in the admin UI (see [Security](security.md)).
-- The remote user must have write access to the install path (default `/usr/local/bin`) and permission to manage systemd units.
+- The remote user must be root or able to use `sudo`: the deploy installs the binary (by default to `/usr/local/bin`), the token file and the systemd unit as root.
 
 **Steps:**
 
@@ -353,7 +353,6 @@ The dashboard can push the agent binary and install a systemd unit on a remote m
     | SSH User | SSH user on the remote machine (prefilled with the username last used to deploy this agent, defaulting to `root` the first time) |
     | SSH Port | SSH port (default: 22) |
     | Server URL | URL the agent will use to connect back to the server |
-    | Install path | Binary destination (default: `/usr/local/bin/assimilate-agent`) |
 
 3. Click **Deploy**. The server copies the binary, writes the systemd unit, and gives the agent a new token automatically. The unit sets `BORG_HOSTNAME` to the hostname the agent is registered under, so the agent logs in under that name whatever the machine calls itself. The token goes in `/etc/assimilate-agent.env`, which the unit loads with `EnvironmentFile=`, so it does not show up in `systemctl show`, which every user on the host can run. The binary, the unit and the token file are uploaded over SFTP to private temporary files and installed owned by root, so the SSH user cannot replace what systemd runs as root: the binary with mode 0755, and the unit and the token file readable by root only. None of them is ever written through a command. A sudo password goes to `sudo` on its standard input, never on the command line, which every user on the host can read.
 
@@ -381,7 +380,7 @@ The agent reads its new token from the token file the deploy installed, so nobod
 
 Because the request that starts a deploy answers at once, a reverse proxy with a short timeout in front of the server can no longer cut a deploy short or make it look failed when it succeeded.
 
-Every deploy writes two entries to the [audit log](audit-log.md#agents): one when it starts, with the SSH host, user and port, the server URL and the install path, and one with its outcome. Neither records the SSH password or the token.
+Every deploy writes two entries to the [audit log](audit-log.md#agents): one when it starts, with the SSH host, user and port and the server URL, and one with its outcome. Neither records the SSH password or the token.
 
 !!! note
     SSH deploy requires an admin or the [Upgrade Agent](access-control.md#roles) permission, and an agent the user can see: a hidden agent is the admin's alone, and anyone else is told it does not exist. A user with **Upgrade Agent** who is not an admin can only deploy to the SSH destination recorded for the agent: its registered hostname on port 22, or the SSH host and port in its [power settings](power-management.md), as the SSH user it was last deployed as. Any other host, port or user is refused, since the deploy uploads the agent's new token to the host it connects to. An agent's first deploy over SSH therefore needs an admin. The server uses the same Ed25519 key pair used for [SSH Agent Forwarding](ssh-agent-forwarding.md).
@@ -392,13 +391,18 @@ An agent that is behind the server stays connected. When the server sends it a m
 
 ### Existing Systemd Unit
 
-Whenever the dialog is opened, the server automatically attempts to read an existing `assimilate-agent.service` unit from the remote host over SSH and, if found, loads it into the **Systemd Service Unit** field so custom settings (e.g. resource limits, extra environment variables) are preserved across upgrades.  Prefer a [drop-in file](#custom-service-settings) for those settings. A **Load from remote** button lets you re-fetch it after changing the SSH connection fields.
+The dialog takes no service unit and no install path. The server decides both from the host:
 
-If the existing unit contains a `BORG_AGENT_TOKEN` value, as one deployed by an older server does, the server redacts it to `[REDACTED]` before it is ever sent to the browser — the real token is never exposed in the API response or displayed in the UI. When you click **Deploy**, the server removes it from the unit, writes a newly generated token to the token file and adds the `EnvironmentFile=` line that loads it if the unit doesn't have one, regardless of what is shown in the field. It injects the server's `BORG_SERVER_URL` and `BORG_SERVER_KEY` the same way: an `Environment=` line that sets one of them has only that assignment replaced, so other variables on the same line (for example `Environment=BORG_SERVER_URL=https://old RUST_LOG=debug`) are kept, and a new `Environment=` line is added to `[Service]` only when no line sets it. Deploying is therefore also how an agent from before the [encrypted connection](#encrypted-connection) gets its server key.
+- **A host that already has `/etc/systemd/system/assimilate-agent.service` keeps it.** The server reads the unit over SSH as root, installs the new binary where its `ExecStart=` starts the agent from, and writes the unit back with only what the server owns changed: `BORG_SERVER_URL`, `BORG_SERVER_KEY` and `BORG_HOSTNAME`, and the `EnvironmentFile=` line that loads the token file. Settings such as `User=`, `SupplementaryGroups=`, resource limits or extra `Environment=` variables stay. An `Environment=` line that sets one of the server's variables has only that assignment replaced, so other variables on the same line (for example `Environment=BORG_SERVER_URL=https://old RUST_LOG=debug`) are kept. A `BORG_AGENT_TOKEN` left in the unit by an older server is removed, since the token now lives in the token file. Deploying is therefore also how an agent from before the [encrypted connection](#encrypted-connection) gets its server key.
+- **A host without one gets the default unit**, with the binary at `/usr/local/bin/assimilate-agent`.
+
+A unit whose `ExecStart=` does not start an absolute path (letters, digits and `/ . _ - +` only) is refused: fix the unit on the host, or remove it to get the default one.
+
+The unit is never taken from the browser or the API request, so a user who may only deploy agents cannot make the host run a command of their choosing as root.
 
 ### Custom Service Settings
 
-**Deploy agent**, **Upgrade agent** and **Redeploy agent** rewrite `/etc/systemd/system/assimilate-agent.service`. The dialog keeps the settings it finds in the existing unit, but a setting that is not in the unit when the deploy runs is gone afterwards. This happens with a unit that was edited by hand and then replaced, for example after a reimage or a redeploy from another server.
+**Deploy agent**, **Upgrade agent** and **Redeploy agent** rewrite `/etc/systemd/system/assimilate-agent.service`. They keep the settings they find in the existing unit, but a host whose unit is gone, for example after a reimage, gets the default unit, and the settings the old one had are gone with it.
 
 Put local settings in a systemd drop-in file instead. A deploy never touches `/etc/systemd/system/assimilate-agent.service.d/`, and systemd merges every `*.conf` file in it over the unit.
 
@@ -424,7 +428,7 @@ Put local settings in a systemd drop-in file instead. A deploy never touches `/e
 The same applies to resource limits (`MemoryMax=`), `Environment=RUST_LOG=debug` and every other [systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html) setting. `systemctl cat assimilate-agent` shows the unit with all its drop-ins.
 
 !!! tip
-    A drop-in is also the safer place for a change you want to keep. The **Systemd Service Unit** field only shows the main unit, so a drop-in is never overwritten by what you paste into it.
+    A drop-in is also the safer place for a change you want to keep: a deploy never reads or rewrites it.
 
 ### Redeploying an Agent
 

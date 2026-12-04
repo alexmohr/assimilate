@@ -289,10 +289,6 @@ pub enum AuditEvent {
         ssh_port: u16,
         /// The server URL the deployed agent is told to connect to.
         server_url: String,
-        /// Where the agent binary is installed.
-        install_path: String,
-        /// Whether the request brought its own systemd unit.
-        custom_unit: bool,
         /// Whether the deploy was forced on an agent that is already current.
         force: bool,
     },
@@ -634,8 +630,6 @@ mod tests {
             ssh_user: "root".to_owned(),
             ssh_port: 22,
             server_url: "wss://backup.example".to_owned(),
-            install_path: "/usr/local/bin/assimilate-agent".to_owned(),
-            custom_unit: false,
             force: true,
         };
         let (action, details) = started.to_stored().unwrap();

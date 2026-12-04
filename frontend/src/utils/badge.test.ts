@@ -209,6 +209,8 @@ describe('auditActionTone', () => {
     ['set_repo_permission', 'warning'],
     ['set_group_repo_permission', 'warning'],
     ['regenerate_agent_token', 'warning'],
+    ['start_agent_deploy', 'warning'],
+    ['finish_agent_deploy', 'warning'],
     ['revoke_enrollment_token', 'warning'],
     ['update_notification_channel', 'warning'],
     ['set_vapid_keys', 'warning'],

@@ -356,6 +356,9 @@ pub struct AgentTokenCandidate {
     pub hostname: String,
     /// Hash of the agent's authentication token.
     pub agent_token_hash: String,
+    /// Hash of the token a deploy is installing on the agent's host, valid
+    /// beside the current one until the agent first connects with it.
+    pub pending_token_hash: Option<String>,
 }
 
 /// Returns every agent registered under `hostname`. A connecting agent only
@@ -377,7 +380,8 @@ pub async fn get_agent_token_hashes(
 ) -> Result<Vec<AgentTokenCandidate>, ApiError> {
     let rows = sqlx::query_as!(
         AgentTokenCandidate,
-        "SELECT id, hostname, agent_token_hash FROM agents WHERE lower(hostname) = lower($1)",
+        "SELECT id, hostname, agent_token_hash, pending_token_hash FROM agents WHERE \
+         lower(hostname) = lower($1)",
         hostname
     )
     .fetch_all(pool)
@@ -718,8 +722,11 @@ pub async fn regenerate_agent_token(
     agent_id: i64,
     token_hash: &str,
 ) -> Result<AgentRow, ApiError> {
+    // A token a deploy left pending must not outlive the one that replaces
+    // every earlier token.
     let agent_id = sqlx::query_scalar!(
-        "UPDATE agents SET agent_token_hash = $2 WHERE id = $1 RETURNING id",
+        "UPDATE agents SET agent_token_hash = $2, pending_token_hash = NULL WHERE id = $1 \
+         RETURNING id",
         agent_id,
         token_hash,
     )
@@ -730,6 +737,58 @@ pub async fn regenerate_agent_token(
         other => ApiError::Database(other),
     })?;
     get_agent_by_id(pool, agent_id).await
+}
+
+/// Stores `token_hash` as the token a deploy is installing on the agent's
+/// host, replacing an earlier deploy's. The agent's current token stays valid
+/// until [`promote_pending_agent_token`] retires it.
+///
+/// # Errors
+///
+/// Returns an error if:
+/// - [`ApiError::NotFound`]: no agent has the id `agent_id`
+/// - [`ApiError::Database`]: the database query fails
+pub async fn set_pending_agent_token(
+    pool: &PgPool,
+    agent_id: i64,
+    token_hash: &str,
+) -> Result<(), ApiError> {
+    sqlx::query_scalar!(
+        "UPDATE agents SET pending_token_hash = $2 WHERE id = $1 RETURNING id",
+        agent_id,
+        token_hash,
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|e| match e {
+        sqlx::Error::RowNotFound => ApiError::NotFound(format!("agent id '{agent_id}' not found")),
+        other => ApiError::Database(other),
+    })?;
+    Ok(())
+}
+
+/// Makes the pending token `token_hash` the agent's only token, once an agent
+/// has connected with it. Does nothing if `token_hash` is no longer the
+/// pending one, as when a later deploy or a regenerated token replaced it.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn promote_pending_agent_token(
+    pool: &PgPool,
+    agent_id: i64,
+    token_hash: &str,
+) -> Result<(), ApiError> {
+    sqlx::query!(
+        "UPDATE agents SET agent_token_hash = pending_token_hash, pending_token_hash = NULL WHERE \
+         id = $1 AND pending_token_hash = $2",
+        agent_id,
+        token_hash,
+    )
+    .execute(pool)
+    .await
+    .map_err(ApiError::Database)?;
+    Ok(())
 }
 
 /// # Errors

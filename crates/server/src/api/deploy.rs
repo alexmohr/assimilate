@@ -18,13 +18,20 @@ use shared::{
 use strum::IntoEnumIterator;
 use tracing::info;
 
+mod audit;
+mod destination;
 mod run;
 
+pub use audit::DeployRequester;
+use audit::{DeployAudit, StartedDeploy};
+use destination::RecordedDestination;
 use run::{DEPLOY_DEADLINE, DeployRun, RECONNECT_POLL, RECONNECT_TIMEOUT, run_deploy};
 
 use super::{
+    audit_trail::ClientIp,
     auth::AuthUser,
     helpers::{self, DomainQuery, MaxLen},
+    read_scope,
 };
 use crate::{
     AppState, db,
@@ -140,7 +147,7 @@ pub async fn query_available_agent_version(binary_dir: &std::path::Path) -> Opti
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden -- upgrade agent permission required, or the \
             server runs in desktop mode"),
-        (status = 404, description = "Not found"),
+        (status = 404, description = "No such agent, or one the caller may not see"),
         (status = 409, description = "Hostname is ambiguous; specify a domain, or a deploy of \
             this agent is already running"),
         (status = 500, description = "Agent binary not found or internal error"),
@@ -150,7 +157,9 @@ pub async fn query_available_agent_version(binary_dir: &std::path::Path) -> Opti
 /// permission).
 ///
 /// The deploy runs on the server, not for the length of this request: read its progress
-/// from `GET /api/agents/{hostname}/deploy`.
+/// from `GET /api/agents/{hostname}/deploy`. An agent the caller may not see, such as a
+/// hidden one for anyone but an admin, is answered like one that does not exist. The
+/// start and the outcome of every deploy are written to the audit log.
 ///
 /// # Errors
 ///
@@ -158,42 +167,55 @@ pub async fn query_available_agent_version(binary_dir: &std::path::Path) -> Opti
 pub async fn deploy_agent(
     State(state): State<AppState>,
     auth: AuthUser,
+    ip: ClientIp,
     Path(hostname): Path<String>,
     Query(query): Query<DomainQuery>,
     ApiJson(req): ApiJson<DeployAgentRequest>,
 ) -> Result<(StatusCode, Json<DeployStatusResponse>), ApiError> {
     ensure_agent_deploy_allowed(state.deployment_mode)?;
-    require_upgrade_agent(&state.pool, auth.user_id).await?;
+    let role = require_upgrade_agent(&state.pool, auth.user_id).await?;
     helpers::validate_non_empty(&req.ssh_host, "ssh_host")?;
     helpers::validate_non_empty(&req.ssh_user, "ssh_user")?;
     helpers::validate_non_empty(&req.server_url, "server_url")?;
     validate_deploy_lengths(&req)?;
+    let agent =
+        read_scope::get_visible_agent(&state.pool, &auth, &hostname, query.domain.as_deref())
+            .await?;
+    if role == DeployRole::Upgrader {
+        RecordedDestination::from(&agent).require(
+            &req.ssh_host,
+            req.ssh_port.unwrap_or(22),
+            &req.ssh_user,
+        )?;
+    }
 
     let binary_dir = agent_binary_dir().await;
     let (status, started) = start_deploy(
         &state,
-        auth.user_id,
+        &DeployRequester::new(&auth, ip),
         &hostname,
         query.domain.as_deref(),
         req,
         binary_dir,
     )
     .await?;
-    Ok((status, Json(started)))
+    Ok((status, Json(without_token(started))))
 }
 
-/// Starts the deploy `req` asks for, on behalf of `user_id`, and returns how it
+/// Starts the deploy `req` asks for, on behalf of `requester`, and returns how it
 /// stands: finished at once when the agent is already current, otherwise running
 /// on the server.
 async fn start_deploy(
     state: &AppState,
-    user_id: i64,
+    requester: &DeployRequester,
     hostname: &str,
     domain: Option<&str>,
     req: DeployAgentRequest,
     binary_dir: PathBuf,
 ) -> Result<(StatusCode, DeployStatusResponse), ApiError> {
+    let user_id = requester.user_id;
     let agent = db::get_agent_by_hostname(&state.pool, hostname, domain).await?;
+    let audit = DeployAudit::new(&state.pool, requester, &agent);
     let tunnel_server_url = db::get_tunnel_by_agent_id(&state.pool, agent.id)
         .await
         .ok()
@@ -213,6 +235,19 @@ async fn start_deploy(
         agent.agent_version.as_deref(),
     );
 
+    let install_path = req
+        .install_path
+        .unwrap_or_else(|| DEFAULT_INSTALL_PATH.to_owned());
+    let started = StartedDeploy {
+        ssh_host: &req.ssh_host,
+        ssh_user: &req.ssh_user,
+        ssh_port: req.ssh_port.unwrap_or(22),
+        server_url: &server_url,
+        install_path: &install_path,
+        custom_unit: req.systemd_service_content.is_some(),
+        force: req.force,
+    };
+
     if should_skip_deploy(uses_tunnel, already_current, req.force) {
         let version = available_version
             .clone()
@@ -221,6 +256,8 @@ async fn start_deploy(
             hostname = %hostname,
             "agent already at latest version, skipping deploy"
         );
+        audit.started(started).await;
+        audit.skipped().await;
         return Ok((StatusCode::OK, skipped_status(version)));
     }
 
@@ -232,6 +269,7 @@ async fn start_deploy(
         .to_string();
 
     let (job, token) = begin_job(state, agent.id, user_id).await?;
+    audit.started(started).await;
 
     let run = DeployRun {
         pool: state.pool.clone(),
@@ -245,9 +283,7 @@ async fn start_deploy(
         ssh_port: req.ssh_port.unwrap_or(22),
         ssh_password: req.ssh_password,
         binary_dir,
-        install_path: req
-            .install_path
-            .unwrap_or_else(|| DEFAULT_INSTALL_PATH.to_owned()),
+        install_path,
         server_url,
         token,
         server_key,
@@ -258,7 +294,10 @@ async fn start_deploy(
         reconnect_poll: RECONNECT_POLL,
         deadline: DEPLOY_DEADLINE,
     };
-    state.task_registry.register(tokio::spawn(run_deploy(run)));
+    state.task_registry.register(tokio::spawn(async move {
+        let error = run_deploy(run).await;
+        audit.ended(error).await;
+    }));
 
     let status = state
         .deploy_jobs
@@ -267,9 +306,9 @@ async fn start_deploy(
     Ok((StatusCode::ACCEPTED, status))
 }
 
-/// Registers the agent's deploy and issues its new token. The deploy is
-/// forgotten again if the token cannot be issued, so the agent is not left
-/// looking busy.
+/// Registers the agent's deploy and stages its new token beside the current
+/// one. The deploy is forgotten again if the token cannot be staged, so the
+/// agent is not left looking busy.
 async fn begin_job(
     state: &AppState,
     agent_id: i64,
@@ -279,7 +318,7 @@ async fn begin_job(
         .deploy_jobs
         .start(agent_id, user_id)
         .map_err(|e| ApiError::Conflict(e.to_string()))?;
-    let token = issue_agent_token(&state.pool, agent_id)
+    let token = stage_agent_token(&state.pool, agent_id)
         .await
         .inspect_err(|_| state.deploy_jobs.remove(agent_id))?;
     Ok((job, token))
@@ -300,13 +339,14 @@ async fn begin_job(
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden -- upgrade agent permission required, or the \
             server runs in desktop mode"),
-        (status = 404, description = "No deploy of this agent is running or recent"),
+        (status = 404, description = "No such agent, one the caller may not see, or no deploy \
+            of it is running or recent"),
     )
 )]
 /// Read how the agent's deploy is going (requires `can_upgrade_agent` permission).
 ///
-/// The new agent token is included once the deploy has finished, for the user who
-/// started it only.
+/// The new agent token is never included: the agent reads it from the token file the
+/// deploy installed, so nobody needs it.
 ///
 /// # Errors
 ///
@@ -319,11 +359,13 @@ pub async fn deploy_status(
 ) -> Result<Json<DeployStatusResponse>, ApiError> {
     ensure_agent_deploy_allowed(state.deployment_mode)?;
     require_upgrade_agent(&state.pool, auth.user_id).await?;
-    let agent = db::get_agent_by_hostname(&state.pool, &hostname, query.domain.as_deref()).await?;
+    let agent =
+        read_scope::get_visible_agent(&state.pool, &auth, &hostname, query.domain.as_deref())
+            .await?;
     state
         .deploy_jobs
         .status(agent.id, auth.user_id)
-        .map(Json)
+        .map(|status| Json(without_token(status)))
         .ok_or_else(|| {
             ApiError::NotFound("no deploy of this agent is running or recent".to_owned())
         })
@@ -344,6 +386,7 @@ pub async fn deploy_status(
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden -- upgrade agent permission required, or the \
             server runs in desktop mode"),
+        (status = 404, description = "No such agent, or one the caller may not see"),
     )
 )]
 /// Dismiss the result of the agent's last deploy, dropping the token it holds (requires
@@ -361,7 +404,9 @@ pub async fn dismiss_deploy(
 ) -> Result<StatusCode, ApiError> {
     ensure_agent_deploy_allowed(state.deployment_mode)?;
     require_upgrade_agent(&state.pool, auth.user_id).await?;
-    let agent = db::get_agent_by_hostname(&state.pool, &hostname, query.domain.as_deref()).await?;
+    let agent =
+        read_scope::get_visible_agent(&state.pool, &auth, &hostname, query.domain.as_deref())
+            .await?;
     state.deploy_jobs.dismiss(agent.id, auth.user_id);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -386,13 +431,16 @@ fn skipped_status(version: Option<String>) -> DeployStatusResponse {
     }
 }
 
-/// Generates a new agent token and stores its hash, so the agent that holds
-/// it is the only one the server accepts. Returns the token, which only the
-/// host being deployed to and the user deploying ever see.
-async fn issue_agent_token(pool: &sqlx::PgPool, agent_id: i64) -> Result<String, ApiError> {
+/// Generates a new agent token and stages its hash as the agent's pending
+/// token. The agent's current token keeps working beside it, so a deploy that
+/// fails or is abandoned never locks out the agent that is running; the first
+/// connection with the new token retires the old one. Returns the token, which
+/// only the host being deployed to receives; the API never returns it to any
+/// user, an admin included.
+async fn stage_agent_token(pool: &sqlx::PgPool, agent_id: i64) -> Result<String, ApiError> {
     let token = helpers::generate_random_hex(32);
     let hash = bcrypt::hash(&token, bcrypt::DEFAULT_COST)?;
-    db::regenerate_agent_token(pool, agent_id, &hash).await?;
+    db::set_pending_agent_token(pool, agent_id, &hash).await?;
     Ok(token)
 }
 
@@ -504,11 +552,37 @@ fn ensure_agent_deploy_allowed(mode: DeploymentMode) -> Result<(), ApiError> {
     }
 }
 
-/// Require the calling user to have the `can_upgrade_agent` permission.
-async fn require_upgrade_agent(pool: &sqlx::PgPool, user_id: i64) -> Result<(), ApiError> {
+/// Who may deploy agents, and so where to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeployRole {
+    /// An admin, who may deploy to any SSH destination, a first install's
+    /// included.
+    Admin,
+    /// A holder of **Upgrade Agent** who is not an admin: they may only deploy
+    /// to the SSH destination recorded for the agent.
+    Upgrader,
+}
+
+/// `status` as the API answers it: never with the agent token. The token
+/// would let whoever reads it connect as the agent and receive its
+/// repositories' passphrases, and the agent reads it from the token file the
+/// deploy installed, so nobody needs to.
+fn without_token(status: DeployStatusResponse) -> DeployStatusResponse {
+    DeployStatusResponse {
+        token: None,
+        ..status
+    }
+}
+
+/// Require the calling user to have the `can_upgrade_agent` permission, and
+/// tell whether they are an admin.
+async fn require_upgrade_agent(pool: &sqlx::PgPool, user_id: i64) -> Result<DeployRole, ApiError> {
     let effective = db::get_effective_permissions(pool, user_id).await?;
-    if effective.can_delete_repo || effective.can_upgrade_agent {
-        return Ok(());
+    if effective.can_delete_repo {
+        return Ok(DeployRole::Admin);
+    }
+    if effective.can_upgrade_agent {
+        return Ok(DeployRole::Upgrader);
     }
     Err(ApiError::Forbidden(
         "upgrade agent permission required".to_string(),
@@ -591,6 +665,21 @@ mod tests {
                 .iter()
                 .all(|s| s.status == DeployStepStatus::Pending)
         );
+    }
+
+    /// Nobody reads a deploy's token through the API, an admin included:
+    /// whoever has it can connect as the agent and receive its passphrases.
+    #[test]
+    fn the_api_never_answers_with_a_deploys_token() {
+        let finished = DeployStatusResponse {
+            token: Some("t0ken-s3cret".to_owned()),
+            ..skipped_status(Some("1.2.0".to_owned()))
+        };
+
+        let answered = without_token(finished);
+
+        assert_eq!(answered.token, None);
+        assert_eq!(answered.available_version.as_deref(), Some("1.2.0"));
     }
 
     #[test]
@@ -700,12 +789,19 @@ mod tests {
         use std::time::Duration;
 
         use axum::http::StatusCode;
-        use shared::responses::{DeployJobState, DeployStepStatus};
+        use shared::{
+            audit::{AgentDeployOutcome, AuditEvent},
+            responses::{DeployJobState, DeployStatusResponse, DeployStepStatus},
+        };
         use sqlx::PgPool;
 
-        use super::super::{DeployAgentRequest, DeployRun, begin_job, run_deploy, start_deploy};
+        use super::super::{
+            DeployAgentRequest, DeployRequester, DeployRun, begin_job, run_deploy, start_deploy,
+        };
         use crate::{
-            AppState, db,
+            AppState,
+            api::audit_trail::ClientIp,
+            db,
             deploy_jobs::JobId,
             error::ApiError,
             ssh::deploy_tests::stand_in_host,
@@ -1009,17 +1105,17 @@ mod tests {
             assert!(matches!(second, Err(ApiError::Conflict(_))), "{second:?}");
         }
 
-        /// An agent that already runs the version on offer is not deployed to,
-        /// and no deploy is recorded for it.
+        /// Asks to deploy `agent_id`, which already runs 1.2.0, from a binary
+        /// directory that offers 1.2.0 too, as `username`.
         #[cfg(unix)]
-        #[ignore = "requires DATABASE_URL"]
-        #[sqlx::test(migrations = "./migrations")]
-        async fn an_agent_that_is_already_current_is_reported_as_skipped(pool: PgPool) {
+        async fn deploy_current_agent(
+            state: &AppState,
+            agent_id: i64,
+            username: &str,
+        ) -> (StatusCode, DeployStatusResponse, i64) {
             use std::os::unix::fs::PermissionsExt;
 
-            let state = state(&pool);
-            let agent_id = agent_id(&pool).await;
-            db::update_last_seen_and_version(&pool, agent_id, "1.2.0", None, None, None)
+            db::update_last_seen_and_version(&state.pool, agent_id, "1.2.0", None, None, None)
                 .await
                 .expect("set version");
             let dir = tempfile::tempdir().expect("tempdir");
@@ -1030,7 +1126,7 @@ mod tests {
             tokio::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))
                 .await
                 .expect("make it executable");
-            let user = insert_auth_user(&pool, "skip-user").await;
+            let user = insert_auth_user(&state.pool, username).await;
             let request: DeployAgentRequest = serde_json::from_value(serde_json::json!({
                 "ssh_host": "127.0.0.1",
                 "ssh_user": "root",
@@ -1039,8 +1135,8 @@ mod tests {
             .expect("request");
 
             let (code, started) = start_deploy(
-                &state,
-                user.user_id,
+                state,
+                &DeployRequester::new(&user, ClientIp::default()),
                 "deploy-host",
                 None,
                 request,
@@ -1048,11 +1144,62 @@ mod tests {
             )
             .await
             .expect("started");
+            (code, started, user.user_id)
+        }
+
+        /// An agent that already runs the version on offer is not deployed to,
+        /// and no deploy is recorded for it.
+        #[cfg(unix)]
+        #[ignore = "requires DATABASE_URL"]
+        #[sqlx::test(migrations = "./migrations")]
+        async fn an_agent_that_is_already_current_is_reported_as_skipped(pool: PgPool) {
+            let state = state(&pool);
+            let agent_id = agent_id(&pool).await;
+
+            let (code, started, user_id) =
+                deploy_current_agent(&state, agent_id, "skip-user").await;
 
             assert_eq!(code, StatusCode::OK);
             assert!(started.skipped, "{started:?}");
             assert_eq!(started.available_version.as_deref(), Some("1.2.0"));
-            assert!(state.deploy_jobs.status(agent_id, user.user_id).is_none());
+            assert!(state.deploy_jobs.status(agent_id, user_id).is_none());
+        }
+
+        /// A deploy that had nothing to do is still audited, as started and
+        /// skipped, so every request to deploy an agent leaves a trace.
+        #[cfg(unix)]
+        #[ignore = "requires DATABASE_URL"]
+        #[sqlx::test(migrations = "./migrations")]
+        async fn a_skipped_deploy_is_audited_as_started_and_skipped(pool: PgPool) {
+            let state = state(&pool);
+            let agent_id = agent_id(&pool).await;
+
+            deploy_current_agent(&state, agent_id, "skip-auditor").await;
+
+            // Newest first, as the audit log lists them.
+            let events = crate::test_support::audit_events(&pool).await;
+            assert_eq!(
+                events,
+                [
+                    AuditEvent::FinishAgentDeploy {
+                        hostname: "deploy-host".to_owned(),
+                        domain: None,
+                        outcome: AgentDeployOutcome::Skipped,
+                        error: None,
+                    },
+                    AuditEvent::StartAgentDeploy {
+                        hostname: "deploy-host".to_owned(),
+                        domain: None,
+                        ssh_host: "127.0.0.1".to_owned(),
+                        ssh_user: "root".to_owned(),
+                        ssh_port: 22,
+                        server_url: "https://backup.example.com".to_owned(),
+                        install_path: "/usr/local/bin/assimilate-agent".to_owned(),
+                        custom_unit: false,
+                        force: false,
+                    },
+                ]
+            );
         }
     }
 
@@ -1069,7 +1216,7 @@ mod tests {
         };
         use crate::{
             AppState,
-            api::{auth::AuthUser, helpers::DomainQuery},
+            api::{audit_trail::ClientIp, auth::AuthUser, helpers::DomainQuery},
             db,
             error::{ApiError, ApiJson},
             test_support::{build_test_state, insert_auth_user},
@@ -1119,6 +1266,7 @@ mod tests {
             let result = deploy_agent(
                 State(desktop_state(&pool)),
                 auth,
+                ClientIp::default(),
                 Path("desktop-host".to_owned()),
                 Query(DomainQuery { domain: None }),
                 ApiJson(request),
@@ -1204,6 +1352,33 @@ mod tests {
         require_upgrade_agent(&pool, user.id)
             .await
             .expect("user with can_upgrade_agent should pass");
+    }
+
+    /// The deploy endpoints tell an admin from a holder of **Upgrade Agent**,
+    /// since only the admin may read a deploy's token.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn require_upgrade_agent_tells_an_admin_from_an_upgrader(pool: sqlx::PgPool) {
+        let mut roles = Vec::new();
+        for (name, admin) in [("upgrader-only", false), ("admin-ish", true)] {
+            let user = db::insert_user(&pool, name, "hash")
+                .await
+                .expect("insert user");
+            let mut params = empty_role_params(name);
+            params.can_upgrade_agent = !admin;
+            params.can_delete_repo = admin;
+            let role = db::insert_role(&pool, &params).await.expect("insert role");
+            db::set_user_roles(&pool, user.id, &[role.id])
+                .await
+                .expect("assign role");
+            roles.push(
+                require_upgrade_agent(&pool, user.id)
+                    .await
+                    .expect("allowed"),
+            );
+        }
+
+        assert_eq!(roles, [DeployRole::Upgrader, DeployRole::Admin]);
     }
 
     // Regression test for the missing admin-bypass clause: a role with

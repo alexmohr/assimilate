@@ -337,8 +337,8 @@ test('an upgrade runs on the server while the dialog follows its steps', async (
   await expect(page.locator('.upgrade-hero')).toContainText('Upgrading to')
   await expect(page.getByText('You can close this window and it will carry on.')).toBeVisible()
 
-  await expect(page.locator('.token-text')).toHaveText('tok-e2e-0123', { timeout: 15_000 })
-  await expect(page.getByText('Upgraded to 0.2.0.')).toBeVisible()
+  await expect(page.getByText('Upgraded to 0.2.0.')).toBeVisible({ timeout: 15_000 })
+  await expect(page.locator('.token-text')).toHaveCount(0)
 
   await page.getByRole('button', { name: 'Done' }).click()
   await expect(page.getByRole('heading', { name: /Upgrade Agent/ })).toBeHidden()

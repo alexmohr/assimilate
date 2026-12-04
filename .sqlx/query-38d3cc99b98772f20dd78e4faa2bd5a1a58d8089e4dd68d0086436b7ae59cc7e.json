@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE agents SET agent_token_hash = pending_token_hash, pending_token_hash = NULL WHERE id = $1 AND pending_token_hash = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "38d3cc99b98772f20dd78e4faa2bd5a1a58d8089e4dd68d0086436b7ae59cc7e"
+}

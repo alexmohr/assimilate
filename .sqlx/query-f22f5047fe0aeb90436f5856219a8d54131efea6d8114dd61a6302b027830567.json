@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "ALTER TABLE agents ADD CONSTRAINT keep_pending_tokens CHECK (pending_token_hash IS NOT NULL) NOT VALID",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "f22f5047fe0aeb90436f5856219a8d54131efea6d8114dd61a6302b027830567"
+}

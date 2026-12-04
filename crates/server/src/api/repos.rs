@@ -340,6 +340,62 @@ pub struct UpdateRepoRequest {
     pub sync_schedule: Option<Option<String>>,
 }
 
+/// The SSH port of a repository being created or initialized, checked to fit
+/// a `u16`, and its hosting provider, checked against the one its host
+/// already has.
+async fn new_repo_address(
+    pool: &PgPool,
+    ssh_host: &str,
+    ssh_port: Option<i32>,
+    requested_provider: Option<HostProvider>,
+) -> Result<(i32, u16, HostProvider), ApiError> {
+    let ssh_port = ssh_port.unwrap_or(22);
+    let ssh_port_u16 = u16::try_from(ssh_port)
+        .map_err(|_| ApiError::BadRequest("ssh_port out of range".into()))?;
+    let provider = resolve_provider(pool, ssh_host, ssh_port, requested_provider).await?;
+    Ok((ssh_port, ssh_port_u16, provider))
+}
+
+/// Stores the repository `$req` asks for - a [`CreateRepoRequest`] or an
+/// [`InitRepoRequest`] - with `$encryption` and its host pinned to
+/// `$host_key`, and evaluates to the stored repository.
+macro_rules! insert_new_repo {
+    ($state:expr, $req:expr, $ssh_port:expr, $encryption:expr, $host_key:expr) => {{
+        let (passphrase_encrypted, compression) =
+            stored_secrets($state, &$req.passphrase, $req.compression.as_deref())?;
+        db::insert_repo_pinning_host_key_for_provider(
+            &$state.pool,
+            &InsertRepoParams {
+                name: &$req.name,
+                repo_path: &$req.repo_path,
+                ssh_user: &$req.ssh_user,
+                ssh_host: &$req.ssh_host,
+                ssh_port: $ssh_port,
+                passphrase_encrypted: &passphrase_encrypted,
+                compression: &compression,
+                encryption: $encryption,
+                owner_id: None,
+                sync_schedule: None,
+            },
+            $host_key,
+            $req.provider,
+        )
+        .await?
+    }};
+}
+
+/// A new repository's passphrase encrypted for storage, and its compression
+/// checked.
+fn stored_secrets(
+    state: &AppState,
+    passphrase: &str,
+    compression: Option<&str>,
+) -> Result<(Vec<u8>, String), ApiError> {
+    let passphrase_encrypted = encrypt_passphrase(passphrase, &state.encryption_key)?;
+    let compression = helpers::validate_compression(compression)?;
+    Ok((passphrase_encrypted, compression))
+}
+
 #[utoipa::path(
     post,
     path = "/api/repos",
@@ -368,11 +424,8 @@ pub async fn create_repo(
     helpers::validate_non_empty(&req.repo_path, "repo_path")?;
     helpers::validate_non_empty(&req.ssh_host, "ssh_host")?;
     RepoTextFields::from(&req).validate()?;
-
-    let ssh_port = req.ssh_port.unwrap_or(22);
-    let ssh_port_u16 = u16::try_from(ssh_port)
-        .map_err(|_| ApiError::BadRequest("ssh_port out of range".into()))?;
-    let provider = resolve_provider(&state.pool, &req.ssh_host, ssh_port, req.provider).await?;
+    let (ssh_port, ssh_port_u16, provider) =
+        new_repo_address(&state.pool, &req.ssh_host, req.ssh_port, req.provider).await?;
     helpers::validate_path_exists(&req.ssh_host, &req.ssh_user, ssh_port_u16, &req.repo_path)
         .await?;
     let ssh_host_key = crate::ssh::scan_host_key(&req.ssh_host, ssh_port_u16)
@@ -399,27 +452,7 @@ pub async fn create_repo(
                 .as_ref()
                 .map_or("unknown".to_string(), |info| info.encryption.to_string());
 
-            let passphrase_encrypted = encrypt_passphrase(&req.passphrase, &state.encryption_key)?;
-            let compression = helpers::validate_compression(req.compression.as_deref())?;
-
-            let repo = db::insert_repo_pinning_host_key_for_provider(
-                &state.pool,
-                &InsertRepoParams {
-                    name: &req.name,
-                    repo_path: &req.repo_path,
-                    ssh_user: &req.ssh_user,
-                    ssh_host: &req.ssh_host,
-                    ssh_port,
-                    passphrase_encrypted: &passphrase_encrypted,
-                    compression: &compression,
-                    encryption: &encryption,
-                    owner_id: None,
-                    sync_schedule: None,
-                },
-                &ssh_host_key,
-                req.provider,
-            )
-            .await?;
+            let repo = insert_new_repo!(&state, req, ssh_port, &encryption, &ssh_host_key);
             Ok((repo, info_result))
         },
     )
@@ -1078,11 +1111,8 @@ pub async fn init_repo(
     helpers::validate_non_empty(&req.repo_path, "repo_path")?;
     helpers::validate_non_empty(&req.ssh_host, "ssh_host")?;
     RepoTextFields::from(&req).validate()?;
-
-    let ssh_port = req.ssh_port.unwrap_or(22);
-    let ssh_port_u16 = u16::try_from(ssh_port)
-        .map_err(|_| ApiError::BadRequest("ssh_port out of range".into()))?;
-    let provider = resolve_provider(&state.pool, &req.ssh_host, ssh_port, req.provider).await?;
+    let (ssh_port, ssh_port_u16, provider) =
+        new_repo_address(&state.pool, &req.ssh_host, req.ssh_port, req.provider).await?;
     let ssh_host_key = crate::ssh::scan_host_key(&req.ssh_host, ssh_port_u16)
         .await
         .map_err(|e| ApiError::BadGateway(e.to_string()))?;
@@ -1099,29 +1129,9 @@ pub async fn init_repo(
             let borg_output =
                 run_borg_init(&repo_url, &env, req.encryption, &state.task_registry).await?;
 
-            let passphrase_encrypted = encrypt_passphrase(&req.passphrase, &state.encryption_key)?;
-            let compression = helpers::validate_compression(req.compression.as_deref())?;
-
             let encryption = req.encryption.to_string();
 
-            let repo = db::insert_repo_pinning_host_key_for_provider(
-                &state.pool,
-                &InsertRepoParams {
-                    name: &req.name,
-                    repo_path: &req.repo_path,
-                    ssh_user: &req.ssh_user,
-                    ssh_host: &req.ssh_host,
-                    ssh_port,
-                    passphrase_encrypted: &passphrase_encrypted,
-                    compression: &compression,
-                    encryption: &encryption,
-                    owner_id: None,
-                    sync_schedule: None,
-                },
-                &ssh_host_key,
-                req.provider,
-            )
-            .await?;
+            let repo = insert_new_repo!(&state, req, ssh_port, &encryption, &ssh_host_key);
             Ok((borg_output, repo))
         },
     )
@@ -1217,6 +1227,24 @@ pub async fn list_schedules_for_repo(
     Ok(Json(visible))
 }
 
+/// Repository `repo_id` as borg is run against it from the server: the
+/// repository, its decrypted passphrase and its URL.
+async fn repo_for_borg(
+    state: &AppState,
+    repo_id: i64,
+) -> Result<(db::RepoWithPassphraseRow, String, String), ApiError> {
+    let repo = db::get_repo_with_passphrase(&state.pool, repo_id).await?;
+    let passphrase =
+        shared::crypto::decrypt_passphrase(&repo.passphrase_encrypted, &state.encryption_key)?;
+    let repo_url = build_repo_url(
+        &repo.ssh_user,
+        &repo.ssh_host,
+        u16::try_from(repo.ssh_port).unwrap_or(22),
+        &repo.repo_path,
+    );
+    Ok((repo, passphrase, repo_url))
+}
+
 #[utoipa::path(
     post,
     path = "/api/repos/{repo_id}/break-lock",
@@ -1243,16 +1271,7 @@ pub async fn break_lock(
     RequireAdmin(_admin): RequireAdmin,
     Path(repo_id): Path<i64>,
 ) -> Result<Json<BreakLockResponse>, ApiError> {
-    let repo = db::get_repo_with_passphrase(&state.pool, repo_id).await?;
-    let passphrase =
-        shared::crypto::decrypt_passphrase(&repo.passphrase_encrypted, &state.encryption_key)?;
-
-    let repo_url = build_repo_url(
-        &repo.ssh_user,
-        &repo.ssh_host,
-        u16::try_from(repo.ssh_port).unwrap_or(22),
-        &repo.repo_path,
-    );
+    let (repo, passphrase, repo_url) = repo_for_borg(&state, repo_id).await?;
 
     state
         .repo_op_tracker
@@ -1355,16 +1374,7 @@ pub async fn exec_borg(
         ConsoleCommand::parse(&req.args).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let subcommand = command.subcommand();
 
-    let repo = db::get_repo_with_passphrase(&state.pool, repo_id).await?;
-    let passphrase =
-        shared::crypto::decrypt_passphrase(&repo.passphrase_encrypted, &state.encryption_key)?;
-
-    let repo_url = build_repo_url(
-        &repo.ssh_user,
-        &repo.ssh_host,
-        u16::try_from(repo.ssh_port).unwrap_or(22),
-        &repo.repo_path,
-    );
+    let (repo, passphrase, repo_url) = repo_for_borg(&state, repo_id).await?;
 
     let mut env = helpers::borg_env_for_repo(
         &passphrase,
@@ -1768,6 +1778,18 @@ pub async fn sync_repo(
     Query(query): Query<SyncQuery>,
     Path(repo_id): Path<i64>,
 ) -> Result<(StatusCode, Json<SyncResponse>), ApiError> {
+    start_repo_sync(&state, repo_id, query.build_index, false, "repo sync").await
+}
+
+/// Starts syncing repository `repo_id` with borg in the background - first
+/// deleting its archive metadata when `reset_first` - and answers at once.
+async fn start_repo_sync(
+    state: &AppState,
+    repo_id: i64,
+    build_index: bool,
+    reset_first: bool,
+    operation_label: &'static str,
+) -> Result<(StatusCode, Json<SyncResponse>), ApiError> {
     let repo = db::get_repo_with_stats(&state.pool, repo_id).await?;
     if repo.importing {
         return Err(ApiError::Conflict("sync already in progress".to_string()));
@@ -1797,11 +1819,11 @@ pub async fn sync_repo(
         repo_lock: state.repo_lock.clone(),
         repo_id,
         repo_name,
-        build_index: query.build_index,
+        build_index,
         task_id,
         cancel,
-        reset_first: false,
-        operation_label: "repo sync",
+        reset_first,
+        operation_label,
     });
     state.background_task_tracker.spawn_tracked(sync);
 
@@ -2169,50 +2191,7 @@ pub async fn reset_and_sync_repo(
     Query(query): Query<SyncQuery>,
     Path(repo_id): Path<i64>,
 ) -> Result<(StatusCode, Json<SyncResponse>), ApiError> {
-    let repo = db::get_repo_with_stats(&state.pool, repo_id).await?;
-    if repo.importing {
-        return Err(ApiError::Conflict("sync already in progress".to_string()));
-    }
-
-    // Set importing immediately so the scheduler and other callers know.
-    db::set_repo_importing(&state.pool, repo_id, true).await?;
-    state
-        .ui_broadcast
-        .send(shared::protocol::ServerToUi::DataChanged);
-
-    let repo_name = repo.name.clone();
-    let (task_id, cancel) = state.import_tasks.start(repo_id).await;
-
-    // Spawn the reset + sync in a background task so client/proxy disconnects
-    // do not cancel the cleanup.
-    // Tracked like the `enrich_archive_stats_background` spawn above: this task
-    // acquires the repo lock and runs borg via sync_existing_archives, so a test
-    // that returns without waiting for it leaves it running into whatever test
-    // comes next.
-    let sync = run_repo_sync_task(RepoSyncTask {
-        task_state: state.clone(),
-        pool: state.pool.clone(),
-        encryption_key: state.encryption_key,
-        ui_broadcast: state.ui_broadcast.clone(),
-        repo_lock: state.repo_lock.clone(),
-        repo_id,
-        repo_name,
-        build_index: query.build_index,
-        task_id,
-        cancel,
-        reset_first: true,
-        operation_label: "reset-and-sync",
-    });
-    state.background_task_tracker.spawn_tracked(sync);
-
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(SyncResponse {
-            imported: 0,
-            removed: 0,
-            duration_secs: 0,
-        }),
-    ))
+    start_repo_sync(&state, repo_id, query.build_index, true, "reset-and-sync").await
 }
 
 #[cfg(test)]
@@ -2344,54 +2323,8 @@ mod tests {
     #[test]
     fn repo_with_stats_row_from_valid_last_op_kind() {
         let row = db::RepoWithStatsRow {
-            id: 1,
-            name: "test".into(),
-            repo_path: "/repo".into(),
-            ssh_user: "borg".into(),
-            ssh_host: "host".into(),
-            ssh_port: 22,
-            ssh_host_key: None,
-            compression: shared::types::Compression::Lz4,
-            encryption: shared::types::BorgEncryption::Repokey,
-            enabled: true,
-            importing: false,
-            import_error: None,
-            import_progress: 0,
-            import_total: 0,
-            import_status_message: None,
-            owner_id: None,
-            visibility: shared::types::Visibility::Private,
-            sync_schedule: None,
-            last_synced_at: None,
-            archive_count: 0,
-            last_backup_at: None,
-            total_original_size: 0,
-            total_compressed_size: 0,
-            total_deduplicated_size: 0,
-            agent_count: 0,
-            unmatched_count: 0,
             last_op_kind: Some(shared::protocol::RepoOpKind::AgentBackup),
-            relocation_pending: false,
-            last_op_at: None,
-            last_op_by: None,
-            quota_warn_bytes: None,
-            quota_critical_bytes: None,
-            quota_warn_action: None,
-            quota_critical_action: None,
-            quota_enabled: None,
-            append_only: false,
-            maintenance_stopped: false,
-            pending_deletion_count: 0,
-            repo_host_id: 1,
-            host_intermittent: false,
-            host_last_check_reachable: None,
-            host_last_checked_at: None,
-            host_machine_id: 1,
-            wake_enabled: false,
-            wake_mac_address: None,
-            wake_broadcast_address: None,
-            wake_timeout_seconds: 180,
-            shutdown_after_backup: false,
+            ..plain_stats_row()
         };
         let resp = RepoWithStatsResponse::from(row);
         assert_eq!(
@@ -2402,56 +2335,7 @@ mod tests {
 
     #[test]
     fn repo_with_stats_row_from_no_quota_row_yields_none() {
-        let row = db::RepoWithStatsRow {
-            id: 1,
-            name: "test".into(),
-            repo_path: "/repo".into(),
-            ssh_user: "borg".into(),
-            ssh_host: "host".into(),
-            ssh_port: 22,
-            ssh_host_key: None,
-            compression: shared::types::Compression::Lz4,
-            encryption: shared::types::BorgEncryption::Repokey,
-            enabled: true,
-            importing: false,
-            import_error: None,
-            import_progress: 0,
-            import_total: 0,
-            import_status_message: None,
-            owner_id: None,
-            visibility: shared::types::Visibility::Private,
-            sync_schedule: None,
-            last_synced_at: None,
-            archive_count: 0,
-            last_backup_at: None,
-            total_original_size: 0,
-            total_compressed_size: 0,
-            total_deduplicated_size: 0,
-            agent_count: 0,
-            unmatched_count: 0,
-            last_op_kind: None,
-            relocation_pending: false,
-            last_op_at: None,
-            last_op_by: None,
-            quota_warn_bytes: None,
-            quota_critical_bytes: None,
-            quota_warn_action: None,
-            quota_critical_action: None,
-            quota_enabled: None,
-            append_only: false,
-            maintenance_stopped: false,
-            pending_deletion_count: 0,
-            repo_host_id: 1,
-            host_intermittent: false,
-            host_last_check_reachable: None,
-            host_last_checked_at: None,
-            host_machine_id: 1,
-            wake_enabled: false,
-            wake_mac_address: None,
-            wake_broadcast_address: None,
-            wake_timeout_seconds: 180,
-            shutdown_after_backup: false,
-        };
+        let row = plain_stats_row();
         let resp = RepoWithStatsResponse::from(row);
         assert!(resp.quota.is_none());
     }
@@ -2459,54 +2343,12 @@ mod tests {
     #[test]
     fn repo_with_stats_row_from_quota_row_maps_fields() {
         let row = db::RepoWithStatsRow {
-            id: 1,
-            name: "test".into(),
-            repo_path: "/repo".into(),
-            ssh_user: "borg".into(),
-            ssh_host: "host".into(),
-            ssh_port: 22,
-            ssh_host_key: None,
-            compression: shared::types::Compression::Lz4,
-            encryption: shared::types::BorgEncryption::Repokey,
-            enabled: true,
-            importing: false,
-            import_error: None,
-            import_progress: 0,
-            import_total: 0,
-            import_status_message: None,
-            owner_id: None,
-            visibility: shared::types::Visibility::Private,
-            sync_schedule: None,
-            last_synced_at: None,
-            archive_count: 0,
-            last_backup_at: None,
-            total_original_size: 0,
-            total_compressed_size: 0,
-            total_deduplicated_size: 0,
-            agent_count: 0,
-            unmatched_count: 0,
-            last_op_kind: None,
-            relocation_pending: false,
-            last_op_at: None,
-            last_op_by: None,
             quota_warn_bytes: Some(500),
             quota_critical_bytes: Some(600),
             quota_warn_action: Some(shared::types::QuotaAction::NotifyOnly),
             quota_critical_action: Some(shared::types::QuotaAction::BlockBackups),
             quota_enabled: Some(true),
-            append_only: false,
-            maintenance_stopped: false,
-            pending_deletion_count: 0,
-            repo_host_id: 1,
-            host_intermittent: false,
-            host_last_check_reachable: None,
-            host_last_checked_at: None,
-            host_machine_id: 1,
-            wake_enabled: false,
-            wake_mac_address: None,
-            wake_broadcast_address: None,
-            wake_timeout_seconds: 180,
-            shutdown_after_backup: false,
+            ..plain_stats_row()
         };
         let resp = RepoWithStatsResponse::from(row);
         let quota = resp.quota.expect("quota should be present");
@@ -2707,6 +2549,29 @@ mod tests {
             saw_data_changed |= matches!(event, shared::protocol::ServerToUi::DataChanged);
         }
         assert!(saw_data_changed, "the UI is told the import ended");
+    }
+
+    /// Resetting and re-syncing a repository that is already syncing is
+    /// refused, rather than deleting its archive data under the running sync.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn reset_and_sync_is_refused_while_a_sync_runs(pool: PgPool) {
+        let state = crate::test_support::build_test_state(pool.clone(), b"reset-and-sync-busy");
+        let repo_id = crate::test_support::insert_test_repo(&state, "reset-busy").await;
+        db::set_repo_importing(&pool, repo_id, true).await.unwrap();
+
+        let result = reset_and_sync_repo(
+            State(state),
+            admin(),
+            Query(SyncQuery { build_index: false }),
+            Path(repo_id),
+        )
+        .await;
+
+        assert!(
+            matches!(&result, Err(ApiError::Conflict(msg)) if msg.contains("already in progress")),
+            "a second sync is refused"
+        );
     }
 
     /// A fake borg that says which remote borg it was told to run.

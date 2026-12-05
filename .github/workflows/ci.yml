@@ -505,6 +505,10 @@ jobs:
       # dot-directory, and `Cargo.toml` anywhere in the tree.
       - name: Run CI script tests
         run: node --test .github/scripts/__tests__/*.test.js
+      # cargo deny only reads Cargo.lock; this holds every npm package (dev
+      # dependencies included) to the same [licenses] allow list in deny.toml.
+      - name: Check npm dependency licenses
+        run: node .github/scripts/check-npm-licenses.js deny.toml frontend/package-lock.json .github/jscpd/package-lock.json
   # The desktop app (desktop/) is its own Cargo workspace so Tauri's WebKit
   # and GTK build dependencies stay off every other job; none of the
   # --workspace steps above reach it, so it gets its own fmt, clippy, dylint,

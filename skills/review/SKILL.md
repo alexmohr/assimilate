@@ -111,9 +111,26 @@ on PRs #452, #454 and #455 simultaneously, with the coverage check landing
 "Notify the merge gate" step now fires a `precheck-complete`
 `repository_dispatch` once its check is genuinely on the commit, which
 re-runs the sync (see "Automated Claude review" below for why a dispatch
-rather than a `workflow_run` chain). `duplicate-code-check.yml` needs no
-equivalent: it runs on `pull_request_target` at push time and its
-`Detect duplicate code` job check completes long before CI does.
+rather than a `workflow_run` chain). `duplicate-code-check.yml` sends the
+same dispatch from its `notify` job: it runs at push time, chained off
+`pr-event.yml`, and its `Duplicate Code Check` run usually lands long before
+CI does, but not always before a sync reads the commit's checks.
+
+No PR workflow runs on `pull_request_target`: GitHub blocks that trigger in
+public repositories by default since December 2026. Instead `pr-event.yml`
+runs on plain `pull_request` with no token permissions and uploads a small
+`pr-event` artifact (PR number, action, label).
+`duplicate-code-check.yml`, `pr-status-labels.yml` and `claude-review.yml`
+chain off it with `workflow_run`, which runs them from the default branch with
+their own permissions, fork PRs included. The artifact is written by a
+workflow the PR can edit, so `.github/scripts/lib/pr-event.js` verifies it
+before anything uses it: the PR must be open, target this repository and have
+exactly the head commit GitHub ran `pr-event.yml` on, and a label counts only
+if the PR's live labels show it. Draft state, head repository and head commit
+always come from the API. Job check runs of a `workflow_run` workflow register
+on the default branch, not the PR, so the gate waits on the check runs the
+analysis scripts post themselves (`Coverage Diff Check`,
+`Duplicate Code Check`).
 
 `coverage failed` and `duplicate code` are two independent stages and can
 both be present on a PR at once — neither erases the other. Each owns its
@@ -268,8 +285,9 @@ event (`sync-pr-labels.js`'s `dispatchOnNeedsReview`, fired only from
 `pr-status-labels.yml`'s own call site), not the plain `labeled` webhook
 event. GitHub does not fire a new workflow run for an event — including
 `labeled` — produced by the triggering workflow's own `GITHUB_TOKEN`, which
-is exactly how the label gets added; `pull_request_target: types: [labeled]`
-is kept as a secondary trigger only for a human adding the label by hand.
+is exactly how the label gets added; a `labeled` PR Event run is kept as a
+secondary trigger only for a human adding the label by hand, and counts only
+when the label is actually on the PR.
 Before this existed, the symptom looked like "the review job only starts if
 you remove and re-add the label" — doing that by hand uses a real user
 token, which isn't subject to the restriction.
@@ -598,8 +616,8 @@ covered only `.github/`. Being a little over-broad costs a person one click;
 being under-broad costs the gate.
 
 `skills/` is deliberately not protected: `claude-review.yml` reads
-`skills/review/SKILL.md` from the `pull_request_target` **base** checkout, not
-the PR head, so it is not in this class.
+`skills/review/SKILL.md` from its default-branch checkout, not the PR head, so
+it is not in this class.
 
 The merge call itself pins `sha: pr.head.sha`, so it can only ever land the
 head the guard was computed against. Without it GitHub merges whatever the

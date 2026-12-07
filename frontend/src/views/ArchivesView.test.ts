@@ -31,10 +31,6 @@ vi.mock('../utils/format', async (importOriginal) => ({
   formatDate: (s: string): string => s,
 }))
 
-vi.mock('@primevue/core/api', () => ({
-  FilterMatchMode: { CONTAINS: 'contains' },
-}))
-
 // Captured WebSocket handlers - the page subscribes the three events that
 // release an archive row's "deleting..." marker.
 const wsHandlers: Record<string, (payload: unknown) => void> = {}

@@ -450,7 +450,7 @@ describe('AgentDeployDialog', () => {
 
         await nextPoll()
         expect(w.emitted('deployed')).toEqual([['1.2.0']])
-        expect(document.querySelector('.token-text')?.textContent).toBe('tok-abc123')
+        expect(document.querySelector('.token-text')).toBeNull()
         expect(document.body.textContent).toContain('Upgraded to 1.2.0')
       })
 
@@ -708,11 +708,11 @@ describe('AgentDeployDialog', () => {
       })
       await flushPromises()
 
-      expect(document.querySelector('.token-text')?.textContent).toBe('tok-abc123')
+      expect(document.querySelector('.token-text')).toBeNull()
       expect(w.emitted('deployed')).toBeUndefined()
     })
 
-    it('tells a user other than the one who started the deploy where the token went', async () => {
+    it('tells the user where the token went', async () => {
       getMock.mockReset()
       getMock.mockResolvedValue({
         data: deployStatus({
@@ -727,7 +727,7 @@ describe('AgentDeployDialog', () => {
       await flushPromises()
 
       expect(document.querySelector('.token-text')).toBeNull()
-      expect(document.body.textContent).toContain('only shown to the user who started the deploy')
+      expect(document.body.textContent).toContain('It is never shown')
     })
 
     it('reports a request that failed rather than claiming success', async () => {

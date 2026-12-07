@@ -74,8 +74,9 @@ enum DeployError {
 }
 
 /// Runs a deploy to its end and records how it went. Never fails: whatever
-/// goes wrong is the deploy's result.
-pub(super) async fn run_deploy(run: DeployRun) {
+/// goes wrong is the deploy's result, which is returned too, as why it failed
+/// (`None` when it succeeded).
+pub(super) async fn run_deploy(run: DeployRun) -> Option<String> {
     let before = presence(&run.registry, run.agent_id).await;
     let result = match tokio::time::timeout(run.deadline, execute_deploy(&run, &before)).await {
         Ok(result) => result,
@@ -84,6 +85,7 @@ pub(super) async fn run_deploy(run: DeployRun) {
     if let Err(e) = &result {
         warn!(hostname = %run.hostname, error = %e, "agent deploy failed");
     }
+    let error = result.err().map(|e| e.to_string());
     run.jobs.finish(
         run.agent_id,
         run.job,
@@ -91,9 +93,10 @@ pub(super) async fn run_deploy(run: DeployRun) {
             skipped: false,
             token: Some(run.token),
             available_version: run.available_version,
-            error: result.err().map(|e| e.to_string()),
+            error: error.clone(),
         },
     );
+    error
 }
 
 async fn execute_deploy(run: &DeployRun, before: &Presence) -> Result<(), DeployError> {

@@ -234,6 +234,99 @@ async fn agent_regenerate_token(pool: PgPool) {
     assert_eq!(candidates.first().unwrap().agent_token_hash, "new_hash");
 }
 
+/// The pending hash of the agent's only row registered under `hostname`.
+#[cfg(test)]
+async fn pending_token_hash(pool: &PgPool, hostname: &str) -> Option<String> {
+    let candidates = db::get_agent_token_hashes(pool, hostname).await.unwrap();
+    let [candidate] = candidates.as_slice() else {
+        panic!("one agent called {hostname}: {}", candidates.len());
+    };
+    candidate.pending_token_hash.clone()
+}
+
+/// A deploy stages its token beside the agent's current one; the agent's
+/// first connection with it makes it the only token.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_staged_agent_token_replaces_the_current_one_once_promoted(pool: PgPool) {
+    let agent = db::insert_agent(&pool, "pending-host", None, "current_hash", None, None)
+        .await
+        .unwrap();
+    assert_eq!(pending_token_hash(&pool, "pending-host").await, None);
+
+    db::set_pending_agent_token(&pool, agent.id, "first_pending")
+        .await
+        .unwrap();
+    db::set_pending_agent_token(&pool, agent.id, "second_pending")
+        .await
+        .unwrap();
+    assert_eq!(
+        pending_token_hash(&pool, "pending-host").await.as_deref(),
+        Some("second_pending"),
+        "a later deploy's token replaces an earlier one's"
+    );
+
+    db::promote_pending_agent_token(&pool, agent.id, "first_pending")
+        .await
+        .unwrap();
+    let candidates = db::get_agent_token_hashes(&pool, "pending-host")
+        .await
+        .unwrap();
+    assert_eq!(
+        candidates.first().unwrap().agent_token_hash,
+        "current_hash",
+        "a token that is no longer pending promotes nothing"
+    );
+
+    db::promote_pending_agent_token(&pool, agent.id, "second_pending")
+        .await
+        .unwrap();
+    let candidates = db::get_agent_token_hashes(&pool, "pending-host")
+        .await
+        .unwrap();
+    assert_eq!(
+        candidates.first().unwrap().agent_token_hash,
+        "second_pending"
+    );
+    assert_eq!(pending_token_hash(&pool, "pending-host").await, None);
+}
+
+/// Regenerating an agent's token retires a token a deploy left pending too.
+#[sqlx::test(migrations = "./migrations")]
+async fn regenerating_an_agent_token_drops_a_pending_one(pool: PgPool) {
+    let agent = db::insert_agent(&pool, "regen-pending-host", None, "old_hash", None, None)
+        .await
+        .unwrap();
+    db::set_pending_agent_token(&pool, agent.id, "pending_hash")
+        .await
+        .unwrap();
+
+    db::regenerate_agent_token(&pool, agent.id, "new_hash")
+        .await
+        .unwrap();
+
+    assert_eq!(pending_token_hash(&pool, "regen-pending-host").await, None);
+}
+
+/// Staging a token for an agent that does not exist is not found; any other
+/// failure is a database error.
+#[sqlx::test(migrations = "./migrations")]
+async fn staging_a_token_for_an_unknown_agent_is_not_found(pool: PgPool) {
+    let missing = db::set_pending_agent_token(&pool, i64::MAX, "pending_hash").await;
+    assert!(matches!(missing, Err(server::error::ApiError::NotFound(_))));
+
+    pool.close().await;
+    let staged = db::set_pending_agent_token(&pool, 1, "pending_hash").await;
+    assert!(
+        matches!(staged, Err(server::error::ApiError::Database(_))),
+        "{staged:?}"
+    );
+    let promoted = db::promote_pending_agent_token(&pool, 1, "pending_hash").await;
+    assert!(
+        matches!(promoted, Err(server::error::ApiError::Database(_))),
+        "{promoted:?}"
+    );
+}
+
 /// Changing an agent that does not exist is not found, whichever of its
 /// settings is changed.
 #[sqlx::test(migrations = "./migrations")]

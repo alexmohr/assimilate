@@ -234,12 +234,7 @@ Reach for these rather than rebuilding them.
   box, and CI rejects a `<table>` that has none. `.data-table--compact` only for wide numeric grids.
   Cell typography is `.cell-ts` / `.cell-date` / `.cell-host` / `.cell-size` /
   `.cell-mono` / `.cell-muted`, plus `.cell-truncate` for a message of
-  unbounded length. PrimeVue `DataTable`s render through the global passthrough
-  config in `primevue-pt.ts`, which draws row separators via `tbody: divide-y`
-  — a per-view `border-bottom` on `th`/`td` doubles that line. A scoped rule
-  aimed at a `DataTable`'s own `th`/`td` needs `:deep()`; without it the
-  selector picks up the view's scope id, which PrimeVue's internals never
-  carry, and the rule silently does nothing.
+  unbounded length.
 * **Badges** — `.badge` with one of `.badge--success|warning|danger|info|`
   `accent|neutral`, chosen through `src/utils/badge.ts`. For live state
   (Online, Running) the badge *contains* a `<span class="badge-dot" />`; the

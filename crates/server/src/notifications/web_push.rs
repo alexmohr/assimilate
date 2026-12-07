@@ -65,8 +65,7 @@ pub async fn send(
         })?;
     let auth = decode(&auth)
         .ok()
-        .filter(|bytes| bytes.len() == 16)
-        .map(|bytes| Auth::clone_from_slice(&bytes))
+        .and_then(|bytes| Auth::try_from(bytes.as_slice()).ok())
         .ok_or_else(|| {
             NotificationError::Config(
                 "push subscription auth secret is not 16 base64url bytes".to_owned(),

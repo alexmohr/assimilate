@@ -26,9 +26,13 @@ const GATE_CHECK_NAME = "PR Merge Gate";
 const TRUSTED_AUTOMATION_LOGIN = "github-actions[bot]";
 
 // The check-run names labelReflectsCurrentCommit below looks for - not
-// necessarily each workflow's job name. DUPLICATE_CODE_CHECK_NAME matches
-// duplicate-code-check.yml's job name ("Detect duplicate code"), which
-// GitHub reliably auto-registers as its own check run. COVERAGE_DIFF_CHECK_NAME
+// each workflow's job name. Both workflows run on `workflow_run`, whose job
+// check runs register on the default branch's commit, not the PR's, so each
+// name is the one its analysis script posts itself through checks.create:
+// DUPLICATE_CODE_CHECK_NAME is analyze-duplication.js's CHECK_NAME. (It used
+// to be duplicate-code-check.yml's job name, "Detect duplicate code", which
+// only registered on the PR while that workflow ran on
+// `pull_request_target`.) COVERAGE_DIFF_CHECK_NAME likewise
 // does NOT use coverage-diff-check.yml's job name ("Check coverage diff") -
 // that job-level check was confirmed live on PR #399 to never actually
 // register on the PR's commit (checked repeatedly over several days), so
@@ -39,7 +43,7 @@ const TRUSTED_AUTOMATION_LOGIN = "github-actions[bot]";
 // via its own checks.create call (CHECK_NAME there) and reliably appears -
 // use that instead.
 const COVERAGE_DIFF_CHECK_NAME = "Coverage Diff Check";
-const DUPLICATE_CODE_CHECK_NAME = "Detect duplicate code";
+const DUPLICATE_CODE_CHECK_NAME = "Duplicate Code Check";
 
 const STATUS_LABELS = {
   CI_FAILING: {

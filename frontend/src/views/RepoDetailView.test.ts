@@ -91,7 +91,6 @@ vi.mock('../composables/useArchiveBrowser', () => ({
     selectArchive: vi.fn(),
     loadContents: vi.fn(),
     navigateTo: vi.fn(),
-    browserFilters: ref({}),
     browserEntries: ref([]),
     entryName: vi.fn((e: { path: string }) => e.path.split('/').pop() ?? ''),
     downloadEntry: vi.fn(),

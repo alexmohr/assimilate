@@ -1,9 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 Alexander Mohr
 name: Duplicate Code Check
+# Chained off pr-event.yml rather than `pull_request_target`, which GitHub
+# blocks in public repositories by default. `workflow_run` runs this file
+# from the default branch with the permissions below, also for fork PRs; the
+# PR number comes from pr-event.yml's artifact and is verified against the
+# API before anything uses it (see .github/scripts/lib/pr-event.js).
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: ["PR Event"]
+    types: [completed]
 
 permissions:
   contents: read
@@ -16,6 +22,9 @@ jobs:
   duplication:
     name: Detect duplicate code
     runs-on: ubuntu-26.04
+    if: github.event.workflow_run.conclusion == 'success'
+    outputs:
+      pr_number: ${{ steps.pr.outputs.number }}
     steps:
       - name: Checkout scripts from default branch
         uses: actions/checkout@v7
@@ -27,16 +36,57 @@ jobs:
             .github/jscpd
             .jscpd.json
 
+      - name: Download PR event
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: pr-event
+          run-id: ${{ github.event.workflow_run.id }}
+          path: pr-event
+          github-token: ${{ github.token }}
+
+      # Only a push (or a PR opening/reopening/leaving draft) changes the code
+      # to scan; label changes are skipped.
+      - name: Resolve PR
+        id: pr
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { resolvePrEvent, PR_EVENT_ACTIONS } = require(
+              `${process.env.GITHUB_WORKSPACE}/.github/scripts/lib/pr-event.js`,
+            );
+            const event = await resolvePrEvent({
+              github,
+              context,
+              core,
+              eventPath: `${process.env.GITHUB_WORKSPACE}/pr-event/event.json`,
+            });
+            const scans = [
+              PR_EVENT_ACTIONS.OPENED,
+              PR_EVENT_ACTIONS.REOPENED,
+              PR_EVENT_ACTIONS.SYNCHRONIZE,
+              PR_EVENT_ACTIONS.READY_FOR_REVIEW,
+            ];
+            if (!event || !scans.includes(event.action)) {
+              core.setOutput("number", "");
+              return;
+            }
+            core.setOutput("number", String(event.number));
+            core.setOutput("head_repo", event.pr.head.repo.full_name);
+            core.setOutput("head_sha", event.pr.head.sha);
+
       - name: Checkout PR head
-        # Stays on v6: v7 refuses fork PR code under pull_request_target without allow-unsafe-pr-checkout.
+        if: steps.pr.outputs.number != ''
+        # Stays on v6: v7 refuses fork PR code in privileged workflows without allow-unsafe-pr-checkout.
         uses: actions/checkout@v6
         with:
-          repository: ${{ github.event.pull_request.head.repo.full_name }}
-          ref: ${{ github.event.pull_request.head.sha }}
+          repository: ${{ steps.pr.outputs.head_repo }}
+          ref: ${{ steps.pr.outputs.head_sha }}
           path: pr-src
           persist-credentials: false
 
       - name: Setup Node.js
+        if: steps.pr.outputs.number != ''
         uses: actions/setup-node@v7
         with:
           node-version: "26"
@@ -46,10 +96,12 @@ jobs:
       # its working directory, so a PR cannot influence which packages or
       # registry are used (.npmrc, node_modules, ...).
       - name: Install jscpd (trusted, lockfile-pinned)
+        if: steps.pr.outputs.number != ''
         working-directory: .github/jscpd
         run: npm ci --ignore-scripts
 
       - name: Run jscpd
+        if: steps.pr.outputs.number != ''
         # The PR tree is only scanned as data: jscpd is executed directly from
         # the trusted install and uses the default branch's .jscpd.json. No
         # package manager runs inside pr-src. jscpd exits non-zero when it finds
@@ -65,7 +117,11 @@ jobs:
             --silent || true
 
       - name: Analyze duplication and update PR
+        if: steps.pr.outputs.number != ''
         uses: actions/github-script@v9
+        env:
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
         with:
           script: |
             const analyze = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/analyze-duplication.js`);
@@ -73,7 +129,38 @@ jobs:
               github,
               context,
               core,
-              prNumber: context.payload.pull_request.number,
-              headSha: context.payload.pull_request.head.sha,
+              prNumber: Number(process.env.PR_NUMBER),
+              headSha: process.env.HEAD_SHA,
               reportPath: `${process.env.GITHUB_WORKSPACE}/jscpd-report/jscpd-report.json`,
             });
+
+  # Under pull_request_target this check finished at push time, long before
+  # CI. Chained off pr-event.yml it can still land after pr-status-labels.yml
+  # has read the commit's checks, so poke the gate once the "Duplicate Code
+  # Check" run is on the commit - the same precheck-complete dispatch
+  # coverage-diff-check.yml sends. A job of its own because the dispatch needs
+  # contents:write, which the job holding the PR's checkout must not have.
+  notify:
+    name: Notify the merge gate
+    needs: duplication
+    if: always() && needs.duplication.outputs.pr_number != ''
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    steps:
+      - name: Dispatch precheck-complete
+        uses: actions/github-script@v9
+        env:
+          PR_NUMBER: ${{ needs.duplication.outputs.pr_number }}
+        with:
+          script: |
+            try {
+              await github.rest.repos.createDispatchEvent({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                event_type: "precheck-complete",
+                client_payload: { pr_number: Number(process.env.PR_NUMBER) },
+              });
+            } catch (err) {
+              core.warning(`Failed to dispatch precheck-complete: ${err.message}`);
+            }

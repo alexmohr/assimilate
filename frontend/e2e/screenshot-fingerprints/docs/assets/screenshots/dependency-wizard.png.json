@@ -1,5 +1,5 @@
 {
   "test": "agents",
   "pages": ["frontend/src/views/DependencyCreateView.vue"],
-  "fingerprint": "5e2fde0116c87debaee057c3cb5fcdaeb803b2d4557ec201879025c127f72f7e"
+  "fingerprint": "aef26ff2040a514bb49d49012dec4471fe77adbfdc789187837b1faea80cf96d"
 }

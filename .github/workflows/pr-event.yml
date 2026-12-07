@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+#
+# Records which PR changed and how, for the privileged PR workflows
+# (duplicate-code-check.yml, pr-status-labels.yml, claude-review.yml) to pick
+# up via `workflow_run`. GitHub blocks `pull_request_target` in public
+# repositories by default; this is the replacement.
+#
+# Runs on plain `pull_request` with no token permissions, so a fork PR - which
+# can rewrite this file - gains nothing by doing so. The consumers treat the
+# artifact as untrusted and verify it against the API (see
+# .github/scripts/lib/pr-event.js). Keep this file tiny: it is the only thing
+# that runs before every privileged stage.
+name: PR Event
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled]
+
+permissions: {}
+
+jobs:
+  record:
+    name: Record PR event
+    runs-on: ubuntu-26.04
+    steps:
+      # Values pass through the environment, never spliced into the script, so
+      # a label name cannot inject shell.
+      - name: Write event
+        env:
+          NUMBER: ${{ github.event.pull_request.number }}
+          ACTION: ${{ github.event.action }}
+          LABEL: ${{ github.event.label.name }}
+        run: |
+          mkdir -p pr-event
+          jq -n --argjson number "$NUMBER" --arg action "$ACTION" --arg label "$LABEL" \
+            '{number: $number, action: $action, label: (if $label == "" then null else $label end)}' \
+            > pr-event/event.json
+          cat pr-event/event.json
+      - name: Upload event
+        uses: actions/upload-artifact@v7
+        with:
+          name: pr-event
+          path: pr-event/event.json
+          retention-days: 1
+          if-no-files-found: error

@@ -2,10 +2,12 @@
 # SPDX-FileCopyrightText: 2026 Alexander Mohr
 name: Claude PR Review
 on:
-  pull_request_target:
-    types: [labeled, synchronize]
+  # "PR Event" replaces the `pull_request_target: [labeled, synchronize]`
+  # trigger GitHub now blocks in public repositories: pr-event.yml records the
+  # push or label change on plain `pull_request`, and the gate below verifies
+  # its artifact (.github/scripts/lib/pr-event.js) before trusting any of it.
   workflow_run:
-    workflows: ["CI"]
+    workflows: ["CI", "PR Event"]
     types: [completed]
   issue_comment:
     types: [created]
@@ -50,7 +52,7 @@ jobs:
     # workflow run for an event produced by the calling workflow's own
     # GITHUB_TOKEN (this is what stops accidental recursive workflow runs),
     # and the "needs review" label is always added via pr-status-labels.yml's
-    # GITHUB_TOKEN - so `pull_request_target: labeled` below can never
+    # GITHUB_TOKEN - so a PR Event `labeled` run can never
     # actually fire for that automated add. It's kept only for a human
     # manually adding the label by hand (a real user token isn't subject to
     # that restriction), which is not the normal flow but harmless to also
@@ -62,25 +64,43 @@ jobs:
     # workflow_run (CI completing) is kept as a second defense-in-depth
     # backup, but has proven unreliable in practice for this repo's own
     # same-repo PR branches - observed to never fire even once across dozens
-    # of `pull_request`-triggered CI completions on a real PR. pull_request_target's
-    # own `synchronize` action is a first-party GitHub event tied directly to
-    # the push itself rather than a second-order "did another workflow
-    # complete" signal, so it's the primary path for re-reviewing after new
-    # commits land. draft is checked straight from the event payload here
-    # (no extra API call, always fresh) purely to avoid spinning up the
+    # of `pull_request`-triggered CI completions on a real PR. The PR Event
+    # `synchronize` action is recorded at push time rather than after CI, so
+    # it's the primary path for re-reviewing after new commits land. draft is
+    # read from the API in the "check" step purely to avoid spinning up the
     # heavier job below for a PR nobody's asked to look at yet - the actual
     # trust gate (has this PR already been reviewed at least once) is
     # deliberately NOT decided here, since synchronize fires on every push
     # an external PR author fully controls themselves; see the "check"
     # step below.
     if: >-
-      (github.event_name == 'repository_dispatch' && github.event.action == 'needs-review') || (github.event_name == 'pull_request_target' && github.event.action == 'labeled' && github.event.label.name == 'needs review') || (github.event_name == 'pull_request_target' && github.event.action == 'synchronize' && !github.event.pull_request.draft) || (github.event_name == 'workflow_run' && github.event.workflow_run.pull_requests[0] != null) || (github.event_name == 'issue_comment' &&
+      (github.event_name == 'repository_dispatch' && github.event.action == 'needs-review') || (github.event_name == 'workflow_run' && github.event.workflow_run.name == 'PR Event' && github.event.workflow_run.conclusion == 'success') || (github.event_name == 'workflow_run' && github.event.workflow_run.name != 'PR Event' && github.event.workflow_run.pull_requests[0] != null) || (github.event_name == 'issue_comment' &&
         github.event.issue.pull_request != null &&
         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
         contains(github.event.comment.body, '/claude-review'))
     outputs:
       should_run: ${{ steps.check.outputs.should_run }}
+      # Set only for workflow_run, where the number needs resolving; the
+      # review job reads the other events' numbers from their payloads.
+      pr_number: ${{ steps.check.outputs.pr_number }}
     steps:
+      - name: Checkout scripts from default branch
+        if: github.event_name == 'workflow_run' && github.event.workflow_run.name == 'PR Event'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: |
+            .github/scripts
+          persist-credentials: false
+      - name: Download PR event
+        if: github.event_name == 'workflow_run' && github.event.workflow_run.name == 'PR Event'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: pr-event
+          run-id: ${{ github.event.workflow_run.id }}
+          path: pr-event
+          github-token: ${{ github.token }}
       - name: Check whether the heavy review job is worth starting
         id: check
         uses: actions/github-script@v9
@@ -117,18 +137,43 @@ jobs:
             // raced away by a concurrent label sync, and it only becomes
             // true once the PR has already gone through one of the two
             // genuinely bounded triggers above.
-            if (context.eventName !== "workflow_run" && context.eventName !== "pull_request_target") {
+            if (context.eventName !== "workflow_run") {
               core.setOutput("should_run", "true");
               return;
             }
-            if (context.eventName === "pull_request_target" && context.payload.action === "labeled") {
-              core.setOutput("should_run", "true");
-              return;
+            let prNumber;
+            if (context.payload.workflow_run.name === "PR Event") {
+              const { resolvePrEvent, PR_EVENT_ACTIONS } = require(
+                `${process.env.GITHUB_WORKSPACE}/.github/scripts/lib/pr-event.js`,
+              );
+              const event = await resolvePrEvent({
+                github,
+                context,
+                core,
+                eventPath: `${process.env.GITHUB_WORKSPACE}/pr-event/event.json`,
+              });
+              if (!event) {
+                core.setOutput("should_run", "false");
+                return;
+              }
+              core.setOutput("pr_number", String(event.number));
+              // The "needs review" label added by hand. The artifact only
+              // says a label changed; whether it is on the PR comes from
+              // the API, so a PR cannot fake a maintainer's label.
+              if (event.action === PR_EVENT_ACTIONS.LABELED) {
+                const handLabeled = event.label === "needs review" && event.labelPresent;
+                core.setOutput("should_run", handLabeled ? "true" : "false");
+                return;
+              }
+              if (event.action !== PR_EVENT_ACTIONS.SYNCHRONIZE || event.pr.draft) {
+                core.setOutput("should_run", "false");
+                return;
+              }
+              prNumber = event.number;
+            } else {
+              prNumber = context.payload.workflow_run.pull_requests[0].number;
+              core.setOutput("pr_number", String(prNumber));
             }
-            const prNumber =
-              context.eventName === "workflow_run"
-                ? context.payload.workflow_run.pull_requests[0].number
-                : context.payload.pull_request.number;
             const reviews = await github.rest.pulls.listReviews({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -180,18 +225,18 @@ jobs:
       - name: Resolve PR and command
         id: resolve
         uses: actions/github-script@v9
+        env:
+          GATE_PR_NUMBER: ${{ needs.gate.outputs.pr_number }}
         with:
           script: |
             let number = null;
             if (context.eventName === "workflow_run") {
-              const prs = context.payload.workflow_run.pull_requests || [];
-              if (prs.length > 0) number = prs[0].number;
+              // Resolved (and, for a PR Event run, verified) by the gate.
+              number = Number(process.env.GATE_PR_NUMBER) || null;
             } else if (context.eventName === "issue_comment") {
               number = context.payload.issue.number;
             } else if (context.eventName === "repository_dispatch") {
               number = context.payload.client_payload.pr_number;
-            } else {
-              number = context.payload.pull_request.number;
             }
             core.setOutput("pr_number", number ?? "");
             core.setOutput("force", context.eventName === "issue_comment" ? "true" : "false");
@@ -568,7 +613,7 @@ jobs:
 
       # Every round of the allowlist fix above had to guess which tool was
       # being denied, because the action runs with `show_full_output` off
-      # (deliberately - this is a `pull_request_target` workflow) and the
+      # (deliberately - this is a privileged workflow over PR content) and the
       # denials are only ever visible as a single `permission_denials_count`
       # integer in the result message. The execution log the action writes
       # has the actual entries, so print a per-tool tally of them: the next
@@ -628,7 +673,7 @@ jobs:
       # run, and before anything `require()`s it again.
       #
       # The review step reads attacker-controlled input - a PR's diff, title
-      # and description - on a `pull_request_target` workflow holding
+      # and description - in a privileged workflow holding
       # `pull-requests: write`, `issues: write` and `checks: write`. Every
       # step below this one loads a script from that directory and executes
       # it with that token, so a single file write between the two is a path

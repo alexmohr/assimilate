@@ -7,8 +7,8 @@ const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 
 /**
- * duplicate-code-check.yml runs under `pull_request_target` with write
- * tokens, so nothing in the untrusted PR tree may ever be executed or trusted
+ * duplicate-code-check.yml runs on `workflow_run` (chained off pr-event.yml)
+ * with write tokens, so nothing in the untrusted PR tree may ever be executed or trusted
  * as configuration. These checks pin the pieces of that guarantee a future
  * edit could silently break (see #732).
  */
@@ -35,9 +35,30 @@ const CODE = WORKFLOW.split("\n")
   .filter((line) => !line.trim().startsWith("#"))
   .join("\n");
 
-test("the workflow is the privileged pull_request_target kind", () => {
+test("the workflow is the privileged workflow_run kind, chained off PR Event", () => {
   // If this stops being true the remaining checks guard the wrong thing.
-  assert.match(CODE, /pull_request_target:/);
+  // It replaced pull_request_target, which GitHub blocks in public repos.
+  assert.match(CODE, /workflow_run:\s*\n\s*workflows:\s*\["PR Event"\]/);
+  assert.doesNotMatch(CODE, /pull_request_target:/);
+});
+
+test("the PR head comes from the verified PR, never the event payload", () => {
+  const resolve = step("Resolve PR");
+  assert.match(resolve.body, /resolvePrEvent\(/);
+  const checkout = step("Checkout PR head");
+  assert.match(checkout.body, /repository:\s*\$\{\{\s*steps\.pr\.outputs\.head_repo\s*\}\}/);
+  assert.match(checkout.body, /ref:\s*\$\{\{\s*steps\.pr\.outputs\.head_sha\s*\}\}/);
+  assert.doesNotMatch(CODE, /github\.event\.pull_request/);
+});
+
+test("only the notify job, which holds no PR checkout, may write contents", () => {
+  const [top, jobs] = CODE.split(/^jobs:\s*$/m);
+  assert.doesNotMatch(top, /contents:\s*write/);
+  const notify = jobs.split(/^  notify:\s*$/m);
+  assert.equal(notify.length, 2, "no notify job");
+  assert.doesNotMatch(notify[0], /contents:\s*write/);
+  assert.doesNotMatch(notify[1], /actions\/checkout@/);
+  assert.match(notify[1], /precheck-complete/);
 });
 
 test("the default-branch checkout leaves no token behind in .git/config", () => {

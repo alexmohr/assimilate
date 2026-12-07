@@ -8,16 +8,7 @@ all-features = true
 version = 2
 yanked = "deny"
 unmaintained = "workspace"
-ignore = [
-    # Timing side channels in `crypto-bigint` 0.5, fixed only in 0.7.6 (which
-    # is in use). 0.5.5 comes in through `elliptic-curve` 0.13, via
-    # web-push-native -> jwt-simple 0.12 and p256 0.13, and via the server's
-    # p256, which russh 0.61 keeps from 0.14. It is only used to sign VAPID
-    # JWTs, encrypt push payloads and make the VAPID key pair. Tracked in
-    # https://github.com/alexmohr/assimilate/issues/657; remove once
-    # `cargo tree -i crypto-bigint@0.5.5` is empty.
-    "RUSTSEC-2026-0387",
-]
+ignore = []
 
 [licenses]
 version = 2
@@ -28,6 +19,8 @@ allow = [
     "BSD-2-Clause",
     "CDLA-Permissive-2.0",
     "BSD-3-Clause",
+    "BlueOak-1.0.0",
+    "CC-BY-4.0",
     "CC0-1.0",
     "ISC",
     "MIT",

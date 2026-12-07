@@ -2,12 +2,14 @@
 # SPDX-FileCopyrightText: 2026 Alexander Mohr
 name: PR Status Labels & Merge Gate
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled]
   pull_request_review:
     types: [submitted, dismissed]
+  # "PR Event" replaces the `pull_request_target` trigger GitHub now blocks in
+  # public repositories: pr-event.yml records each push/label change on plain
+  # `pull_request` and this workflow picks it up from the default branch. See
+  # .github/scripts/lib/pr-event.js for how its artifact is verified.
   workflow_run:
-    workflows: ["CI"]
+    workflows: ["CI", "PR Event"]
     types: [completed]
   # Fired by coverage-diff-check.yml once its "Coverage Diff Check" run is
   # actually on the commit. That stage publishes a few seconds after this
@@ -27,8 +29,7 @@ permissions:
   # write (not just read): sync-pr-labels.js squash-merges a PR itself once
   # it computes `ready to merge` plus a genuine approval - both the merge
   # commit and the post-merge branch deletion need contents:write, not just
-  # pull-requests:write. Safe on this pull_request_target trigger the same
-  # way pull-requests:write already was: this workflow only ever checks out
+  # pull-requests:write. Safe because this workflow only ever checks out
   # trusted scripts from the default branch (sparse-checkout .github/scripts
   # below), never the PR's own untrusted code.
   contents: write
@@ -40,15 +41,12 @@ jobs:
   sync-labels:
     name: Sync PR status labels
     runs-on: ubuntu-26.04
-    # labeled/unlabeled only matters for the claude-approved / claude-changes-requested
-    # review-verdict labels (see sync-pr-labels.js) - otherwise every status
-    # label this workflow itself adds/removes would re-trigger it. A
-    # repository_dispatch clears both clauses as-is: its event_name isn't
-    # workflow_run, and its `action` is the dispatch type (precheck-complete),
-    # never labeled/unlabeled.
+    # A CI run must belong to a PR. A "PR Event" run is filtered in "Resolve
+    # PR number" below, once its artifact is read: labeled/unlabeled only
+    # matters for the claude-approved / claude-changes-requested
+    # review-verdict labels (see sync-pr-labels.js).
     if: >-
-      (github.event_name != 'workflow_run' || github.event.workflow_run.pull_requests[0] != null) && (github.event.action != 'labeled' && github.event.action != 'unlabeled' ||
-       contains(fromJSON('["claude-approved","claude-changes-requested"]'), github.event.label.name))
+      github.event_name != 'workflow_run' || github.event.workflow_run.name == 'PR Event' || github.event.workflow_run.pull_requests[0] != null
     steps:
       - name: Checkout scripts from default branch
         uses: actions/checkout@v7
@@ -56,6 +54,15 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |
             .github/scripts
+      - name: Download PR event
+        if: github.event_name == 'workflow_run' && github.event.workflow_run.name == 'PR Event'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: pr-event
+          run-id: ${{ github.event.workflow_run.id }}
+          path: pr-event
+          github-token: ${{ github.token }}
       # The precheck-complete branch is why that trigger is a
       # repository_dispatch and not simply another `workflow_run` entry:
       # coverage-diff-check.yml is itself workflow_run-triggered, so its run
@@ -71,9 +78,31 @@ jobs:
         uses: actions/github-script@v9
         with:
           script: |
+            const { resolvePrEvent, PR_EVENT_ACTIONS } = require(
+              `${process.env.GITHUB_WORKSPACE}/.github/scripts/lib/pr-event.js`,
+            );
+            const VERDICT_LABELS = ["claude-approved", "claude-changes-requested"];
             let number = null;
+            // sync-pr-labels.js reads this as the event's action: it clears
+            // the review-verdict labels on "synchronize".
+            let action = context.payload.action ?? "";
             if (context.eventName === "repository_dispatch") {
               number = context.payload.client_payload.pr_number ?? null;
+            } else if (context.eventName === "workflow_run" && context.payload.workflow_run.name === "PR Event") {
+              const event = await resolvePrEvent({
+                github,
+                context,
+                core,
+                eventPath: `${process.env.GITHUB_WORKSPACE}/pr-event/event.json`,
+              });
+              const labelChange =
+                event && (event.action === PR_EVENT_ACTIONS.LABELED || event.action === PR_EVENT_ACTIONS.UNLABELED);
+              // Every status label this workflow adds or removes would
+              // otherwise re-trigger it.
+              if (event && (!labelChange || VERDICT_LABELS.includes(event.label))) {
+                number = event.number;
+                action = event.action;
+              }
             } else if (context.eventName === "workflow_run") {
               const prs = context.payload.workflow_run.pull_requests || [];
               if (prs.length > 0) number = prs[0].number;
@@ -81,10 +110,12 @@ jobs:
               number = context.payload.pull_request.number;
             }
             core.setOutput("number", number ?? "");
+            core.setOutput("action", action);
       - name: Sync labels
         if: steps.pr.outputs.number != ''
         uses: actions/github-script@v9
         env:
+          PR_ACTION: ${{ steps.pr.outputs.action }}
           # Read through the environment rather than interpolated into the
           # script body: `"${{ vars.X }}"` would splice the variable's text
           # straight into JS source, so a value containing a quote could
@@ -104,7 +135,7 @@ jobs:
               context,
               core,
               prNumber: Number("${{ steps.pr.outputs.number }}"),
-              eventAction: context.payload.action,
+              eventAction: process.env.PR_ACTION,
               selfCheckNames: ["Sync PR status labels"],
               // On unless the variable is explicitly set to an off value
               // (Settings -> Secrets and variables -> Actions -> Variables

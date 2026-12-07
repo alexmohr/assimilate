@@ -5,6 +5,7 @@
     "**/dist/**",
     "**/.git/**",
     "**/*.lock",
+    "**/package-lock.json",
     "**/frontend/src/types/generated/**",
     "**/.sqlx/**",
     "**/*.json.license"

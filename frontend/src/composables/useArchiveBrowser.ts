@@ -2,7 +2,6 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import { ref, computed, type Ref, type ComputedRef } from 'vue'
-import { FilterMatchMode } from '@primevue/core/api'
 import {
   deleteArchive as deleteArchiveRequest,
   getArchiveContents,
@@ -74,11 +73,6 @@ interface UseArchiveBrowserReturn {
   deleteArchive: (entry: ContentEntry) => Promise<boolean>
   deleteArchiveByName: (archive: ArchiveEntry) => Promise<boolean>
   stopPolling: () => void
-  browserFilters: Ref<{
-    displayName: { value: string; matchMode: string }
-    displaySize: { value: string; matchMode: string }
-    displayMtime: { value: string; matchMode: string }
-  }>
   browserEntries: ComputedRef<DisplayEntry[]>
 }
 
@@ -222,12 +216,6 @@ export function useArchiveBrowser(repoId: Ref<number>): UseArchiveBrowserReturn 
         return parentOf(e.path) === currentDir
       })
       .sort((a, b) => a.path.localeCompare(b.path))
-  })
-
-  const browserFilters = ref({
-    displayName: { value: '', matchMode: FilterMatchMode.CONTAINS },
-    displaySize: { value: '', matchMode: FilterMatchMode.CONTAINS },
-    displayMtime: { value: '', matchMode: FilterMatchMode.CONTAINS },
   })
 
   const browserEntries = computed<DisplayEntry[]>(() => [
@@ -424,7 +412,6 @@ export function useArchiveBrowser(repoId: Ref<number>): UseArchiveBrowserReturn 
     breadcrumbs,
     dirs,
     files,
-    browserFilters,
     browserEntries,
     loadArchives,
     selectArchive,

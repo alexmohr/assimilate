@@ -19,6 +19,8 @@ allow = [
     "BSD-2-Clause",
     "CDLA-Permissive-2.0",
     "BSD-3-Clause",
+    "BlueOak-1.0.0",
+    "CC-BY-4.0",
     "CC0-1.0",
     "ISC",
     "MIT",

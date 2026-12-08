@@ -16996,6 +16996,65 @@ async fn test_the_admin_ssh_key_is_served_and_regenerated_apart_from_the_reposit
     assert_eq!(mode & 0o777, 0o600);
 }
 
+/// Regenerating the repository key reads the admin key it answers with first,
+/// so a request that cannot answer fails before the old key is replaced,
+/// never after.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_a_repository_key_regeneration_that_cannot_answer_keeps_the_old_key() {
+    let _borg_lock = borg_binary_lock().await;
+    let keys = append_only::KeyDir::new().await;
+    let dir = keys.dir.path();
+    tokio::fs::write(dir.join("id_ed25519_admin"), b"not a key")
+        .await
+        .unwrap();
+    let old_public = tokio::fs::read(dir.join("id_ed25519.pub")).await.unwrap();
+    let (_pool, mut app) = authed_test_app().await;
+
+    let resp = oneshot(
+        &mut app,
+        post_request_without_body("/api/system/ssh-regenerate-key"),
+    )
+    .await;
+
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        tokio::fs::read(dir.join("id_ed25519.pub")).await.unwrap(),
+        old_public
+    );
+    assert!(!tokio::fs::try_exists(dir.join("id_ed25519")).await.unwrap());
+}
+
+/// Regenerating the admin key reads the repository key it answers with first,
+/// so a request that cannot answer fails before the old admin key is
+/// replaced, never after.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_an_admin_key_regeneration_that_cannot_answer_keeps_the_old_key() {
+    let _borg_lock = borg_binary_lock().await;
+    let keys = append_only::KeyDir::new().await;
+    let dir = keys.dir.path();
+    let (_pool, mut app) = authed_test_app().await;
+    let served = oneshot(&mut app, get_request("/api/system/ssh-public-key")).await;
+    assert_eq!(served.status(), StatusCode::OK);
+    let old_admin = tokio::fs::read(dir.join("id_ed25519_admin")).await.unwrap();
+    tokio::fs::remove_file(dir.join("id_ed25519.pub"))
+        .await
+        .unwrap();
+
+    let resp = oneshot(
+        &mut app,
+        post_request_without_body("/api/system/ssh-regenerate-admin-key"),
+    )
+    .await;
+
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        tokio::fs::read(dir.join("id_ed25519_admin")).await.unwrap(),
+        old_admin
+    );
+}
+
 /// Append-only repositories: server-side maintenance, queued deletions and the
 /// settings endpoints.
 #[cfg(test)]

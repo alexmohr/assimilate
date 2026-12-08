@@ -3,21 +3,17 @@
 
 import { apiClient } from './client'
 import type {
-  AdminSshPublicKeyResponse,
   AgentChannelKeyResponse,
   ImportResultResponse,
   MetricsSettingsResponse,
   SettingsResponse,
-  SshPublicKeyResponse,
+  SshPublicKeysResponse,
   SystemModeResponse,
   SystemResetResponse,
   VersionResponse,
 } from '../types/generated'
 
 export type VersionInfo = VersionResponse
-
-/** The server's SSH public keys: the repository key and the admin key. */
-export type SshPublicKeysResponse = SshPublicKeyResponse & AdminSshPublicKeyResponse
 
 export interface DatabaseRelationSize {
   table_name: string

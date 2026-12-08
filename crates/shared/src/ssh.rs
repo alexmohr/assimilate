@@ -8,14 +8,16 @@ use serde::Serialize;
 use tokio::io::{AsyncWrite, AsyncWriteExt as _};
 use ts_rs::TS;
 
-/// The server's admin SSH key, served beside its repository key (an
-/// `SshPublicKeyResponse`) by the endpoints that return the server's SSH
-/// public keys.
+/// The server's SSH public keys, as the endpoints that return them serve
+/// them.
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
 #[ts(export)]
-pub struct AdminSshPublicKeyResponse {
-    /// The admin key, which the server logs in to agent hosts with and never
-    /// offers to agents.
+pub struct SshPublicKeysResponse {
+    /// The repository key (ed25519): the one the agents borrow through SSH
+    /// agent forwarding, for borg repository hosts.
+    pub public_key: String,
+    /// The admin key (ed25519): the one the server logs in to agent hosts
+    /// with. It is never offered to agents.
     pub admin_public_key: String,
 }
 

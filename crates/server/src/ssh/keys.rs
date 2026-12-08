@@ -160,9 +160,15 @@ async fn ensure_key_at(path: &Path) -> Result<PrivateKey, SshError> {
     keep_stored(store_new(path, &pem).await?, key, path).await
 }
 
+/// Held while a key is replaced, so concurrent replacements (a double-clicked
+/// "Regenerate", a retried request) do not share the staging file: each would
+/// otherwise remove the other's staged key and fail its rename.
+static REPLACING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Writes a new key next to `path`, private from the start, then moves it
 /// over `path` in one step, so the key at `path` is always a whole one.
 async fn replace_key_at(path: &Path) -> Result<PrivateKey, SshError> {
+    let _replacing = REPLACING.lock().await;
     let (key, pem) = generate()?;
     let mut staged = path.as_os_str().to_owned();
     staged.push(".new");
@@ -439,6 +445,34 @@ mod tests {
         );
         #[cfg(unix)]
         assert_eq!(mode_of(&path).await, 0o600);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_regenerations_all_succeed_and_one_of_them_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = std::sync::Arc::new(dir.path().join(ADMIN_KEY_FILE));
+
+        let tasks: Vec<_> = (0..16)
+            .map(|_| {
+                let path = std::sync::Arc::clone(&path);
+                tokio::spawn(async move { replace_key_at(&path).await })
+            })
+            .collect();
+        let mut keys = Vec::new();
+        for task in tasks {
+            keys.push(task.await.unwrap().unwrap());
+        }
+
+        let stored = read_key_at(&path).await.unwrap().unwrap();
+        assert!(
+            keys.iter()
+                .any(|key| key.public_key().key_data() == stored.public_key().key_data())
+        );
+        assert!(
+            !tokio::fs::try_exists(dir.path().join(format!("{ADMIN_KEY_FILE}.new")))
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]

@@ -365,7 +365,7 @@ describe('SchedulesView', () => {
     expect(wrapper.text()).toContain('1/3 missed')
 
     missed = 0
-    wsHandlers['BackupStarted']?.({ hostname: 'web-server-01', schedule_id: 1 })
+    wsHandlers['BackupStarted']?.({ hostname: 'web-server-01', agent_id: 1, schedule_id: 1 })
     await flushPromises()
 
     expect(wrapper.text()).not.toContain('1/3 missed')

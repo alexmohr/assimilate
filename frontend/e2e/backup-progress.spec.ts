@@ -148,6 +148,7 @@ function makeHookOutputLine(
 async function startBackupAndAwaitPlaceholder(page: Page, ws: WebSocketRoute): Promise<void> {
   sendWsMsg(ws, 'BackupStarted', {
     hostname: 'web-server-01',
+    agent_id: 1,
     target_name: REPO_NAME,
     started_at: new Date().toISOString(),
   })
@@ -177,6 +178,7 @@ test.describe('backup progress card', () => {
 
     sendWsMsg(ws!, 'BackupStarted', {
       hostname: 'web-server-01',
+      agent_id: 1,
       target_name: REPO_NAME,
       started_at: new Date().toISOString(),
     })
@@ -192,12 +194,14 @@ test.describe('backup progress card', () => {
 
     sendWsMsg(ws!, 'BackupLog', {
       hostname: 'web-server-01',
+      agent_id: 1,
       schedule_id: SCHEDULE_ID,
       repo_id: REPO_ID,
       line: makeHookOutputLine('pre_backup', 'stdout', 'Quiescing the application'),
     })
     sendWsMsg(ws!, 'BackupLog', {
       hostname: 'web-server-01',
+      agent_id: 1,
       schedule_id: SCHEDULE_ID,
       repo_id: REPO_ID,
       line: makeHookOutputLine('pre_backup', 'stderr', 'disk almost full'),
@@ -213,6 +217,7 @@ test.describe('backup progress card', () => {
   test('progress data updates when BackupLog with archive_progress arrives', async ({ page }) => {
     sendWsMsg(ws!, 'BackupStarted', {
       hostname: 'web-server-01',
+      agent_id: 1,
       target_name: REPO_NAME,
       started_at: new Date().toISOString(),
     })
@@ -220,6 +225,7 @@ test.describe('backup progress card', () => {
 
     sendWsMsg(ws!, 'BackupLog', {
       hostname: 'web-server-01',
+      agent_id: 1,
       schedule_id: SCHEDULE_ID,
       repo_id: REPO_ID,
       line: makeArchiveProgressLine(24_567, 2_147_483_648, '/home/user/documents/report.pdf'),
@@ -234,6 +240,7 @@ test.describe('backup progress card', () => {
   test('estimated remaining appears when reference report exists', async ({ page }) => {
     sendWsMsg(ws!, 'BackupStarted', {
       hostname: 'web-server-01',
+      agent_id: 1,
       target_name: REPO_NAME,
       started_at: new Date().toISOString(),
     })
@@ -245,6 +252,7 @@ test.describe('backup progress card', () => {
     // 2 GB of 4 GB ≈ 50% done → estimated remaining ≈ elapsed (non-zero).
     sendWsMsg(ws!, 'BackupLog', {
       hostname: 'web-server-01',
+      agent_id: 1,
       schedule_id: SCHEDULE_ID,
       repo_id: REPO_ID,
       line: makeArchiveProgressLine(25_000, 2_147_483_648, '/home/user/data.db'),
@@ -257,6 +265,7 @@ test.describe('backup progress card', () => {
   test('card hides when BackupCompleted arrives', async ({ page }) => {
     sendWsMsg(ws!, 'BackupStarted', {
       hostname: 'web-server-01',
+      agent_id: 1,
       target_name: REPO_NAME,
       started_at: new Date().toISOString(),
     })
@@ -267,6 +276,7 @@ test.describe('backup progress card', () => {
     // multi-target schedule from another.
     sendWsMsg(ws!, 'BackupCompleted', {
       hostname: 'web-server-01',
+      agent_id: 1,
       target_name: REPO_NAME,
       report: { schedule_id: SCHEDULE_ID, repo_id: REPO_ID },
     })
@@ -279,6 +289,7 @@ test.describe('backup progress card', () => {
 
     sendWsMsg(ws!, 'BackupLog', {
       hostname: 'web-server-01',
+      agent_id: 1,
       schedule_id: SCHEDULE_ID + 999,
       repo_id: REPO_ID,
       line: makeArchiveProgressLine(99, 1_000, '/other/file'),
@@ -294,6 +305,7 @@ test.describe('backup progress card', () => {
 
     sendWsMsg(ws!, 'BackupLog', {
       hostname: 'web-server-01',
+      agent_id: 1,
       schedule_id: null,
       repo_id: REPO_ID + 999,
       line: makeArchiveProgressLine(99, 1_000, '/other/file'),
@@ -307,6 +319,7 @@ test.describe('backup progress card', () => {
   test('BackupStarted for a different repo does not show card', async ({ page }) => {
     sendWsMsg(ws!, 'BackupStarted', {
       hostname: 'web-server-01',
+      agent_id: 1,
       target_name: 'media-weekly',
       started_at: new Date().toISOString(),
     })
@@ -405,6 +418,7 @@ test.describe('backup progress card — mid-backup page load', () => {
     // Send a BackupLog to reveal the elapsed row.
     sendWsMsg(ws!, 'BackupLog', {
       hostname: 'web-server-01',
+      agent_id: 1,
       schedule_id: SCHEDULE_ID,
       repo_id: REPO_ID,
       line: makeArchiveProgressLine(100, 1_000_000, '/home/user/file.txt'),
@@ -429,6 +443,7 @@ test.describe('backup progress card — mid-backup page load', () => {
     // Arriving BackupStarted can update the badge (e.g. a different hostname).
     sendWsMsg(ws!, 'BackupStarted', {
       hostname: 'web-server-01',
+      agent_id: 1,
       target_name: REPO_NAME,
       archive_name: 'web-server-01-2026-06-21T02:00:00',
       started_at: new Date().toISOString(),
@@ -442,6 +457,7 @@ test.describe('backup progress card — mid-backup page load', () => {
   test('archive name is shown when BackupStarted includes archive_name', async ({ page }) => {
     sendWsMsg(ws!, 'BackupStarted', {
       hostname: 'web-server-01',
+      agent_id: 1,
       target_name: REPO_NAME,
       archive_name: 'web-server-01-2026-06-21T02:00:00',
       started_at: new Date().toISOString(),
@@ -451,6 +467,7 @@ test.describe('backup progress card — mid-backup page load', () => {
     // Send progress so the metrics section renders.
     sendWsMsg(ws!, 'BackupLog', {
       hostname: 'web-server-01',
+      agent_id: 1,
       schedule_id: SCHEDULE_ID,
       repo_id: REPO_ID,
       line: makeArchiveProgressLine(10, 500_000, '/tmp/file'),
@@ -467,6 +484,7 @@ test.describe('backup progress card — mid-backup page load', () => {
   test('current file path wraps instead of being clipped', async ({ page }) => {
     sendWsMsg(ws!, 'BackupLog', {
       hostname: 'web-server-01',
+      agent_id: 1,
       schedule_id: SCHEDULE_ID,
       repo_id: REPO_ID,
       line: makeArchiveProgressLine(
@@ -491,6 +509,7 @@ test.describe('backup progress card — mid-backup page load', () => {
 
     sendWsMsg(ws!, 'BackupLog', {
       hostname: 'web-server-01',
+      agent_id: 1,
       schedule_id: SCHEDULE_ID,
       repo_id: REPO_ID,
       line: makeArchiveProgressLine(12_345, 1_073_741_824, '/var/lib/database/data.db'),
@@ -513,6 +532,7 @@ test.describe('backup progress card — mid-backup page load', () => {
     })
     sendWsMsg(ws!, 'BackupLog', {
       hostname: 'web-server-01',
+      agent_id: 1,
       schedule_id: SCHEDULE_ID,
       repo_id: REPO_ID,
       line: logLine,
@@ -541,6 +561,7 @@ test.describe('backup progress card — mid-backup page load', () => {
 
     sendWsMsg(ws!, 'BackupLog', {
       hostname: 'web-server-01',
+      agent_id: 1,
       schedule_id: SCHEDULE_ID,
       repo_id: REPO_ID,
       line: makeArchiveProgressLine(500, 524_288_000, '/data/file.tar'),
@@ -591,6 +612,7 @@ test.describe('activity log — live backup log', () => {
 
     sendWsMsg(ws!, 'BackupStarted', {
       hostname: 'web-server-01',
+      agent_id: 1,
       target_name: REPO_NAME,
       started_at: new Date().toISOString(),
     })
@@ -607,6 +629,7 @@ test.describe('activity log — live backup log', () => {
     })
     sendWsMsg(ws!, 'BackupLog', {
       hostname: 'web-server-01',
+      agent_id: 1,
       repo_id: REPO_ID,
       schedule_id: null,
       line: warnLine,
@@ -620,12 +643,14 @@ test.describe('activity log — live backup log', () => {
   test('archive_progress lines are not shown in activity live output', async ({ page }) => {
     sendWsMsg(ws!, 'BackupStarted', {
       hostname: 'web-server-01',
+      agent_id: 1,
       target_name: REPO_NAME,
       started_at: new Date().toISOString(),
     })
 
     sendWsMsg(ws!, 'BackupLog', {
       hostname: 'web-server-01',
+      agent_id: 1,
       repo_id: REPO_ID,
       schedule_id: null,
       line: makeArchiveProgressLine(100, 1_000_000, '/home/user/file'),
@@ -639,11 +664,13 @@ test.describe('activity log — live backup log', () => {
   test('script output is shown as text in the activity live output', async ({ page }) => {
     sendWsMsg(ws!, 'BackupStarted', {
       hostname: 'web-server-01',
+      agent_id: 1,
       target_name: REPO_NAME,
       started_at: new Date().toISOString(),
     })
     sendWsMsg(ws!, 'BackupLog', {
       hostname: 'web-server-01',
+      agent_id: 1,
       repo_id: REPO_ID,
       schedule_id: null,
       line: makeHookOutputLine('pre_backup', 'stdout', 'Quiescing the application'),
@@ -659,19 +686,72 @@ test.describe('activity log — live backup log', () => {
   test('live session card disappears when BackupCompleted arrives', async ({ page }) => {
     sendWsMsg(ws!, 'BackupStarted', {
       hostname: 'web-server-01',
+      agent_id: 1,
       target_name: REPO_NAME,
       started_at: new Date().toISOString(),
     })
     sendWsMsg(ws!, 'BackupLog', {
       hostname: 'web-server-01',
+      agent_id: 1,
       repo_id: REPO_ID,
       schedule_id: null,
       line: JSON.stringify({ type: 'log_message', levelname: 'INFO', message: 'starting' }),
     })
     await expect(page.locator('.live-session-card')).toBeVisible({ timeout: 3_000 })
 
-    sendWsMsg(ws!, 'BackupCompleted', { hostname: 'web-server-01', target_name: REPO_NAME })
+    sendWsMsg(ws!, 'BackupCompleted', {
+      hostname: 'web-server-01',
+      agent_id: 1,
+      target_name: REPO_NAME,
+    })
 
     await expect(page.locator('.live-session-card')).not.toBeVisible({ timeout: 3_000 })
+  })
+})
+
+// A hostname is unique only per domain. Two agents reporting the same one
+// from different domains are told apart by the agent id the live events
+// carry, so the progress card names the agent that is actually backing up.
+test.describe('backup progress card with two agents sharing a hostname', () => {
+  let ws: WebSocketRoute | null = null
+
+  test.beforeEach(async ({ page }) => {
+    ws = null
+    const { wsReady } = await connectWs(page, (route) => {
+      ws = route
+    })
+
+    await mockScheduleDetailApis(page)
+    // Registered after the shared mocks, so it answers first.
+    await page.route('**/api/agents', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          { id: 1, hostname: 'web-server-01', display_name: 'Web A', domain: 'a.example' },
+          { id: 2, hostname: 'web-server-01', display_name: 'Web B', domain: 'b.example' },
+        ]),
+      }),
+    )
+    await loginAsAdmin(page)
+    ws = await wsReady
+
+    await page.goto(`/schedules/${SCHEDULE_ID}`)
+    await page.locator('.tabs').waitFor({ timeout: 10_000 })
+  })
+
+  test('names the agent whose id the event carries', async ({ page }) => {
+    sendWsMsg(ws!, 'BackupStarted', {
+      hostname: 'web-server-01',
+      agent_id: 2,
+      target_name: REPO_NAME,
+      schedule_id: SCHEDULE_ID,
+      started_at: new Date().toISOString(),
+    })
+
+    const card = page.locator('.live-log-card')
+    await expect(card).toBeVisible({ timeout: 5_000 })
+    await expect(card).toContainText('Web B')
+    await expect(card).not.toContainText('Web A')
   })
 })

@@ -664,14 +664,19 @@ onMounted(() => {
 
 const { onMessage, status: wsStatus } = useWebSocket()
 onMessage('DataChanged', () => refreshAgent())
-// Known limitation: this and the `RunEvent` handler below match on bare
-// hostname only, because neither payload carries a `domain`/`agent_id`.
-// Two agents sharing a hostname across different domains can therefore
-// cross-contaminate each other's transient `powerPhase` badge here. Low
-// impact and self-healing (see POWER_PHASE_TIMEOUT_MS below) - closing it
-// for real needs `domain`/`agent_id` added to the WS payloads.
+
+/**
+ * Whether a live event is about the agent this page shows. Matched on the
+ * agent's id: a hostname is unique only per domain, so another agent can
+ * share it. Until the agent has loaded nothing matches; the load itself
+ * picks up any backup already running.
+ */
+function isThisAgent(agentId: number): boolean {
+  return agent.value !== null && agent.value.id === agentId
+}
+
 onMessage('AgentConnected', (payload) => {
-  if (payload.hostname !== props.hostname) return
+  if (!isThisAgent(payload.agent_id)) return
   powerPhase.value = null
   refreshAgent()
 })
@@ -706,7 +711,7 @@ watch(powerPhase, (phase) => {
 onUnmounted(() => clearTimeout(powerPhaseTimeout))
 
 onMessage('RunEvent', (payload) => {
-  if (payload.hostname !== props.hostname || payload.target !== 'source') return
+  if (!isThisAgent(payload.agent_id) || payload.target !== 'source') return
   powerPhase.value = agentPowerPhase(payload.event_type)
 })
 
@@ -742,7 +747,7 @@ const liveBackups = computed<LiveBackup[]>(() =>
 )
 
 onMessage('BackupStarted', (payload) => {
-  if (payload.hostname !== props.hostname) return
+  if (!isThisAgent(payload.agent_id)) return
   if (activeBackups.value.some((b) => b.targetName === payload.target_name)) return
   activeBackups.value = [
     ...activeBackups.value,
@@ -758,23 +763,23 @@ onMessage('BackupStarted', (payload) => {
 })
 
 onMessage('BackupCompleted', (payload) => {
-  dropActiveBackup(payload.hostname, payload.target_name)
+  dropActiveBackup(payload.agent_id, payload.target_name)
   refreshAgent()
 })
 
 // A backup that was cancelled, or lost with an agent that restarted, never
 // completes - this is the only event that ends its progress card.
 onMessage('BackupStopped', (payload) => {
-  dropActiveBackup(payload.hostname, payload.target_name)
+  dropActiveBackup(payload.agent_id, payload.target_name)
 })
 
-function dropActiveBackup(hostname: string, targetName: string): void {
-  if (hostname !== props.hostname) return
+function dropActiveBackup(agentId: number, targetName: string): void {
+  if (!isThisAgent(agentId)) return
   activeBackups.value = activeBackups.value.filter((b) => b.targetName !== targetName)
 }
 
 onMessage('BackupLog', (payload) => {
-  if (payload.hostname !== props.hostname) return
+  if (!isThisAgent(payload.agent_id)) return
   const targetName = repos.value.find((r) => r.id === payload.repo_id)?.name
   if (!targetName) return
   const backup = activeBackups.value.find((b) => b.targetName === targetName)

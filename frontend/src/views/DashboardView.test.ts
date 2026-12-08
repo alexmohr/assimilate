@@ -348,6 +348,7 @@ describe('DashboardView success ring', () => {
       report_id: 11,
       status: 'running',
       hostname: 'web-server-01',
+      agent_id: 5,
       schedule_id: 7,
       schedule_name: 'daily-web',
       repo_id: 3,
@@ -511,6 +512,7 @@ describe('DashboardView success ring', () => {
 
     wsHandlers['BackupLog']({
       hostname: 'web-server-01',
+      agent_id: 5,
       repo_id: 3,
       schedule_id: 7,
       line: JSON.stringify({
@@ -535,6 +537,7 @@ describe('DashboardView success ring', () => {
 
     wsHandlers['BackupLog']({
       hostname: 'web-server-01',
+      agent_id: 5,
       repo_id: 3,
       schedule_id: 7,
       line: JSON.stringify({
@@ -552,6 +555,32 @@ describe('DashboardView success ring', () => {
     expect(path.find('.active-backup-progress-file').text()).toBe('clip.mp4')
   })
 
+  // A hostname is unique only per domain: progress from another agent that
+  // reports the same hostname into the same repo is not this backup's.
+  it('ignores progress from another agent that shares the backup host name', async () => {
+    vi.mocked(apiClient.get).mockImplementation(dashboardWithBackups())
+    const wrapper = await renderDashboard()
+
+    wsHandlers['BackupLog']({
+      hostname: 'web-server-01',
+      agent_id: 6,
+      repo_id: 3,
+      schedule_id: 7,
+      line: JSON.stringify({ type: 'archive_progress', nfiles: 1, original_size: 1, path: 'a' }),
+    })
+    wsHandlers['BackupStopped']({
+      hostname: 'web-server-01',
+      agent_id: 6,
+      target_name: 'server-daily',
+      repo_id: 3,
+      schedule_id: null,
+    })
+    await flushPromises()
+
+    expect(wrapper.find('.active-backup-item').exists()).toBe(true)
+    expect(wrapper.find('.active-backup-progress-pending').exists()).toBe(true)
+  })
+
   it('reserves the progress line with a waiting note until the first report arrives', async () => {
     vi.mocked(apiClient.get).mockImplementation(dashboardWithBackups())
     const wrapper = await renderDashboard()
@@ -560,6 +589,7 @@ describe('DashboardView success ring', () => {
 
     wsHandlers['BackupLog']({
       hostname: 'web-server-01',
+      agent_id: 5,
       repo_id: 3,
       schedule_id: 7,
       line: JSON.stringify({ type: 'archive_progress', nfiles: 1, original_size: 1, path: 'a' }),
@@ -577,11 +607,13 @@ describe('DashboardView success ring', () => {
           mockOverviewData([
             runningOperation({
               hostname: 'late-host',
+              agent_id: 6,
               schedule_name: 'late',
               started_at: '2026-06-01T10:05:00Z',
             }),
             runningOperation({
               hostname: 'early-host',
+              agent_id: 7,
               schedule_name: 'early',
               started_at: '2026-06-01T10:00:00Z',
             }),
@@ -666,6 +698,7 @@ describe('DashboardView success ring', () => {
 
     wsHandlers['BackupStopped']({
       hostname: 'web-server-01',
+      agent_id: 5,
       target_name: 'server-daily',
       repo_id: 1,
       schedule_id: null,
@@ -681,6 +714,7 @@ describe('DashboardView success ring', () => {
 
     wsHandlers['BackupLog']({
       hostname: 'web-server-01',
+      agent_id: 5,
       repo_id: 999,
       schedule_id: 7,
       line: JSON.stringify({
@@ -893,7 +927,12 @@ describe('DashboardView success ring', () => {
     vi.advanceTimersByTime(1000)
 
     // Trigger BackupCompleted to clear activeBackups (covers lines 116-117)
-    wsHandlers['BackupCompleted']({ hostname: 'web-server-01', target_name: 'server-daily' })
+    wsHandlers['BackupCompleted']({
+      hostname: 'web-server-01',
+      agent_id: 5,
+      agent_id: 5,
+      target_name: 'server-daily',
+    })
     await flushPromises()
 
     expect(clearIntervalSpy).toHaveBeenCalled()

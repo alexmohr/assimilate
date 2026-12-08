@@ -2631,6 +2631,10 @@ pub struct DashboardOperationResponse {
     /// Hostname of the machine.
     pub hostname: String,
     #[ts(type = "number")]
+    /// Identifier of the agent running the operation. A hostname is unique
+    /// only per domain, so this is what matches the agent's live events.
+    pub agent_id: i64,
+    #[ts(type = "number")]
     /// Identifier of the associated schedule.
     pub schedule_id: i64,
     /// Name of the schedule.

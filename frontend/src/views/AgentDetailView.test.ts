@@ -494,6 +494,7 @@ describe('AgentDetailView — backup progress', () => {
   async function startBackupOnHost(
     archiveName: string | null = null,
     eventHostname: string = 'test-host',
+    eventAgentId: number = 1,
   ) {
     setupApi([], [{ id: 10, name: 'server-daily' }])
     const wrapper = renderWithPlugins(AgentDetailView, {
@@ -504,6 +505,7 @@ describe('AgentDetailView — backup progress', () => {
 
     wsHandlers['BackupStarted']?.({
       hostname: eventHostname,
+      agent_id: eventAgentId,
       target_name: 'server-daily',
       archive_name: archiveName,
       schedule_id: 1,
@@ -530,9 +532,32 @@ describe('AgentDetailView — backup progress', () => {
   })
 
   it('BackupStarted for a different host does not show a progress card', async () => {
-    const wrapper = await startBackupOnHost(null, 'other-host')
+    const wrapper = await startBackupOnHost(null, 'other-host', 2)
 
     expect(wrapper.find('.live-log-card').exists()).toBe(false)
+  })
+
+  // A hostname is unique only per domain: another agent can report this
+  // page's hostname, and its backups are not this agent's.
+  it('BackupStarted for another agent sharing this hostname does not show a progress card', async () => {
+    const wrapper = await startBackupOnHost(null, 'test-host', 2)
+
+    expect(wrapper.find('.live-log-card').exists()).toBe(false)
+  })
+
+  it('BackupStopped for another agent sharing this hostname leaves the progress card alone', async () => {
+    const wrapper = await startBackupOnHost()
+
+    wsHandlers['BackupStopped']?.({
+      hostname: 'test-host',
+      agent_id: 2,
+      target_name: 'server-daily',
+      repo_id: 10,
+      schedule_id: null,
+    })
+    await nextTick()
+
+    expect(wrapper.find('.live-log-card').exists()).toBe(true)
   })
 
   // Regression test: a page reload reconnects the WS, and the server replays
@@ -552,6 +577,7 @@ describe('AgentDetailView — backup progress', () => {
     const tenMinutesAgo = new Date(Date.now() - 10 * 60_000).toISOString()
     wsHandlers['BackupStarted']?.({
       hostname: 'test-host',
+      agent_id: 1,
       target_name: 'server-daily',
       archive_name: null,
       schedule_id: 1,
@@ -560,6 +586,7 @@ describe('AgentDetailView — backup progress', () => {
     // The card shows "Waiting for progress..." until progress data arrives.
     wsHandlers['BackupLog']?.({
       hostname: 'test-host',
+      agent_id: 1,
       schedule_id: 1,
       repo_id: 10,
       line: JSON.stringify({ type: 'archive_progress', nfiles: 1, original_size: 1, path: 'x' }),
@@ -580,6 +607,7 @@ describe('AgentDetailView — backup progress', () => {
 
     wsHandlers['BackupCompleted']?.({
       hostname: 'test-host',
+      agent_id: 1,
       target_name: 'server-daily',
       report: { id: 1 },
     })
@@ -594,6 +622,7 @@ describe('AgentDetailView — backup progress', () => {
 
     wsHandlers['BackupStopped']?.({
       hostname: 'test-host',
+      agent_id: 1,
       target_name: 'server-daily',
       repo_id: 10,
       schedule_id: null,
@@ -608,6 +637,7 @@ describe('AgentDetailView — backup progress', () => {
 
     wsHandlers['BackupStopped']?.({
       hostname: 'other-host',
+      agent_id: 2,
       target_name: 'server-daily',
       repo_id: 10,
       schedule_id: null,
@@ -622,6 +652,7 @@ describe('AgentDetailView — backup progress', () => {
 
     wsHandlers['BackupLog']?.({
       hostname: 'test-host',
+      agent_id: 1,
       schedule_id: 1,
       repo_id: 10,
       line: JSON.stringify({
@@ -710,6 +741,7 @@ describe('AgentDetailView — power phase badge', () => {
       message: 'Sent Wake-on-LAN packet to 3C:97:0E:2B:9A:44',
       occurred_at: '2026-06-01T03:00:00Z',
       hostname: 'test-host',
+      agent_id: 1,
     })
     await nextTick()
 
@@ -726,6 +758,7 @@ describe('AgentDetailView — power phase badge', () => {
       message: 'Sent Wake-on-LAN packet',
       occurred_at: '2026-06-01T03:00:00Z',
       hostname: 'other-host',
+      agent_id: 2,
     })
     await nextTick()
 
@@ -742,6 +775,7 @@ describe('AgentDetailView — power phase badge', () => {
       message: 'Sent Wake-on-LAN packet',
       occurred_at: '2026-06-01T03:00:00Z',
       hostname: 'test-host',
+      agent_id: 1,
     })
     await nextTick()
 
@@ -758,11 +792,12 @@ describe('AgentDetailView — power phase badge', () => {
       message: 'Sent Wake-on-LAN packet',
       occurred_at: '2026-06-01T03:00:00Z',
       hostname: 'test-host',
+      agent_id: 1,
     })
     await nextTick()
     expect(wrapper.find('.badge--info').exists()).toBe(true)
 
-    wsHandlers['AgentConnected']?.({ hostname: 'test-host' })
+    wsHandlers['AgentConnected']?.({ hostname: 'test-host', agent_id: 1 })
     await nextTick()
 
     expect(wrapper.find('.badge--info').exists()).toBe(false)
@@ -770,12 +805,6 @@ describe('AgentDetailView — power phase badge', () => {
 
   // An unrelated agent connecting elsewhere while this page is open must not
   // clear a phase that belongs to the agent actually shown on this page.
-  // Note: this only covers the different-hostname case. `AgentConnected`
-  // carries no `domain`, so two agents sharing the same hostname across
-  // different domains can still cross-contaminate each other's phase here -
-  // a known, low-impact limitation (self-heals via the safety-net timeout
-  // below) that would need `domain`/`agent_id` added to the WS payload to
-  // close, not something this test can exercise as written.
   it('does not clear the phase when a different agent connects', async () => {
     const wrapper = await mountAgent()
 
@@ -786,14 +815,49 @@ describe('AgentDetailView — power phase badge', () => {
       message: 'Sent Wake-on-LAN packet',
       occurred_at: '2026-06-01T03:00:00Z',
       hostname: 'test-host',
+      agent_id: 1,
     })
     await nextTick()
     expect(wrapper.find('.badge--info').exists()).toBe(true)
 
-    wsHandlers['AgentConnected']?.({ hostname: 'some-other-host' })
+    wsHandlers['AgentConnected']?.({ hostname: 'some-other-host', agent_id: 2 })
     await nextTick()
 
     expect(wrapper.find('.badge--info').exists()).toBe(true)
+  })
+
+  // Two agents can share a hostname from different domains; the events carry
+  // the agent's id, so the other one's connect and RunEvent leave this
+  // page's phase alone.
+  it('ignores another agent that shares this hostname', async () => {
+    const wrapper = await mountAgent()
+
+    wsHandlers['RunEvent']?.({
+      run_id: 'run-2',
+      target: 'source',
+      event_type: 'wake_sent',
+      message: 'Sent Wake-on-LAN packet',
+      occurred_at: '2026-06-01T03:00:00Z',
+      hostname: 'test-host',
+      agent_id: 2,
+    })
+    await nextTick()
+    expect(wrapper.text()).not.toContain('Waking host...')
+
+    wsHandlers['RunEvent']?.({
+      run_id: 'run-1',
+      target: 'source',
+      event_type: 'wake_sent',
+      message: 'Sent Wake-on-LAN packet',
+      occurred_at: '2026-06-01T03:00:00Z',
+      hostname: 'test-host',
+      agent_id: 1,
+    })
+    await nextTick()
+    wsHandlers['AgentConnected']?.({ hostname: 'test-host', agent_id: 2 })
+    await nextTick()
+
+    expect(wrapper.find('.badge--info').text()).toContain('Waking host...')
   })
 
   // If the SSH command behind a shutdown/agent-stop attempt fails partway,
@@ -812,6 +876,7 @@ describe('AgentDetailView — power phase badge', () => {
         message: 'Shutting down host',
         occurred_at: '2026-06-01T03:00:00Z',
         hostname: 'test-host',
+        agent_id: 1,
       })
       await nextTick()
       expect(wrapper.text()).toContain('Shutting down...')
@@ -2237,7 +2302,7 @@ describe('AgentDetailView - adoption, restart and live updates', () => {
   // changed what it is showing rather than waiting for a navigation.
   it.each([
     ['DataChanged', {}],
-    ['AgentConnected', { hostname: 'test-host' }],
+    ['AgentConnected', { hostname: 'test-host', agent_id: 1 }],
     ['AgentDisconnected', {}],
   ])('refetches on %s', async (event, payload) => {
     await render()

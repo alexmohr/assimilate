@@ -328,6 +328,7 @@ where
 
     state.ui_broadcast.send(ServerToUi::AgentConnected {
         hostname: hostname.clone(),
+        agent_id,
     });
 
     send_reconnect_catchup(&state, &mut ws_sink, &hostname, agent_id, instance_id).await;
@@ -396,6 +397,7 @@ async fn end_session(
     }
     state.ui_broadcast.send(ServerToUi::AgentDisconnected {
         hostname: hostname.to_owned(),
+        agent_id,
     });
     tracing::info!(hostname = %hostname, "agent disconnected");
 }

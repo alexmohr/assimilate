@@ -318,6 +318,7 @@ fn dashboard_running_operations(
                 report_id,
                 status: FindingStatus::Running,
                 hostname: target.hostname.clone(),
+                agent_id: target.agent_id,
                 schedule_id: target.schedule_id,
                 schedule_name: target.schedule_name.clone().unwrap_or_default(),
                 repo_id: target.repo_id,

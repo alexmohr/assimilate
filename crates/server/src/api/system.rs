@@ -759,6 +759,7 @@ mod tests {
             .ui_broadcast
             .set_active_backup(crate::ws::ui_broadcast::ActiveBackupSnapshot {
                 hostname: "reset-host".to_owned(),
+                agent_id: agent.id,
                 target_name: "reset-repo".to_owned(),
                 archive_name: None,
                 schedule_id: None,

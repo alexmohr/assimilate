@@ -907,9 +907,9 @@ onMessage('BackupStarted', (payload) => {
     !(repo.value != null && payload.target_name === repo.value.name)
   )
     return
-  const agent = agents.value.find((a) => a.hostname === payload.hostname)
+  const agent = agents.value.find((a) => a.id === payload.agent_id)
   backupRunning.value = true
-  backupAgentId.value = agent?.id ?? null
+  backupAgentId.value = payload.agent_id
   backupHostname.value = agent?.display_name ?? payload.hostname
   backupArchiveName.value = payload.archive_name ?? null
   archiveProgress.value = null

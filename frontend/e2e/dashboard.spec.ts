@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import type { WebSocketRoute } from '@playwright/test'
-import { expect, loginAsAdmin, mockRunningBackupOperation, test } from './fixtures'
+import { expect, loginAsAdmin, mockRunningBackupOperation, seededAgentId, test } from './fixtures'
 
 test.describe('Dashboard — Backups In Progress panel', () => {
   test('shows the running backup with its schedule name and a running-for timer', async ({
@@ -97,11 +97,13 @@ test.describe('Dashboard — Backups In Progress panel', () => {
     const ws = sockets[sockets.length - 1]
 
     const path = 'srv/data/photos/2026/img_0001.jpg'
+    const agentId = await seededAgentId(page, 'web-server-01')
     ws.send(
       JSON.stringify({
         type: 'BackupLog',
         payload: {
           hostname: 'web-server-01',
+          agent_id: agentId,
           repo_id: 1,
           schedule_id: 1,
           line: JSON.stringify({

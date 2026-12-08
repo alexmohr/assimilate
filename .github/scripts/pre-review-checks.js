@@ -11,7 +11,7 @@
 //    current commit, and exits immediately if either is set - a known-bad
 //    signal that already exists needs no further waiting.
 // 2. Otherwise, waits for every *other* check run on the commit to reach a
-//    conclusion (lib/wait-for-check.js), up to two hours, and decides from
+//    conclusion (lib/wait-for-check.js), up to four hours, and decides from
 //    the actual results - not a fixed list of named checks, so any new
 //    pre-flight stage added to the pipeline later is covered automatically
 //    with no change needed here. Nothing is ever triggered from this
@@ -29,6 +29,11 @@
 
 const syncLabels = require("./sync-pr-labels");
 const { waitForAllChecks } = require("./lib/wait-for-check");
+
+// How long to wait for the other checks. Hosted macOS runners are often
+// short, and a macOS job can sit queued for over an hour before it starts;
+// the review job's timeout-minutes in claude-review.yml stays above this.
+const CHECKS_WAIT_MS = 4 * 60 * 60 * 1000;
 
 // Excluded from the "wait for everything" gate below because waiting on
 // them would either deadlock or be circular:
@@ -112,6 +117,7 @@ module.exports = async ({ github, context, core, prNumber, headSha, force }) => 
     repo,
     ref: headSha,
     excludeNames: SELF_CHECK_NAMES,
+    timeoutMs: CHECKS_WAIT_MS,
   });
 
   if (!result.completed) {

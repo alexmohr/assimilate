@@ -814,24 +814,21 @@ exit 0
 
         handle_agent_message(&msg, &agent.hostname, agent.id, &state).await;
 
-        timeout(Duration::from_secs(5), async {
-            loop {
-                let archive_2 = crate::archive_index::get_index_status(&pool, repo.id, "archive-2")
-                    .await
-                    .expect("archive-2 status query");
-                if matches!(archive_2, Some(shared::types::IndexStatus::Done)) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .expect("timed out waiting for archive indexing");
-
+        // Indexing runs as a tracked background task: the post-backup task
+        // claims its guard before `handle_agent_message` returns, and the
+        // indexing job it spawns claims its own before that task ends. Once
+        // the tracker is idle the job has therefore finished, so one read of
+        // the status is enough. Polling instead made whether the loop's sleep
+        // ran depend on timing, which the coverage-diff check reports as lost
+        // coverage on unrelated PRs.
         state
             .background_task_tracker
             .assert_idle(Duration::from_secs(5))
             .await;
+        let archive_2 = crate::archive_index::get_index_status(&pool, repo.id, "archive-2")
+            .await
+            .expect("archive-2 status query");
+        assert_eq!(archive_2, Some(shared::types::IndexStatus::Done));
     }
 
     /// Create a test agent+repo+schedule triple linked via `schedule_targets`.

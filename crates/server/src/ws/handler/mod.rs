@@ -50,8 +50,6 @@ mod notify;
 mod quota;
 mod replies;
 mod run_event;
-#[cfg(test)]
-mod schedule_trust_tests;
 
 pub(crate) use connection::verify_agent_token;
 
@@ -109,52 +107,6 @@ pub(crate) async fn validate_agent_repo(
         tracing::error!(error = %e, "failed to insert security_violation system event");
     }
     false
-}
-
-/// The schedule an agent's report about `repo_id` names, kept only if that
-/// schedule runs on this agent and writes into this repository; anything else
-/// is dropped to `None`, as if the run had no schedule. Reports, notifications,
-/// catch-ups and quota enforcement all key off this id, so an agent must not be
-/// able to point it at someone else's schedule.
-///
-/// Not a security event on its own: a schedule retargeted or deleted while
-/// its run was in flight lands here too.
-pub(crate) async fn resolve_agent_schedule(
-    pool: &PgPool,
-    agent_id: i64,
-    repo_id: i64,
-    schedule_id: Option<i64>,
-    hostname: &str,
-    msg_type: &str,
-) -> Option<i64> {
-    let schedule_id = schedule_id?;
-    match db::schedule_runs_agent_on_repo(pool, schedule_id, agent_id, repo_id).await {
-        Ok(true) => Some(schedule_id),
-        Ok(false) => {
-            tracing::warn!(
-                security = true,
-                hostname = %hostname,
-                agent_id,
-                repo_id,
-                schedule_id,
-                msg_type = %msg_type,
-                "agent named a schedule that does not run it on this repo; ignoring the schedule"
-            );
-            None
-        }
-        Err(e) => {
-            tracing::error!(
-                hostname = %hostname,
-                agent_id,
-                repo_id,
-                schedule_id,
-                msg_type = %msg_type,
-                error = %e,
-                "failed to check the schedule an agent reported; ignoring the schedule"
-            );
-            None
-        }
-    }
 }
 
 async fn handle_agent_message(text: &str, hostname: &str, agent_id: i64, state: &AppState) {

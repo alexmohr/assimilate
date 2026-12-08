@@ -25,45 +25,26 @@ async fn holds(pool: &sqlx::PgPool) -> Vec<PowerHoldRow> {
 /// SSH address that refuses at once - so a teardown shows up as the attempt
 /// on the run's timeline.
 async fn shutdown_agent(pool: &sqlx::PgPool) -> AgentRow {
-    crate::test_support::update_agent_power(
+    agent_with_power(
         pool,
-        test_agent(pool).await.id,
-        crate::test_support::AgentPowerPatch {
-            wake: crate::db::machines::MachinePowerPatch {
-                wake_enabled: true,
-                wake_mac_address: Some("3C:97:0E:2B:9A:44"),
-                wake_broadcast_address: None,
-                wake_timeout_seconds: 180,
-                shutdown_after_backup: true,
-            },
-            process: crate::db::AgentProcessPatch {
-                start_agent_enabled: false,
-                stop_agent_after_backup: false,
-                ssh_host: Some(UNREACHABLE_HOST),
-                ssh_port: UNREACHABLE_PORT,
-                agent_service_name: "assimilate-agent",
-            },
+        Wake {
+            enabled: true,
+            mac: Some("3C:97:0E:2B:9A:44"),
+            timeout: 180,
+            shutdown: true,
+        },
+        Process {
+            start: false,
+            stop: false,
+            over_ssh: true,
         },
     )
     .await
-    .unwrap()
 }
 
 /// A repository on a host that is shut down after a backup.
 async fn shutdown_repo(pool: &sqlx::PgPool) -> RepoRow {
-    set_repo_host_power(
-        pool,
-        test_repo(pool).await,
-        crate::test_support::RepoPowerPatch {
-            wake_enabled: true,
-            wake_mac_address: Some("9C:B6:D0:1A:44:7F"),
-            wake_broadcast_address: None,
-            wake_timeout_seconds: 180,
-            shutdown_after_backup: true,
-        },
-    )
-    .await
-    .unwrap()
+    with_repo_wake(pool, test_repo(pool).await, "9C:B6:D0:1A:44:7F", 180, true).await
 }
 
 /// Leaves behind what a server that died mid-run would: `holds` taken on a

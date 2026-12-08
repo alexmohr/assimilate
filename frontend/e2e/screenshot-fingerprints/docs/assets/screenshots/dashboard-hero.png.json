@@ -1,5 +1,5 @@
 {
   "test": "dashboard",
   "pages": ["frontend/src/views/DashboardView.vue"],
-  "fingerprint": "af13cbc9e91360c11e889f6649df9b73d28c8a18ac7827c4f5b28a15eefbe219"
+  "fingerprint": "44e5f2c5d6bcfffb177c01e9da38a236c04dde188a97e698be9c987c7e3c0ebe"
 }

@@ -1,5 +1,5 @@
 {
   "test": "settings pages",
   "pages": ["frontend/src/views/SystemView.vue"],
-  "fingerprint": "b0020604c3dc3187e4e3a2db253ea13e4815ea88ac3bdc5ea878b353b6c0cae7"
+  "fingerprint": "29f3c166ad8c98d04720e9294669bad21e8a5d598394ee47a868f68b9de6fd8b"
 }

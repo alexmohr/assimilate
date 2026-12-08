@@ -1497,12 +1497,14 @@ pub async fn storage_trends_by_repo(
         .into_iter()
         .filter(|row| repos.allows(row.repo_id))
         .map(|row| StorageTrendByRepoEntryResponse {
-            date: row.date.to_string(),
             repo_id: row.repo_id,
             repo_name: row.repo_name,
-            original_size: row.original_size,
-            compressed_size: row.compressed_size,
-            deduplicated_size: row.deduplicated_size,
+            entry: StorageTrendEntryResponse {
+                date: row.date.to_string(),
+                original_size: row.original_size,
+                compressed_size: row.compressed_size,
+                deduplicated_size: row.deduplicated_size,
+            },
         })
         .collect();
     Ok(Json(entries))

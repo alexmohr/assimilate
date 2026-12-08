@@ -15,6 +15,7 @@ use shared::{
     crypto::encrypt_passphrase,
     hooks::{HookCommand, MAX_HOOK_COMMAND_TIMEOUT_SECONDS},
     provider::HostProvider,
+    responses::{ScheduleBackupPolicy, ScheduleCaptureOptions},
     time::Timestamp,
     types::ScheduleFilesMode,
 };
@@ -199,19 +200,18 @@ async fn build_schedule_export(
     let backup_sources = db::list_backup_sources_for_schedule(pool, sched.id).await?;
     let targets = build_schedule_targets_export(pool, sched.id, agent_id_to_hostname).await?;
 
-    let pre_backup_commands = sched.pre_backup_commands.0.clone();
-    let post_backup_commands = sched.post_backup_commands.0.clone();
-
     Ok(ScheduleExport {
         name: sched.name.clone(),
         schedule_type: sched.schedule_type,
         cron_expression: sched.cron_expression.clone(),
         enabled: sched.enabled,
         canary_enabled: sched.canary_enabled,
-        vm_snapshot_enabled: sched.vm_snapshot_enabled,
-        database_backup_enabled: sched.database_backup_enabled,
-        fs_snapshot: sched.fs_snapshot,
-        lvm_snapshot_percent: sched.lvm_snapshot_percent,
+        capture: ScheduleCaptureOptions {
+            vm_snapshot_enabled: sched.vm_snapshot_enabled,
+            database_backup_enabled: sched.database_backup_enabled,
+            fs_snapshot: sched.fs_snapshot,
+            lvm_snapshot_percent: sched.lvm_snapshot_percent,
+        },
         files_mode: Some(sched.files_mode),
         run_host_commands: sched.run_host_commands,
         execution_mode: sched.execution_mode,
@@ -219,16 +219,18 @@ async fn build_schedule_export(
         exclude_patterns_raw: sched.exclude_patterns_raw.clone(),
         include_patterns_raw: sched.include_patterns_raw.clone(),
         file_change_patterns_raw: sched.file_change_patterns_raw.clone(),
-        ignore_global_excludes: sched.ignore_global_excludes,
-        keep_hourly: sched.keep_hourly,
-        keep_daily: sched.keep_daily,
-        keep_weekly: sched.keep_weekly,
-        keep_monthly: sched.keep_monthly,
-        keep_yearly: sched.keep_yearly,
-        compact_enabled: sched.compact_enabled,
-        rate_limit_kbps: sched.rate_limit_kbps,
-        pre_backup_commands,
-        post_backup_commands,
+        policy: ScheduleBackupPolicy {
+            ignore_global_excludes: sched.ignore_global_excludes,
+            keep_hourly: sched.keep_hourly,
+            keep_daily: sched.keep_daily,
+            keep_weekly: sched.keep_weekly,
+            keep_monthly: sched.keep_monthly,
+            keep_yearly: sched.keep_yearly,
+            compact_enabled: sched.compact_enabled,
+            rate_limit_kbps: sched.rate_limit_kbps,
+            pre_backup_commands: sched.pre_backup_commands.0.clone(),
+            post_backup_commands: sched.post_backup_commands.0.clone(),
+        },
         hook_timeout_seconds: sched.hook_timeout_seconds,
         missed_backup_threshold: sched.missed_backup_threshold,
         wake_override: sched.wake_override,
@@ -554,23 +556,18 @@ async fn import_host(
         clamp_hook_command_timeouts(&host.default_pre_backup_commands);
     let default_post_backup_commands =
         clamp_hook_command_timeouts(&host.default_post_backup_commands);
+    let defaults = db::AgentDefaults {
+        display_name: host.display_name.as_deref(),
+        domain: host.domain.as_deref(),
+        default_backup_paths: &host.default_backup_paths,
+        default_exclude_patterns: &host.default_exclude_patterns,
+        default_include_patterns: &host.default_include_patterns,
+        default_pre_backup_commands: &default_pre_backup_commands,
+        default_post_backup_commands: &default_post_backup_commands,
+        default_file_change_patterns_raw: &host.default_file_change_patterns_raw,
+    };
     if let Some(&existing_id) = hostname_to_id.get(&key) {
-        db::update_agent(
-            pool,
-            existing_id,
-            &host.hostname,
-            db::AgentDefaults {
-                display_name: host.display_name.as_deref(),
-                domain: host.domain.as_deref(),
-                default_backup_paths: &host.default_backup_paths,
-                default_exclude_patterns: &host.default_exclude_patterns,
-                default_include_patterns: &host.default_include_patterns,
-                default_pre_backup_commands: &default_pre_backup_commands,
-                default_post_backup_commands: &default_post_backup_commands,
-                default_file_change_patterns_raw: &host.default_file_change_patterns_raw,
-            },
-        )
-        .await?;
+        db::update_agent(pool, existing_id, &host.hostname, defaults).await?;
 
         let existing_patterns = db::patterns::list_patterns_for_agent(pool, existing_id).await?;
         let existing_set: HashSet<&str> = existing_patterns
@@ -585,22 +582,9 @@ async fn import_host(
 
         result.hosts_updated = result.hosts_updated.saturating_add(1);
     } else {
-        let agent = db::insert_agent_with_paths(
-            pool,
-            &host.hostname,
-            IMPORTED_TOKEN_HASH,
-            db::AgentDefaults {
-                display_name: host.display_name.as_deref(),
-                domain: host.domain.as_deref(),
-                default_backup_paths: &host.default_backup_paths,
-                default_exclude_patterns: &host.default_exclude_patterns,
-                default_include_patterns: &host.default_include_patterns,
-                default_pre_backup_commands: &default_pre_backup_commands,
-                default_post_backup_commands: &default_post_backup_commands,
-                default_file_change_patterns_raw: &host.default_file_change_patterns_raw,
-            },
-        )
-        .await?;
+        let agent =
+            db::insert_agent_with_paths(pool, &host.hostname, IMPORTED_TOKEN_HASH, defaults)
+                .await?;
         for pattern in &host.hostname_patterns {
             db::patterns::add_hostname_pattern(pool, agent.id, pattern).await?;
         }
@@ -663,8 +647,8 @@ fn files_mode_of_older_export(sched: &ScheduleExport) -> ScheduleFilesMode {
         || set(&sched.exclude_patterns_raw)
         || set(&sched.include_patterns_raw)
         || set(&sched.file_change_patterns_raw)
-        || !sched.pre_backup_commands.is_empty()
-        || !sched.post_backup_commands.is_empty();
+        || !sched.policy.pre_backup_commands.is_empty()
+        || !sched.policy.post_backup_commands.is_empty();
     let a_target_sets_files = sched.targets.iter().any(|target| {
         !target.backup_sources.is_empty()
             || set(&target.exclude_patterns)
@@ -710,8 +694,8 @@ async fn import_schedule(
 
     let target_ids = resolve_schedule_target_agent_ids(pool, sched, hostname_to_id, result).await?;
 
-    let pre_backup_commands = clamp_hook_command_timeouts(&sched.pre_backup_commands);
-    let post_backup_commands = clamp_hook_command_timeouts(&sched.post_backup_commands);
+    let pre_backup_commands = clamp_hook_command_timeouts(&sched.policy.pre_backup_commands);
+    let post_backup_commands = clamp_hook_command_timeouts(&sched.policy.post_backup_commands);
 
     let params = ScheduleParams {
         wake_override: sched.wake_override,
@@ -720,12 +704,12 @@ async fn import_schedule(
         cron_expression: &sched.cron_expression,
         enabled: sched.enabled,
         canary_enabled: sched.canary_enabled,
-        vm_snapshot_enabled: sched.vm_snapshot_enabled,
-        database_backup_enabled: sched.database_backup_enabled,
-        fs_snapshot: sched.fs_snapshot,
+        vm_snapshot_enabled: sched.capture.vm_snapshot_enabled,
+        database_backup_enabled: sched.capture.database_backup_enabled,
+        fs_snapshot: sched.capture.fs_snapshot,
         // Clamped like the hook timeouts below: an uploaded export is
         // untrusted input, and the column refuses a size out of range.
-        lvm_snapshot_percent: sched.lvm_snapshot_percent.clamp(1, 100),
+        lvm_snapshot_percent: sched.capture.lvm_snapshot_percent.clamp(1, 100),
         files_mode: sched
             .files_mode
             .unwrap_or_else(|| files_mode_of_older_export(sched)),
@@ -733,14 +717,14 @@ async fn import_schedule(
         exclude_patterns_raw: &sched.exclude_patterns_raw,
         include_patterns_raw: &sched.include_patterns_raw,
         file_change_patterns_raw: &sched.file_change_patterns_raw,
-        ignore_global_excludes: sched.ignore_global_excludes,
-        keep_hourly: sched.keep_hourly,
-        keep_daily: sched.keep_daily,
-        keep_weekly: sched.keep_weekly,
-        keep_monthly: sched.keep_monthly,
-        keep_yearly: sched.keep_yearly,
-        compact_enabled: sched.compact_enabled,
-        rate_limit_kbps: sched.rate_limit_kbps,
+        ignore_global_excludes: sched.policy.ignore_global_excludes,
+        keep_hourly: sched.policy.keep_hourly,
+        keep_daily: sched.policy.keep_daily,
+        keep_weekly: sched.policy.keep_weekly,
+        keep_monthly: sched.policy.keep_monthly,
+        keep_yearly: sched.policy.keep_yearly,
+        compact_enabled: sched.policy.compact_enabled,
+        rate_limit_kbps: sched.policy.rate_limit_kbps,
         pre_backup_commands: &pre_backup_commands,
         post_backup_commands: &post_backup_commands,
         // Clamped, not just passed through: an uploaded export is untrusted
@@ -1069,8 +1053,8 @@ mod tests {
             |s| s.exclude_patterns_raw = "*.tmp".to_owned(),
             |s| s.include_patterns_raw = "/srv/keep".to_owned(),
             |s| s.file_change_patterns_raw = "/srv/** ignore".to_owned(),
-            |s| s.pre_backup_commands = vec![HookCommand::new("sync")],
-            |s| s.post_backup_commands = vec![HookCommand::new("sync")],
+            |s| s.policy.pre_backup_commands = vec![HookCommand::new("sync")],
+            |s| s.policy.post_backup_commands = vec![HookCommand::new("sync")],
         ];
         for set in own_fields {
             let mut sched = export_with_targets(vec![]);
@@ -1111,10 +1095,12 @@ mod tests {
             cron_expression: "0 2 * * *".to_owned(),
             enabled: true,
             canary_enabled: true,
-            vm_snapshot_enabled: false,
-            database_backup_enabled: false,
-            fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-            lvm_snapshot_percent: 10,
+            capture: ScheduleCaptureOptions {
+                vm_snapshot_enabled: false,
+                database_backup_enabled: false,
+                fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
+                lvm_snapshot_percent: 10,
+            },
             files_mode: Some(shared::types::ScheduleFilesMode::Host),
             run_host_commands: true,
             execution_mode: ExecutionMode::default(),
@@ -1122,16 +1108,18 @@ mod tests {
             exclude_patterns_raw: String::new(),
             include_patterns_raw: String::new(),
             file_change_patterns_raw: String::new(),
-            ignore_global_excludes: false,
-            keep_hourly: 24,
-            keep_daily: 7,
-            keep_weekly: 4,
-            keep_monthly: 6,
-            keep_yearly: 0,
-            compact_enabled: true,
-            rate_limit_kbps: None,
-            pre_backup_commands: Vec::new(),
-            post_backup_commands: Vec::new(),
+            policy: ScheduleBackupPolicy {
+                ignore_global_excludes: false,
+                keep_hourly: 24,
+                keep_daily: 7,
+                keep_weekly: 4,
+                keep_monthly: 6,
+                keep_yearly: 0,
+                compact_enabled: true,
+                rate_limit_kbps: None,
+                pre_backup_commands: Vec::new(),
+                post_backup_commands: Vec::new(),
+            },
             hook_timeout_seconds: 60,
             missed_backup_threshold: 3,
             catch_up_min_lead_minutes: 120,

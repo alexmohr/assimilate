@@ -120,11 +120,11 @@ fn validate_schedule(schedule: &ScheduleExport, at: &str) -> Result<(), ApiError
         MaxLen::Text,
     )?;
     helpers::validate_each_command_max_len(
-        &schedule.pre_backup_commands,
+        &schedule.policy.pre_backup_commands,
         &format!("{at}.pre_backup_commands"),
     )?;
     helpers::validate_each_command_max_len(
-        &schedule.post_backup_commands,
+        &schedule.policy.post_backup_commands,
         &format!("{at}.post_backup_commands"),
     )?;
     helpers::validate_each_max_len(

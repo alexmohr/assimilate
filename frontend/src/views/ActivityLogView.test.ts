@@ -249,6 +249,19 @@ function mockEmptyData(): void {
   })
 }
 
+/**
+ * Lists the default agents, no backup activity, and the system events
+ * `events` builds (called afresh on every request, like the server would).
+ */
+function mockSystemEventsOnly(events: () => unknown[]): void {
+  mockGet.mockImplementation((url: string) => {
+    if (url === '/agents') return Promise.resolve({ data: AGENTS })
+    if (url === '/stats/activity') return Promise.resolve({ data: [] })
+    if (url === '/stats/system-events') return Promise.resolve({ data: events() })
+    return Promise.resolve({ data: [] })
+  })
+}
+
 async function mountDefault(): Promise<ReturnType<typeof mount>> {
   setupDefaultMocks()
   const wrapper = mountView()
@@ -917,15 +930,9 @@ describe('ActivityLogView', () => {
 
     it('unacknowledges an already acknowledged event', async () => {
       mockDelete.mockResolvedValue({ data: undefined })
-      mockGet.mockImplementation((url: string) => {
-        if (url === '/agents') return Promise.resolve({ data: AGENTS })
-        if (url === '/stats/activity') return Promise.resolve({ data: [] })
-        if (url === '/stats/system-events')
-          return Promise.resolve({
-            data: SYSTEM_EVENTS.map((e) => (e.id === 2 ? { ...e, acknowledged: true } : { ...e })),
-          })
-        return Promise.resolve({ data: [] })
-      })
+      mockSystemEventsOnly(() =>
+        SYSTEM_EVENTS.map((e) => (e.id === 2 ? { ...e, acknowledged: true } : { ...e })),
+      )
       const wrapper = mountView('admin')
       await flushPromises()
       // An acknowledged event only shows up once the filter asks for it.
@@ -945,15 +952,9 @@ describe('ActivityLogView', () => {
 
     it('drops an unacknowledged event from the "only acknowledged" view', async () => {
       mockDelete.mockResolvedValue({ data: undefined })
-      mockGet.mockImplementation((url: string) => {
-        if (url === '/agents') return Promise.resolve({ data: AGENTS })
-        if (url === '/stats/activity') return Promise.resolve({ data: [] })
-        if (url === '/stats/system-events')
-          return Promise.resolve({
-            data: SYSTEM_EVENTS.map((e) => (e.id === 2 ? { ...e, acknowledged: true } : { ...e })),
-          })
-        return Promise.resolve({ data: [] })
-      })
+      mockSystemEventsOnly(() =>
+        SYSTEM_EVENTS.map((e) => (e.id === 2 ? { ...e, acknowledged: true } : { ...e })),
+      )
       const wrapper = mountView('admin')
       await flushPromises()
       await setAcknowledgedFilter(wrapper, 'acknowledged')
@@ -1016,15 +1017,7 @@ describe('ActivityLogView', () => {
     })
 
     it('names the host and the event type on the row, or the server for a global event', async () => {
-      mockGet.mockImplementation((url: string) => {
-        if (url === '/agents') return Promise.resolve({ data: AGENTS })
-        if (url === '/stats/activity') return Promise.resolve({ data: [] })
-        if (url === '/stats/system-events')
-          return Promise.resolve({
-            data: [SYSTEM_EVENTS[1], { ...SYSTEM_EVENTS[0], hostname: null }],
-          })
-        return Promise.resolve({ data: [] })
-      })
+      mockSystemEventsOnly(() => [SYSTEM_EVENTS[1], { ...SYSTEM_EVENTS[0], hostname: null }])
       const wrapper = mountView()
       await flushPromises()
 
@@ -1973,24 +1966,18 @@ describe('ActivityLogView', () => {
     ]
 
     it('colors each system event by what it means', async () => {
-      mockGet.mockImplementation((url: string) => {
-        if (url === '/agents') return Promise.resolve({ data: AGENTS })
-        if (url === '/stats/activity') return Promise.resolve({ data: [] })
-        if (url === '/stats/system-events')
-          return Promise.resolve({
-            data: SYSTEM_EVENTS.map((e, i) => ({
-              id: i + 1,
-              created_at: `2026-01-01T0${7 - i}:00:00Z`,
-              event_type: e.type,
-              severity: e.severity,
-              acknowledgeable: e.severity === 'warning' || e.severity === 'failed',
-              acknowledged: false,
-              hostname: null,
-              message: e.label,
-            })),
-          })
-        return Promise.resolve({ data: [] })
-      })
+      mockSystemEventsOnly(() =>
+        SYSTEM_EVENTS.map((e, i) => ({
+          id: i + 1,
+          created_at: `2026-01-01T0${7 - i}:00:00Z`,
+          event_type: e.type,
+          severity: e.severity,
+          acknowledgeable: e.severity === 'warning' || e.severity === 'failed',
+          acknowledged: false,
+          hostname: null,
+          message: e.label,
+        })),
+      )
 
       const wrapper = mountView()
       await flushPromises()
@@ -2010,24 +1997,18 @@ describe('ActivityLogView', () => {
     })
 
     it('shows each expanded system event message in its own tone', async () => {
-      mockGet.mockImplementation((url: string) => {
-        if (url === '/agents') return Promise.resolve({ data: AGENTS })
-        if (url === '/stats/activity') return Promise.resolve({ data: [] })
-        if (url === '/stats/system-events')
-          return Promise.resolve({
-            data: SYSTEM_EVENTS.map((e, i) => ({
-              id: i + 1,
-              created_at: `2026-01-01T0${7 - i}:00:00Z`,
-              event_type: e.type,
-              severity: e.severity,
-              acknowledgeable: false,
-              acknowledged: false,
-              hostname: null,
-              message: `${e.label} message`,
-            })),
-          })
-        return Promise.resolve({ data: [] })
-      })
+      mockSystemEventsOnly(() =>
+        SYSTEM_EVENTS.map((e, i) => ({
+          id: i + 1,
+          created_at: `2026-01-01T0${7 - i}:00:00Z`,
+          event_type: e.type,
+          severity: e.severity,
+          acknowledgeable: false,
+          acknowledged: false,
+          hostname: null,
+          message: `${e.label} message`,
+        })),
+      )
       const wrapper = mountView()
       await flushPromises()
 

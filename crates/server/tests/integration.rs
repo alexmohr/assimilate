@@ -67,27 +67,18 @@ async fn install_borg_script(script: &str) -> (TempDir, BorgBinaryGuard) {
     (tempdir, guard)
 }
 
-/// Sets one of the fake borg script's `FAKE_BORG_*` switches and clears it on
-/// drop, so a failing assertion can't leak it into later tests. Declare it after
-/// taking `borg_binary_lock` so it is dropped, and the switch cleared, before the
-/// lock is released.
-struct FakeBorgEnvGuard {
-    name: &'static str,
-}
-
-impl FakeBorgEnvGuard {
-    fn set(name: &'static str, value: &str) -> Self {
-        // SAFETY: tests serialize fake borg env changes with borg_binary_lock.
-        unsafe { std::env::set_var(name, value) };
-        Self { name }
-    }
-}
-
-impl Drop for FakeBorgEnvGuard {
-    fn drop(&mut self) {
-        // SAFETY: tests serialize fake borg env changes with borg_binary_lock.
-        unsafe { std::env::remove_var(self.name) };
-    }
+/// Sets one of the `FAKE_BORG_*` switches of the fake borg [`install_fake_borg`]
+/// put in `dir`. The switch is a file in `dir` rather than a variable of the
+/// test's environment, which the server does not pass on to borg; it goes
+/// with the fake borg's directory.
+#[cfg(test)]
+async fn set_fake_borg_switch(dir: &std::path::Path, name: &str, value: &str) {
+    tokio::fs::write(
+        dir.join(format!("{name}.switch")),
+        format!("{name}={value}\n"),
+    )
+    .await
+    .unwrap();
 }
 
 #[cfg(test)]
@@ -974,10 +965,16 @@ async fn install_fake_borg(
     // Every invoked subcommand is appended here so tests can assert which
     // borg operations actually ran (e.g. that compact follows a delete).
     let calls_log = tempdir.path().join("calls.log").display().to_string();
+    // `set_fake_borg_switch` leaves its switches here.
+    let switches = tempdir.path().display().to_string();
     let script = format!(
         r#"#!/bin/sh
 set -eu
 echo "$1" >> "{calls_log}"
+for _switch in LIST DELETE COMPACT; do
+  _file="{switches}/FAKE_BORG_${{_switch}}_EXIT.switch"
+  if [ -f "$_file" ]; then . "$_file"; fi
+done
 case "$1" in
   list)
     if [ -n "${{FAKE_BORG_LIST_EXIT:-}}" ]; then
@@ -4106,7 +4103,7 @@ async fn delete_archive_with_failing_borg(
     repo_name: &str,
 ) -> FailingBorgDelete {
     let fake_borg = install_empty_fake_borg().await;
-    let fail = FakeBorgEnvGuard::set(fail_env, "2");
+    set_fake_borg_switch(fake_borg.0.path(), fail_env, "2").await;
 
     let (mut app, state, repo_id) =
         app_with_deletable_archive(pool, &format!("{repo_name}-host"), repo_name).await;
@@ -4116,7 +4113,6 @@ async fn delete_archive_with_failing_borg(
         state,
         repo_id,
         _fake_borg: fake_borg,
-        _fail: fail,
     }
 }
 
@@ -4127,7 +4123,6 @@ struct FailingBorgDelete {
     state: server::AppState,
     repo_id: i64,
     _fake_borg: (TempDir, BorgBinaryGuard),
-    _fail: FakeBorgEnvGuard,
 }
 
 #[cfg(test)]
@@ -4228,7 +4223,7 @@ async fn test_delete_archive_finishes_when_post_delete_refresh_fails() {
 
     // Every `borg list` fails with a non-lock error, so the post-delete
     // archive-list refresh fails on its first attempt instead of retrying.
-    let _list_exit = FakeBorgEnvGuard::set("FAKE_BORG_LIST_EXIT", "2");
+    set_fake_borg_switch(borg_dir.path(), "FAKE_BORG_LIST_EXIT", "2").await;
 
     let (mut app, state, repo_id) = app_with_deletable_archive(
         &pool,

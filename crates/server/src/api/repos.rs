@@ -1416,7 +1416,7 @@ pub async fn exec_borg(
 
     let output = Borg::new()
         .with_registry(state.task_registry.clone())
-        .run_isolated(&command.argv(), &env)
+        .run(&command.argv(), &env)
         .await
         .map_err(|e| ApiError::Internal(format!("failed to execute borg: {e}")))?;
 

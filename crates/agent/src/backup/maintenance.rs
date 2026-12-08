@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use std::path::Path;
-
 use shared::prune::keep_args;
 use tracing::{error, info, warn};
-use uuid::Uuid;
 
 use super::{
     BackupEngine, BackupError, BackupTarget, CanaryResult, CanaryToken, Retention, borg_env,
@@ -197,32 +194,6 @@ impl BackupEngine {
         Ok(1)
     }
 
-    pub async fn write_canary(backup_sources: &[String]) -> Result<CanaryToken, BackupError> {
-        let mut source_dir = None;
-        for s in backup_sources {
-            if !s.starts_with('!') && tokio::fs::metadata(s).await.is_ok_and(|m| m.is_dir()) {
-                source_dir = Some(s);
-                break;
-            }
-        }
-        let source_dir = source_dir.ok_or_else(|| {
-            BackupError::BorgFailed("no usable backup source directory for canary file".to_owned())
-        })?;
-
-        let nonce = Uuid::new_v4().to_string();
-        let canary_path = Path::new(source_dir).join(".assimilate-canary");
-        let content = format!("{{\"nonce\":\"{nonce}\"}}");
-
-        tokio::fs::write(&canary_path, &content).await?;
-        info!(path = %canary_path.display(), "canary file written");
-
-        Ok(CanaryToken {
-            nonce,
-            canary_path,
-            expected_content: content,
-        })
-    }
-
     pub async fn verify_canary(
         &self,
         target: &BackupTarget,
@@ -304,11 +275,5 @@ impl BackupEngine {
         }
 
         Ok(())
-    }
-
-    pub async fn cleanup_canary(canary: &CanaryToken) {
-        if let Err(e) = tokio::fs::remove_file(&canary.canary_path).await {
-            warn!(path = %canary.canary_path.display(), error = %e, "failed to remove canary file");
-        }
     }
 }

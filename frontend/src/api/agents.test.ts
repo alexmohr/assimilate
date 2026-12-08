@@ -14,6 +14,7 @@ import {
   deleteAgentArchives,
   deleteAgentHostnamePattern,
   deployAgent,
+  deployAdminSshKey,
   deployAgentSshKey,
   hideAgent,
   listAgentHostnamePatterns,
@@ -295,6 +296,26 @@ describe('agents api', () => {
       password: 'secret',
       use_sftp: true,
     })
+  })
+
+  it('deploys the admin ssh key to its own endpoint', async () => {
+    vi.mocked(apiClient.post).mockResolvedValue({
+      data: { success: true, already_deployed: false },
+    })
+    const request = {
+      ssh_host: '10.0.0.1',
+      ssh_user: 'root',
+      ssh_port: 22,
+      password: 'secret',
+      use_sftp: false,
+    }
+
+    await expect(deployAdminSshKey(request)).resolves.toEqual({
+      success: true,
+      already_deployed: false,
+    })
+
+    expect(apiClient.post).toHaveBeenCalledWith('/ssh/deploy-admin-key', request)
   })
 
   it('lists agent repos', async () => {

@@ -96,6 +96,19 @@ describe('SshKeyDeployPanel', () => {
     )
   })
 
+  it('deploys the admin key to an agent host, never the repository key', async () => {
+    mockPost.mockResolvedValueOnce({ data: { success: true, already_deployed: false } })
+    const wrapper = mountPanel({ serverKey: 'admin' })
+    expect(wrapper.text()).toContain('admin SSH key')
+    await wrapper.find('input[type="password"]').setValue('secret')
+    await deployBtn(wrapper).trigger('click')
+    expect(mockPost).toHaveBeenCalledTimes(1)
+    expect(mockPost).toHaveBeenCalledWith(
+      '/ssh/deploy-admin-key',
+      expect.objectContaining({ ssh_host: 'host.example.com', password: 'secret' }),
+    )
+  })
+
   it('shows success message after a successful deploy', async () => {
     mockPost.mockResolvedValueOnce({ data: { success: true, already_deployed: false } })
     const wrapper = mountPanel()

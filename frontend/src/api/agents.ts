@@ -327,6 +327,15 @@ export async function deployAgentSshKey(data: DeploySshKeyRequest): Promise<Depl
   return response.data
 }
 
+/**
+ * Deploys the server's admin key, the one it logs in to agent hosts with, to an
+ * agent host. Unlike the repository key, agents never get it.
+ */
+export async function deployAdminSshKey(data: DeploySshKeyRequest): Promise<DeploySshKeyResult> {
+  const response = await apiClient.post<DeploySshKeyResult>('/ssh/deploy-admin-key', data)
+  return response.data
+}
+
 export async function listAgentRepos(hostname: string, domain?: string | null): Promise<Repo[]> {
   const response = await apiClient.get<Repo[]>(`/agents/${hostname}/repos`, {
     params: domainParams(domain),

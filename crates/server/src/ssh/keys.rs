@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-//! The server's second SSH key, used only for maintenance of append-only
-//! repositories.
+//! The server's own SSH keys besides the one the agents borrow: the
+//! maintenance key, used only for maintenance of append-only repositories, and
+//! the admin key, used to log in to agent hosts (deploying the agent, starting
+//! and stopping it, shutting the host down, the reverse tunnel).
 //!
-//! It sits next to the server's own key in `SSH_KEY_DIR`, but unlike that key
-//! it is never loaded into the SSH agent: the relay hands every key in the
-//! agent to every agent, and this one must stay out of their reach. The server
-//! passes it to borg and SFTP directly.
+//! Both sit next to the server's backup key in `SSH_KEY_DIR`, but unlike that
+//! key they are never loaded into the SSH agent: the relay hands every key in
+//! the agent to every agent, and these must stay out of their reach. The
+//! server uses them directly.
 
 use std::path::{Path, PathBuf};
 
@@ -18,10 +20,20 @@ use tokio::io::AsyncWriteExt;
 use super::{SshError, ssh_key_dir};
 
 const MAINTENANCE_KEY_FILE: &str = "id_ed25519_maintenance";
+const ADMIN_KEY_FILE: &str = "id_ed25519_admin";
+
+/// The comment on the admin key's `authorized_keys` line, so it can be told
+/// apart from the key the agents borrow (`assimilate-server`).
+pub const ADMIN_COMMENT: &str = "assimilate-admin";
 
 /// Where the maintenance private key is stored.
 pub(crate) fn maintenance_key_path() -> PathBuf {
     ssh_key_dir().join(MAINTENANCE_KEY_FILE)
+}
+
+/// Where the admin private key is stored.
+pub(crate) fn admin_key_path() -> PathBuf {
+    ssh_key_dir().join(ADMIN_KEY_FILE)
 }
 
 fn key_error(what: &str, e: impl std::fmt::Display) -> SshError {
@@ -43,9 +55,12 @@ async fn read_key_at(path: &Path) -> Result<Option<PrivateKey>, SshError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(SshError::Io(e)),
     };
-    PrivateKey::from_openssh(&text)
-        .map(Some)
-        .map_err(|e| key_error("failed to decode the maintenance key", e))
+    PrivateKey::from_openssh(&text).map(Some).map_err(|e| {
+        key_error(
+            &format!("failed to decode the key at {}", path.display()),
+            e,
+        )
+    })
 }
 
 /// Returns the maintenance key, generating it first if the server has none.
@@ -61,18 +76,83 @@ pub async fn ensure_maintenance_key() -> Result<PrivateKey, SshError> {
     ensure_key_at(&maintenance_key_path()).await
 }
 
+/// Returns the admin key, generating it first if the server has none.
+///
+/// The key is written with mode 0600 from the start, like the maintenance
+/// key.
+///
+/// # Errors
+///
+/// Returns [`SshError::Io`] if the key cannot be stored, and
+/// [`SshError::Auth`] if an existing file is not a usable key.
+pub async fn ensure_admin_key() -> Result<PrivateKey, SshError> {
+    ensure_key_at(&admin_key_path()).await
+}
+
+/// Replaces the admin key with a newly generated one and returns it. Agent
+/// hosts that accepted the old key no longer accept the server until the new
+/// one is deployed to them.
+///
+/// # Errors
+///
+/// Returns [`SshError::Io`] if the new key cannot be stored; the old key is
+/// then left in place.
+pub async fn regenerate_admin_key() -> Result<PrivateKey, SshError> {
+    replace_key_at(&admin_key_path()).await
+}
+
+/// The admin key's public half as an `authorized_keys` line, with
+/// [`ADMIN_COMMENT`].
+///
+/// # Errors
+///
+/// Returns [`SshError::Auth`] if the key cannot be encoded.
+pub fn admin_authorized_line(key: &PrivateKey) -> Result<String, SshError> {
+    let mut public = key.public_key().clone();
+    public.set_comment(ADMIN_COMMENT);
+    public
+        .to_openssh()
+        .map_err(|e| key_error("failed to encode the admin key", e))
+}
+
+fn generate() -> Result<(PrivateKey, impl std::ops::Deref<Target = String>), SshError> {
+    let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
+        .map_err(|e| key_error("failed to generate a key", e))?;
+    let pem = key
+        .to_openssh(LineEnding::LF)
+        .map_err(|e| key_error("failed to encode a key", e))?;
+    Ok((key, pem))
+}
+
 async fn ensure_key_at(path: &Path) -> Result<PrivateKey, SshError> {
     if let Some(key) = read_key_at(path).await? {
         return Ok(key);
     }
 
-    let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
-        .map_err(|e| key_error("failed to generate the maintenance key", e))?;
-    let pem = key
-        .to_openssh(LineEnding::LF)
-        .map_err(|e| key_error("failed to encode the maintenance key", e))?;
-
+    let (key, pem) = generate()?;
     keep_stored(store_new(path, &pem).await?, key, path).await
+}
+
+/// Writes a new key next to `path`, private from the start, then moves it
+/// over `path` in one step, so the key at `path` is always a whole one.
+async fn replace_key_at(path: &Path) -> Result<PrivateKey, SshError> {
+    let (key, pem) = generate()?;
+    let mut staged = path.as_os_str().to_owned();
+    staged.push(".new");
+    let staged = PathBuf::from(staged);
+    match tokio::fs::remove_file(&staged).await {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(SshError::Io(e)),
+    }
+    if store_new(&staged, &pem).await? == Stored::AlreadyThere {
+        return Err(key_error(
+            "failed to stage the new key",
+            format!("{} appeared while it was being written", staged.display()),
+        ));
+    }
+    tokio::fs::rename(&staged, path).await?;
+    Ok(key)
 }
 
 /// The key to use once `stored` says what became of the one just generated.
@@ -80,9 +160,10 @@ async fn keep_stored(stored: Stored, key: PrivateKey, path: &Path) -> Result<Pri
     match stored {
         Stored::Written => Ok(key),
         // Another request generated it first; use that one so both agree.
-        Stored::AlreadyThere => read_key_at(path)
-            .await?
-            .ok_or(SshError::Auth("the maintenance key disappeared".to_owned())),
+        Stored::AlreadyThere => read_key_at(path).await?.ok_or(SshError::Auth(format!(
+            "the key at {} disappeared",
+            path.display()
+        ))),
     }
 }
 
@@ -265,6 +346,85 @@ mod tests {
         let result = ensure_key_at(&blocker.join("keys").join(MAINTENANCE_KEY_FILE)).await;
 
         assert!(matches!(result, Err(SshError::Io(_))), "{result:?}");
+    }
+
+    #[cfg(unix)]
+    async fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::fs::metadata(path)
+            .await
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    }
+
+    #[tokio::test]
+    async fn the_admin_key_is_its_own_key_next_to_the_maintenance_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let (admin, again, maintenance) = super::super::TEST_KEY_DIR
+            .scope(dir.path().to_owned(), async {
+                (
+                    ensure_admin_key().await.unwrap(),
+                    ensure_admin_key().await.unwrap(),
+                    ensure_maintenance_key().await.unwrap(),
+                )
+            })
+            .await;
+
+        assert_eq!(admin.public_key().key_data(), again.public_key().key_data());
+        assert_ne!(
+            admin.public_key().key_data(),
+            maintenance.public_key().key_data()
+        );
+        let path = dir.path().join(ADMIN_KEY_FILE);
+        assert!(tokio::fs::try_exists(&path).await.unwrap());
+        #[cfg(unix)]
+        assert_eq!(mode_of(&path).await, 0o600);
+    }
+
+    #[tokio::test]
+    async fn regenerating_the_admin_key_replaces_it_and_keeps_it_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(ADMIN_KEY_FILE);
+        let old = replace_key_at(&path).await.unwrap();
+        // A leftover from an interrupted regeneration does not get in the way.
+        tokio::fs::write(dir.path().join(format!("{ADMIN_KEY_FILE}.new")), b"half")
+            .await
+            .unwrap();
+
+        let new = replace_key_at(&path).await.unwrap();
+
+        assert_ne!(old.public_key().key_data(), new.public_key().key_data());
+        let stored = read_key_at(&path).await.unwrap().unwrap();
+        assert_eq!(stored.public_key().key_data(), new.public_key().key_data());
+        assert!(
+            !tokio::fs::try_exists(dir.path().join(format!("{ADMIN_KEY_FILE}.new")))
+                .await
+                .unwrap()
+        );
+        #[cfg(unix)]
+        assert_eq!(mode_of(&path).await, 0o600);
+    }
+
+    #[tokio::test]
+    async fn regenerating_into_a_directory_that_cannot_be_created_is_an_io_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("a-file");
+        tokio::fs::write(&blocker, b"x").await.unwrap();
+
+        let result = replace_key_at(&blocker.join("keys").join(ADMIN_KEY_FILE)).await;
+
+        assert!(matches!(result, Err(SshError::Io(_))), "{result:?}");
+    }
+
+    #[test]
+    fn the_admin_keys_line_names_it() {
+        let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();
+        let line = admin_authorized_line(&key).unwrap();
+        assert!(line.starts_with("ssh-ed25519 "), "{line}");
+        assert!(line.ends_with(" assimilate-admin"), "{line}");
+        assert!(!line.contains("PRIVATE"), "{line}");
     }
 
     #[test]

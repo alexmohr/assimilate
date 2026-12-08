@@ -75,7 +75,8 @@ async fn probe_provider(
         (status = 403, description = "Forbidden -- admin only"),
     )
 )]
-/// Deploy the server's SSH public key to a remote host.
+/// Deploy the server's SSH public key, the one the agents borrow, to a
+/// repository host.
 ///
 /// # Errors
 ///
@@ -89,6 +90,39 @@ pub async fn deploy_key(
     helpers::validate_non_empty(&req.password, "password")?;
 
     let response = ssh::deploy_key(&req).await;
+    Ok(Json(response))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ssh/deploy-admin-key",
+    tag = "SSH",
+    operation_id = "deployAdminSshKey",
+    request_body = DeployKeyRequest,
+    responses(
+        (status = 200, description = "Deploy result", body = DeployKeyResponse),
+        (status = 400, description = "Bad request"),
+        (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Forbidden -- admin only"),
+    )
+)]
+/// Deploy the server's admin SSH key to an agent host. The server logs in to
+/// agent hosts with it (deploying, starting and stopping the agent, shutting
+/// the host down, reverse tunnels); unlike the key the agents borrow, it is
+/// never in the SSH agent the relay offers them.
+///
+/// # Errors
+///
+/// Returns an error if the request is invalid.
+pub async fn deploy_admin_key(
+    RequireAdmin(_admin): RequireAdmin,
+    ApiJson(req): ApiJson<DeployKeyRequest>,
+) -> Result<Json<DeployKeyResponse>, ApiError> {
+    helpers::validate_non_empty(&req.ssh_host, "ssh_host")?;
+    helpers::validate_non_empty(&req.ssh_user, "ssh_user")?;
+    helpers::validate_non_empty(&req.password, "password")?;
+
+    let response = ssh::deploy_admin_key(&req).await;
     Ok(Json(response))
 }
 

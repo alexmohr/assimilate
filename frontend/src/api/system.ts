@@ -7,7 +7,7 @@ import type {
   ImportResultResponse,
   MetricsSettingsResponse,
   SettingsResponse,
-  SshPublicKeyResponse,
+  SshPublicKeysResponse,
   SystemModeResponse,
   SystemResetResponse,
   VersionResponse,
@@ -44,8 +44,8 @@ export interface UpdateSettingsRequest {
   public_url: string
 }
 
-export async function getSshPublicKey(): Promise<SshPublicKeyResponse> {
-  const response = await apiClient.get<SshPublicKeyResponse>('/system/ssh-public-key')
+export async function getSshPublicKey(): Promise<SshPublicKeysResponse> {
+  const response = await apiClient.get<SshPublicKeysResponse>('/system/ssh-public-key')
   return response.data
 }
 
@@ -54,8 +54,14 @@ export async function getAgentChannelKey(): Promise<AgentChannelKeyResponse> {
   return response.data
 }
 
-export async function regenerateSshKey(): Promise<SshPublicKeyResponse> {
-  const response = await apiClient.post<SshPublicKeyResponse>('/system/ssh-regenerate-key')
+export async function regenerateSshKey(): Promise<SshPublicKeysResponse> {
+  const response = await apiClient.post<SshPublicKeysResponse>('/system/ssh-regenerate-key')
+  return response.data
+}
+
+/** Replaces the admin key the server logs in to agent hosts with. */
+export async function regenerateAdminSshKey(): Promise<SshPublicKeysResponse> {
+  const response = await apiClient.post<SshPublicKeysResponse>('/system/ssh-regenerate-admin-key')
   return response.data
 }
 

@@ -25,6 +25,7 @@ use crate::{
     database::{CommandExec, PreparedDumps},
 };
 
+mod canary;
 mod create;
 mod hook;
 mod maintenance;

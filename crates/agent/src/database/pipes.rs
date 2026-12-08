@@ -213,46 +213,15 @@ async fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use shared::database::{
-        DatabaseEngine, DatabaseManifest, DatabaseManifestEntry, DatabaseRuntime, DatabaseSourceId,
-        DatabaseSourceKind, DumpFormat,
-    };
+    use shared::database::DatabaseManifest;
     use tokio::io::AsyncReadExt as _;
 
     use super::{
-        super::{
-            DumpTarget, PodTarget,
-            fake::{FakeExec, Script},
-        },
+        super::fake::{FakeExec, Script, pg_job as job},
         *,
     };
 
     const HOLD: Duration = Duration::from_millis(50);
-
-    fn job(database: &str) -> DumpJob {
-        DumpJob {
-            entry: DatabaseManifestEntry {
-                source: DatabaseSourceId {
-                    runtime: DatabaseRuntime::Kubernetes,
-                    namespace: "apps".to_owned(),
-                    name: "pg".to_owned(),
-                },
-                kind: DatabaseSourceKind::CnpgCluster,
-                engine: DatabaseEngine::Postgresql,
-                pod: "pg-1".to_owned(),
-                database: database.to_owned(),
-                path: format!("apps/pg/{database}.pgdump"),
-                format: DumpFormat::PgCustom,
-            },
-            target: DumpTarget::Pod(PodTarget {
-                namespace: "apps".to_owned(),
-                pod: "pg-1".to_owned(),
-                container: "postgres".to_owned(),
-            }),
-            user: "postgres".to_owned(),
-            password_env: None,
-        }
-    }
 
     /// Reads `paths` the way borg would: one after another, each to its end.
     async fn read_like_borg(paths: Vec<PathBuf>) -> Vec<Vec<u8>> {

@@ -21,45 +21,50 @@ fn mock_borg_path() -> PathBuf {
         .join("tests/mock-borg/borg")
 }
 
+/// A [`BackupEngine`] running the mock borg, which logs each call it gets
+/// to the returned file.
+#[cfg(unix)]
+fn engine_with_mock_log() -> (BackupEngine, tempfile::NamedTempFile) {
+    let log_file = tempfile::NamedTempFile::new().unwrap();
+    let engine = BackupEngine::with_config(
+        mock_borg_path(),
+        vec![(
+            "MOCK_BORG_LOG".to_owned(),
+            log_file.path().to_string_lossy().into_owned(),
+        )],
+    );
+    (engine, log_file)
+}
+
+/// Runs `target` against the mock borg and returns the message of the
+/// [`BackupError::BorgFailed`] the run has to fail with.
+#[cfg(unix)]
+async fn mock_borg_failure(target: &BackupTarget) -> String {
+    let engine = BackupEngine::with_config(mock_borg_path(), vec![]);
+    let err = engine.run_backup(target, None, None).await.unwrap_err();
+    let BackupError::BorgFailed(msg) = err else {
+        panic!("expected BorgFailed, got {err:?}");
+    };
+    msg
+}
+
 pub(crate) fn test_target() -> BackupTarget {
     BackupTarget {
         target_name: "test-target".to_owned(),
-        schedule_id: None,
         repo_path: "backup/test".to_owned(),
         ssh_user: "borg".to_owned(),
         ssh_host: "backup-server".to_owned(),
-        ssh_port: 22,
         ssh_host_key: "ssh-ed25519 AAAATEST".to_owned(),
-        known_hosts_path: None,
         passphrase: "test-passphrase".to_owned(),
         hostname: "test-host".to_owned(),
-        compression: Compression::Lz4,
         backup_sources: vec!["/tmp".to_owned()],
         keep_hourly: 24,
         keep_daily: 7,
         keep_weekly: 4,
         keep_monthly: 6,
-        keep_yearly: 0,
-        legacy_retention: Retention::default(),
         pruning: Pruning::Agent { compact: true },
-        vm_snapshot: None,
-        database_backup: None,
-        fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-        lvm_snapshot_percent: shared::snapshot::DEFAULT_LVM_SNAPSHOT_PERCENT,
-        run_events: None,
-        pre_backup_commands: Vec::new(),
-        post_backup_commands: Vec::new(),
-        hook_timeout_seconds: 60,
-        skip_targets: Vec::new(),
         exclude_patterns: vec!["*.tmp".to_owned(), "/proc/*".to_owned()],
-        include_patterns: Vec::new(),
-        rate_limit_kbps: None,
-        ssh_auth_sock: None,
-        canary_enabled: false,
-        accept_relocation: false,
-        remote_borg: None,
-        file_change_patterns: Vec::new(),
-        setup_warnings: Vec::new(),
+        ..BackupTarget::default()
     }
 }
 
@@ -228,19 +233,21 @@ fn borg_env_uses_pinned_known_hosts_file() {
     let mut target = test_target();
     target.known_hosts_path = Some(known_hosts.path().to_path_buf());
     let env = borg_env(&target);
-    let borg_rsh = env
-        .iter()
-        .find(|(key, _value)| key == "BORG_RSH")
-        .map(|(_key, value)| value.as_str());
+    let borg_rsh = env_value(&env, "BORG_RSH");
     let expected = shared::ssh::borg_rsh_with_known_hosts(known_hosts.path());
 
     assert_eq!(borg_rsh, Some(expected.as_str()));
 }
 
-fn remote_path_of(env: &[(String, String)]) -> Option<&str> {
+/// The value `env` sets for `name`, if any.
+fn env_value<'env>(env: &'env [(String, String)], name: &str) -> Option<&'env str> {
     env.iter()
-        .find(|(key, _value)| key == "BORG_REMOTE_PATH")
+        .find(|(key, _value)| key == name)
         .map(|(_key, value)| value.as_str())
+}
+
+fn remote_path_of(env: &[(String, String)]) -> Option<&str> {
+    env_value(env, "BORG_REMOTE_PATH")
 }
 
 #[test]
@@ -545,16 +552,11 @@ async fn test_hook_command_failure_keeps_stderr_when_stdout_is_huge() {
 #[cfg(unix)]
 #[tokio::test]
 async fn test_pre_backup_command_respects_configured_timeout() {
-    let engine = BackupEngine::with_config(mock_borg_path(), vec![]);
     let mut target = test_target();
     target.hook_timeout_seconds = 1;
     target.pre_backup_commands = vec![HookCommand::new("sleep 5")];
 
-    let result = engine.run_backup(&target, None, None).await;
-    let err = result.unwrap_err();
-    let BackupError::BorgFailed(msg) = err else {
-        panic!("expected BorgFailed, got {err:?}");
-    };
+    let msg = mock_borg_failure(&target).await;
     assert!(
         msg.contains("timed out after 1 seconds"),
         "error message should reflect the configured timeout: {msg}"
@@ -576,7 +578,6 @@ async fn test_pre_backup_command_allows_longer_configured_timeout() {
 #[cfg(unix)]
 #[tokio::test]
 async fn test_pre_backup_command_timeout_overrides_schedule_default() {
-    let engine = BackupEngine::with_config(mock_borg_path(), vec![]);
     let mut target = test_target();
     target.hook_timeout_seconds = 60;
     target.pre_backup_commands = vec![HookCommand {
@@ -584,11 +585,7 @@ async fn test_pre_backup_command_timeout_overrides_schedule_default() {
         timeout_seconds: Some(1),
     }];
 
-    let result = engine.run_backup(&target, None, None).await;
-    let err = result.unwrap_err();
-    let BackupError::BorgFailed(msg) = err else {
-        panic!("expected BorgFailed, got {err:?}");
-    };
+    let msg = mock_borg_failure(&target).await;
     assert!(
         msg.contains("timed out after 1 seconds"),
         "the command's own timeout should win over the schedule default: {msg}"
@@ -613,7 +610,6 @@ async fn test_pre_backup_command_timeout_can_exceed_schedule_default() {
 #[cfg(unix)]
 #[tokio::test]
 async fn test_post_backup_command_uses_its_own_timeout() {
-    let engine = BackupEngine::with_config(mock_borg_path(), vec![]);
     let mut target = test_target();
     target.hook_timeout_seconds = 60;
     target.post_backup_commands = vec![HookCommand {
@@ -621,11 +617,7 @@ async fn test_post_backup_command_uses_its_own_timeout() {
         timeout_seconds: Some(1),
     }];
 
-    let result = engine.run_backup(&target, None, None).await;
-    let err = result.unwrap_err();
-    let BackupError::BorgFailed(msg) = err else {
-        panic!("expected BorgFailed, got {err:?}");
-    };
+    let msg = mock_borg_failure(&target).await;
     assert!(
         msg.contains("post-backup hook command timed out after 1 seconds"),
         "post-backup hooks honour their own timeout: {msg}"
@@ -814,14 +806,7 @@ async fn test_missing_backup_source_is_error_not_warning() {
 #[cfg(unix)]
 #[tokio::test]
 async fn test_all_zero_retention_skips_prune() {
-    let log_file = tempfile::NamedTempFile::new().unwrap();
-    let engine = BackupEngine::with_config(
-        mock_borg_path(),
-        vec![(
-            "MOCK_BORG_LOG".to_owned(),
-            log_file.path().to_string_lossy().into_owned(),
-        )],
-    );
+    let (engine, log_file) = engine_with_mock_log();
     let mut target = test_target();
     target.keep_hourly = 0;
     target.keep_daily = 0;
@@ -845,14 +830,7 @@ async fn test_all_zero_retention_skips_prune() {
 #[cfg(unix)]
 #[tokio::test]
 async fn test_append_only_repository_is_neither_pruned_nor_compacted() {
-    let log_file = tempfile::NamedTempFile::new().unwrap();
-    let engine = BackupEngine::with_config(
-        mock_borg_path(),
-        vec![(
-            "MOCK_BORG_LOG".to_owned(),
-            log_file.path().to_string_lossy().into_owned(),
-        )],
-    );
+    let (engine, log_file) = engine_with_mock_log();
     let mut target = test_target();
     target.keep_daily = 7;
     target.pruning = Pruning::Server;
@@ -878,14 +856,7 @@ async fn test_append_only_repository_is_neither_pruned_nor_compacted() {
 #[cfg(unix)]
 #[tokio::test]
 async fn test_regular_repository_is_pruned_and_compacted() {
-    let log_file = tempfile::NamedTempFile::new().unwrap();
-    let engine = BackupEngine::with_config(
-        mock_borg_path(),
-        vec![(
-            "MOCK_BORG_LOG".to_owned(),
-            log_file.path().to_string_lossy().into_owned(),
-        )],
-    );
+    let (engine, log_file) = engine_with_mock_log();
     let mut target = test_target();
     target.keep_daily = 7;
     target.pruning = Pruning::Agent { compact: true };
@@ -900,14 +871,7 @@ async fn test_regular_repository_is_pruned_and_compacted() {
 #[cfg(unix)]
 #[tokio::test]
 async fn test_partial_retention_only_includes_nonzero_keep_flags() {
-    let log_file = tempfile::NamedTempFile::new().unwrap();
-    let engine = BackupEngine::with_config(
-        mock_borg_path(),
-        vec![(
-            "MOCK_BORG_LOG".to_owned(),
-            log_file.path().to_string_lossy().into_owned(),
-        )],
-    );
+    let (engine, log_file) = engine_with_mock_log();
     let mut target = test_target();
     target.keep_hourly = 0;
     target.keep_daily = 7;
@@ -1060,6 +1024,17 @@ fn describe_borg_failure_says_so_when_only_the_footer_was_printed() {
     );
 }
 
+/// [`test_target`] with one file change pattern, ignoring what matches `path`.
+#[cfg(unix)]
+fn target_ignoring(path: &str) -> BackupTarget {
+    let mut target = test_target();
+    target.file_change_patterns = vec![FileChangePattern {
+        path: path.to_owned(),
+        action: shared::types::FileChangeAction::Ignore,
+    }];
+    target
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn an_ignore_pattern_cannot_turn_an_error_level_run_into_a_success() {
@@ -1070,11 +1045,7 @@ async fn an_ignore_pattern_cannot_turn_an_error_level_run_into_a_success() {
             "1".to_owned(),
         )],
     );
-    let mut target = test_target();
-    target.file_change_patterns = vec![FileChangePattern {
-        path: "**/*: file changed while we backed it up".to_owned(),
-        action: shared::types::FileChangeAction::Ignore,
-    }];
+    let target = target_ignoring("**/*: file changed while we backed it up");
 
     let result = engine.run_backup(&target, None, None).await.unwrap();
 
@@ -1100,13 +1071,9 @@ async fn a_suppressed_error_is_reported_even_when_other_warnings_survive() {
             ("MOCK_BORG_SIMULATE_WARNING".to_owned(), "1".to_owned()),
         ],
     );
-    let mut target = test_target();
     // Matches the ERROR record's path only, leaving the two file-change
     // warnings to survive filtering alongside it.
-    target.file_change_patterns = vec![FileChangePattern {
-        path: "**/db.sqlite: *".to_owned(),
-        action: shared::types::FileChangeAction::Ignore,
-    }];
+    let target = target_ignoring("**/db.sqlite: *");
 
     let result = engine.run_backup(&target, None, None).await.unwrap();
 
@@ -1138,11 +1105,7 @@ async fn warnings_suppressed_by_ignore_patterns_leave_a_successful_run() {
         mock_borg_path(),
         vec![("MOCK_BORG_SIMULATE_WARNING".to_owned(), "1".to_owned())],
     );
-    let mut target = test_target();
-    target.file_change_patterns = vec![FileChangePattern {
-        path: "**/*: file changed while we backed it up".to_owned(),
-        action: shared::types::FileChangeAction::Ignore,
-    }];
+    let target = target_ignoring("**/*: file changed while we backed it up");
 
     let result = engine.run_backup(&target, None, None).await.unwrap();
 
@@ -1235,7 +1198,14 @@ async fn write_canary_creates_file_in_first_directory_source() {
 
     let canary = BackupEngine::write_canary(&sources).await.unwrap();
 
-    assert_eq!(canary.canary_path, dir.path().join(".assimilate-canary"));
+    assert_eq!(
+        canary.canary_path,
+        dir.path().join(format!(
+            "{}{}",
+            crate::backup::canary::CANARY_FILE_PREFIX,
+            canary.nonce
+        ))
+    );
     let content = tokio::fs::read_to_string(&canary.canary_path)
         .await
         .unwrap();
@@ -1285,44 +1255,14 @@ async fn cleanup_canary_tolerates_missing_file() {
 // Database dumps reach borg through named FIFOs, which only Unix has.
 #[cfg(unix)]
 mod database_dumps {
-    use shared::database::{
-        DatabaseEngine, DatabaseManifestEntry, DatabaseRuntime, DatabaseSourceId,
-        DatabaseSourceKind, DumpFormat,
-    };
-
     use super::*;
     use crate::database::{
-        DumpJob, DumpTarget, PodTarget, PreparedDumps,
-        fake::{FakeExec, Script},
+        DumpJob, PreparedDumps,
+        fake::{FakeExec, Script, pg_job},
     };
 
     fn job() -> DumpJob {
-        job_for("app")
-    }
-
-    fn job_for(database: &str) -> DumpJob {
-        DumpJob {
-            entry: DatabaseManifestEntry {
-                source: DatabaseSourceId {
-                    runtime: DatabaseRuntime::Kubernetes,
-                    namespace: "apps".to_owned(),
-                    name: "pg".to_owned(),
-                },
-                kind: DatabaseSourceKind::CnpgCluster,
-                engine: DatabaseEngine::Postgresql,
-                pod: "pg-1".to_owned(),
-                database: database.to_owned(),
-                path: format!("apps/pg/{database}.pgdump"),
-                format: DumpFormat::PgCustom,
-            },
-            target: DumpTarget::Pod(PodTarget {
-                namespace: "apps".to_owned(),
-                pod: "pg-1".to_owned(),
-                container: "postgres".to_owned(),
-            }),
-            user: "postgres".to_owned(),
-            password_env: None,
-        }
+        pg_job("app")
     }
 
     async fn prepared(exec: FakeExec, dir: &Path) -> PreparedDumps<FakeExec> {
@@ -1408,7 +1348,7 @@ mod database_dumps {
         let log = root.path().join("borg.log");
         let exec = FakeExec::default();
         exec.script("pg-1", "--dbname=app", Script::Output(b"dump".to_vec()));
-        let dumps = PreparedDumps::create(exec, dir.clone(), vec![job(), job_for("skipped")])
+        let dumps = PreparedDumps::create(exec, dir.clone(), vec![job(), pg_job("skipped")])
             .await
             .unwrap();
 
@@ -1587,11 +1527,7 @@ async fn a_backup_with_snapshots_on_reads_a_pseudo_filesystem_live() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_backup_requiring_a_snapshot_it_cannot_take_never_starts_borg() {
-    let log = tempfile::NamedTempFile::new().unwrap();
-    let engine = BackupEngine::with_config(
-        mock_borg_path(),
-        vec![("MOCK_BORG_LOG".to_owned(), log.path().display().to_string())],
-    );
+    let (engine, log) = engine_with_mock_log();
     let mut target = test_target();
     target.backup_sources = vec!["relative/source".to_owned()];
     target.fs_snapshot = shared::snapshot::FsSnapshotMode::Required;
@@ -1691,14 +1627,7 @@ fn retention_union_takes_the_larger_of_each_bucket() {
 
 #[cfg(unix)]
 async fn prune_lines(target: &BackupTarget) -> Vec<String> {
-    let log_file = tempfile::NamedTempFile::new().unwrap();
-    let engine = BackupEngine::with_config(
-        mock_borg_path(),
-        vec![(
-            "MOCK_BORG_LOG".to_owned(),
-            log_file.path().to_string_lossy().into_owned(),
-        )],
-    );
+    let (engine, log_file) = engine_with_mock_log();
 
     let result = engine.run_backup(target, None, None).await.unwrap();
     assert_eq!(result.status, BackupStatus::Success);
@@ -1775,3 +1704,5 @@ async fn without_a_schedule_only_legacy_archives_are_pruned() {
 // The mock borg these drive is a shell script, which only Unix runs.
 #[cfg(unix)]
 mod maintenance;
+
+mod canary;

@@ -4,7 +4,22 @@
 use std::path::Path;
 
 use futures_util::{Stream, StreamExt as _};
+use serde::Serialize;
 use tokio::io::{AsyncWrite, AsyncWriteExt as _};
+use ts_rs::TS;
+
+/// The server's SSH public keys, as the endpoints that return them serve
+/// them.
+#[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+pub struct SshPublicKeysResponse {
+    /// The repository key (ed25519): the one the agents borrow through SSH
+    /// agent forwarding, for borg repository hosts.
+    pub public_key: String,
+    /// The admin key (ed25519): the one the server logs in to agent hosts
+    /// with. It is never offered to agents.
+    pub admin_public_key: String,
+}
 
 /// Outcome of classifying a single inbound WebSocket frame in an
 /// SSH-forwarding relay loop: forward a binary payload, ignore an unrelated

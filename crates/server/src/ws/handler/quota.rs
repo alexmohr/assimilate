@@ -10,7 +10,7 @@ use super::notify::spawn_notification_dispatch;
 use crate::{
     AppState, db,
     notifications::{EventType, NotificationEvent},
-    quota_enforcement,
+    quota_enforcement::{self, QuotaBreach, QuotaScope},
 };
 
 pub(super) fn quota_status_label(status: db::quota::QuotaStatus) -> &'static str {
@@ -65,6 +65,17 @@ fn dispatch_quota_breach_notification(
         activity_url: None,
     };
     spawn_notification_dispatch(state, quota_event);
+}
+
+/// The repository's deduplicated size as the server itself last measured it,
+/// or `None` when that cannot be read.
+async fn measured_repo_size(state: &AppState, repo_id: i64) -> Option<i64> {
+    db::quota::measured_deduplicated_size(&state.pool, repo_id)
+        .await
+        .inspect_err(|e| {
+            tracing::error!(repo_id, error = %e, "failed to read the repository's measured size");
+        })
+        .ok()
 }
 
 /// Runs both quota checks (the repo's own quota and, if it shares an SSH host with other
@@ -146,7 +157,23 @@ pub(super) async fn check_repo_quota_after_backup(
         message,
     );
 
-    quota_enforcement::enforce_repo_quota_action(state, repo_id, schedule_id, action).await;
+    // `repo_unique_csize` is the agent's own claim. The server's last `borg
+    // info` measurement has to agree before the action may reach schedules
+    // other hosts run; the lower of the two decides how far it agrees.
+    let confirmed_action = measured_repo_size(state, repo_id)
+        .await
+        .and_then(|measured| quota.action_for(quota.status(measured.min(repo_unique_csize))));
+    quota_enforcement::enforce_quota_breach(
+        state,
+        QuotaBreach {
+            scope: QuotaScope::Repo(repo_id),
+            agent_id,
+            triggering_schedule_id: schedule_id,
+            reported_action: action,
+            confirmed_action,
+        },
+    )
+    .await;
 }
 
 /// Checks whether the just-completed backup, combined with its sibling
@@ -213,5 +240,24 @@ pub(super) async fn check_server_quota_after_backup(
         message,
     );
 
-    quota_enforcement::enforce_server_quota_action(state, &ssh_host, schedule_id, action).await;
+    // As for the repository's own quota: only a total the server's own
+    // measurements agree with may reach schedules other hosts run.
+    let confirmed_action = measured_repo_size(state, repo_id)
+        .await
+        .and_then(|measured| {
+            let measured_total = siblings_deduplicated_size.saturating_add(measured);
+            server_quota
+                .action_for(server_quota.status(measured_total.min(total_deduplicated_size)))
+        });
+    quota_enforcement::enforce_quota_breach(
+        state,
+        QuotaBreach {
+            scope: QuotaScope::SshHost(&ssh_host),
+            agent_id,
+            triggering_schedule_id: schedule_id,
+            reported_action: action,
+            confirmed_action,
+        },
+    )
+    .await;
 }

@@ -705,6 +705,10 @@ fn test_app_server_ssh_key_routes() -> Router<server::AppState> {
             "/api/system/ssh-regenerate-key",
             post(server::api::system::ssh_regenerate_key),
         )
+        .route(
+            "/api/system/ssh-regenerate-admin-key",
+            post(server::api::system::ssh_regenerate_admin_key),
+        )
 }
 
 /// A repository's Borg console.
@@ -16930,6 +16934,124 @@ async fn test_regenerating_the_server_ssh_key_replaces_both_halves() {
     assert_eq!(
         served.get("public_key").and_then(Value::as_str),
         Some(returned.as_str())
+    );
+}
+
+/// The System page shows the admin key beside the repository key, and
+/// regenerating it replaces only the admin key, which stays private on disk.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_the_admin_ssh_key_is_served_and_regenerated_apart_from_the_repository_key() {
+    let _borg_lock = borg_binary_lock().await;
+    let keys = append_only::KeyDir::new().await;
+    let dir = keys.dir.path();
+    let (_pool, mut app) = authed_test_app().await;
+
+    let served =
+        body_json(oneshot(&mut app, get_request("/api/system/ssh-public-key")).await).await;
+    let repository = served.get("public_key").and_then(Value::as_str).unwrap();
+    let admin = served
+        .get("admin_public_key")
+        .and_then(Value::as_str)
+        .unwrap()
+        .to_owned();
+    assert!(repository.ends_with(" assimilate-server"), "{repository}");
+    assert!(admin.ends_with(" assimilate-admin"), "{admin}");
+    let admin_key = ssh_key::PublicKey::from_openssh(&admin).unwrap();
+    let repository_key = ssh_key::PublicKey::from_openssh(repository).unwrap();
+    assert_ne!(admin_key.key_data(), repository_key.key_data());
+
+    let resp = oneshot(
+        &mut app,
+        post_request_without_body("/api/system/ssh-regenerate-admin-key"),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let regenerated = body_json(resp).await;
+    let new_admin = regenerated
+        .get("admin_public_key")
+        .and_then(Value::as_str)
+        .unwrap();
+    assert_ne!(new_admin, admin);
+    assert_eq!(
+        regenerated.get("public_key").and_then(Value::as_str),
+        Some(repository)
+    );
+
+    let private_pem = tokio::fs::read_to_string(dir.join("id_ed25519_admin"))
+        .await
+        .unwrap();
+    let private_key = ssh_key::PrivateKey::from_openssh(&private_pem).unwrap();
+    assert_eq!(
+        private_key.public_key().key_data(),
+        ssh_key::PublicKey::from_openssh(new_admin)
+            .unwrap()
+            .key_data()
+    );
+    let mode = tokio::fs::metadata(dir.join("id_ed25519_admin"))
+        .await
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+/// Regenerating the repository key reads the admin key it answers with first,
+/// so a request that cannot answer fails before the old key is replaced,
+/// never after.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_a_repository_key_regeneration_that_cannot_answer_keeps_the_old_key() {
+    let _borg_lock = borg_binary_lock().await;
+    let keys = append_only::KeyDir::new().await;
+    let dir = keys.dir.path();
+    tokio::fs::write(dir.join("id_ed25519_admin"), b"not a key")
+        .await
+        .unwrap();
+    let old_public = tokio::fs::read(dir.join("id_ed25519.pub")).await.unwrap();
+    let (_pool, mut app) = authed_test_app().await;
+
+    let resp = oneshot(
+        &mut app,
+        post_request_without_body("/api/system/ssh-regenerate-key"),
+    )
+    .await;
+
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        tokio::fs::read(dir.join("id_ed25519.pub")).await.unwrap(),
+        old_public
+    );
+    assert!(!tokio::fs::try_exists(dir.join("id_ed25519")).await.unwrap());
+}
+
+/// Regenerating the admin key reads the repository key it answers with first,
+/// so a request that cannot answer fails before the old admin key is
+/// replaced, never after.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_an_admin_key_regeneration_that_cannot_answer_keeps_the_old_key() {
+    let _borg_lock = borg_binary_lock().await;
+    let keys = append_only::KeyDir::new().await;
+    let dir = keys.dir.path();
+    let (_pool, mut app) = authed_test_app().await;
+    let served = oneshot(&mut app, get_request("/api/system/ssh-public-key")).await;
+    assert_eq!(served.status(), StatusCode::OK);
+    let old_admin = tokio::fs::read(dir.join("id_ed25519_admin")).await.unwrap();
+    tokio::fs::remove_file(dir.join("id_ed25519.pub"))
+        .await
+        .unwrap();
+
+    let resp = oneshot(
+        &mut app,
+        post_request_without_body("/api/system/ssh-regenerate-admin-key"),
+    )
+    .await;
+
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        tokio::fs::read(dir.join("id_ed25519_admin")).await.unwrap(),
+        old_admin
     );
 }
 

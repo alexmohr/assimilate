@@ -108,6 +108,26 @@ impl Borg {
         borg::run_command(&self.binary, args, &env_vec(env), None, &self.task_registry).await
     }
 
+    /// Like [`Self::run`], but borg starts with an empty environment: it gets
+    /// `env` and the few variables of the server's own environment listed in
+    /// [`INHERITED_ENV`], never the server's secrets (`ASSIMILATE_SECRET_KEY`,
+    /// `DATABASE_URL`, ...). For commands whose arguments come from a user.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the underlying process or I/O operation fails.
+    pub async fn run_isolated<A: AsRef<OsStr>>(
+        &self,
+        args: &[A],
+        env: &HashMap<String, String>,
+    ) -> std::io::Result<std::process::Output> {
+        let env = isolated_env(env);
+        let mut cmd = borg::command(&self.binary, args, &[], None);
+        cmd.env_clear()
+            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        borg::run_prepared(cmd, &self.binary, args, &env, &self.task_registry).await
+    }
+
     /// Build a full argument list by joining `flags` with `positional` args using a `--`
     /// separator. The separator is omitted when `positional` is empty.
     ///
@@ -183,6 +203,49 @@ impl Borg {
             self.task_registry.clone(),
         ))
     }
+}
+
+/// The variables of the server's own environment [`Borg::run_isolated`] passes
+/// on: where programs and the user's home are, where borg keeps its cache,
+/// config, keys and security files, the temporary directory and the locale.
+/// `ssh` needs `HOME` and `PATH` too. None of them carries a secret; the
+/// repository's passphrase, SSH command and agent socket come from the
+/// caller's own environment instead.
+const INHERITED_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "TMPDIR",
+    "TZ",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_RUNTIME_DIR",
+    "BORG_BASE_DIR",
+    "BORG_CACHE_DIR",
+    "BORG_CONFIG_DIR",
+    "BORG_KEYS_DIR",
+    "BORG_SECURITY_DIR",
+];
+
+/// The whole environment of a borg child started by [`Borg::run_isolated`]:
+/// the inherited variables that are set, then `env`, which wins where both
+/// name a variable.
+fn isolated_env(env: &HashMap<String, String>) -> Vec<(String, String)> {
+    INHERITED_ENV
+        .iter()
+        .filter(|name| !env.contains_key(**name))
+        .filter_map(|name| {
+            std::env::var(name)
+                .ok()
+                .map(|value| ((*name).to_owned(), value))
+        })
+        .chain(env_vec(env))
+        .collect()
 }
 
 fn env_vec(env: &HashMap<String, String>) -> Vec<(String, String)> {
@@ -290,6 +353,70 @@ mod tests {
         let output = borg.run(&["hello"], &HashMap::new()).await.unwrap();
         assert!(output.status.success());
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hello");
+    }
+
+    #[tokio::test]
+    async fn run_isolated_passes_only_the_given_and_inherited_variables() {
+        let _gate = acquire_test_binary_gate().await;
+        let _guard = override_binary_for_tests(PathBuf::from("env"));
+        // SAFETY: serialized by TEST_BINARY_GATE above.
+        unsafe {
+            std::env::set_var("ASSIMILATE_ISOLATION_TEST_SECRET", "server-secret");
+            std::env::set_var("BORG_ISOLATION_TEST_UNLISTED", "/server/secret");
+        }
+        let env = HashMap::from([
+            ("BORG_REPO".to_owned(), "ssh://u@h/./r".to_owned()),
+            ("BORG_PASSPHRASE".to_owned(), "repo-pw".to_owned()),
+            ("BORG_CACHE_DIR".to_owned(), "/given/cache".to_owned()),
+        ]);
+
+        let output = Borg::new().run_isolated(&[] as &[&str], &env).await;
+        // SAFETY: serialized by TEST_BINARY_GATE above.
+        unsafe {
+            std::env::remove_var("ASSIMILATE_ISOLATION_TEST_SECRET");
+            std::env::remove_var("BORG_ISOLATION_TEST_UNLISTED");
+        }
+        let output = output.unwrap();
+        assert!(output.status.success());
+        let mut seen: Vec<String> = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .map(|(name, _)| name.to_owned())
+            .collect();
+        seen.sort();
+        let mut expected: Vec<String> = INHERITED_ENV
+            .iter()
+            .filter(|name| std::env::var(name).is_ok())
+            .map(|name| (*name).to_owned())
+            .chain(env.keys().cloned())
+            .collect();
+        expected.sort();
+        expected.dedup();
+        assert_eq!(seen, expected);
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("BORG_PASSPHRASE=repo-pw\n"), "{stdout}");
+        assert!(stdout.contains("BORG_CACHE_DIR=/given/cache\n"), "{stdout}");
+        assert!(!stdout.contains("server-secret"), "{stdout}");
+        assert!(!stdout.contains("/server/secret"), "{stdout}");
+    }
+
+    #[test]
+    fn isolated_env_inherits_the_listed_variables_and_lets_the_caller_override() {
+        let env = HashMap::from([("PATH".to_owned(), "/given/bin".to_owned())]);
+        let isolated = isolated_env(&env);
+        let by_name: HashMap<&str, &str> = isolated
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        assert_eq!(by_name.len(), isolated.len(), "{isolated:?}");
+        assert_eq!(by_name.get("PATH"), Some(&"/given/bin"));
+        assert!(
+            isolated
+                .iter()
+                .all(|(name, _)| INHERITED_ENV.contains(&name.as_str())),
+            "{isolated:?}"
+        );
     }
 
     #[test]

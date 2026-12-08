@@ -7,10 +7,10 @@
 use shared::{protocol::ServerToUi, time::Timestamp, types::BackupStatus};
 
 use super::{
-    backup::spawn_post_backup_indexing,
+    backup::{resolve_agent_schedule, spawn_post_backup_indexing},
     notify::{BackupCompletionNotificationArgs, dispatch_backup_completion_notification},
     quota::check_quotas_after_backup,
-    resolve_agent_schedule, validate_agent_repo,
+    validate_agent_repo,
 };
 use crate::{
     AppState, db,

@@ -147,6 +147,35 @@ pub(crate) async fn let_user_see_agent(
         .expect("insert schedule target");
 }
 
+/// A schedule named `name` writing into `repo_id`, run by `agent_id` alone.
+pub(crate) async fn insert_agent_schedule(
+    pool: &sqlx::PgPool,
+    repo_id: i64,
+    agent_id: i64,
+    name: &str,
+) -> i64 {
+    let schedule = crate::db::insert_schedule(
+        pool,
+        repo_id,
+        &crate::db::ScheduleParams::for_test(name, "0 3 * * *"),
+        None,
+    )
+    .await
+    .expect("insert schedule");
+    crate::db::insert_schedule_targets(pool, schedule.id, &[(agent_id, 0)])
+        .await
+        .expect("insert schedule target");
+    schedule.id
+}
+
+/// Whether `schedule_id` is enabled.
+pub(crate) async fn schedule_enabled(pool: &sqlx::PgPool, schedule_id: i64) -> bool {
+    crate::db::get_schedule_by_id(pool, schedule_id)
+        .await
+        .expect("load schedule")
+        .enabled
+}
+
 /// A [`NotificationService`](crate::notifications::NotificationService) around `pool` for unit
 /// tests that never deliver to an email channel with a stored password.
 pub(crate) fn test_notification_service(

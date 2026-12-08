@@ -15,10 +15,14 @@ use shared::{
 };
 use sqlx::PgPool;
 
-use super::{handle_agent_message, quota::check_repo_quota_after_backup, resolve_agent_schedule};
+use super::{
+    super::{handle_agent_message, quota::check_repo_quota_after_backup},
+    resolve_agent_schedule,
+};
 use crate::{
     AppState,
-    db::{self, AgentRow, InsertRepoParams, RepoRow, ScheduleParams},
+    db::{self, AgentRow, InsertRepoParams, RepoRow},
+    test_support::{insert_agent_schedule, schedule_enabled},
 };
 
 const KEY_MATERIAL: &[u8] = b"handler-test-secret-key";
@@ -53,29 +57,6 @@ async fn add_repo(pool: &PgPool, name: &str, ssh_host: &str) -> RepoRow {
     )
     .await
     .unwrap()
-}
-
-/// A schedule writing into `repo_id`, run by `agent_id` alone.
-async fn add_schedule(pool: &PgPool, repo_id: i64, agent_id: i64, name: &str) -> i64 {
-    let schedule = db::insert_schedule(
-        pool,
-        repo_id,
-        &ScheduleParams::for_test(name, "0 3 * * *"),
-        None,
-    )
-    .await
-    .unwrap();
-    db::insert_schedule_targets(pool, schedule.id, &[(agent_id, 0)])
-        .await
-        .unwrap();
-    schedule.id
-}
-
-async fn schedule_enabled(pool: &PgPool, schedule_id: i64) -> bool {
-    db::get_schedule_by_id(pool, schedule_id)
-        .await
-        .unwrap()
-        .enabled
 }
 
 fn completed_message(
@@ -174,10 +155,10 @@ async fn only_a_schedule_running_the_agent_on_the_repo_is_kept(pool: PgPool) {
     let other_agent = add_agent(&pool, "trust-agent-b").await;
     let repo = add_repo(&pool, "trust-repo", "trust.local").await;
     let elsewhere = add_repo(&pool, "trust-elsewhere", "trust.local").await;
-    let own = add_schedule(&pool, repo.id, agent.id, "own").await;
-    let foreign = add_schedule(&pool, repo.id, other_agent.id, "foreign").await;
-    let own_elsewhere = add_schedule(&pool, elsewhere.id, agent.id, "own-elsewhere").await;
-    let copy = add_schedule(&pool, elsewhere.id, agent.id, "copy").await;
+    let own = insert_agent_schedule(&pool, repo.id, agent.id, "own").await;
+    let foreign = insert_agent_schedule(&pool, repo.id, other_agent.id, "foreign").await;
+    let own_elsewhere = insert_agent_schedule(&pool, elsewhere.id, agent.id, "own-elsewhere").await;
+    let copy = insert_agent_schedule(&pool, elsewhere.id, agent.id, "copy").await;
     db::replace_schedule_repos(&pool, copy, &[(elsewhere.id, true), (repo.id, false)])
         .await
         .unwrap();
@@ -209,9 +190,9 @@ async fn a_completion_naming_a_foreign_schedule_is_filed_without_it(pool: PgPool
     let other_agent = add_agent(&pool, "trust-agent-b").await;
     let repo = add_repo(&pool, "trust-repo", "trust.local").await;
     let elsewhere = add_repo(&pool, "trust-elsewhere", "trust.local").await;
-    add_schedule(&pool, repo.id, agent.id, "own").await;
-    let foreign = add_schedule(&pool, repo.id, other_agent.id, "foreign").await;
-    let own_elsewhere = add_schedule(&pool, elsewhere.id, agent.id, "own-elsewhere").await;
+    insert_agent_schedule(&pool, repo.id, agent.id, "own").await;
+    let foreign = insert_agent_schedule(&pool, repo.id, other_agent.id, "foreign").await;
+    let own_elsewhere = insert_agent_schedule(&pool, elsewhere.id, agent.id, "own-elsewhere").await;
     let state = build_test_state(pool.clone());
 
     report_completion(&state, &agent, repo.id, Some(foreign), 1).await;
@@ -240,8 +221,8 @@ async fn a_forged_schedule_id_cannot_disable_another_agents_schedule(pool: PgPoo
     let agent = add_agent(&pool, "trust-agent-a").await;
     let other_agent = add_agent(&pool, "trust-agent-b").await;
     let repo = add_repo(&pool, "trust-repo", "trust.local").await;
-    let own = add_schedule(&pool, repo.id, agent.id, "own").await;
-    let foreign = add_schedule(&pool, repo.id, other_agent.id, "foreign").await;
+    let own = insert_agent_schedule(&pool, repo.id, agent.id, "own").await;
+    let foreign = insert_agent_schedule(&pool, repo.id, other_agent.id, "foreign").await;
     set_repo_quota(&pool, repo.id, QuotaAction::DisableSchedule).await;
     let state = build_test_state(pool.clone());
 
@@ -259,8 +240,8 @@ async fn a_forged_repo_size_blocks_only_the_reporting_agents_schedules(pool: PgP
     let agent = add_agent(&pool, "trust-agent-a").await;
     let other_agent = add_agent(&pool, "trust-agent-b").await;
     let repo = add_repo(&pool, "trust-repo", "trust.local").await;
-    let own = add_schedule(&pool, repo.id, agent.id, "own").await;
-    let foreign = add_schedule(&pool, repo.id, other_agent.id, "foreign").await;
+    let own = insert_agent_schedule(&pool, repo.id, agent.id, "own").await;
+    let foreign = insert_agent_schedule(&pool, repo.id, other_agent.id, "foreign").await;
     set_repo_quota(&pool, repo.id, QuotaAction::BlockBackups).await;
     set_measured_size(&pool, repo.id, 10).await;
     let state = build_test_state(pool.clone());
@@ -284,8 +265,8 @@ async fn a_forged_repo_size_cannot_block_another_agents_schedules_on_the_host(po
     let other_agent = add_agent(&pool, "trust-agent-b").await;
     let repo = add_repo(&pool, "trust-repo-a", "shared-trust.local").await;
     let other_repo = add_repo(&pool, "trust-repo-b", "shared-trust.local").await;
-    let own = add_schedule(&pool, repo.id, agent.id, "own").await;
-    let foreign = add_schedule(&pool, other_repo.id, other_agent.id, "foreign").await;
+    let own = insert_agent_schedule(&pool, repo.id, agent.id, "own").await;
+    let foreign = insert_agent_schedule(&pool, other_repo.id, other_agent.id, "foreign").await;
     db::server_quota::upsert_server_quota(
         &pool,
         "shared-trust.local",
@@ -315,7 +296,7 @@ async fn a_forged_repo_size_cannot_block_another_agents_schedules_on_the_host(po
 async fn a_schedule_that_cannot_be_checked_is_dropped(pool: PgPool) {
     let agent = add_agent(&pool, "trust-agent-a").await;
     let repo = add_repo(&pool, "trust-repo", "trust.local").await;
-    let own = add_schedule(&pool, repo.id, agent.id, "own").await;
+    let own = insert_agent_schedule(&pool, repo.id, agent.id, "own").await;
     sqlx::query!("ALTER TABLE schedule_repos RENAME TO schedule_repos_hidden")
         .execute(&pool)
         .await
@@ -341,8 +322,8 @@ async fn an_unreadable_measurement_confirms_nothing(pool: PgPool) {
     let agent = add_agent(&pool, "trust-agent-a").await;
     let other_agent = add_agent(&pool, "trust-agent-b").await;
     let repo = add_repo(&pool, "trust-repo", "trust.local").await;
-    let own = add_schedule(&pool, repo.id, agent.id, "own").await;
-    let foreign = add_schedule(&pool, repo.id, other_agent.id, "foreign").await;
+    let own = insert_agent_schedule(&pool, repo.id, agent.id, "own").await;
+    let foreign = insert_agent_schedule(&pool, repo.id, other_agent.id, "foreign").await;
     set_repo_quota(&pool, repo.id, QuotaAction::BlockBackups).await;
     set_measured_size(&pool, repo.id, 1_000).await;
     sqlx::query!("ALTER TABLE repo_stats RENAME TO repo_stats_hidden")

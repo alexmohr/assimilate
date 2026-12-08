@@ -13,7 +13,7 @@ use std::collections::HashSet;
 
 use shared::types::QuotaAction;
 
-use crate::{AppState, config_assembler, db};
+use crate::{AppState, config_assembler, db, error::ApiError};
 
 /// Who vouches for the size that breached a quota.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,29 +100,36 @@ async fn enforce_quota_action(
     }
 }
 
-async fn schedules_in_scope(state: &AppState, scope: QuotaScope<'_>) -> Option<Vec<i64>> {
-    match scope {
-        QuotaScope::Repo(repo_id) => {
-            match db::list_schedules_for_repo(&state.pool, repo_id).await {
-                Ok(schedules) => Some(schedules.into_iter().map(|s| s.id).collect()),
-                Err(e) => {
-                    tracing::error!(repo_id, error = %e, "failed to list schedules for quota action");
-                    None
-                }
-            }
-        }
+/// The schedules in `scope` an action `evidence` vouches for may reach, and the
+/// triggering schedule among them it may disable.
+async fn reachable_schedules(
+    state: &AppState,
+    scope: QuotaScope<'_>,
+    triggering_schedule_id: Option<i64>,
+    evidence: QuotaEvidence,
+) -> Result<(Vec<i64>, Option<i64>), ApiError> {
+    let in_scope = match scope {
+        QuotaScope::Repo(repo_id) => db::list_schedules_for_repo(&state.pool, repo_id)
+            .await?
+            .into_iter()
+            .map(|s| s.id)
+            .collect(),
         QuotaScope::SshHost(ssh_host) => {
-            match db::list_schedule_ids_for_ssh_host(&state.pool, ssh_host).await {
-                Ok(ids) => Some(ids),
-                Err(e) => {
-                    tracing::error!(
-                        ssh_host,
-                        error = %e,
-                        "failed to list schedules for server quota action"
-                    );
-                    None
-                }
-            }
+            db::list_schedule_ids_for_ssh_host(&state.pool, ssh_host).await?
+        }
+    };
+    match evidence {
+        QuotaEvidence::Measured => Ok((in_scope, triggering_schedule_id)),
+        QuotaEvidence::ReportedBy { agent_id } => {
+            let own: HashSet<i64> = db::list_schedule_ids_targeting_agent(&state.pool, agent_id)
+                .await?
+                .into_iter()
+                .collect();
+            let reachable = in_scope.into_iter().filter(|id| own.contains(id)).collect();
+            Ok((
+                reachable,
+                triggering_schedule_id.filter(|id| own.contains(id)),
+            ))
         }
     }
 }
@@ -138,32 +145,17 @@ pub async fn enforce_quota_action_in_scope(
     if matches!(action, QuotaAction::NotifyOnly) {
         return;
     }
-    let Some(all_schedule_ids) = schedules_in_scope(state, scope).await else {
-        return;
-    };
-    match evidence {
-        QuotaEvidence::Measured => {
-            enforce_quota_action(state, &all_schedule_ids, triggering_schedule_id, action).await;
+    match reachable_schedules(state, scope, triggering_schedule_id, evidence).await {
+        Ok((schedule_ids, triggering_schedule_id)) => {
+            enforce_quota_action(state, &schedule_ids, triggering_schedule_id, action).await;
         }
-        QuotaEvidence::ReportedBy { agent_id } => {
-            let own: HashSet<i64> =
-                match db::list_schedule_ids_targeting_agent(&state.pool, agent_id).await {
-                    Ok(ids) => ids.into_iter().collect(),
-                    Err(e) => {
-                        tracing::error!(
-                            agent_id,
-                            error = %e,
-                            "failed to list the agent's schedules for quota action"
-                        );
-                        return;
-                    }
-                };
-            let reachable: Vec<i64> = all_schedule_ids
-                .into_iter()
-                .filter(|id| own.contains(id))
-                .collect();
-            let triggering_schedule_id = triggering_schedule_id.filter(|id| own.contains(id));
-            enforce_quota_action(state, &reachable, triggering_schedule_id, action).await;
+        Err(e) => {
+            tracing::error!(
+                ?scope,
+                ?evidence,
+                error = %e,
+                "failed to list the schedules a quota action may reach"
+            );
         }
     }
 }
@@ -246,7 +238,10 @@ mod tests {
     use sqlx::PgPool;
 
     use super::*;
-    use crate::db::{InsertRepoParams, ScheduleParams};
+    use crate::{
+        db::InsertRepoParams,
+        test_support::{insert_agent_schedule, schedule_enabled},
+    };
 
     fn build_test_state(pool: PgPool) -> AppState {
         crate::test_support::build_test_state(pool, b"quota-enforcement-test-secret-key")
@@ -273,28 +268,6 @@ mod tests {
         .id
     }
 
-    async fn insert_test_schedule(pool: &PgPool, repo_id: i64, agent_id: i64, name: &str) -> i64 {
-        let schedule = db::insert_schedule(
-            pool,
-            repo_id,
-            &ScheduleParams::for_test(name, "0 3 * * *"),
-            None,
-        )
-        .await
-        .unwrap();
-        db::insert_schedule_targets(pool, schedule.id, &[(agent_id, 0)])
-            .await
-            .unwrap();
-        schedule.id
-    }
-
-    async fn schedule_enabled(pool: &PgPool, schedule_id: i64) -> bool {
-        db::get_schedule_by_id(pool, schedule_id)
-            .await
-            .unwrap()
-            .enabled
-    }
-
     /// Shared test setup: build test state and insert an agent, a repo, and one schedule.
     async fn setup_one_schedule(pool: &PgPool) -> (AppState, i64, i64) {
         let state = build_test_state(pool.clone());
@@ -302,7 +275,7 @@ mod tests {
             .await
             .unwrap();
         let repo_id = insert_test_repo(pool, "repo-a", "storage.local").await;
-        let schedule_id = insert_test_schedule(pool, repo_id, agent.id, "sched-a").await;
+        let schedule_id = insert_agent_schedule(pool, repo_id, agent.id, "sched-a").await;
         (state, repo_id, schedule_id)
     }
 
@@ -313,8 +286,8 @@ mod tests {
             .await
             .unwrap();
         let repo_id = insert_test_repo(pool, "repo-a", "storage.local").await;
-        let schedule_a = insert_test_schedule(pool, repo_id, agent.id, "sched-a").await;
-        let schedule_b = insert_test_schedule(pool, repo_id, agent.id, "sched-b").await;
+        let schedule_a = insert_agent_schedule(pool, repo_id, agent.id, "sched-a").await;
+        let schedule_b = insert_agent_schedule(pool, repo_id, agent.id, "sched-b").await;
         (state, repo_id, schedule_a, schedule_b)
     }
     #[ignore = "requires DATABASE_URL"]
@@ -380,9 +353,9 @@ mod tests {
         let repo_a = insert_test_repo(&pool, "repo-a", "shared.local").await;
         let repo_b = insert_test_repo(&pool, "repo-b", "shared.local").await;
         let other_repo = insert_test_repo(&pool, "repo-c", "other.local").await;
-        let schedule_a = insert_test_schedule(&pool, repo_a, agent.id, "sched-a").await;
-        let schedule_b = insert_test_schedule(&pool, repo_b, agent.id, "sched-b").await;
-        let other_schedule = insert_test_schedule(&pool, other_repo, agent.id, "sched-c").await;
+        let schedule_a = insert_agent_schedule(&pool, repo_a, agent.id, "sched-a").await;
+        let schedule_b = insert_agent_schedule(&pool, repo_b, agent.id, "sched-b").await;
+        let other_schedule = insert_agent_schedule(&pool, other_repo, agent.id, "sched-c").await;
 
         enforce_server_quota_action(
             &state,
@@ -408,13 +381,34 @@ mod tests {
             .unwrap();
         let repo_a = insert_test_repo(&pool, "repo-a", "shared.local").await;
         let repo_b = insert_test_repo(&pool, "repo-b", "shared.local").await;
-        let schedule_a = insert_test_schedule(&pool, repo_a, agent.id, "sched-a").await;
-        let schedule_b = insert_test_schedule(&pool, repo_b, agent.id, "sched-b").await;
+        let schedule_a = insert_agent_schedule(&pool, repo_a, agent.id, "sched-a").await;
+        let schedule_b = insert_agent_schedule(&pool, repo_b, agent.id, "sched-b").await;
 
         enforce_server_quota_action(&state, "shared.local", None, QuotaAction::DisableSchedule)
             .await;
 
         assert!(!schedule_enabled(&pool, schedule_a).await);
         assert!(!schedule_enabled(&pool, schedule_b).await);
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn unreadable_schedules_are_logged_and_left_alone(pool: PgPool) {
+        let (state, repo_id, schedule_id) = setup_one_schedule(&pool).await;
+        pool.close().await;
+
+        let warnings = crate::test_support::warnings_while(enforce_quota_action_in_scope(
+            &state,
+            QuotaScope::Repo(repo_id),
+            Some(schedule_id),
+            QuotaAction::BlockBackups,
+            QuotaEvidence::Measured,
+        ))
+        .await;
+
+        assert!(crate::test_support::logged(
+            &warnings,
+            "failed to list the schedules a quota action may reach"
+        ));
     }
 }

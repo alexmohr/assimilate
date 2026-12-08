@@ -5,10 +5,6 @@
  */
 export type StorageTrendByRepoEntryResponse = {
   /**
-   * Date string.
-   */
-  date: string;
-  /**
    * Identifier of the associated repo.
    */
   repo_id: number;
@@ -16,6 +12,10 @@ export type StorageTrendByRepoEntryResponse = {
    * Name of the repository.
    */
   repo_name: string;
+  /**
+   * Date string.
+   */
+  date: string;
   /**
    * Original size of the data before compression.
    */

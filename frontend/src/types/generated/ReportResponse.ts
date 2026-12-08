@@ -36,26 +36,6 @@ export type ReportResponse = {
    */
   status: string;
   /**
-   * Original size of the data before compression.
-   */
-  original_size: number;
-  /**
-   * Compressed size of the data.
-   */
-  compressed_size: number;
-  /**
-   * Deduplicated size of the data.
-   */
-  deduplicated_size: number;
-  /**
-   * Number of files processed.
-   */
-  files_processed: number;
-  /**
-   * Duration of the operation in seconds.
-   */
-  duration_secs: number;
-  /**
    * Error message, if any.
    */
   error_message: string | null;
@@ -92,4 +72,24 @@ export type ReportResponse = {
    * `GET /api/runs/{run_id}/events`, when one was recorded.
    */
   run_id: string | null;
+  /**
+   * Original size of the data before compression.
+   */
+  original_size: number;
+  /**
+   * Compressed size of the data.
+   */
+  compressed_size: number;
+  /**
+   * Deduplicated size of the data.
+   */
+  deduplicated_size: number;
+  /**
+   * Number of files processed.
+   */
+  files_processed: number;
+  /**
+   * Duration of the operation in seconds.
+   */
+  duration_secs: number;
 };

@@ -188,7 +188,81 @@ pub async fn mkdir(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::auth::AuthUser;
+    use crate::{
+        api::auth::AuthUser,
+        ssh::{
+            append_only_tests::{Fixture, HostOptions},
+            authorized_keys::{self, Restriction},
+            keys,
+        },
+    };
+
+    fn as_admin() -> RequireAdmin {
+        RequireAdmin(AuthUser {
+            user_id: 1,
+            username: "admin".to_owned(),
+            session_id: None,
+        })
+    }
+
+    fn admin_key_request(
+        ssh_host: &str,
+        ssh_user: &str,
+        port: u16,
+        password: &str,
+    ) -> DeployKeyRequest {
+        DeployKeyRequest {
+            ssh_host: ssh_host.to_owned(),
+            ssh_user: ssh_user.to_owned(),
+            ssh_port: Some(port),
+            password: password.to_owned(),
+            use_sftp: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn deploying_the_admin_key_installs_it_on_the_agent_host() {
+        let host = Fixture::start(HostOptions {
+            server_key_authorized: false,
+            ..HostOptions::default()
+        })
+        .await;
+
+        let Json(response) = host
+            .scoped(deploy_admin_key(
+                as_admin(),
+                ApiJson(admin_key_request("127.0.0.1", "borg", host.port, "s3cret")),
+            ))
+            .await
+            .unwrap();
+
+        assert!(response.success, "{:?}", response.error);
+        assert!(!response.already_deployed);
+        let admin = host.scoped(keys::ensure_admin_key()).await.unwrap();
+        assert_eq!(
+            authorized_keys::restriction_of(&host.authorized_keys(), admin.public_key()),
+            Restriction::Unrestricted
+        );
+    }
+
+    #[tokio::test]
+    async fn deploying_the_admin_key_needs_a_host_a_user_and_a_password() {
+        for (ssh_host, ssh_user, password) in
+            [("", "borg", "pw"), ("h", "", "pw"), ("h", "borg", "")]
+        {
+            let result = deploy_admin_key(
+                as_admin(),
+                ApiJson(admin_key_request(ssh_host, ssh_user, 22, password)),
+            )
+            .await;
+
+            assert!(
+                matches!(&result, Err(ApiError::BadRequest(_))),
+                "{ssh_host:?} {ssh_user:?}: {:?}",
+                result.err()
+            );
+        }
+    }
 
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]

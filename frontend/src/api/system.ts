@@ -3,6 +3,7 @@
 
 import { apiClient } from './client'
 import type {
+  AdminSshPublicKeyResponse,
   AgentChannelKeyResponse,
   ImportResultResponse,
   MetricsSettingsResponse,
@@ -14,6 +15,9 @@ import type {
 } from '../types/generated'
 
 export type VersionInfo = VersionResponse
+
+/** The server's SSH public keys: the repository key and the admin key. */
+export type SshPublicKeysResponse = SshPublicKeyResponse & AdminSshPublicKeyResponse
 
 export interface DatabaseRelationSize {
   table_name: string
@@ -44,8 +48,8 @@ export interface UpdateSettingsRequest {
   public_url: string
 }
 
-export async function getSshPublicKey(): Promise<SshPublicKeyResponse> {
-  const response = await apiClient.get<SshPublicKeyResponse>('/system/ssh-public-key')
+export async function getSshPublicKey(): Promise<SshPublicKeysResponse> {
+  const response = await apiClient.get<SshPublicKeysResponse>('/system/ssh-public-key')
   return response.data
 }
 
@@ -54,14 +58,14 @@ export async function getAgentChannelKey(): Promise<AgentChannelKeyResponse> {
   return response.data
 }
 
-export async function regenerateSshKey(): Promise<SshPublicKeyResponse> {
-  const response = await apiClient.post<SshPublicKeyResponse>('/system/ssh-regenerate-key')
+export async function regenerateSshKey(): Promise<SshPublicKeysResponse> {
+  const response = await apiClient.post<SshPublicKeysResponse>('/system/ssh-regenerate-key')
   return response.data
 }
 
 /** Replaces the admin key the server logs in to agent hosts with. */
-export async function regenerateAdminSshKey(): Promise<SshPublicKeyResponse> {
-  const response = await apiClient.post<SshPublicKeyResponse>('/system/ssh-regenerate-admin-key')
+export async function regenerateAdminSshKey(): Promise<SshPublicKeysResponse> {
+  const response = await apiClient.post<SshPublicKeysResponse>('/system/ssh-regenerate-admin-key')
   return response.data
 }
 

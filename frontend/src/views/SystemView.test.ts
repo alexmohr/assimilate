@@ -981,6 +981,53 @@ describe('SystemView', () => {
       expect(openModals(wrapper)).toHaveLength(0)
     })
 
+    /** Opens the admin key's Regenerate dialog, on a page with every request answered. */
+    async function openAdminRegenerate(): Promise<VueWrapper> {
+      setupSuccessMocks()
+      const wrapper = await render()
+      const regenerate = wrapper
+        .find('[data-testid="ssh-key-admin"]')
+        .findAll('button')
+        .find((b) => b.text() === 'Regenerate')
+      if (!regenerate) throw new Error('no Regenerate button for the admin key')
+      await regenerate.trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain('Regenerate admin SSH key')
+      return wrapper
+    }
+
+    async function pressCancel(wrapper: VueWrapper): Promise<void> {
+      await button(wrapper, 'Cancel').trigger('click')
+      await flushPromises()
+    }
+
+    it.each([
+      ['Cancel', pressCancel],
+      ['dismissal', dismissModal],
+    ])('leaves the admin key alone when its dialog is closed by %s', async (_how, close) => {
+      const wrapper = await openAdminRegenerate()
+      mockPost.mockClear()
+
+      await close(wrapper)
+
+      expect(mockPost).not.toHaveBeenCalled()
+      expect(openModals(wrapper)).toHaveLength(0)
+      expect(wrapper.find('[data-testid="ssh-key-admin"]').text()).toContain(ADMIN_KEY)
+    })
+
+    it('keeps the admin key dialog open with the error when regenerating fails', async () => {
+      const wrapper = await openAdminRegenerate()
+      mockPost.mockRejectedValue(new Error('disk full'))
+
+      await button(wrapper, 'Regenerate Key').trigger('click')
+      await flushPromises()
+
+      expect(mockPost).toHaveBeenCalledWith('/system/ssh-regenerate-admin-key')
+      expect(openModals(wrapper)).toHaveLength(1)
+      expect(wrapper.text()).toContain('Failed to regenerate key')
+      expect(wrapper.find('[data-testid="ssh-key-admin"]').text()).toContain(ADMIN_KEY)
+    })
+
     it('spells out what a system reset will do before asking to confirm it', async () => {
       const wrapper = await render()
       await button(wrapper, 'Reset').trigger('click')

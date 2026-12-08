@@ -54,20 +54,11 @@ impl client::Handler for TunnelSshHandler {
         &mut self,
         server_public_key: &PublicKeyOrCertificate,
     ) -> impl std::future::Future<Output = Result<bool, Self::Error>> {
-        let Some(expected) = &self.expected_host_key else {
-            return std::future::ready(Ok(true));
-        };
-        let Some(key) = crate::ssh::plain_host_key(server_public_key) else {
-            error!("tunnel SSH host certificates are not supported");
-            return std::future::ready(Ok(false));
-        };
-        let actual = key.to_openssh().unwrap_or_default();
-        if actual.trim() == expected.trim() {
-            std::future::ready(Ok(true))
-        } else {
-            tracing::error!("tunnel SSH host key mismatch: expected {expected}, got {actual}");
-            std::future::ready(Ok(false))
-        }
+        std::future::ready(Ok(crate::ssh::host_key_accepted(
+            self.expected_host_key.as_deref(),
+            server_public_key,
+            "tunnel SSH",
+        )))
     }
 
     fn server_channel_open_forwarded_tcpip(
@@ -679,13 +670,16 @@ mod tests {
         time::Duration,
     };
 
-    use russh::{client::Handler, keys::PublicKey};
+    use russh::{
+        client::{self, Handler},
+        keys::PublicKey,
+    };
     use shared::time::Timestamp;
     use tokio::sync::Notify;
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        ConnectionOutcome, TunnelConnectionParams, TunnelManager, TunnelState,
+        ConnectionOutcome, TunnelConnectionParams, TunnelManager, TunnelSshHandler, TunnelState,
         TunnelTaskCompletion, connect_and_forward, resolve_and_persist_host_key,
         run_connected_session, run_reconnect_loop, tunnel_ssh_config, tunnel_target_addr,
     };
@@ -1077,6 +1071,53 @@ mod tests {
         server.shutdown().await;
     }
 
+    /// A session `connect_and_forward` opened to the local test server on
+    /// `port`, forwarding as a live tunnel does.
+    async fn connected_test_session(
+        mgr: &TunnelManager,
+        cancel: &CancellationToken,
+        port: u16,
+    ) -> client::Handle<TunnelSshHandler> {
+        connect_and_forward(
+            mgr,
+            1,
+            "test-host",
+            cancel,
+            test_connection_params(port),
+            Duration::from_millis(10),
+        )
+        .await
+        .expect("connect_and_forward should succeed against the local test server")
+    }
+
+    /// Cancels the tunnel, then checks that running `session` stops instead
+    /// of reconnecting. Cancelling before running makes the `cancel.cancelled()`
+    /// arm win the `tokio::select!` deterministically instead of racing the
+    /// 5-second liveness-check sleep.
+    async fn assert_stops_once_cancelled(
+        mgr: &TunnelManager,
+        cancel: &CancellationToken,
+        session: client::Handle<TunnelSshHandler>,
+    ) {
+        cancel.cancel();
+
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            run_connected_session(
+                mgr,
+                1,
+                "test-host",
+                cancel,
+                session,
+                Duration::from_millis(10),
+            ),
+        )
+        .await
+        .expect("run_connected_session should not hang");
+
+        assert!(matches!(outcome, ConnectionOutcome::Stop));
+    }
+
     /// Regression: reaching `run_connected_session`'s cancellation branch
     /// (disconnect the live session, mark the tunnel disconnected, return
     /// `Stop`) requires a real successful SSH connect-authenticate-forward
@@ -1088,37 +1129,9 @@ mod tests {
         let mgr = dummy_manager();
         let cancel = CancellationToken::new();
 
-        let session = connect_and_forward(
-            &mgr,
-            1,
-            "test-host",
-            &cancel,
-            test_connection_params(server.port),
-            Duration::from_millis(10),
-        )
-        .await
-        .expect("connect_and_forward should succeed against the local test server");
+        let session = connected_test_session(&mgr, &cancel, server.port).await;
 
-        // Cancel before waiting so the `cancel.cancelled()` arm wins the
-        // `tokio::select!` deterministically instead of racing the 5-second
-        // liveness-check sleep.
-        cancel.cancel();
-
-        let outcome = tokio::time::timeout(
-            Duration::from_secs(5),
-            run_connected_session(
-                &mgr,
-                1,
-                "test-host",
-                &cancel,
-                session,
-                Duration::from_millis(10),
-            ),
-        )
-        .await
-        .expect("run_connected_session should not hang");
-
-        assert!(matches!(outcome, ConnectionOutcome::Stop));
+        assert_stops_once_cancelled(&mgr, &cancel, session).await;
         server.shutdown().await;
     }
 
@@ -1133,16 +1146,7 @@ mod tests {
         let mgr = dummy_manager();
         let cancel = CancellationToken::new();
 
-        let session = connect_and_forward(
-            &mgr,
-            1,
-            "test-host",
-            &cancel,
-            test_connection_params(server.port),
-            Duration::from_millis(10),
-        )
-        .await
-        .expect("connect_and_forward should succeed against the local test server");
+        let session = connected_test_session(&mgr, &cancel, server.port).await;
 
         server.shutdown().await;
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -1160,23 +1164,7 @@ mod tests {
             "disconnecting a closed session should fail"
         );
 
-        cancel.cancel();
-
-        let outcome = tokio::time::timeout(
-            Duration::from_secs(5),
-            run_connected_session(
-                &mgr,
-                1,
-                "test-host",
-                &cancel,
-                session,
-                Duration::from_millis(10),
-            ),
-        )
-        .await
-        .expect("run_connected_session should not hang");
-
-        assert!(matches!(outcome, ConnectionOutcome::Stop));
+        assert_stops_once_cancelled(&mgr, &cancel, session).await;
     }
 
     async fn insert_test_agent(pool: &sqlx::PgPool, hostname: &str) -> i64 {

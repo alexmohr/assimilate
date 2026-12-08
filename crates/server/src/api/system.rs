@@ -41,10 +41,9 @@ pub struct SshPublicKeyResponse {
 /// The admin key's `authorized_keys` line, generating the key first if the
 /// server has none yet.
 async fn admin_public_key() -> Result<String, ApiError> {
-    let key = crate::ssh::keys::ensure_admin_key()
+    crate::ssh::keys::ensure_admin_line()
         .await
-        .map_err(|e| ApiError::Internal(format!("failed to load the admin SSH key: {e}")))?;
-    crate::ssh::keys::admin_authorized_line(&key).map_err(|e| ApiError::Internal(e.to_string()))
+        .map_err(|e| ApiError::Internal(format!("failed to load the admin SSH key: {e}")))
 }
 
 fn ssh_key_dir() -> PathBuf {
@@ -243,10 +242,8 @@ pub async fn ssh_regenerate_admin_key(
         .await
         .map_err(|e| ApiError::Internal(format!("failed to read SSH public key: {e}")))?;
 
-    tracing::info!(
-        fingerprint = %crate::ssh::keys::fingerprint(key.public_key()),
-        "admin SSH key regenerated"
-    );
+    let fingerprint = crate::ssh::keys::fingerprint(key.public_key());
+    tracing::info!(%fingerprint, "admin SSH key regenerated");
 
     Ok(Json(SshPublicKeyResponse {
         public_key: public_key.trim().to_string(),

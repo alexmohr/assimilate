@@ -1027,6 +1027,21 @@ mod tests {
         );
     }
 
+    /// A break-lock that cannot even start is logged, not propagated: the
+    /// forced termination it follows has already happened.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_break_lock_that_cannot_start_is_only_logged() {
+        let missing = std::env::temp_dir().join(format!("no-borg-{}", std::process::id()));
+        let repo = || Some("ssh://h/./r".to_owned());
+        let env = BreakLockEnv::default();
+
+        run_break_lock(&missing, repo(), &env, "termination").await;
+        run_break_lock_blocking(&missing, repo(), &env, "SIGKILL");
+
+        assert!(!tokio::fs::try_exists(&missing).await.unwrap());
+    }
+
     /// A process still running once the escalation delay ends is killed with SIGKILL.
     #[cfg(unix)]
     #[tokio::test]

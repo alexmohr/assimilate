@@ -134,6 +134,30 @@ pub(crate) struct SshClientHandler {
     pub expected_host_key: Option<String>,
 }
 
+/// Whether the host key `offered` is the pinned `expected` one; any key is
+/// accepted while none is pinned. `connection` names the kind of connection in
+/// the error logged for a key that is refused.
+pub(crate) fn host_key_accepted(
+    expected: Option<&str>,
+    offered: &PublicKeyOrCertificate,
+    connection: &str,
+) -> bool {
+    let Some(expected) = expected else {
+        return true;
+    };
+    let Some(key) = plain_host_key(offered) else {
+        tracing::error!("{connection} host certificates are not supported");
+        return false;
+    };
+    let actual = key.to_openssh().unwrap_or_default();
+    if actual.trim() == expected.trim() {
+        true
+    } else {
+        tracing::error!("{connection} host key mismatch: expected {expected}, got {actual}");
+        false
+    }
+}
+
 impl client::Handler for SshClientHandler {
     type Error = russh::Error;
 
@@ -141,20 +165,11 @@ impl client::Handler for SshClientHandler {
         &mut self,
         server_public_key: &PublicKeyOrCertificate,
     ) -> impl std::future::Future<Output = Result<bool, Self::Error>> {
-        let Some(expected) = &self.expected_host_key else {
-            return std::future::ready(Ok(true));
-        };
-        let Some(key) = plain_host_key(server_public_key) else {
-            tracing::error!("SSH host certificates are not supported");
-            return std::future::ready(Ok(false));
-        };
-        let actual = key.to_openssh().unwrap_or_default();
-        if actual.trim() == expected.trim() {
-            std::future::ready(Ok(true))
-        } else {
-            tracing::error!("SSH host key mismatch: expected {expected}, got {actual}");
-            std::future::ready(Ok(false))
-        }
+        std::future::ready(Ok(host_key_accepted(
+            self.expected_host_key.as_deref(),
+            server_public_key,
+            "SSH",
+        )))
     }
 }
 
@@ -494,6 +509,19 @@ pub(crate) async fn connect_with_key(
     .await
 }
 
+/// Opens an SSH connection to `host`, not authenticated yet, accepting only
+/// the host key `expected_host_key` when one is pinned.
+pub(crate) async fn open_session(
+    host: &str,
+    port: u16,
+    expected_host_key: Option<String>,
+) -> Result<client::Handle<SshClientHandler>, SshError> {
+    let handler = SshClientHandler { expected_host_key };
+    client::connect(ssh_config(), (host, port), handler)
+        .await
+        .map_err(|e| SshError::Connection(format!("{host}:{port}: {e}")))
+}
+
 /// Connects and authenticates with the server's key for `role`.
 pub(crate) async fn connect_as(
     role: KeyRole,
@@ -502,13 +530,7 @@ pub(crate) async fn connect_as(
     port: u16,
     expected_host_key: Option<String>,
 ) -> Result<client::Handle<SshClientHandler>, SshError> {
-    let config = ssh_config();
-    let handler = SshClientHandler { expected_host_key };
-
-    let mut session = client::connect(config, (host, port), handler)
-        .await
-        .map_err(|e| SshError::Connection(format!("{host}:{port}: {e}")))?;
-
+    let mut session = open_session(host, port, expected_host_key).await?;
     let key = load_private_key(role).await?;
     let key_with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), None);
 
@@ -533,13 +555,7 @@ pub(crate) async fn connect_with_password_pinned(
     password: &str,
     expected_host_key: Option<String>,
 ) -> Result<client::Handle<SshClientHandler>, SshError> {
-    let config = ssh_config();
-    let handler = SshClientHandler { expected_host_key };
-
-    let mut session = client::connect(config, (host, port), handler)
-        .await
-        .map_err(|e| SshError::Connection(format!("{host}:{port}: {e}")))?;
-
+    let mut session = open_session(host, port, expected_host_key).await?;
     let auth_result = session
         .authenticate_password(user, password)
         .await

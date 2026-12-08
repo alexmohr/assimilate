@@ -115,6 +115,33 @@ pub fn admin_authorized_line(key: &PrivateKey) -> Result<String, SshError> {
         .map_err(|e| key_error("failed to encode the admin key", e))
 }
 
+/// The admin key's `authorized_keys` line, generating the key first if the
+/// server has none yet.
+///
+/// # Errors
+///
+/// As [`ensure_admin_key`] and [`admin_authorized_line`].
+pub async fn ensure_admin_line() -> Result<String, SshError> {
+    admin_authorized_line(&ensure_admin_key().await?)
+}
+
+/// Generates the admin key on first start, so its public half can be
+/// deployed to agent hosts before the server first needs it, and logs its
+/// fingerprint and public half. The key is never loaded into the SSH agent the
+/// relay offers to agents. A failure is only logged: the key is generated
+/// again the first time it is needed.
+pub async fn prepare_admin_key() {
+    let prepared = ensure_admin_key()
+        .await
+        .and_then(|key| Ok((fingerprint(key.public_key()), admin_authorized_line(&key)?)));
+    match prepared {
+        Ok((fingerprint, line)) => {
+            tracing::info!(%fingerprint, public_key = %line, "admin SSH key ready");
+        }
+        Err(e) => tracing::warn!("failed to prepare the admin SSH key: {e}"),
+    }
+}
+
 fn generate() -> Result<(PrivateKey, impl std::ops::Deref<Target = String>), SshError> {
     let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
         .map_err(|e| key_error("failed to generate a key", e))?;
@@ -145,14 +172,21 @@ async fn replace_key_at(path: &Path) -> Result<PrivateKey, SshError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(SshError::Io(e)),
     }
-    if store_new(&staged, &pem).await? == Stored::AlreadyThere {
-        return Err(key_error(
-            "failed to stage the new key",
-            format!("{} appeared while it was being written", staged.display()),
-        ));
-    }
+    staged_as_written(&store_new(&staged, &pem).await?, &staged)?;
     tokio::fs::rename(&staged, path).await?;
     Ok(key)
+}
+
+/// Fails unless `stored` says the key staged at `staged` is the one just
+/// written, rather than a file that appeared there in the meantime.
+fn staged_as_written(stored: &Stored, staged: &Path) -> Result<(), SshError> {
+    match stored {
+        Stored::Written => Ok(()),
+        Stored::AlreadyThere => Err(key_error(
+            "failed to stage the new key",
+            format!("{} appeared while it was being written", staged.display()),
+        )),
+    }
 }
 
 /// The key to use once `stored` says what became of the one just generated.
@@ -425,6 +459,59 @@ mod tests {
         assert!(line.starts_with("ssh-ed25519 "), "{line}");
         assert!(line.ends_with(" assimilate-admin"), "{line}");
         assert!(!line.contains("PRIVATE"), "{line}");
+    }
+
+    #[test]
+    fn a_staged_key_someone_else_put_there_is_not_used() {
+        let staged = Path::new("/keys/id_ed25519_admin.new");
+
+        assert!(staged_as_written(&Stored::Written, staged).is_ok());
+        let result = staged_as_written(&Stored::AlreadyThere, staged);
+        assert!(
+            matches!(&result, Err(SshError::Auth(m)) if m.contains("id_ed25519_admin.new appeared")),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn preparing_the_admin_key_logs_its_public_half_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let ((), logs) = crate::test_support::formatted_logs_while(
+            super::super::TEST_KEY_DIR.scope(dir.path().to_owned(), prepare_admin_key()),
+        )
+        .await;
+
+        let key = read_key_at(&dir.path().join(ADMIN_KEY_FILE))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(logs.contains("admin SSH key ready"), "{logs}");
+        assert!(logs.contains(&fingerprint(key.public_key())), "{logs}");
+        assert!(
+            logs.contains(&admin_authorized_line(&key).unwrap()),
+            "{logs}"
+        );
+        assert!(!logs.contains("PRIVATE KEY"), "{logs}");
+    }
+
+    #[tokio::test]
+    async fn an_admin_key_that_cannot_be_prepared_is_only_warned_about() {
+        let dir = tempfile::tempdir().unwrap();
+        tokio::fs::write(dir.path().join(ADMIN_KEY_FILE), b"not a key")
+            .await
+            .unwrap();
+
+        let ((), logs) = crate::test_support::formatted_logs_while(
+            super::super::TEST_KEY_DIR.scope(dir.path().to_owned(), prepare_admin_key()),
+        )
+        .await;
+
+        assert!(logs.contains("WARN"), "{logs}");
+        assert!(
+            logs.contains("failed to prepare the admin SSH key"),
+            "{logs}"
+        );
+        assert!(!logs.contains("admin SSH key ready"), "{logs}");
     }
 
     #[test]

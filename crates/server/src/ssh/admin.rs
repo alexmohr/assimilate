@@ -25,7 +25,7 @@ use tracing::warn;
 
 use super::{
     KeyRole, SshClientHandler, SshError, connect_with_password, key_role_for, load_private_key,
-    ssh_config,
+    open_session,
 };
 
 /// Which key an agent host accepted.
@@ -93,20 +93,13 @@ pub(crate) async fn connect(
     user: &str,
     port: u16,
 ) -> Result<(client::Handle<SshClientHandler>, AdminLogin), SshError> {
-    let handler = SshClientHandler {
-        expected_host_key: None,
-    };
-    let mut session = client::connect(ssh_config(), (host, port), handler)
-        .await
-        .map_err(|e| SshError::Connection(format!("{host}:{port}: {e}")))?;
+    let mut session = open_session(host, port, None).await?;
     let admin = load_private_key(KeyRole::Admin).await?;
-    match authenticate(&mut session, host, user, admin).await {
-        Ok(Some(login)) => Ok((session, login)),
-        Ok(None) => Err(SshError::Auth(
-            "public key authentication rejected".to_owned(),
-        )),
-        Err(e) => Err(SshError::Auth(e.to_string())),
-    }
+    let login = authenticate(&mut session, host, user, admin)
+        .await
+        .map_err(|e| SshError::Auth(e.to_string()))?
+        .ok_or_else(|| SshError::Auth("public key authentication rejected".to_owned()))?;
+    Ok((session, login))
 }
 
 /// Connects to the agent host `host`: with `password` when one is given, as a
@@ -127,10 +120,11 @@ pub(crate) async fn connect_or_password(
 mod tests {
     use super::{AdminLogin, connect};
     use crate::ssh::{
-        DeployKeyRequest, SshError, SystemctlAction,
+        DeployKeyRequest, ReadFileParams, SshError, SystemctlAction,
         append_only_tests::{Fixture, HostOptions},
         authorized_keys::{self, Restriction},
-        deploy_admin_key, keys, set_systemd_service, shutdown_agent_host, shutdown_host,
+        deploy_admin_key, keys, read_remote_file, set_systemd_service, shutdown_agent_host,
+        shutdown_host,
     };
 
     /// A host that authorises only the admin key.
@@ -216,6 +210,48 @@ mod tests {
             .map(|(_, login)| login);
 
         assert!(matches!(result, Err(SshError::Auth(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn without_the_relayed_key_there_is_nothing_to_fall_back_to() {
+        // The host would accept the key the agents borrow, but the server no
+        // longer has it.
+        let host = Fixture::start(HostOptions::default()).await;
+        tokio::fs::remove_file(host.key_dir().join("id_ed25519"))
+            .await
+            .unwrap();
+
+        let result = host
+            .scoped(connect("127.0.0.1", "borg", host.port))
+            .await
+            .map(|(_, login)| login);
+
+        assert!(matches!(result, Err(SshError::Auth(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn a_file_on_an_agent_host_is_read_with_the_admin_key() {
+        let host = admin_only_host().await;
+
+        let content = host
+            .scoped(read_remote_file(&ReadFileParams {
+                host: "127.0.0.1",
+                user: "borg",
+                port: host.port,
+                password: None,
+                path: "/etc/systemd/system/assimilate-agent.service",
+            }))
+            .await
+            .unwrap();
+
+        // The stand-in host answers every command with no output.
+        assert_eq!(content.as_deref(), Some(""));
+        let commands = host.commands();
+        assert!(
+            matches!(commands.as_slice(), [cat] if cat.contains("cat ")
+                && cat.contains("/etc/systemd/system/assimilate-agent.service")),
+            "{commands:?}"
+        );
     }
 
     #[tokio::test]

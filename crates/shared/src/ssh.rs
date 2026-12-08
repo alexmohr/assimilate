@@ -4,7 +4,20 @@
 use std::path::Path;
 
 use futures_util::{Stream, StreamExt as _};
+use serde::Serialize;
 use tokio::io::{AsyncWrite, AsyncWriteExt as _};
+use ts_rs::TS;
+
+/// The server's admin SSH key, served beside its repository key (an
+/// `SshPublicKeyResponse`) by the endpoints that return the server's SSH
+/// public keys.
+#[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+pub struct AdminSshPublicKeyResponse {
+    /// The admin key, which the server logs in to agent hosts with and never
+    /// offers to agents.
+    pub admin_public_key: String,
+}
 
 /// Outcome of classifying a single inbound WebSocket frame in an
 /// SSH-forwarding relay loop: forward a binary payload, ignore an unrelated

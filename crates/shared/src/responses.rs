@@ -1890,14 +1890,10 @@ pub struct RepoPermissionResponse {
 
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
 #[ts(export)]
-/// Response containing the server's ssh public keys.
+/// Response containing ssh public key.
 pub struct SshPublicKeyResponse {
-    /// The repository key, which the agents borrow through SSH agent
-    /// forwarding.
+    /// Public key.
     pub public_key: String,
-    /// The admin key, which the server logs in to agent hosts with and never
-    /// offers to agents.
-    pub admin_public_key: String,
 }
 
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]

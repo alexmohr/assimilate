@@ -459,9 +459,44 @@ pub(crate) mod fake {
         sync::{Arc, Mutex},
     };
 
+    #[cfg(unix)]
+    use shared::database::{
+        DatabaseEngine, DatabaseManifestEntry, DatabaseRuntime, DatabaseSourceId,
+        DatabaseSourceKind, DumpFormat,
+    };
     use tokio::io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
     use super::{CommandExec, DumpTarget, ExecError, Stdin};
+    #[cfg(unix)]
+    use super::{DumpJob, PodTarget};
+
+    /// A `pg_dump` of `database` in the `CloudNativePG` cluster `apps/pg`,
+    /// run in its `pg-1` pod.
+    #[cfg(unix)]
+    pub fn pg_job(database: &str) -> DumpJob {
+        DumpJob {
+            entry: DatabaseManifestEntry {
+                source: DatabaseSourceId {
+                    runtime: DatabaseRuntime::Kubernetes,
+                    namespace: "apps".to_owned(),
+                    name: "pg".to_owned(),
+                },
+                kind: DatabaseSourceKind::CnpgCluster,
+                engine: DatabaseEngine::Postgresql,
+                pod: "pg-1".to_owned(),
+                database: database.to_owned(),
+                path: format!("apps/pg/{database}.pgdump"),
+                format: DumpFormat::PgCustom,
+            },
+            target: DumpTarget::Pod(PodTarget {
+                namespace: "apps".to_owned(),
+                pod: "pg-1".to_owned(),
+                container: "postgres".to_owned(),
+            }),
+            user: "postgres".to_owned(),
+            password_env: None,
+        }
+    }
 
     /// What one command does when run.
     #[derive(Clone)]

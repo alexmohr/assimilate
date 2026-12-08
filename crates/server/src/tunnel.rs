@@ -8,10 +8,7 @@ use std::{
     time::Duration,
 };
 
-use russh::{
-    Channel, client,
-    keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate},
-};
+use russh::{Channel, client, keys::PublicKeyOrCertificate};
 use shared::protocol::{ServerToUi, TunnelStatus};
 use sqlx::PgPool;
 use tokio::{
@@ -341,6 +338,8 @@ struct TunnelConnectionParams {
     tunnel: db::SshTunnel,
     ssh_port: u16,
     tunnel_port: u32,
+    /// The admin key, tried first; the key the agents borrow is the fallback
+    /// for a host set up before the admin key existed.
     key: russh::keys::PrivateKey,
     handler: TunnelSshHandler,
 }
@@ -400,7 +399,7 @@ async fn resolve_tunnel_connection_params(
         return Err(ConnectionOutcome::Stop);
     };
 
-    let key = match crate::ssh::load_server_private_key().await {
+    let key = match crate::ssh::load_private_key(crate::ssh::KeyRole::Admin).await {
         Ok(k) => k,
         Err(e) => {
             manager
@@ -495,10 +494,14 @@ async fn connect_and_forward(
         }
     };
 
-    let key_with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), None);
     let auth = tokio::select! {
         () = cancel.cancelled() => return Err(ConnectionOutcome::Stop),
-        result = session.authenticate_publickey(&current.ssh_user, key_with_alg) => result,
+        result = crate::ssh::admin::authenticate(
+            &mut session,
+            &current.ssh_host,
+            &current.ssh_user,
+            key,
+        ) => result,
     };
     let auth = match auth {
         Ok(a) => a,
@@ -517,7 +520,7 @@ async fn connect_and_forward(
         }
     };
 
-    if !auth.success() {
+    if auth.is_none() {
         manager
             .set_status(
                 tunnel_id,

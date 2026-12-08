@@ -11,6 +11,7 @@ import {
   getSystemSettings,
   getSystemVersion,
   importConfig as apiImportConfig,
+  regenerateAdminSshKey,
   regenerateSshKey,
   resetSystem as apiResetSystem,
   updateSystemSettings,
@@ -35,13 +36,19 @@ import type {
 import BaseModal from '../components/BaseModal.vue'
 
 const publicKey = ref('')
+/** The key the server logs in to agent hosts with; never offered to agents. */
+const adminPublicKey = ref('')
 const loading = ref(true)
 const error = ref('')
 const { copied, copy: copyToClipboard } = useClipboard()
+const { copied: adminCopied, copy: copyAdminKey } = useClipboard()
 const { setTimezone } = useTimezone()
 const regenerating = ref(false)
 const showRegenConfirm = ref(false)
 const regenError = ref('')
+const regeneratingAdmin = ref(false)
+const showAdminRegenConfirm = ref(false)
+const adminRegenError = ref('')
 
 const settingsLoading = ref(true)
 const settingsError = ref('')
@@ -113,6 +120,7 @@ onMounted(async () => {
   try {
     const res = await getSshPublicKey()
     publicKey.value = res.public_key
+    adminPublicKey.value = res.admin_public_key
   } catch (e: unknown) {
     error.value = extractError(e, 'Failed to load SSH public key')
   } finally {
@@ -149,6 +157,20 @@ async function regenerateKey(): Promise<void> {
     regenError.value = extractError(e, 'Failed to regenerate key')
   } finally {
     regenerating.value = false
+  }
+}
+
+async function regenerateAdminKey(): Promise<void> {
+  regeneratingAdmin.value = true
+  adminRegenError.value = ''
+  try {
+    const res = await regenerateAdminSshKey()
+    adminPublicKey.value = res.admin_public_key
+    showAdminRegenConfirm.value = false
+  } catch (e: unknown) {
+    adminRegenError.value = extractError(e, 'Failed to regenerate key')
+  } finally {
+    regeneratingAdmin.value = false
   }
 }
 
@@ -346,18 +368,6 @@ const section = ref<SystemSection>('version')
       </template>
 
       <template v-else-if="current === 'ssh'">
-        <div class="pane-head pane-head--end">
-          <button
-            class="btn btn-sm btn-ghost btn-danger-text"
-            @click="showRegenConfirm = true"
-          >
-            Regenerate
-          </button>
-        </div>
-        <p class="pane-lede">
-          Add this key to <code>~/.ssh/authorized_keys</code> on your borg repository host.
-        </p>
-
         <BaseSpinner
           v-if="loading"
           size="lg"
@@ -370,15 +380,77 @@ const section = ref<SystemSection>('version')
         </div>
         <div
           v-else
-          class="token-box token-box--block"
+          class="ssh-keys"
         >
-          <pre class="token-text token-text--plain">{{ publicKey }}</pre>
-          <button
-            class="btn btn-sm btn-ghost"
-            @click="copyToClipboard(publicKey)"
+          <section
+            class="ssh-key"
+            aria-labelledby="ssh-key-repository"
+            data-testid="ssh-key-repository"
           >
-            {{ copied ? 'Copied!' : 'Copy' }}
-          </button>
+            <div class="pane-head">
+              <h3
+                id="ssh-key-repository"
+                class="section-title"
+              >
+                Repository key
+              </h3>
+              <button
+                class="btn btn-sm btn-ghost btn-danger-text"
+                @click="showRegenConfirm = true"
+              >
+                Regenerate
+              </button>
+            </div>
+            <p class="pane-lede">
+              Add this key to <code>~/.ssh/authorized_keys</code> on your borg repository hosts.
+              Agents borrow it through SSH agent forwarding, so restrict it there with
+              <code>command="borg serve ...",restrict</code>.
+            </p>
+            <div class="token-box token-box--block">
+              <pre class="token-text token-text--plain">{{ publicKey }}</pre>
+              <button
+                class="btn btn-sm btn-ghost"
+                @click="copyToClipboard(publicKey)"
+              >
+                {{ copied ? 'Copied!' : 'Copy' }}
+              </button>
+            </div>
+          </section>
+
+          <section
+            class="ssh-key"
+            aria-labelledby="ssh-key-admin"
+            data-testid="ssh-key-admin"
+          >
+            <div class="pane-head">
+              <h3
+                id="ssh-key-admin"
+                class="section-title"
+              >
+                Admin key
+              </h3>
+              <button
+                class="btn btn-sm btn-ghost btn-danger-text"
+                @click="showAdminRegenConfirm = true"
+              >
+                Regenerate
+              </button>
+            </div>
+            <p class="pane-lede">
+              The server logs in to agent hosts with this key to deploy, start, stop and shut down
+              the agent, and for SSH tunnels. <strong>Deploy SSH key</strong> on an agent's page
+              installs it. Agents never get it, so do not add it to a repository host.
+            </p>
+            <div class="token-box token-box--block">
+              <pre class="token-text token-text--plain">{{ adminPublicKey }}</pre>
+              <button
+                class="btn btn-sm btn-ghost"
+                @click="copyAdminKey(adminPublicKey)"
+              >
+                {{ adminCopied ? 'Copied!' : 'Copy' }}
+              </button>
+            </div>
+          </section>
         </div>
       </template>
 
@@ -772,6 +844,43 @@ const section = ref<SystemSection>('version')
       </template>
     </BaseModal>
 
+    <BaseModal
+      :open="showAdminRegenConfirm"
+      title="Regenerate admin SSH key"
+      @close="showAdminRegenConfirm = false"
+    >
+      <p class="warning-text">
+        This will generate a new admin key and invalidate the current one. Deploy the new key to
+        every agent host with <strong>Deploy SSH key</strong> on the agent's page.
+      </p>
+      <p class="warning-text warning-bold">
+        Until then, deploying, starting, stopping and shutting down agents and SSH tunnels fail on
+        hosts that do not accept the new key.
+      </p>
+      <div
+        v-if="adminRegenError"
+        class="form-error"
+      >
+        {{ adminRegenError }}
+      </div>
+
+      <template #footer>
+        <button
+          class="btn btn-ghost"
+          @click="showAdminRegenConfirm = false"
+        >
+          Cancel
+        </button>
+        <button
+          class="btn btn-danger"
+          :disabled="regeneratingAdmin"
+          @click="regenerateAdminKey"
+        >
+          {{ regeneratingAdmin ? 'Regenerating...' : 'Regenerate Key' }}
+        </button>
+      </template>
+    </BaseModal>
+
     <!-- Reset Confirmation -->
     <BaseModal
       :open="showResetConfirm"
@@ -823,6 +932,18 @@ const section = ref<SystemSection>('version')
 .warning-bold {
   font-weight: 600;
   color: var(--danger);
+}
+
+.ssh-keys {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.ssh-key {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
 }
 
 .config-io-section {

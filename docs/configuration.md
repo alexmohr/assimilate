@@ -16,7 +16,7 @@ Assimilate is configured in two places:
 | `ASSIMILATE_STATIC_DIR` | `./static` | No | Directory containing the compiled Vue SPA. If absent, the static file route is disabled. |
 | `ASSIMILATE_DOCS_DIR` | `./docs_html` | No | Directory containing the built MkDocs site served at `/docs`. If absent, the `/docs` route is disabled. |
 | `SSH_AUTH_SOCK` | — | No | Path to the SSH agent socket on the server. Required for [SSH agent forwarding](ssh-agent-forwarding.md) and borg repository initialisation. |
-| `SSH_KEY_DIR` | `/app/ssh` | No | Directory where the server stores its managed Ed25519 key pair (`id_ed25519` / `id_ed25519.pub`) and, for [append-only repositories](append-only.md), its maintenance key (`id_ed25519_maintenance`, mode 0600, never loaded into the SSH agent). |
+| `SSH_KEY_DIR` | `/app/ssh` | No | Directory where the server stores its managed Ed25519 key pair (`id_ed25519` / `id_ed25519.pub`, the repository key the agents borrow), its admin key for logging in to agent hosts (`id_ed25519_admin`, mode 0600, generated on first start, never loaded into the SSH agent) and, for [append-only repositories](append-only.md), its maintenance key (`id_ed25519_maintenance`, mode 0600, never loaded into the SSH agent). |
 | `BORG_BINARY` | `borg` | No | Path to the `borg` executable used by the server for repository operations (init, archive listing, extraction). |
 | `ASSIMILATE_DB_MAX_CONN` | `20` | No | Maximum number of connections in the PostgreSQL connection pool. |
 | `ASSIMILATE_BORG_LIST_STAGE_TIMEOUT_SECS` | `1800` | No | Upper bound on the total time an archive-listing stage may spend retrying `borg list` while the repository is locked by another operation (e.g. a running backup). Without this, lock-wait retries could keep an import stuck at "Listing archives" for up to 90 minutes. |
@@ -79,7 +79,7 @@ System settings are stored in the database and managed through the UI or the `/a
 
 ![System Settings](assets/screenshots/system.png)
 
-The **System** page (admins only) shows its sections as collapsible rows stacked in one card: **Version**, **SSH public key**, **Agent channel key**, **Settings**, **Deployment**, **Prometheus metrics**, **Configuration export / import** and **Danger zone**. The **Settings** section holds the timezone and **Public URL**, a **Keep for** table with one row per retention setting below (**Reports**, **Failed reports**, **System events**, **Notification deliveries**, **Run timelines**, **Archive browse indexes**), each in days with `0` keeping it forever, and a **Timeouts** table with **Borg queries** (seconds) and **Idle session** (minutes).
+The **System** page (admins only) shows its sections as collapsible rows stacked in one card: **Version**, **SSH public key** (the **Repository key** for repository hosts and the **Admin key** for agent hosts, each with **Copy** and **Regenerate**), **Agent channel key**, **Settings**, **Deployment**, **Prometheus metrics**, **Configuration export / import** and **Danger zone**. The **Settings** section holds the timezone and **Public URL**, a **Keep for** table with one row per retention setting below (**Reports**, **Failed reports**, **System events**, **Notification deliveries**, **Run timelines**, **Archive browse indexes**), each in days with `0` keeping it forever, and a **Timeouts** table with **Borg queries** (seconds) and **Idle session** (minutes).
 
 | Setting | Default | Description |
 |---------|---------|-------------|

@@ -42,12 +42,13 @@ const mockPut = vi.mocked(apiClient.put)
 const mockPost = vi.mocked(apiClient.post)
 
 const SSH_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA test-key'
+const ADMIN_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5BBBB assimilate-admin'
 const CHANNEL_KEY = 'q1Wn8tOrbTCQ3nG1Q2s2jrSyJYk3bHHZq5c8nUo9t0g='
 
 function setupSuccessMocks(): void {
   mockGet.mockImplementation((url: string) => {
     if (url === '/system/ssh-public-key') {
-      return Promise.resolve({ data: { public_key: SSH_KEY } })
+      return Promise.resolve({ data: { public_key: SSH_KEY, admin_public_key: ADMIN_KEY } })
     }
     if (url === '/system/agent-channel-key') {
       return Promise.resolve({
@@ -663,6 +664,53 @@ describe('SystemView', () => {
     await regenBtn!.trigger('click')
     await flushPromises()
     expect(document.body.textContent).toContain('Regenerate SSH key')
+  })
+
+  it('shows the admin key apart from the repository key, each with its own copy', async () => {
+    setupSuccessMocks()
+    const wrapper = await mountAll()
+
+    const repository = wrapper.find('[data-testid="ssh-key-repository"]')
+    const admin = wrapper.find('[data-testid="ssh-key-admin"]')
+    expect(repository.text()).toContain('Repository key')
+    expect(repository.text()).toContain(SSH_KEY)
+    expect(repository.text()).not.toContain(ADMIN_KEY)
+    expect(admin.text()).toContain('Admin key')
+    expect(admin.text()).toContain(ADMIN_KEY)
+    expect(admin.text()).not.toContain(SSH_KEY)
+
+    await admin
+      .findAll('button')
+      .find((b) => b.text() === 'Copy')!
+      .trigger('click')
+    expect(mockCopy).toHaveBeenCalledWith(ADMIN_KEY)
+  })
+
+  it('regenerates the admin key on its own and leaves the repository key', async () => {
+    setupSuccessMocks()
+    mockPost.mockResolvedValue({
+      data: {
+        public_key: SSH_KEY,
+        admin_public_key: 'ssh-ed25519 AAAA-admin-new assimilate-admin',
+      },
+    })
+    const wrapper = await mountAll()
+
+    await wrapper
+      .find('[data-testid="ssh-key-admin"]')
+      .findAll('button')
+      .find((b) => b.text() === 'Regenerate')!
+      .trigger('click')
+    await flushPromises()
+    expect(document.body.textContent).toContain('Regenerate admin SSH key')
+    const confirm = wrapper.findAll('button').filter((b) => b.text() === 'Regenerate Key')
+    await confirm[confirm.length - 1]!.trigger('click')
+    await flushPromises()
+
+    expect(mockPost).toHaveBeenCalledWith('/system/ssh-regenerate-admin-key')
+    expect(mockPost).not.toHaveBeenCalledWith('/system/ssh-regenerate-key')
+    expect(wrapper.text()).toContain('ssh-ed25519 AAAA-admin-new assimilate-admin')
+    expect(wrapper.text()).toContain(SSH_KEY)
   })
 
   it('regenerates the SSH key and shows the new public key', async () => {

@@ -601,7 +601,7 @@ impl Fixture {
         self.state.lock().expect("state").sftp_refused
     }
 
-    fn set_authorized_keys(&self, text: &str) {
+    pub(crate) fn set_authorized_keys(&self, text: &str) {
         self.state
             .lock()
             .expect("state")

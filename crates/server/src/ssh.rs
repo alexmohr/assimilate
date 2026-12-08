@@ -333,18 +333,23 @@ fn ssh_key_dir() -> PathBuf {
     PathBuf::from(std::env::var("SSH_KEY_DIR").unwrap_or_else(|_| "/ssh-keys".to_string()))
 }
 
-/// Which of the server's two SSH keys a connection uses.
+/// Which of the server's SSH keys a connection uses.
 ///
 /// The backup key is the one the agents borrow through the SSH agent relay;
 /// once a login is append-only the repository host restricts it to
 /// `borg serve --append-only`. The maintenance key never leaves the server and
 /// keeps full access, so only the server can delete from such a repository.
+/// The admin key never leaves the server either: it is the one agent hosts
+/// authorise for the server's own logins there, so an agent holding the backup
+/// key cannot use it to log in to another agent's host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyRole {
     /// The key the agents use.
     Backup,
-    /// The key only the server uses.
+    /// The key only the server uses, for append-only repository hosts.
     Maintenance,
+    /// The key only the server uses, for agent hosts.
+    Admin,
 }
 
 /// # Errors
@@ -376,6 +381,10 @@ pub async fn load_private_key(role: KeyRole) -> Result<PrivateKey, SshError> {
     let key_path = match role {
         KeyRole::Backup => ssh_key_dir().join("id_ed25519"),
         KeyRole::Maintenance => keys::maintenance_key_path(),
+        KeyRole::Admin => {
+            keys::ensure_admin_key().await?;
+            keys::admin_key_path()
+        }
     };
 
     let key_data = tokio::fs::read_to_string(&key_path)
@@ -682,16 +691,57 @@ pub async fn test_connection(req: &TestConnectionRequest) -> TestConnectionRespo
     }
 }
 
-/// Deploy the server's SSH public key to the remote host's `authorized_keys`,
-/// authenticating with the supplied password, then verify the key works.
+/// Which of the server's keys a "Deploy SSH key" installs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeployedKey {
+    /// The key the agents borrow, for a repository host.
+    Repository,
+    /// The admin key, for an agent host.
+    Admin,
+}
+
+impl DeployedKey {
+    /// The `authorized_keys` line that installs the key.
+    async fn public_line(self) -> Result<String, SshError> {
+        match self {
+            Self::Repository => read_server_public_key().await,
+            Self::Admin => keys::admin_authorized_line(&keys::ensure_admin_key().await?),
+        }
+    }
+
+    /// Logs in with the key, and nothing else: the admin key's fallback to
+    /// the backup key would report a host that lacks the admin key as having
+    /// it.
+    async fn log_in(self, host: &str, user: &str, port: u16) -> Result<(), SshError> {
+        match self {
+            Self::Repository => connect_with_key(host, user, port, None).await.map(drop),
+            Self::Admin => connect_as(KeyRole::Admin, host, user, port, None)
+                .await
+                .map(drop),
+        }
+    }
+}
+
+/// Deploy the server's SSH public key (the one the agents borrow) to a
+/// repository host's `authorized_keys`, authenticating with the supplied
+/// password, then verify the key works.
 pub async fn deploy_key(req: &DeployKeyRequest) -> DeployKeyResponse {
+    deploy(req, DeployedKey::Repository).await
+}
+
+/// Deploy the server's admin key to an agent host's `authorized_keys`,
+/// authenticating with the supplied password, then verify the key works. The
+/// admin key is what the server logs in to agent hosts with; it is never in
+/// the SSH agent the relay offers to agents.
+pub async fn deploy_admin_key(req: &DeployKeyRequest) -> DeployKeyResponse {
+    deploy(req, DeployedKey::Admin).await
+}
+
+async fn deploy(req: &DeployKeyRequest, key: DeployedKey) -> DeployKeyResponse {
     let port = req.ssh_port.unwrap_or(22);
 
-    if connect_with_key(&req.ssh_host, &req.ssh_user, port, None)
-        .await
-        .is_ok()
-    {
-        info!(host = %req.ssh_host, "key already deployed");
+    if key.log_in(&req.ssh_host, &req.ssh_user, port).await.is_ok() {
+        info!(host = %req.ssh_host, ?key, "key already deployed");
         return DeployKeyResponse {
             success: true,
             already_deployed: true,
@@ -699,7 +749,7 @@ pub async fn deploy_key(req: &DeployKeyRequest) -> DeployKeyResponse {
         };
     }
 
-    let our_key = match read_server_public_key().await {
+    let our_key = match key.public_line().await {
         Ok(k) => k,
         Err(e) => {
             return DeployKeyResponse {
@@ -736,9 +786,9 @@ pub async fn deploy_key(req: &DeployKeyRequest) -> DeployKeyResponse {
         };
     }
 
-    match connect_with_key(&req.ssh_host, &req.ssh_user, port, None).await {
-        Ok(_) => {
-            info!(host = %req.ssh_host, "key deployed and verified");
+    match key.log_in(&req.ssh_host, &req.ssh_user, port).await {
+        Ok(()) => {
+            info!(host = %req.ssh_host, ?key, "key deployed and verified");
             DeployKeyResponse {
                 success: true,
                 already_deployed: false,
@@ -1028,7 +1078,7 @@ pub struct DeployAgentParams<'a> {
     pub token: &'a str,
     /// The server's agent channel key the deployed agent pins.
     pub server_key: &'a str,
-    /// Password for the initial SSH connection; omit to authenticate with the server's key.
+    /// Password for the initial SSH connection; omit to log in with the admin key.
     pub password: Option<&'a str>,
     /// Custom systemd unit file contents; falls back to [`default_unit_content`] when unset.
     pub systemd_service_content: Option<&'a str>,
@@ -1452,10 +1502,8 @@ pub async fn deploy_agent(
         || default_unit_content(params.remote_path, &env),
         |custom| inject_env_vars(custom, &env),
     );
-    let session = match params.password {
-        Some(pw) => connect_with_password(params.host, params.user, params.port, pw).await?,
-        None => connect_with_key(params.host, params.user, params.port, None).await?,
-    };
+    let session =
+        admin::connect_or_password(params.host, params.user, params.port, params.password).await?;
     let sftp = open_sftp(&session).await?;
 
     let arch = detect_remote_arch(&session).await?;
@@ -1551,10 +1599,10 @@ impl SystemctlAction {
     }
 }
 
-/// Starts or stops a systemd unit on a remote host, connecting with the
-/// server's own SSH key (the same one "Deploy SSH key" installs on the
-/// host). Used to bring the agent process up before a backup on hosts where
-/// it doesn't run as a persistent service, and to stop it again afterward.
+/// Starts or stops a systemd unit on an agent host, connecting with the
+/// server's admin key (the one "Deploy SSH key" installs on the host). Used to
+/// bring the agent process up before a backup on hosts where it doesn't run as
+/// a persistent service, and to stop it again afterward.
 ///
 /// # Errors
 ///
@@ -1567,7 +1615,7 @@ pub(crate) async fn set_systemd_service(
     service_name: &str,
     action: SystemctlAction,
 ) -> Result<(), SshError> {
-    let session = connect_with_key(host, user, port, None).await?;
+    let (session, _) = admin::connect(host, user, port).await?;
     let cmd = format!(
         "systemctl {} {}",
         action.as_verb(),
@@ -1583,20 +1631,34 @@ pub(crate) async fn set_systemd_service(
     Ok(())
 }
 
-/// Shuts a remote host down over SSH, connecting with the server's own SSH
-/// key. Used after a backup to power off a host this run woke.
+/// Shuts a repository host down over SSH, connecting with the key the server
+/// uses on its login. Used after a backup to power off a host this run woke.
 ///
 /// # Errors
 ///
 /// Returns an error if the connection fails or the remote command exits
 /// non-zero.
 pub(crate) async fn shutdown_host(host: &str, user: &str, port: u16) -> Result<(), SshError> {
-    let session = connect_with_key(host, user, port, None).await?;
+    shut_down(&connect_with_key(host, user, port, None).await?).await
+}
+
+/// Shuts an agent host down over SSH, connecting with the server's admin key.
+/// Used after a backup to power off a host this run woke.
+///
+/// # Errors
+///
+/// Returns an error if the connection fails or the remote command exits
+/// non-zero.
+pub(crate) async fn shutdown_agent_host(host: &str, user: &str, port: u16) -> Result<(), SshError> {
+    shut_down(&admin::connect(host, user, port).await?.0).await
+}
+
+async fn shut_down(session: &client::Handle<SshClientHandler>) -> Result<(), SshError> {
     // Backgrounded and detached from the session: `shutdown -h now` run in the
     // foreground would tear down the SSH connection out from under this exec
     // and never report an exit status, since the host goes down mid-command.
     let (exit_code, _, stderr) =
-        exec_with_sudo_fallback(&session, "nohup shutdown -h now >/dev/null 2>&1 &", None).await?;
+        exec_with_sudo_fallback(session, "nohup shutdown -h now >/dev/null 2>&1 &", None).await?;
     if exit_code != 0 {
         return Err(SshError::Exec(format!(
             "shutdown failed (exit {exit_code}): {stderr}"
@@ -1613,7 +1675,7 @@ pub struct ReadFileParams<'a> {
     pub user: &'a str,
     /// SSH port to connect to.
     pub port: u16,
-    /// Password for the initial SSH connection; omit to authenticate with the server's key.
+    /// Password for the initial SSH connection; omit to log in with the admin key.
     pub password: Option<&'a str>,
     /// Absolute path of the remote file to read.
     pub path: &'a str,
@@ -1626,10 +1688,8 @@ pub struct ReadFileParams<'a> {
 ///
 /// Returns an error if the underlying operation fails.
 pub async fn read_remote_file(params: &ReadFileParams<'_>) -> Result<Option<String>, SshError> {
-    let session = match params.password {
-        Some(pw) => connect_with_password(params.host, params.user, params.port, pw).await?,
-        None => connect_with_key(params.host, params.user, params.port, None).await?,
-    };
+    let session =
+        admin::connect_or_password(params.host, params.user, params.port, params.password).await?;
 
     let cat_cmd = format!("cat {}", shell_escape(params.path));
     let (exit_code, stdout, _stderr) =
@@ -1642,11 +1702,13 @@ pub async fn read_remote_file(params: &ReadFileParams<'_>) -> Result<Option<Stri
     Ok(Some(stdout))
 }
 
+/// Logging in to agent hosts with the admin key.
+pub(crate) mod admin;
 /// Setting append-only access up on, checking and removing it from a host.
 pub mod append_only;
 /// Editing a host's `authorized_keys` for append-only access.
 pub mod authorized_keys;
-/// The server's maintenance key.
+/// The server's maintenance and admin keys.
 pub mod keys;
 /// The assignments on a systemd unit's `Environment=` lines.
 mod unit_env;

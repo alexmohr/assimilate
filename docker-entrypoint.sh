@@ -21,7 +21,11 @@ echo "==> SSH public key:"
 cat "$SSH_PUB"
 echo ""
 
-# Start ssh-agent and load the key
+# Start ssh-agent and load the repository key, and only that one. The relay
+# offers every key in this agent to every agent, so the server's admin key
+# (id_ed25519_admin, for logging in to agent hosts) and maintenance key
+# (id_ed25519_maintenance) must never be added here: the server generates and
+# reads them itself.
 eval "$(gosu assimilate ssh-agent -a /tmp/ssh-agent.sock)" > /dev/null
 gosu assimilate ssh-add "$SSH_KEY"
 

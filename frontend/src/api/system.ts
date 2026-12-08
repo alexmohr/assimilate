@@ -59,6 +59,12 @@ export async function regenerateSshKey(): Promise<SshPublicKeyResponse> {
   return response.data
 }
 
+/** Replaces the admin key the server logs in to agent hosts with. */
+export async function regenerateAdminSshKey(): Promise<SshPublicKeyResponse> {
+  const response = await apiClient.post<SshPublicKeyResponse>('/system/ssh-regenerate-admin-key')
+  return response.data
+}
+
 export async function getSystemSettings(): Promise<SettingsResponse> {
   const response = await apiClient.get<SettingsResponse>('/system/settings')
   return response.data

@@ -6,7 +6,7 @@ A repository is a borg backup destination — an SSH-accessible path where archi
 
 Assimilate connects to borg repositories over SSH using the server's Ed25519 key pair. Before creating a repository, the server's public key must be authorized on the repository host.
 
-**View the server's public key** under **System** in the admin UI, or retrieve it via:
+**View the server's public key** under **System** in the admin UI (the **Repository key**, not the **Admin key**, which is for agent hosts), or retrieve it via:
 
 ```bash
 ssh-add -L

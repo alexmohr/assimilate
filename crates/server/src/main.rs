@@ -270,7 +270,7 @@ async fn main() -> Result<(), StartupError> {
     sqlx::migrate!("./migrations").run(&pool).await?;
 
     bootstrap_admin(&pool).await?;
-    load_append_only_logins(&pool).await?;
+    prepare_ssh(&pool).await?;
 
     let encryption_key = shared::crypto::derive_key(secret_key.as_bytes())?;
     let channel_key = shared::agent_channel::ChannelPrivateKey::derive(secret_key.as_bytes())?;
@@ -1086,6 +1086,10 @@ fn system_and_audit_routes() -> Router<AppState> {
             post(api::system::ssh_regenerate_key),
         )
         .route(
+            "/api/system/ssh-regenerate-admin-key",
+            post(api::system::ssh_regenerate_admin_key),
+        )
+        .route(
             "/api/system/settings",
             get(api::system::get_settings).put(api::system::update_settings),
         )
@@ -1101,6 +1105,10 @@ fn system_and_audit_routes() -> Router<AppState> {
         .route("/api/system/reset", post(api::system::reset_system))
         .route("/api/ssh/test-connection", post(api::ssh::test_connection))
         .route("/api/ssh/deploy-key", post(api::ssh::deploy_key))
+        .route(
+            "/api/ssh/deploy-admin-key",
+            post(api::ssh::deploy_admin_key),
+        )
         .route("/api/ssh/list-dir", post(api::ssh::list_dir))
         .route("/api/ssh/mkdir", post(api::ssh::mkdir))
 }
@@ -1158,6 +1166,32 @@ fn stats_routes() -> Router<AppState> {
             "/api/runs/{run_id}/events",
             get(api::reports::list_run_events),
         )
+}
+
+/// Readies the server's SSH logins: which ones are append-only, and the admin
+/// key.
+async fn prepare_ssh(pool: &PgPool) -> Result<(), StartupError> {
+    load_append_only_logins(pool).await?;
+    ensure_admin_ssh_key().await;
+    Ok(())
+}
+
+/// Generates the admin SSH key on first start, so its public half can be
+/// deployed to agent hosts before the server first needs it. The key is never
+/// loaded into the SSH agent the relay offers to agents. A failure is not
+/// fatal: the key is generated again the first time it is needed.
+async fn ensure_admin_ssh_key() {
+    match server::ssh::keys::ensure_admin_key().await {
+        Ok(key) => match server::ssh::keys::admin_authorized_line(&key) {
+            Ok(line) => tracing::info!(
+                fingerprint = %server::ssh::keys::fingerprint(key.public_key()),
+                public_key = %line,
+                "admin SSH key ready"
+            ),
+            Err(e) => tracing::warn!("failed to encode the admin SSH key: {e}"),
+        },
+        Err(e) => tracing::warn!("failed to prepare the admin SSH key: {e}"),
+    }
 }
 
 /// Tells the SSH layer which logins are append-only, so everything it does on

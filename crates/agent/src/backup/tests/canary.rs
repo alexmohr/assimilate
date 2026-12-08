@@ -153,3 +153,45 @@ async fn cleanup_canary_leaves_a_symlink_and_its_target_alone() {
         "root:secret"
     );
 }
+
+#[tokio::test]
+async fn a_failed_canary_write_removes_the_file_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(format!("{CANARY_FILE_PREFIX}nonce"));
+    drop(create_canary_file(&path).await.unwrap());
+    let token = CanaryToken {
+        nonce: "nonce".to_owned(),
+        canary_path: path.clone(),
+        expected_content: "content".to_owned(),
+    };
+    // A pipe whose reading end is gone rejects every write.
+    let (unreadable, reader) = tokio::io::duplex(64);
+    drop(reader);
+
+    let err = BackupEngine::fill_canary(unreadable, token)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(&err, BackupError::Io(e) if e.kind() == std::io::ErrorKind::BrokenPipe),
+        "unexpected error: {err:?}"
+    );
+    assert!(!path.exists());
+}
+
+/// procfs reports its entries as regular files but refuses to unlink them,
+/// even for root: cleanup must log the failure rather than give up loudly.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn cleanup_canary_survives_a_file_it_cannot_remove() {
+    let path = std::path::PathBuf::from("/proc/self/status");
+    let token = CanaryToken {
+        nonce: "nonce".to_owned(),
+        canary_path: path.clone(),
+        expected_content: "content".to_owned(),
+    };
+
+    BackupEngine::cleanup_canary(&token).await;
+
+    assert!(path.exists());
+}

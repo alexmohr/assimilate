@@ -12,7 +12,10 @@
 
 use std::path::Path;
 
-use tokio::{fs::File, io::AsyncWriteExt};
+use tokio::{
+    fs::File,
+    io::{AsyncWrite, AsyncWriteExt},
+};
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -50,12 +53,21 @@ impl BackupEngine {
         let canary_path = Path::new(source_dir).join(format!("{CANARY_FILE_PREFIX}{nonce}"));
         let content = format!("{{\"nonce\":\"{nonce}\"}}");
 
-        let mut file = create_canary_file(&canary_path).await?;
+        let file = create_canary_file(&canary_path).await?;
         let token = CanaryToken {
             nonce,
             canary_path,
             expected_content: content,
         };
+        Self::fill_canary(file, token).await
+    }
+
+    /// Writes the token's content into the canary file just created for it,
+    /// removing that file again if the write fails.
+    pub(super) async fn fill_canary(
+        mut file: impl AsyncWrite + Unpin,
+        token: CanaryToken,
+    ) -> Result<CanaryToken, BackupError> {
         let written = async {
             file.write_all(token.expected_content.as_bytes()).await?;
             file.flush().await

@@ -312,6 +312,50 @@ pub async fn list_schedule_ids_writing_to(
     .map_err(ApiError::Database)
 }
 
+/// Whether `schedule_id` runs on `agent_id` and writes into `repo_id`, as its
+/// primary target or as one of its further copies: the only schedules an
+/// agent's report about `repo_id` may name.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn schedule_runs_agent_on_repo(
+    pool: &PgPool,
+    schedule_id: i64,
+    agent_id: i64,
+    repo_id: i64,
+) -> Result<bool, ApiError> {
+    sqlx::query_scalar!(
+        "SELECT EXISTS(SELECT 1 FROM schedule_targets st JOIN schedule_repos sr ON sr.schedule_id \
+         = st.schedule_id WHERE st.schedule_id = $1 AND st.agent_id = $2 AND sr.repo_id = $3) AS \
+         \"exists!\"",
+        schedule_id,
+        agent_id,
+        repo_id,
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(ApiError::Database)
+}
+
+/// The schedules that run on `agent_id`.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn list_schedule_ids_targeting_agent(
+    pool: &PgPool,
+    agent_id: i64,
+) -> Result<Vec<i64>, ApiError> {
+    sqlx::query_scalar!(
+        "SELECT DISTINCT schedule_id FROM schedule_targets WHERE agent_id = $1",
+        agent_id,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::Database)
+}
+
 /// Number of schedules targeting a specific agent.
 #[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct ScheduleCountByAgent {

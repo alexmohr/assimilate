@@ -157,6 +157,22 @@ pub async fn get_quota(pool: &PgPool, repo_id: i64) -> Result<Option<RepoQuota>,
     Ok(quota)
 }
 
+/// The repository's deduplicated size as the server itself last measured it
+/// with `borg info` (`repo_stats`), or 0 when it has not measured it yet.
+///
+/// # Errors
+///
+/// Returns an error if the database query fails.
+pub async fn measured_deduplicated_size(pool: &PgPool, repo_id: i64) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar!(
+        "SELECT COALESCE((SELECT deduplicated_size FROM repo_stats WHERE repo_id = $1), 0) AS \
+         \"size!\"",
+        repo_id,
+    )
+    .fetch_one(pool)
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

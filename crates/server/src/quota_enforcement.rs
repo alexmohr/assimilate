@@ -4,10 +4,56 @@
 //! Applies a [`QuotaAction`] once a repo or server quota threshold is breached.
 //! `NotifyOnly` is a no-op here since the caller already dispatches a
 //! notification for every breach regardless of the configured action.
+//!
+//! How far an action reaches depends on who vouches for the size that breached
+//! the quota ([`QuotaEvidence`]): a size only an agent reported can stop that
+//! agent's own schedules, never another host's.
+
+use std::collections::HashSet;
 
 use shared::types::QuotaAction;
 
 use crate::{AppState, config_assembler, db};
+
+/// Who vouches for the size that breached a quota.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuotaEvidence {
+    /// The server's own `borg info` measurement shows the breach: the action
+    /// reaches every schedule in scope.
+    Measured,
+    /// Only the reporting agent's own figure shows it. An agent can claim any
+    /// size, so the action reaches only the schedules that run on it.
+    ReportedBy {
+        /// The agent whose report showed the breach.
+        agent_id: i64,
+    },
+}
+
+/// The schedules a quota covers.
+#[derive(Debug, Clone, Copy)]
+pub enum QuotaScope<'a> {
+    /// Every schedule writing into one repository.
+    Repo(i64),
+    /// Every schedule for a repository on one shared SSH host.
+    SshHost(&'a str),
+}
+
+/// A quota breach a backup report showed: the action the reported size calls
+/// for, and the one the server's own measurement confirms, if any.
+#[derive(Debug, Clone, Copy)]
+pub struct QuotaBreach<'a> {
+    /// The schedules the quota covers.
+    pub scope: QuotaScope<'a>,
+    /// The agent whose backup report showed the breach.
+    pub agent_id: i64,
+    /// The schedule that ran that backup, already checked to run on the agent.
+    pub triggering_schedule_id: Option<i64>,
+    /// The action for the size the agent reported.
+    pub reported_action: QuotaAction,
+    /// The action for the size the server's own measurement agrees with, when
+    /// that is a breach too.
+    pub confirmed_action: Option<QuotaAction>,
+}
 
 async fn disable_schedule_and_push(state: &AppState, schedule_id: i64) {
     if let Err(e) = db::set_schedule_enabled(&state.pool, schedule_id, false).await {
@@ -19,8 +65,8 @@ async fn disable_schedule_and_push(state: &AppState, schedule_id: i64) {
 
 /// Shared `block_backups`/`disable_schedule` branching for both repo- and server-scoped quota
 /// actions. `all_schedule_ids` is every schedule in the breached scope (a repo, or every repo on
-/// a shared SSH host); `triggering_schedule_id` is the schedule that ran the backup which
-/// crossed the threshold, when known.
+/// a shared SSH host) the action may reach; `triggering_schedule_id` is the schedule that ran
+/// the backup which crossed the threshold, when known.
 ///
 /// `disable_schedule` falls back to disabling every schedule in scope when
 /// `triggering_schedule_id` is `None` (a manual/ad-hoc "run now" backup has no schedule id):
@@ -54,55 +100,145 @@ async fn enforce_quota_action(
     }
 }
 
-/// Enforces a repo-level quota action: `block_backups` disables every schedule for the
-/// repo, `disable_schedule` disables `triggering_schedule_id` (falling back to every schedule
-/// for the repo when the breaching backup was manually triggered and has no schedule id).
+async fn schedules_in_scope(state: &AppState, scope: QuotaScope<'_>) -> Option<Vec<i64>> {
+    match scope {
+        QuotaScope::Repo(repo_id) => {
+            match db::list_schedules_for_repo(&state.pool, repo_id).await {
+                Ok(schedules) => Some(schedules.into_iter().map(|s| s.id).collect()),
+                Err(e) => {
+                    tracing::error!(repo_id, error = %e, "failed to list schedules for quota action");
+                    None
+                }
+            }
+        }
+        QuotaScope::SshHost(ssh_host) => {
+            match db::list_schedule_ids_for_ssh_host(&state.pool, ssh_host).await {
+                Ok(ids) => Some(ids),
+                Err(e) => {
+                    tracing::error!(
+                        ssh_host,
+                        error = %e,
+                        "failed to list schedules for server quota action"
+                    );
+                    None
+                }
+            }
+        }
+    }
+}
+
+/// Applies `action` to the schedules in `scope` that `evidence` lets it reach.
+pub async fn enforce_quota_action_in_scope(
+    state: &AppState,
+    scope: QuotaScope<'_>,
+    triggering_schedule_id: Option<i64>,
+    action: QuotaAction,
+    evidence: QuotaEvidence,
+) {
+    if matches!(action, QuotaAction::NotifyOnly) {
+        return;
+    }
+    let Some(all_schedule_ids) = schedules_in_scope(state, scope).await else {
+        return;
+    };
+    match evidence {
+        QuotaEvidence::Measured => {
+            enforce_quota_action(state, &all_schedule_ids, triggering_schedule_id, action).await;
+        }
+        QuotaEvidence::ReportedBy { agent_id } => {
+            let own: HashSet<i64> =
+                match db::list_schedule_ids_targeting_agent(&state.pool, agent_id).await {
+                    Ok(ids) => ids.into_iter().collect(),
+                    Err(e) => {
+                        tracing::error!(
+                            agent_id,
+                            error = %e,
+                            "failed to list the agent's schedules for quota action"
+                        );
+                        return;
+                    }
+                };
+            let reachable: Vec<i64> = all_schedule_ids
+                .into_iter()
+                .filter(|id| own.contains(id))
+                .collect();
+            let triggering_schedule_id = triggering_schedule_id.filter(|id| own.contains(id));
+            enforce_quota_action(state, &reachable, triggering_schedule_id, action).await;
+        }
+    }
+}
+
+/// Acts on a breach a backup report showed. What the server's own measurement
+/// confirms reaches every schedule in scope; what only the agent's figure
+/// shows reaches just that agent's schedules.
+pub async fn enforce_quota_breach(state: &AppState, breach: QuotaBreach<'_>) {
+    let QuotaBreach {
+        scope,
+        agent_id,
+        triggering_schedule_id,
+        reported_action,
+        confirmed_action,
+    } = breach;
+    if let Some(action) = confirmed_action {
+        enforce_quota_action_in_scope(
+            state,
+            scope,
+            triggering_schedule_id,
+            action,
+            QuotaEvidence::Measured,
+        )
+        .await;
+    }
+    if confirmed_action != Some(reported_action) {
+        enforce_quota_action_in_scope(
+            state,
+            scope,
+            triggering_schedule_id,
+            reported_action,
+            QuotaEvidence::ReportedBy { agent_id },
+        )
+        .await;
+    }
+}
+
+/// Enforces a repo-level quota action the server's own measurement shows: `block_backups`
+/// disables every schedule for the repo, `disable_schedule` disables `triggering_schedule_id`
+/// (falling back to every schedule for the repo when the breaching backup was manually
+/// triggered and has no schedule id).
 pub async fn enforce_repo_quota_action(
     state: &AppState,
     repo_id: i64,
     triggering_schedule_id: Option<i64>,
     action: QuotaAction,
 ) {
-    if matches!(action, QuotaAction::NotifyOnly) {
-        return;
-    }
-
-    let all_schedule_ids = match db::list_schedules_for_repo(&state.pool, repo_id).await {
-        Ok(schedules) => schedules.into_iter().map(|s| s.id).collect::<Vec<_>>(),
-        Err(e) => {
-            tracing::error!(repo_id, error = %e, "failed to list schedules for quota action");
-            return;
-        }
-    };
-    enforce_quota_action(state, &all_schedule_ids, triggering_schedule_id, action).await;
+    enforce_quota_action_in_scope(
+        state,
+        QuotaScope::Repo(repo_id),
+        triggering_schedule_id,
+        action,
+        QuotaEvidence::Measured,
+    )
+    .await;
 }
 
-/// Enforces a server-level (shared SSH host) quota action: `block_backups` disables every
-/// schedule for every repo on `ssh_host`, `disable_schedule` disables `triggering_schedule_id`
-/// (falling back to every schedule on the host when the breaching backup was manually triggered
-/// and has no schedule id).
+/// Enforces a server-level (shared SSH host) quota action the server's own measurement shows:
+/// `block_backups` disables every schedule for every repo on `ssh_host`, `disable_schedule`
+/// disables `triggering_schedule_id` (falling back to every schedule on the host when the
+/// breaching backup was manually triggered and has no schedule id).
 pub async fn enforce_server_quota_action(
     state: &AppState,
     ssh_host: &str,
     triggering_schedule_id: Option<i64>,
     action: QuotaAction,
 ) {
-    if matches!(action, QuotaAction::NotifyOnly) {
-        return;
-    }
-
-    let all_schedule_ids = match db::list_schedule_ids_for_ssh_host(&state.pool, ssh_host).await {
-        Ok(ids) => ids,
-        Err(e) => {
-            tracing::error!(
-                ssh_host,
-                error = %e,
-                "failed to list schedules for server quota action"
-            );
-            return;
-        }
-    };
-    enforce_quota_action(state, &all_schedule_ids, triggering_schedule_id, action).await;
+    enforce_quota_action_in_scope(
+        state,
+        QuotaScope::SshHost(ssh_host),
+        triggering_schedule_id,
+        action,
+        QuotaEvidence::Measured,
+    )
+    .await;
 }
 
 #[cfg(test)]

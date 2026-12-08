@@ -76,6 +76,8 @@ Each agent registered in Assimilate has a unique agent token.
 
 Agent tokens are scoped to a single agent. Revoking an agent removes its token.
 
+What an agent reports about a backup is checked against its own assignments. A report about a repository none of its schedules back up to is refused and logged as a security event. A report naming a schedule that does not run on that agent and write into that repository is filed as a run without a schedule, so it cannot file results, notifications or catch-ups under another host's schedule. A repository size only the agent reports can make a [quota action](quotas.md#whose-numbers-count) stop that agent's own schedules, never another host's.
+
 A host without a token can [enroll itself](agents.md#install-with-one-command) with a single-use enrollment token. The token carries 32 random bytes, is stored only as a SHA-256 hash, expires after at most 24 hours, and is traded for the agent's own token inside the encrypted agent channel, so only a server holding the key the host pinned receives it. The server answers every refused token the same way.
 
 ## Agent Channel Encryption

@@ -10,7 +10,7 @@ use super::{
     backup::spawn_post_backup_indexing,
     notify::{BackupCompletionNotificationArgs, dispatch_backup_completion_notification},
     quota::check_quotas_after_backup,
-    validate_agent_repo,
+    resolve_agent_schedule, validate_agent_repo,
 };
 use crate::{
     AppState, db,
@@ -113,6 +113,31 @@ async fn handle_post_backup_report_side_effects(
     }
 }
 
+/// The report as far as the server accepts it: `None` when the agent is not
+/// assigned to its repository, and without its schedule when that schedule
+/// does not run on the agent and write into the repository.
+async fn accepted_report(
+    state: &AppState,
+    hostname: &str,
+    agent_id: i64,
+    mut report: shared::types::BackupReport,
+) -> Option<shared::types::BackupReport> {
+    let repo_id = report.repo_id.0;
+    if !validate_agent_repo(&state.pool, agent_id, repo_id, hostname, "BackupCompleted").await {
+        return None;
+    }
+    report.schedule_id = resolve_agent_schedule(
+        &state.pool,
+        agent_id,
+        repo_id,
+        report.schedule_id,
+        hostname,
+        "BackupCompleted",
+    )
+    .await;
+    Some(report)
+}
+
 pub(super) async fn handle_backup_completed(
     hostname: &str,
     agent_id: i64,
@@ -120,24 +145,16 @@ pub(super) async fn handle_backup_completed(
     report: shared::types::BackupReport,
     warning_kind: shared::types::BackupWarningKind,
 ) {
-    let report_for_ui = report.clone();
     tracing::info!(
         hostname = %hostname,
         repo_id = ?report.repo_id,
         status = ?report.status,
         "backup completed"
     );
-    if !validate_agent_repo(
-        &state.pool,
-        agent_id,
-        report.repo_id.0,
-        hostname,
-        "BackupCompleted",
-    )
-    .await
-    {
+    let Some(report) = accepted_report(state, hostname, agent_id, report).await else {
         return;
-    }
+    };
+    let report_for_ui = report.clone();
 
     let repo_id = report.repo_id.0;
     let schedule_id = report.schedule_id;

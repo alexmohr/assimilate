@@ -6,7 +6,7 @@
 
 use shared::{protocol::ServerToUi, time::Timestamp};
 
-use super::validate_agent_repo;
+use super::{resolve_agent_schedule, validate_agent_repo};
 use crate::{
     AppState, archive_growth, archive_index, db,
     ws::{
@@ -55,6 +55,15 @@ pub(super) async fn handle_backup_started(args: BackupStartedArgs<'_>) {
     if !validate_agent_repo(&state.pool, agent_id, repo_id.0, hostname, "BackupStarted").await {
         return;
     }
+    let schedule_id = resolve_agent_schedule(
+        &state.pool,
+        agent_id,
+        repo_id.0,
+        schedule_id,
+        hostname,
+        "BackupStarted",
+    )
+    .await;
     if let Err(e) = db::insert_backup_started(
         &state.pool,
         agent_id,

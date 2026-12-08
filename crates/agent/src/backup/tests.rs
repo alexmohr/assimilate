@@ -1235,7 +1235,14 @@ async fn write_canary_creates_file_in_first_directory_source() {
 
     let canary = BackupEngine::write_canary(&sources).await.unwrap();
 
-    assert_eq!(canary.canary_path, dir.path().join(".assimilate-canary"));
+    assert_eq!(
+        canary.canary_path,
+        dir.path().join(format!(
+            "{}{}",
+            crate::backup::canary::CANARY_FILE_PREFIX,
+            canary.nonce
+        ))
+    );
     let content = tokio::fs::read_to_string(&canary.canary_path)
         .await
         .unwrap();
@@ -1775,3 +1782,5 @@ async fn without_a_schedule_only_legacy_archives_are_pruned() {
 // The mock borg these drive is a shell script, which only Unix runs.
 #[cfg(unix)]
 mod maintenance;
+
+mod canary;

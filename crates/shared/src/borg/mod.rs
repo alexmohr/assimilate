@@ -91,6 +91,33 @@ pub fn args_with_positional(
     args
 }
 
+/// What a borg child gets of the environment of the process that starts it,
+/// besides the variables it is given.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ParentEnv {
+    /// All of it. The agent runs borg as the machine's own user, with the
+    /// settings that user's environment holds.
+    #[default]
+    Inherited,
+    /// None of it: the given variables are borg's whole environment. The
+    /// server starts borg this way, so its secrets never reach borg.
+    Cleared,
+}
+
+impl ParentEnv {
+    /// Gives `cmd` the variables in `env`, after clearing everything else it
+    /// would pass on when the environment is [`Self::Cleared`].
+    fn apply(self, cmd: &mut std::process::Command, env: &[(String, String)]) {
+        match self {
+            Self::Inherited => {}
+            Self::Cleared => {
+                cmd.env_clear();
+            }
+        }
+        cmd.envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    }
+}
+
 /// Wraps a borg child process and sends SIGTERM (not SIGKILL) on drop, giving borg time
 /// to release its repository lock. Escalates to SIGKILL after [`kill_escalation_delay`]
 /// if borg does not exit, then runs `borg break-lock` to remove the stale lock that
@@ -116,7 +143,8 @@ pub struct GracefulChild {
     binary: PathBuf,
     /// `BORG_REPO` value, used to run break-lock after a forced SIGKILL.
     repo: Option<String>,
-    env: Vec<(String, String)>,
+    /// The environment break-lock runs with: the child's own.
+    env: BreakLockEnv,
     task_registry: TaskRegistry,
 }
 
@@ -135,9 +163,20 @@ impl GracefulChild {
             child: Some(child),
             binary,
             repo,
-            env,
+            env: BreakLockEnv {
+                vars: env,
+                parent: ParentEnv::Inherited,
+            },
             task_registry,
         }
+    }
+
+    /// Runs break-lock with `parent_env`, the environment the guarded child
+    /// was started with, instead of [`ParentEnv::Inherited`].
+    #[must_use]
+    pub fn with_parent_env(mut self, parent_env: ParentEnv) -> Self {
+        self.env.parent = parent_env;
+        self
     }
 
     /// Take the child's stdout for streaming reads.
@@ -369,7 +408,7 @@ async fn stop_or_kill(
     escalation_delay: Duration,
     binary: PathBuf,
     repo: Option<String>,
-    env: Vec<(String, String)>,
+    env: BreakLockEnv,
 ) {
     let pid = child.id();
     if !stop_after_interrupts(&mut child, pid, escalation_delay).await {
@@ -406,22 +445,32 @@ fn interrupt(pid: u32) -> bool {
         .is_ok()
 }
 
+/// The environment `borg break-lock` runs with after a forced termination:
+/// the one the terminated child had.
+#[derive(Clone, Default)]
+struct BreakLockEnv {
+    vars: Vec<(String, String)>,
+    parent: ParentEnv,
+}
+
+impl BreakLockEnv {
+    /// `borg break-lock` for `repo`.
+    fn command(&self, binary: &Path, repo: &str) -> std::process::Command {
+        let mut cmd = std::process::Command::new(binary);
+        cmd.arg("break-lock").arg(repo);
+        self.parent.apply(&mut cmd, &self.vars);
+        cmd
+    }
+}
+
 /// Runs `borg break-lock` for `repo` (a no-op if `repo` is `None` - not every caller knows
 /// the repository URL) after a forced termination, logging on failure. `reason` names what
 /// triggered the termination (`"SIGKILL"` on Unix, `"termination"` on Windows, after
 /// Ctrl+C went unanswered) for the log
 /// line.
-async fn run_break_lock(
-    binary: &Path,
-    repo: Option<String>,
-    env: &[(String, String)],
-    reason: &str,
-) {
+async fn run_break_lock(binary: &Path, repo: Option<String>, env: &BreakLockEnv, reason: &str) {
     if let Some(repo) = repo
-        && let Err(e) = tokio::process::Command::new(binary)
-            .arg("break-lock")
-            .arg(&repo)
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        && let Err(e) = tokio::process::Command::from(env.command(binary, &repo))
             .output()
             .await
     {
@@ -438,7 +487,7 @@ async fn escalate_to_sigkill(
     pid: nix::unistd::Pid,
     binary: PathBuf,
     repo: Option<String>,
-    env: Vec<(String, String)>,
+    env: BreakLockEnv,
 ) {
     tokio::time::sleep(delay).await;
 
@@ -456,18 +505,9 @@ async fn escalate_to_sigkill(
 /// `GracefulChild::drop` uses on Unix when it has no live tokio runtime to
 /// spawn onto.
 #[cfg(unix)]
-fn run_break_lock_blocking(
-    binary: &Path,
-    repo: Option<String>,
-    env: &[(String, String)],
-    reason: &str,
-) {
+fn run_break_lock_blocking(binary: &Path, repo: Option<String>, env: &BreakLockEnv, reason: &str) {
     if let Some(repo) = repo
-        && let Err(e) = std::process::Command::new(binary)
-            .arg("break-lock")
-            .arg(&repo)
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .output()
+        && let Err(e) = env.command(binary, &repo).output()
     {
         tracing::warn!(error = %e, reason, "borg: break-lock failed");
     }
@@ -589,7 +629,8 @@ pub fn command<A: AsRef<OsStr>>(
 }
 
 /// Spawns `cmd`, made by [`command`] from `binary` and `env`, guarded so that dropping
-/// it stops borg gracefully.
+/// it stops borg gracefully. With [`ParentEnv::Cleared`], `env` is all borg and a
+/// break-lock after a forced kill get: variables set on `cmd` some other way are dropped.
 ///
 /// # Errors
 ///
@@ -598,8 +639,10 @@ pub fn spawn_guarded(
     mut cmd: Command,
     binary: &Path,
     env: &[(String, String)],
+    parent_env: ParentEnv,
     task_registry: &TaskRegistry,
 ) -> std::io::Result<GracefulChild> {
+    parent_env.apply(cmd.as_std_mut(), env);
     let child = cmd.spawn().map_err(|error| spawn_error(binary, error))?;
     let repo = env
         .iter()
@@ -611,7 +654,8 @@ pub fn spawn_guarded(
         repo,
         env.to_vec(),
         task_registry.clone(),
-    ))
+    )
+    .with_parent_env(parent_env))
 }
 
 /// `error` from starting `binary`, with a missing executable said in words: the
@@ -636,6 +680,7 @@ fn spawn_error(binary: &Path, error: std::io::Error) -> std::io::Error {
 /// finish via a [`GracefulChild`] (SIGTERM then SIGKILL+break-lock if it doesn't exit
 /// within [`kill_escalation_delay`]), and logs the outcome. A caller that needs more
 /// than [`command`] sets up, such as a `pre_exec` hook, adds it to `cmd` first.
+/// `parent_env` is as for [`spawn_guarded`].
 ///
 /// # Errors
 ///
@@ -645,13 +690,14 @@ pub async fn run_prepared<A: AsRef<OsStr>>(
     binary: &Path,
     args: &[A],
     env: &[(String, String)],
+    parent_env: ParentEnv,
     task_registry: &TaskRegistry,
 ) -> std::io::Result<std::process::Output> {
     let subcommand = subcommand_of(args);
     tracing::info!(subcommand, "borg: starting");
     let start = Instant::now();
     let result = async {
-        spawn_guarded(cmd, binary, env, task_registry)?
+        spawn_guarded(cmd, binary, env, parent_env, task_registry)?
             .wait_with_output()
             .await
     }
@@ -663,7 +709,8 @@ pub async fn run_prepared<A: AsRef<OsStr>>(
 /// Spawns `binary` with `args`/`env` (optionally in `dir`), waits for it to finish via a
 /// [`GracefulChild`] (SIGTERM then SIGKILL+break-lock if it doesn't exit within
 /// [`kill_escalation_delay`]), and logs the outcome. This is the spawn/wait/log pattern
-/// common to every simple (non-streaming) `Borg::run`-style method.
+/// common to every simple (non-streaming) `Borg::run`-style method. Borg gets this
+/// process's whole environment besides `env` ([`ParentEnv::Inherited`]).
 ///
 /// # Errors
 ///
@@ -676,7 +723,7 @@ pub async fn run_command<A: AsRef<OsStr>>(
     task_registry: &TaskRegistry,
 ) -> std::io::Result<std::process::Output> {
     let cmd = command(binary, args, env, dir);
-    run_prepared(cmd, binary, args, env, task_registry).await
+    run_prepared(cmd, binary, args, env, ParentEnv::Inherited, task_registry).await
 }
 
 #[cfg(test)]
@@ -891,9 +938,93 @@ mod tests {
             gone,
             PathBuf::from("borg"),
             Some("/nonexistent/repo".to_owned()),
-            Vec::new(),
+            BreakLockEnv::default(),
         )
         .await;
+    }
+
+    /// `PATH`, and a variable only the child was given.
+    #[cfg(unix)]
+    fn given_env() -> Vec<(String, String)> {
+        vec![
+            ("PATH".to_owned(), std::env::var("PATH").unwrap()),
+            ("GIVEN".to_owned(), "given".to_owned()),
+        ]
+    }
+
+    /// What `HOME`, which this process has and the child is not given, and
+    /// `GIVEN` are to a `sh -c` child spawned with `parent_env`.
+    #[cfg(unix)]
+    async fn seen_by_a_guarded_child(parent_env: ParentEnv) -> String {
+        let env = given_env();
+        let args = ["-c", "echo \"${HOME:-unset} ${GIVEN:-unset}\""];
+        let cmd = command(Path::new("sh"), &args, &env, None);
+        let mut child = spawn_guarded(
+            cmd,
+            Path::new("sh"),
+            &env,
+            parent_env,
+            &TaskRegistry::default(),
+        )
+        .unwrap();
+        assert_eq!(child.env.parent, parent_env);
+        let output = child.wait_with_output().await.unwrap();
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_child_with_a_cleared_environment_gets_only_its_own_variables() {
+        assert!(std::env::var("HOME").is_ok(), "the test runs with HOME set");
+        assert_eq!(
+            seen_by_a_guarded_child(ParentEnv::Cleared).await,
+            "unset given"
+        );
+        assert_eq!(
+            seen_by_a_guarded_child(ParentEnv::Inherited).await,
+            format!("{} given", std::env::var("HOME").unwrap())
+        );
+    }
+
+    /// Break-lock after a forced kill runs with the environment of the child
+    /// it follows up on, cleared or not.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn break_lock_runs_with_the_childs_environment() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = std::env::temp_dir().join(format!("break-lock-env-{}", std::process::id()));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let borg = dir.join("borg");
+        tokio::fs::write(
+            &borg,
+            "#!/bin/sh\necho \"$1 $2 ${HOME:-unset} ${GIVEN:-unset}\"\n",
+        )
+        .await
+        .unwrap();
+        tokio::fs::set_permissions(&borg, std::fs::Permissions::from_mode(0o755))
+            .await
+            .unwrap();
+        let seen = |parent| {
+            let env = BreakLockEnv {
+                vars: given_env(),
+                parent,
+            };
+            let mut cmd = tokio::process::Command::from(env.command(&borg, "ssh://h/./r"));
+            async move { String::from_utf8(cmd.output().await.unwrap().stdout).unwrap() }
+        };
+
+        let cleared = seen(ParentEnv::Cleared).await;
+        let inherited = seen(ParentEnv::Inherited).await;
+        tokio::fs::remove_dir_all(&dir).await.unwrap();
+        assert_eq!(cleared.trim(), "break-lock ssh://h/./r unset given");
+        assert_eq!(
+            inherited.trim(),
+            format!(
+                "break-lock ssh://h/./r {} given",
+                std::env::var("HOME").unwrap()
+            )
+        );
     }
 
     /// A process still running once the escalation delay ends is killed with SIGKILL.
@@ -914,7 +1045,7 @@ mod tests {
             nix::unistd::Pid::from_raw(pid),
             PathBuf::from("true"),
             None,
-            Vec::new(),
+            BreakLockEnv::default(),
         )
         .await;
 

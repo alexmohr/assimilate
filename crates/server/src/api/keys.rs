@@ -660,6 +660,54 @@ mod tests {
         assert_eq!(stored_passphrase(&state, repo_id).await, "");
     }
 
+    /// A borg that prints whether the server's `DATABASE_URL` reached it, the
+    /// passphrase it was given and the key `import` read from its standard
+    /// input, and keeps a copy in `borg.seen` next to itself.
+    const ENV_RECORDING_BORG: &str = "#!/bin/sh\nif [ \"$2\" = import ]; then key=\"$(cat)\"; \
+                                      fi\nprintf 'db=%s pass=%s key=%s\\n' \
+                                      \"${DATABASE_URL:-unset}\" \"${BORG_PASSPHRASE:-unset}\" \
+                                      \"${key:-none}\" | tee \"$0.seen\"\n";
+
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires DATABASE_URL"]
+    async fn key_export_and_import_do_not_give_borg_the_servers_environment(pool: PgPool) {
+        let state = build_test_state(pool, KEY_MATERIAL);
+        let repo_id = crate::test_support::insert_test_repo(&state, "clean-env-keys").await;
+        assert!(
+            std::env::var("DATABASE_URL").is_ok(),
+            "the server's own DATABASE_URL is set while this test runs"
+        );
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let (borg_dir, _guard) = install_fake_borg(ENV_RECORDING_BORG).await;
+        let exported = export_key(
+            State(state.clone()),
+            RequireAdmin(insert_auth_user(&state.pool, "key-exporter").await),
+            AxumPath(repo_id),
+        )
+        .await
+        .unwrap();
+        let exported = axum::body::to_bytes(exported.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(exported.as_ref(), b"db=unset pass=secret key=none\n");
+
+        let imported = import_key(
+            State(state.clone()),
+            RequireAdmin(insert_auth_user(&state.pool, "key-importer").await),
+            AxumPath(repo_id),
+            Json(ImportKeyRequest {
+                key_data: "BORG_KEY abc".to_owned(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(imported, StatusCode::NO_CONTENT);
+        let seen = tokio::fs::read_to_string(borg_dir.path().join("borg.seen"))
+            .await
+            .unwrap();
+        assert_eq!(seen, "db=unset pass=secret key=BORG_KEY abc\n");
+    }
+
     #[test]
     fn the_request_never_debug_prints_the_passphrase() {
         let req = SetPassphraseRequest {

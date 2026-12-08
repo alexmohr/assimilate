@@ -276,7 +276,7 @@ The **Borg console** section of a repository's **Settings** runs a borg command 
 
 The console runs borg on the Assimilate server, with the server's own keys, so it accepts only the subcommands and options listed below. It refuses anything else before borg starts and says which argument it refused. It always refuses options that make borg run a command or open another repository (`--rsh`, `--remote-path`), read or write a local file (`--exclude-from`, `--patterns-from`, `--debug-profile`, `--timestamp`), or change how borg reaches the repository (`--upload-ratelimit`, `--upload-buffer`, `--bypass-lock`, `--umask`).
 
-Borg started from the console does not get the server's environment. It gets the repository location, its passphrase, the SSH command and the server's SSH agent socket, and from the server's own environment only `PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `TZ`, the locale (`LANG`, `LC_ALL`, `LC_CTYPE`), `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_RUNTIME_DIR`, and borg's directory settings (`BORG_BASE_DIR`, `BORG_CACHE_DIR`, `BORG_CONFIG_DIR`, `BORG_KEYS_DIR`, `BORG_SECURITY_DIR`). Secrets such as `ASSIMILATE_SECRET_KEY` and `DATABASE_URL` never reach it.
+Borg started from the console does not get the server's environment, like every borg the server starts. It gets the repository location, its passphrase, the SSH command and the server's SSH agent socket, and from the server's own environment only the non-secret variables listed in [Borg's environment on the server](security.md#borgs-environment-on-the-server). Secrets such as `ASSIMILATE_SECRET_KEY` and `DATABASE_URL` never reach it.
 
 Every run is recorded in the [audit log](audit-log.md) as `exec_borg` before borg starts.
 

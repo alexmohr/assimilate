@@ -255,6 +255,37 @@ An [append-only repository](append-only.md) limits what a compromised backup mac
 - Maintenance compares the repository's archives with Assimilate's records before it writes. A deletion made over an append-only connection is permanent only once something writes with full access, so a run that finds archives it did not delete stops without writing.
 - A one-time SSH password, when needed to set the login up, is used for that request and is not stored or logged.
 
+## Borg's Environment on the Server
+
+Every borg process the server starts begins with an empty environment. This covers checks, archive listing and sync, browsing, search, restores and downloads, diffs, key export and import, passphrase changes, maintenance, append-only deletes, the [Borg console](repositories.md#borg-console), and the `borg break-lock` that follows a borg the server had to kill. Secrets of the server, such as `ASSIMILATE_SECRET_KEY` and `DATABASE_URL`, never reach borg or the `ssh` it starts.
+
+Borg gets the variables the operation sets for its repository:
+
+- `BORG_REPO` where the command does not name the repository, and the repository's passphrase in `BORG_PASSPHRASE`. A passphrase change also sets `BORG_NEW_PASSPHRASE`.
+- `BORG_RSH`, the SSH command, with the repository's pinned `known_hosts` file once a host key is on record, and the [maintenance key](append-only.md) for a delete on an append-only repository.
+- `SSH_AUTH_SOCK` with the server's own SSH agent socket, when the server has one and the operation uses the agent.
+- `BORG_REMOTE_PATH` for a [provider](provider-guides.md) that runs borg under another name.
+- `BORG_RELOCATED_REPO_ACCESS_IS_OK=yes` only while a [relocation](#repository-relocation-protection) is pending.
+
+From the server's own environment borg gets only these variables, when they are set:
+
+| Purpose | Variables |
+|---------|-----------|
+| Programs and the user | `PATH`, `HOME`, `USER`, `LOGNAME` |
+| Temporary files and time zone | `TMPDIR`, `TZ` |
+| Locale | `LANG`, `LC_ALL`, `LC_CTYPE` |
+| XDG directories | `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_RUNTIME_DIR` |
+| Borg's directories | `BORG_BASE_DIR`, `BORG_CACHE_DIR`, `BORG_CONFIG_DIR`, `BORG_KEYS_DIR`, `BORG_SECURITY_DIR` |
+| Windows system and profile | `SystemRoot`, `windir`, `SystemDrive`, `ComSpec`, `PATHEXT`, `TEMP`, `TMP`, `USERNAME`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA`, `ProgramData` |
+
+Nothing else the server is started with reaches borg:
+
+- **Other `BORG_*` variables**, such as `BORG_RELOCATED_REPO_ACCESS_IS_OK`, `BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK`, `BORG_PASSCOMMAND`, `BORG_RSH` or `BORG_REMOTE_PATH`, have no effect on the server's borg. Assimilate sets what a repository needs per operation, as listed above.
+- **Proxy variables** (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, in either case) do not reach borg. Borg reaches repositories over SSH, which does not read them. To reach a repository through a proxy or jump host, configure it for `ssh` in `~/.ssh/config` of the user the server runs as, for example with `ProxyJump`; `ssh` finds that file through `HOME`.
+- **Other `SSH_*` variables** do not reach borg either. `BORG_RSH` runs `ssh` in batch mode, so it never asks for a password.
+
+Agents are not affected: borg on a backup machine runs with the agent's environment.
+
 ## Response Security Headers
 
 Every HTTP response from the server carries a standard set of hardening headers, applied by a single middleware layer ahead of all routes:

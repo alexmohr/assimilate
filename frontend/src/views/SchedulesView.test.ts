@@ -3,7 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
-import { mockApiClientRw } from '../test-utils/sharedMocks'
+import { mockApiClientRw, mockToast } from '../test-utils/sharedMocks'
 
 vi.mock('../api/client', () => mockApiClientRw())
 
@@ -32,17 +32,7 @@ vi.mock('../composables/useTimezone', () => ({
   getConfiguredTimezone: (): string | undefined => undefined,
 }))
 
-const mockToastSuccess = vi.fn()
-const mockToastError = vi.fn()
-vi.mock('../composables/useToast', () => ({
-  useToast: (): {
-    success: ReturnType<typeof vi.fn>
-    error: ReturnType<typeof vi.fn>
-  } => ({
-    success: mockToastSuccess,
-    error: mockToastError,
-  }),
-}))
+vi.mock('../composables/useToast', () => mockToast())
 
 vi.mock('../components/BaseSpinner.vue', () => ({
   default: { template: '<div class="base-spinner" />' },
@@ -245,6 +235,24 @@ function setupApiSuccess(): void {
     if (url === '/repos') return Promise.resolve({ data: mockRepos })
     if (url === '/agents') return Promise.resolve({ data: mockAgents })
     if (url === '/stats/health') return Promise.resolve({ data: mockHealth })
+    return Promise.resolve({ data: [] })
+  })
+}
+
+/**
+ * Mocks the listing's GETs with the given schedules (and agents), the stock
+ * repos and no health rows - for tests that shape the list themselves.
+ */
+function mockScheduleListing(
+  schedules: Record<string, unknown>[],
+  agents: unknown[] = mockAgents,
+): void {
+  mockApiClient.get.mockImplementation((url: string) => {
+    // Cloned per call, as the inline literals these replaced were.
+    if (url === '/schedules') return Promise.resolve({ data: schedules.map((s) => ({ ...s })) })
+    if (url === '/repos') return Promise.resolve({ data: mockRepos })
+    if (url === '/agents') return Promise.resolve({ data: agents })
+    if (url === '/stats/health') return Promise.resolve({ data: [] })
     return Promise.resolve({ data: [] })
   })
 }
@@ -895,21 +903,11 @@ describe('SchedulesView', () => {
 
   it('buckets schedules into Next 24 hours, This week, and Later by next_run_at', async () => {
     const at = (hours: number): string => new Date(Date.now() + hours * 3600_000).toISOString()
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules') {
-        return Promise.resolve({
-          data: [
-            { ...mockSchedules[0], next_run_at: at(12) }, // > 6h, <= 24h -> Next 24 hours
-            { ...mockSchedules[1], next_run_at: at(72) }, // > 24h, <= 7d -> This week
-            { ...mockSchedules[2], enabled: true, next_run_at: at(24 * 10) }, // > 7d -> Later
-          ],
-        })
-      }
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (url === '/agents') return Promise.resolve({ data: mockAgents })
-      if (url === '/stats/health') return Promise.resolve({ data: [] })
-      return Promise.resolve({ data: [] })
-    })
+    mockScheduleListing([
+      { ...mockSchedules[0], next_run_at: at(12) }, // > 6h, <= 24h -> Next 24 hours
+      { ...mockSchedules[1], next_run_at: at(72) }, // > 24h, <= 7d -> This week
+      { ...mockSchedules[2], enabled: true, next_run_at: at(24 * 10) }, // > 7d -> Later
+    ])
     const wrapper = renderWithPlugins(SchedulesView)
     await flushPromises()
 
@@ -953,17 +951,9 @@ describe('SchedulesView', () => {
     // (`agents_hostname_domain_idx` makes only (hostname, domain) unique), so
     // a schedule targeting both carries that hostname twice. They share one
     // section here, and the card belongs in it once.
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules') {
-        return Promise.resolve({
-          data: [{ ...mockSchedules[1], target_hostnames: ['db-server-01', 'db-server-01'] }],
-        })
-      }
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (url === '/agents') return Promise.resolve({ data: mockAgents })
-      if (url === '/stats/health') return Promise.resolve({ data: [] })
-      return Promise.resolve({ data: [] })
-    })
+    mockScheduleListing([
+      { ...mockSchedules[1], target_hostnames: ['db-server-01', 'db-server-01'] },
+    ])
     const wrapper = renderWithPlugins(SchedulesView)
     await flushPromises()
     await selectGroupMode(wrapper, 'Agent')
@@ -979,27 +969,16 @@ describe('SchedulesView', () => {
     // the hostname alone, so the view cannot tell which of them a schedule
     // targets: both land in one section, which must not be titled with either
     // agent's display name and must say that it covers more than one agent.
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules') {
-        return Promise.resolve({
-          data: [
-            { ...mockSchedules[0], target_hostnames: ['edge-proxy'] },
-            { ...mockSchedules[1], target_hostnames: ['edge-proxy'] },
-          ],
-        })
-      }
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (url === '/agents') {
-        return Promise.resolve({
-          data: [
-            { id: 20, hostname: 'edge-proxy', display_name: 'DC1 edge', domain: 'dc1.example.com' },
-            { id: 21, hostname: 'edge-proxy', display_name: 'DC2 edge', domain: 'dc2.example.com' },
-          ],
-        })
-      }
-      if (url === '/stats/health') return Promise.resolve({ data: [] })
-      return Promise.resolve({ data: [] })
-    })
+    mockScheduleListing(
+      [
+        { ...mockSchedules[0], target_hostnames: ['edge-proxy'] },
+        { ...mockSchedules[1], target_hostnames: ['edge-proxy'] },
+      ],
+      [
+        { id: 20, hostname: 'edge-proxy', display_name: 'DC1 edge', domain: 'dc1.example.com' },
+        { id: 21, hostname: 'edge-proxy', display_name: 'DC2 edge', domain: 'dc2.example.com' },
+      ],
+    )
     const wrapper = renderWithPlugins(SchedulesView)
     await flushPromises()
     await selectGroupMode(wrapper, 'Agent')
@@ -1026,20 +1005,10 @@ describe('SchedulesView', () => {
   })
 
   it('buckets schedules with no agent or no repository into their own section', async () => {
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules') {
-        return Promise.resolve({
-          data: [
-            { ...mockSchedules[0], repo_id: null, target_hostnames: [] },
-            { ...mockSchedules[1] },
-          ],
-        })
-      }
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (url === '/agents') return Promise.resolve({ data: mockAgents })
-      if (url === '/stats/health') return Promise.resolve({ data: [] })
-      return Promise.resolve({ data: [] })
-    })
+    mockScheduleListing([
+      { ...mockSchedules[0], repo_id: null, target_hostnames: [] },
+      { ...mockSchedules[1] },
+    ])
     const wrapper = renderWithPlugins(SchedulesView)
     await flushPromises()
 

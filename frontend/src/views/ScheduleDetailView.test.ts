@@ -169,25 +169,73 @@ const mockRepos = [
   { id: 21, name: 'database-hourly', repo_path: '/repo/db' },
 ]
 
-function setupEditMode(schedule = mockSchedule): void {
-  mockApiClient.get.mockImplementation((url: string) => {
-    if (url === `/schedules/${schedule.id}`) return Promise.resolve({ data: schedule })
-    if (url === `/schedules/${schedule.id}/repos`)
-      return Promise.resolve({
-        data: [{ repo_id: schedule.repo_id, execution_order: 0, required: true }],
-      })
-    if (url === `/schedules/${schedule.id}/targets`)
-      return Promise.resolve({ data: [{ agent_id: schedule.agent_id, execution_order: 0 }] })
-    if (url === `/schedules/${schedule.id}/sources`)
-      return Promise.resolve({ data: { backup_sources: ['/data'], backup_sources_per_agent: [] } })
-    if (url === '/agents') return Promise.resolve({ data: mockAgents })
-    if (url === '/repos') return Promise.resolve({ data: mockRepos })
-    if (String(url).endsWith('/reports'))
-      return Promise.resolve({ data: { reports: [], total: 0 } })
-    if (String(url).endsWith('/catch-up'))
+/** A schedule's targets on both hosts: Web Server first, then db-server-01. */
+const TWO_TARGETS = [
+  { agent_id: 10, execution_order: 0 },
+  { agent_id: 11, execution_order: 1 },
+]
+
+/** One stubbed GET: answers a request, given its axios config, with a promise. */
+type GetResponder = (config?: { params?: unknown }) => Promise<unknown>
+
+/** A GET answered with `data`. */
+function reply(data: unknown): GetResponder {
+  return () => Promise.resolve({ data })
+}
+
+/** A GET that fails with `error`. */
+function fail(error: Error): GetResponder {
+  return () => Promise.reject(error)
+}
+
+/** Every core list empty: what a refresh that only stubs the schedule sees. */
+const EMPTY_CORE_LISTS: Record<string, GetResponder> = {
+  '/schedules/1/repos': reply([]),
+  '/schedules/1/targets': reply([]),
+  '/schedules/1/sources': reply([]),
+  '/agents': reply([]),
+  '/repos': reply([]),
+}
+
+/**
+ * Stubs `apiClient.get` for a schedule page. An exact URL in `routes` wins;
+ * anything else falls back to `schedule` on its one repository and one target
+ * reading `/data` (for any schedule id), the agent and repository lists, and
+ * empty reports, catch-up and everything else.
+ */
+function stubScheduleGets(
+  routes: Record<string, GetResponder> = {},
+  schedule = mockSchedule,
+): void {
+  const defaults: Record<string, GetResponder> = {
+    [`/schedules/${schedule.id}`]: reply(schedule),
+    '/agents': reply(mockAgents),
+    '/repos': reply(mockRepos),
+  }
+  mockApiClient.get.mockImplementation((url: string, config?: { params?: unknown }) => {
+    const route: GetResponder | undefined = routes[url] ?? defaults[url]
+    if (route) return route(config)
+    if (url.startsWith('/schedules/')) {
+      if (url.endsWith('/repos'))
+        return Promise.resolve({
+          data: [{ repo_id: schedule.repo_id, execution_order: 0, required: true }],
+        })
+      if (url.endsWith('/targets'))
+        return Promise.resolve({ data: [{ agent_id: schedule.agent_id, execution_order: 0 }] })
+      if (url.endsWith('/sources'))
+        return Promise.resolve({
+          data: { backup_sources: ['/data'], backup_sources_per_agent: [] },
+        })
+    }
+    if (url.endsWith('/reports')) return Promise.resolve({ data: { reports: [], total: 0 } })
+    if (url.endsWith('/catch-up'))
       return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
     return Promise.resolve({ data: [] })
   })
+}
+
+function setupEditMode(schedule = mockSchedule): void {
+  stubScheduleGets({}, schedule)
 }
 
 async function createEditWrapper(): Promise<ReturnType<typeof renderWithPlugins>> {
@@ -197,31 +245,18 @@ async function createEditWrapper(): Promise<ReturnType<typeof renderWithPlugins>
   return wrapper
 }
 
-function setupEditModeWithReport(report: Record<string, unknown>): void {
+/**
+ * setupEditMode, with `report` as the schedule's one run; `total` is the run
+ * count the server claims, so above 1 there are more pages to load.
+ */
+function setupEditModeWithReport(report: Record<string, unknown>, total = 1): void {
   // Every report the API returns names the repository it was written to, and
   // the Backups tab only lists the ones belonging to the target it browses.
   const withRepo = { repo_id: mockSchedule.repo_id, ...report }
-  mockApiClient.get.mockImplementation((url: string) => {
-    if (url === '/schedules/1') return Promise.resolve({ data: mockSchedule })
-    if (url === '/schedules/1/repos')
-      return Promise.resolve({ data: [{ repo_id: 20, execution_order: 0, required: true }] })
-    if (url === '/schedules/1/targets')
-      return Promise.resolve({ data: [{ agent_id: mockSchedule.agent_id, execution_order: 0 }] })
-    if (url === '/schedules/1/sources')
-      return Promise.resolve({ data: { backup_sources: ['/data'], backup_sources_per_host: [] } })
-    if (url === '/schedules/1/reports')
-      return Promise.resolve({ data: { reports: [withRepo], total: 1 } })
-    if (url === '/schedules/1/reports/failed/count') {
-      const count = report.status === 'failed' ? 1 : 0
-      return Promise.resolve({ data: { count } })
-    }
-    if (url === '/agents') return Promise.resolve({ data: mockAgents })
-    if (url === '/repos') return Promise.resolve({ data: mockRepos })
-    if (String(url).endsWith('/reports'))
-      return Promise.resolve({ data: { reports: [], total: 0 } })
-    if (String(url).endsWith('/catch-up'))
-      return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-    return Promise.resolve({ data: [] })
+  stubScheduleGets({
+    '/schedules/1/sources': reply({ backup_sources: ['/data'], backup_sources_per_host: [] }),
+    '/schedules/1/reports': reply({ reports: [withRepo], total }),
+    '/schedules/1/reports/failed/count': reply({ count: report.status === 'failed' ? 1 : 0 }),
   })
 }
 
@@ -273,18 +308,37 @@ function infoValueFor(wrapper: ReturnType<typeof renderWithPlugins>, label: stri
   return dt!.element.nextElementSibling!.textContent ?? ''
 }
 
-async function renderEditModeAndSave(): Promise<ReturnType<typeof renderWithPlugins>> {
-  setupEditMode()
+/**
+ * Renders schedule 1 over `routes` (see stubScheduleGets) with saving stubbed
+ * to succeed, and opens its Settings tab.
+ */
+async function renderSettings(
+  routes: Record<string, GetResponder> = {},
+): Promise<ReturnType<typeof renderWithPlugins>> {
+  stubScheduleGets(routes)
   mockApiClient.put.mockResolvedValue({ data: mockSchedule })
   const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
   await flushPromises()
   await goToSettings(wrapper)
-
-  const saveBtn = wrapper.findAll('button').find((b) => b.text() === 'Save changes')
-  await saveBtn!.trigger('click')
-  await flushPromises()
   return wrapper
 }
+
+/** Clicks the Settings tab's Save changes. */
+async function saveChanges(wrapper: ReturnType<typeof renderWithPlugins>): Promise<void> {
+  await wrapper
+    .findAll('button')
+    .find((b) => b.text() === 'Save changes')!
+    .trigger('click')
+  await flushPromises()
+}
+
+/** Opens schedule 1's Settings and saves it unchanged. */
+async function renderEditModeAndSave(): Promise<ReturnType<typeof renderWithPlugins>> {
+  const wrapper = await renderSettings()
+  await saveChanges(wrapper)
+  return wrapper
+}
+
 describe('ScheduleDetailView - edit mode', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -475,11 +529,7 @@ describe('ScheduleDetailView - edit mode', () => {
     const toggle = wrapper.find('.toggle-switch-stub[data-label="Enabled"]')
     expect((toggle.element as HTMLInputElement).checked).toBe(true)
     await toggle.setValue(false)
-    await wrapper
-      .findAll('button')
-      .find((b) => b.text() === 'Save changes')!
-      .trigger('click')
-    await flushPromises()
+    await saveChanges(wrapper)
 
     expect(mockApiClient.put).toHaveBeenCalledWith(
       '/schedules/1',
@@ -498,11 +548,7 @@ describe('ScheduleDetailView - edit mode', () => {
     const toggle = wrapper.find('.toggle-switch-stub[data-label="Enabled"]')
     expect((toggle.element as HTMLInputElement).checked).toBe(false)
     await toggle.setValue(true)
-    await wrapper
-      .findAll('button')
-      .find((b) => b.text() === 'Save changes')!
-      .trigger('click')
-    await flushPromises()
+    await saveChanges(wrapper)
 
     expect(mockApiClient.put).toHaveBeenCalledWith(
       '/schedules/1',
@@ -872,26 +918,13 @@ describe('ScheduleDetailView - edit mode', () => {
   // the point the run has already finished (see run_dispatch.rs).
   it('shows Cancel backup after Run now without waiting on a WS event', async () => {
     let reportsRequested = false
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules/1') return Promise.resolve({ data: mockSchedule })
-      if (url === '/schedules/1/targets')
-        return Promise.resolve({ data: [{ agent_id: mockSchedule.agent_id, execution_order: 0 }] })
-      if (url === '/schedules/1/sources')
-        return Promise.resolve({
-          data: { backup_sources: ['/data'], backup_sources_per_agent: [] },
-        })
-      if (url === '/schedules/1/reports') {
+    stubScheduleGets({
+      '/schedules/1/repos': reply([]),
+      '/schedules/1/reports': () => {
         const reports = reportsRequested ? [{ id: 1, status: 'pending' }] : []
         reportsRequested = true
         return Promise.resolve({ data: { reports, total: reports.length } })
-      }
-      if (url === '/agents') return Promise.resolve({ data: mockAgents })
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      if (String(url).endsWith('/catch-up'))
-        return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-      return Promise.resolve({ data: [] })
+      },
     })
     mockApiClient.post.mockResolvedValue({ data: {} })
     const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
@@ -909,77 +942,52 @@ describe('ScheduleDetailView - edit mode', () => {
   })
 
   it('shows an Overdue badge and Retry button for an overdue target, with an offline note', async () => {
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules/1') return Promise.resolve({ data: mockSchedule })
-      if (url === '/schedules/1/repos')
-        return Promise.resolve({ data: [{ repo_id: 20, execution_order: 0, required: true }] })
-      if (url === '/schedules/1/targets')
-        return Promise.resolve({
-          data: [
-            { agent_id: 10, execution_order: 0 },
-            { agent_id: 11, execution_order: 1 },
-          ],
-        })
-      if (url === '/schedules/1/sources')
-        return Promise.resolve({
-          data: { backup_sources: ['/data'], backup_sources_per_agent: [] },
-        })
-      if (url === '/agents')
-        return Promise.resolve({
-          data: [
-            {
-              id: 10,
-              hostname: 'web-server-01',
-              display_name: 'Web Server',
-              is_connected: false,
-              last_seen_at: '2026-05-23T02:00:00Z',
-              ...HOST_FILES,
-            },
-            {
-              id: 11,
-              hostname: 'db-server-01',
-              display_name: null,
-              is_connected: true,
-              last_seen_at: '2026-05-30T02:00:00Z',
-              ...HOST_FILES,
-            },
-          ],
-        })
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (url === '/stats/health')
-        return Promise.resolve({
-          data: [
-            {
-              repo_id: 20,
-              schedule_id: 1,
-              hostname: 'web-server-01',
-              target_name: 'server-daily',
-              last_status: 'success',
-              last_backup_at: '2026-05-23T02:00:00Z',
-              is_overdue: true,
-              last_error_message: null,
-              cron_expression: '0 2 * * *',
-              schedule_enabled: true,
-            },
-            {
-              repo_id: 20,
-              schedule_id: 1,
-              hostname: 'db-server-01',
-              target_name: 'server-daily',
-              last_status: 'success',
-              last_backup_at: '2026-05-30T02:00:00Z',
-              is_overdue: false,
-              last_error_message: null,
-              cron_expression: '0 2 * * *',
-              schedule_enabled: true,
-            },
-          ],
-        })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      if (String(url).endsWith('/catch-up'))
-        return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-      return Promise.resolve({ data: [] })
+    stubScheduleGets({
+      '/schedules/1/targets': reply(TWO_TARGETS),
+      '/agents': reply([
+        {
+          id: 10,
+          hostname: 'web-server-01',
+          display_name: 'Web Server',
+          is_connected: false,
+          last_seen_at: '2026-05-23T02:00:00Z',
+          ...HOST_FILES,
+        },
+        {
+          id: 11,
+          hostname: 'db-server-01',
+          display_name: null,
+          is_connected: true,
+          last_seen_at: '2026-05-30T02:00:00Z',
+          ...HOST_FILES,
+        },
+      ]),
+      '/stats/health': reply([
+        {
+          repo_id: 20,
+          schedule_id: 1,
+          hostname: 'web-server-01',
+          target_name: 'server-daily',
+          last_status: 'success',
+          last_backup_at: '2026-05-23T02:00:00Z',
+          is_overdue: true,
+          last_error_message: null,
+          cron_expression: '0 2 * * *',
+          schedule_enabled: true,
+        },
+        {
+          repo_id: 20,
+          schedule_id: 1,
+          hostname: 'db-server-01',
+          target_name: 'server-daily',
+          last_status: 'success',
+          last_backup_at: '2026-05-30T02:00:00Z',
+          is_overdue: false,
+          last_error_message: null,
+          cron_expression: '0 2 * * *',
+          schedule_enabled: true,
+        },
+      ]),
     })
     mockApiClient.post.mockResolvedValue({ data: {} })
     const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
@@ -1195,29 +1203,28 @@ describe('ScheduleDetailView - edit mode', () => {
     expect(router.currentRoute.value.fullPath).toBe('/activity?category=backup&schedule_id=1')
   })
 
-  it('loads the next page of runs on the Backups tab on Load more', async () => {
-    setupEditModeWithReport({
-      id: 1,
-      status: 'success',
-      finished_at: '2026-06-01T02:00:00Z',
-      agent_id: 10,
-      started_at: '2026-06-01T01:55:00Z',
-      original_size: 100,
-      duration_secs: 10,
-      archive_name: 'web-server-01-2026-06-01',
-    })
-    // Override just the reports fetch to report more rows than were loaded.
-    const baseImpl = mockApiClient.get.getMockImplementation()!
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules/1/reports') {
-        return baseImpl(url).then((res: { data: { reports: unknown[]; total: number } }) => ({
-          data: { ...res.data, total: 5 },
-        }))
-      }
-      return baseImpl(url)
-    })
+  /** One run loaded on the page, while the server reports five in all. */
+  async function renderWithMoreRuns(): Promise<ReturnType<typeof renderWithPlugins>> {
+    setupEditModeWithReport(
+      {
+        id: 1,
+        status: 'success',
+        finished_at: '2026-06-01T02:00:00Z',
+        agent_id: 10,
+        started_at: '2026-06-01T01:55:00Z',
+        original_size: 100,
+        duration_secs: 10,
+        archive_name: 'web-server-01-2026-06-01',
+      },
+      5,
+    )
     const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
     await flushPromises()
+    return wrapper
+  }
+
+  it('loads the next page of runs on the Backups tab on Load more', async () => {
+    const wrapper = await renderWithMoreRuns()
     await wrapper
       .findAll('.tab')
       .find((t) => t.text() === 'Backups')!
@@ -1243,27 +1250,7 @@ describe('ScheduleDetailView - edit mode', () => {
   // more" progress the user had made, with nothing on screen to explain why
   // their report count dropped back down.
   it('keeps Load more progress on the Backups tab across a tab switch away and back', async () => {
-    setupEditModeWithReport({
-      id: 1,
-      status: 'success',
-      finished_at: '2026-06-01T02:00:00Z',
-      agent_id: 10,
-      started_at: '2026-06-01T01:55:00Z',
-      original_size: 100,
-      duration_secs: 10,
-      archive_name: 'web-server-01-2026-06-01',
-    })
-    const baseImpl = mockApiClient.get.getMockImplementation()!
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules/1/reports') {
-        return baseImpl(url).then((res: { data: { reports: unknown[]; total: number } }) => ({
-          data: { ...res.data, total: 5 },
-        }))
-      }
-      return baseImpl(url)
-    })
-    const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
-    await flushPromises()
+    const wrapper = await renderWithMoreRuns()
     const tab = (label: string) => wrapper.findAll('.tab').find((t) => t.text() === label)!
 
     await tab('Backups').trigger('click')
@@ -1349,41 +1336,11 @@ describe('ScheduleDetailView - edit mode', () => {
   })
 
   it('reorders targets from the real Settings tab and saves the new order', async () => {
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules/1') return Promise.resolve({ data: mockSchedule })
-      if (url === '/schedules/1/repos')
-        return Promise.resolve({ data: [{ repo_id: 20, execution_order: 0, required: true }] })
-      if (url === '/schedules/1/targets')
-        return Promise.resolve({
-          data: [
-            { agent_id: 10, execution_order: 0 },
-            { agent_id: 11, execution_order: 1 },
-          ],
-        })
-      if (url === '/schedules/1/sources')
-        return Promise.resolve({
-          data: { backup_sources: ['/data'], backup_sources_per_agent: [] },
-        })
-      if (url === '/agents') return Promise.resolve({ data: mockAgents })
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      if (String(url).endsWith('/catch-up'))
-        return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-      return Promise.resolve({ data: [] })
-    })
-    mockApiClient.put.mockResolvedValue({ data: mockSchedule })
-    const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
-    await flushPromises()
-    await goToSettings(wrapper)
+    const wrapper = await renderSettings({ '/schedules/1/targets': reply(TWO_TARGETS) })
     await goToSection(wrapper, 'Targets')
 
     await wrapper.find('.order-btn[title="Move down"]').trigger('click')
-    await wrapper
-      .findAll('button')
-      .find((b) => b.text() === 'Save changes')!
-      .trigger('click')
-    await flushPromises()
+    await saveChanges(wrapper)
 
     expect(mockApiClient.put).toHaveBeenCalledWith(
       '/schedules/1',
@@ -1416,28 +1373,7 @@ describe('ScheduleDetailView - edit mode', () => {
   })
 
   it('propagates repo and on-failure select changes from the real Settings tab into the save payload', async () => {
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules/1') return Promise.resolve({ data: mockSchedule })
-      if (url === '/schedules/1/repos')
-        return Promise.resolve({ data: [{ repo_id: 20, execution_order: 0, required: true }] })
-      if (url === '/schedules/1/targets')
-        return Promise.resolve({ data: [{ agent_id: mockSchedule.agent_id, execution_order: 0 }] })
-      if (url === '/schedules/1/sources')
-        return Promise.resolve({
-          data: { backup_sources: ['/data'], backup_sources_per_agent: [] },
-        })
-      if (url === '/agents') return Promise.resolve({ data: mockAgents })
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      if (String(url).endsWith('/catch-up'))
-        return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-      return Promise.resolve({ data: [] })
-    })
-    mockApiClient.put.mockResolvedValue({ data: mockSchedule })
-    const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
-    await flushPromises()
-    await goToSettings(wrapper)
+    const wrapper = await renderSettings()
     await goToSection(wrapper, 'Targets')
 
     // General stays open above Targets, so the selects are read inside Targets.
@@ -1445,11 +1381,7 @@ describe('ScheduleDetailView - edit mode', () => {
     await selects[0].setValue('21')
     await selects[1].setValue('continue')
 
-    await wrapper
-      .findAll('button')
-      .find((b) => b.text() === 'Save changes')!
-      .trigger('click')
-    await flushPromises()
+    await saveChanges(wrapper)
 
     expect(mockApiClient.put).toHaveBeenCalledWith(
       '/schedules/1',
@@ -1458,33 +1390,7 @@ describe('ScheduleDetailView - edit mode', () => {
   })
 
   it('propagates the per-host-paths toggle and a per-host textarea into the save payload', async () => {
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules/1') return Promise.resolve({ data: mockSchedule })
-      if (url === '/schedules/1/repos')
-        return Promise.resolve({ data: [{ repo_id: 20, execution_order: 0, required: true }] })
-      if (url === '/schedules/1/targets')
-        return Promise.resolve({
-          data: [
-            { agent_id: 10, execution_order: 0 },
-            { agent_id: 11, execution_order: 1 },
-          ],
-        })
-      if (url === '/schedules/1/sources')
-        return Promise.resolve({
-          data: { backup_sources: ['/data'], backup_sources_per_agent: [] },
-        })
-      if (url === '/agents') return Promise.resolve({ data: mockAgents })
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      if (String(url).endsWith('/catch-up'))
-        return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-      return Promise.resolve({ data: [] })
-    })
-    mockApiClient.put.mockResolvedValue({ data: mockSchedule })
-    const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
-    await flushPromises()
-    await goToSettings(wrapper)
+    const wrapper = await renderSettings({ '/schedules/1/targets': reply(TWO_TARGETS) })
     // The paths and their per-host switch moved from Targets to Sources, and
     // only a schedule with its own files has paths of its own to split.
     await goToSection(wrapper, 'Sources')
@@ -1540,22 +1446,8 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
 
     const callsBefore = mockApiClient.get.mock.calls.filter((c) => c[0] === '/schedules/1').length
 
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules/1')
-        return Promise.resolve({ data: { ...mockSchedule, last_run_at: '2026-06-15T03:00:00Z' } })
-      if (url === '/schedules/1/repos')
-        return Promise.resolve({ data: [{ repo_id: 20, execution_order: 0, required: true }] })
-      if (url === '/schedules/1/targets')
-        return Promise.resolve({ data: [{ agent_id: mockSchedule.agent_id, execution_order: 0 }] })
-      if (url === '/schedules/1/sources')
-        return Promise.resolve({
-          data: { backup_sources: ['/data'], backup_sources_per_agent: [] },
-        })
-      if (url === '/agents') return Promise.resolve({ data: mockAgents })
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (String(url).endsWith('/catch-up'))
-        return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-      return Promise.resolve({ data: [] })
+    stubScheduleGets({
+      '/schedules/1': reply({ ...mockSchedule, last_run_at: '2026-06-15T03:00:00Z' }),
     })
 
     wsHandlers['DataChanged']?.({})
@@ -1573,13 +1465,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
   it('logs and leaves the page working when the background schedule refresh fails', async () => {
     const wrapper = await createEditWrapper()
 
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules/1') return Promise.reject(new Error('boom'))
-      if (url.endsWith('/reports')) return Promise.resolve({ data: { reports: [], total: 0 } })
-      if (String(url).endsWith('/catch-up'))
-        return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-      return Promise.resolve({ data: [] })
-    })
+    stubScheduleGets({ ...EMPTY_CORE_LISTS, '/schedules/1': fail(new Error('boom')) })
 
     wsHandlers['DataChanged']?.({})
     await flushPromises()
@@ -1591,22 +1477,6 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
     // The last-good schedule stays on screen rather than the page blanking out.
     expect(wrapper.text()).toContain('human(0 2 * * *)')
   })
-
-  async function createActiveBackupWrapper(): Promise<ReturnType<typeof renderWithPlugins>> {
-    setupEditMode()
-    const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
-    await flushPromises()
-    wsHandlers['BackupStarted']?.({
-      hostname: 'web-server-01',
-      agent_id: 10,
-      target_name: 'server-daily',
-      archive_name: null,
-      schedule_id: 1,
-      started_at: new Date().toISOString(),
-    })
-    await nextTick()
-    return wrapper
-  }
 
   const startedPayload = {
     hostname: 'web-server-01',
@@ -1661,7 +1531,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
   })
 
   it('BackupCompleted with matching schedule_id hides the live progress card', async () => {
-    const wrapper = await createActiveBackupWrapper()
+    const wrapper = await renderAndStartBackup()
 
     // The server carries the ids inside the report, not beside it.
     wsHandlers['BackupCompleted']?.({
@@ -1676,7 +1546,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
   })
 
   it('BackupStopped hides the live progress card of a cancelled backup', async () => {
-    const wrapper = await createActiveBackupWrapper()
+    const wrapper = await renderAndStartBackup()
 
     wsHandlers['BackupStopped']?.({
       hostname: 'web-server-01',
@@ -1691,7 +1561,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
   })
 
   it('BackupStopped without a schedule matches on the target repository', async () => {
-    const wrapper = await createActiveBackupWrapper()
+    const wrapper = await renderAndStartBackup()
 
     wsHandlers['BackupStopped']?.({
       hostname: 'web-server-01',
@@ -1720,7 +1590,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
    * matched and the card sat on "running" until a full reload.
    */
   it('BackupCompleted on a secondary target still hides the live progress card', async () => {
-    const wrapper = await createActiveBackupWrapper()
+    const wrapper = await renderAndStartBackup()
 
     wsHandlers['BackupCompleted']?.({
       hostname: 'web-server-01',
@@ -1744,26 +1614,13 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
    * made the page name the wrong repository.
    */
   it('names the repository the server calls primary, not the first written', async () => {
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules/1') return Promise.resolve({ data: { ...mockSchedule, repo_id: 21 } })
-      if (url === '/schedules/1/repos')
-        return Promise.resolve({
-          data: [
-            { repo_id: 20, execution_order: 0, required: false },
-            { repo_id: 21, execution_order: 1, required: true },
-          ],
-        })
-      if (url === '/schedules/1/targets')
-        return Promise.resolve({ data: [{ agent_id: mockSchedule.agent_id, execution_order: 0 }] })
-      if (url === '/schedules/1/sources')
-        return Promise.resolve({ data: { backup_sources: [], backup_sources_per_agent: [] } })
-      if (url === '/schedules/1/reports')
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      if (url === '/agents') return Promise.resolve({ data: mockAgents })
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (String(url).endsWith('/catch-up'))
-        return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-      return Promise.resolve({ data: [] })
+    stubScheduleGets({
+      '/schedules/1': reply({ ...mockSchedule, repo_id: 21 }),
+      '/schedules/1/repos': reply([
+        { repo_id: 20, execution_order: 0, required: false },
+        { repo_id: 21, execution_order: 1, required: true },
+      ]),
+      '/schedules/1/sources': reply({ backup_sources: [], backup_sources_per_agent: [] }),
     })
     const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
     await flushPromises()
@@ -1776,7 +1633,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
   })
 
   it('BackupCompleted without a schedule matches on the target repository', async () => {
-    const wrapper = await createActiveBackupWrapper()
+    const wrapper = await renderAndStartBackup()
 
     wsHandlers['BackupCompleted']?.({
       hostname: 'web-server-01',
@@ -1790,7 +1647,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
   })
 
   it('BackupCompleted without a schedule ignores a repository this one does not write to', async () => {
-    const wrapper = await createActiveBackupWrapper()
+    const wrapper = await renderAndStartBackup()
 
     wsHandlers['BackupCompleted']?.({
       hostname: 'web-server-01',
@@ -1805,7 +1662,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
 
   /** Websocket input: a malformed message must be ignored, not thrown on. */
   it('BackupCompleted without a report is ignored', async () => {
-    const wrapper = await createActiveBackupWrapper()
+    const wrapper = await renderAndStartBackup()
 
     expect(() =>
       wsHandlers['BackupCompleted']?.({
@@ -1820,7 +1677,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
   })
 
   it('BackupCompleted for another schedule leaves the card alone', async () => {
-    const wrapper = await createActiveBackupWrapper()
+    const wrapper = await renderAndStartBackup()
 
     wsHandlers['BackupCompleted']?.({
       hostname: 'web-server-01',
@@ -1982,25 +1839,8 @@ describe('ScheduleDetailView - Backups tab', () => {
       repo_id: mockSchedule.repo_id,
       ...(r as Record<string, unknown>),
     }))
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules/1') return Promise.resolve({ data: mockSchedule })
-      if (url === '/schedules/1/repos')
-        return Promise.resolve({ data: [{ repo_id: 20, execution_order: 0, required: true }] })
-      if (url === '/schedules/1/targets')
-        return Promise.resolve({ data: [{ agent_id: mockSchedule.agent_id, execution_order: 0 }] })
-      if (url === '/schedules/1/sources')
-        return Promise.resolve({
-          data: { backup_sources: ['/data'], backup_sources_per_agent: [] },
-        })
-      if (url === '/schedules/1/reports')
-        return Promise.resolve({ data: { reports: withRepo, total: withRepo.length } })
-      if (url === '/agents') return Promise.resolve({ data: mockAgents })
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      if (String(url).endsWith('/catch-up'))
-        return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-      return Promise.resolve({ data: [] })
+    stubScheduleGets({
+      '/schedules/1/reports': reply({ reports: withRepo, total: withRepo.length }),
     })
   }
 
@@ -2052,6 +1892,35 @@ describe('ScheduleDetailView - Backups tab', () => {
     await flushPromises()
   }
 
+  /** A successful run whose archive an admin can delete. */
+  const DELETABLE_RUN = {
+    id: 1,
+    status: 'success',
+    archive_name: 'test-archive-2026-06-01',
+    started_at: '2026-06-01T02:00:00Z',
+    original_size: 500,
+    deduplicated_size: 200,
+    agent_id: 10,
+    hostname: 'web-server-01',
+  }
+
+  /**
+   * Renders the page for an admin on its Backups tab, with deleting
+   * `archiveName` stubbed to be accepted.
+   */
+  async function renderAdminBackups(archiveName: string): Promise<Wrapper> {
+    mockApiClient.delete.mockResolvedValue({
+      data: { success: true, archive_name: archiveName },
+    })
+    const wrapper = renderWithPlugins(ScheduleDetailView, {
+      props: { id: '1' },
+      storeState: { auth: { user: { role: 'admin' } } },
+    })
+    await flushPromises()
+    await goToBackups(wrapper)
+    return wrapper
+  }
+
   it('shows Backups tab button for backup-type schedule in edit mode', async () => {
     const wrapper = await createBackupsWrapper([])
 
@@ -2060,24 +1929,10 @@ describe('ScheduleDetailView - Backups tab', () => {
   })
 
   it('does NOT show Backups tab button for check-type schedule', async () => {
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules/2') return Promise.resolve({ data: mockCheckSchedule })
-      if (url === '/schedules/2/repos')
-        return Promise.resolve({ data: [{ repo_id: 20, execution_order: 0, required: true }] })
-      if (url === '/schedules/2/targets')
-        return Promise.resolve({
-          data: [{ agent_id: mockCheckSchedule.agent_id, execution_order: 0 }],
-        })
-      if (url === '/schedules/2/sources')
-        return Promise.resolve({ data: { backup_sources: [], backup_sources_per_agent: [] } })
-      if (url === '/agents') return Promise.resolve({ data: mockAgents })
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      if (String(url).endsWith('/catch-up'))
-        return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-      return Promise.resolve({ data: [] })
-    })
+    stubScheduleGets(
+      { '/schedules/2/sources': reply({ backup_sources: [], backup_sources_per_agent: [] }) },
+      mockCheckSchedule,
+    )
     const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '2' } })
     await flushPromises()
 
@@ -2177,28 +2032,8 @@ describe('ScheduleDetailView - Backups tab', () => {
     // with its row stuck on "Deleting" until a full page reload: the archive is
     // still present, so neither ArchiveDeleted nor the DataChanged prune ever
     // covers it.
-    setupBackupWithReports([
-      {
-        id: 1,
-        status: 'success',
-        archive_name: 'test-archive-2026-06-01',
-        started_at: '2026-06-01T02:00:00Z',
-        original_size: 500,
-        deduplicated_size: 200,
-        agent_id: 10,
-        hostname: 'web-server-01',
-      },
-    ])
-    mockApiClient.delete.mockResolvedValue({
-      data: { success: true, archive_name: 'test-archive-2026-06-01' },
-    })
-
-    const wrapper = renderWithPlugins(ScheduleDetailView, {
-      props: { id: '1' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
-    await goToBackups(wrapper)
+    setupBackupWithReports([DELETABLE_RUN])
+    const wrapper = await renderAdminBackups('test-archive-2026-06-01')
 
     await deleteArchive(wrapper, 'test-archive-2026-06-01')
     expect(mockApiClient.delete).toHaveBeenCalled()
@@ -2218,69 +2053,40 @@ describe('ScheduleDetailView - Backups tab', () => {
   // one filtered out every event for the secondary target's copies - leaving
   // the row stuck on "Deleting..." until a page reload.
   it("clears a failed delete marker on the secondary target's copy", async () => {
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules/1') return Promise.resolve({ data: mockSchedule })
-      if (url === '/schedules/1/repos')
-        return Promise.resolve({
-          data: [
-            { repo_id: 20, execution_order: 0, required: true },
-            { repo_id: 21, execution_order: 1, required: false },
-          ],
-        })
-      if (url === '/schedules/1/targets')
-        return Promise.resolve({ data: [{ agent_id: mockSchedule.agent_id, execution_order: 0 }] })
-      if (url === '/schedules/1/sources')
-        return Promise.resolve({
-          data: { backup_sources: ['/data'], backup_sources_per_agent: [] },
-        })
-      if (url === '/schedules/1/reports')
-        return Promise.resolve({
-          data: {
-            reports: [
-              {
-                id: 1,
-                repo_id: 20,
-                status: 'success',
-                archive_name: 'on-primary',
-                started_at: '2026-06-01T02:00:00Z',
-                original_size: 500,
-                deduplicated_size: 200,
-                agent_id: 10,
-                hostname: 'web-server-01',
-              },
-              {
-                id: 2,
-                repo_id: 21,
-                status: 'success',
-                archive_name: 'on-offsite',
-                started_at: '2026-06-01T02:05:00Z',
-                original_size: 500,
-                deduplicated_size: 200,
-                agent_id: 10,
-                hostname: 'web-server-01',
-              },
-            ],
-            total: 2,
+    stubScheduleGets({
+      '/schedules/1/repos': reply([
+        { repo_id: 20, execution_order: 0, required: true },
+        { repo_id: 21, execution_order: 1, required: false },
+      ]),
+      '/schedules/1/reports': reply({
+        reports: [
+          {
+            id: 1,
+            repo_id: 20,
+            status: 'success',
+            archive_name: 'on-primary',
+            started_at: '2026-06-01T02:00:00Z',
+            original_size: 500,
+            deduplicated_size: 200,
+            agent_id: 10,
+            hostname: 'web-server-01',
           },
-        })
-      if (url === '/agents') return Promise.resolve({ data: mockAgents })
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      if (String(url).endsWith('/catch-up'))
-        return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-      return Promise.resolve({ data: [] })
+          {
+            id: 2,
+            repo_id: 21,
+            status: 'success',
+            archive_name: 'on-offsite',
+            started_at: '2026-06-01T02:05:00Z',
+            original_size: 500,
+            deduplicated_size: 200,
+            agent_id: 10,
+            hostname: 'web-server-01',
+          },
+        ],
+        total: 2,
+      }),
     })
-    mockApiClient.delete.mockResolvedValue({
-      data: { success: true, archive_name: 'on-offsite' },
-    })
-
-    const wrapper = renderWithPlugins(ScheduleDetailView, {
-      props: { id: '1' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
-    await goToBackups(wrapper)
+    const wrapper = await renderAdminBackups('on-offsite')
 
     // Both targets' archives are one list; the offsite copy is its own row.
     expect(archiveRow(wrapper, 'on-offsite')).toBeDefined()
@@ -2303,32 +2109,12 @@ describe('ScheduleDetailView - Backups tab', () => {
   // every one of them - including the repo-idle event that releases a failed
   // delete - so the schedule's own repository stands in until targets arrive.
   it('routes deletion events by the schedule repository while no targets are known', async () => {
-    setupBackupWithReports([
-      {
-        id: 1,
-        status: 'success',
-        archive_name: 'test-archive-2026-06-01',
-        started_at: '2026-06-01T02:00:00Z',
-        original_size: 500,
-        deduplicated_size: 200,
-        agent_id: 10,
-        hostname: 'web-server-01',
-      },
-    ])
+    setupBackupWithReports([DELETABLE_RUN])
     const withTargets = mockApiClient.get.getMockImplementation()!
     mockApiClient.get.mockImplementation((url: string) =>
       url === '/schedules/1/repos' ? Promise.resolve({ data: [] }) : withTargets(url),
     )
-    mockApiClient.delete.mockResolvedValue({
-      data: { success: true, archive_name: 'test-archive-2026-06-01' },
-    })
-
-    const wrapper = renderWithPlugins(ScheduleDetailView, {
-      props: { id: '1' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
-    await goToBackups(wrapper)
+    const wrapper = await renderAdminBackups('test-archive-2026-06-01')
 
     await deleteArchive(wrapper, 'test-archive-2026-06-01')
     expect(markedDeleting(wrapper, 'test-archive-2026-06-01')).toBe(true)
@@ -2424,16 +2210,10 @@ describe('ScheduleDetailView - Backups tab', () => {
     const wrapper = await createBackupsWrapper([report])
     await goToBackups(wrapper)
 
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules/1') return Promise.resolve({ data: mockSchedule })
-      if (url === '/schedules/1/reports/failed/count') return Promise.reject(new Error('boom'))
-      if (url === '/schedules/1/reports')
-        return Promise.resolve({ data: { reports: [report], total: 1 } })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      if (String(url).endsWith('/catch-up'))
-        return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-      return Promise.resolve({ data: [] })
+    stubScheduleGets({
+      ...EMPTY_CORE_LISTS,
+      '/schedules/1/reports/failed/count': fail(new Error('boom')),
+      '/schedules/1/reports': reply({ reports: [report], total: 1 }),
     })
 
     wsHandlers['DataChanged']?.({})
@@ -2447,28 +2227,8 @@ describe('ScheduleDetailView - Backups tab', () => {
   })
 
   it('releases the row the server names as finished deleting', async () => {
-    setupBackupWithReports([
-      {
-        id: 1,
-        status: 'success',
-        archive_name: 'test-archive-2026-06-01',
-        started_at: '2026-06-01T02:00:00Z',
-        original_size: 500,
-        deduplicated_size: 200,
-        agent_id: 10,
-        hostname: 'web-server-01',
-      },
-    ])
-    mockApiClient.delete.mockResolvedValue({
-      data: { success: true, archive_name: 'test-archive-2026-06-01' },
-    })
-
-    const wrapper = renderWithPlugins(ScheduleDetailView, {
-      props: { id: '1' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
-    await goToBackups(wrapper)
+    setupBackupWithReports([DELETABLE_RUN])
+    const wrapper = await renderAdminBackups('test-archive-2026-06-01')
 
     await deleteArchive(wrapper, 'test-archive-2026-06-01')
     expect(markedDeleting(wrapper, 'test-archive-2026-06-01')).toBe(true)
@@ -2673,6 +2433,28 @@ describe('ScheduleDetailView - clean up failed backups', () => {
     return wrapper
   }
 
+  /** Opens the cleanup confirmation from the header menu's one-failure item. */
+  async function openCleanupDialog(wrapper: ReturnType<typeof renderWithPlugins>): Promise<void> {
+    await openMenu(wrapper)
+    await wrapper
+      .findAll('.overflow-menu-item')
+      .find((i) => i.text() === 'Clean up failed backups (1)')!
+      .trigger('click')
+    await flushPromises()
+  }
+
+  /** Clicks the open dialog's footer button labelled `label`. */
+  async function clickDialogButton(
+    wrapper: ReturnType<typeof renderWithPlugins>,
+    label: string,
+  ): Promise<void> {
+    await wrapper
+      .findAll('.modal-footer button')
+      .find((b) => b.text().trim() === label)!
+      .trigger('click')
+    await flushPromises()
+  }
+
   it('is omitted when nothing has failed', async () => {
     setupEditMode()
     const wrapper = renderWithPlugins(ScheduleDetailView, {
@@ -2704,18 +2486,9 @@ describe('ScheduleDetailView - clean up failed backups', () => {
 
   it('closes the dialog without deleting when Cancel is clicked', async () => {
     const wrapper = await createAdminWrapperWithFailedReport()
-    await openMenu(wrapper)
-    await wrapper
-      .findAll('.overflow-menu-item')
-      .find((i) => i.text() === 'Clean up failed backups (1)')!
-      .trigger('click')
-    await flushPromises()
+    await openCleanupDialog(wrapper)
 
-    await wrapper
-      .findAll('.modal-footer button')
-      .find((b) => b.text().trim() === 'Cancel')!
-      .trigger('click')
-    await flushPromises()
+    await clickDialogButton(wrapper, 'Cancel')
 
     expect(mockApiClient.delete).not.toHaveBeenCalled()
     expect(openModals(wrapper)).toHaveLength(0)
@@ -2723,12 +2496,7 @@ describe('ScheduleDetailView - clean up failed backups', () => {
 
   it('closes the dialog without deleting on dismissal', async () => {
     const wrapper = await createAdminWrapperWithFailedReport()
-    await openMenu(wrapper)
-    await wrapper
-      .findAll('.overflow-menu-item')
-      .find((i) => i.text() === 'Clean up failed backups (1)')!
-      .trigger('click')
-    await flushPromises()
+    await openCleanupDialog(wrapper)
 
     await dismissModal(wrapper)
 
@@ -2739,18 +2507,9 @@ describe('ScheduleDetailView - clean up failed backups', () => {
   it('deletes the failed reports on confirmation', async () => {
     mockApiClient.delete.mockResolvedValue({ data: { deleted: 1 } })
     const wrapper = await createAdminWrapperWithFailedReport()
-    await openMenu(wrapper)
-    await wrapper
-      .findAll('.overflow-menu-item')
-      .find((i) => i.text() === 'Clean up failed backups (1)')!
-      .trigger('click')
-    await flushPromises()
+    await openCleanupDialog(wrapper)
 
-    await wrapper
-      .findAll('.modal-footer button')
-      .find((b) => b.text().trim() === 'Delete failed reports')!
-      .trigger('click')
-    await flushPromises()
+    await clickDialogButton(wrapper, 'Delete failed reports')
 
     expect(mockApiClient.delete).toHaveBeenCalledWith('/schedules/1/reports/failed')
     expect(openModals(wrapper)).toHaveLength(0)
@@ -2759,18 +2518,9 @@ describe('ScheduleDetailView - clean up failed backups', () => {
   it('reports a failure and leaves the dialog open', async () => {
     mockApiClient.delete.mockRejectedValue(new Error('locked'))
     const wrapper = await createAdminWrapperWithFailedReport()
-    await openMenu(wrapper)
-    await wrapper
-      .findAll('.overflow-menu-item')
-      .find((i) => i.text() === 'Clean up failed backups (1)')!
-      .trigger('click')
-    await flushPromises()
+    await openCleanupDialog(wrapper)
 
-    await wrapper
-      .findAll('.modal-footer button')
-      .find((b) => b.text().trim() === 'Delete failed reports')!
-      .trigger('click')
-    await flushPromises()
+    await clickDialogButton(wrapper, 'Delete failed reports')
 
     expect(openModals(wrapper)).toHaveLength(1)
   })
@@ -2781,25 +2531,10 @@ describe('ScheduleDetailView - per-agent overrides', () => {
     vi.clearAllMocks()
   })
 
-  const TWO_TARGETS = [
-    { agent_id: 10, execution_order: 0 },
-    { agent_id: 11, execution_order: 1 },
-  ]
-
   function setupWithSources(sources: Record<string, unknown>): void {
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules/1') return Promise.resolve({ data: mockSchedule })
-      if (url === '/schedules/1/repos')
-        return Promise.resolve({ data: [{ repo_id: 20, execution_order: 0, required: true }] })
-      if (url === '/schedules/1/targets') return Promise.resolve({ data: TWO_TARGETS })
-      if (url === '/schedules/1/sources') return Promise.resolve({ data: sources })
-      if (url === '/agents') return Promise.resolve({ data: mockAgents })
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      if (String(url).endsWith('/catch-up'))
-        return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-      return Promise.resolve({ data: [] })
+    stubScheduleGets({
+      '/schedules/1/targets': reply(TWO_TARGETS),
+      '/schedules/1/sources': reply(sources),
     })
   }
 
@@ -2813,14 +2548,6 @@ describe('ScheduleDetailView - per-agent overrides', () => {
     await goToSettings(wrapper)
     await goToSection(wrapper, 'Advanced')
     return wrapper
-  }
-
-  async function save(wrapper: ReturnType<typeof renderWithPlugins>): Promise<void> {
-    await wrapper
-      .findAll('button')
-      .find((b) => b.text() === 'Save changes')!
-      .trigger('click')
-    await flushPromises()
   }
 
   /** Settings › Sources of a schedule that sets its own files. */
@@ -2867,7 +2594,7 @@ describe('ScheduleDetailView - per-agent overrides', () => {
     const files = wrapper.findAll('[role="radiogroup"][aria-label="Files"] button')
     expect(files.find((b) => b.attributes('aria-checked') === 'true')!.text()).toBe('Off')
 
-    await save(wrapper)
+    await saveChanges(wrapper)
     expect(mockApiClient.put).toHaveBeenCalledWith(
       '/schedules/1',
       expect.objectContaining({ files_mode: 'off', run_host_commands: false }),
@@ -2928,7 +2655,7 @@ describe('ScheduleDetailView - per-agent overrides', () => {
       .find((b) => b.text() === 'Use the shared values')!
       .trigger('click')
     expect(wrapper.find('[data-testid="per-host-file-values"]').exists()).toBe(false)
-    await save(wrapper)
+    await saveChanges(wrapper)
 
     expect(mockApiClient.put).toHaveBeenCalledWith(
       '/schedules/1',
@@ -2957,7 +2684,7 @@ describe('ScheduleDetailView - per-agent overrides', () => {
       ],
     })
 
-    await save(wrapper)
+    await saveChanges(wrapper)
 
     expect(mockApiClient.put).toHaveBeenCalledWith(
       '/schedules/1',
@@ -2990,7 +2717,7 @@ describe('ScheduleDetailView - per-agent overrides', () => {
       ],
     })
 
-    await save(wrapper)
+    await saveChanges(wrapper)
 
     expect(mockApiClient.put).toHaveBeenCalledWith(
       '/schedules/1',
@@ -3018,7 +2745,7 @@ describe('ScheduleDetailView - per-agent overrides', () => {
       ],
     })
 
-    await save(wrapper)
+    await saveChanges(wrapper)
 
     expect(mockApiClient.put).toHaveBeenCalledWith(
       '/schedules/1',
@@ -3046,7 +2773,7 @@ describe('ScheduleDetailView - per-agent overrides', () => {
       ],
     })
 
-    await save(wrapper)
+    await saveChanges(wrapper)
 
     expect(mockApiClient.put).toHaveBeenCalledWith(
       '/schedules/1',
@@ -3142,7 +2869,7 @@ describe('ScheduleDetailView - per-agent overrides', () => {
       commands_per_agent: [],
     })
 
-    await save(wrapper)
+    await saveChanges(wrapper)
 
     const payload = mockApiClient.put.mock.calls[0][1] as Record<string, unknown>
     expect(payload.exclude_patterns_per_agent).toBeUndefined()
@@ -3160,6 +2887,27 @@ describe('ScheduleDetailView - load ordering', () => {
     vi.restoreAllMocks()
   })
 
+  /** Renders schedule 1, then moves the same page on to schedule 4. */
+  async function renderThenSwitchTo4(): Promise<ReturnType<typeof renderWithPlugins>> {
+    const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
+    await flushPromises()
+    await wrapper.setProps({ id: '4' })
+    await flushPromises()
+    return wrapper
+  }
+
+  /** This schedule's health row for web-server-01, overdue. */
+  const OVERDUE_WEB_SERVER_ROW = {
+    repo_id: 20,
+    schedule_id: 1,
+    hostname: 'web-server-01',
+    target_name: 'server-daily',
+    is_overdue: true,
+    schedule_enabled: true,
+    consecutive_missed_backups: 0,
+    missed_backup_threshold: 3,
+  }
+
   it('asks for this schedule health only, not the whole installation', async () => {
     await createEditWrapper()
 
@@ -3176,29 +2924,15 @@ describe('ScheduleDetailView - load ordering', () => {
     // is proof it did not wait on them.
     let releaseHealth: (() => void) | undefined
     let releaseReports: (() => void) | undefined
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules/1') return Promise.resolve({ data: mockSchedule })
-      if (url === '/schedules/1/repos')
-        return Promise.resolve({ data: [{ repo_id: 20, execution_order: 0, required: true }] })
-      if (url === '/schedules/1/targets')
-        return Promise.resolve({ data: [{ agent_id: 10, execution_order: 0 }] })
-      if (url === '/schedules/1/sources')
-        return Promise.resolve({
-          data: { backup_sources: ['/data'], backup_sources_per_agent: [] },
-        })
-      if (url === '/agents') return Promise.resolve({ data: mockAgents })
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (url === '/stats/health')
-        return new Promise((resolve) => {
+    stubScheduleGets({
+      '/stats/health': () =>
+        new Promise((resolve) => {
           releaseHealth = (): void => resolve({ data: [] })
-        })
-      if (url === '/schedules/1/reports')
-        return new Promise((resolve) => {
+        }),
+      '/schedules/1/reports': () =>
+        new Promise((resolve) => {
           releaseReports = (): void => resolve({ data: { reports: [], total: 0 } })
-        })
-      if (String(url).endsWith('/catch-up'))
-        return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-      return Promise.resolve({ data: [] })
+        }),
     })
 
     const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
@@ -3215,30 +2949,13 @@ describe('ScheduleDetailView - load ordering', () => {
 
   it('drops a slow response for a schedule the user has navigated away from', async () => {
     let releaseFirstCount: ((count: number) => void) | undefined
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules/1') return Promise.resolve({ data: mockSchedule })
-      if (url === '/schedules/2') return Promise.resolve({ data: mockCheckSchedule })
-      if (url.startsWith('/schedules/') && url.endsWith('/repos'))
-        return Promise.resolve({ data: [{ repo_id: 20, execution_order: 0, required: true }] })
-      if (url.endsWith('/targets'))
-        return Promise.resolve({ data: [{ agent_id: 10, execution_order: 0 }] })
-      if (url.endsWith('/sources'))
-        return Promise.resolve({
-          data: { backup_sources: ['/data'], backup_sources_per_agent: [] },
-        })
-      if (url === '/agents') return Promise.resolve({ data: mockAgents })
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (url === '/schedules/1/reports/failed/count')
-        return new Promise((resolve) => {
+    stubScheduleGets({
+      '/schedules/2': reply(mockCheckSchedule),
+      '/schedules/1/reports/failed/count': () =>
+        new Promise((resolve) => {
           releaseFirstCount = (count: number): void => resolve({ data: { count } })
-        })
-      if (url === '/schedules/2/reports/failed/count')
-        return Promise.resolve({ data: { count: 0 } })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      if (String(url).endsWith('/catch-up'))
-        return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-      return Promise.resolve({ data: [] })
+        }),
+      '/schedules/2/reports/failed/count': reply({ count: 0 }),
     })
 
     const wrapper = renderWithPlugins(ScheduleDetailView, {
@@ -3275,25 +2992,7 @@ describe('ScheduleDetailView - load ordering', () => {
 
   for (const { label, url } of deferredRequests) {
     it(`still renders the schedule when ${label} fails`, async () => {
-      mockApiClient.get.mockImplementation((requested: string) => {
-        if (requested === url) return Promise.reject(new Error('boom'))
-        if (requested === '/schedules/1') return Promise.resolve({ data: mockSchedule })
-        if (requested === '/schedules/1/repos')
-          return Promise.resolve({ data: [{ repo_id: 20, execution_order: 0, required: true }] })
-        if (requested === '/schedules/1/targets')
-          return Promise.resolve({ data: [{ agent_id: 10, execution_order: 0 }] })
-        if (requested === '/schedules/1/sources')
-          return Promise.resolve({
-            data: { backup_sources: ['/data'], backup_sources_per_agent: [] },
-          })
-        if (requested === '/agents') return Promise.resolve({ data: mockAgents })
-        if (requested === '/repos') return Promise.resolve({ data: mockRepos })
-        if (requested.endsWith('/reports'))
-          return Promise.resolve({ data: { reports: [], total: 0 } })
-        if (requested.endsWith('/catch-up'))
-          return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-        return Promise.resolve({ data: [] })
-      })
+      stubScheduleGets({ [url]: fail(new Error('boom')) })
 
       const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
       await flushPromises()
@@ -3309,39 +3008,7 @@ describe('ScheduleDetailView - load ordering', () => {
   // left is the target host. The Overview tab's badge covers the same lookup;
   // this pins the header's count, which reads it through `overdueTargetCount`.
   it('marks a target overdue from the scoped health rows', async () => {
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules/1') return Promise.resolve({ data: mockSchedule })
-      if (url === '/schedules/1/repos')
-        return Promise.resolve({ data: [{ repo_id: 20, execution_order: 0, required: true }] })
-      if (url === '/schedules/1/targets')
-        return Promise.resolve({ data: [{ agent_id: 10, execution_order: 0 }] })
-      if (url === '/schedules/1/sources')
-        return Promise.resolve({
-          data: { backup_sources: ['/data'], backup_sources_per_agent: [] },
-        })
-      if (url === '/agents') return Promise.resolve({ data: mockAgents })
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (url === '/stats/health')
-        return Promise.resolve({
-          data: [
-            {
-              repo_id: 20,
-              schedule_id: 1,
-              hostname: 'web-server-01',
-              target_name: 'server-daily',
-              is_overdue: true,
-              schedule_enabled: true,
-              consecutive_missed_backups: 0,
-              missed_backup_threshold: 3,
-            },
-          ],
-        })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      if (String(url).endsWith('/catch-up'))
-        return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-      return Promise.resolve({ data: [] })
-    })
+    stubScheduleGets({ '/stats/health': reply([OVERDUE_WEB_SERVER_ROW]) })
 
     const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
     await flushPromises()
@@ -3394,38 +3061,9 @@ describe('ScheduleDetailView - load ordering', () => {
   // from under the schedule - has no hostname to match health on, so the
   // lookup has to bail rather than mis-key on another host's row.
   it('handles a target whose agent is missing from the agent list', async () => {
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules/1') return Promise.resolve({ data: mockSchedule })
-      if (url === '/schedules/1/repos')
-        return Promise.resolve({ data: [{ repo_id: 20, execution_order: 0, required: true }] })
-      if (url === '/schedules/1/targets')
-        return Promise.resolve({ data: [{ agent_id: 99, execution_order: 0 }] })
-      if (url === '/schedules/1/sources')
-        return Promise.resolve({
-          data: { backup_sources: ['/data'], backup_sources_per_agent: [] },
-        })
-      if (url === '/agents') return Promise.resolve({ data: mockAgents })
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (url === '/stats/health')
-        return Promise.resolve({
-          data: [
-            {
-              repo_id: 20,
-              schedule_id: 1,
-              hostname: 'web-server-01',
-              target_name: 'server-daily',
-              is_overdue: true,
-              schedule_enabled: true,
-              consecutive_missed_backups: 0,
-              missed_backup_threshold: 3,
-            },
-          ],
-        })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      if (String(url).endsWith('/catch-up'))
-        return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-      return Promise.resolve({ data: [] })
+    stubScheduleGets({
+      '/schedules/1/targets': reply([{ agent_id: 99, execution_order: 0 }]),
+      '/stats/health': reply([OVERDUE_WEB_SERVER_ROW]),
     })
 
     const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
@@ -3441,43 +3079,17 @@ describe('ScheduleDetailView - load ordering', () => {
   // hostname alone. Until the new schedule's own health lands there must be
   // nothing to match against, or its page inherits the old one's verdict.
   it('does not show the previous schedule health while the new one loads', async () => {
-    const overdueRow = {
-      repo_id: 20,
-      schedule_id: 1,
-      hostname: 'web-server-01',
-      target_name: 'server-daily',
-      is_overdue: true,
-      schedule_enabled: true,
-      consecutive_missed_backups: 0,
-      missed_backup_threshold: 3,
-    }
     let releaseSecondHealth: (() => void) | undefined
-    mockApiClient.get.mockImplementation((url: string, config?: { params?: unknown }) => {
-      if (url === '/schedules/1') return Promise.resolve({ data: mockSchedule })
-      if (url === '/schedules/4') return Promise.resolve({ data: { ...mockSchedule, id: 4 } })
-      if (url.startsWith('/schedules/') && url.endsWith('/repos'))
-        return Promise.resolve({ data: [{ repo_id: 20, execution_order: 0, required: true }] })
-      if (url.endsWith('/targets'))
-        return Promise.resolve({ data: [{ agent_id: 10, execution_order: 0 }] })
-      if (url.endsWith('/sources'))
-        return Promise.resolve({
-          data: { backup_sources: ['/data'], backup_sources_per_agent: [] },
-        })
-      if (url === '/agents') return Promise.resolve({ data: mockAgents })
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (url === '/stats/health') {
+    stubScheduleGets({
+      '/schedules/4': reply({ ...mockSchedule, id: 4 }),
+      '/stats/health': (config) => {
         const params = config?.params as { schedule_id?: string } | undefined
-        if (params?.schedule_id === '1') return Promise.resolve({ data: [overdueRow] })
+        if (params?.schedule_id === '1') return Promise.resolve({ data: [OVERDUE_WEB_SERVER_ROW] })
         // Schedule 4's own health stays in flight, which is the window under test.
         return new Promise((resolve) => {
           releaseSecondHealth = (): void => resolve({ data: [] })
         })
-      }
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      if (String(url).endsWith('/catch-up'))
-        return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-      return Promise.resolve({ data: [] })
+      },
     })
 
     const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
@@ -3500,29 +3112,13 @@ describe('ScheduleDetailView - load ordering', () => {
   // targets back beside the current schedule's badges.
   it('drops a slow core load for a schedule the user has navigated away from', async () => {
     let releaseFirstSchedule: (() => void) | undefined
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules/1')
-        return new Promise((resolve) => {
+    stubScheduleGets({
+      '/schedules/1': () =>
+        new Promise((resolve) => {
           releaseFirstSchedule = (): void =>
             resolve({ data: { ...mockSchedule, name: 'Schedule Alpha' } })
-        })
-      if (url === '/schedules/4')
-        return Promise.resolve({ data: { ...mockSchedule, id: 4, name: 'Schedule Beta' } })
-      if (url.startsWith('/schedules/') && url.endsWith('/repos'))
-        return Promise.resolve({ data: [{ repo_id: 20, execution_order: 0, required: true }] })
-      if (url.endsWith('/targets'))
-        return Promise.resolve({ data: [{ agent_id: 10, execution_order: 0 }] })
-      if (url.endsWith('/sources'))
-        return Promise.resolve({
-          data: { backup_sources: ['/data'], backup_sources_per_agent: [] },
-        })
-      if (url === '/agents') return Promise.resolve({ data: mockAgents })
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      if (String(url).endsWith('/catch-up'))
-        return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-      return Promise.resolve({ data: [] })
+        }),
+      '/schedules/4': reply({ ...mockSchedule, id: 4, name: 'Schedule Beta' }),
     })
 
     const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
@@ -3547,36 +3143,18 @@ describe('ScheduleDetailView - load ordering', () => {
   it('keeps the spinner up when the abandoned load settles before the current one', async () => {
     let releaseFirst: (() => void) | undefined
     let releaseSecond: (() => void) | undefined
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules/1')
-        return new Promise((resolve) => {
+    stubScheduleGets({
+      '/schedules/1': () =>
+        new Promise((resolve) => {
           releaseFirst = (): void => resolve({ data: mockSchedule })
-        })
-      if (url === '/schedules/4')
-        return new Promise((resolve) => {
+        }),
+      '/schedules/4': () =>
+        new Promise((resolve) => {
           releaseSecond = (): void => resolve({ data: { ...mockSchedule, id: 4 } })
-        })
-      if (url.startsWith('/schedules/') && url.endsWith('/repos'))
-        return Promise.resolve({ data: [{ repo_id: 20, execution_order: 0, required: true }] })
-      if (url.endsWith('/targets'))
-        return Promise.resolve({ data: [{ agent_id: 10, execution_order: 0 }] })
-      if (url.endsWith('/sources'))
-        return Promise.resolve({
-          data: { backup_sources: ['/data'], backup_sources_per_agent: [] },
-        })
-      if (url === '/agents') return Promise.resolve({ data: mockAgents })
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      if (String(url).endsWith('/catch-up'))
-        return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-      return Promise.resolve({ data: [] })
+        }),
     })
 
-    const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
-    await flushPromises()
-    await wrapper.setProps({ id: '4' })
-    await flushPromises()
+    const wrapper = await renderThenSwitchTo4()
 
     // Schedule 1's core lands after the user has moved on, and before 4's own.
     releaseFirst?.()
@@ -3592,36 +3170,18 @@ describe('ScheduleDetailView - load ordering', () => {
   it("does not raise the abandoned load's error over the current schedule", async () => {
     let failFirst: (() => void) | undefined
     let releaseSecond: (() => void) | undefined
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules/1')
-        return new Promise((_resolve, reject) => {
+    stubScheduleGets({
+      '/schedules/1': () =>
+        new Promise((_resolve, reject) => {
           failFirst = (): void => reject(new Error('schedule one is gone'))
-        })
-      if (url === '/schedules/4')
-        return new Promise((resolve) => {
+        }),
+      '/schedules/4': () =>
+        new Promise((resolve) => {
           releaseSecond = (): void => resolve({ data: { ...mockSchedule, id: 4 } })
-        })
-      if (url.startsWith('/schedules/') && url.endsWith('/repos'))
-        return Promise.resolve({ data: [{ repo_id: 20, execution_order: 0, required: true }] })
-      if (url.endsWith('/targets'))
-        return Promise.resolve({ data: [{ agent_id: 10, execution_order: 0 }] })
-      if (url.endsWith('/sources'))
-        return Promise.resolve({
-          data: { backup_sources: ['/data'], backup_sources_per_agent: [] },
-        })
-      if (url === '/agents') return Promise.resolve({ data: mockAgents })
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      if (String(url).endsWith('/catch-up'))
-        return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-      return Promise.resolve({ data: [] })
+        }),
     })
 
-    const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
-    await flushPromises()
-    await wrapper.setProps({ id: '4' })
-    await flushPromises()
+    const wrapper = await renderThenSwitchTo4()
 
     failFirst?.()
     await flushPromises()
@@ -3637,46 +3197,21 @@ describe('ScheduleDetailView - load ordering', () => {
   // previous schedule's paths ride along and the next save writes them onto a
   // schedule that never had them.
   it('does not carry per-host sources across to the next schedule', async () => {
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules/1') return Promise.resolve({ data: mockSchedule })
-      if (url === '/schedules/4') return Promise.resolve({ data: { ...mockSchedule, id: 4 } })
-      if (url.startsWith('/schedules/') && url.endsWith('/repos'))
-        return Promise.resolve({ data: [{ repo_id: 20, execution_order: 0, required: true }] })
-      if (url.endsWith('/targets'))
-        return Promise.resolve({ data: [{ agent_id: 10, execution_order: 0 }] })
+    stubScheduleGets({
+      '/schedules/4': reply({ ...mockSchedule, id: 4 }),
       // Schedule 1 stores its sources per host; schedule 4 shares one list.
-      if (url === '/schedules/1/sources')
-        return Promise.resolve({
-          data: {
-            backup_sources: [],
-            backup_sources_per_agent: [{ agent_id: 10, paths: ['/only/on/schedule-one'] }],
-          },
-        })
-      if (url === '/schedules/4/sources')
-        return Promise.resolve({
-          data: { backup_sources: ['/shared'], backup_sources_per_agent: [] },
-        })
-      if (url === '/agents') return Promise.resolve({ data: mockAgents })
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      if (String(url).endsWith('/catch-up'))
-        return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-      return Promise.resolve({ data: [] })
+      '/schedules/1/sources': reply({
+        backup_sources: [],
+        backup_sources_per_agent: [{ agent_id: 10, paths: ['/only/on/schedule-one'] }],
+      }),
+      '/schedules/4/sources': reply({ backup_sources: ['/shared'], backup_sources_per_agent: [] }),
     })
     mockApiClient.put.mockResolvedValue({ data: mockSchedule })
 
-    const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
-    await flushPromises()
-    await wrapper.setProps({ id: '4' })
-    await flushPromises()
+    const wrapper = await renderThenSwitchTo4()
 
     await goToSettings(wrapper)
-    await wrapper
-      .findAll('button')
-      .find((b) => b.text() === 'Save changes')!
-      .trigger('click')
-    await flushPromises()
+    await saveChanges(wrapper)
 
     const payload = mockApiClient.put.mock.calls[0][1] as Record<string, unknown>
     expect(payload.backup_sources_per_agent).toBeUndefined()
@@ -3685,35 +3220,16 @@ describe('ScheduleDetailView - load ordering', () => {
 
   it('drops a slow report list for a schedule the user has navigated away from', async () => {
     let releaseFirstReports: ((rows: unknown[]) => void) | undefined
-    mockApiClient.get.mockImplementation((url: string) => {
-      if (url === '/schedules/1') return Promise.resolve({ data: mockSchedule })
-      if (url === '/schedules/4') return Promise.resolve({ data: { ...mockSchedule, id: 4 } })
-      if (url.startsWith('/schedules/') && url.endsWith('/repos'))
-        return Promise.resolve({ data: [{ repo_id: 20, execution_order: 0, required: true }] })
-      if (url.endsWith('/targets'))
-        return Promise.resolve({ data: [{ agent_id: 10, execution_order: 0 }] })
-      if (url.endsWith('/sources'))
-        return Promise.resolve({
-          data: { backup_sources: ['/data'], backup_sources_per_agent: [] },
-        })
-      if (url === '/agents') return Promise.resolve({ data: mockAgents })
-      if (url === '/repos') return Promise.resolve({ data: mockRepos })
-      if (url === '/schedules/1/reports')
-        return new Promise((resolve) => {
+    stubScheduleGets({
+      '/schedules/4': reply({ ...mockSchedule, id: 4 }),
+      '/schedules/1/reports': () =>
+        new Promise((resolve) => {
           releaseFirstReports = (rows: unknown[]): void =>
             resolve({ data: { reports: rows, total: rows.length } })
-        })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      if (String(url).endsWith('/catch-up'))
-        return Promise.resolve({ data: { hosts: [], repository_hosts: [] } })
-      return Promise.resolve({ data: [] })
+        }),
     })
 
-    const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
-    await flushPromises()
-    await wrapper.setProps({ id: '4' })
-    await flushPromises()
+    const wrapper = await renderThenSwitchTo4()
 
     releaseFirstReports?.([
       {
@@ -3776,6 +3292,23 @@ describe('ScheduleDetailView - dependencies', () => {
     useToast().toasts.value = []
   })
 
+  /** Renders the page for an admin and clicks Check now, recording only the calls it makes. */
+  async function checkNowAsAdmin(): Promise<ReturnType<typeof renderWithPlugins>> {
+    const wrapper = renderWithPlugins(ScheduleDetailView, {
+      props: { id: '1' },
+      storeState: { auth: { user: { role: 'admin' } } },
+    })
+    await flushPromises()
+    mockApiClient.get.mockClear()
+
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text() === 'Check now')!
+      .trigger('click')
+    await flushPromises()
+    return wrapper
+  }
+
   it('says in the header which dependency a skipped run waits for', async () => {
     setupWithDependencies()
     const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
@@ -3798,18 +3331,7 @@ describe('ScheduleDetailView - dependencies', () => {
     mockApiClient.post.mockResolvedValue({
       data: { reachable: false, started: 0, abandoned: 0, dropped: 0 },
     })
-    const wrapper = renderWithPlugins(ScheduleDetailView, {
-      props: { id: '1' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
-    mockApiClient.get.mockClear()
-
-    await wrapper
-      .findAll('button')
-      .find((b) => b.text() === 'Check now')!
-      .trigger('click')
-    await flushPromises()
+    await checkNowAsAdmin()
 
     // Asked through the machine it is on, which the fixture puts at 30.
     expect(mockApiClient.get).toHaveBeenCalledWith('/dependency-hosts/5')
@@ -3823,18 +3345,7 @@ describe('ScheduleDetailView - dependencies', () => {
   it('reports a failed check as an error and still reloads the waits', async () => {
     setupWithDependencies()
     mockApiClient.post.mockRejectedValue(new Error('dependency check timed out'))
-    const wrapper = renderWithPlugins(ScheduleDetailView, {
-      props: { id: '1' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
-    mockApiClient.get.mockClear()
-
-    await wrapper
-      .findAll('button')
-      .find((b) => b.text() === 'Check now')!
-      .trigger('click')
-    await flushPromises()
+    const wrapper = await checkNowAsAdmin()
 
     expect(mockApiClient.post).toHaveBeenCalledWith('/machines/30/check')
     const toasts = useToast().toasts.value

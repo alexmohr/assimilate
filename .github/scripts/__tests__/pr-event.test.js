@@ -183,3 +183,13 @@ test("every consumer chains off PR Event and verifies its artifact", () => {
     assert.match(yml, /resolvePrEvent\(/, file);
   }
 });
+
+test("the merge gate re-evaluates when No AI Check finishes", () => {
+  // No AI Check is the one required check a PR description edit re-runs. If
+  // the gate is computed while it runs, only its completion can move the gate
+  // off "waiting on: No AI Banners".
+  const yml = fs.readFileSync(path.join(WORKFLOWS, "pr-status-labels.yml"), "utf-8");
+  assert.match(yml, /workflow_run:\s*\n\s*workflows:\s*\[[^\]]*"No AI Check"[^\]]*\]/);
+  const noAi = fs.readFileSync(path.join(WORKFLOWS, "no-ai-check.yml"), "utf-8");
+  assert.match(noAi, /^name: No AI Check$/m);
+});

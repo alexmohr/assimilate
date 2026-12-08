@@ -302,6 +302,12 @@ only because `github.event.workflow_run` there describes the *CI* run, which
 does sit on the PR's head branch.) A dispatch carries the PR number
 explicitly in `client_payload`.
 
+It also chains off `No AI Check` completing, next to CI and PR Event. That is
+the one required check a PR description edit re-runs, and nothing else fires
+after it: an edit landing while the gate is computed (a review adding its
+verdict label, for instance) left `PR Merge Gate` at "waiting on: No AI
+Banners" until something unrelated happened to the PR.
+
 The workflow itself has two jobs: a small `gate` job, and the actual `review`
 job it feeds via `needs:`/`if:`. This exists because the `workflow_run: CI
 completed` trigger (and a plain push) fires on every open PR regardless of

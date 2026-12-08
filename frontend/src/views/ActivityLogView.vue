@@ -325,6 +325,8 @@ onMounted(async () => {
 })
 
 interface LiveBackupSession {
+  /** Identifies the agent: its hostname is unique only per domain. */
+  agent_id: number
   hostname: string
   target_name: string
   lines: string[]
@@ -333,8 +335,8 @@ interface LiveBackupSession {
 const MAX_ACTIVITY_LOG_LINES = 200
 const liveBackupSessions = ref<Map<string, LiveBackupSession>>(new Map())
 
-function liveSessionKey(hostname: string, target: string): string {
-  return `${hostname}::${target}`
+function liveSessionKey(agentId: number, target: string): string {
+  return `${agentId}::${target}`
 }
 
 const { onMessage } = useWebSocket()
@@ -343,19 +345,24 @@ onMessage('AgentConnected', () => fetchData(true, true).catch(logger.error))
 onMessage('AgentDisconnected', () => fetchData(true, true).catch(logger.error))
 
 onMessage('BackupStarted', (payload) => {
-  const key = liveSessionKey(payload.hostname, payload.target_name)
+  const key = liveSessionKey(payload.agent_id, payload.target_name)
   const next = new Map(liveBackupSessions.value)
-  next.set(key, { hostname: payload.hostname, target_name: payload.target_name, lines: [] })
+  next.set(key, {
+    agent_id: payload.agent_id,
+    hostname: payload.hostname,
+    target_name: payload.target_name,
+    lines: [],
+  })
   liveBackupSessions.value = next
 })
 
-onMessage('BackupCompleted', (payload) => endLiveSession(payload.hostname, payload.target_name))
+onMessage('BackupCompleted', (payload) => endLiveSession(payload.agent_id, payload.target_name))
 // A backup that was cancelled, or lost with an agent that restarted, never
 // completes.
-onMessage('BackupStopped', (payload) => endLiveSession(payload.hostname, payload.target_name))
+onMessage('BackupStopped', (payload) => endLiveSession(payload.agent_id, payload.target_name))
 
-function endLiveSession(hostname: string, targetName: string): void {
-  const key = liveSessionKey(hostname, targetName)
+function endLiveSession(agentId: number, targetName: string): void {
+  const key = liveSessionKey(agentId, targetName)
   const next = new Map(liveBackupSessions.value)
   next.delete(key)
   liveBackupSessions.value = next
@@ -374,7 +381,7 @@ onMessage('BackupLog', (payload) => {
   const text = hook === null ? payload.line : formatHookOutput(hook)
   const sessions = new Map(liveBackupSessions.value)
   for (const [key, session] of sessions) {
-    if (session.hostname === payload.hostname) {
+    if (session.agent_id === payload.agent_id) {
       sessions.set(key, {
         ...session,
         lines: [...session.lines.slice(-(MAX_ACTIVITY_LOG_LINES - 1)), text],
@@ -923,7 +930,7 @@ function filterByRun(runId: string): void {
     >
       <div
         v-for="session in activeLiveSessions"
-        :key="liveSessionKey(session.hostname, session.target_name)"
+        :key="liveSessionKey(session.agent_id, session.target_name)"
         class="live-session-card"
       >
         <div class="live-session-header">

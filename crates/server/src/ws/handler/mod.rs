@@ -4691,7 +4691,8 @@ exit 0
         assert!(
             pushed.iter().any(|e| matches!(
                 e,
-                ServerToUi::AgentConnected { hostname } if *hostname == agent.hostname
+                ServerToUi::AgentConnected { hostname, agent_id }
+                    if *hostname == agent.hostname && *agent_id == agent.id
             )),
             "{pushed:?}"
         );

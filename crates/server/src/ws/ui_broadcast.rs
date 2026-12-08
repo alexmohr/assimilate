@@ -27,6 +27,8 @@ pub struct ImportProgressSnapshot {
 pub struct ActiveBackupSnapshot {
     /// Hostname of the agent running the backup.
     pub hostname: String,
+    /// Id of the agent running the backup; what decides who may see it.
+    pub agent_id: i64,
     /// Display name of the repository being backed up.
     pub target_name: String,
     /// Borg archive name being created (set once the backup starts).
@@ -94,11 +96,18 @@ impl UiBroadcast {
             }
             ServerToUi::BackupLog {
                 hostname,
+                agent_id,
                 schedule_id,
                 repo_id,
                 line,
             } => {
-                self.update_active_backup_progress(*repo_id, hostname, *schedule_id, line);
+                self.update_active_backup_progress(
+                    *repo_id,
+                    hostname,
+                    *agent_id,
+                    *schedule_id,
+                    line,
+                );
             }
             _ => {}
         }
@@ -163,6 +172,7 @@ impl UiBroadcast {
             .for_each(|backup| {
                 self.send(ServerToUi::BackupStopped {
                     hostname: backup.hostname,
+                    agent_id: backup.agent_id,
                     target_name: backup.target_name,
                     repo_id: backup.repo_id,
                     schedule_id: backup.schedule_id,
@@ -181,6 +191,7 @@ impl UiBroadcast {
         &self,
         repo_id: i64,
         hostname: &str,
+        agent_id: i64,
         schedule_id: Option<i64>,
         line: &str,
     ) {
@@ -206,6 +217,7 @@ impl UiBroadcast {
         if let Ok(mut map) = self.active_backups.write() {
             let entry = map.entry(repo_id).or_insert_with(|| ActiveBackupSnapshot {
                 hostname: hostname.to_owned(),
+                agent_id,
                 target_name: String::new(),
                 archive_name: None,
                 schedule_id,
@@ -214,6 +226,7 @@ impl UiBroadcast {
                 started_at: Timestamp::now(),
             });
             hostname.clone_into(&mut entry.hostname);
+            entry.agent_id = agent_id;
             entry.schedule_id = schedule_id;
             entry.progress_line = Some(line.to_owned());
         }
@@ -232,6 +245,7 @@ mod tests {
     fn seed_running_backup(broadcast: &UiBroadcast) {
         broadcast.set_active_backup(ActiveBackupSnapshot {
             hostname: "web-server-01".to_string(),
+            agent_id: 4,
             target_name: "server-daily".to_string(),
             archive_name: Some("server-daily-2026-06-27T00:00:00".to_string()),
             schedule_id: Some(8),
@@ -241,6 +255,7 @@ mod tests {
         });
         broadcast.send(ServerToUi::BackupLog {
             hostname: "web-server-01".to_string(),
+            agent_id: 4,
             schedule_id: Some(8),
             repo_id: 20,
             line: RUNNING_PROGRESS_LINE.to_string(),
@@ -256,6 +271,7 @@ mod tests {
 
         broadcast.send(ServerToUi::BackupLog {
             hostname: "web-server-01".to_string(),
+            agent_id: 4,
             schedule_id: Some(8),
             repo_id: 31,
             line: RUNNING_PROGRESS_LINE.to_string(),
@@ -264,6 +280,7 @@ mod tests {
         let snapshots = broadcast.current_active_backups();
         let snapshot = snapshots.iter().find(|s| s.repo_id == 31).unwrap();
         assert_eq!(snapshot.hostname, "web-server-01");
+        assert_eq!(snapshot.agent_id, 4);
         assert_eq!(snapshot.schedule_id, Some(8));
         assert_eq!(
             snapshot.progress_line.as_deref(),
@@ -284,8 +301,13 @@ mod tests {
         let stopped = rx.try_recv().unwrap();
         assert!(matches!(
             stopped,
-            ServerToUi::BackupStopped { hostname, target_name, repo_id: 20, schedule_id: Some(8) }
-                if hostname == "web-server-01" && target_name == "server-daily"
+            ServerToUi::BackupStopped {
+                hostname,
+                agent_id: 4,
+                target_name,
+                repo_id: 20,
+                schedule_id: Some(8),
+            } if hostname == "web-server-01" && target_name == "server-daily"
         ));
         assert!(rx.try_recv().is_err());
     }
@@ -329,6 +351,7 @@ mod tests {
 
         broadcast.send(ServerToUi::BackupCompleted {
             hostname: "web-server-01".to_string(),
+            agent_id: 4,
             target_name: "server-daily".to_string(),
             report: Box::new(crate::test_support::backup_report(10, 20, Some(8))),
         });
@@ -346,6 +369,7 @@ mod tests {
         // client reconnecting after this point would be replayed no usable data.
         broadcast.send(ServerToUi::BackupLog {
             hostname: "web-server-01".to_string(),
+            agent_id: 4,
             schedule_id: Some(8),
             repo_id: 20,
             line: r#"{"type":"archive_progress","finished":true,"time":1750000000}"#.to_string(),

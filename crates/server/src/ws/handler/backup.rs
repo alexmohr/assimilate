@@ -116,6 +116,7 @@ pub(super) async fn handle_backup_started(args: BackupStartedArgs<'_>) {
         let archive_name = borg_command.as_deref().and_then(extract_archive_name);
         state.ui_broadcast.set_active_backup(ActiveBackupSnapshot {
             hostname: hostname.to_owned(),
+            agent_id,
             target_name: target_name.clone(),
             archive_name: archive_name.clone(),
             schedule_id,
@@ -125,6 +126,7 @@ pub(super) async fn handle_backup_started(args: BackupStartedArgs<'_>) {
         });
         state.ui_broadcast.send(ServerToUi::BackupStarted {
             hostname: hostname.to_owned(),
+            agent_id,
             target_name,
             archive_name,
             schedule_id,

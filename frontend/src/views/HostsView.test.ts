@@ -254,6 +254,7 @@ describe('HostsView', () => {
                 report_id: 1,
                 status: 'started',
                 hostname: 'protected-host',
+                agent_id: 1,
                 schedule_id: 1,
                 schedule_name: 'nightly',
                 repo_id: 1,
@@ -1007,7 +1008,7 @@ describe('HostsView issue rows', () => {
   it('shows an issue rather than a backup in flight', async () => {
     const { wrapper } = await mountOverdueOnly()
 
-    ws.handlers['BackupStarted']({ hostname: 'flaky-host', target_name: 'onsite' })
+    ws.handlers['BackupStarted']({ hostname: 'flaky-host', agent_id: 42, target_name: 'onsite' })
     await flushPromises()
 
     expect(chips(wrapper)).toEqual(['1 overdue'])
@@ -1270,16 +1271,16 @@ describe('HostsView issue rows', () => {
     // Scheduled, so no "No schedules" issue takes the status column.
     const { wrapper } = await mountAgentsList([issueAgent], [], [{ agent_id: 42, count: 1 }])
 
-    ws.handlers['BackupStarted']({ hostname: 'flaky-host', target_name: 'offsite' })
+    ws.handlers['BackupStarted']({ hostname: 'flaky-host', agent_id: 42, target_name: 'offsite' })
     await flushPromises()
     expect(wrapper.text()).toContain('Backing up: offsite')
 
     // A repeated start for the same target must not list it twice.
-    ws.handlers['BackupStarted']({ hostname: 'flaky-host', target_name: 'offsite' })
+    ws.handlers['BackupStarted']({ hostname: 'flaky-host', agent_id: 42, target_name: 'offsite' })
     await flushPromises()
     expect(wrapper.text()).toContain('Backing up: offsite')
 
-    ws.handlers['BackupCompleted']({ hostname: 'flaky-host', target_name: 'offsite' })
+    ws.handlers['BackupCompleted']({ hostname: 'flaky-host', agent_id: 42, target_name: 'offsite' })
     await flushPromises()
     expect(wrapper.text()).not.toContain('Backing up')
   })
@@ -1288,18 +1289,39 @@ describe('HostsView issue rows', () => {
     // Scheduled, so no "No schedules" issue takes the status column.
     const { wrapper } = await mountAgentsList([issueAgent], [], [{ agent_id: 42, count: 1 }])
 
-    ws.handlers['BackupStarted']({ hostname: 'flaky-host', target_name: 'offsite' })
-    ws.handlers['BackupStarted']({ hostname: 'flaky-host', target_name: 'nightly' })
+    ws.handlers['BackupStarted']({ hostname: 'flaky-host', agent_id: 42, target_name: 'offsite' })
+    ws.handlers['BackupStarted']({ hostname: 'flaky-host', agent_id: 42, target_name: 'nightly' })
     await flushPromises()
     expect(wrapper.text()).toContain('Backing up: offsite, nightly')
 
-    ws.handlers['BackupStopped']({ hostname: 'flaky-host', target_name: 'offsite' })
+    ws.handlers['BackupStopped']({ hostname: 'flaky-host', agent_id: 42, target_name: 'offsite' })
     await flushPromises()
     expect(wrapper.text()).toContain('Backing up: nightly')
 
-    ws.handlers['BackupStopped']({ hostname: 'flaky-host', target_name: 'nightly' })
+    ws.handlers['BackupStopped']({ hostname: 'flaky-host', agent_id: 42, target_name: 'nightly' })
     await flushPromises()
     expect(wrapper.text()).not.toContain('Backing up')
+  })
+
+  // A hostname is unique only per domain: of two rows that share one, only
+  // the agent actually running the backup shows it.
+  it('shows a running backup only on the agent running it when two share a hostname', async () => {
+    const twin = { ...issueAgent, id: 43, domain: 'b.example' }
+    const { wrapper } = await mountAgentsList(
+      [{ ...issueAgent, domain: 'a.example' }, twin],
+      [],
+      [
+        { agent_id: 42, count: 1 },
+        { agent_id: 43, count: 1 },
+      ],
+    )
+
+    ws.handlers['BackupStarted']({ hostname: 'flaky-host', agent_id: 43, target_name: 'offsite' })
+    await flushPromises()
+
+    const running = wrapper.findAll('.list-row').map((row) => row.find('.agents-running').exists())
+    expect(running.filter(Boolean)).toHaveLength(1)
+    expect(wrapper.findAll('.agents-running')).toHaveLength(1)
   })
 
   it('surfaces a load failure when there is nothing already listed', async () => {

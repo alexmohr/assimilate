@@ -232,6 +232,7 @@ async function renderAndStartBackup(): Promise<ReturnType<typeof renderWithPlugi
 
   wsHandlers['BackupStarted']?.({
     hostname: 'web-server-01',
+    agent_id: 10,
     target_name: 'server-daily',
     archive_name: null,
     schedule_id: 1,
@@ -1040,7 +1041,7 @@ describe('ScheduleDetailView - edit mode', () => {
     expect(wrapper.findAll('button').map((b) => b.text())).toContain('Cancel backup')
 
     withWebServerConnected(true)
-    wsHandlers['AgentConnected']?.({ hostname: 'web-server-01' })
+    wsHandlers['AgentConnected']?.({ hostname: 'web-server-01', agent_id: 10 })
     await flushPromises()
 
     expect(wrapper.find('.live-log-card').text()).toContain('Backup in progress')
@@ -1056,6 +1057,7 @@ describe('ScheduleDetailView - edit mode', () => {
 
     wsHandlers['BackupLog']?.({
       hostname: 'web-server-01',
+      agent_id: 10,
       schedule_id: 1,
       repo_id: 20,
       line: JSON.stringify({ type: 'archive_progress', nfiles: 3, original_size: 10, path: '/a' }),
@@ -1098,7 +1100,7 @@ describe('ScheduleDetailView - edit mode', () => {
       url === '/agents' ? Promise.reject(new Error('offline')) : base(url),
     )
 
-    wsHandlers['AgentDisconnected']?.({ hostname: 'web-server-01' })
+    wsHandlers['AgentDisconnected']?.({ hostname: 'web-server-01', agent_id: 10 })
     await flushPromises()
 
     expect(logger.error).toHaveBeenCalledWith('background agent refresh failed', expect.any(Error))
@@ -1596,6 +1598,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
     await flushPromises()
     wsHandlers['BackupStarted']?.({
       hostname: 'web-server-01',
+      agent_id: 10,
       target_name: 'server-daily',
       archive_name: null,
       schedule_id: 1,
@@ -1607,6 +1610,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
 
   const startedPayload = {
     hostname: 'web-server-01',
+    agent_id: 10,
     target_name: 'server-daily',
     archive_name: null,
     schedule_id: 1,
@@ -1617,6 +1621,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
     const wrapper = await createEditWrapper()
     wsHandlers['BackupStarted']?.({
       hostname: 'web-server-01',
+      agent_id: 10,
       target_name: 'server-daily',
       archive_name: 'server-daily-2026-06-26',
       schedule_id: 1,
@@ -1661,6 +1666,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
     // The server carries the ids inside the report, not beside it.
     wsHandlers['BackupCompleted']?.({
       hostname: 'web-server-01',
+      agent_id: 10,
       target_name: 'server-daily',
       report: { schedule_id: 1, repo_id: mockSchedule.repo_id },
     })
@@ -1674,6 +1680,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
 
     wsHandlers['BackupStopped']?.({
       hostname: 'web-server-01',
+      agent_id: 10,
       target_name: 'server-daily',
       repo_id: mockSchedule.repo_id,
       schedule_id: 1,
@@ -1688,6 +1695,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
 
     wsHandlers['BackupStopped']?.({
       hostname: 'web-server-01',
+      agent_id: 10,
       target_name: 'server-daily',
       repo_id: 999,
       schedule_id: null,
@@ -1697,6 +1705,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
 
     wsHandlers['BackupStopped']?.({
       hostname: 'web-server-01',
+      agent_id: 10,
       target_name: 'server-daily',
       repo_id: mockSchedule.repo_id,
       schedule_id: null,
@@ -1715,6 +1724,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
 
     wsHandlers['BackupCompleted']?.({
       hostname: 'web-server-01',
+      agent_id: 10,
       target_name: 'offsite-weekly',
       report: { schedule_id: 1, repo_id: 999 },
     })
@@ -1770,6 +1780,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
 
     wsHandlers['BackupCompleted']?.({
       hostname: 'web-server-01',
+      agent_id: 10,
       target_name: 'server-daily',
       report: { schedule_id: null, repo_id: mockSchedule.repo_id },
     })
@@ -1783,6 +1794,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
 
     wsHandlers['BackupCompleted']?.({
       hostname: 'web-server-01',
+      agent_id: 10,
       target_name: 'someone-elses-repo',
       report: { schedule_id: null, repo_id: 4242 },
     })
@@ -1798,6 +1810,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
     expect(() =>
       wsHandlers['BackupCompleted']?.({
         hostname: 'web-server-01',
+        agent_id: 10,
         target_name: 'server-daily',
       }),
     ).not.toThrow()
@@ -1811,6 +1824,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
 
     wsHandlers['BackupCompleted']?.({
       hostname: 'web-server-01',
+      agent_id: 10,
       target_name: 'server-daily',
       report: { schedule_id: 2, repo_id: mockSchedule.repo_id },
     })
@@ -1824,6 +1838,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
 
     wsHandlers['BackupLog']?.({
       hostname: 'web-server-01',
+      agent_id: 10,
       schedule_id: 1,
       repo_id: 20,
       line: JSON.stringify({
@@ -1856,6 +1871,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
 
     wsHandlers['BackupLog']?.({
       hostname: 'web-server-01',
+      agent_id: 10,
       schedule_id: 1,
       repo_id: 20,
       line: JSON.stringify({
@@ -1877,6 +1893,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
 
     wsHandlers['BackupLog']?.({
       hostname: 'web-server-01',
+      agent_id: 10,
       schedule_id: 999,
       repo_id: 20,
       line: JSON.stringify({
@@ -1896,6 +1913,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
 
     wsHandlers['BackupLog']?.({
       hostname: 'web-server-01',
+      agent_id: 10,
       schedule_id: null,
       repo_id: 20,
       line: JSON.stringify({
@@ -1916,6 +1934,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
 
     wsHandlers['BackupLog']?.({
       hostname: 'web-server-01',
+      agent_id: 10,
       schedule_id: null,
       repo_id: 999,
       line: JSON.stringify({
@@ -1935,6 +1954,7 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
 
     wsHandlers['BackupLog']?.({
       hostname: 'web-server-01',
+      agent_id: 10,
       schedule_id: 1,
       repo_id: 20,
       line: 'Creating archive server-daily-2026-06-26...',
@@ -3345,6 +3365,7 @@ describe('ScheduleDetailView - load ordering', () => {
 
     wsHandlers['BackupStarted']?.({
       hostname: 'web-server-01',
+      agent_id: 10,
       target_name: 'server-daily',
       archive_name: null,
       schedule_id: 1,
@@ -3354,6 +3375,7 @@ describe('ScheduleDetailView - load ordering', () => {
 
     wsHandlers['BackupLog']?.({
       hostname: 'web-server-01',
+      agent_id: 10,
       schedule_id: 1,
       repo_id: 20,
       line: JSON.stringify({

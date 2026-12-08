@@ -33,8 +33,9 @@ use super::{
 pub(crate) enum AdminLogin {
     /// The admin key.
     AdminKey,
-    /// The key the server used before the admin key, which the host still
-    /// authorises and the agents can borrow.
+    /// The key the server used for this login before the admin key existed
+    /// (as `key_role_for` picks it), which the host still authorises: usually
+    /// the backup key the agents can borrow.
     LegacyKey,
 }
 

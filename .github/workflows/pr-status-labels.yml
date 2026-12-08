@@ -8,8 +8,16 @@ on:
   # public repositories: pr-event.yml records each push/label change on plain
   # `pull_request` and this workflow picks it up from the default branch. See
   # .github/scripts/lib/pr-event.js for how its artifact is verified.
+  #
+  # "No AI Check" is listed because it is the one required check that runs on
+  # a PR description edit. An edit made while the gate is being computed (a
+  # review landing its verdict label, say) re-runs it, the gate reads it as
+  # still pending, and before this entry nothing re-evaluated the gate once it
+  # finished: "PR Merge Gate" stayed "waiting on: No AI Banners" for good.
+  # Like CI, it runs on the PR's own head branch, so
+  # `workflow_run.pull_requests` carries the PR number.
   workflow_run:
-    workflows: ["CI", "PR Event"]
+    workflows: ["CI", "PR Event", "No AI Check"]
     types: [completed]
   # Fired by coverage-diff-check.yml once its "Coverage Diff Check" run is
   # actually on the commit. That stage publishes a few seconds after this
@@ -41,7 +49,8 @@ jobs:
   sync-labels:
     name: Sync PR status labels
     runs-on: ubuntu-26.04
-    # A CI run must belong to a PR. A "PR Event" run is filtered in "Resolve
+    # A CI or No AI Check run must belong to a PR (No AI Check also runs on
+    # pushes to main, which carry none). A "PR Event" run is filtered in "Resolve
     # PR number" below, once its artifact is read: labeled/unlabeled only
     # matters for the claude-approved / claude-changes-requested
     # review-verdict labels (see sync-pr-labels.js).
@@ -104,6 +113,7 @@ jobs:
                 action = event.action;
               }
             } else if (context.eventName === "workflow_run") {
+              // CI or No AI Check: both run on the PR's head branch.
               const prs = context.payload.workflow_run.pull_requests || [];
               if (prs.length > 0) number = prs[0].number;
             } else {

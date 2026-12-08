@@ -91,7 +91,6 @@ vi.mock('../composables/useArchiveBrowser', () => ({
     selectArchive: vi.fn(),
     loadContents: vi.fn(),
     navigateTo: vi.fn(),
-    browserFilters: ref({}),
     browserEntries: ref([]),
     entryName: vi.fn((e: { path: string }) => e.path.split('/').pop() ?? ''),
     downloadEntry: vi.fn(),
@@ -845,10 +844,11 @@ describe('RepoDetailView', () => {
     expect(wrapper.text()).toContain('Not found')
   })
 
-  it('calls sync endpoint and clears loading after 202 response', async () => {
-    setupApiSuccess()
-    vi.mocked(apiClient.post).mockResolvedValue({ status: 202, data: {} })
-
+  /**
+   * Clicks "Sync now", then checks the button is back to its idle label and
+   * the sync endpoint was called - the same outcome on success and failure.
+   */
+  async function syncAndExpectIdle(): Promise<void> {
     const wrapper = await renderRepoDetail()
 
     const syncBtn = wrapper.findAll('button').find((b) => b.text() === 'Sync now')
@@ -856,30 +856,26 @@ describe('RepoDetailView', () => {
     await syncBtn!.trigger('click')
     await flushPromises()
 
-    // After 202 response loading clears -- button returns to normal label
     expect(wrapper.findAll('button').find((b) => b.text() === 'Sync now')).toBeDefined()
     expect(wrapper.findAll('button').find((b) => b.text() === 'Syncing...')).toBeUndefined()
-
     expect(vi.mocked(apiClient.post)).toHaveBeenCalledWith('/repos/1/sync?build_index=true')
+  }
+
+  it('calls sync endpoint and clears loading after 202 response', async () => {
+    setupApiSuccess()
+    vi.mocked(apiClient.post).mockResolvedValue({ status: 202, data: {} })
+
+    // After 202 response loading clears -- button returns to normal label
+    await syncAndExpectIdle()
   })
 
   it('shows error toast when sync request fails', async () => {
     setupApiSuccess()
     vi.mocked(apiClient.post).mockRejectedValue(new Error('Connection refused'))
 
-    const wrapper = await renderRepoDetail()
-
-    const syncBtn = wrapper.findAll('button').find((b) => b.text() === 'Sync now')
-    expect(syncBtn).toBeDefined()
-    await syncBtn!.trigger('click')
-    await flushPromises()
-
-    // Loading clears even on failure
-    expect(wrapper.findAll('button').find((b) => b.text() === 'Sync now')).toBeDefined()
-    expect(wrapper.findAll('button').find((b) => b.text() === 'Syncing...')).toBeUndefined()
-
-    // Error message visible in the page (toast container is teleported so check apiClient call)
-    expect(vi.mocked(apiClient.post)).toHaveBeenCalledWith('/repos/1/sync?build_index=true')
+    // Loading clears even on failure. The error toast is teleported out of
+    // the wrapper, so the request itself is what the helper checks.
+    await syncAndExpectIdle()
   })
 
   it('reloads data when id prop changes', async () => {

@@ -19359,3 +19359,63 @@ async fn a_server_quota_is_admin_only_and_each_change_is_audited(pool: sqlx::PgP
         ]
     );
 }
+
+/// A quota body with the given thresholds and a backup-blocking critical action.
+#[cfg(test)]
+fn quota_body_with(warn_bytes: i64, critical_bytes: i64) -> Value {
+    json!({
+        "warn_bytes": warn_bytes,
+        "critical_bytes": critical_bytes,
+        "warn_action": "notify_only",
+        "critical_action": "block_backups",
+        "enabled": true,
+    })
+}
+
+/// A negative threshold or a warning above the critical threshold is refused
+/// on both the repository and the host quota, and nothing is stored or audited.
+#[sqlx::test(migrations = "./migrations")]
+async fn invalid_quota_thresholds_are_refused(pool: sqlx::PgPool) {
+    let repo_id = insert_test_repo(&pool, "quota-validated-repo").await;
+    create_test_user_and_session(&pool).await;
+    let mut app = build_test_app(pool.clone());
+    let repo_uri = format!("/api/repos/{repo_id}/quota");
+    let host_uri = "/api/server-quotas/nas.local";
+
+    let refusals = [
+        (quota_body_with(-1, 2), "warn_bytes must not be negative"),
+        (
+            quota_body_with(1, -2),
+            "critical_bytes must not be negative",
+        ),
+        (
+            quota_body_with(3, 2),
+            "warn_bytes (3) must not exceed critical_bytes (2)",
+        ),
+    ];
+    for (body, message) in refusals {
+        for uri in [repo_uri.as_str(), host_uri] {
+            let resp = oneshot(&mut app, json_request("PUT", uri, Some(body.clone()))).await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{uri} {body}");
+            let error = body_json(resp).await;
+            assert!(
+                error.to_string().contains(message),
+                "{uri}: {error} should name {message:?}"
+            );
+        }
+    }
+
+    assert!(
+        server::db::quota::get_quota(&pool, repo_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        server::db::server_quota::get_server_quota(&pool, "nas.local")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(quota_audit_entries(&pool).await, Vec::new());
+}

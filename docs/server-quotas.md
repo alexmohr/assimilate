@@ -24,6 +24,8 @@ Once a host quota exists, admins can also see it visualized on the [Repositories
 5. Choose the **action** for each threshold — the same three actions available for repository quotas.
 6. Toggle **Enabled** and click **Save**.
 
+The thresholds follow the same rules as a [repository quota's](quotas.md#quota-options): neither can be negative, and the warning threshold can't be higher than the critical one.
+
 ## Actions
 
 | Action | Behaviour |

@@ -283,9 +283,9 @@ See [Global Excludes](excludes.md) for pattern syntax and usage.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` / `PUT` | `/api/repos/{id}/quota` | Get a repository's quota thresholds (admin or View All Repos), or set them (admin only). Each change is [audited](audit-log.md#storage-quotas) |
+| `GET` / `PUT` | `/api/repos/{id}/quota` | Get a repository's quota thresholds (admin or View All Repos), or set them (admin only; `400` for a negative threshold or a warning above the critical threshold). Each change is [audited](audit-log.md#storage-quotas) |
 | `GET` | `/api/server-quotas` | List every SSH host with its combined usage and [host quota](server-quotas.md) (admin only) |
-| `PUT` / `DELETE` | `/api/server-quotas/{ssh_host}` | Set or remove an SSH host's quota (admin only). Each change is audited |
+| `PUT` / `DELETE` | `/api/server-quotas/{ssh_host}` | Set or remove an SSH host's quota (admin only; thresholds are checked as for a repository quota). Each change is audited |
 
 See [Storage Quotas](quotas.md) for details.
 

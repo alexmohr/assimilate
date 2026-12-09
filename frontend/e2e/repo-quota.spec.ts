@@ -57,4 +57,20 @@ test.describe('Repository storage quota', () => {
     }
     expect(after.critical_action).toBe('disable_schedule')
   })
+
+  test('an admin cannot save a warning above the critical threshold', async ({ page }) => {
+    await loginAsAdmin(page)
+    const repoId = await seededIdByName(page, '/api/repos', 'database-hourly')
+
+    const refused = await page.request.put(`/api/repos/${repoId}/quota`, {
+      data: { ...SEEDED_HOURLY_QUOTA, warn_bytes: SEEDED_HOURLY_QUOTA.critical_bytes + 1 },
+    })
+    expect(refused.status()).toBe(400)
+    expect(await refused.text()).toContain('must not exceed critical_bytes')
+
+    const after = (await (await page.request.get(`/api/repos/${repoId}/quota`)).json()) as {
+      warn_bytes: number
+    }
+    expect(after.warn_bytes).toBe(SEEDED_HOURLY_QUOTA.warn_bytes)
+  })
 })

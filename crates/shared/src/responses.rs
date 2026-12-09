@@ -904,6 +904,9 @@ pub struct ScheduleBackupPolicy {
     /// Whether automatic compaction is enabled.
     pub compact_enabled: bool,
     /// Rate limit in kilobytes per second.
+    // Explicit, though serde already reads a missing Option as None: an
+    // export that omits it means no limit.
+    #[serde(default)]
     pub rate_limit_kbps: Option<i32>,
     /// Commands to run before the backup.
     pub pre_backup_commands: Vec<HookCommand>,

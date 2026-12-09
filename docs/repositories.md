@@ -6,7 +6,7 @@ A repository is a borg backup destination — an SSH-accessible path where archi
 
 Assimilate connects to borg repositories over SSH using the server's Ed25519 key pair. Before creating a repository, the server's public key must be authorized on the repository host.
 
-**View the server's public key** under **System** in the admin UI, or retrieve it via:
+**View the server's public key** under **System** in the admin UI (the **Repository key**, not the **Admin key**, which is for agent hosts), or retrieve it via:
 
 ```bash
 ssh-add -L
@@ -275,6 +275,8 @@ The repository's **Settings → Danger zone** offers two ways to get rid of it, 
 The **Borg console** section of a repository's **Settings** runs a borg command against that repository, for users whose role may delete repositories. Type the command without the leading `borg`, for example `list --short` or `prune --dry-run --list --keep-daily 7`. Assimilate adds the repository location and its passphrase itself; the output and borg's exit code appear under the input. Exit code 1 is a borg warning, not a failure.
 
 The console runs borg on the Assimilate server, with the server's own keys, so it accepts only the subcommands and options listed below. It refuses anything else before borg starts and says which argument it refused. It always refuses options that make borg run a command or open another repository (`--rsh`, `--remote-path`), read or write a local file (`--exclude-from`, `--patterns-from`, `--debug-profile`, `--timestamp`), or change how borg reaches the repository (`--upload-ratelimit`, `--upload-buffer`, `--bypass-lock`, `--umask`).
+
+Borg started from the console does not get the server's environment, like every borg the server starts. It gets the repository location, its passphrase, the SSH command and the server's SSH agent socket, and from the server's own environment only the non-secret variables listed in [Borg's environment on the server](security.md#borgs-environment-on-the-server). Secrets such as `ASSIMILATE_SECRET_KEY` and `DATABASE_URL` never reach it.
 
 Every run is recorded in the [audit log](audit-log.md) as `exec_borg` before borg starts.
 

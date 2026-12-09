@@ -68,6 +68,7 @@ Each agent registered in Assimilate has a unique agent token.
 - The agent presents its token in its `Hello` message, sent only once the [encrypted agent channel](#agent-channel-encryption) is established.
 - The same token is used to authenticate the SSH agent forwarding WebSocket endpoint, inside the same kind of encrypted channel.
 - Through that endpoint an agent can only list the server's SSH keys and have one sign a login. Requests that would add, remove or lock keys in the server's SSH agent, which every agent shares, are refused by the server without reaching it.
+- The relayed SSH agent holds only the repository key. The server logs in to agent hosts (deploy, starting and stopping the agent, shutdown, SSH tunnels) with a separate admin key that is never loaded into that agent, so an agent cannot use the relay to log in to another agent's host. See [Which keys the relay offers](ssh-agent-forwarding.md#which-keys-the-relay-offers). Wherever the repository key is authorised, restrict it to `command="borg serve ...",restrict`. An agent host that does not accept the admin key yet is logged in to with the repository key and a warning; see [Upgrading from a version without the admin key](ssh-agent-forwarding.md#upgrading-from-a-version-without-the-admin-key).
 - A login is signed only for one of the agent's own repository hosts. The SSH client must first prove which server it is logged in to with OpenSSH's `session-bind@openssh.com`, signed by that server's host key. The server checks that key against the ones pinned for the repository hosts the agent's schedules back up to, and checks that the login's session and user match. So a compromised agent machine cannot use the shared key to reach another host's repositories. The check fails closed: clients older than OpenSSH 8.9 and repository hosts without a pinned host key get no signature. See [Which logins the relay signs](ssh-agent-forwarding.md#which-logins-the-relay-signs).
 - The token never appears on a command line, which every local user can read. The agent reads it from `BORG_AGENT_TOKEN` only and has no flag for it. **Deploy agent** uploads it over SFTP and installs it in `/etc/assimilate-agent.env`, readable by root only. The systemd unit loads that file instead of holding the token, since `systemctl show` gives every local user a unit's `Environment=` values. A sudo password for the deploy goes to `sudo` on its standard input.
 
@@ -75,6 +76,8 @@ Each agent registered in Assimilate has a unique agent token.
 - A deploy's new token is never returned by the API or shown in the UI, to an admin neither: with it anyone could connect as the agent and receive its repositories' passphrases. A user with the **Upgrade Agent** permission can deploy any agent they can see, but only to the SSH host, port and user already recorded for it, so they cannot have the token uploaded to a machine of their choosing. A hidden agent is the admin's alone, and every deploy is recorded in the [audit log](audit-log.md#agents).
 
 Agent tokens are scoped to a single agent. Revoking an agent removes its token.
+
+What an agent reports about a backup is checked against its own assignments. A report about a repository none of its schedules back up to is refused and logged as a security event. A report naming a schedule that does not run on that agent and write into that repository is filed as a run without a schedule, so it cannot file results, notifications or catch-ups under another host's schedule. A repository size only the agent reports can make a [quota action](quotas.md#whose-numbers-count) stop that agent's own schedules, never another host's.
 
 A host without a token can [enroll itself](agents.md#install-with-one-command) with a single-use enrollment token. The token carries 32 random bytes, is stored only as a SHA-256 hash, expires after at most 24 hours, and is traded for the agent's own token inside the encrypted agent channel, so only a server holding the key the host pinned receives it. The server answers every refused token the same way.
 
@@ -251,6 +254,37 @@ An [append-only repository](append-only.md) limits what a compromised backup mac
 - The maintenance key keeps full access to the host's login, as the server's key had before. Anyone who can read it can delete from the repository.
 - Maintenance compares the repository's archives with Assimilate's records before it writes. A deletion made over an append-only connection is permanent only once something writes with full access, so a run that finds archives it did not delete stops without writing.
 - A one-time SSH password, when needed to set the login up, is used for that request and is not stored or logged.
+
+## Borg's Environment on the Server
+
+Every borg process the server starts begins with an empty environment. This covers checks, archive listing and sync, browsing, search, restores and downloads, diffs, key export and import, passphrase changes, maintenance, append-only deletes, the [Borg console](repositories.md#borg-console), and the `borg break-lock` that follows a borg the server had to kill. Secrets of the server, such as `ASSIMILATE_SECRET_KEY` and `DATABASE_URL`, never reach borg or the `ssh` it starts.
+
+Borg gets the variables the operation sets for its repository:
+
+- `BORG_REPO` where the command does not name the repository, and the repository's passphrase in `BORG_PASSPHRASE`. A passphrase change also sets `BORG_NEW_PASSPHRASE`.
+- `BORG_RSH`, the SSH command, with the repository's pinned `known_hosts` file once a host key is on record, and the [maintenance key](append-only.md) for a delete on an append-only repository.
+- `SSH_AUTH_SOCK` with the server's own SSH agent socket, when the server has one and the operation uses the agent.
+- `BORG_REMOTE_PATH` for a [provider](provider-guides.md) that runs borg under another name.
+- `BORG_RELOCATED_REPO_ACCESS_IS_OK=yes` only while a [relocation](#repository-relocation-protection) is pending.
+
+From the server's own environment borg gets only these variables, when they are set:
+
+| Purpose | Variables |
+|---------|-----------|
+| Programs and the user | `PATH`, `HOME`, `USER`, `LOGNAME` |
+| Temporary files and time zone | `TMPDIR`, `TZ` |
+| Locale | `LANG`, `LC_ALL`, `LC_CTYPE` |
+| XDG directories | `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_RUNTIME_DIR` |
+| Borg's directories | `BORG_BASE_DIR`, `BORG_CACHE_DIR`, `BORG_CONFIG_DIR`, `BORG_KEYS_DIR`, `BORG_SECURITY_DIR` |
+| Windows system and profile | `SystemRoot`, `windir`, `SystemDrive`, `ComSpec`, `PATHEXT`, `TEMP`, `TMP`, `USERNAME`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA`, `ProgramData` |
+
+Nothing else the server is started with reaches borg:
+
+- **Other `BORG_*` variables**, such as `BORG_RELOCATED_REPO_ACCESS_IS_OK`, `BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK`, `BORG_PASSCOMMAND`, `BORG_RSH` or `BORG_REMOTE_PATH`, have no effect on the server's borg. Assimilate sets what a repository needs per operation, as listed above.
+- **Proxy variables** (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, in either case) do not reach borg. Borg reaches repositories over SSH, which does not read them. To reach a repository through a proxy or jump host, configure it for `ssh` in `~/.ssh/config` of the user the server runs as, for example with `ProxyJump`; `ssh` finds that file through `HOME`.
+- **Other `SSH_*` variables** do not reach borg either. `BORG_RSH` runs `ssh` in batch mode, so it never asks for a password.
+
+Agents are not affected: borg on a backup machine runs with the agent's environment.
 
 ## Response Security Headers
 

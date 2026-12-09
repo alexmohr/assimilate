@@ -392,7 +392,8 @@ See [Activity Log](activity.md) for the activity timeline UI.
 | Method | Path | Description |
 |--------|------|-------------|
 | `POST` | `/api/ssh/test-connection` | Test SSH connectivity to a repository host |
-| `POST` | `/api/ssh/deploy-key` | Deploy the server public key to a host |
+| `POST` | `/api/ssh/deploy-key` | Deploy the server's repository key to a repository host |
+| `POST` | `/api/ssh/deploy-admin-key` | Deploy the server's admin key to an agent host |
 | `POST` | `/api/ssh/list-dir` | List a directory on a remote host over SSH |
 | `POST` | `/api/ssh/mkdir` | Create a directory on a remote host over SSH |
 
@@ -410,9 +411,10 @@ See [Audit Log](audit-log.md) for details.
 |--------|------|-------------|
 | `GET` | `/api/system/version` | Server version and build info |
 | `GET` / `PUT` | `/api/system/settings` | Get or update system settings |
-| `GET` | `/api/system/ssh-public-key` | Public SSH key used for borg repository access |
+| `GET` | `/api/system/ssh-public-key` | Public SSH keys: `public_key`, the repository key for borg repository access, and `admin_public_key`, the key the server logs in to agent hosts with |
 | `GET` | `/api/system/agent-channel-key` | The key agents pin for their encrypted channel (`BORG_SERVER_KEY`), with its fingerprint; any signed-in user |
-| `POST` | `/api/system/ssh-regenerate-key` | Regenerate the server's SSH key pair |
+| `POST` | `/api/system/ssh-regenerate-key` | Regenerate the server's repository SSH key pair |
+| `POST` | `/api/system/ssh-regenerate-admin-key` | Regenerate the server's admin SSH key |
 | `GET` | `/api/system/database-storage` | PostgreSQL storage usage per table |
 | `POST` | `/api/system/reset` | Reset the system (destructive; admin only) |
 

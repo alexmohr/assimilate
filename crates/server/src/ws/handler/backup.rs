@@ -5,6 +5,7 @@
 //! indexing that follows a finished run.
 
 use shared::{protocol::ServerToUi, time::Timestamp};
+use sqlx::PgPool;
 
 use super::validate_agent_repo;
 use crate::{
@@ -55,6 +56,15 @@ pub(super) async fn handle_backup_started(args: BackupStartedArgs<'_>) {
     if !validate_agent_repo(&state.pool, agent_id, repo_id.0, hostname, "BackupStarted").await {
         return;
     }
+    let schedule_id = resolve_agent_schedule(
+        &state.pool,
+        agent_id,
+        repo_id.0,
+        schedule_id,
+        hostname,
+        "BackupStarted",
+    )
+    .await;
     if let Err(e) = db::insert_backup_started(
         &state.pool,
         agent_id,
@@ -281,3 +291,52 @@ async fn acknowledge_cancellation(
         );
     }
 }
+
+/// The schedule an agent's report about `repo_id` names, kept only if that
+/// schedule runs on this agent and writes into this repository; anything else
+/// is dropped to `None`, as if the run had no schedule. Reports, notifications,
+/// catch-ups and quota enforcement all key off this id, so an agent must not be
+/// able to point it at someone else's schedule.
+///
+/// Not a security event on its own: a schedule retargeted or deleted while
+/// its run was in flight lands here too.
+pub(super) async fn resolve_agent_schedule(
+    pool: &PgPool,
+    agent_id: i64,
+    repo_id: i64,
+    schedule_id: Option<i64>,
+    hostname: &str,
+    msg_type: &str,
+) -> Option<i64> {
+    let schedule_id = schedule_id?;
+    match db::schedule_runs_agent_on_repo(pool, schedule_id, agent_id, repo_id).await {
+        Ok(true) => Some(schedule_id),
+        Ok(false) => {
+            tracing::warn!(
+                security = true,
+                hostname = %hostname,
+                agent_id,
+                repo_id,
+                schedule_id,
+                msg_type = %msg_type,
+                "agent named a schedule that does not run it on this repo; ignoring the schedule"
+            );
+            None
+        }
+        Err(e) => {
+            tracing::error!(
+                hostname = %hostname,
+                agent_id,
+                repo_id,
+                schedule_id,
+                msg_type = %msg_type,
+                error = %e,
+                "failed to check the schedule an agent reported; ignoring the schedule"
+            );
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod schedule_trust_tests;

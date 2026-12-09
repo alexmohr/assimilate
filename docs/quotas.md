@@ -68,6 +68,16 @@ flowchart TD
 
 Because enforcement runs after the triggering backup has already completed, the backup that crosses the threshold is never itself blocked — only *subsequent* runs of the affected schedule(s) are stopped.
 
+### Whose numbers count
+
+The size a backup is checked against is the one its agent reports at the end of the run. Assimilate does not let that figure alone stop anyone else's backups, because an agent could report any size it likes:
+
+- An action reaches every schedule writing into the repository only when the server's own measurement agrees there is a breach. The server measures the repository with `borg info` when it syncs it after each backup and on every repository sync.
+- When only the agent's figure shows the breach, the action reaches only the schedules that host runs: `block_backups` disables that host's schedules for the repository, and `disable_schedule` without a schedule to disable falls back to those same schedules.
+- `disable_schedule` disables the schedule the agent named only if that schedule runs on the agent and writes into this repository, as its main repository or as a copy. A report naming any other schedule is filed, notified and caught up as a run with no schedule.
+
+So a real breach stops the reporting host's schedules at once, and other hosts' schedules once the server's measurement has caught up, normally by the next backup into the repository.
+
 ## Host Storage Quotas
 
 When several repositories share the same SSH host — for example, multiple repos backed by one disk on the same storage server — a per-repository quota can't see the combined usage. A [host storage quota](server-quotas.md), set in the **Storage quota** section of the [repository host](repository-hosts.md) page, solves this by applying a single warning/critical threshold (with the same three actions) across every repository on a shared host.

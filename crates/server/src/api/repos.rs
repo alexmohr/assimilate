@@ -2641,6 +2641,42 @@ mod tests {
 
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
+    async fn an_admin_borg_command_does_not_see_the_servers_environment(pool: PgPool) {
+        let state = crate::test_support::build_test_state(pool.clone(), b"exec-clean-env");
+        let repo_id = provider_repo(
+            &pool,
+            &state,
+            "clean-env.example",
+            22,
+            HostProvider::Generic,
+        )
+        .await;
+        assert!(
+            std::env::var("DATABASE_URL").is_ok(),
+            "the server's own DATABASE_URL is set while this test runs"
+        );
+        let (_dir, _guard) = test_helpers::install_fake_script(
+            "#!/bin/sh\nprintf 'db=%s repo=%s pass=%s path=%s\\n' \"${DATABASE_URL:-unset}\" \
+             \"${BORG_REPO:+set}\" \"${BORG_PASSPHRASE:-unset}\" \"${PATH:+set}\"\n",
+        )
+        .await;
+
+        let Json(out) = exec_borg(
+            State(state),
+            admin(),
+            Path(repo_id),
+            ApiJson(ExecBorgRequest {
+                args: vec!["list".to_owned()],
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(out.stdout.trim(), "db=unset repo=set pass=pw path=set");
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
     async fn the_deferred_import_detects_encryption_with_the_providers_borg(pool: PgPool) {
         let state = crate::test_support::build_test_state(pool.clone(), b"import-remote-borg");
         let repo_id = provider_repo(

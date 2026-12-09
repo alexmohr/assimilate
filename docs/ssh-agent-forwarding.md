@@ -77,6 +77,28 @@ Anything else is answered with `SSH_AGENT_FAILURE` and a warning naming the agen
 
 Repositories on the same repository host share its host key, so the relay cannot tell them apart. On the repository host itself, limit each key to its repositories with `borg serve --restrict-to-path`, as described in [Borg Repository Authorization](#borg-repository-authorization).
 
+### Which keys the relay offers
+
+The server has three SSH keys, all in `SSH_KEY_DIR`. Only one of them is ever in the SSH agent the relay reaches:
+
+| Key | File | In the relayed SSH agent | Used for |
+|-----|------|--------------------------|----------|
+| **Repository key** | `id_ed25519` | Yes | borg on the agents, through the relay; the server's own borg and folder browsing on repository hosts |
+| **Admin key** | `id_ed25519_admin` | Never | The server's logins to agent hosts: **Deploy agent**, starting and stopping the agent before and after a backup, shutting the host down, and [SSH tunnels](ssh-tunnels.md) |
+| **Maintenance key** | `id_ed25519_maintenance` | Never | Pruning and compacting [append-only repositories](append-only.md) |
+
+Every agent can have the repository key sign logins, so wherever that key is authorised, every agent can log in as that user within the limits of the relay's checks. Authorise it only on repository hosts, and there only for `borg serve` (see [Borg Repository Authorization](#borg-repository-authorization)). Never authorise it on an agent host: that is what the admin key is for. **Deploy SSH key** on an agent's page installs the admin key, and the **System** page shows both public keys.
+
+The server generates the admin key on first start, with mode 0600, and reads it from the file itself. The Docker image's entrypoint loads only `id_ed25519` into its SSH agent; when you run the server with your own SSH agent, load only the repository key into it.
+
+### Upgrading from a version without the admin key
+
+Before the admin key existed, **Deploy SSH key** installed the repository key on agent hosts, so on an existing installation every agent can still log in to every agent host that authorises it. Deploys and power management keep working after the upgrade: when an agent host refuses the admin key, the server logs in with the repository key instead and logs a warning, `logged in to an agent host with the key the agents borrow`, naming the host. To close the gap, for each agent host:
+
+1. Open the agent's page and select **Deploy SSH key** from the overflow menu. It installs the admin key (the line ending in `assimilate-admin`); a host that only has the repository key is not reported as already deployed.
+2. On the agent host, remove the repository key's line (the one ending in `assimilate-server`) from the deploying user's `~/.ssh/authorized_keys`, unless the same login is also a repository host, in which case restrict it to `borg serve` as described below.
+3. Check that the warning no longer appears for the host after the next deploy, agent start or shutdown.
+
 On a macOS agent the temporary socket is a unix socket as on Linux.
 
 On a Windows agent the temporary socket is a named pipe instead, `\\.\pipe\assimilate-ssh-agent-<random>`, which only the agent's own user, Administrators and LocalSystem can open. It is closed when the backup finishes.
@@ -153,7 +175,7 @@ Assimilate records each repository server's SSH host key and sends that pin to a
 
 ## Borg Repository Authorization
 
-The borg repository host must trust the server's SSH public key. Retrieve the public key and add it to the authorised keys file on the repository host.
+The borg repository host must trust the server's repository key, the one shown as **Repository key** under **System → SSH public key**. Retrieve the public key and add it to the authorised keys file on the repository host.
 
 ```bash
 # Retrieve the server's public key (run on the server or via the admin UI)
@@ -166,14 +188,16 @@ On the borg repository host:
 echo "<paste public key here>" >> ~/.ssh/authorized_keys
 ```
 
-For tighter security, restrict the key to borg operations only using a `command=` prefix in `authorized_keys`:
+Restrict the key to borg operations using a `command=` prefix and `restrict` in `authorized_keys`, on every host where it is authorised:
 
 ```text
 command="borg serve --restrict-to-path /backup/repos",restrict ssh-ed25519 AAAA... assimilate-server
 ```
 
 !!! warning
-    The `restrict` keyword disables port forwarding, agent forwarding, and X11 forwarding for this key. Combined with `command=`, it limits the key to running `borg serve` only — recommended for production repository hosts.
+    The `restrict` keyword disables port forwarding, agent forwarding, and X11 forwarding for this key. Combined with `command=`, it limits the key to running `borg serve` only. Every agent can have this key sign a login, so an unrestricted line gives every agent a shell as that user. Restrict it everywhere it is authorised.
+
+With the key restricted, the repository folder browser and **Test Connection** cannot open a shell or SFTP on that login any more; enter the repository path by hand instead.
 
 Every agent borrows this key, so whatever it may do on the host, a compromised agent may do too. To stop agents from deleting from a repository, make it [append-only](append-only.md): Assimilate restricts this key to `borg serve --append-only` and keeps a second key, which the relay never offers to agents, for the server's own pruning and compacting.
 

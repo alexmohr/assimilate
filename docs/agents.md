@@ -339,7 +339,7 @@ The dashboard can push the agent binary and install a systemd unit on a remote m
 
 **Prerequisites:**
 
-- The server's SSH public key must be in `~/.ssh/authorized_keys` on the remote machine. The key is shown under **System** in the admin UI (see [Security](security.md)).
+- The server's admin key must be in `~/.ssh/authorized_keys` on the remote machine, or enter the SSH password in the deploy form. **Deploy SSH key** in the agent's overflow menu installs it; the key is also shown as **Admin key** under **System** in the admin UI. Do not authorise the repository key on an agent host: every agent can use that one through [SSH agent forwarding](ssh-agent-forwarding.md#which-keys-the-relay-offers).
 - The remote user must be root or able to use `sudo`: the deploy installs the binary (by default to `/usr/local/bin`), the token file and the systemd unit as root.
 
 **Steps:**
@@ -522,7 +522,7 @@ Actions are graded by how often and how safely they are used:
 | Primary button | **Deploy agent** / **Upgrade agent**, when a newer build is available. On an imported host, **Adopt** and **Merge into...** instead |
 | Overflow menu (**...**) | **Activity log**, **Clean up failed backups (N)** for admins when there are any, **Edit identity**, **Deploy SSH key**, **Redeploy agent**, **Regenerate token**, **Restart agent**, and for admins **Delete agent** — or **Hide agent** and **Delete archives and remove** on an imported host. A hidden host offers admins **Unhide agent** in place of **Hide agent** |
 
-Edit identity and Deploy SSH key open dialogs rather than expanding inline, so the page below them does not move.
+Edit identity and Deploy SSH key open dialogs rather than expanding inline, so the page below them does not move. **Deploy SSH key** installs the server's admin key, the one it logs in to the agent's host with, using the SSH password once; it is not the repository key the agents borrow.
 
 ### Overview
 

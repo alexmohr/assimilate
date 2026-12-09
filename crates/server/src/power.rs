@@ -1009,7 +1009,7 @@ pub async fn teardown_agent_power(ctx: PowerCtx<'_>, agent: &AgentRow, repo_id: 
         .await;
         match tokio::time::timeout(
             SSH_ACTION_TIMEOUT,
-            ssh::shutdown_host(ssh_host, ssh_user, port),
+            ssh::shutdown_agent_host(ssh_host, ssh_user, port),
         )
         .await
         {

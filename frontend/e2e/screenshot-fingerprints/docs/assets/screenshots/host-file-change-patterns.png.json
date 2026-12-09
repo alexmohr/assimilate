@@ -1,5 +1,5 @@
 {
   "test": "agents",
   "pages": ["frontend/src/views/AgentDetailView.vue"],
-  "fingerprint": "d1b4e7d21046ee85b0d12eab026c914aeb88e48bf92a8193646239e9e6339c0a"
+  "fingerprint": "228672acd102aa0f3caf868719c934208c0237052b3492af7be12f6c0c67ef6c"
 }

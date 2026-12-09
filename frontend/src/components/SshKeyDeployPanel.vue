@@ -5,7 +5,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
-import { deployAgentSshKey } from '../api/agents'
+import { deployAdminSshKey, deployAgentSshKey } from '../api/agents'
 import type { DeploySshKeyResult } from '../api/agents'
 import { extractError } from '../utils/error'
 import ToggleSwitch from './ToggleSwitch.vue'
@@ -19,13 +19,23 @@ const props = withDefaults(
     showCredentials?: boolean
     /** The provider's key deploy method; omitted, SFTP is offered first as it always was. */
     keyDeploy?: KeyDeployMethod
+    /**
+     * Which of the server's keys to deploy: the repository key the agents borrow,
+     * for a repository host, or the admin key the server logs in to agent hosts with.
+     */
+    serverKey?: 'repository' | 'admin'
   }>(),
   {
     sshUser: 'root',
     sshPort: 22,
     showCredentials: false,
     keyDeploy: 'sftp',
+    serverKey: 'repository',
   },
+)
+
+const deployRequest = computed(() =>
+  props.serverKey === 'admin' ? deployAdminSshKey : deployAgentSshKey,
 )
 
 const localHost = ref(props.sshHost)
@@ -53,7 +63,7 @@ async function deploy(): Promise<void> {
   loading.value = true
   result.value = null
   try {
-    result.value = await deployAgentSshKey({
+    result.value = await deployRequest.value({
       ssh_host: effectiveHost.value.trim(),
       ssh_user: (props.showCredentials ? localUser.value : props.sshUser).trim(),
       ssh_port: props.showCredentials ? localPort.value : props.sshPort,
@@ -70,7 +80,17 @@ async function deploy(): Promise<void> {
 
 <template>
   <div>
-    <p class="deploy-hint">
+    <p
+      v-if="serverKey === 'admin'"
+      class="deploy-hint"
+    >
+      Deploy the server's admin SSH key to this agent host. The server logs in with it to deploy,
+      start, stop and shut down the agent; agents never get it.
+    </p>
+    <p
+      v-else
+      class="deploy-hint"
+    >
       Deploy the server's SSH public key to the target host for passwordless access.
     </p>
     <div class="deploy-fields">

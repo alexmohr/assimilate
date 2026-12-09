@@ -956,7 +956,6 @@ describe('DashboardView success ring', () => {
     wsHandlers['BackupCompleted']({
       hostname: 'web-server-01',
       agent_id: 5,
-      agent_id: 5,
       target_name: 'server-daily',
     })
     await flushPromises()

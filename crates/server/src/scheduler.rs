@@ -238,9 +238,14 @@ async fn run_retention_ticks(state: AppState, shutdown_token: tokio_util::sync::
             () = shutdown_token.cancelled() => return,
             _ = interval.tick() => {}
         }
-        if let Err(e) = run_retention_cleanup(&state.pool).await {
-            tracing::error!(error = %e, "retention cleanup failed");
-        }
+        retention_tick(&state.pool).await;
+    }
+}
+
+/// One retention pass; a failure is logged and the next tick tries again.
+async fn retention_tick(pool: &sqlx::PgPool) {
+    if let Err(e) = run_retention_cleanup(pool).await {
+        tracing::error!(error = %e, "retention cleanup failed");
     }
 }
 
@@ -278,14 +283,20 @@ async fn run_session_cleanup_ticks(
             () = shutdown_token.cancelled() => return,
             _ = interval.tick() => {}
         }
-        match db::delete_expired_sessions(&state.pool).await {
-            Ok(count) if count > 0 => {
-                tracing::debug!(count, "deleted expired sessions");
-            }
-            Ok(_) => {}
-            Err(e) => {
-                tracing::warn!(error = %e, "session cleanup failed");
-            }
+        session_cleanup_tick(&state.pool).await;
+    }
+}
+
+/// Deletes the sessions that have expired; a failure is logged and the next
+/// tick tries again.
+async fn session_cleanup_tick(pool: &sqlx::PgPool) {
+    match db::delete_expired_sessions(pool).await {
+        Ok(count) if count > 0 => {
+            tracing::debug!(count, "deleted expired sessions");
+        }
+        Ok(_) => {}
+        Err(e) => {
+            tracing::warn!(error = %e, "session cleanup failed");
         }
     }
 }
@@ -2331,6 +2342,43 @@ mod tests {
     /// `biased`, `tokio::select!` would break that tie randomly instead of
     /// deterministically preferring shutdown. `run()` returns without ever
     /// touching the DB, so a lazily-connected, never-reachable pool is fine here.
+    /// A retention pass or session cleanup that cannot reach the database
+    /// logs the failure and returns, so the loop carries on with the next tick.
+    #[tokio::test]
+    async fn a_cleanup_tick_that_cannot_reach_the_database_only_logs() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_secs(2))
+            .connect_lazy("postgres://localhost:1/nonexistent_test_db")
+            .unwrap();
+
+        retention_tick(&pool).await;
+        session_cleanup_tick(&pool).await;
+
+        assert!(pool.acquire().await.is_err());
+    }
+
+    /// Session cleanup deletes expired sessions and keeps the others.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn session_cleanup_tick_deletes_only_expired_sessions(pool: sqlx::PgPool) {
+        let user = db::insert_user(&pool, "session-cleanup-user", "hash")
+            .await
+            .unwrap();
+        let expired = Timestamp::now().checked_sub(shared::time::days(1)).unwrap();
+        let valid = Timestamp::now().checked_add(shared::time::days(1)).unwrap();
+        db::insert_session(&pool, "expired-session", user.id, expired, false, false)
+            .await
+            .unwrap();
+        db::insert_session(&pool, "valid-session", user.id, valid, false, false)
+            .await
+            .unwrap();
+
+        session_cleanup_tick(&pool).await;
+
+        assert!(db::get_session(&pool, "expired-session").await.is_err());
+        assert!(db::get_session(&pool, "valid-session").await.is_ok());
+    }
+
     #[tokio::test]
     async fn run_returns_promptly_when_shutdown_token_is_cancelled() {
         let _guard = scheduler_env_lock().await;

@@ -129,10 +129,11 @@ mod tests {
         let sender = std::sync::Mutex::new(Some(sender));
         let supervisor = supervise("test loop", CancellationToken::new(), move || {
             let sender = sender.lock().unwrap().take();
-            async move {
-                let _held_until_aborted = sender;
-                std::future::pending::<()>().await;
-            }
+            // Never ready, and holds the sender until the loop is aborted.
+            std::future::poll_fn(move |_| {
+                let _held_until_aborted = &sender;
+                std::task::Poll::<()>::Pending
+            })
         });
 
         let mut supervisor = Box::pin(supervisor);

@@ -3062,6 +3062,14 @@ pub struct DeployStatusResponse {
 
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
 #[ts(export)]
+/// Response containing fetch service unit.
+pub struct FetchServiceUnitResponse {
+    /// File content.
+    pub content: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
+#[ts(export)]
 /// Response containing dry run.
 pub struct DryRunResponse {
     /// List of files.

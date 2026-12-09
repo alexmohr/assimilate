@@ -31,6 +31,8 @@ Only an admin may create or change a quota, because its action can stop a reposi
 | **Critical threshold** | — | Deduplicated size at which the critical action fires |
 | **Critical action** | `notify_only` | Action taken when the critical threshold is reached |
 
+A threshold can't be negative, and the warning threshold can't be higher than the critical one when both are set. Saving a quota that breaks either rule fails with an error naming the threshold, and the quota keeps its previous settings.
+
 ## Actions
 
 | Action | Behaviour |

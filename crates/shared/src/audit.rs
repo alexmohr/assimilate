@@ -15,7 +15,7 @@ mod quota;
 
 pub use console::BorgConsoleSubcommand;
 pub use grants::{RepoPermission, RolePermission};
-pub use quota::QuotaLimits;
+pub use quota::{InvalidQuotaLimits, QuotaLimits, QuotaThreshold};
 
 use crate::{
     notifications::{ChannelType, EventType},

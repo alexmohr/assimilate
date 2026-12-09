@@ -7,7 +7,7 @@ use axum::{
 };
 use serde::Deserialize;
 use shared::{
-    audit::{AuditEvent, QuotaLimits},
+    audit::{AuditEvent, InvalidQuotaLimits, QuotaLimits},
     responses::RepoQuotaResponse,
     types::QuotaAction,
 };
@@ -64,6 +64,12 @@ impl From<UpsertQuotaRequest> for QuotaLimits {
     }
 }
 
+impl From<InvalidQuotaLimits> for ApiError {
+    fn from(error: InvalidQuotaLimits) -> Self {
+        Self::BadRequest(error.to_string())
+    }
+}
+
 /// Reading a quota's configuration is for those who read every repository: an
 /// admin and a holder of **View All Repos**.
 async fn require_operator_or_admin(state: &AppState, auth: &AuthUser) -> Result<(), ApiError> {
@@ -117,6 +123,7 @@ pub async fn get_quota(
     request_body = UpsertQuotaRequest,
     responses(
         (status = 200, description = "Quota configuration", body = RepoQuotaResponse),
+        (status = 400, description = "Invalid thresholds"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
     )
@@ -129,8 +136,9 @@ pub async fn get_quota(
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::Forbidden`] if the caller is not an admin, or an error
-/// if the underlying operation fails.
+/// Returns [`ApiError::Forbidden`] if the caller is not an admin,
+/// [`ApiError::BadRequest`] if a threshold is negative or the warning threshold
+/// exceeds the critical one, or an error if the underlying operation fails.
 pub async fn upsert_quota(
     State(state): State<AppState>,
     RequireAdmin(admin): RequireAdmin,
@@ -138,7 +146,7 @@ pub async fn upsert_quota(
     Path(repo_id): Path<i64>,
     ApiJson(req): ApiJson<UpsertQuotaRequest>,
 ) -> Result<Json<RepoQuotaResponse>, ApiError> {
-    let limits = QuotaLimits::from(req);
+    let limits = QuotaLimits::from(req).validate()?;
     let quota: RepoQuotaResponse = db::quota::upsert_quota(
         &state.pool,
         repo_id,

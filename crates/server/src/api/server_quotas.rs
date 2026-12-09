@@ -118,6 +118,7 @@ pub async fn list_server_quotas(
     request_body = UpsertServerQuotaRequest,
     responses(
         (status = 200, description = "Server quota configuration", body = ServerQuotaResponse),
+        (status = 400, description = "Invalid thresholds"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
     )
@@ -128,6 +129,8 @@ pub async fn list_server_quotas(
 /// # Errors
 ///
 /// Returns an error if:
+/// - [`ApiError::BadRequest`]: a threshold is negative, or the warning
+///   threshold exceeds the critical one
 /// - [`ApiError::Database`]: the database query fails
 /// - [`ApiError::NotFound`]: the requested resource does not exist
 pub async fn upsert_server_quota(
@@ -137,7 +140,7 @@ pub async fn upsert_server_quota(
     Path(ssh_host): Path<String>,
     ApiJson(req): ApiJson<UpsertServerQuotaRequest>,
 ) -> Result<Json<ServerQuotaResponse>, ApiError> {
-    let limits = QuotaLimits::from(req);
+    let limits = QuotaLimits::from(req).validate()?;
     db::server_quota::upsert_server_quota(
         &state.pool,
         &ssh_host,

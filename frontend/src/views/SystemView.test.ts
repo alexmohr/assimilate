@@ -591,6 +591,27 @@ describe('SystemView', () => {
     expect(wrapper.findAll('.accordion-head').map((h) => h.text())).not.toContain('Deployment')
   })
 
+  it('bounds each retention input to what the server accepts', async () => {
+    setupSuccessMocks()
+    const wrapper = await mountAll()
+
+    for (const key of [
+      'report_retention_days',
+      'failed_report_retention_days',
+      'system_event_retention_days',
+      'notification_delivery_retention_days',
+      'run_event_retention_days',
+    ]) {
+      const input = wrapper.find<HTMLInputElement>(`#settings-${key}`)
+      expect(input.attributes('min'), key).toBe('0')
+      expect(input.attributes('max'), key).toBe('36500')
+    }
+    expect(
+      wrapper.find<HTMLInputElement>('#settings-archive_index_retention_days').attributes('max'),
+    ).toBe('4294967295')
+    expect(wrapper.text()).toContain('At most 36500 days (100 years)')
+  })
+
   it('bounds the borg timeout input to a week', async () => {
     setupSuccessMocks()
     const wrapper = await mountAll()

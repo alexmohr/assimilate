@@ -12622,6 +12622,71 @@ async fn test_archive_index_retention_setting_rejects_values_beyond_u32() {
     );
 }
 
+/// Every capped retention setting refuses a value beyond a hundred years with
+/// a `400` naming the field, and stores nothing; the cap itself is accepted.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_update_settings_rejects_retention_beyond_the_cap() {
+    let (pool, mut app) = authed_test_app().await;
+    let keys = [
+        "retention_days",
+        "report_retention_days",
+        "failed_report_retention_days",
+        "system_event_retention_days",
+        "notification_delivery_retention_days",
+        "run_event_retention_days",
+    ];
+
+    for key in keys {
+        for oversized in [36_501, 999_999_999_999, i64::MAX] {
+            let mut body = json!({ "retention_days": 7, "report_retention_days": 5 });
+            body.as_object_mut()
+                .unwrap()
+                .insert(key.to_owned(), json!(oversized));
+            let resp = oneshot(
+                &mut app,
+                json_request("PUT", "/api/system/settings", Some(body.clone())),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{body}");
+            let error = body_json(resp).await;
+            assert_eq!(
+                error.get("error").and_then(serde_json::Value::as_str),
+                Some(format!("{key} must be at most 36500 days").as_str()),
+                "{body}"
+            );
+            let stored = futures_util::future::join_all(
+                keys.map(|stored_key| server::db::get_setting(&pool, stored_key)),
+            )
+            .await
+            .into_iter()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>();
+            assert_eq!(
+                stored,
+                [Some("7".to_owned()), None, None, None, None, None],
+                "nothing is stored for {body}"
+            );
+        }
+    }
+
+    let body: serde_json::Map<_, _> = keys
+        .into_iter()
+        .map(|key| (key.to_owned(), json!(36_500)))
+        .collect();
+    let body = serde_json::Value::Object(body);
+    let resp = oneshot(
+        &mut app,
+        json_request("PUT", "/api/system/settings", Some(body)),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let saved = body_json(resp).await;
+    for key in keys {
+        assert_eq!(saved.get(key).unwrap(), 36_500, "{key}");
+    }
+}
+
 /// Browses `archive` at `path` and returns the reported index status and the
 /// listed paths.
 #[cfg(test)]

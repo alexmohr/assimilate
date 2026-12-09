@@ -109,9 +109,96 @@ impl BorgQueryTimeout {
     }
 }
 
+/// A `*_retention_days` setting as the API accepts it: `0` keeps the records
+/// forever, anything else is a whole number of days up to
+/// [`RetentionDays::MAX_DAYS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetentionDays(i64);
+
+/// Why a requested retention was rejected, naming the setting.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidRetentionDays {
+    /// Below zero.
+    #[error("{0} must be non-negative")]
+    Negative(&'static str),
+    /// Longer than [`RetentionDays::MAX_DAYS`].
+    #[error("{0} must be at most {max} days", max = RetentionDays::MAX_DAYS)]
+    TooLong(&'static str),
+}
+
+impl From<InvalidRetentionDays> for ApiError {
+    fn from(e: InvalidRetentionDays) -> Self {
+        Self::BadRequest(e.to_string())
+    }
+}
+
+impl RetentionDays {
+    /// A hundred years: longer than anyone keeps a backup report, and far
+    /// enough below the representable range that the cutoff "now minus this
+    /// many days" always exists.
+    pub const MAX_DAYS: i64 = 36_500;
+
+    /// Checks a requested retention for the setting `key`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidRetentionDays`] when `days` is negative or above
+    /// [`Self::MAX_DAYS`].
+    pub fn parse(key: &'static str, days: i64) -> Result<Self, InvalidRetentionDays> {
+        match days {
+            d if d < 0 => Err(InvalidRetentionDays::Negative(key)),
+            d if d > Self::MAX_DAYS => Err(InvalidRetentionDays::TooLong(key)),
+            d => Ok(Self(d)),
+        }
+    }
+}
+
+impl std::fmt::Display for RetentionDays {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retention_days_accepts_zero_through_the_maximum() {
+        for days in [0, 1, RetentionDays::MAX_DAYS] {
+            assert_eq!(
+                RetentionDays::parse("report_retention_days", days)
+                    .unwrap()
+                    .to_string(),
+                days.to_string()
+            );
+        }
+    }
+
+    #[test]
+    fn retention_days_rejects_negative_and_oversized_values_by_name() {
+        assert_eq!(
+            RetentionDays::parse("report_retention_days", -1),
+            Err(InvalidRetentionDays::Negative("report_retention_days"))
+        );
+        for days in [RetentionDays::MAX_DAYS + 1, 999_999_999_999, i64::MAX] {
+            assert_eq!(
+                RetentionDays::parse("retention_days", days),
+                Err(InvalidRetentionDays::TooLong("retention_days"))
+            );
+        }
+        let message = ApiError::from(InvalidRetentionDays::TooLong("retention_days")).to_string();
+        assert!(
+            message.contains("retention_days must be at most 36500 days"),
+            "{message}"
+        );
+        let message =
+            ApiError::from(InvalidRetentionDays::Negative("run_event_retention_days")).to_string();
+        assert!(
+            message.contains("run_event_retention_days must be non-negative"),
+            "{message}"
+        );
+    }
 
     #[test]
     fn rejects_zero() {

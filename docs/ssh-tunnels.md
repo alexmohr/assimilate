@@ -69,13 +69,11 @@ AllowTcpForwarding yes
 
 ### SSH key authorization
 
-The server uses its Ed25519 key pair (the same key shown under **System** in the admin UI and used for [SSH Agent Forwarding](ssh-agent-forwarding.md)). Add the server's public key to `~/.ssh/authorized_keys` on the agent machine:
+The server opens tunnels with its admin key (`id_ed25519_admin`), the **Admin key** shown under **System** in the admin UI, not the repository key the agents borrow through [SSH Agent Forwarding](ssh-agent-forwarding.md) (see [Which keys the relay offers](ssh-agent-forwarding.md#which-keys-the-relay-offers)). Install it on the agent machine with **Deploy SSH key** on the agent's page, or add the **Admin key** to `~/.ssh/authorized_keys` there yourself:
 
 ```bash
-# On the server, print the public key:
-ssh-add -L
-
-# Add the output to ~/.ssh/authorized_keys on the agent machine.
+# On the agent machine:
+echo "<Admin key from the System page>" >> ~/.ssh/authorized_keys
 ```
 
 ## Tunnel Lifecycle

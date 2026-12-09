@@ -119,12 +119,12 @@ pub(crate) async fn connect_or_password(
 
 #[cfg(test)]
 mod tests {
-    use super::{AdminLogin, connect};
+    use super::{AdminLogin, connect, connect_or_password};
     use crate::ssh::{
-        DeployKeyRequest, ReadFileParams, SshError, SystemctlAction,
+        DeployKeyRequest, SshError, SystemctlAction,
         append_only_tests::{Fixture, HostOptions},
         authorized_keys::{self, Restriction},
-        deploy_admin_key, keys, read_remote_file, set_systemd_service, shutdown_agent_host,
+        deploy_admin_key, keys, read_existing_unit, set_systemd_service, shutdown_agent_host,
         shutdown_host,
     };
 
@@ -231,26 +231,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_file_on_an_agent_host_is_read_with_the_admin_key() {
+    async fn the_agent_unit_on_an_agent_host_is_read_with_the_admin_key() {
         let host = admin_only_host().await;
 
         let content = host
-            .scoped(read_remote_file(&ReadFileParams {
-                host: "127.0.0.1",
-                user: "borg",
-                port: host.port,
-                password: None,
-                path: "/etc/systemd/system/assimilate-agent.service",
-            }))
-            .await
-            .unwrap();
+            .scoped(async {
+                let session = connect_or_password("127.0.0.1", "borg", host.port, None).await?;
+                read_existing_unit(&session, None).await
+            })
+            .await;
 
-        // The stand-in host answers every command with no output.
-        assert_eq!(content.as_deref(), Some(""));
-        let commands = host.commands();
+        // The stand-in host answers every command with success and no output:
+        // the unit is there but empty, which is no unit to keep.
         assert!(
-            matches!(commands.as_slice(), [cat] if cat.contains("cat ")
-                && cat.contains("/etc/systemd/system/assimilate-agent.service")),
+            matches!(&content, Err(SshError::Exec(message)) if message.contains("is empty")),
+            "{content:?}"
+        );
+        let commands = host.commands();
+        let unit = "/etc/systemd/system/assimilate-agent.service";
+        assert!(
+            matches!(commands.as_slice(), [test, cat]
+                if test.contains("test -e ") && test.contains(unit)
+                    && cat.contains("cat ") && cat.contains(unit)),
             "{commands:?}"
         );
     }

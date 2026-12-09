@@ -278,13 +278,23 @@ printf '%s\n' \
         limit: Option<usize>,
         offset: Option<usize>,
     ) -> DiffResponse {
+        diff_with_borg(pool, FAKE_BORG, limit, offset).await
+    }
+
+    /// Diffs `monday` against `tuesday` of a repository whose borg is `script`.
+    async fn diff_with_borg(
+        pool: PgPool,
+        script: &str,
+        limit: Option<usize>,
+        offset: Option<usize>,
+    ) -> DiffResponse {
         let state = build_test_state(pool, b"archive-diff-test-key");
         let repo_id = insert_test_repo(&state, "nightly").await;
         let viewer = insert_auth_user(&state.pool, "archive-diff-viewer").await;
         grant_repo_view(&state.pool, viewer.user_id, repo_id).await;
 
         let _gate = crate::borg::acquire_test_binary_gate().await;
-        let (_borg_dir, _guard) = install_fake_borg(FAKE_BORG).await;
+        let (_borg_dir, _guard) = install_fake_borg(script).await;
         let Json(response) = diff_archives(
             State(state),
             viewer,
@@ -311,6 +321,25 @@ printf '%s\n' \
         assert_eq!(response.modified, ["etc/hosts"]);
         assert_eq!(response.total_changes, 3);
         assert_eq!((response.limit, response.offset), (100, 0));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires DATABASE_URL"]
+    async fn borg_diff_does_not_see_the_servers_environment(pool: PgPool) {
+        assert!(
+            std::env::var("DATABASE_URL").is_ok(),
+            "the server's own DATABASE_URL is set while this test runs"
+        );
+        let response = diff_with_borg(
+            pool,
+            "#!/bin/sh\nprintf '{\"path\": \"db=%s pass=%s\", \"changes\": [{\"type\": \
+             \"added\"}]}\\n' \"${DATABASE_URL:-unset}\" \"${BORG_PASSPHRASE:-unset}\"\n",
+            None,
+            None,
+        )
+        .await;
+
+        assert_eq!(response.added, ["db=unset pass=secret"]);
     }
 
     #[sqlx::test(migrations = "./migrations")]

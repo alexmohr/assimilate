@@ -9,7 +9,7 @@ use std::{
 };
 
 use shared::{
-    borg::{BorgStatus, GracefulChild, log_run_result, run_command},
+    borg::{BorgStatus, GracefulChild, ParentEnv, log_run_result, run_command},
     task_registry::TaskRegistry,
 };
 use tokio::{
@@ -191,7 +191,15 @@ impl Borg {
         let cmd = shared::borg::command(&self.binary, args, &env, None);
         #[cfg(target_os = "linux")]
         let cmd = self.namespaced(cmd);
-        shared::borg::run_prepared(cmd, &self.binary, args, &env, &self.task_registry).await
+        shared::borg::run_prepared(
+            cmd,
+            &self.binary,
+            args,
+            &env,
+            ParentEnv::Inherited,
+            &self.task_registry,
+        )
+        .await
     }
 
     /// Like [`Self::run`] but streams stderr lines to `log_tx` as they are emitted.
@@ -280,7 +288,13 @@ impl Borg {
         let cmd = shared::borg::command(&self.binary, args, &env, None);
         #[cfg(target_os = "linux")]
         let cmd = self.namespaced(cmd);
-        shared::borg::spawn_guarded(cmd, &self.binary, &env, &self.task_registry)
+        shared::borg::spawn_guarded(
+            cmd,
+            &self.binary,
+            &env,
+            ParentEnv::Inherited,
+            &self.task_registry,
+        )
     }
 
     /// `cmd`, set to enter the mount namespace set with `in_namespace` if

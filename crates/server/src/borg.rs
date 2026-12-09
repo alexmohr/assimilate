@@ -11,11 +11,9 @@ use std::{
 };
 
 use shared::{
-    borg::{self, GracefulChild},
+    borg::{self, GracefulChild, ParentEnv},
     task_registry::TaskRegistry,
-    types::BORG_REPO_ENV_KEY,
 };
-use tokio::process::Command;
 
 #[cfg(test)]
 static TEST_BINARY_OVERRIDE: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
@@ -44,6 +42,11 @@ pub(crate) async fn acquire_test_binary_gate() -> tokio::sync::MutexGuard<'stati
 }
 
 /// Wrapper around the borg binary that provides structured logging for every invocation.
+///
+/// Every borg it starts gets a cleared environment: the variables its caller
+/// passes plus the few of the server's own listed in [`INHERITED_ENV`], never
+/// the server's secrets (`ASSIMILATE_SECRET_KEY`, `DATABASE_URL`, ...). A
+/// `borg break-lock` after a forced kill runs with the same environment.
 pub struct Borg {
     binary: PathBuf,
     /// Where a [`GracefulChild`]'s SIGKILL-escalation reaper task registers itself.
@@ -96,6 +99,7 @@ impl Borg {
     ///
     /// Uses [`GracefulChild`] internally so the process is killed gracefully (SIGTERM first,
     /// then SIGKILL + break-lock) if the caller's future is dropped (e.g. a timeout fires).
+    /// Borg gets `env` and [`INHERITED_ENV`] only.
     ///
     /// # Errors
     ///
@@ -105,27 +109,17 @@ impl Borg {
         args: &[A],
         env: &HashMap<String, String>,
     ) -> std::io::Result<std::process::Output> {
-        borg::run_command(&self.binary, args, &env_vec(env), None, &self.task_registry).await
-    }
-
-    /// Like [`Self::run`], but borg starts with an empty environment: it gets
-    /// `env` and the few variables of the server's own environment listed in
-    /// [`INHERITED_ENV`], never the server's secrets (`ASSIMILATE_SECRET_KEY`,
-    /// `DATABASE_URL`, ...). For commands whose arguments come from a user.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the underlying process or I/O operation fails.
-    pub async fn run_isolated<A: AsRef<OsStr>>(
-        &self,
-        args: &[A],
-        env: &HashMap<String, String>,
-    ) -> std::io::Result<std::process::Output> {
         let env = isolated_env(env);
-        let mut cmd = borg::command(&self.binary, args, &[], None);
-        cmd.env_clear()
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-        borg::run_prepared(cmd, &self.binary, args, &env, &self.task_registry).await
+        let cmd = borg::command(&self.binary, args, &env, None);
+        borg::run_prepared(
+            cmd,
+            &self.binary,
+            args,
+            &env,
+            ParentEnv::Cleared,
+            &self.task_registry,
+        )
+        .await
     }
 
     /// Build a full argument list by joining `flags` with `positional` args using a `--`
@@ -176,41 +170,33 @@ impl Borg {
         env: &HashMap<String, String>,
         with_stdin: bool,
     ) -> std::io::Result<GracefulChild> {
-        let subcommand = args.first().map_or_else(
-            || "<none>".to_owned(),
-            |a| a.as_ref().to_string_lossy().into_owned(),
-        );
-        tracing::info!(subcommand, "borg: spawning");
+        tracing::info!(subcommand = borg::subcommand_of(args), "borg: spawning");
 
-        let mut cmd = Command::new(&self.binary);
-        cmd.args(args)
-            .envs(env)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        let env = isolated_env(env);
+        let mut cmd = borg::command(&self.binary, args, &env, None);
         if with_stdin {
             cmd.stdin(Stdio::piped());
         }
-        cmd.kill_on_drop(false);
-        shared::console::isolate(&mut cmd);
-        let child = cmd.spawn()?;
-
-        let repo = env.get(BORG_REPO_ENV_KEY).cloned();
-        Ok(GracefulChild::new(
-            child,
-            self.binary.clone(),
-            repo,
-            env_vec(env),
-            self.task_registry.clone(),
-        ))
+        borg::spawn_guarded(
+            cmd,
+            &self.binary,
+            &env,
+            ParentEnv::Cleared,
+            &self.task_registry,
+        )
     }
 }
 
-/// The variables of the server's own environment [`Borg::run_isolated`] passes
-/// on: where programs and the user's home are, where borg keeps its cache,
+/// The variables of the server's own environment every borg the server starts
+/// gets: where programs and the user's home are, where borg keeps its cache,
 /// config, keys and security files, the temporary directory and the locale.
-/// `ssh` needs `HOME` and `PATH` too. None of them carries a secret; the
+/// `ssh` needs `HOME` and `PATH` too, and finds its own configuration and
+/// `known_hosts` under `HOME`. None of them carries a secret; the
 /// repository's passphrase, SSH command and agent socket come from the
-/// caller's own environment instead.
+/// caller's own environment instead. Everything else the server was started
+/// with, such as proxy settings or other `BORG_*` variables, stays with the
+/// server: borg reaches repositories over SSH only, and a repository setting
+/// borg needs is passed by the call that needs it.
 const INHERITED_ENV: &[&str] = &[
     "PATH",
     "HOME",
@@ -230,9 +216,26 @@ const INHERITED_ENV: &[&str] = &[
     "BORG_CONFIG_DIR",
     "BORG_KEYS_DIR",
     "BORG_SECURITY_DIR",
+    // Windows, where the desktop app runs the server: programs there do not
+    // start without the system directories, and borg and ssh find the
+    // user's profile, application data and temporary directory through these.
+    "SystemRoot",
+    "windir",
+    "SystemDrive",
+    "ComSpec",
+    "PATHEXT",
+    "TEMP",
+    "TMP",
+    "USERNAME",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "ProgramData",
 ];
 
-/// The whole environment of a borg child started by [`Borg::run_isolated`]:
+/// The whole environment of a borg child the server starts:
 /// the inherited variables that are set, then `env`, which wins where both
 /// name a variable.
 fn isolated_env(env: &HashMap<String, String>) -> Vec<(String, String)> {
@@ -355,8 +358,15 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hello");
     }
 
-    #[tokio::test]
-    async fn run_isolated_passes_only_the_given_and_inherited_variables() {
+    /// Points borg at `env`, which prints its environment, and starts it with
+    /// `start` while the server's own environment holds a secret and a `BORG_*`
+    /// variable [`INHERITED_ENV`] does not list. Asserts borg saw only the
+    /// variables it was given and the inherited ones.
+    async fn assert_borg_sees_only_its_own_variables<F, Fut>(start: F)
+    where
+        F: FnOnce(Borg, HashMap<String, String>) -> Fut,
+        Fut: std::future::Future<Output = std::process::Output>,
+    {
         let _gate = acquire_test_binary_gate().await;
         let _guard = override_binary_for_tests(PathBuf::from("env"));
         // SAFETY: serialized by TEST_BINARY_GATE above.
@@ -370,13 +380,12 @@ mod tests {
             ("BORG_CACHE_DIR".to_owned(), "/given/cache".to_owned()),
         ]);
 
-        let output = Borg::new().run_isolated(&[] as &[&str], &env).await;
+        let output = start(Borg::new(), env.clone()).await;
         // SAFETY: serialized by TEST_BINARY_GATE above.
         unsafe {
             std::env::remove_var("ASSIMILATE_ISOLATION_TEST_SECRET");
             std::env::remove_var("BORG_ISOLATION_TEST_UNLISTED");
         }
-        let output = output.unwrap();
         assert!(output.status.success());
         let mut seen: Vec<String> = String::from_utf8_lossy(&output.stdout)
             .lines()
@@ -399,6 +408,33 @@ mod tests {
         assert!(stdout.contains("BORG_CACHE_DIR=/given/cache\n"), "{stdout}");
         assert!(!stdout.contains("server-secret"), "{stdout}");
         assert!(!stdout.contains("/server/secret"), "{stdout}");
+    }
+
+    #[tokio::test]
+    async fn run_passes_only_the_given_and_inherited_variables() {
+        assert_borg_sees_only_its_own_variables(|borg, env| async move {
+            borg.run(&[] as &[&str], &env).await.unwrap()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn spawn_passes_only_the_given_and_inherited_variables() {
+        assert_borg_sees_only_its_own_variables(|borg, env| async move {
+            let mut child = borg.spawn(&[] as &[&str], &env).unwrap();
+            child.wait_with_output().await.unwrap()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn spawn_with_stdin_passes_only_the_given_and_inherited_variables() {
+        assert_borg_sees_only_its_own_variables(|borg, env| async move {
+            let mut child = borg.spawn_with_stdin(&[] as &[&str], &env).unwrap();
+            drop(child.take_stdin());
+            child.wait_with_output().await.unwrap()
+        })
+        .await;
     }
 
     #[test]

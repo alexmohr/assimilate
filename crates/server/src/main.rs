@@ -270,7 +270,7 @@ async fn main() -> Result<(), StartupError> {
     sqlx::migrate!("./migrations").run(&pool).await?;
 
     bootstrap_admin(&pool).await?;
-    load_append_only_logins(&pool).await?;
+    prepare_ssh(&pool).await?;
 
     let encryption_key = shared::crypto::derive_key(secret_key.as_bytes())?;
     let channel_key = shared::agent_channel::ChannelPrivateKey::derive(secret_key.as_bytes())?;
@@ -1086,6 +1086,10 @@ fn system_and_audit_routes() -> Router<AppState> {
             post(api::system::ssh_regenerate_key),
         )
         .route(
+            "/api/system/ssh-regenerate-admin-key",
+            post(api::system::ssh_regenerate_admin_key),
+        )
+        .route(
             "/api/system/settings",
             get(api::system::get_settings).put(api::system::update_settings),
         )
@@ -1101,6 +1105,10 @@ fn system_and_audit_routes() -> Router<AppState> {
         .route("/api/system/reset", post(api::system::reset_system))
         .route("/api/ssh/test-connection", post(api::ssh::test_connection))
         .route("/api/ssh/deploy-key", post(api::ssh::deploy_key))
+        .route(
+            "/api/ssh/deploy-admin-key",
+            post(api::ssh::deploy_admin_key),
+        )
         .route("/api/ssh/list-dir", post(api::ssh::list_dir))
         .route("/api/ssh/mkdir", post(api::ssh::mkdir))
 }
@@ -1158,6 +1166,14 @@ fn stats_routes() -> Router<AppState> {
             "/api/runs/{run_id}/events",
             get(api::reports::list_run_events),
         )
+}
+
+/// Readies the server's SSH logins: which ones are append-only, and the admin
+/// key (see [`server::ssh::keys::prepare_admin_key`]).
+async fn prepare_ssh(pool: &PgPool) -> Result<(), StartupError> {
+    load_append_only_logins(pool).await?;
+    server::ssh::keys::prepare_admin_key().await;
+    Ok(())
 }
 
 /// Tells the SSH layer which logins are append-only, so everything it does on
@@ -1915,6 +1931,17 @@ mod tests {
             .import_error
     }
 
+    /// Resumes the interrupted imports and waits until every resumed import
+    /// has finished.
+    async fn resume_and_settle(pool: &PgPool) {
+        let state = test_app_state(pool.clone());
+        resume_interrupted_imports(state.clone()).await;
+        state
+            .background_task_tracker
+            .assert_idle(Duration::from_secs(5))
+            .await;
+    }
+
     /// Exercises `resume_interrupted_imports`/`resume_single_import` - the
     /// startup routine that resumes a repo left `importing = true` from before
     /// a server restart (e.g. after a crash). This was previously only ever
@@ -1930,13 +1957,7 @@ mod tests {
         let borg = FakeBorg::install(FAILING_BORG).await;
         let repo_id = insert_importing_repo(&pool, "resume-test-repo").await;
 
-        let state = test_app_state(pool.clone());
-        resume_interrupted_imports(state.clone()).await;
-
-        state
-            .background_task_tracker
-            .assert_idle(Duration::from_secs(5))
-            .await;
+        resume_and_settle(&pool).await;
 
         assert!(borg.ran().await);
         assert!(!is_importing(&pool, repo_id).await);
@@ -1954,12 +1975,7 @@ mod tests {
         let repo_id = insert_importing_repo(&pool, "held-for-passphrase-repo").await;
         db::hold_repo_for_passphrase(&pool, repo_id).await.unwrap();
 
-        let state = test_app_state(pool.clone());
-        resume_interrupted_imports(state.clone()).await;
-        state
-            .background_task_tracker
-            .assert_idle(Duration::from_secs(5))
-            .await;
+        resume_and_settle(&pool).await;
 
         assert!(!borg.ran().await);
         assert!(is_importing(&pool, repo_id).await);
@@ -1974,12 +1990,7 @@ mod tests {
         let borg = FakeBorg::install(EMPTY_REPO_BORG).await;
         let repo_id = insert_importing_repo(&pool, "resume-success-repo").await;
 
-        let state = test_app_state(pool.clone());
-        resume_interrupted_imports(state.clone()).await;
-        state
-            .background_task_tracker
-            .assert_idle(Duration::from_secs(5))
-            .await;
+        resume_and_settle(&pool).await;
 
         assert!(borg.ran().await);
         assert!(!is_importing(&pool, repo_id).await);

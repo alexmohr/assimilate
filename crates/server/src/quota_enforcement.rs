@@ -411,4 +411,21 @@ mod tests {
             "failed to list the schedules a quota action may reach"
         ));
     }
+    /// A schedule that cannot be disabled is logged, and its agents are not
+    /// sent a configuration that still assumes it was.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_schedule_that_cannot_be_disabled_is_logged(pool: PgPool) {
+        let (state, _repo_id, schedule_id) = setup_one_schedule(&pool).await;
+        pool.close().await;
+
+        let errors =
+            crate::test_support::warnings_while(disable_schedule_and_push(&state, schedule_id))
+                .await;
+
+        assert!(crate::test_support::logged(
+            &errors,
+            "failed to disable schedule for quota action"
+        ));
+    }
 }

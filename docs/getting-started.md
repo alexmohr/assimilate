@@ -273,7 +273,7 @@ A *repository* is a Borg backup repository, typically accessed over SSH.
 
 ### SSH key setup
 
-The server holds an Ed25519 key pair used to authenticate to borg repository hosts. Retrieve the public key from **System** in the admin UI, then add it to `~/.ssh/authorized_keys` on the repository host:
+The server holds an Ed25519 key pair used to authenticate to borg repository hosts. Retrieve the **Repository key** from **System** in the admin UI, then add it to `~/.ssh/authorized_keys` on the repository host. Do not use the **Admin key** shown beside it there: that one is for agent hosts.
 
 ```bash
 # On the repository host:

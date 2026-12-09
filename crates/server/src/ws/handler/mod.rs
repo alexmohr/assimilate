@@ -489,7 +489,7 @@ mod tests {
         time::Timestamp,
         types::{
             AcknowledgedFilter, AgentId, BackupReport, BackupStatus, QuotaAction, RepoId, ReportId,
-            RunEventTarget, RunEventType, ScheduleType, ScheduleWakeOverride,
+            RunEventTarget, RunEventType, ScheduleType,
         },
     };
     use sqlx::PgPool;
@@ -713,71 +713,24 @@ exit 0
         let agent = crate::db::insert_agent(&pool, "agent-1", None, "token-hash", None, None)
             .await
             .expect("insert agent");
-        let passphrase_encrypted = encrypt_passphrase(
-            "test-passphrase",
-            &derive_key(b"handler-test-secret-key").unwrap(),
-        )
-        .expect("encrypt passphrase");
-        let repo = crate::db::insert_repo(
+        let repo = insert_test_repo(
             &pool,
-            &crate::db::InsertRepoParams {
-                name: "handler-repo",
-                repo_path: "/backups/handler",
-                ssh_user: "backup",
-                ssh_host: "storage.local",
-                ssh_port: 22,
-                passphrase_encrypted: &passphrase_encrypted,
-                compression: "lz4",
-                encryption: "repokey",
-                owner_id: None,
-                sync_schedule: None,
-            },
+            "handler-repo",
+            "/backups/handler",
+            "backup",
+            "storage.local",
         )
-        .await
-        .expect("insert repo");
+        .await;
 
         // Link agent to repo via a schedule so the validate_agent_repo guard passes
-        let schedule = crate::db::insert_schedule(
+        let _schedule = add_schedule(
             &pool,
             repo.id,
-            &crate::db::ScheduleParams {
-                wake_override: ScheduleWakeOverride::HostDefault,
-                name: "test-schedule",
-                schedule_type: shared::types::ScheduleType::Backup,
-                cron_expression: "0 3 * * *",
-                enabled: true,
-                canary_enabled: false,
-                vm_snapshot_enabled: false,
-                database_backup_enabled: false,
-                fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-                lvm_snapshot_percent: 10,
-                files_mode: shared::types::ScheduleFilesMode::Host,
-                run_host_commands: true,
-                exclude_patterns_raw: "",
-                include_patterns_raw: "",
-                file_change_patterns_raw: "",
-                ignore_global_excludes: false,
-                keep_hourly: 24,
-                keep_daily: 7,
-                keep_weekly: 4,
-                keep_monthly: 6,
-                keep_yearly: 1,
-                compact_enabled: true,
-                rate_limit_kbps: None,
-                pre_backup_commands: &[],
-                post_backup_commands: &[],
-                hook_timeout_seconds: 60,
-                missed_backup_threshold: 3,
-                catch_up_min_lead_minutes: 120,
-                on_failure: shared::types::OnFailure::Stop,
-            },
-            None,
+            agent.id,
+            ScheduleType::Backup,
+            "test-schedule",
         )
-        .await
-        .expect("insert schedule");
-        crate::db::insert_schedule_targets(&pool, schedule.id, &[(agent.id, 0)])
-            .await
-            .expect("insert schedule target");
+        .await;
 
         let _gate = crate::borg::acquire_test_binary_gate().await;
         let borg_binary = write_fake_borg_binary().await;
@@ -814,24 +767,21 @@ exit 0
 
         handle_agent_message(&msg, &agent.hostname, agent.id, &state).await;
 
-        timeout(Duration::from_secs(5), async {
-            loop {
-                let archive_2 = crate::archive_index::get_index_status(&pool, repo.id, "archive-2")
-                    .await
-                    .expect("archive-2 status query");
-                if matches!(archive_2, Some(shared::types::IndexStatus::Done)) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .expect("timed out waiting for archive indexing");
-
+        // Indexing runs as a tracked background task: the post-backup task
+        // claims its guard before `handle_agent_message` returns, and the
+        // indexing job it spawns claims its own before that task ends. Once
+        // the tracker is idle the job has therefore finished, so one read of
+        // the status is enough. Polling instead made whether the loop's sleep
+        // ran depend on timing, which the coverage-diff check reports as lost
+        // coverage on unrelated PRs.
         state
             .background_task_tracker
             .assert_idle(Duration::from_secs(5))
             .await;
+        let archive_2 = crate::archive_index::get_index_status(&pool, repo.id, "archive-2")
+            .await
+            .expect("archive-2 status query");
+        assert_eq!(archive_2, Some(shared::types::IndexStatus::Done));
     }
 
     /// Create a test agent+repo+schedule triple linked via `schedule_targets`.
@@ -846,18 +796,225 @@ exit 0
         let agent = crate::db::insert_agent(pool, "test-handler-host", None, "hash", None, None)
             .await
             .expect("insert agent");
+        let repo = insert_test_repo(
+            pool,
+            "handler-test-repo",
+            "/backups/handler-test",
+            "user",
+            "host.local",
+        )
+        .await;
+        let schedule = add_schedule(
+            pool,
+            repo.id,
+            agent.id,
+            ScheduleType::Backup,
+            "test-schedule",
+        )
+        .await;
+        (agent, repo, schedule)
+    }
+
+    /// A schedule named `name` on `repo_id` that keeps going past a failed
+    /// target (`OnFailure::Continue`), targeting `flaky_id` then `broken_id`.
+    async fn add_two_target_schedule(
+        pool: &PgPool,
+        repo_id: i64,
+        name: &str,
+        flaky_id: i64,
+        broken_id: i64,
+    ) -> crate::db::ScheduleRow {
+        let schedule = crate::db::insert_schedule(
+            pool,
+            repo_id,
+            &crate::db::ScheduleParams {
+                on_failure: shared::types::OnFailure::Continue,
+                ..crate::db::ScheduleParams::for_test(name, "0 3 * * *")
+            },
+            None,
+        )
+        .await
+        .expect("insert schedule");
+        crate::db::insert_schedule_targets(pool, schedule.id, &[(flaky_id, 0), (broken_id, 1)])
+            .await
+            .expect("insert schedule targets");
+        schedule
+    }
+
+    /// An agent backing up to a repository whose own quota blocks backups past
+    /// 100 bytes (warning at 50), through one schedule.
+    async fn repo_quota_fixture(
+        pool: &PgPool,
+    ) -> (
+        crate::db::AgentRow,
+        crate::db::RepoRow,
+        crate::db::ScheduleRow,
+    ) {
+        let agent = crate::db::insert_agent(pool, "agent-1", None, "token-hash", None, None)
+            .await
+            .expect("insert agent");
+        let repo = insert_test_repo(
+            pool,
+            "quota-repo",
+            "/backups/quota",
+            "backup",
+            "storage.local",
+        )
+        .await;
+        let schedule = add_schedule(
+            pool,
+            repo.id,
+            agent.id,
+            ScheduleType::Backup,
+            "quota-schedule",
+        )
+        .await;
+        db::quota::upsert_quota(
+            pool,
+            repo.id,
+            Some(50),
+            Some(100),
+            QuotaAction::NotifyOnly,
+            QuotaAction::BlockBackups,
+            true,
+        )
+        .await
+        .expect("upsert quota");
+        (agent, repo, schedule)
+    }
+
+    /// An agent and two repositories on the same storage host, `shared.local`.
+    async fn shared_host_fixture(
+        pool: &PgPool,
+    ) -> (crate::db::AgentRow, crate::db::RepoRow, crate::db::RepoRow) {
+        let agent = crate::db::insert_agent(pool, "agent-1", None, "token-hash", None, None)
+            .await
+            .expect("insert agent");
+        let repo_a = insert_test_repo(
+            pool,
+            "shared-repo-a",
+            "/backups/shared-a",
+            "backup",
+            "shared.local",
+        )
+        .await;
+        let repo_b = insert_test_repo(
+            pool,
+            "shared-repo-b",
+            "/backups/shared-b",
+            "backup",
+            "shared.local",
+        )
+        .await;
+        (agent, repo_a, repo_b)
+    }
+
+    /// A quota on `shared.local` as a whole that blocks backups past 100 bytes
+    /// (warning at 50).
+    async fn upsert_shared_host_quota(pool: &PgPool) {
+        db::server_quota::upsert_server_quota(
+            pool,
+            "shared.local",
+            Some(50),
+            Some(100),
+            QuotaAction::NotifyOnly,
+            QuotaAction::BlockBackups,
+            true,
+        )
+        .await
+        .expect("upsert server quota");
+    }
+
+    /// Hands `agent`'s completion message `msg` to the handler and checks it
+    /// disabled the schedule `schedule_id`.
+    async fn assert_completion_disables_schedule(
+        pool: &PgPool,
+        agent: &crate::db::AgentRow,
+        msg: &str,
+        schedule_id: i64,
+    ) {
+        let state = build_test_state(pool.clone());
+        handle_agent_message(msg, &agent.hostname, agent.id, &state).await;
+
+        let updated = crate::db::get_schedule_by_id(pool, schedule_id)
+            .await
+            .expect("get schedule");
+        assert!(!updated.enabled);
+
+        state
+            .background_task_tracker
+            .assert_idle(Duration::from_secs(5))
+            .await;
+    }
+
+    /// Waits for the sync a finished run started, then checks it went both
+    /// ways (the archive borg lists imported, the pruned one dropped) and was
+    /// recorded. Returns the repository as the sync left it.
+    async fn assert_synced_both_ways(
+        pool: &PgPool,
+        state: &AppState,
+        repo_id: i64,
+    ) -> crate::db::RepoWithStatsRow {
+        state
+            .background_task_tracker
+            .assert_idle(Duration::from_secs(30))
+            .await;
+        assert_eq!(
+            known_archives(pool, repo_id).await,
+            vec!["archive-1".to_owned()],
+            "the sync must import the archive borg lists and drop the one it no longer does"
+        );
+        let repo_after = crate::db::get_repo_with_stats(pool, repo_id)
+            .await
+            .expect("load repo");
+        assert!(
+            repo_after.last_synced_at.is_some(),
+            "the sync must be recorded"
+        );
+        assert!(
+            !repo_after.importing,
+            "importing must be cleared afterwards"
+        );
+        repo_after
+    }
+
+    /// The security-violation events logged so far (out of the latest ten
+    /// system events).
+    async fn security_violations(pool: &PgPool) -> Vec<crate::db::SystemEventRow> {
+        crate::db::get_system_events(
+            pool,
+            10,
+            AcknowledgedFilter::All,
+            crate::db::SystemEventScope::default(),
+        )
+        .await
+        .expect("get system events")
+        .into_iter()
+        .filter(|e| e.event_type == SystemEventType::SecurityViolation)
+        .collect()
+    }
+
+    /// Inserts a repository named `name` at `repo_path` on `ssh_user@ssh_host`,
+    /// with the passphrase every handler test encrypts the same way.
+    async fn insert_test_repo(
+        pool: &PgPool,
+        name: &str,
+        repo_path: &str,
+        ssh_user: &str,
+        ssh_host: &str,
+    ) -> crate::db::RepoRow {
         let passphrase_encrypted = encrypt_passphrase(
             "test-passphrase",
             &derive_key(b"handler-test-secret-key").unwrap(),
         )
         .expect("encrypt passphrase");
-        let repo = crate::db::insert_repo(
+        crate::db::insert_repo(
             pool,
             &crate::db::InsertRepoParams {
-                name: "handler-test-repo",
-                repo_path: "/backups/handler-test",
-                ssh_user: "user",
-                ssh_host: "host.local",
+                name,
+                repo_path,
+                ssh_user,
+                ssh_host,
                 ssh_port: 22,
                 passphrase_encrypted: &passphrase_encrypted,
                 compression: "lz4",
@@ -867,16 +1024,7 @@ exit 0
             },
         )
         .await
-        .expect("insert repo");
-        let schedule = add_schedule(
-            pool,
-            repo.id,
-            agent.id,
-            shared::types::ScheduleType::Backup,
-            "test-schedule",
-        )
-        .await;
-        (agent, repo, schedule)
+        .expect("insert repo")
     }
 
     /// Adds a schedule of `schedule_type` named `name` for `repo_id`, with
@@ -892,35 +1040,8 @@ exit 0
             pool,
             repo_id,
             &crate::db::ScheduleParams {
-                wake_override: ScheduleWakeOverride::HostDefault,
-                name,
                 schedule_type,
-                cron_expression: "0 3 * * *",
-                enabled: true,
-                canary_enabled: false,
-                vm_snapshot_enabled: false,
-                database_backup_enabled: false,
-                fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-                lvm_snapshot_percent: 10,
-                files_mode: shared::types::ScheduleFilesMode::Host,
-                run_host_commands: true,
-                exclude_patterns_raw: "",
-                include_patterns_raw: "",
-                file_change_patterns_raw: "",
-                ignore_global_excludes: false,
-                keep_hourly: 24,
-                keep_daily: 7,
-                keep_weekly: 4,
-                keep_monthly: 6,
-                keep_yearly: 1,
-                compact_enabled: true,
-                rate_limit_kbps: None,
-                pre_backup_commands: &[],
-                post_backup_commands: &[],
-                hook_timeout_seconds: 60,
-                missed_backup_threshold: 3,
-                catch_up_min_lead_minutes: 120,
-                on_failure: shared::types::OnFailure::Stop,
+                ..crate::db::ScheduleParams::for_test(name, "0 3 * * *")
             },
             None,
         )
@@ -966,18 +1087,7 @@ exit 0
         );
 
         // A security_violation event was logged
-        let events = crate::db::get_system_events(
-            &pool,
-            10,
-            AcknowledgedFilter::All,
-            crate::db::SystemEventScope::default(),
-        )
-        .await
-        .expect("get system events");
-        let security_events: Vec<_> = events
-            .iter()
-            .filter(|e| e.event_type == SystemEventType::SecurityViolation)
-            .collect();
+        let security_events = security_violations(&pool).await;
         assert_eq!(security_events.len(), 1);
         assert!(
             security_events
@@ -1933,27 +2043,7 @@ exit 0
 
         let msg = backup_failed_message(agent.id, repo.id, Some(schedule.id), None);
         handle_agent_message(&msg, &agent.hostname, agent.id, &state).await;
-        state
-            .background_task_tracker
-            .assert_idle(Duration::from_secs(30))
-            .await;
-
-        assert_eq!(
-            known_archives(&pool, repo.id).await,
-            vec!["archive-1".to_owned()],
-            "the sync must import the archive borg lists and drop the one it no longer does"
-        );
-        let repo_after = crate::db::get_repo_with_stats(&pool, repo.id)
-            .await
-            .expect("load repo");
-        assert!(
-            repo_after.last_synced_at.is_some(),
-            "the sync must be recorded"
-        );
-        assert!(
-            !repo_after.importing,
-            "importing must be cleared afterwards"
-        );
+        let repo_after = assert_synced_both_ways(&pool, &state, repo.id).await;
         assert_eq!(repo_after.import_error, None);
     }
 
@@ -2133,20 +2223,7 @@ exit 0
         );
 
         drop(held);
-        state
-            .background_task_tracker
-            .assert_idle(Duration::from_secs(30))
-            .await;
-        assert_eq!(
-            known_archives(&pool, repo.id).await,
-            vec!["archive-1".to_owned()],
-            "the sync must import the archive borg lists and drop the one it no longer does"
-        );
-        let repo_after = crate::db::get_repo_with_stats(&pool, repo.id)
-            .await
-            .expect("load repo");
-        assert!(repo_after.last_synced_at.is_some());
-        assert!(!repo_after.importing);
+        assert_synced_both_ways(&pool, &state, repo.id).await;
         assert_eq!(
             state
                 .power_sessions
@@ -2178,18 +2255,7 @@ exit 0
         handle_agent_message(&msg, &rogue_agent.hostname, rogue_agent.id, &state).await;
 
         // Verify a security_violation was logged (BackupLog is guarded)
-        let events = crate::db::get_system_events(
-            &pool,
-            10,
-            AcknowledgedFilter::All,
-            crate::db::SystemEventScope::default(),
-        )
-        .await
-        .expect("get system events");
-        let security_events: Vec<_> = events
-            .iter()
-            .filter(|e| e.event_type == SystemEventType::SecurityViolation)
-            .collect();
+        let security_events = security_violations(&pool).await;
         assert_eq!(security_events.len(), 1);
     }
 
@@ -2211,18 +2277,7 @@ exit 0
 
         handle_agent_message(&msg, &rogue_agent.hostname, rogue_agent.id, &state).await;
 
-        let events = crate::db::get_system_events(
-            &pool,
-            10,
-            AcknowledgedFilter::All,
-            crate::db::SystemEventScope::default(),
-        )
-        .await
-        .expect("get system events");
-        let security_events: Vec<_> = events
-            .iter()
-            .filter(|e| e.event_type == SystemEventType::SecurityViolation)
-            .collect();
+        let security_events = security_violations(&pool).await;
         assert_eq!(security_events.len(), 1);
     }
 
@@ -2245,18 +2300,7 @@ exit 0
 
         handle_agent_message(&msg, &rogue_agent.hostname, rogue_agent.id, &state).await;
 
-        let events = crate::db::get_system_events(
-            &pool,
-            10,
-            AcknowledgedFilter::All,
-            crate::db::SystemEventScope::default(),
-        )
-        .await
-        .expect("get system events");
-        let security_events: Vec<_> = events
-            .iter()
-            .filter(|e| e.event_type == SystemEventType::SecurityViolation)
-            .collect();
+        let security_events = security_violations(&pool).await;
         assert_eq!(security_events.len(), 1);
     }
 
@@ -2476,30 +2520,16 @@ exit 0
         let agent = crate::db::insert_agent(pool, "agent-1", None, "token-hash", None, None)
             .await
             .expect("insert agent");
-        let passphrase_encrypted = encrypt_passphrase(
-            "test-passphrase",
-            &derive_key(b"handler-test-secret-key").unwrap(),
-        )
-        .expect("encrypt passphrase");
         // `storage.local` never answers from a test, which is exactly the
         // state this reports on.
-        let repo = crate::db::insert_repo(
+        let repo = insert_test_repo(
             pool,
-            &crate::db::InsertRepoParams {
-                name: "absent-repo",
-                repo_path: "/backups/absent",
-                ssh_user: "backup",
-                ssh_host: "storage.local",
-                ssh_port: 22,
-                passphrase_encrypted: &passphrase_encrypted,
-                compression: "lz4",
-                encryption: "repokey",
-                owner_id: None,
-                sync_schedule: None,
-            },
+            "absent-repo",
+            "/backups/absent",
+            "backup",
+            "storage.local",
         )
-        .await
-        .expect("insert repo");
+        .await;
         if intermittent {
             sqlx::query!(
                 "UPDATE machines SET intermittent = true WHERE id = (SELECT machine_id FROM \
@@ -2512,47 +2542,14 @@ exit 0
         }
         // The agent has to own this repository through a schedule, or the
         // report is rejected before any of this is reached.
-        let schedule = crate::db::insert_schedule(
+        let schedule = add_schedule(
             pool,
             repo.id,
-            &crate::db::ScheduleParams {
-                wake_override: ScheduleWakeOverride::HostDefault,
-                name: "absent-repo-schedule",
-                schedule_type: shared::types::ScheduleType::Backup,
-                cron_expression: "0 3 * * *",
-                enabled: true,
-                canary_enabled: false,
-                vm_snapshot_enabled: false,
-                database_backup_enabled: false,
-                fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-                lvm_snapshot_percent: 10,
-                files_mode: shared::types::ScheduleFilesMode::Host,
-                run_host_commands: true,
-                exclude_patterns_raw: "",
-                include_patterns_raw: "",
-                file_change_patterns_raw: "",
-                ignore_global_excludes: false,
-                keep_hourly: 24,
-                keep_daily: 7,
-                keep_weekly: 4,
-                keep_monthly: 6,
-                keep_yearly: 1,
-                compact_enabled: true,
-                rate_limit_kbps: None,
-                pre_backup_commands: &[],
-                post_backup_commands: &[],
-                hook_timeout_seconds: 60,
-                missed_backup_threshold: 3,
-                catch_up_min_lead_minutes: 120,
-                on_failure: shared::types::OnFailure::Stop,
-            },
-            None,
+            agent.id,
+            ScheduleType::Backup,
+            "absent-repo-schedule",
         )
-        .await
-        .expect("insert schedule");
-        crate::db::insert_schedule_targets(pool, schedule.id, &[(agent.id, 0)])
-            .await
-            .expect("insert schedule targets");
+        .await;
         (agent, repo, schedule)
     }
 
@@ -2985,97 +2982,10 @@ exit 0
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn backup_completed_disables_schedule_on_repo_quota_breach(pool: PgPool) {
-        let agent = crate::db::insert_agent(&pool, "agent-1", None, "token-hash", None, None)
-            .await
-            .expect("insert agent");
-        let passphrase_encrypted = encrypt_passphrase(
-            "test-passphrase",
-            &derive_key(b"handler-test-secret-key").unwrap(),
-        )
-        .expect("encrypt passphrase");
-        let repo = crate::db::insert_repo(
-            &pool,
-            &crate::db::InsertRepoParams {
-                name: "quota-repo",
-                repo_path: "/backups/quota",
-                ssh_user: "backup",
-                ssh_host: "storage.local",
-                ssh_port: 22,
-                passphrase_encrypted: &passphrase_encrypted,
-                compression: "lz4",
-                encryption: "repokey",
-                owner_id: None,
-                sync_schedule: None,
-            },
-        )
-        .await
-        .expect("insert repo");
-        let schedule = crate::db::insert_schedule(
-            &pool,
-            repo.id,
-            &crate::db::ScheduleParams {
-                wake_override: ScheduleWakeOverride::HostDefault,
-                name: "quota-schedule",
-                schedule_type: shared::types::ScheduleType::Backup,
-                cron_expression: "0 3 * * *",
-                enabled: true,
-                canary_enabled: false,
-                vm_snapshot_enabled: false,
-                database_backup_enabled: false,
-                fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-                lvm_snapshot_percent: 10,
-                files_mode: shared::types::ScheduleFilesMode::Host,
-                run_host_commands: true,
-                exclude_patterns_raw: "",
-                include_patterns_raw: "",
-                file_change_patterns_raw: "",
-                ignore_global_excludes: false,
-                keep_hourly: 24,
-                keep_daily: 7,
-                keep_weekly: 4,
-                keep_monthly: 6,
-                keep_yearly: 1,
-                compact_enabled: true,
-                rate_limit_kbps: None,
-                pre_backup_commands: &[],
-                post_backup_commands: &[],
-                hook_timeout_seconds: 60,
-                missed_backup_threshold: 3,
-                catch_up_min_lead_minutes: 120,
-                on_failure: shared::types::OnFailure::Stop,
-            },
-            None,
-        )
-        .await
-        .expect("insert schedule");
-        crate::db::insert_schedule_targets(&pool, schedule.id, &[(agent.id, 0)])
-            .await
-            .expect("insert schedule targets");
-        db::quota::upsert_quota(
-            &pool,
-            repo.id,
-            Some(50),
-            Some(100),
-            QuotaAction::NotifyOnly,
-            QuotaAction::BlockBackups,
-            true,
-        )
-        .await
-        .expect("upsert quota");
+        let (agent, repo, schedule) = repo_quota_fixture(&pool).await;
 
-        let state = build_test_state(pool.clone());
         let msg = backup_completed_message(agent.id, repo.id, 200);
-        handle_agent_message(&msg, &agent.hostname, agent.id, &state).await;
-
-        let updated = crate::db::get_schedule_by_id(&pool, schedule.id)
-            .await
-            .expect("get schedule");
-        assert!(!updated.enabled);
-
-        state
-            .background_task_tracker
-            .assert_idle(Duration::from_secs(5))
-            .await;
+        assert_completion_disables_schedule(&pool, &agent, &msg, schedule.id).await;
     }
 
     /// Regression test for the archive-level-vs-repo-wide size mixup: a backup that adds
@@ -3087,254 +2997,39 @@ exit 0
     async fn backup_completed_uses_repo_unique_csize_not_archive_delta_for_repo_quota(
         pool: PgPool,
     ) {
-        let agent = crate::db::insert_agent(&pool, "agent-1", None, "token-hash", None, None)
-            .await
-            .expect("insert agent");
-        let passphrase_encrypted = encrypt_passphrase(
-            "test-passphrase",
-            &derive_key(b"handler-test-secret-key").unwrap(),
-        )
-        .expect("encrypt passphrase");
-        let repo = crate::db::insert_repo(
-            &pool,
-            &crate::db::InsertRepoParams {
-                name: "quota-repo",
-                repo_path: "/backups/quota",
-                ssh_user: "backup",
-                ssh_host: "storage.local",
-                ssh_port: 22,
-                passphrase_encrypted: &passphrase_encrypted,
-                compression: "lz4",
-                encryption: "repokey",
-                owner_id: None,
-                sync_schedule: None,
-            },
-        )
-        .await
-        .expect("insert repo");
-        let schedule = crate::db::insert_schedule(
-            &pool,
-            repo.id,
-            &crate::db::ScheduleParams {
-                wake_override: ScheduleWakeOverride::HostDefault,
-                name: "quota-schedule",
-                schedule_type: shared::types::ScheduleType::Backup,
-                cron_expression: "0 3 * * *",
-                enabled: true,
-                canary_enabled: false,
-                vm_snapshot_enabled: false,
-                database_backup_enabled: false,
-                fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-                lvm_snapshot_percent: 10,
-                files_mode: shared::types::ScheduleFilesMode::Host,
-                run_host_commands: true,
-                exclude_patterns_raw: "",
-                include_patterns_raw: "",
-                file_change_patterns_raw: "",
-                ignore_global_excludes: false,
-                keep_hourly: 24,
-                keep_daily: 7,
-                keep_weekly: 4,
-                keep_monthly: 6,
-                keep_yearly: 1,
-                compact_enabled: true,
-                rate_limit_kbps: None,
-                pre_backup_commands: &[],
-                post_backup_commands: &[],
-                hook_timeout_seconds: 60,
-                missed_backup_threshold: 3,
-                catch_up_min_lead_minutes: 120,
-                on_failure: shared::types::OnFailure::Stop,
-            },
-            None,
-        )
-        .await
-        .expect("insert schedule");
-        crate::db::insert_schedule_targets(&pool, schedule.id, &[(agent.id, 0)])
-            .await
-            .expect("insert schedule targets");
-        db::quota::upsert_quota(
-            &pool,
-            repo.id,
-            Some(50),
-            Some(100),
-            QuotaAction::NotifyOnly,
-            QuotaAction::BlockBackups,
-            true,
-        )
-        .await
-        .expect("upsert quota");
+        let (agent, repo, schedule) = repo_quota_fixture(&pool).await;
 
-        let state = build_test_state(pool.clone());
         // This archive itself only added 5 bytes of new unique data (well under the
         // warn/critical thresholds), but the repo's actual current total is 150 bytes,
         // over the critical threshold of 100.
         let msg = backup_completed_message_with_repo_size(agent.id, repo.id, 5, 150);
-        handle_agent_message(&msg, &agent.hostname, agent.id, &state).await;
-
-        let updated = crate::db::get_schedule_by_id(&pool, schedule.id)
-            .await
-            .expect("get schedule");
-        assert!(!updated.enabled);
-
-        state
-            .background_task_tracker
-            .assert_idle(Duration::from_secs(5))
-            .await;
+        assert_completion_disables_schedule(&pool, &agent, &msg, schedule.id).await;
     }
 
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn backup_completed_disables_schedule_on_server_quota_breach(pool: PgPool) {
-        let agent = crate::db::insert_agent(&pool, "agent-1", None, "token-hash", None, None)
-            .await
-            .expect("insert agent");
-        let passphrase_encrypted = encrypt_passphrase(
-            "test-passphrase",
-            &derive_key(b"handler-test-secret-key").unwrap(),
-        )
-        .expect("encrypt passphrase");
-        let repo_a = crate::db::insert_repo(
-            &pool,
-            &crate::db::InsertRepoParams {
-                name: "shared-repo-a",
-                repo_path: "/backups/shared-a",
-                ssh_user: "backup",
-                ssh_host: "shared.local",
-                ssh_port: 22,
-                passphrase_encrypted: &passphrase_encrypted,
-                compression: "lz4",
-                encryption: "repokey",
-                owner_id: None,
-                sync_schedule: None,
-            },
-        )
-        .await
-        .expect("insert repo a");
-        let repo_b = crate::db::insert_repo(
-            &pool,
-            &crate::db::InsertRepoParams {
-                name: "shared-repo-b",
-                repo_path: "/backups/shared-b",
-                ssh_user: "backup",
-                ssh_host: "shared.local",
-                ssh_port: 22,
-                passphrase_encrypted: &passphrase_encrypted,
-                compression: "lz4",
-                encryption: "repokey",
-                owner_id: None,
-                sync_schedule: None,
-            },
-        )
-        .await
-        .expect("insert repo b");
-        let schedule_a = crate::db::insert_schedule(
+        let (agent, repo_a, repo_b) = shared_host_fixture(&pool).await;
+        let _schedule_a = add_schedule(
             &pool,
             repo_a.id,
-            &crate::db::ScheduleParams {
-                wake_override: ScheduleWakeOverride::HostDefault,
-                name: "shared-schedule-a",
-                schedule_type: shared::types::ScheduleType::Backup,
-                cron_expression: "0 3 * * *",
-                enabled: true,
-                canary_enabled: false,
-                vm_snapshot_enabled: false,
-                database_backup_enabled: false,
-                fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-                lvm_snapshot_percent: 10,
-                files_mode: shared::types::ScheduleFilesMode::Host,
-                run_host_commands: true,
-                exclude_patterns_raw: "",
-                include_patterns_raw: "",
-                file_change_patterns_raw: "",
-                ignore_global_excludes: false,
-                keep_hourly: 24,
-                keep_daily: 7,
-                keep_weekly: 4,
-                keep_monthly: 6,
-                keep_yearly: 1,
-                compact_enabled: true,
-                rate_limit_kbps: None,
-                pre_backup_commands: &[],
-                post_backup_commands: &[],
-                hook_timeout_seconds: 60,
-                missed_backup_threshold: 3,
-                catch_up_min_lead_minutes: 120,
-                on_failure: shared::types::OnFailure::Stop,
-            },
-            None,
+            agent.id,
+            ScheduleType::Backup,
+            "shared-schedule-a",
         )
-        .await
-        .expect("insert schedule a");
-        crate::db::insert_schedule_targets(&pool, schedule_a.id, &[(agent.id, 0)])
-            .await
-            .expect("insert schedule targets");
-        let schedule_b = crate::db::insert_schedule(
+        .await;
+        let schedule_b = add_schedule(
             &pool,
             repo_b.id,
-            &crate::db::ScheduleParams {
-                wake_override: ScheduleWakeOverride::HostDefault,
-                name: "shared-schedule-b",
-                schedule_type: shared::types::ScheduleType::Backup,
-                cron_expression: "0 3 * * *",
-                enabled: true,
-                canary_enabled: false,
-                vm_snapshot_enabled: false,
-                database_backup_enabled: false,
-                fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-                lvm_snapshot_percent: 10,
-                files_mode: shared::types::ScheduleFilesMode::Host,
-                run_host_commands: true,
-                exclude_patterns_raw: "",
-                include_patterns_raw: "",
-                file_change_patterns_raw: "",
-                ignore_global_excludes: false,
-                keep_hourly: 24,
-                keep_daily: 7,
-                keep_weekly: 4,
-                keep_monthly: 6,
-                keep_yearly: 1,
-                compact_enabled: true,
-                rate_limit_kbps: None,
-                pre_backup_commands: &[],
-                post_backup_commands: &[],
-                hook_timeout_seconds: 60,
-                missed_backup_threshold: 3,
-                catch_up_min_lead_minutes: 120,
-                on_failure: shared::types::OnFailure::Stop,
-            },
-            None,
+            agent.id,
+            ScheduleType::Backup,
+            "shared-schedule-b",
         )
-        .await
-        .expect("insert schedule b");
-        crate::db::insert_schedule_targets(&pool, schedule_b.id, &[(agent.id, 0)])
-            .await
-            .expect("insert schedule targets");
-        db::server_quota::upsert_server_quota(
-            &pool,
-            "shared.local",
-            Some(50),
-            Some(100),
-            QuotaAction::NotifyOnly,
-            QuotaAction::BlockBackups,
-            true,
-        )
-        .await
-        .expect("upsert server quota");
+        .await;
+        upsert_shared_host_quota(&pool).await;
 
-        let state = build_test_state(pool.clone());
         let msg = backup_completed_message(agent.id, repo_a.id, 200);
-        handle_agent_message(&msg, &agent.hostname, agent.id, &state).await;
-
-        let updated = crate::db::get_schedule_by_id(&pool, schedule_b.id)
-            .await
-            .expect("get schedule");
-        assert!(!updated.enabled);
-
-        state
-            .background_task_tracker
-            .assert_idle(Duration::from_secs(5))
-            .await;
+        assert_completion_disables_schedule(&pool, &agent, &msg, schedule_b.id).await;
     }
 
     /// Regression test for the archive-level-vs-repo-wide size mixup in the *server* quota
@@ -3349,48 +3044,7 @@ exit 0
     async fn backup_completed_uses_repo_unique_csize_not_archive_delta_for_server_quota(
         pool: PgPool,
     ) {
-        let agent = crate::db::insert_agent(&pool, "agent-1", None, "token-hash", None, None)
-            .await
-            .expect("insert agent");
-        let passphrase_encrypted = encrypt_passphrase(
-            "test-passphrase",
-            &derive_key(b"handler-test-secret-key").unwrap(),
-        )
-        .expect("encrypt passphrase");
-        let repo_a = crate::db::insert_repo(
-            &pool,
-            &crate::db::InsertRepoParams {
-                name: "shared-repo-a",
-                repo_path: "/backups/shared-a",
-                ssh_user: "backup",
-                ssh_host: "shared.local",
-                ssh_port: 22,
-                passphrase_encrypted: &passphrase_encrypted,
-                compression: "lz4",
-                encryption: "repokey",
-                owner_id: None,
-                sync_schedule: None,
-            },
-        )
-        .await
-        .expect("insert repo a");
-        let repo_b = crate::db::insert_repo(
-            &pool,
-            &crate::db::InsertRepoParams {
-                name: "shared-repo-b",
-                repo_path: "/backups/shared-b",
-                ssh_user: "backup",
-                ssh_host: "shared.local",
-                ssh_port: 22,
-                passphrase_encrypted: &passphrase_encrypted,
-                compression: "lz4",
-                encryption: "repokey",
-                owner_id: None,
-                sync_schedule: None,
-            },
-        )
-        .await
-        .expect("insert repo b");
+        let (agent, repo_a, repo_b) = shared_host_fixture(&pool).await;
         // Repo B's sibling snapshot, as if left over from an earlier sync/rescan.
         crate::db::update_repo_info_stats(
             &pool,
@@ -3402,75 +3056,21 @@ exit 0
         )
         .await
         .expect("seed repo b stats");
-        let schedule_a = crate::db::insert_schedule(
+        let schedule_a = add_schedule(
             &pool,
             repo_a.id,
-            &crate::db::ScheduleParams {
-                wake_override: ScheduleWakeOverride::HostDefault,
-                name: "shared-schedule-a",
-                schedule_type: shared::types::ScheduleType::Backup,
-                cron_expression: "0 3 * * *",
-                enabled: true,
-                canary_enabled: false,
-                vm_snapshot_enabled: false,
-                database_backup_enabled: false,
-                fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-                lvm_snapshot_percent: 10,
-                files_mode: shared::types::ScheduleFilesMode::Host,
-                run_host_commands: true,
-                exclude_patterns_raw: "",
-                include_patterns_raw: "",
-                file_change_patterns_raw: "",
-                ignore_global_excludes: false,
-                keep_hourly: 24,
-                keep_daily: 7,
-                keep_weekly: 4,
-                keep_monthly: 6,
-                keep_yearly: 1,
-                compact_enabled: true,
-                rate_limit_kbps: None,
-                pre_backup_commands: &[],
-                post_backup_commands: &[],
-                hook_timeout_seconds: 60,
-                missed_backup_threshold: 3,
-                catch_up_min_lead_minutes: 120,
-                on_failure: shared::types::OnFailure::Stop,
-            },
-            None,
+            agent.id,
+            ScheduleType::Backup,
+            "shared-schedule-a",
         )
-        .await
-        .expect("insert schedule a");
-        crate::db::insert_schedule_targets(&pool, schedule_a.id, &[(agent.id, 0)])
-            .await
-            .expect("insert schedule targets");
-        db::server_quota::upsert_server_quota(
-            &pool,
-            "shared.local",
-            Some(50),
-            Some(100),
-            QuotaAction::NotifyOnly,
-            QuotaAction::BlockBackups,
-            true,
-        )
-        .await
-        .expect("upsert server quota");
+        .await;
+        upsert_shared_host_quota(&pool).await;
 
-        let state = build_test_state(pool.clone());
         // Archive-level delta (5) + sibling snapshot (60) = 65, under the critical
         // threshold of 100. Only the repo-wide total (45) + sibling snapshot (60) = 105
         // breaches it.
         let msg = backup_completed_message_with_repo_size(agent.id, repo_a.id, 5, 45);
-        handle_agent_message(&msg, &agent.hostname, agent.id, &state).await;
-
-        let updated = crate::db::get_schedule_by_id(&pool, schedule_a.id)
-            .await
-            .expect("get schedule");
-        assert!(!updated.enabled);
-
-        state
-            .background_task_tracker
-            .assert_idle(Duration::from_secs(5))
-            .await;
+        assert_completion_disables_schedule(&pool, &agent, &msg, schedule_a.id).await;
     }
 
     /// The agent reconnecting must both re-enable a schedule the scheduler auto-disabled
@@ -3484,69 +3084,22 @@ exit 0
             crate::db::insert_agent(&pool, "reconnect-event-agent", None, "hash", None, None)
                 .await
                 .expect("insert agent");
-        let passphrase_encrypted = encrypt_passphrase(
-            "test-passphrase",
-            &derive_key(b"handler-test-secret-key").unwrap(),
-        )
-        .expect("encrypt passphrase");
-        let repo = crate::db::insert_repo(
+        let repo = insert_test_repo(
             &pool,
-            &crate::db::InsertRepoParams {
-                name: "reconnect-event-repo",
-                repo_path: "/backups/reconnect-event",
-                ssh_user: "backup",
-                ssh_host: "storage.local",
-                ssh_port: 22,
-                passphrase_encrypted: &passphrase_encrypted,
-                compression: "lz4",
-                encryption: "repokey",
-                owner_id: None,
-                sync_schedule: None,
-            },
+            "reconnect-event-repo",
+            "/backups/reconnect-event",
+            "backup",
+            "storage.local",
         )
-        .await
-        .expect("insert repo");
-        let schedule = crate::db::insert_schedule(
+        .await;
+        let schedule = add_schedule(
             &pool,
             repo.id,
-            &crate::db::ScheduleParams {
-                wake_override: ScheduleWakeOverride::HostDefault,
-                name: "reconnect-event-schedule",
-                schedule_type: shared::types::ScheduleType::Backup,
-                cron_expression: "0 3 * * *",
-                enabled: true,
-                canary_enabled: false,
-                vm_snapshot_enabled: false,
-                database_backup_enabled: false,
-                fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-                lvm_snapshot_percent: 10,
-                files_mode: shared::types::ScheduleFilesMode::Host,
-                run_host_commands: true,
-                exclude_patterns_raw: "",
-                include_patterns_raw: "",
-                file_change_patterns_raw: "",
-                ignore_global_excludes: false,
-                keep_hourly: 24,
-                keep_daily: 7,
-                keep_weekly: 4,
-                keep_monthly: 6,
-                keep_yearly: 1,
-                compact_enabled: true,
-                rate_limit_kbps: None,
-                pre_backup_commands: &[],
-                post_backup_commands: &[],
-                hook_timeout_seconds: 60,
-                missed_backup_threshold: 3,
-                catch_up_min_lead_minutes: 120,
-                on_failure: shared::types::OnFailure::Stop,
-            },
-            None,
+            agent.id,
+            ScheduleType::Backup,
+            "reconnect-event-schedule",
         )
-        .await
-        .expect("insert schedule");
-        crate::db::insert_schedule_targets(&pool, schedule.id, &[(agent.id, 0)])
-            .await
-            .expect("insert schedule targets");
+        .await;
 
         let next = Timestamp::now().checked_add(shared::time::days(1)).unwrap();
         for _ in 0..3 {
@@ -3642,69 +3195,17 @@ exit 0
         let broken = crate::db::insert_agent(&pool, "broken-agent", None, "hash", None, None)
             .await
             .expect("insert broken agent");
-        let passphrase_encrypted = encrypt_passphrase(
-            "test-passphrase",
-            &derive_key(b"handler-test-secret-key").unwrap(),
-        )
-        .expect("encrypt passphrase");
-        let repo = crate::db::insert_repo(
+        let repo = insert_test_repo(
             &pool,
-            &crate::db::InsertRepoParams {
-                name: "multi-target-repo",
-                repo_path: "/backups/multi-target",
-                ssh_user: "backup",
-                ssh_host: "storage.local",
-                ssh_port: 22,
-                passphrase_encrypted: &passphrase_encrypted,
-                compression: "lz4",
-                encryption: "repokey",
-                owner_id: None,
-                sync_schedule: None,
-            },
+            "multi-target-repo",
+            "/backups/multi-target",
+            "backup",
+            "storage.local",
         )
-        .await
-        .expect("insert repo");
-        let schedule = crate::db::insert_schedule(
-            &pool,
-            repo.id,
-            &crate::db::ScheduleParams {
-                wake_override: ScheduleWakeOverride::HostDefault,
-                name: "multi-target-schedule",
-                schedule_type: shared::types::ScheduleType::Backup,
-                cron_expression: "0 3 * * *",
-                enabled: true,
-                canary_enabled: false,
-                vm_snapshot_enabled: false,
-                database_backup_enabled: false,
-                fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-                lvm_snapshot_percent: 10,
-                files_mode: shared::types::ScheduleFilesMode::Host,
-                run_host_commands: true,
-                exclude_patterns_raw: "",
-                include_patterns_raw: "",
-                file_change_patterns_raw: "",
-                ignore_global_excludes: false,
-                keep_hourly: 24,
-                keep_daily: 7,
-                keep_weekly: 4,
-                keep_monthly: 6,
-                keep_yearly: 1,
-                compact_enabled: true,
-                rate_limit_kbps: None,
-                pre_backup_commands: &[],
-                post_backup_commands: &[],
-                hook_timeout_seconds: 60,
-                missed_backup_threshold: 3,
-                catch_up_min_lead_minutes: 120,
-                on_failure: shared::types::OnFailure::Continue,
-            },
-            None,
-        )
-        .await
-        .expect("insert schedule");
-        crate::db::insert_schedule_targets(&pool, schedule.id, &[(flaky.id, 0), (broken.id, 1)])
-            .await
-            .expect("insert schedule targets");
+        .await;
+        let schedule =
+            add_two_target_schedule(&pool, repo.id, "multi-target-schedule", flaky.id, broken.id)
+                .await;
 
         let next = Timestamp::now().checked_add(shared::time::days(1)).unwrap();
         // Two failures attributed to "broken", then the third (threshold-crossing) one
@@ -3783,69 +3284,22 @@ exit 0
         let broken = crate::db::insert_agent(&pool, "broken-agent-2", None, "hash", None, None)
             .await
             .expect("insert broken agent");
-        let passphrase_encrypted = encrypt_passphrase(
-            "test-passphrase",
-            &derive_key(b"handler-test-secret-key").unwrap(),
-        )
-        .expect("encrypt passphrase");
-        let repo = crate::db::insert_repo(
+        let repo = insert_test_repo(
             &pool,
-            &crate::db::InsertRepoParams {
-                name: "uncredited-target-repo",
-                repo_path: "/backups/uncredited-target",
-                ssh_user: "backup",
-                ssh_host: "storage.local",
-                ssh_port: 22,
-                passphrase_encrypted: &passphrase_encrypted,
-                compression: "lz4",
-                encryption: "repokey",
-                owner_id: None,
-                sync_schedule: None,
-            },
+            "uncredited-target-repo",
+            "/backups/uncredited-target",
+            "backup",
+            "storage.local",
         )
-        .await
-        .expect("insert repo");
-        let schedule = crate::db::insert_schedule(
+        .await;
+        let schedule = add_two_target_schedule(
             &pool,
             repo.id,
-            &crate::db::ScheduleParams {
-                wake_override: ScheduleWakeOverride::HostDefault,
-                name: "uncredited-target-schedule",
-                schedule_type: shared::types::ScheduleType::Backup,
-                cron_expression: "0 3 * * *",
-                enabled: true,
-                canary_enabled: false,
-                vm_snapshot_enabled: false,
-                database_backup_enabled: false,
-                fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-                lvm_snapshot_percent: 10,
-                files_mode: shared::types::ScheduleFilesMode::Host,
-                run_host_commands: true,
-                exclude_patterns_raw: "",
-                include_patterns_raw: "",
-                file_change_patterns_raw: "",
-                ignore_global_excludes: false,
-                keep_hourly: 24,
-                keep_daily: 7,
-                keep_weekly: 4,
-                keep_monthly: 6,
-                keep_yearly: 1,
-                compact_enabled: true,
-                rate_limit_kbps: None,
-                pre_backup_commands: &[],
-                post_backup_commands: &[],
-                hook_timeout_seconds: 60,
-                missed_backup_threshold: 3,
-                catch_up_min_lead_minutes: 120,
-                on_failure: shared::types::OnFailure::Continue,
-            },
-            None,
+            "uncredited-target-schedule",
+            flaky.id,
+            broken.id,
         )
-        .await
-        .expect("insert schedule");
-        crate::db::insert_schedule_targets(&pool, schedule.id, &[(flaky.id, 0), (broken.id, 1)])
-            .await
-            .expect("insert schedule targets");
+        .await;
 
         let next = Timestamp::now().checked_add(shared::time::days(1)).unwrap();
         // Same attribution as the sibling test: the threshold-crossing failure is
@@ -3892,6 +3346,40 @@ exit 0
         assert!(!reenabled.auto_disabled_agent_unreachable);
     }
 
+    /// Records a backup of `repo_id` by `agent_id` as started now, with no
+    /// schedule or run behind it.
+    async fn insert_running_backup(pool: &PgPool, agent_id: i64, repo_id: i64) {
+        crate::db::insert_backup_started(
+            pool,
+            agent_id,
+            repo_id,
+            None,
+            Timestamp::now(),
+            None,
+            None,
+        )
+        .await
+        .expect("insert started backup");
+    }
+
+    /// Builds the server state, connects `agent` to it and runs the catch-ups a
+    /// reconnect triggers. Returns the state and the agent's end of the
+    /// connection, to see what was dispatched.
+    async fn reconnect_for_catch_ups(
+        pool: &PgPool,
+        agent: &crate::db::AgentRow,
+    ) -> (AppState, mpsc::Receiver<ServerToAgent>) {
+        let state = build_test_state(pool.clone());
+        let (tx, rx) = mpsc::channel(8);
+        state
+            .registry
+            .register(agent.id, tx, false, None, None)
+            .await;
+
+        catch_up::run_catch_ups_on_reconnect(&state, agent.id, &agent.hostname).await;
+        (state, rx)
+    }
+
     /// Agent, repository and catch-up-enabled schedule for the reconnect catch-up
     /// tests below, with `agent_id` already carrying a missed occurrence.
     async fn insert_catch_up_fixture(
@@ -3911,65 +3399,21 @@ exit 0
         .execute(pool)
         .await
         .expect("mark the agent as not always online");
-        let passphrase_encrypted = encrypt_passphrase(
-            "test-passphrase",
-            &derive_key(b"handler-test-secret-key").unwrap(),
-        )
-        .expect("encrypt passphrase");
-        let repo = crate::db::insert_repo(
+        let repo = insert_test_repo(
             pool,
-            &crate::db::InsertRepoParams {
-                name: &format!("{name}-repo"),
-                repo_path: "/backups/catch-up",
-                ssh_user: "backup",
-                ssh_host: "storage.local",
-                ssh_port: 22,
-                passphrase_encrypted: &passphrase_encrypted,
-                compression: "lz4",
-                encryption: "repokey",
-                owner_id: None,
-                sync_schedule: None,
-            },
+            &format!("{name}-repo"),
+            "/backups/catch-up",
+            "backup",
+            "storage.local",
         )
-        .await
-        .expect("insert repo");
+        .await;
         crate::db::update_repo_ssh_host_key(pool, repo.id, "ssh-ed25519 AAAACATCHUP")
             .await
             .expect("set repo host key");
         let schedule = crate::db::insert_schedule(
             pool,
             repo.id,
-            &crate::db::ScheduleParams {
-                wake_override: ScheduleWakeOverride::HostDefault,
-                name: &format!("{name}-schedule"),
-                schedule_type: shared::types::ScheduleType::Backup,
-                cron_expression: "0 2 * * *",
-                enabled: true,
-                canary_enabled: false,
-                vm_snapshot_enabled: false,
-                database_backup_enabled: false,
-                fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
-                lvm_snapshot_percent: 10,
-                files_mode: shared::types::ScheduleFilesMode::Host,
-                run_host_commands: true,
-                exclude_patterns_raw: "",
-                include_patterns_raw: "",
-                file_change_patterns_raw: "",
-                ignore_global_excludes: false,
-                keep_hourly: 24,
-                keep_daily: 7,
-                keep_weekly: 4,
-                keep_monthly: 6,
-                keep_yearly: 1,
-                compact_enabled: true,
-                rate_limit_kbps: None,
-                pre_backup_commands: &[],
-                post_backup_commands: &[],
-                hook_timeout_seconds: 60,
-                missed_backup_threshold: 3,
-                catch_up_min_lead_minutes: 120,
-                on_failure: shared::types::OnFailure::Stop,
-            },
+            &crate::db::ScheduleParams::for_test(&format!("{name}-schedule"), "0 2 * * *"),
             None,
         )
         .await
@@ -4024,14 +3468,7 @@ exit 0
             .unwrap();
         let (agent, schedule_id) = insert_catch_up_fixture(&pool, "catch-up-runs", next_run).await;
 
-        let state = build_test_state(pool.clone());
-        let (tx, mut rx) = mpsc::channel(8);
-        state
-            .registry
-            .register(agent.id, tx, false, None, None)
-            .await;
-
-        catch_up::run_catch_ups_on_reconnect(&state, agent.id, &agent.hostname).await;
+        let (state, mut rx) = reconnect_for_catch_ups(&pool, &agent).await;
 
         let first = tokio::time::timeout(Duration::from_secs(5), rx.recv())
             .await
@@ -4089,14 +3526,7 @@ exit 0
             .unwrap();
         let (agent, _) = insert_catch_up_fixture(&pool, "catch-up-skips", next_run).await;
 
-        let state = build_test_state(pool.clone());
-        let (tx, mut rx) = mpsc::channel(8);
-        state
-            .registry
-            .register(agent.id, tx, false, None, None)
-            .await;
-
-        catch_up::run_catch_ups_on_reconnect(&state, agent.id, &agent.hostname).await;
+        let (_state, mut rx) = reconnect_for_catch_ups(&pool, &agent).await;
 
         assert!(
             rx.try_recv().is_err(),
@@ -4129,14 +3559,7 @@ exit 0
         .await
         .expect("mark the agent as always online");
 
-        let state = build_test_state(pool.clone());
-        let (tx, mut rx) = mpsc::channel(8);
-        state
-            .registry
-            .register(agent.id, tx, false, None, None)
-            .await;
-
-        catch_up::run_catch_ups_on_reconnect(&state, agent.id, &agent.hostname).await;
+        let (_state, mut rx) = reconnect_for_catch_ups(&pool, &agent).await;
 
         assert!(
             rx.try_recv().is_err(),
@@ -5483,17 +4906,7 @@ exit 0
     async fn a_replacing_session_fails_the_old_sessions_backups(pool: PgPool) {
         let agent = socket_agent(&pool, "replaced-host").await;
         let (_owner, repo, _schedule) = create_agent_repo_schedule(&pool).await;
-        crate::db::insert_backup_started(
-            &pool,
-            agent.id,
-            repo.id,
-            None,
-            Timestamp::now(),
-            None,
-            None,
-        )
-        .await
-        .expect("insert started backup");
+        insert_running_backup(&pool, agent.id, repo.id).await;
         let state = build_test_state(pool.clone());
         let (old_tx, _old_rx) = mpsc::channel(1);
         state
@@ -5598,17 +5011,7 @@ exit 0
     async fn a_reconnecting_agent_process_keeps_its_running_backup(pool: PgPool) {
         let agent = socket_agent(&pool, "blip-host").await;
         let (_owner, repo, _schedule) = create_agent_repo_schedule(&pool).await;
-        crate::db::insert_backup_started(
-            &pool,
-            agent.id,
-            repo.id,
-            None,
-            Timestamp::now(),
-            None,
-            None,
-        )
-        .await
-        .expect("insert started backup");
+        insert_running_backup(&pool, agent.id, repo.id).await;
         let state = build_test_state(pool.clone());
         state
             .registry
@@ -5640,17 +5043,7 @@ exit 0
     #[sqlx::test(migrations = "./migrations")]
     async fn backup_not_running_settles_the_run_as_cancelled(pool: PgPool) {
         let (agent, repo, _schedule) = create_agent_repo_schedule(&pool).await;
-        crate::db::insert_backup_started(
-            &pool,
-            agent.id,
-            repo.id,
-            None,
-            Timestamp::now(),
-            None,
-            None,
-        )
-        .await
-        .expect("insert started backup");
+        insert_running_backup(&pool, agent.id, repo.id).await;
         let state = build_test_state(pool.clone());
         let mut outcomes = state.completion_bus.subscribe();
         let mut ui = state.ui_broadcast.subscribe();
@@ -5683,17 +5076,7 @@ exit 0
     #[sqlx::test(migrations = "./migrations")]
     async fn backup_not_running_that_cannot_be_recorded_is_logged(pool: PgPool) {
         let (agent, repo, _schedule) = create_agent_repo_schedule(&pool).await;
-        crate::db::insert_backup_started(
-            &pool,
-            agent.id,
-            repo.id,
-            None,
-            Timestamp::now(),
-            None,
-            None,
-        )
-        .await
-        .expect("insert started backup");
+        insert_running_backup(&pool, agent.id, repo.id).await;
         reject_writes(&pool, WriteRejecting::BackupReports).await;
         let state = build_test_state(pool);
 
@@ -5725,17 +5108,7 @@ exit 0
     async fn a_restarted_agent_survives_a_database_that_rejects_the_cleanup(pool: PgPool) {
         let agent = socket_agent(&pool, "restarted-db-host").await;
         let (_owner, repo, _schedule) = create_agent_repo_schedule(&pool).await;
-        crate::db::insert_backup_started(
-            &pool,
-            agent.id,
-            repo.id,
-            None,
-            Timestamp::now(),
-            None,
-            None,
-        )
-        .await
-        .expect("insert started backup");
+        insert_running_backup(&pool, agent.id, repo.id).await;
         reject_writes(&pool, WriteRejecting::BackupReports).await;
         let state = build_test_state(pool);
         state
@@ -5795,17 +5168,7 @@ exit 0
     async fn a_replacing_session_survives_a_database_that_rejects_the_cleanup(pool: PgPool) {
         let agent = socket_agent(&pool, "replaced-db-host").await;
         let (_owner, repo, _schedule) = create_agent_repo_schedule(&pool).await;
-        crate::db::insert_backup_started(
-            &pool,
-            agent.id,
-            repo.id,
-            None,
-            Timestamp::now(),
-            None,
-            None,
-        )
-        .await
-        .expect("insert started backup");
+        insert_running_backup(&pool, agent.id, repo.id).await;
         reject_writes(&pool, WriteRejecting::BackupReports).await;
         let state = build_test_state(pool);
         let (old_tx, _old_rx) = mpsc::channel(1);

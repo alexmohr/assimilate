@@ -1045,6 +1045,7 @@ watch(wsStatus, (newStatus, oldStatus) => {
     >
       <SshKeyDeployPanel
         :ssh-host="agent.hostname"
+        server-key="admin"
         show-credentials
       />
 

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use shared::{
     protocol::{ServerToAgent, ServerToUi},
     responses::AgentChannelKeyResponse,
+    ssh::SshPublicKeysResponse,
     types::RepoId,
 };
 use sqlx::PgPool;
@@ -27,11 +28,12 @@ use crate::{
     settings::BorgQueryTimeout,
 };
 
-/// The server's SSH public key.
-#[derive(Serialize, utoipa::ToSchema)]
-pub struct SshPublicKeyResponse {
-    /// SSH public key (ed25519).
-    pub public_key: String,
+/// The admin key's `authorized_keys` line, generating the key first if the
+/// server has none yet.
+async fn admin_public_key() -> Result<String, ApiError> {
+    crate::ssh::keys::ensure_admin_line()
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to load the admin SSH key: {e}")))
 }
 
 fn ssh_key_dir() -> PathBuf {
@@ -44,25 +46,27 @@ fn ssh_key_dir() -> PathBuf {
     tag = "System",
     operation_id = "getSshPublicKey",
     responses(
-        (status = 200, description = "SSH public key", body = SshPublicKeyResponse),
+        (status = 200, description = "SSH public keys", body = SshPublicKeysResponse),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden -- admin only"),
     )
 )]
-/// Get the server's SSH public key.
+/// Get the server's SSH public keys: the repository key the agents borrow,
+/// and the admin key the server logs in to agent hosts with.
 ///
 /// # Errors
 ///
 /// Returns [`ApiError::Internal`] if an internal error occurs.
-pub async fn ssh_public_key(_admin: RequireAdmin) -> Result<Json<SshPublicKeyResponse>, ApiError> {
+pub async fn ssh_public_key(_admin: RequireAdmin) -> Result<Json<SshPublicKeysResponse>, ApiError> {
     let pub_path = ssh_key_dir().join("id_ed25519.pub");
 
     let public_key = tokio::fs::read_to_string(&pub_path)
         .await
         .map_err(|e| ApiError::Internal(format!("failed to read SSH public key: {e}")))?;
 
-    Ok(Json(SshPublicKeyResponse {
+    Ok(Json(SshPublicKeysResponse {
         public_key: public_key.trim().to_string(),
+        admin_public_key: admin_public_key().await?,
     }))
 }
 
@@ -108,20 +112,23 @@ pub fn agent_channel_key(
     tag = "System",
     operation_id = "regenerateSshKey",
     responses(
-        (status = 200, description = "New SSH public key", body = SshPublicKeyResponse),
+        (status = 200, description = "New SSH public key", body = SshPublicKeysResponse),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden -- admin only"),
         (status = 500, description = "Key generation failed"),
     )
 )]
-/// Regenerate the server's SSH key pair.
+/// Regenerate the server's repository SSH key pair, the one the agents borrow.
 ///
 /// # Errors
 ///
 /// Returns [`ApiError::Internal`] if an internal error occurs.
 pub async fn ssh_regenerate_key(
     _admin: RequireAdmin,
-) -> Result<Json<SshPublicKeyResponse>, ApiError> {
+) -> Result<Json<SshPublicKeysResponse>, ApiError> {
+    // Everything the response needs besides the new key is read before the
+    // old key is touched: once it is replaced, the request must not fail.
+    let admin_public_key = admin_public_key().await?;
     let key_dir = ssh_key_dir();
 
     tokio::fs::create_dir_all(&key_dir)
@@ -150,7 +157,7 @@ pub async fn ssh_regenerate_key(
         reason = "runs inside spawn_blocking alongside CPU-bound key generation, off the async \
                   executor"
     )]
-    tokio::task::spawn_blocking(move || -> Result<(), ApiError> {
+    let public_key = tokio::task::spawn_blocking(move || -> Result<String, ApiError> {
         let private_key =
             ssh_key::PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
                 .map_err(|e| ApiError::Internal(format!("failed to generate key: {e}")))?;
@@ -176,23 +183,62 @@ pub async fn ssh_regenerate_key(
             .to_openssh()
             .map_err(|e| ApiError::Internal(format!("failed to encode public key: {e}")))?;
 
-        let pub_with_comment = format!("{pub_str} assimilate-server\n");
-        std::fs::write(&pub_path_clone, pub_with_comment.as_bytes())
+        let pub_with_comment = format!("{pub_str} assimilate-server");
+        std::fs::write(&pub_path_clone, format!("{pub_with_comment}\n"))
             .map_err(|e| ApiError::Internal(format!("failed to write public key: {e}")))?;
 
-        Ok(())
+        Ok(pub_with_comment)
     })
     .await
     .map_err(|e| ApiError::Internal(format!("key generation task failed: {e}")))??;
 
-    let public_key = tokio::fs::read_to_string(&pub_path)
-        .await
-        .map_err(|e| ApiError::Internal(format!("failed to read new public key: {e}")))?;
-
     tracing::info!("SSH keypair regenerated");
 
-    Ok(Json(SshPublicKeyResponse {
+    Ok(Json(SshPublicKeysResponse {
+        public_key,
+        admin_public_key,
+    }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/system/ssh-regenerate-admin-key",
+    tag = "System",
+    operation_id = "regenerateAdminSshKey",
+    responses(
+        (status = 200, description = "New SSH public keys", body = SshPublicKeysResponse),
+        (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Forbidden -- admin only"),
+        (status = 500, description = "Key generation failed"),
+    )
+)]
+/// Regenerate the server's admin SSH key, the one it logs in to agent hosts
+/// with. Agent hosts accept the server again once the new key is deployed to
+/// them.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Internal`] if an internal error occurs.
+pub async fn ssh_regenerate_admin_key(
+    _admin: RequireAdmin,
+) -> Result<Json<SshPublicKeysResponse>, ApiError> {
+    // Read before the admin key is replaced: once it is, the request must not
+    // fail.
+    let public_key = tokio::fs::read_to_string(ssh_key_dir().join("id_ed25519.pub"))
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to read SSH public key: {e}")))?;
+    let key = crate::ssh::keys::regenerate_admin_key()
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to regenerate the admin SSH key: {e}")))?;
+    let admin_public_key = crate::ssh::keys::admin_authorized_line(&key)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let fingerprint = crate::ssh::keys::fingerprint(key.public_key());
+    tracing::info!(%fingerprint, "admin SSH key regenerated");
+
+    Ok(Json(SshPublicKeysResponse {
         public_key: public_key.trim().to_string(),
+        admin_public_key,
     }))
 }
 

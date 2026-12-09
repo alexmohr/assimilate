@@ -67,27 +67,18 @@ async fn install_borg_script(script: &str) -> (TempDir, BorgBinaryGuard) {
     (tempdir, guard)
 }
 
-/// Sets one of the fake borg script's `FAKE_BORG_*` switches and clears it on
-/// drop, so a failing assertion can't leak it into later tests. Declare it after
-/// taking `borg_binary_lock` so it is dropped, and the switch cleared, before the
-/// lock is released.
-struct FakeBorgEnvGuard {
-    name: &'static str,
-}
-
-impl FakeBorgEnvGuard {
-    fn set(name: &'static str, value: &str) -> Self {
-        // SAFETY: tests serialize fake borg env changes with borg_binary_lock.
-        unsafe { std::env::set_var(name, value) };
-        Self { name }
-    }
-}
-
-impl Drop for FakeBorgEnvGuard {
-    fn drop(&mut self) {
-        // SAFETY: tests serialize fake borg env changes with borg_binary_lock.
-        unsafe { std::env::remove_var(self.name) };
-    }
+/// Sets one of the `FAKE_BORG_*` switches of the fake borg [`install_fake_borg`]
+/// put in `dir`. The switch is a file in `dir` rather than a variable of the
+/// test's environment, which the server does not pass on to borg; it goes
+/// with the fake borg's directory.
+#[cfg(test)]
+async fn set_fake_borg_switch(dir: &std::path::Path, name: &str, value: &str) {
+    tokio::fs::write(
+        dir.join(format!("{name}.switch")),
+        format!("{name}={value}\n"),
+    )
+    .await
+    .unwrap();
 }
 
 #[cfg(test)]
@@ -705,6 +696,10 @@ fn test_app_server_ssh_key_routes() -> Router<server::AppState> {
             "/api/system/ssh-regenerate-key",
             post(server::api::system::ssh_regenerate_key),
         )
+        .route(
+            "/api/system/ssh-regenerate-admin-key",
+            post(server::api::system::ssh_regenerate_admin_key),
+        )
 }
 
 /// A repository's Borg console.
@@ -970,10 +965,16 @@ async fn install_fake_borg(
     // Every invoked subcommand is appended here so tests can assert which
     // borg operations actually ran (e.g. that compact follows a delete).
     let calls_log = tempdir.path().join("calls.log").display().to_string();
+    // `set_fake_borg_switch` leaves its switches here.
+    let switches = tempdir.path().display().to_string();
     let script = format!(
         r#"#!/bin/sh
 set -eu
 echo "$1" >> "{calls_log}"
+for _switch in LIST DELETE COMPACT; do
+  _file="{switches}/FAKE_BORG_${{_switch}}_EXIT.switch"
+  if [ -f "$_file" ]; then . "$_file"; fi
+done
 case "$1" in
   list)
     if [ -n "${{FAKE_BORG_LIST_EXIT:-}}" ]; then
@@ -4102,7 +4103,7 @@ async fn delete_archive_with_failing_borg(
     repo_name: &str,
 ) -> FailingBorgDelete {
     let fake_borg = install_empty_fake_borg().await;
-    let fail = FakeBorgEnvGuard::set(fail_env, "2");
+    set_fake_borg_switch(fake_borg.0.path(), fail_env, "2").await;
 
     let (mut app, state, repo_id) =
         app_with_deletable_archive(pool, &format!("{repo_name}-host"), repo_name).await;
@@ -4112,7 +4113,6 @@ async fn delete_archive_with_failing_borg(
         state,
         repo_id,
         _fake_borg: fake_borg,
-        _fail: fail,
     }
 }
 
@@ -4123,7 +4123,6 @@ struct FailingBorgDelete {
     state: server::AppState,
     repo_id: i64,
     _fake_borg: (TempDir, BorgBinaryGuard),
-    _fail: FakeBorgEnvGuard,
 }
 
 #[cfg(test)]
@@ -4224,7 +4223,7 @@ async fn test_delete_archive_finishes_when_post_delete_refresh_fails() {
 
     // Every `borg list` fails with a non-lock error, so the post-delete
     // archive-list refresh fails on its first attempt instead of retrying.
-    let _list_exit = FakeBorgEnvGuard::set("FAKE_BORG_LIST_EXIT", "2");
+    set_fake_borg_switch(borg_dir.path(), "FAKE_BORG_LIST_EXIT", "2").await;
 
     let (mut app, state, repo_id) = app_with_deletable_archive(
         &pool,
@@ -16930,6 +16929,124 @@ async fn test_regenerating_the_server_ssh_key_replaces_both_halves() {
     assert_eq!(
         served.get("public_key").and_then(Value::as_str),
         Some(returned.as_str())
+    );
+}
+
+/// The System page shows the admin key beside the repository key, and
+/// regenerating it replaces only the admin key, which stays private on disk.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_the_admin_ssh_key_is_served_and_regenerated_apart_from_the_repository_key() {
+    let _borg_lock = borg_binary_lock().await;
+    let keys = append_only::KeyDir::new().await;
+    let dir = keys.dir.path();
+    let (_pool, mut app) = authed_test_app().await;
+
+    let served =
+        body_json(oneshot(&mut app, get_request("/api/system/ssh-public-key")).await).await;
+    let repository = served.get("public_key").and_then(Value::as_str).unwrap();
+    let admin = served
+        .get("admin_public_key")
+        .and_then(Value::as_str)
+        .unwrap()
+        .to_owned();
+    assert!(repository.ends_with(" assimilate-server"), "{repository}");
+    assert!(admin.ends_with(" assimilate-admin"), "{admin}");
+    let admin_key = ssh_key::PublicKey::from_openssh(&admin).unwrap();
+    let repository_key = ssh_key::PublicKey::from_openssh(repository).unwrap();
+    assert_ne!(admin_key.key_data(), repository_key.key_data());
+
+    let resp = oneshot(
+        &mut app,
+        post_request_without_body("/api/system/ssh-regenerate-admin-key"),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let regenerated = body_json(resp).await;
+    let new_admin = regenerated
+        .get("admin_public_key")
+        .and_then(Value::as_str)
+        .unwrap();
+    assert_ne!(new_admin, admin);
+    assert_eq!(
+        regenerated.get("public_key").and_then(Value::as_str),
+        Some(repository)
+    );
+
+    let private_pem = tokio::fs::read_to_string(dir.join("id_ed25519_admin"))
+        .await
+        .unwrap();
+    let private_key = ssh_key::PrivateKey::from_openssh(&private_pem).unwrap();
+    assert_eq!(
+        private_key.public_key().key_data(),
+        ssh_key::PublicKey::from_openssh(new_admin)
+            .unwrap()
+            .key_data()
+    );
+    let mode = tokio::fs::metadata(dir.join("id_ed25519_admin"))
+        .await
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+/// Regenerating the repository key reads the admin key it answers with first,
+/// so a request that cannot answer fails before the old key is replaced,
+/// never after.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_a_repository_key_regeneration_that_cannot_answer_keeps_the_old_key() {
+    let _borg_lock = borg_binary_lock().await;
+    let keys = append_only::KeyDir::new().await;
+    let dir = keys.dir.path();
+    tokio::fs::write(dir.join("id_ed25519_admin"), b"not a key")
+        .await
+        .unwrap();
+    let old_public = tokio::fs::read(dir.join("id_ed25519.pub")).await.unwrap();
+    let (_pool, mut app) = authed_test_app().await;
+
+    let resp = oneshot(
+        &mut app,
+        post_request_without_body("/api/system/ssh-regenerate-key"),
+    )
+    .await;
+
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        tokio::fs::read(dir.join("id_ed25519.pub")).await.unwrap(),
+        old_public
+    );
+    assert!(!tokio::fs::try_exists(dir.join("id_ed25519")).await.unwrap());
+}
+
+/// Regenerating the admin key reads the repository key it answers with first,
+/// so a request that cannot answer fails before the old admin key is
+/// replaced, never after.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_an_admin_key_regeneration_that_cannot_answer_keeps_the_old_key() {
+    let _borg_lock = borg_binary_lock().await;
+    let keys = append_only::KeyDir::new().await;
+    let dir = keys.dir.path();
+    let (_pool, mut app) = authed_test_app().await;
+    let served = oneshot(&mut app, get_request("/api/system/ssh-public-key")).await;
+    assert_eq!(served.status(), StatusCode::OK);
+    let old_admin = tokio::fs::read(dir.join("id_ed25519_admin")).await.unwrap();
+    tokio::fs::remove_file(dir.join("id_ed25519.pub"))
+        .await
+        .unwrap();
+
+    let resp = oneshot(
+        &mut app,
+        post_request_without_body("/api/system/ssh-regenerate-admin-key"),
+    )
+    .await;
+
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        tokio::fs::read(dir.join("id_ed25519_admin")).await.unwrap(),
+        old_admin
     );
 }
 

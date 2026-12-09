@@ -1680,13 +1680,21 @@ async fn shut_down(session: &client::Handle<SshClientHandler>) -> Result<(), Ssh
 }
 
 /// The agent unit the host has now, read as root; `None` when it has none.
+/// Whether it is there is checked first, so a unit that cannot be read is an
+/// error instead of being taken for a missing one and replaced.
 async fn read_existing_unit(
     session: &client::Handle<SshClientHandler>,
     password: Option<&str>,
 ) -> Result<Option<String>, SshError> {
-    let cat_cmd = format!("cat {}", shell_escape(UNIT_PATH));
-    let (exit_code, stdout, _stderr) = exec_with_sudo_fallback(session, &cat_cmd, password).await?;
-    Ok((exit_code == 0 && !stdout.trim().is_empty()).then_some(stdout))
+    let path = shell_escape(UNIT_PATH);
+    let (exit_code, _, stderr) =
+        exec_with_sudo_fallback(session, &format!("test -e {path}"), password).await?;
+    if !agent_unit::unit_exists(exit_code, &stderr)? {
+        return Ok(None);
+    }
+    let (exit_code, stdout, stderr) =
+        exec_with_sudo_fallback(session, &format!("cat {path}"), password).await?;
+    agent_unit::unit_content(exit_code, stdout, &stderr).map(Some)
 }
 
 /// Logging in to agent hosts with the admin key.

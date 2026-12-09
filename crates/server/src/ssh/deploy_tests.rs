@@ -47,8 +47,19 @@ struct Connection {
     reading: HashMap<ChannelId, (String, Vec<u8>)>,
     /// Commands containing this fail, as a host refusing them would.
     refuse: Option<&'static str>,
-    /// The agent unit the host has, which reading it prints.
-    unit: Option<&'static str>,
+    /// The agent unit the host has.
+    unit: HostUnit,
+}
+
+/// What the stand-in host has at [`UNIT_PATH`].
+#[derive(Clone, Copy)]
+enum HostUnit {
+    /// Nothing: `test -e` fails.
+    Absent,
+    /// A unit, which reading it prints.
+    Present(&'static str),
+    /// A unit `cat` cannot read.
+    Unreadable,
 }
 
 impl Connection {
@@ -64,15 +75,24 @@ impl Connection {
         if command.starts_with("uname") {
             session.data(channel, b"x86_64\n".to_vec())?;
         }
-        let reads_unit = command.contains("cat ") && command.contains(UNIT_PATH);
-        if let Some(unit) = self.unit.filter(|_| reads_unit) {
+        let on_unit = command.contains(UNIT_PATH);
+        let checks_unit = on_unit && command.contains("test -e ");
+        let reads_unit = on_unit && command.contains("cat ");
+        let missing = checks_unit && matches!(self.unit, HostUnit::Absent);
+        let unreadable = reads_unit && matches!(self.unit, HostUnit::Unreadable);
+        if let HostUnit::Present(unit) = self.unit
+            && reads_unit
+        {
             session.data(channel, unit.as_bytes().to_vec())?;
+        }
+        if unreadable {
+            session.extended_data(channel, 1, b"cat: unit: Permission denied".to_vec())?;
         }
         let refused = self.refuse.is_some_and(|refuse| command.contains(refuse));
         if refused {
             session.extended_data(channel, 1, b"install: permission denied".to_vec())?;
         }
-        session.exit_status_request(channel, u32::from(refused))?;
+        session.exit_status_request(channel, u32::from(refused || missing || unreadable))?;
         session.eof(channel)?;
         session.close(channel)
     }
@@ -246,7 +266,7 @@ impl russh_sftp::server::Handler for Files {
 struct StandIn {
     recorded: Shared,
     refuse: Option<&'static str>,
-    unit: Option<&'static str>,
+    unit: HostUnit,
 }
 
 impl Server for StandIn {
@@ -266,14 +286,11 @@ impl Server for StandIn {
 /// Starts the stand-in host on a loopback port, refusing commands that
 /// contain `refuse`, and returns the port and what it records.
 pub(crate) async fn stand_in_host(refuse: Option<&'static str>) -> (u16, Shared) {
-    stand_in_host_with_unit(refuse, None).await
+    stand_in_host_with_unit(refuse, HostUnit::Absent).await
 }
 
-/// Like [`stand_in_host`], for a host that already has the agent unit `unit`.
-async fn stand_in_host_with_unit(
-    refuse: Option<&'static str>,
-    unit: Option<&'static str>,
-) -> (u16, Shared) {
+/// Like [`stand_in_host`], for a host with `unit` at [`UNIT_PATH`].
+async fn stand_in_host_with_unit(refuse: Option<&'static str>, unit: HostUnit) -> (u16, Shared) {
     let recorded = Shared::default();
     let config = Arc::new(russh::server::Config {
         keys: vec![crate::test_support::generate_test_key()],
@@ -497,7 +514,7 @@ async fn a_refused_install_fails_the_deploy_with_the_hosts_reason() {
 async fn a_hosts_own_unit_is_kept_and_its_binary_path_used() {
     let (port, recorded) = stand_in_host_with_unit(
         None,
-        Some("[Service]\nUser=borg\nExecStart=/opt/agent/assimilate-agent\n"),
+        HostUnit::Present("[Service]\nUser=borg\nExecStart=/opt/agent/assimilate-agent\n"),
     )
     .await;
 
@@ -530,4 +547,34 @@ async fn a_hosts_own_unit_is_kept_and_its_binary_path_used() {
         unit.contains("Environment=BORG_HOSTNAME=Registered-Host"),
         "{unit}"
     );
+}
+
+/// A unit the deploy cannot read, or that is empty, is not a missing one: the
+/// deploy stops before uploading anything, instead of replacing the host's
+/// unit with the default and losing its settings.
+#[tokio::test]
+async fn a_unit_that_cannot_be_used_stops_the_deploy_before_anything_is_uploaded() {
+    for (unit, reason) in [
+        (HostUnit::Unreadable, "cat: unit: Permission denied"),
+        (HostUnit::Present(""), "is empty"),
+    ] {
+        let (port, recorded) = stand_in_host_with_unit(None, unit).await;
+
+        let (result, steps) = deploy_reporting(port).await;
+
+        let error = result.expect_err("the deploy fails").to_string();
+        assert!(error.contains(reason), "{error}");
+        assert!(!error.contains("passw0rd-s3cret"), "{error}");
+        assert_eq!(steps, [DeployStep::Connect]);
+        let recorded = recorded.lock().expect("recorded");
+        assert!(recorded.files.is_empty(), "{:?}", recorded.files.keys());
+        assert!(
+            !recorded
+                .commands
+                .iter()
+                .any(|command| command.contains("install ") || command.contains("systemctl")),
+            "{:?}",
+            recorded.commands
+        );
+    }
 }

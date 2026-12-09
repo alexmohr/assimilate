@@ -398,6 +398,8 @@ The dialog takes no service unit and no install path. The server decides both fr
 
 A unit whose `ExecStart=` does not start an absolute path (letters, digits and `/ . _ - +` only) is refused: fix the unit on the host, or remove it to get the default one.
 
+A unit that is there but cannot be read, even with `sudo`, or that is empty also stops the deploy before anything is uploaded, with the host's reason in the error. The server never takes such a unit for a missing one, which would replace it with the default and lose its settings: fix its permissions or contents, or remove it to get the default unit.
+
 The unit is never taken from the browser or the API request, so a user who may only deploy agents cannot make the host run a command of their choosing as root.
 
 ### Custom Service Settings

@@ -8,7 +8,9 @@
 //! The unit is never taken from the request, so nobody who may only deploy
 //! agents can make the host run a command of their choosing as root.
 
-use super::{SshError, UnitEnvironment, default_unit_content, inject_env_vars, redact_agent_token};
+use super::{
+    SshError, UNIT_PATH, UnitEnvironment, default_unit_content, inject_env_vars, redact_agent_token,
+};
 
 /// Where the agent binary is installed on a host without a unit of its own.
 pub(super) const DEFAULT_INSTALL_PATH: &str = "/usr/local/bin/assimilate-agent";
@@ -53,6 +55,52 @@ impl AgentUnit {
             binary_path: binary_path.to_owned(),
         })
     }
+}
+
+/// Whether the host has a unit, from the exit status of `test -e` on
+/// [`UNIT_PATH`]: `test` exits 1 for a path that is not there, and anything
+/// but that or success means the host could not tell.
+///
+/// # Errors
+///
+/// Returns [`SshError::Exec`] with the host's reason when the check failed.
+pub(super) fn unit_exists(exit_code: u32, stderr: &str) -> Result<bool, SshError> {
+    match exit_code {
+        0 => Ok(true),
+        1 => Ok(false),
+        code => Err(SshError::Exec(format!(
+            "could not check whether {UNIT_PATH} exists (exit {code}): {}",
+            stderr.trim()
+        ))),
+    }
+}
+
+/// The unit `cat` printed from [`UNIT_PATH`], which exists. A unit that
+/// cannot be read, or is empty, must not be replaced by the default one: the
+/// host's own settings would be lost without anybody being told.
+///
+/// # Errors
+///
+/// Returns [`SshError::Exec`] when `cat` failed, with the host's reason, or
+/// printed nothing.
+pub(super) fn unit_content(
+    exit_code: u32,
+    stdout: String,
+    stderr: &str,
+) -> Result<String, SshError> {
+    if exit_code != 0 {
+        return Err(SshError::Exec(format!(
+            "could not read the host's {UNIT_PATH} (exit {exit_code}): {}; fix its permissions or \
+             remove it to get the default unit",
+            stderr.trim()
+        )));
+    }
+    if stdout.trim().is_empty() {
+        return Err(SshError::Exec(format!(
+            "the host's {UNIT_PATH} is empty; fix the unit or remove it to get the default one"
+        )));
+    }
+    Ok(stdout)
 }
 
 /// The program the unit's last `ExecStart=` starts, if it is an absolute path
@@ -147,6 +195,50 @@ mod tests {
             exec_path("ExecStart=\t+@/srv/agent agent"),
             Some("/srv/agent")
         );
+    }
+
+    #[test]
+    fn a_unit_is_there_only_when_test_says_so() {
+        assert!(unit_exists(0, "").expect("checked"));
+        assert!(!unit_exists(1, "").expect("checked"));
+
+        let failed = unit_exists(2, "test: missing argument\n");
+
+        assert!(
+            matches!(&failed, Err(SshError::Exec(message))
+                if message.contains("exit 2") && message.contains("test: missing argument")),
+            "{failed:?}"
+        );
+    }
+
+    #[test]
+    fn a_unit_that_was_read_is_returned_whole() {
+        let unit = "[Service]\nExecStart=/opt/agent\n";
+
+        assert_eq!(unit_content(0, unit.to_owned(), "").expect("read"), unit);
+    }
+
+    #[test]
+    fn a_unit_that_cannot_be_read_stops_the_deploy_with_the_hosts_reason() {
+        let refused = unit_content(1, String::new(), "cat: unit: Permission denied\n");
+
+        assert!(
+            matches!(&refused, Err(SshError::Exec(message))
+                if message.contains("exit 1") && message.contains("Permission denied")),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn an_empty_unit_stops_the_deploy() {
+        for empty in ["", " \n"] {
+            let refused = unit_content(0, empty.to_owned(), "");
+
+            assert!(
+                matches!(&refused, Err(SshError::Exec(message)) if message.contains("is empty")),
+                "{refused:?}"
+            );
+        }
     }
 
     #[test]

@@ -581,6 +581,32 @@ describe('DashboardView success ring', () => {
     expect(wrapper.find('.active-backup-progress-pending').exists()).toBe(true)
   })
 
+  // The same agent starting the same target again is the running backup;
+  // another agent with the same hostname starting it is a second backup.
+  it('adds a started backup only once per agent, even when hostnames match', async () => {
+    vi.mocked(apiClient.get).mockImplementation(dashboardWithBackups())
+    const wrapper = await renderDashboard()
+    // Each start also refetches the overview; hold that refetch so the list
+    // shows what the event itself did.
+    vi.mocked(apiClient.get).mockImplementation((url: string) =>
+      url === '/stats/dashboard-overview' ? new Promise(() => {}) : defaultApiHandler(url),
+    )
+    const started = (agentId: number): Record<string, unknown> => ({
+      hostname: 'web-server-01',
+      agent_id: agentId,
+      target_name: 'server-daily',
+      started_at: '2026-06-01T10:01:00Z',
+    })
+
+    wsHandlers['BackupStarted'](started(5))
+    await flushPromises()
+    expect(wrapper.findAll('.active-backup-item')).toHaveLength(1)
+
+    wsHandlers['BackupStarted'](started(6))
+    await flushPromises()
+    expect(wrapper.findAll('.active-backup-item')).toHaveLength(2)
+  })
+
   it('reserves the progress line with a waiting note until the first report arrives', async () => {
     vi.mocked(apiClient.get).mockImplementation(dashboardWithBackups())
     const wrapper = await renderDashboard()

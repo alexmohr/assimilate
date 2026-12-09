@@ -11881,6 +11881,158 @@ async fn run_id_update_scoped_to_agent(pool: PgPool) {
     );
 }
 
+/// What one repo's backup in a shared schedule firing reports, and what its
+/// report row must then hold.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+struct RunTargetOutcome {
+    sent: shared::types::BackupStatus,
+    recorded: shared::types::ReportStatus,
+    archive_prefix: Option<&'static str>,
+    error_message: Option<&'static str>,
+}
+
+#[cfg(test)]
+impl RunTargetOutcome {
+    /// The archive this outcome's backup of `repo_id` produced, unique per repo
+    /// so a report written onto the wrong row is caught.
+    fn archive_name(self, repo_id: i64) -> Option<String> {
+        self.archive_prefix
+            .map(|prefix| format!("{prefix}-{repo_id}"))
+    }
+}
+
+#[cfg(test)]
+const RUN_TARGET_SUCCEEDED: RunTargetOutcome = RunTargetOutcome {
+    sent: shared::types::BackupStatus::Success,
+    recorded: shared::types::ReportStatus::Success,
+    archive_prefix: Some("own-archive"),
+    error_message: None,
+};
+
+#[cfg(test)]
+const RUN_TARGET_FAILED: RunTargetOutcome = RunTargetOutcome {
+    sent: shared::types::BackupStatus::Failed,
+    recorded: shared::types::ReportStatus::Failed,
+    archive_prefix: None,
+    error_message: Some("repository locked"),
+};
+
+/// The only report `agent_id` has for `repo_id`.
+#[cfg(test)]
+async fn sole_report_for_repo(pool: &PgPool, agent_id: i64, repo_id: i64) -> ReportRow {
+    let reports = db::list_reports_for_agent(pool, agent_id, None, 10, 0, Some(&[repo_id]))
+        .await
+        .unwrap();
+    assert_eq!(reports.len(), 1, "one report per run target");
+    reports.into_iter().next().unwrap()
+}
+
+#[cfg(test)]
+async fn assert_run_target_in_flight(
+    pool: &PgPool,
+    agent_id: i64,
+    repo_id: i64,
+    status: shared::types::ReportStatus,
+) {
+    let report = sole_report_for_repo(pool, agent_id, repo_id).await;
+    assert_eq!(report.status, status);
+    assert_eq!(report.archive_name, None);
+    assert_eq!(report.error_message, None);
+    assert_eq!(report.original_size, 0);
+}
+
+#[cfg(test)]
+async fn assert_run_target_settled(
+    pool: &PgPool,
+    agent_id: i64,
+    repo_id: i64,
+    outcome: RunTargetOutcome,
+) {
+    let report = sole_report_for_repo(pool, agent_id, repo_id).await;
+    assert_eq!(report.status, outcome.recorded);
+    assert_eq!(report.archive_name, outcome.archive_name(repo_id));
+    assert_eq!(report.error_message.as_deref(), outcome.error_message);
+}
+
+/// Starts then completes `repo_id`'s backup in the `run_id` firing.
+#[cfg(test)]
+async fn run_target_backup(
+    pool: &PgPool,
+    agent_id: i64,
+    repo_id: i64,
+    run_id: &str,
+    outcome: RunTargetOutcome,
+) {
+    let now = Timestamp::now();
+    db::insert_backup_started(pool, agent_id, repo_id, None, now, None, Some(run_id))
+        .await
+        .unwrap();
+    assert_run_target_in_flight(
+        pool,
+        agent_id,
+        repo_id,
+        shared::types::ReportStatus::Started,
+    )
+    .await;
+    insert_report(
+        pool,
+        InsertReportParams {
+            status: outcome.sent,
+            archive_name: outcome.archive_name(repo_id),
+            error_message: outcome.error_message.map(str::to_owned),
+            run_id: Some(run_id.to_owned()),
+            ..test_report_params(agent_id, repo_id, now)
+        },
+    )
+    .await;
+    assert_run_target_settled(pool, agent_id, repo_id, outcome).await;
+}
+
+/// One schedule firing shares its `run_id` across every repo it backs up on an
+/// agent, so each repo's start and completion must only touch its own row.
+#[cfg(test)]
+async fn assert_run_targets_settle_independently(
+    pool: PgPool,
+    first: RunTargetOutcome,
+    second: RunTargetOutcome,
+) {
+    let agent = db::insert_agent(&pool, "multi-repo-run-host", None, "hash", None, None)
+        .await
+        .unwrap();
+    let repo_a = create_test_repo_with_host(&pool, "multi-repo-run-a", "storage-a.local").await;
+    let repo_b = create_test_repo_with_host(&pool, "multi-repo-run-b", "storage-b.local").await;
+    let run_id = "multi-repo-run";
+    let triggered_at = Timestamp::now();
+    for repo_id in [repo_a.id, repo_b.id] {
+        db::insert_backup_pending(&pool, agent.id, repo_id, None, run_id, triggered_at)
+            .await
+            .unwrap();
+    }
+
+    run_target_backup(&pool, agent.id, repo_a.id, run_id, first).await;
+    assert_run_target_in_flight(
+        &pool,
+        agent.id,
+        repo_b.id,
+        shared::types::ReportStatus::Pending,
+    )
+    .await;
+
+    run_target_backup(&pool, agent.id, repo_b.id, run_id, second).await;
+    assert_run_target_settled(&pool, agent.id, repo_a.id, first).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn run_id_update_scoped_to_repo_when_first_fails(pool: PgPool) {
+    assert_run_targets_settle_independently(pool, RUN_TARGET_FAILED, RUN_TARGET_SUCCEEDED).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn run_id_update_scoped_to_repo_when_second_fails(pool: PgPool) {
+    assert_run_targets_settle_independently(pool, RUN_TARGET_SUCCEEDED, RUN_TARGET_FAILED).await;
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn dismiss_finding_roundtrip(pool: PgPool) {
     let user = db::insert_user(&pool, "dismiss-user", "hash")

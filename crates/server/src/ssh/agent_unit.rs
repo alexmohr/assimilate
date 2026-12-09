@@ -62,7 +62,7 @@ fn exec_path(unit: &str) -> Option<&str> {
     let command = unit
         .lines()
         .filter_map(|line| line.trim().strip_prefix("ExecStart="))
-        .map(|value| value.trim_start_matches(['-', '@', ':', '+', '!']).trim())
+        .map(|value| value.trim().trim_start_matches(['-', '@', ':', '+', '!']))
         .rfind(|value| !value.is_empty())?;
     let path = command.split_whitespace().next()?;
     let safe = path.starts_with('/')
@@ -133,6 +133,18 @@ mod tests {
         );
         assert_eq!(
             exec_path("ExecStart=+@/srv/agent agent"),
+            Some("/srv/agent")
+        );
+    }
+
+    #[test]
+    fn blanks_before_an_exec_start_prefix_are_allowed() {
+        assert_eq!(
+            exec_path("ExecStart= -/usr/bin/agent run\n"),
+            Some("/usr/bin/agent")
+        );
+        assert_eq!(
+            exec_path("ExecStart=\t+@/srv/agent agent"),
             Some("/srv/agent")
         );
     }

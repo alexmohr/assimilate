@@ -277,4 +277,13 @@ mod tests {
             "a-s3-2026-11-03T02:00:00"
         ));
     }
+
+    #[test]
+    fn the_borg_pattern_model_reads_question_marks_like_borg() {
+        // An unescaped `?` is one character, never `/` and never none.
+        assert!(borg_matches("db-?", "db-1"));
+        assert!(!borg_matches("db-?", "db-/"));
+        assert!(!borg_matches("db-?", "db-"));
+        assert!(!borg_matches("db-?", "db-12"));
+    }
 }

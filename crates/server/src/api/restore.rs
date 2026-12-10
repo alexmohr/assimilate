@@ -469,6 +469,7 @@ mod tests {
                 user_id: user.id,
                 username: "downloader".to_string(),
                 session_id: None,
+                token: None,
             },
             AxumPath((repo.id, "nightly".to_string())),
             Json(DownloadFilesRequest {
@@ -566,6 +567,7 @@ mod tests {
                 user_id: user.id,
                 username: "restorer".to_string(),
                 session_id: None,
+                token: None,
             },
             repo_id: repo.id,
         }
@@ -821,6 +823,7 @@ mod tests {
                 user_id: user.id,
                 username: "bulk-downloader".to_string(),
                 session_id: None,
+                token: None,
             },
             AxumPath((repo.id, "nightly".to_string())),
             Json(DownloadFilesRequest {
@@ -851,6 +854,7 @@ mod tests {
                 user_id: user.id,
                 username: "basket-downloader".to_string(),
                 session_id: None,
+                token: None,
             },
             AxumPath((repo.id, "nightly".to_string())),
             Json(DownloadFilesRequest {

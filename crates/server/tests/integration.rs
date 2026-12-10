@@ -16408,6 +16408,333 @@ async fn test_monitoring_token_is_refused_by_every_other_endpoint() {
     }
 }
 
+/// A request with a JSON `body` carrying `Authorization: Bearer <token>` and
+/// no session cookie.
+#[cfg(test)]
+fn bearer_json_request(method: &str, uri: &str, token: &str, body: &Value) -> Request<Body> {
+    let mut req = Request::builder()
+        .uri(uri)
+        .method(method)
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::from(serde_json::to_vec(body).unwrap()))
+        .unwrap();
+    req.extensions_mut()
+        .insert(axum::extract::ConnectInfo::<std::net::SocketAddr>(
+            PEER.parse().unwrap(),
+        ));
+    req
+}
+
+/// Creates a token through the API as the integration admin, returning the
+/// response's status and body.
+#[cfg(test)]
+async fn create_token_as_admin(app: &mut Router, body: Value) -> (StatusCode, Value) {
+    let resp = oneshot(app, json_request("POST", "/api/tokens", Some(body))).await;
+    let status = resp.status();
+    (status, body_json(resp).await)
+}
+
+/// The plaintext of a token [`create_token_as_admin`] created.
+#[cfg(test)]
+fn plaintext_of(created: &Value) -> String {
+    created
+        .get("plaintext")
+        .and_then(Value::as_str)
+        .unwrap()
+        .to_owned()
+}
+
+/// The ids of the repositories `GET /api/repos` lists to `token`.
+#[cfg(test)]
+async fn repo_ids_seen_by(app: &mut Router, token: &str) -> Vec<i64> {
+    let resp = oneshot(app, bearer_get_request("/api/repos", Some(token), PEER)).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let mut ids: Vec<i64> = body_json(resp)
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|repo| repo.get("id").and_then(Value::as_i64))
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// An admin's token limited to one repository sees that repository only,
+/// is no admin, and cannot mint itself another token.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_a_restricted_token_only_reaches_what_it_was_given() {
+    let (pool, mut app) = authed_test_app().await;
+    let kept = insert_test_repo(&pool, "restricted-kept").await;
+    let other = insert_test_repo(&pool, "restricted-other").await;
+
+    let (status, created) = create_token_as_admin(
+        &mut app,
+        json!({
+            "name": "ci-one-repo",
+            "scope": "restricted",
+            "permissions": {
+                "role_permissions": ["create_schedule"],
+                "repo_permissions": ["view", "backup", "view"],
+                "repo_ids": [kept, kept],
+            },
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(
+        created.get("token").and_then(|t| t.get("permissions")),
+        Some(&json!({
+            "role_permissions": ["create_schedule"],
+            "repo_permissions": ["view", "backup"],
+            "repo_ids": [kept],
+        })),
+        "the stored permissions are sorted and without repeats"
+    );
+    let token = plaintext_of(&created);
+
+    assert_eq!(repo_ids_seen_by(&mut app, &token).await, [kept]);
+    let resp = oneshot(
+        &mut app,
+        bearer_get_request(&format!("/api/repos/{kept}"), Some(&token), PEER),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let resp = oneshot(
+        &mut app,
+        bearer_get_request(&format!("/api/repos/{other}"), Some(&token), PEER),
+    )
+    .await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::NOT_FOUND,
+        "a repository outside the token's list reads as missing"
+    );
+
+    let resp = oneshot(
+        &mut app,
+        bearer_get_request("/api/users", Some(&token), PEER),
+    )
+    .await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::FORBIDDEN,
+        "the owner is an admin, the token is not"
+    );
+
+    let resp = oneshot(
+        &mut app,
+        bearer_json_request(
+            "POST",
+            "/api/tokens",
+            &token,
+            &json!({ "name": "escalate" }),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    let resp = oneshot(
+        &mut app,
+        bearer_get_request("/api/auth/sessions", Some(&token), PEER),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+}
+
+/// A restricted token reads a repository only with the view permission, and
+/// without a repository list it reads every repository its owner does.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_a_restricted_tokens_repository_permissions_decide_what_it_reads() {
+    let (pool, mut app) = authed_test_app().await;
+    let kept = insert_test_repo(&pool, "restricted-kept").await;
+    let other = insert_test_repo(&pool, "restricted-other").await;
+
+    let (status, created) = create_token_as_admin(
+        &mut app,
+        json!({
+            "name": "backup-only",
+            "scope": "restricted",
+            "permissions": { "role_permissions": [], "repo_permissions": ["backup"] },
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let backup_only = plaintext_of(&created);
+    assert_eq!(
+        repo_ids_seen_by(&mut app, &backup_only).await,
+        Vec::<i64>::new(),
+        "without view it reads no repository"
+    );
+
+    let (status, created) = create_token_as_admin(
+        &mut app,
+        json!({
+            "name": "every-repo",
+            "scope": "restricted",
+            "permissions": { "role_permissions": [], "repo_permissions": ["view"] },
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let mut both = vec![kept, other];
+    both.sort_unstable();
+    assert_eq!(
+        repo_ids_seen_by(&mut app, &plaintext_of(&created)).await,
+        both,
+        "without a list it reads every repository its owner does"
+    );
+}
+
+/// Every way of asking for a restricted token that cannot be honoured is
+/// refused, and nothing is stored for it.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_a_restricted_token_that_cannot_be_honoured_is_refused() {
+    let (pool, mut app) = authed_test_app().await;
+    let repo = insert_test_repo(&pool, "restricted-validation").await;
+    let past = Timestamp::now()
+        .checked_sub(shared::time::minutes(5))
+        .unwrap();
+
+    let cases = [
+        (
+            json!({ "name": "none", "scope": "restricted" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({
+                "name": "empty",
+                "scope": "restricted",
+                "permissions": { "role_permissions": [], "repo_permissions": [] },
+            }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({
+                "name": "full-with-permissions",
+                "scope": "full",
+                "permissions": { "role_permissions": [], "repo_permissions": ["view"] },
+            }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({
+                "name": "spanning",
+                "scope": "restricted",
+                "permissions": {
+                    "role_permissions": ["delete_repo"],
+                    "repo_permissions": ["view"],
+                    "repo_ids": [repo],
+                },
+            }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({
+                "name": "no-repos",
+                "scope": "restricted",
+                "permissions": {
+                    "role_permissions": [],
+                    "repo_permissions": ["view"],
+                    "repo_ids": [],
+                },
+            }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({
+                "name": "unknown-repo",
+                "scope": "restricted",
+                "permissions": {
+                    "role_permissions": [],
+                    "repo_permissions": ["view"],
+                    "repo_ids": [repo, 987_654_321],
+                },
+            }),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            json!({
+                "name": "unknown-permission",
+                "scope": "restricted",
+                "permissions": { "role_permissions": ["root"], "repo_permissions": [] },
+            }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({
+                "name": "expired",
+                "scope": "restricted",
+                "expires_at": past,
+                "permissions": { "role_permissions": [], "repo_permissions": ["view"] },
+            }),
+            StatusCode::BAD_REQUEST,
+        ),
+    ];
+    for (body, expected) in cases {
+        let (status, response) = create_token_as_admin(&mut app, body.clone()).await;
+        assert_eq!(status, expected, "{body} -> {response}");
+    }
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM api_tokens")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, 0);
+}
+
+/// A restricted token keeps the expiry it was created with, works until
+/// then, and is refused once it has passed.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_a_restricted_token_expires() {
+    let (pool, mut app) = authed_test_app().await;
+    let future = Timestamp::now().checked_add(shared::time::days(7)).unwrap();
+    let (status, created) = create_token_as_admin(
+        &mut app,
+        json!({
+            "name": "short-lived",
+            "scope": "restricted",
+            "expires_at": future,
+            "permissions": { "role_permissions": [], "repo_permissions": ["view"] },
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let stored: Timestamp = serde_json::from_value(
+        created
+            .get("token")
+            .and_then(|t| t.get("expires_at"))
+            .cloned()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(stored.unix_micros(), future.unix_micros());
+    let token = plaintext_of(&created);
+    let resp = oneshot(
+        &mut app,
+        bearer_get_request("/api/auth/me", Some(&token), PEER),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    sqlx::query(
+        "UPDATE api_tokens SET expires_at = NOW() - INTERVAL '1 minute' WHERE token_hash = $1",
+    )
+    .bind(hash_token(&token))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let resp = oneshot(
+        &mut app,
+        bearer_get_request("/api/auth/me", Some(&token), PEER),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_metrics_allowed_network_scrapes_without_a_token() {

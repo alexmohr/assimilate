@@ -153,8 +153,8 @@ pub async fn dashboard_overview(
         db::dashboard::upcoming_schedules(&state.pool),
         db::dashboard::repositories(&state.pool),
         db::dashboard::dismissed_finding_ids(&state.pool, auth.user_id),
-        readable_repos(&state.pool, auth.user_id),
-        visible_agents(&state.pool, auth.user_id),
+        readable_repos(&state.pool, auth.principal()),
+        visible_agents(&state.pool, auth.principal()),
     )?;
     let targets: Vec<_> = targets
         .into_iter()
@@ -674,8 +674,10 @@ pub async fn summary(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<DashboardSummaryResponse>, ApiError> {
-    let repo_ids = readable_repos(&state.pool, auth.user_id).await?.sql_ids();
-    let agents = visible_agents(&state.pool, auth.user_id).await?;
+    let repo_ids = readable_repos(&state.pool, auth.principal())
+        .await?
+        .sql_ids();
+    let agents = visible_agents(&state.pool, auth.principal()).await?;
     let agent_ids = agents.sql_ids();
     let row =
         db::get_dashboard_summary(&state.pool, repo_ids.as_deref(), agent_ids.as_deref()).await?;
@@ -757,7 +759,9 @@ pub async fn storage(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<Vec<db::StorageStatRow>>, ApiError> {
-    let repo_ids = readable_repos(&state.pool, auth.user_id).await?.sql_ids();
+    let repo_ids = readable_repos(&state.pool, auth.principal())
+        .await?
+        .sql_ids();
     let rows = db::get_storage_stats(&state.pool, repo_ids.as_deref()).await?;
     Ok(Json(rows))
 }
@@ -785,7 +789,7 @@ pub async fn schedule_counts(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<Vec<db::ScheduleCountByAgent>>, ApiError> {
-    let agents = visible_agents(&state.pool, auth.user_id).await?;
+    let agents = visible_agents(&state.pool, auth.principal()).await?;
     let counts = db::get_schedule_counts_by_agent(&state.pool)
         .await?
         .into_iter()
@@ -813,7 +817,9 @@ pub async fn storage_breakdown(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<Vec<StorageRepoEntryResponse>>, ApiError> {
-    let repo_ids = readable_repos(&state.pool, auth.user_id).await?.sql_ids();
+    let repo_ids = readable_repos(&state.pool, auth.principal())
+        .await?
+        .sql_ids();
     let breakdown = db::get_storage_breakdown(&state.pool, repo_ids.as_deref()).await?;
 
     let total: i64 = breakdown.iter().map(|b| b.deduplicated_size).sum();
@@ -867,7 +873,9 @@ pub async fn activity(
     auth: AuthUser,
     Query(query): Query<ActivityQuery>,
 ) -> Result<Json<Vec<db::ActivityRow>>, ApiError> {
-    let repo_ids = readable_repos(&state.pool, auth.user_id).await?.sql_ids();
+    let repo_ids = readable_repos(&state.pool, auth.principal())
+        .await?
+        .sql_ids();
     if let Some(id) = query.report_id {
         // One run by id, whatever its acknowledgment: the other filters are
         // ignored, so a link to an old or acknowledged run still opens.
@@ -1042,7 +1050,7 @@ async fn acknowledge_scope(
     auth: &AuthUser,
 ) -> Result<AcknowledgeScope, ApiError> {
     let (effective, candidates) = tokio::try_join!(
-        db::get_effective_permissions(pool, auth.user_id),
+        crate::api::principal::effective_permissions(pool, auth.principal()),
         db::repos_with_unacknowledged_reports(pool),
     )?;
 
@@ -1053,12 +1061,13 @@ async fn acknowledge_scope(
         });
     }
 
-    let granted: HashSet<i64> = db::list_effective_repo_permissions_for_user(pool, auth.user_id)
-        .await?
-        .into_iter()
-        .filter(|permission| permission.can_modify_schedules)
-        .map(|permission| permission.repo_id)
-        .collect();
+    let granted: HashSet<i64> =
+        crate::api::principal::effective_repo_permissions(pool, auth.principal())
+            .await?
+            .into_iter()
+            .filter(|permission| permission.can_modify_schedules)
+            .map(|permission| permission.repo_id)
+            .collect();
 
     Ok(AcknowledgeScope {
         repos: candidates
@@ -1266,8 +1275,10 @@ pub async fn system_events(
     Query(query): Query<ActivityQuery>,
 ) -> Result<Json<Vec<db::SystemEventRow>>, ApiError> {
     let limit = query.limit.unwrap_or(50);
-    let hostnames = visible_agent_hostnames(&state.pool, auth.user_id).await?;
-    let repo_ids = readable_repos(&state.pool, auth.user_id).await?.sql_ids();
+    let hostnames = visible_agent_hostnames(&state.pool, auth.principal()).await?;
+    let repo_ids = readable_repos(&state.pool, auth.principal())
+        .await?
+        .sql_ids();
     let scope = db::SystemEventScope {
         hostnames: hostnames.as_deref(),
         repo_ids: repo_ids.as_deref(),
@@ -1313,8 +1324,8 @@ pub async fn health(
     auth: AuthUser,
     Query(query): Query<HealthQuery>,
 ) -> Result<Json<Vec<HealthResponse>>, ApiError> {
-    let repos = readable_repos(&state.pool, auth.user_id).await?;
-    let schedules = visible_schedules(&state.pool, auth.user_id).await?;
+    let repos = readable_repos(&state.pool, auth.principal()).await?;
+    let schedules = visible_schedules(&state.pool, auth.principal()).await?;
     let rows = db::get_health_summary(&state.pool, query.schedule_id).await?;
     let tz = db::get_schedule_timezone(&state.pool).await?;
     let response = rows
@@ -1486,7 +1497,7 @@ pub async fn storage_trends_by_repo(
     Query(query): Query<TrendsQuery>,
 ) -> Result<Json<Vec<StorageTrendByRepoEntryResponse>>, ApiError> {
     let days = query.days.unwrap_or(30);
-    let repos = readable_repos(&state.pool, auth.user_id).await?;
+    let repos = readable_repos(&state.pool, auth.principal()).await?;
     let rows = db::get_storage_trends_by_repo(&state.pool, days).await?;
     let entries = rows
         .into_iter()
@@ -1687,7 +1698,7 @@ pub async fn calendar(
         .parse()
         .map_err(|_| ApiError::BadRequest("invalid month".to_string()))?;
 
-    let readable = readable_repos(&state.pool, auth.user_id).await?;
+    let readable = readable_repos(&state.pool, auth.principal()).await?;
     let repo_ids = trend_scope(&state, &auth, query.repo_id).await?;
     let tz = db::get_schedule_timezone(&state.pool).await?;
     let rows = db::get_calendar_events(
@@ -1700,7 +1711,7 @@ pub async fn calendar(
     )
     .await?;
 
-    let visible = visible_schedules(&state.pool, auth.user_id).await?;
+    let visible = visible_schedules(&state.pool, auth.principal()).await?;
     let schedules: Vec<_> = db::get_enabled_schedules_for_calendar(&state.pool)
         .await?
         .into_iter()
@@ -1807,7 +1818,9 @@ async fn trend_scope(
     if let Some(repo_id) = repo_id {
         require_readable_repo(&state.pool, auth, repo_id).await?;
     }
-    Ok(readable_repos(&state.pool, auth.user_id).await?.sql_ids())
+    Ok(readable_repos(&state.pool, auth.principal())
+        .await?
+        .sql_ids())
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import type { BadgeTone } from './badge'
-import type { ApiTokenScope } from '../types/generated'
+import type { ApiTokenPermissions, ApiTokenScope } from '../types/generated'
 
 /** What the token table needs of a token. */
 export interface ApiTokenRow {
@@ -11,6 +11,8 @@ export interface ApiTokenRow {
   name: string
   /** Absent from a server that predates token scopes; such a token is full. */
   scope?: ApiTokenScope
+  /** What a restricted token may do; null or absent for any other token. */
+  permissions?: ApiTokenPermissions | null
   created_at: string
   last_used_at: string | null
   /** When the token stops working; null or absent for one that never expires. */
@@ -72,12 +74,31 @@ export function tokenExpiryState(
  * reported scopes has none, and was a full token.
  */
 export function tokenScopeLabel(scope: ApiTokenScope | undefined): string {
-  return scope === 'monitoring' ? 'Monitoring (read-only)' : 'Full access'
+  switch (scope) {
+    case 'monitoring':
+      return 'Monitoring (read-only)'
+    case 'restricted':
+      return 'Restricted'
+    case 'full':
+    case undefined:
+      return 'Full access'
+  }
 }
 
-/** Badge tone for a token's scope: a read-only token reads as the safer one. */
+/**
+ * Badge tone for a token's scope: a read-only token reads as the safer one,
+ * a restricted one as the one worth a second look at what it holds.
+ */
 export function tokenScopeTone(scope: ApiTokenScope | undefined): BadgeTone {
-  return scope === 'monitoring' ? 'info' : 'neutral'
+  switch (scope) {
+    case 'monitoring':
+      return 'info'
+    case 'restricted':
+      return 'accent'
+    case 'full':
+    case undefined:
+      return 'neutral'
+  }
 }
 
 /**

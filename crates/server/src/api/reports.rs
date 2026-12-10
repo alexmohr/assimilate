@@ -159,7 +159,9 @@ pub async fn list_reports(
     Query(query): Query<ListReportsQuery>,
 ) -> Result<Json<ReportListResponse>, ApiError> {
     let agent = get_visible_agent(&state.pool, &auth, &hostname, query.domain.as_deref()).await?;
-    let repo_ids = readable_repos(&state.pool, auth.user_id).await?.sql_ids();
+    let repo_ids = readable_repos(&state.pool, auth.principal())
+        .await?
+        .sql_ids();
     let limit = query.limit.unwrap_or(50);
     let offset = query.offset.unwrap_or(0);
     helpers::validate_pagination(limit, offset)?;
@@ -311,7 +313,9 @@ pub async fn count_failed_reports(
     Query(query): Query<DomainQuery>,
 ) -> Result<Json<FailedReportCountResponse>, ApiError> {
     let agent = get_visible_agent(&state.pool, &auth, &hostname, query.domain.as_deref()).await?;
-    let repo_ids = readable_repos(&state.pool, auth.user_id).await?.sql_ids();
+    let repo_ids = readable_repos(&state.pool, auth.principal())
+        .await?
+        .sql_ids();
     let count =
         db::count_failed_backup_reports_for_agent(&state.pool, agent.id, repo_ids.as_deref())
             .await?;

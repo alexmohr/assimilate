@@ -912,7 +912,7 @@ mod tests {
 
         assert!(!audience.may_see_backup("hidden-host", repo));
         assert!(
-            !crate::api::read_scope::visible_agents(&pool, viewer.user_id)
+            !crate::api::read_scope::visible_agents(&pool, viewer.principal())
                 .await
                 .expect("scope")
                 .allows(agent.id)

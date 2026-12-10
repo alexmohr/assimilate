@@ -11426,6 +11426,7 @@ async fn check_repo_permission_view_all_is_view_only(pool: PgPool) {
         user_id: user.id,
         username: "view-all-user".to_string(),
         session_id: None,
+        token: None,
     };
 
     check_repo_permission(&pool, &auth, repo.id, |p| p.can_view)

@@ -239,6 +239,9 @@ pub enum AuditEvent {
     CreateApiToken {
         /// The token's name.
         name: String,
+        /// What a restricted token was given; `None` for any other token.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        permissions: Option<crate::types::ApiTokenPermissions>,
     },
     /// An API token was revoked.
     DeleteApiToken {

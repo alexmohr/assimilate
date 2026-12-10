@@ -225,6 +225,107 @@ describe('TokensView', () => {
     expect(wrapper.text()).toContain('bearer token for /metrics')
   })
 
+  it('creates a restricted token limited to one repository with the permissions picked', async () => {
+    const mockApiPost = apiClient.post as ReturnType<typeof vi.fn>
+    mockApiGet.mockImplementation((url: string) => {
+      if (url === '/users/7/effective-permissions') {
+        return Promise.resolve({
+          data: {
+            id: 0,
+            name: 'effective',
+            created_at: '2026-01-01T00:00:00Z',
+            can_create_agent: false,
+            can_delete_agent: false,
+            can_delete_own_agent: false,
+            can_create_repo: false,
+            can_delete_repo: true,
+            can_delete_own_repo: false,
+            can_create_schedule: true,
+            can_delete_schedule: false,
+            can_delete_own_schedule: false,
+            can_manage_tags: false,
+            can_view_all_repos: false,
+            can_manage_tunnels: false,
+            can_upgrade_agent: false,
+            can_view_all_agents: false,
+          },
+        })
+      }
+      if (url === '/repos') {
+        return Promise.resolve({
+          data: [
+            { id: 4, name: 'web-daily' },
+            { id: 9, name: 'db-hourly' },
+          ],
+        })
+      }
+      return Promise.resolve({ data: { tokens: mockTokens } })
+    })
+    mockApiPost.mockResolvedValue({
+      data: { token: { ...mockTokens[0], scope: 'restricted' }, plaintext: 'scoped-token' },
+    })
+    const wrapper = renderWithPlugins(TokensView, {
+      storeState: { auth: { user: { id: 7, role: 'admin' } } },
+    })
+    await flushPromises()
+
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text().includes('New'))!
+      .trigger('click')
+    await wrapper.find('#token-name').setValue('ci-web')
+    await wrapper.find('#token-scope').setValue('restricted')
+    await flushPromises()
+
+    const save = wrapper.find<HTMLButtonElement>('button[type="submit"]')
+    expect(save.element.disabled).toBe(true)
+    expect(wrapper.text()).toContain('Pick at least one permission.')
+    // Only what the user holds is offered.
+    const roles = wrapper.find('[data-testid="admin-token-role-permissions"]')
+    expect(roles.text()).toContain('Create schedule')
+    expect(roles.text()).toContain('Delete repo (admin)')
+    expect(roles.text()).not.toContain('Manage tags')
+
+    const check = async (container: string, label: string): Promise<void> => {
+      const box = wrapper
+        .find(`[data-testid="${container}"]`)
+        .findAll('label')
+        .find((l) => l.text() === label)!
+        .find('input')
+      await box.setValue(true)
+    }
+    await check('admin-token-repo-permissions', 'View')
+    await check('admin-token-repo-permissions', 'Backup')
+    await check('admin-token-role-permissions', 'Create schedule')
+    await check('admin-token-role-permissions', 'Delete repo (admin)')
+    await wrapper.find('#admin-token-limit-repos').setValue(true)
+    expect(save.element.disabled).toBe(true)
+    expect(wrapper.text()).toContain('Pick at least one repository.')
+    const adminBox = wrapper
+      .find('[data-testid="admin-token-role-permissions"]')
+      .findAll('label')
+      .find((l) => l.text() === 'Delete repo (admin)')!
+      .find<HTMLInputElement>('input')
+    expect(adminBox.element.disabled).toBe(true)
+    expect(adminBox.element.checked).toBe(false)
+    await check('admin-token-repos', 'web-daily')
+    expect(save.element.disabled).toBe(false)
+
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(mockApiPost).toHaveBeenCalledWith('/tokens', {
+      name: 'ci-web',
+      scope: 'restricted',
+      permissions: {
+        role_permissions: ['create_schedule'],
+        repo_permissions: ['view', 'backup'],
+        repo_ids: [4],
+      },
+    })
+    expect(wrapper.text()).toContain('scoped-token')
+  })
+
   it('creates a token that expires on a picked day and says when it stops working', async () => {
     const mockApiPost = apiClient.post as ReturnType<typeof vi.fn>
     mockApiPost.mockResolvedValue({

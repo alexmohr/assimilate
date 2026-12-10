@@ -500,28 +500,4 @@ onMounted((): void => {
 .actions-cell {
   justify-content: flex-end;
 }
-
-.permissions-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: var(--space-4);
-  padding: var(--space-5);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-input);
-}
-
-.perm-checkbox {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  font-size: var(--fs-sm);
-  cursor: pointer;
-  color: var(--text-primary);
-}
-
-.perm-checkbox input[type='checkbox'] {
-  accent-color: var(--accent);
-  cursor: pointer;
-}
 </style>

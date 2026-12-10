@@ -10,6 +10,7 @@ import { useAuthStore } from '../stores/auth'
 import { Plus, Key } from '@lucide/vue'
 import ApiTokenTable from '../components/ApiTokenTable.vue'
 import TokenExpiryField from '../components/TokenExpiryField.vue'
+import TokenAccessField from '../components/TokenAccessField.vue'
 import { formatDate } from '../utils/format'
 import AsyncSection from '../components/AsyncSection.vue'
 import EmptyState from '../components/EmptyState.vue'
@@ -24,6 +25,7 @@ const {
   showCreateModal,
   createName,
   createScope,
+  createPermissions,
   createExpiry,
   createExpiryDate,
   createReady,
@@ -46,8 +48,8 @@ const {
   confirmDelete,
 } = useApiTokens()
 
-// Only an admin may create a monitoring token, so everyone else is offered
-// no choice of access: their tokens are full ones.
+// Only an admin may create a monitoring token, so it is offered to no one
+// else; anyone may create a full or a restricted one.
 const authStore = useAuthStore()
 const isAdmin = computed(() => authStore.isAdmin)
 
@@ -113,31 +115,13 @@ onMounted(fetchTokens)
             placeholder="e.g. CI pipeline"
           />
         </div>
-        <div
-          v-if="isAdmin"
-          class="field"
-        >
-          <label
-            class="field-label"
-            for="token-scope"
-            >Access</label
-          >
-          <select
-            id="token-scope"
-            v-model="createScope"
-            class="input"
-          >
-            <option value="full">Full access</option>
-            <option value="monitoring">Monitoring (read-only)</option>
-          </select>
-          <span class="field-hint">
-            {{
-              createScope === 'monitoring'
-                ? 'Can only scrape /metrics.'
-                : 'Acts as you on every API endpoint.'
-            }}
-          </span>
-        </div>
+        <TokenAccessField
+          v-model="createScope"
+          v-model:permissions="createPermissions"
+          id-prefix="admin-token"
+          scope-id="token-scope"
+          :allow-monitoring="isAdmin"
+        />
         <TokenExpiryField
           v-model="createExpiry"
           v-model:date="createExpiryDate"

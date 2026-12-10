@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use std::net::{IpAddr, SocketAddr};
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+};
 
 use axum::{
     Json,
@@ -17,13 +20,15 @@ use shared::{
         UserPreferences,
     },
     time::Timestamp,
-    types::ApiTokenScope,
+    types::{ApiTokenPermissions, ApiTokenScope},
 };
 use uuid::Uuid;
 
 use super::{
     audit_trail::{self, Actor, AuditTarget, ClientIp},
-    helpers, users,
+    helpers,
+    principal::Principal,
+    users,
 };
 use crate::{
     AppState,
@@ -65,6 +70,37 @@ pub struct AuthUser {
     pub username: String,
     /// Session ID if authenticated via cookie, None if via bearer token.
     pub session_id: Option<String>,
+    /// What the restricted API token the request came with limits it to;
+    /// `None` for a session or a full token.
+    pub token: Option<Arc<ApiTokenPermissions>>,
+}
+
+impl AuthUser {
+    /// Who permission checks for this request are made for.
+    #[must_use]
+    pub fn principal(&self) -> Principal<'_> {
+        Principal {
+            user_id: self.user_id,
+            token: self.token.as_deref(),
+        }
+    }
+
+    /// Requires a credential that may manage the user's account: their
+    /// password, two-factor authentication, sessions and API tokens. A
+    /// restricted token may not, or it could mint itself a full token or lock
+    /// its owner out.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::Forbidden`] for a restricted API token.
+    pub fn require_account_access(&self) -> Result<(), ApiError> {
+        if self.token.is_some() {
+            return Err(ApiError::Forbidden(
+                "a restricted API token cannot manage the account".to_string(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 const ALLOWED_PATHS_DURING_PASSWORD_CHANGE: &[&str] = &[
@@ -184,6 +220,7 @@ pub async fn authenticate_session(
         user_id: user.id,
         username: user.username,
         session_id: Some(session_id),
+        token: None,
     })
 }
 
@@ -205,16 +242,21 @@ async fn try_bearer_auth(parts: &Parts, state: &AppState) -> Result<Option<AuthU
 
     let token_hash = hash_token(token);
     let lookup = db::get_user_by_token_hash(&state.pool, &token_hash).await?;
-    match lookup.scope {
-        ApiTokenScope::Full => {}
+    let token = match (lookup.scope, lookup.permissions) {
+        (ApiTokenScope::Full, None) => None,
+        (ApiTokenScope::Restricted, Some(permissions)) => Some(Arc::new(permissions)),
         // A monitoring token only ever reads `/metrics`, which checks it
         // itself; every endpoint that authenticates a user refuses it.
-        ApiTokenScope::Monitoring => {
+        (ApiTokenScope::Monitoring, _) => {
             return Err(ApiError::Unauthorized(
                 "monitoring tokens can only read /metrics".to_string(),
             ));
         }
-    }
+        // The table's constraints rule these out; refuse rather than guess.
+        (ApiTokenScope::Full, Some(_)) | (ApiTokenScope::Restricted, None) => {
+            return Err(ApiError::Unauthorized("invalid api token".to_string()));
+        }
+    };
     db::update_api_token_last_used(&state.pool, &token_hash).await?;
 
     let user = db::get_user_by_id(&state.pool, lookup.user_id).await?;
@@ -223,6 +265,7 @@ async fn try_bearer_auth(parts: &Parts, state: &AppState) -> Result<Option<AuthU
         user_id: user.id,
         username: user.username,
         session_id: None,
+        token,
     }))
 }
 
@@ -237,7 +280,9 @@ impl FromRequestParts<AppState> for RequireAdmin {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let auth_user = AuthUser::from_request_parts(parts, state).await?;
-        let effective = db::get_effective_permissions(&state.pool, auth_user.user_id).await?;
+        let effective =
+            crate::api::principal::effective_permissions(&state.pool, auth_user.principal())
+                .await?;
         if !effective.can_delete_repo {
             return Err(ApiError::Forbidden("admin access required".to_string()));
         }
@@ -573,7 +618,8 @@ pub async fn me(
         (None, false)
     };
     let role = users::get_user_role_string(&state.pool, auth.user_id).await?;
-    let effective = db::get_effective_permissions(&state.pool, auth.user_id).await?;
+    let effective =
+        crate::api::principal::effective_permissions(&state.pool, auth.principal()).await?;
 
     let totp_fields = db::get_user_totp_fields(&state.pool, auth.user_id).await?;
     let totp_enabled = totp_fields.is_some_and(|f| f.enabled);
@@ -804,6 +850,7 @@ pub async fn list_sessions(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<SessionListResponse>, ApiError> {
+    auth.require_account_access()?;
     let sessions = db::list_sessions_for_user(&state.pool, auth.user_id).await?;
 
     let current_session_id = auth.session_id.map(|s| hash_token(&s));
@@ -846,6 +893,7 @@ pub async fn revoke_session(
     auth: AuthUser,
     Path(session_id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
+    auth.require_account_access()?;
     // The session_id from the path is already a hashed session ID (as returned
     // by list_sessions). Do NOT hash it again - the sessions table stores
     // hashed session IDs directly.
@@ -1006,6 +1054,7 @@ mod tests {
                     user_id: user.id,
                     username: "leaving-user".to_owned(),
                     session_id: Some("session-being-ended".to_owned()),
+                    token: None,
                 },
                 ClientIp(Some("203.0.113.9".parse().unwrap())),
             )

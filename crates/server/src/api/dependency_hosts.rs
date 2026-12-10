@@ -176,8 +176,8 @@ impl DependencyViewer {
 
     async fn load(state: &AppState, auth: &AuthUser) -> Result<Self, ApiError> {
         Ok(Self {
-            dependencies: read_scope::dependency_host_scope(&state.pool, auth.user_id).await?,
-            repo_hosts: read_scope::visible_repo_hosts(&state.pool, auth.user_id).await?,
+            dependencies: read_scope::dependency_host_scope(&state.pool, auth.principal()).await?,
+            repo_hosts: read_scope::visible_repo_hosts(&state.pool, auth.principal()).await?,
         })
     }
 }
@@ -571,10 +571,10 @@ pub async fn list_dependency_host_usage(
     Path(id): Path<i64>,
 ) -> Result<Json<Vec<DependencyUsageResponse>>, ApiError> {
     db::dependency_hosts::get_dependency_host(&state.pool, id).await?;
-    let scope = read_scope::dependency_host_scope(&state.pool, auth.user_id).await?;
+    let scope = read_scope::dependency_host_scope(&state.pool, auth.principal()).await?;
     read_scope::require_visible_dependency(&scope, id)?;
-    let schedules = super::read_scope::visible_schedules(&state.pool, auth.user_id).await?;
-    let agents = super::read_scope::visible_agents(&state.pool, auth.user_id).await?;
+    let schedules = super::read_scope::visible_schedules(&state.pool, auth.principal()).await?;
+    let agents = super::read_scope::visible_agents(&state.pool, auth.principal()).await?;
     let usage = db::dependency_hosts::list_dependency_usage(&state.pool, id)
         .await?
         .into_iter()
@@ -599,8 +599,9 @@ async fn schedule_dependencies_response(
     schedule_id: i64,
     viewer: &AuthUser,
 ) -> Result<ScheduleDependenciesResponse, ApiError> {
-    let agents = read_scope::visible_agents(&state.pool, viewer.user_id).await?;
-    let visible_repo_hosts = read_scope::visible_repo_hosts(&state.pool, viewer.user_id).await?;
+    let agents = read_scope::visible_agents(&state.pool, viewer.principal()).await?;
+    let visible_repo_hosts =
+        read_scope::visible_repo_hosts(&state.pool, viewer.principal()).await?;
     let agent_ids: Vec<i64> = db::list_schedule_targets(&state.pool, schedule_id)
         .await?
         .into_iter()
@@ -756,8 +757,9 @@ pub async fn update_schedule_dependencies(
     let schedule = db::get_schedule_by_id(&state.pool, id).await?;
     super::schedules::check_schedule_edit_permission(&state, &auth, &schedule).await?;
     let access = read_scope::RepoAccess::EditSchedules;
-    let agents = read_scope::agents_with(&state.pool, auth.user_id, access).await?;
-    let dependencies = read_scope::dependency_scope_with(&state.pool, auth.user_id, access).await?;
+    let agents = read_scope::agents_with(&state.pool, auth.principal(), access).await?;
+    let dependencies =
+        read_scope::dependency_scope_with(&state.pool, auth.principal(), access).await?;
     let agent_ids: Vec<i64> = db::list_schedule_targets(&state.pool, id)
         .await?
         .into_iter()

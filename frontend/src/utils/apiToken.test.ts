@@ -119,6 +119,13 @@ describe('tokenScopeTone', () => {
   })
 })
 
+describe('restricted tokens', () => {
+  it('are labelled and toned apart from full and monitoring ones', () => {
+    expect(tokenScopeLabel('restricted')).toBe('Restricted')
+    expect(tokenScopeTone('restricted')).toBe('accent')
+  })
+})
+
 describe('parseNetworkList', () => {
   it('splits on line breaks, commas and spaces and drops blanks', () => {
     expect(parseNetworkList('10.0.0.0/8\n192.168.1.5, fd00::/8  \n\n')).toEqual([

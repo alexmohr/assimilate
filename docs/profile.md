@@ -33,11 +33,26 @@ The **API tokens** section lets you create and manage personal API tokens for pr
 
 1. Click **New token**.
 2. Enter a descriptive name (e.g., "CI pipeline", "monitoring script").
-3. Choose when it **Expires**: **Never** (the default), after **30 days**, **90 days** or **1 year**, or **On a date** you pick, at the end of that day; **Create** waits until a day is picked. The dialog says when that is.
-4. Click **Create**.
-5. **Copy the token immediately** — it is shown only once and cannot be retrieved later.
+3. To give the token only some of your permissions, turn on **Only with the permissions I pick** (see [Restricting a token](#restricting-a-token)). Left off, the token acts as you on every endpoint.
+4. Choose when it **Expires**: **Never** (the default), after **30 days**, **90 days** or **1 year**, or **On a date** you pick, at the end of that day; **Create** waits until a day is picked. The dialog says when that is.
+5. Click **Create**.
+6. **Copy the token immediately** — it is shown only once and cannot be retrieved later.
 
 The token list shows each token's expiry in its **Expires** column: amber within two weeks of the date, and red once it has passed. An expired token is refused like an unknown one, on the API and on `/metrics`; delete it and create a new one. Through the API, `POST /api/tokens` takes an optional `expires_at` timestamp, which must lie in the future.
+
+### Restricting a token
+
+A restricted token holds only the permissions you pick, and never more than you do:
+
+![New API token dialog with a restricted token limited to one repository](assets/screenshots/token-restricted.png)
+
+- **Repository permissions**: **View**, **Backup**, **Schedules**, **Extract** and **Delete archives**, on every repository you can reach.
+- **Only on some repositories**: limits the token to the repositories you tick. It then reaches those and nothing else.
+- **Role permissions**: only the ones your roles grant are offered. **Delete repo (admin)** makes the token an admin. With **Only on some repositories** on, it and the other permissions that reach every repository or agent (**View all repos**, **View all agents**, **Upgrade agent**) cannot be picked.
+
+**Create** waits until at least one permission, and with **Only on some repositories** at least one repository, is picked. A restricted token can never manage your account: it cannot create or delete tokens, change your password, or touch two-factor authentication or your sessions. See [Security](security.md#restricted-tokens) for exactly what it may do.
+
+Through the API, send `"scope": "restricted"` and a `permissions` object to `POST /api/tokens`; see [API Reference](api-reference.md#api-tokens).
 
 ### Using a Token
 
@@ -47,7 +62,7 @@ Include the token in the `Authorization` header of API requests:
 Authorization: Bearer <token>
 ```
 
-Tokens authenticate with the same permissions as your user account.
+A full token authenticates with the same permissions as your user account; a restricted one with only those it was given.
 
 ### Managing Tokens
 
@@ -55,7 +70,7 @@ The token list shows:
 
 | Column | Description |
 |--------|-------------|
-| Name | The label you assigned at creation |
+| Name | The label you assigned at creation; a **Restricted** badge and a line saying what it holds mark a restricted token |
 | Created | When the token was created |
 | Last used | When the token was last used to authenticate a request (or "Never") |
 | Expires | When the token expires (or "Never") |

@@ -186,12 +186,13 @@ pub async fn check_repo_permission(
     repo_id: i64,
     check: impl Fn(&db::RepoPermissionRow) -> bool,
 ) -> Result<(), ApiError> {
-    let effective = db::get_effective_permissions(pool, auth.user_id).await?;
+    let effective = crate::api::principal::effective_permissions(pool, auth.principal()).await?;
     if effective.can_delete_repo {
         return Ok(());
     }
 
-    let perm = db::get_effective_repo_permission(pool, auth.user_id, repo_id).await?;
+    let perm =
+        crate::api::principal::effective_repo_permission(pool, auth.principal(), repo_id).await?;
     if perm.is_some_and(|p| check(&p)) {
         return Ok(());
     }
@@ -254,7 +255,7 @@ pub async fn check_agents_visible(
     auth: &AuthUser,
     agent_ids: impl IntoIterator<Item = i64>,
 ) -> Result<(), ApiError> {
-    let visible = super::read_scope::visible_agents(pool, auth.user_id).await?;
+    let visible = super::read_scope::visible_agents(pool, auth.principal()).await?;
     for agent_id in agent_ids {
         db::get_agent_by_id(pool, agent_id).await?;
         if !visible.allows(agent_id) {

@@ -77,6 +77,7 @@ pub(crate) async fn insert_auth_user(
         user_id: user.id,
         username: username.to_owned(),
         session_id: None,
+        token: None,
     }
 }
 

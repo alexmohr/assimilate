@@ -288,6 +288,7 @@ pub async fn totp_setup(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<TotpSetupResponse>, ApiError> {
+    auth.require_account_access()?;
     ensure_totp_enrollment_allowed(state.deployment_mode)?;
 
     // Re-running setup while TOTP is already enabled would silently overwrite
@@ -367,6 +368,7 @@ pub async fn totp_verify(
     headers: HeaderMap,
     ApiJson(req): ApiJson<TotpVerifyRequest>,
 ) -> Result<Json<TotpVerifyResponse>, ApiError> {
+    auth.require_account_access()?;
     ensure_totp_enrollment_allowed(state.deployment_mode)?;
 
     // Same account-level lockout as totp_disable: a hijacked authenticated
@@ -554,6 +556,7 @@ pub async fn totp_disable(
     headers: HeaderMap,
     ApiJson(req): ApiJson<TotpDisableRequest>,
 ) -> Result<Json<TotpVerifyResponse>, ApiError> {
+    auth.require_account_access()?;
     verify_current_password(&state, &auth, peer, &headers, req.password.clone()).await?;
 
     db::disable_user_totp(&state.pool, auth.user_id).await?;

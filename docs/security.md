@@ -17,7 +17,7 @@ Assimilate supports three authentication methods:
 | API token | `Authorization: Bearer <token>` | Scripts, CI, REST API clients |
 | Agent token | `Hello` message inside the encrypted agent channel | Agent binary connecting to server |
 
-All three methods resolve to an authenticated identity before any handler runs. Full API tokens and session cookies are interchangeable for API access; monitoring tokens only reach `/metrics` (see [API Tokens](#api-tokens)).
+All three methods resolve to an authenticated identity before any handler runs. Full API tokens and session cookies are interchangeable for API access; restricted tokens reach only what they were given, and monitoring tokens only `/metrics` (see [API Tokens](#api-tokens)).
 
 ## Session Security
 
@@ -44,14 +44,34 @@ API tokens allow programmatic access without a browser session.
 - Each use updates a `last_used` timestamp on the token record.
 - Admins can view and delete all tokens. Regular users can only manage their own.
 
-Every token has one of two scopes, chosen under **Access** when it is created:
+Every token has one of three scopes, chosen when it is created:
 
 | Scope | Can reach | Who can create it |
 |-------|-----------|-------------------|
 | Full access | Every API endpoint, acting as the user who created the token | Any user |
+| Restricted | Only what the permissions picked for it allow, and never more than its owner may | Any user |
 | Monitoring (read-only) | Only the Prometheus [`/metrics`](metrics.md) endpoint | Admins |
 
-A monitoring token is refused with `401` by every endpoint other than `/metrics`, and `/metrics` refuses full tokens and session cookies, so a scraper's credential cannot read or change anything else. The token list marks monitoring tokens with a **Monitoring** badge.
+A monitoring token is refused with `401` by every endpoint other than `/metrics`, and `/metrics` refuses full tokens, restricted tokens and session cookies, so a scraper's credential cannot read or change anything else. The token list marks monitoring tokens with a **Monitoring** badge.
+
+### Restricted tokens
+
+A restricted token carries its own permissions instead of inheriting all of its owner's. It is given:
+
+- **Repository permissions**: any of **View**, **Backup**, **Schedules**, **Extract** and **Delete archives**, the same five a user is granted on a repository (see [Access Control](access-control.md)).
+- **Role permissions**: any of the permissions a [role](access-control.md) grants, but only those its owner holds. Asking for one the owner lacks is refused with `403`.
+- Optionally, **only some repositories**. The token then reaches those repositories, and the schedules and hosts seen through them, and nothing else.
+
+On every request the token holds only what both it and its owner allow at that moment: a permission the owner loses later is lost by the token too. A role that opens every repository becomes a grant on each repository the token reaches: an admin's token with **View** and **Backup** may view and back up to every repository, or only to those it names, but may not delete them or manage users.
+
+Some role permissions reach past any list of repositories: **Delete Repo** (the admin permission), **View All Repos**, **View All Agents** and **Upgrade Agent**. A token limited to some repositories cannot hold them, and asking for one is refused with `400`.
+
+!!! warning
+    **Delete Repo** makes a token an admin: it reaches every admin endpoint, including user and role management. Give it to a token only when the integration really needs to administer the server.
+
+A restricted token cannot manage its owner's account: it cannot create, list or delete API tokens, change the password, set up or turn off two-factor authentication, or list and revoke sessions. Each of those answers `403`, so a leaked restricted token can never mint itself a broader one. The token list marks restricted tokens with a **Restricted** badge and says what each holds.
+
+Every token can be given an expiry, restricted ones included; see [Profile](profile.md#creating-a-token). The [audit log](audit-log.md) records the permissions a restricted token was created with.
 
 To authenticate with a token:
 

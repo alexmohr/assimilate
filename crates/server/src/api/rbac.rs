@@ -556,15 +556,21 @@ pub async fn get_effective_permissions(
     auth: AuthUser,
     Path(user_id): Path<i64>,
 ) -> Result<Json<RoleResponse>, ApiError> {
-    let effective = db::get_effective_permissions(&state.pool, auth.user_id).await?;
+    let effective =
+        crate::api::principal::effective_permissions(&state.pool, auth.principal()).await?;
     if !effective.can_delete_repo && auth.user_id != user_id {
         return Err(ApiError::Forbidden(
             "admin access required or must be own user".to_string(),
         ));
     }
-    let perms: RoleResponse = db::get_effective_permissions(&state.pool, user_id)
-        .await?
-        .into();
+    // Asked about their own user, a restricted token answers with what it
+    // holds, not with everything its owner does.
+    let perms: RoleResponse = if user_id == auth.user_id {
+        effective
+    } else {
+        db::get_effective_permissions(&state.pool, user_id).await?
+    }
+    .into();
     Ok(Json(perms))
 }
 

@@ -177,7 +177,7 @@ pub async fn deploy_agent(
     ApiJson(req): ApiJson<DeployAgentRequest>,
 ) -> Result<(StatusCode, Json<DeployStatusResponse>), ApiError> {
     ensure_agent_deploy_allowed(state.deployment_mode)?;
-    let role = require_upgrade_agent(&state.pool, auth.user_id).await?;
+    let role = require_upgrade_agent(&state.pool, auth.principal()).await?;
     helpers::validate_non_empty(&req.ssh_host, "ssh_host")?;
     helpers::validate_non_empty(&req.ssh_user, "ssh_user")?;
     validate_deploy_lengths(&req)?;
@@ -381,7 +381,7 @@ pub async fn deploy_status(
     Query(query): Query<DomainQuery>,
 ) -> Result<Json<DeployStatusResponse>, ApiError> {
     ensure_agent_deploy_allowed(state.deployment_mode)?;
-    require_upgrade_agent(&state.pool, auth.user_id).await?;
+    require_upgrade_agent(&state.pool, auth.principal()).await?;
     let agent =
         read_scope::get_visible_agent(&state.pool, &auth, &hostname, query.domain.as_deref())
             .await?;
@@ -426,7 +426,7 @@ pub async fn dismiss_deploy(
     Query(query): Query<DomainQuery>,
 ) -> Result<StatusCode, ApiError> {
     ensure_agent_deploy_allowed(state.deployment_mode)?;
-    require_upgrade_agent(&state.pool, auth.user_id).await?;
+    require_upgrade_agent(&state.pool, auth.principal()).await?;
     let agent =
         read_scope::get_visible_agent(&state.pool, &auth, &hostname, query.domain.as_deref())
             .await?;
@@ -523,8 +523,11 @@ fn without_token(status: DeployStatusResponse) -> DeployStatusResponse {
 
 /// Require the calling user to have the `can_upgrade_agent` permission, and
 /// tell whether they are an admin.
-async fn require_upgrade_agent(pool: &sqlx::PgPool, user_id: i64) -> Result<DeployRole, ApiError> {
-    let effective = db::get_effective_permissions(pool, user_id).await?;
+async fn require_upgrade_agent(
+    pool: &sqlx::PgPool,
+    principal: crate::api::principal::Principal<'_>,
+) -> Result<DeployRole, ApiError> {
+    let effective = crate::api::principal::effective_permissions(pool, principal).await?;
     if effective.can_delete_repo {
         return Ok(DeployRole::Admin);
     }
@@ -1508,7 +1511,8 @@ mod tests {
             .await
             .expect("assign role");
 
-        let result = require_upgrade_agent(&pool, user.id).await;
+        let result =
+            require_upgrade_agent(&pool, crate::api::principal::Principal::user(user.id)).await;
         assert!(matches!(result, Err(ApiError::Forbidden(_))));
     }
 
@@ -1525,7 +1529,7 @@ mod tests {
             .await
             .expect("assign role");
 
-        require_upgrade_agent(&pool, user.id)
+        require_upgrade_agent(&pool, crate::api::principal::Principal::user(user.id))
             .await
             .expect("user with can_upgrade_agent should pass");
     }
@@ -1548,7 +1552,7 @@ mod tests {
                 .await
                 .expect("assign role");
             roles.push(
-                require_upgrade_agent(&pool, user.id)
+                require_upgrade_agent(&pool, crate::api::principal::Principal::user(user.id))
                     .await
                     .expect("allowed"),
             );
@@ -1575,7 +1579,7 @@ mod tests {
             .await
             .expect("assign role");
 
-        require_upgrade_agent(&pool, user.id)
+        require_upgrade_agent(&pool, crate::api::principal::Principal::user(user.id))
             .await
             .expect("can_delete_repo should bypass the upgrade-agent check");
     }

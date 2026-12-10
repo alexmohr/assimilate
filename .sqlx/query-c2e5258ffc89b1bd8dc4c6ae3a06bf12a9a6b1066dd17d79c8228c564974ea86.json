@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT user_id, scope AS \"scope: ApiTokenScope\", role_permissions, repo_permissions,\n           repo_ids FROM api_tokens\n           WHERE token_hash = $1 AND (expires_at IS NULL OR expires_at > NOW())",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "api_tokens",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "scope: ApiTokenScope",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "api_tokens",
+            "name": "scope"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "role_permissions",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "api_tokens",
+            "name": "role_permissions"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "repo_permissions",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "api_tokens",
+            "name": "repo_permissions"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "repo_ids",
+        "type_info": "Int8Array",
+        "origin": {
+          "Table": {
+            "table": "api_tokens",
+            "name": "repo_ids"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "c2e5258ffc89b1bd8dc4c6ae3a06bf12a9a6b1066dd17d79c8228c564974ea86"
+}

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO api_tokens (user_id, name, token_hash, scope, expires_at)\n           VALUES ($1, $2, $3, $4, $5)\n           RETURNING id, user_id, name, scope AS \"scope: ApiTokenScope\", created_at, last_used_at,\n           expires_at",
+  "query": "SELECT id, user_id, name, scope AS \"scope: ApiTokenScope\", created_at,\n               last_used_at, expires_at, role_permissions, repo_permissions, repo_ids\n               FROM api_tokens ORDER BY created_at DESC",
   "describe": {
     "columns": [
       {
@@ -79,16 +79,43 @@
             "name": "expires_at"
           }
         }
+      },
+      {
+        "ordinal": 7,
+        "name": "role_permissions",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "api_tokens",
+            "name": "role_permissions"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "repo_permissions",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "api_tokens",
+            "name": "repo_permissions"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "repo_ids",
+        "type_info": "Int8Array",
+        "origin": {
+          "Table": {
+            "table": "api_tokens",
+            "name": "repo_ids"
+          }
+        }
       }
     ],
     "parameters": {
-      "Left": [
-        "Int8",
-        "Text",
-        "Text",
-        "Text",
-        "Timestamptz"
-      ]
+      "Left": []
     },
     "nullable": [
       false,
@@ -97,8 +124,11 @@
       false,
       false,
       true,
+      true,
+      true,
+      true,
       true
     ]
   },
-  "hash": "bf4175b5679ab561b2c143e67a6ee0df52262b2cfcdd2b198ea1d56e057dfb08"
+  "hash": "3d86447f13b93980af919614c8d51d99686c1146a97b79eb6bf6315006f02c19"
 }

@@ -207,6 +207,7 @@ mod tests {
             user_id: 1,
             username: "admin".to_owned(),
             session_id: None,
+            token: None,
         })
     }
 
@@ -342,6 +343,7 @@ mod tests {
                 user_id: 1,
                 username: "admin".to_owned(),
                 session_id: None,
+                token: None,
             }),
             ApiJson(TestConnectionRequest {
                 ssh_host: "127.0.0.1".to_owned(),

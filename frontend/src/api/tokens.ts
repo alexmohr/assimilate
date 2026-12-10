@@ -3,6 +3,7 @@
 
 import { apiClient } from './client'
 import type {
+  ApiTokenPermissions,
   ApiTokenResponse,
   ApiTokenScope,
   CreateApiTokenResponse,
@@ -18,17 +19,20 @@ export async function listTokens(): Promise<ApiToken[]> {
 
 /**
  * Creates a token. A full token is the server's default, so its request
- * carries only the name, exactly as it did before tokens had a scope.
+ * carries only the name, exactly as it did before tokens had a scope. Only a
+ * restricted token carries `permissions`.
  */
 export async function createToken(
   name: string,
   scope: ApiTokenScope = 'full',
   expiresAt: string | null = null,
+  permissions: ApiTokenPermissions | null = null,
 ): Promise<CreateApiTokenResponse> {
   const body = {
     name,
     ...(scope === 'full' ? {} : { scope }),
     ...(expiresAt === null ? {} : { expires_at: expiresAt }),
+    ...(scope === 'restricted' && permissions !== null ? { permissions } : {}),
   }
   const response = await apiClient.post<CreateApiTokenResponse>('/tokens', body)
   return response.data

@@ -6,6 +6,7 @@
 //! changed at a glance.
 
 use serde::{Deserialize, Serialize};
+use strum_macros::{Display, EnumString};
 use ts_rs::TS;
 use utoipa::ToSchema;
 
@@ -18,16 +19,14 @@ use crate::responses::{RepoPermissionResponse, RoleResponse};
     Copy,
     PartialEq,
     Eq,
-    Hash,
     PartialOrd,
     Ord,
     Serialize,
     Deserialize,
     TS,
     ToSchema,
-    strum_macros::Display,
-    strum_macros::EnumString,
-    strum_macros::EnumIter,
+    Display,
+    EnumString,
 )]
 #[ts(export)]
 #[serde(rename_all = "snake_case")]
@@ -96,16 +95,14 @@ impl RolePermission {
     Copy,
     PartialEq,
     Eq,
-    Hash,
     PartialOrd,
     Ord,
     Serialize,
     Deserialize,
     TS,
     ToSchema,
-    strum_macros::Display,
-    strum_macros::EnumString,
-    strum_macros::EnumIter,
+    Display,
+    EnumString,
 )]
 #[ts(export)]
 #[serde(rename_all = "snake_case")]

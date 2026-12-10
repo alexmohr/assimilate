@@ -78,13 +78,10 @@ type RetentionKey =
   | 'archive_index_retention_days'
 
 /**
- * The server's limit on every retention row but the archive browse index,
- * `RetentionDays::MAX_DAYS` in `crates/server/src/settings.rs`: a hundred years.
+ * The server's limit on every retention row, `RetentionDays::MAX_DAYS` in
+ * `crates/server/src/settings.rs`: a hundred years.
  */
 const RETENTION_MAX_DAYS = 36500
-
-/** The archive browse index's day count is a `u32` on the server. */
-const INDEX_RETENTION_MAX_DAYS = 4294967295
 
 /**
  * The rows of the Keep for table, each a retention setting in days. The old
@@ -97,43 +94,36 @@ const RETENTION_ROWS: readonly {
   key: RetentionKey
   label: string
   hint: string
-  max: number
 }[] = [
   {
     key: 'report_retention_days',
     label: 'Reports',
     hint: 'Successful and archived reports.',
-    max: RETENTION_MAX_DAYS,
   },
   {
     key: 'failed_report_retention_days',
     label: 'Failed reports',
     hint: 'Failed reports, and reports without an archive.',
-    max: RETENTION_MAX_DAYS,
   },
   {
     key: 'system_event_retention_days',
     label: 'System events',
     hint: 'System events.',
-    max: RETENTION_MAX_DAYS,
   },
   {
     key: 'notification_delivery_retention_days',
     label: 'Notification deliveries',
     hint: 'The history of notification delivery attempts.',
-    max: RETENTION_MAX_DAYS,
   },
   {
     key: 'run_event_retention_days',
     label: 'Run timelines',
     hint: "A run's power-management event timeline.",
-    max: RETENTION_MAX_DAYS,
   },
   {
     key: 'archive_index_retention_days',
     label: 'Archive browse indexes',
     hint: "An archive's browse index, counted from when it was last browsed or indexed. The next browse rebuilds it.",
-    max: INDEX_RETENTION_MAX_DAYS,
   },
 ]
 
@@ -578,7 +568,7 @@ const section = ref<SystemSection>('version')
                           v-model.number="settingsForm[row.key]"
                           type="number"
                           min="0"
-                          :max="row.max"
+                          :max="RETENTION_MAX_DAYS"
                           step="1"
                           class="input retention-input"
                         />
@@ -589,8 +579,7 @@ const section = ref<SystemSection>('version')
                 </table>
               </div>
               <span class="field-hint"
-                >0 keeps it forever. At most {{ RETENTION_MAX_DAYS }} days (100 years), except
-                archive browse indexes.</span
+                >0 keeps it forever. At most {{ RETENTION_MAX_DAYS }} days (100 years).</span
               >
             </div>
 

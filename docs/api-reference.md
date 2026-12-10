@@ -342,7 +342,7 @@ See [Notifications](notifications.md) for channel and rule configuration.
 | `GET` / `POST` | `/api/groups` | List or create groups |
 | `PUT` / `DELETE` | `/api/groups/{id}` | Update or delete a group |
 | `GET` / `PUT` | `/api/groups/{id}/members` | List or set group members |
-| `GET` / `PUT` | `/api/users/{id}/roles` | List or set a user's roles |
+| `GET` / `PUT` | `/api/users/{id}/roles` | List or set a user's roles; `409 Conflict` if it would leave no admin ([Keeping an Admin](access-control.md#keeping-an-admin)) |
 | `GET` | `/api/users/{id}/groups` | List a user's groups |
 | `GET` | `/api/users/{id}/permissions` | List a user's directly assigned repo permissions |
 | `GET` | `/api/groups/{id}/permissions` | List a group's repository permissions |

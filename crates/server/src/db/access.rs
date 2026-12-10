@@ -7,6 +7,7 @@ use serde::Serialize;
 use shared::time::Timestamp;
 use sqlx::PgPool;
 
+use super::admin_guard::{AdminGuard, first_unknown};
 use crate::error::ApiError;
 
 /// A row from the `repo_permissions` table.
@@ -437,29 +438,53 @@ pub async fn list_group_members(pool: &PgPool, group_id: i64) -> Result<Vec<i64>
     Ok(rows.into_iter().map(|r| r.user_id).collect())
 }
 
+/// Replaces the members of a group with `user_ids`, all at once: either the
+/// whole list is stored or nothing changes. A repeated id counts once.
+///
 /// # Errors
 ///
-/// Returns [`ApiError::Database`] if the database query fails.
+/// Returns an error if:
+/// - [`ApiError::NotFound`]: the group does not exist
+/// - [`ApiError::BadRequest`]: `user_ids` names a user that does not exist
+/// - [`ApiError::Database`]: the database query fails
 pub async fn set_group_members(
     pool: &PgPool,
     group_id: i64,
     user_ids: &[i64],
 ) -> Result<(), ApiError> {
-    sqlx::query!("DELETE FROM user_groups WHERE group_id = $1", group_id)
-        .execute(pool)
-        .await
-        .map_err(ApiError::Database)?;
-
-    for user_id in user_ids {
-        sqlx::query!(
-            "INSERT INTO user_groups (user_id, group_id) VALUES ($1, $2)",
-            user_id,
-            group_id
-        )
-        .execute(pool)
-        .await
-        .map_err(ApiError::Database)?;
+    let mut tx = pool.begin().await?;
+    // Locking the group makes concurrent replacements of its members run one
+    // after the other, so the last one wins instead of their union.
+    sqlx::query_scalar!(
+        "SELECT id FROM groups WHERE id = $1 FOR NO KEY UPDATE",
+        group_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| ApiError::NotFound(format!("group {group_id} not found")))?;
+    let known = sqlx::query_scalar!(
+        "SELECT id FROM users WHERE id = ANY($1) FOR KEY SHARE",
+        user_ids
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    if let Some(unknown) = first_unknown(user_ids, &known) {
+        return Err(ApiError::BadRequest(format!(
+            "user {unknown} does not exist"
+        )));
     }
+    sqlx::query!("DELETE FROM user_groups WHERE group_id = $1", group_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query!(
+        "INSERT INTO user_groups (user_id, group_id) SELECT user_id, $2 FROM UNNEST($1::BIGINT[]) \
+         AS user_id ON CONFLICT DO NOTHING",
+        user_ids,
+        group_id
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -594,6 +619,7 @@ pub async fn insert_role(
 ///
 /// Returns an error if:
 /// - [`ApiError::NotFound`]: the requested resource does not exist
+/// - [`ApiError::Conflict`]: the change would leave no administrator
 /// - [`ApiError::Database`]: the database query fails
 pub async fn update_role(
     pool: &PgPool,
@@ -618,7 +644,9 @@ pub async fn update_role(
         can_upgrade_agent,
         can_view_all_agents,
     } = *params;
-    sqlx::query_as!(
+    let mut tx = pool.begin().await?;
+    let guard = AdminGuard::acquire(&mut tx).await?;
+    let role = sqlx::query_as!(
         RoleRow,
         "UPDATE roles SET name = $2, can_create_agent = $3, can_delete_agent = $4, \
          can_delete_own_agent = $5, can_create_repo = $6, can_delete_repo = $7, \
@@ -646,12 +674,15 @@ pub async fn update_role(
         can_upgrade_agent,
         can_view_all_agents,
     )
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| match e {
         sqlx::Error::RowNotFound => ApiError::NotFound(format!("role {id} not found")),
         other => ApiError::Database(other),
-    })
+    })?;
+    guard.ensure_an_admin_remains(&mut tx).await?;
+    tx.commit().await?;
+    Ok(role)
 }
 
 /// # Errors
@@ -659,15 +690,20 @@ pub async fn update_role(
 /// Returns an error if:
 /// - [`ApiError::Database`]: the database query fails
 /// - [`ApiError::NotFound`]: the requested resource does not exist
+/// - [`ApiError::Conflict`]: the role is the last one making anyone an
+///   administrator
 pub async fn delete_role(pool: &PgPool, id: i64) -> Result<(), ApiError> {
+    let mut tx = pool.begin().await?;
+    let guard = AdminGuard::acquire(&mut tx).await?;
     let result = sqlx::query!("DELETE FROM roles WHERE id = $1", id)
-        .execute(pool)
-        .await
-        .map_err(ApiError::Database)?;
+        .execute(&mut *tx)
+        .await?;
 
     if result.rows_affected() == 0 {
         return Err(ApiError::NotFound(format!("role {id} not found")));
     }
+    guard.ensure_an_admin_remains(&mut tx).await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -690,25 +726,47 @@ pub async fn list_user_roles(pool: &PgPool, user_id: i64) -> Result<Vec<RoleRow>
     .map_err(ApiError::Database)
 }
 
+/// Replaces the roles of a user with `role_ids`, all at once: either the
+/// whole list is stored or nothing changes. A repeated id counts once.
+///
 /// # Errors
 ///
-/// Returns [`ApiError::Database`] if the database query fails.
+/// Returns an error if:
+/// - [`ApiError::NotFound`]: the user does not exist
+/// - [`ApiError::BadRequest`]: `role_ids` names a role that does not exist
+/// - [`ApiError::Conflict`]: the change would leave no administrator
+/// - [`ApiError::Database`]: the database query fails
 pub async fn set_user_roles(pool: &PgPool, user_id: i64, role_ids: &[i64]) -> Result<(), ApiError> {
-    sqlx::query!("DELETE FROM user_roles WHERE user_id = $1", user_id)
-        .execute(pool)
-        .await
-        .map_err(ApiError::Database)?;
-
-    for role_id in role_ids {
-        sqlx::query!(
-            "INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)",
-            user_id,
-            role_id
-        )
-        .execute(pool)
-        .await
-        .map_err(ApiError::Database)?;
+    let mut tx = pool.begin().await?;
+    let guard = AdminGuard::acquire(&mut tx).await?;
+    sqlx::query_scalar!("SELECT id FROM users WHERE id = $1 FOR KEY SHARE", user_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("user {user_id} not found")))?;
+    let known = sqlx::query_scalar!(
+        "SELECT id FROM roles WHERE id = ANY($1) FOR KEY SHARE",
+        role_ids
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    if let Some(unknown) = first_unknown(role_ids, &known) {
+        return Err(ApiError::BadRequest(format!(
+            "role {unknown} does not exist"
+        )));
     }
+    sqlx::query!("DELETE FROM user_roles WHERE user_id = $1", user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query!(
+        "INSERT INTO user_roles (user_id, role_id) SELECT $1, role_id FROM UNNEST($2::BIGINT[]) \
+         AS role_id ON CONFLICT DO NOTHING",
+        user_id,
+        role_ids
+    )
+    .execute(&mut *tx)
+    .await?;
+    guard.ensure_an_admin_remains(&mut tx).await?;
+    tx.commit().await?;
     Ok(())
 }
 

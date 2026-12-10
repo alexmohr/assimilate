@@ -49,6 +49,7 @@ pub mod tags;
 pub mod vms;
 
 mod access;
+mod admin_guard;
 mod agents;
 mod api_tokens;
 mod events;

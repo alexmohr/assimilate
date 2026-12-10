@@ -263,7 +263,8 @@ pub async fn list_group_members(
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::NotFound`] if the requested resource does not exist.
+/// - [`ApiError::NotFound`] if the group does not exist.
+/// - [`ApiError::BadRequest`] if a user does not exist.
 pub async fn set_group_members(
     State(state): State<AppState>,
     RequireAdmin(admin): RequireAdmin,
@@ -397,11 +398,37 @@ pub async fn create_role(
     Ok((StatusCode::CREATED, Json(role)))
 }
 
+/// Refuses renaming a built-in role, which would let it be deleted, and
+/// taking Delete Repo, the admin rights, away from one that grants it.
+fn check_built_in_role_update(
+    previous: &RoleResponse,
+    params: &db::InsertRoleParams<'_>,
+) -> Result<(), ApiError> {
+    let name = previous.name.as_str();
+    if !PROTECTED_ROLE_NAMES.contains(&name) {
+        return Ok(());
+    }
+    if name != params.name {
+        return Err(ApiError::BadRequest(format!(
+            "cannot rename built-in role '{name}'"
+        )));
+    }
+    if previous.can_delete_repo && !params.can_delete_repo {
+        return Err(ApiError::BadRequest(format!(
+            "cannot take Delete Repo away from built-in role '{name}'"
+        )));
+    }
+    Ok(())
+}
+
 /// Update a role (admin only).
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::BadRequest`] if the updated name is empty.
+/// - [`ApiError::BadRequest`] if the updated name is empty, or the change
+///   renames a built-in role or takes Delete Repo away from one.
+/// - [`ApiError::NotFound`] if the role does not exist.
+/// - [`ApiError::Conflict`] if the change would leave no administrator.
 pub async fn update_role(
     State(state): State<AppState>,
     RequireAdmin(admin): RequireAdmin,
@@ -414,6 +441,7 @@ pub async fn update_role(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("role {id} not found")))?
         .into();
+    check_built_in_role_update(&previous, &params)?;
     let role: RoleResponse = db::update_role(&state.pool, id, &params).await?.into();
     audit_trail::record(
         &state.pool,
@@ -438,6 +466,8 @@ const PROTECTED_ROLE_NAMES: &[&str] = &["admin", "operator", "viewer"];
 ///
 /// - [`ApiError::NotFound`] if the role does not exist.
 /// - [`ApiError::BadRequest`] if the role is built-in.
+/// - [`ApiError::Conflict`] if the role is the last one making anyone an
+///   administrator.
 pub async fn delete_role(
     State(state): State<AppState>,
     RequireAdmin(admin): RequireAdmin,
@@ -491,11 +521,14 @@ async fn user_role_names(pool: &sqlx::PgPool, user_id: i64) -> Result<Vec<String
         .collect())
 }
 
-/// Set roles for a user (admin only).
+/// Set roles for a user (admin only). The roles are replaced all at once.
 ///
 /// # Errors
 ///
-/// Returns an error if the underlying database operation fails.
+/// - [`ApiError::NotFound`] if the user does not exist.
+/// - [`ApiError::BadRequest`] if a role does not exist.
+/// - [`ApiError::Conflict`] if the change would leave no administrator.
+/// - [`ApiError::Database`] if the underlying database operation fails.
 pub async fn set_user_roles(
     State(state): State<AppState>,
     RequireAdmin(admin): RequireAdmin,
@@ -678,6 +711,60 @@ mod tests {
 
         assert!(matches!(result, Err(ApiError::BadRequest(_))));
         assert_eq!(audit_events(&pool).await, Vec::<AuditEvent>::new());
+    }
+
+    #[test]
+    fn a_built_in_role_keeps_its_name_and_its_admin_rights() {
+        let role = |name: &str, can_delete_repo: bool| -> RoleResponse {
+            let request = role_request(name, can_delete_repo);
+            let params = build_role_params(&request.name, &request.perms).unwrap();
+            let row = db::RoleRow {
+                id: 1,
+                name: request.name.clone(),
+                can_create_agent: params.can_create_agent,
+                can_delete_agent: params.can_delete_agent,
+                can_delete_own_agent: params.can_delete_own_agent,
+                can_create_repo: params.can_create_repo,
+                can_delete_repo: params.can_delete_repo,
+                can_delete_own_repo: params.can_delete_own_repo,
+                can_create_schedule: params.can_create_schedule,
+                can_delete_schedule: params.can_delete_schedule,
+                can_delete_own_schedule: params.can_delete_own_schedule,
+                can_manage_tags: params.can_manage_tags,
+                can_view_all_repos: params.can_view_all_repos,
+                can_manage_tunnels: params.can_manage_tunnels,
+                can_upgrade_agent: params.can_upgrade_agent,
+                can_view_all_agents: params.can_view_all_agents,
+                created_at: shared::time::Timestamp::now(),
+            };
+            row.into()
+        };
+        let update = |previous: &RoleResponse, name: &str, can_delete_repo: bool| {
+            let request = role_request(name, can_delete_repo);
+            let params = build_role_params(&request.name, &request.perms).unwrap();
+            check_built_in_role_update(previous, &params)
+        };
+
+        let admin = role("admin", true);
+        assert!(update(&admin, "admin", true).is_ok());
+        assert!(matches!(
+            update(&admin, "superuser", true),
+            Err(ApiError::BadRequest(message)) if message.contains("rename")
+        ));
+        assert!(matches!(
+            update(&admin, "admin", false),
+            Err(ApiError::BadRequest(message)) if message.contains("Delete Repo")
+        ));
+
+        let viewer = role("viewer", false);
+        assert!(update(&viewer, "viewer", true).is_ok());
+        assert!(matches!(
+            update(&viewer, "readers", false),
+            Err(ApiError::BadRequest(_))
+        ));
+
+        let custom = role("auditors", true);
+        assert!(update(&custom, "inspectors", false).is_ok());
     }
 
     #[ignore = "requires DATABASE_URL"]

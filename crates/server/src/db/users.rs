@@ -7,7 +7,7 @@ use serde::Serialize;
 use shared::{time::Timestamp, types::SystemEventType};
 use sqlx::PgPool;
 
-use super::insert_system_event;
+use super::{admin_guard::AdminGuard, insert_system_event};
 use crate::error::ApiError;
 
 /// Exponential backoff durations for account lockout (indexed by escalation level).
@@ -208,15 +208,19 @@ pub async fn list_usernames_by_ids(
 /// Returns an error if:
 /// - [`ApiError::Database`]: the database query fails
 /// - [`ApiError::NotFound`]: the requested resource does not exist
+/// - [`ApiError::Conflict`]: the user is the last administrator
 pub async fn delete_user(pool: &PgPool, user_id: i64) -> Result<(), ApiError> {
+    let mut tx = pool.begin().await?;
+    let guard = AdminGuard::acquire(&mut tx).await?;
     let result = sqlx::query!("DELETE FROM users WHERE id = $1", user_id)
-        .execute(pool)
-        .await
-        .map_err(ApiError::Database)?;
+        .execute(&mut *tx)
+        .await?;
 
     if result.rows_affected() == 0 {
         return Err(ApiError::NotFound(format!("user {user_id} not found")));
     }
+    guard.ensure_an_admin_remains(&mut tx).await?;
+    tx.commit().await?;
     Ok(())
 }
 

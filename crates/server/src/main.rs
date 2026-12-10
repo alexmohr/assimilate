@@ -460,6 +460,7 @@ fn build_app_state(args: BuildAppStateArgs) -> AppState {
         repo_op_tracker: server::repo_op_tracker::RepoOpTracker::default(),
         background_task_tracker: server::background_tasks::BackgroundTaskTracker::default(),
         repo_lock: server::RepoLock::default(),
+        in_flight_schedules: server::scheduler::InFlightSchedules::default(),
         import_tasks: server::ImportTaskRegistry::default(),
         pending_dryruns: server::new_pending_map(),
         pending_vm_scans: server::new_pending_map(),

@@ -93,6 +93,8 @@ Borg locks a repository while it writes, so two runs into the same repository at
 
 Each next run is taken to last as long as the median of the schedule's recent runs. A schedule with no finished runs is assumed to take 5 minutes, and the notice says so. Runs that touch — one starting the moment the other is expected to end — do not overlap. Only a schedule's next run is checked.
 
+A scheduled run that finds its repository busy with another run Assimilate started waits for it to finish. That wait holds up only the schedule that is waiting: other schedules that come due meanwhile, on other repositories, start on time. The same is true of a run waiting for a machine to wake.
+
 Two schedules on the same agent never overlap: an agent runs its jobs one after another. Two runs that share a storage host but write to different repositories don't block each other either, and are not flagged. The check covers every enabled schedule, whatever the filters show.
 
 Overdue is evaluated per host: a schedule can show Overdue even while its own next/last run times look on track, if one of its target hosts hasn't completed a backup within its cron interval plus a 30-minute grace period. Hover the **Health** label of an overdue schedule to see which target host(s) are behind and when each last reported a backup; if a host's agent is currently disconnected, the tooltip also notes that ("Agent offline (last seen ...)") so you can tell at a glance whether the host is overdue because it's offline or because something else went wrong. A host whose backup is queued or running right now is never shown as overdue, however long it has been since the last completed backup; the run in progress is the fix, so it only counts as overdue again if that run ends without a success.

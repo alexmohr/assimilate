@@ -2143,6 +2143,57 @@ async fn schedule_for_hostname_repo_filters_by_type(pool: PgPool) {
     );
 }
 
+/// A completion for a further copy of a multi-repository schedule carries only
+/// that copy's repo id; it must still be attributed to the schedule, which
+/// lists the copy in `schedule_repos` but not as its primary `repo_id`.
+#[sqlx::test(migrations = "./migrations")]
+async fn schedule_for_hostname_repo_matches_a_secondary_repository(pool: PgPool) {
+    let (_, repo, schedule) = create_test_schedule(&pool).await;
+    let offsite = create_test_repo_with_host(&pool, "offsite", "offsite.local").await;
+    db::replace_schedule_repos(&pool, schedule.id, &[(repo.id, true), (offsite.id, false)])
+        .await
+        .unwrap();
+
+    let found = db::get_schedule_for_hostname_repo(
+        &pool,
+        "sched-host",
+        offsite.id,
+        shared::types::ScheduleType::Backup,
+    )
+    .await
+    .unwrap()
+    .map(|s| s.id);
+    assert_eq!(
+        found,
+        Some(schedule.id),
+        "a repository the schedule writes as a further copy must resolve to that schedule"
+    );
+}
+
+/// When the same host and repository are reached by two schedules - one
+/// writing it as a further copy, one as its primary - the primary owner wins,
+/// whatever the insertion order.
+#[sqlx::test(migrations = "./migrations")]
+async fn schedule_for_hostname_repo_prefers_the_schedule_whose_primary_it_is(pool: PgPool) {
+    let (agent, repo, copying) = create_test_schedule(&pool).await;
+    let offsite = create_test_repo_with_host(&pool, "offsite", "offsite.local").await;
+    db::replace_schedule_repos(&pool, copying.id, &[(repo.id, true), (offsite.id, true)])
+        .await
+        .unwrap();
+    let owning = create_test_schedule_for(&pool, agent.id, offsite.id, "offsite-owner").await;
+
+    let found = db::get_schedule_for_hostname_repo(
+        &pool,
+        "sched-host",
+        offsite.id,
+        shared::types::ScheduleType::Backup,
+    )
+    .await
+    .unwrap()
+    .map(|s| s.id);
+    assert_eq!(found, Some(owning.id));
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn schedule_list_for_repo(pool: PgPool) {
     let (agent, repo, _) = create_test_schedule(&pool).await;
@@ -7239,6 +7290,41 @@ async fn list_schedule_ids_for_ssh_host_and_set_schedule_enabled(pool: PgPool) {
     assert!(updated.enabled);
 }
 
+/// A server-level `block_backups` must reach every schedule writing to the
+/// over-quota host, including one that writes there only as a further copy,
+/// and list a schedule with several repositories on that host once.
+#[sqlx::test(migrations = "./migrations")]
+async fn list_schedule_ids_for_ssh_host_includes_secondary_repositories(pool: PgPool) {
+    let (_, repo, schedule) = create_test_schedule(&pool).await;
+    let offsite = create_test_repo_with_host(&pool, "offsite", "offsite.local").await;
+    let offsite_two = create_test_repo_with_host(&pool, "offsite-two", "offsite.local").await;
+    db::replace_schedule_repos(
+        &pool,
+        schedule.id,
+        &[
+            (repo.id, true),
+            (offsite.id, false),
+            (offsite_two.id, false),
+        ],
+    )
+    .await
+    .unwrap();
+
+    let on_offsite = db::list_schedule_ids_for_ssh_host(&pool, "offsite.local")
+        .await
+        .unwrap();
+    assert_eq!(
+        on_offsite,
+        vec![schedule.id],
+        "the schedule writes copies to the host and must be listed exactly once"
+    );
+
+    let on_primary = db::list_schedule_ids_for_ssh_host(&pool, &repo.ssh_host)
+        .await
+        .unwrap();
+    assert_eq!(on_primary, vec![schedule.id]);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn test_backup_trends_empty(pool: PgPool) {
     let trends = db::get_backup_trends(&pool, None, 30, None).await.unwrap();
@@ -11463,6 +11549,32 @@ async fn check_agent_repo_access_unassigned_agent_is_rejected(pool: PgPool) {
     assert!(
         !has_access,
         "agent not assigned to repo must not have access"
+    );
+}
+
+/// An agent's reports for a further copy of a multi-repository schedule carry
+/// that copy's repo id; validation must accept them, since the server already
+/// hands the agent that repository's config and passphrase.
+#[sqlx::test(migrations = "./migrations")]
+async fn check_agent_repo_access_covers_secondary_schedule_repositories(pool: PgPool) {
+    let (agent, repo, schedule) = create_test_schedule(&pool).await;
+    let offsite = create_test_repo_with_host(&pool, "offsite", "offsite.local").await;
+    let unrelated = create_test_repo_with_host(&pool, "unrelated", "unrelated.local").await;
+    db::replace_schedule_repos(&pool, schedule.id, &[(repo.id, true), (offsite.id, false)])
+        .await
+        .unwrap();
+
+    assert!(
+        server::db::check_agent_repo_access(&pool, agent.id, offsite.id)
+            .await
+            .unwrap(),
+        "a repository the agent's schedule writes as a further copy must be accessible"
+    );
+    assert!(
+        !server::db::check_agent_repo_access(&pool, agent.id, unrelated.id)
+            .await
+            .unwrap(),
+        "a repository no schedule of the agent writes must stay inaccessible"
     );
 }
 

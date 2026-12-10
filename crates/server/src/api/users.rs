@@ -223,6 +223,7 @@ pub async fn update_password(
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Admin access required"),
         (status = 404, description = "User not found"),
+        (status = 409, description = "The user is the last administrator"),
         (status = 500, description = "Internal server error"),
     )
 )]

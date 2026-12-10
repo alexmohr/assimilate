@@ -7165,6 +7165,252 @@ async fn user_roles_and_effective_permissions(pool: PgPool) {
     assert!(!effective.can_upgrade_agent);
 }
 
+#[cfg(test)]
+async fn role_id_named(pool: &PgPool, name: &str) -> i64 {
+    db::list_roles(pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|role| role.name == name)
+        .unwrap()
+        .id
+}
+
+#[cfg(test)]
+async fn role_names_of(pool: &PgPool, user_id: i64) -> Vec<String> {
+    db::list_user_roles(pool, user_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|role| role.name)
+        .collect()
+}
+
+#[cfg(test)]
+/// Inserts a user holding only the built-in `admin` role.
+async fn insert_admin(pool: &PgPool, username: &str) -> i64 {
+    let user = db::insert_user(pool, username, "hash").await.unwrap();
+    let admin = role_id_named(pool, "admin").await;
+    db::set_user_roles(pool, user.id, &[admin]).await.unwrap();
+    user.id
+}
+
+#[cfg(test)]
+async fn is_admin(pool: &PgPool, user_id: i64) -> bool {
+    db::get_effective_permissions(pool, user_id)
+        .await
+        .unwrap()
+        .can_delete_repo
+}
+
+#[cfg(test)]
+fn refused_as_last_admin<T>(result: Result<T, server::error::ApiError>) -> bool {
+    matches!(result, Err(server::error::ApiError::Conflict(message)) if message.contains("admin"))
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_role_replacement_naming_a_missing_role_keeps_the_old_roles(pool: PgPool) {
+    let user = db::insert_user(&pool, "keeps-roles", "hash").await.unwrap();
+    let viewer = role_id_named(&pool, "viewer").await;
+    let operator = role_id_named(&pool, "operator").await;
+    db::set_user_roles(&pool, user.id, &[viewer]).await.unwrap();
+
+    let result = db::set_user_roles(&pool, user.id, &[operator, i64::MAX]).await;
+
+    assert!(matches!(
+        result,
+        Err(server::error::ApiError::BadRequest(message)) if message.contains(&i64::MAX.to_string())
+    ));
+    assert_eq!(role_names_of(&pool, user.id).await, ["viewer"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_role_replacement_counts_a_repeated_role_once(pool: PgPool) {
+    let user = db::insert_user(&pool, "repeats-roles", "hash")
+        .await
+        .unwrap();
+    let operator = role_id_named(&pool, "operator").await;
+
+    db::set_user_roles(&pool, user.id, &[operator, operator])
+        .await
+        .unwrap();
+
+    assert_eq!(role_names_of(&pool, user.id).await, ["operator"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn setting_the_roles_of_a_missing_user_is_not_found(pool: PgPool) {
+    assert!(matches!(
+        db::set_user_roles(&pool, i64::MAX, &[]).await,
+        Err(server::error::ApiError::NotFound(_))
+    ));
+}
+
+/// The refused replacement has already deleted the old roles and inserted
+/// the new one when the check runs, so this shows both are rolled back.
+#[sqlx::test(migrations = "./migrations")]
+async fn demoting_the_last_admin_is_refused_and_rolled_back(pool: PgPool) {
+    let admin = insert_admin(&pool, "only-admin").await;
+    let viewer = role_id_named(&pool, "viewer").await;
+
+    assert!(refused_as_last_admin(
+        db::set_user_roles(&pool, admin, &[viewer]).await
+    ));
+    assert!(refused_as_last_admin(
+        db::set_user_roles(&pool, admin, &[]).await
+    ));
+
+    assert_eq!(role_names_of(&pool, admin).await, ["admin"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn demoting_an_admin_is_allowed_while_another_one_remains(pool: PgPool) {
+    let first = insert_admin(&pool, "first-admin").await;
+    let second = insert_admin(&pool, "second-admin").await;
+    let viewer = role_id_named(&pool, "viewer").await;
+
+    db::set_user_roles(&pool, first, &[viewer]).await.unwrap();
+
+    assert!(!is_admin(&pool, first).await);
+    assert!(refused_as_last_admin(
+        db::set_user_roles(&pool, second, &[viewer]).await
+    ));
+    assert!(refused_as_last_admin(db::delete_user(&pool, second).await));
+    assert!(is_admin(&pool, second).await);
+    db::delete_user(&pool, first).await.unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_last_role_granting_admin_rights_cannot_lose_them_or_be_deleted(pool: PgPool) {
+    let user = db::insert_user(&pool, "custom-admin", "hash")
+        .await
+        .unwrap();
+    let mut params = role_params("custom-admins");
+    params.can_delete_repo = true;
+    let role = db::insert_role(&pool, &params).await.unwrap();
+    db::set_user_roles(&pool, user.id, &[role.id])
+        .await
+        .unwrap();
+
+    params.can_delete_repo = false;
+    assert!(refused_as_last_admin(
+        db::update_role(&pool, role.id, &params).await
+    ));
+    assert!(refused_as_last_admin(db::delete_role(&pool, role.id).await));
+
+    let kept = db::get_role(&pool, role.id).await.unwrap().unwrap();
+    assert!(kept.can_delete_repo);
+    assert!(is_admin(&pool, user.id).await);
+}
+
+/// A server with no administrator at all can still be changed, so it can be
+/// repaired by giving someone the rights.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_server_without_an_admin_is_not_locked(pool: PgPool) {
+    let user = db::insert_user(&pool, "no-admin-yet", "hash")
+        .await
+        .unwrap();
+    let viewer = role_id_named(&pool, "viewer").await;
+    db::set_user_roles(&pool, user.id, &[viewer]).await.unwrap();
+    db::set_user_roles(&pool, user.id, &[]).await.unwrap();
+    db::delete_user(&pool, user.id).await.unwrap();
+}
+
+#[cfg(test)]
+/// Demotes `first` and `second` to `viewer` at the same moment: the guard's
+/// lock is held first, so both demotions queue up behind it and then race
+/// once it is released.
+async fn race_two_demotions(
+    pool: &PgPool,
+    first: i64,
+    second: i64,
+    viewer: i64,
+) -> [Result<(), server::error::ApiError>; 2] {
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query!("LOCK TABLE user_roles IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let demote = |user_id: i64| {
+        let pool = pool.clone();
+        tokio::spawn(async move { db::set_user_roles(&pool, user_id, &[viewer]).await })
+    };
+    let [first, second] = [demote(first), demote(second)];
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while sqlx::query_scalar!(
+            "SELECT COUNT(*) AS \"count!\" FROM pg_locks WHERE NOT granted AND relation = \
+             'user_roles'::regclass AND database = (SELECT oid FROM pg_database WHERE datname = \
+             current_database())"
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+            < 2
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    holder.commit().await.unwrap();
+    [first.await.unwrap(), second.await.unwrap()]
+}
+
+/// Each demotion alone would leave the other admin, so only the guard's lock
+/// stops both from going through. Without it they both succeed in some of
+/// the rounds, so the race is run several times.
+#[sqlx::test(migrations = "./migrations")]
+async fn two_concurrent_demotions_cannot_remove_the_last_two_admins(pool: PgPool) {
+    let first = insert_admin(&pool, "racing-admin-1").await;
+    let second = insert_admin(&pool, "racing-admin-2").await;
+    let admin = role_id_named(&pool, "admin").await;
+    let viewer = role_id_named(&pool, "viewer").await;
+
+    for _ in 0..10 {
+        let results = race_two_demotions(&pool, first, second, viewer).await;
+
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        assert!(results.into_iter().any(refused_as_last_admin));
+        assert_ne!(is_admin(&pool, first).await, is_admin(&pool, second).await);
+        for user_id in [first, second] {
+            db::set_user_roles(&pool, user_id, &[admin]).await.unwrap();
+        }
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_member_replacement_naming_a_missing_user_keeps_the_old_members(pool: PgPool) {
+    let alice = db::insert_user(&pool, "grp-alice", "hash").await.unwrap();
+    let bob = db::insert_user(&pool, "grp-bob", "hash").await.unwrap();
+    let group = db::insert_group(&pool, "atomic-team", None).await.unwrap();
+    db::set_group_members(&pool, group.id, &[alice.id])
+        .await
+        .unwrap();
+
+    let result = db::set_group_members(&pool, group.id, &[bob.id, i64::MAX]).await;
+
+    assert!(matches!(
+        result,
+        Err(server::error::ApiError::BadRequest(message)) if message.contains(&i64::MAX.to_string())
+    ));
+    assert_eq!(
+        db::list_group_members(&pool, group.id).await.unwrap(),
+        [alice.id]
+    );
+
+    db::set_group_members(&pool, group.id, &[bob.id, bob.id])
+        .await
+        .unwrap();
+    assert_eq!(
+        db::list_group_members(&pool, group.id).await.unwrap(),
+        [bob.id]
+    );
+    assert!(matches!(
+        db::set_group_members(&pool, i64::MAX, &[]).await,
+        Err(server::error::ApiError::NotFound(_))
+    ));
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn repos_for_agent(pool: PgPool) {
     let (agent, repo, _) = create_test_schedule(&pool).await;

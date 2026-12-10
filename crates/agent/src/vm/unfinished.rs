@@ -14,6 +14,8 @@
 
 use std::path::PathBuf;
 
+use futures_util::future::OptionFuture;
+
 use super::tool::Virsh;
 
 /// A started backup job, undone unless [`Self::finished`] is called: the job
@@ -67,9 +69,7 @@ impl UnfinishedJob {
 
     /// Undoes the job now, for a run that failed on its own terms.
     pub(super) async fn discard(mut self) {
-        if let Some(work) = self.work.take() {
-            work.run().await;
-        }
+        OptionFuture::from(self.work.take().map(Undo::run)).await;
     }
 
     /// Leaves the job's checkpoint and files alone: they are about to be
@@ -92,5 +92,49 @@ impl Drop for UnfinishedJob {
         };
         let registry = work.virsh.task_registry.clone();
         registry.register(handle.spawn(work.run()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use shared::task_registry::TaskRegistry;
+
+    use super::*;
+
+    /// A job dropped once its runtime is gone cannot be undone from there:
+    /// its files stay, and the next run's check of the recorded checkpoint
+    /// is what keeps the chain whole.
+    #[test]
+    fn a_job_dropped_without_a_runtime_is_left_for_the_next_run() {
+        // Only for the file system: the job is dropped outside `block_on`,
+        // where no runtime is current.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let image = dir.path().join("vda.20260914T104620633Z.qcow2");
+        runtime
+            .block_on(tokio::fs::write(&image, b"partial"))
+            .expect("image");
+        let registry = TaskRegistry::default();
+
+        drop(UnfinishedJob::new(
+            Virsh {
+                binary: PathBuf::from("virsh"),
+                extra_env: Vec::new(),
+                task_registry: registry.clone(),
+            },
+            "web01",
+            "assimilate-20260914T104620633Z",
+            vec![image.clone()],
+        ));
+
+        assert!(
+            runtime
+                .block_on(tokio::fs::try_exists(&image))
+                .expect("stat"),
+            "nothing can be undone without a runtime"
+        );
+        assert_eq!(registry.pending_count(), 0);
     }
 }

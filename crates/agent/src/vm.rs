@@ -1599,10 +1599,14 @@ impl VmStager {
         let newest = checkpoints.last();
         let continues = chain_exists && newest.is_some() && newest == recorded.as_ref();
         if chain_exists && !continues {
+            // Worked out before `warn!`, which only evaluates its fields when
+            // the event is logged.
+            let newest_name = newest.map_or("none", String::as_str);
+            let recorded_name = recorded.as_deref().unwrap_or("none");
             warn!(
                 domain,
-                newest = newest.map_or("none", String::as_str),
-                recorded = recorded.as_deref().unwrap_or("none"),
+                newest = newest_name,
+                recorded = recorded_name,
                 "the newest checkpoint is not the one the staged chain was recorded at, writing a \
                  new full image"
             );
@@ -3206,29 +3210,29 @@ mod tests {
         running.abort();
         let _ = running.await;
 
-        let undone = tokio::time::timeout(Duration::from_secs(20), async {
-            while host.checkpoints("web01").await != checkpoints {
+        // The undo runs on its own once the run is dropped, and is not joined
+        // here: the task registry also holds the reaper of the cancelled
+        // `virsh`, which waits out the whole kill escalation window. A run
+        // that is not undone within the bound fails the checks below.
+        let _ = tokio::time::timeout(Duration::from_secs(20), async {
+            while host.checkpoints("web01").await != checkpoints
+                || staged_names(&host, "web01").await != before
+            {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
         .await;
-        assert!(
-            undone.is_ok(),
-            "the cancelled job's checkpoint must be deleted, have {:?}",
-            host.checkpoints("web01").await
+        assert_eq!(
+            host.checkpoints("web01").await,
+            checkpoints,
+            "the cancelled job's checkpoint must be deleted"
         );
         let log = tokio::fs::read_to_string(&calls).await.unwrap_or_default();
         assert!(log.contains("virsh domjobabort web01"), "{log}");
-        let images_gone = tokio::time::timeout(Duration::from_secs(20), async {
-            while staged_names(&host, "web01").await != before {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await;
-        assert!(
-            images_gone.is_ok(),
-            "the cancelled job's image must not stay behind, have {:?}",
-            staged_names(&host, "web01").await
+        assert_eq!(
+            staged_names(&host, "web01").await,
+            before,
+            "the cancelled job's image must not stay behind"
         );
 
         // Straight to the domain: the cancelled run keeps the staging
@@ -3241,6 +3245,41 @@ mod tests {
                 .await
                 .contains(&format!("<incremental>{from}</incremental>"))
         );
+    }
+
+    /// A checkpoint that cannot be recorded fails the run, naming the file,
+    /// rather than leaving a chain the next run would not know it can
+    /// continue.
+    #[tokio::test]
+    async fn a_checkpoint_that_cannot_be_recorded_fails_with_the_file_named() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("gone");
+
+        let error = VmStager::record_checkpoint(&missing, "assimilate-20260914T104620633Z")
+            .await
+            .expect_err("no directory to record in");
+
+        let text = format!("{error}");
+        assert!(text.contains("write"), "{text}");
+        assert!(text.contains(CHECKPOINT_FILE), "{text}");
+    }
+
+    /// A record that cannot be removed fails the run, so a chain it no longer
+    /// describes is never continued from it.
+    #[tokio::test]
+    async fn a_checkpoint_record_that_cannot_be_removed_fails_with_the_file_named() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        tokio::fs::create_dir(dir.path().join(CHECKPOINT_FILE))
+            .await
+            .expect("a directory where the record goes");
+
+        let error = VmStager::forget_checkpoint(dir.path())
+            .await
+            .expect_err("a directory is not removed as a file");
+
+        let text = format!("{error}");
+        assert!(text.contains("remove"), "{text}");
+        assert!(text.contains(CHECKPOINT_FILE), "{text}");
     }
 
     /// A shut off domain's copies replace its qcow2 chain, which no increment
@@ -3628,13 +3667,8 @@ mod tests {
             .expect("images");
         let mut overlays = 0;
         while let Ok(Some(entry)) = images.next_entry().await {
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .contains(".assimilate-tmp-")
-            {
-                overlays += 1;
-            }
+            let name = entry.file_name();
+            overlays += usize::from(name.to_string_lossy().contains(".assimilate-tmp-"));
         }
         assert_eq!(overlays, 0, "the snapshot overlay must be committed away");
     }
@@ -4097,9 +4131,9 @@ mod tests {
     /// leftovers show up as a difference rather than having to be guessed at.
     async fn staged_names(host: &FakeHost, domain: &str) -> Vec<String> {
         let mut names = Vec::new();
-        let Ok(mut entries) = tokio::fs::read_dir(host.staged(domain)).await else {
-            return names;
-        };
+        let mut entries = tokio::fs::read_dir(host.staged(domain))
+            .await
+            .expect("the domain's staging directory");
         while let Ok(Some(entry)) = entries.next_entry().await {
             names.push(entry.file_name().to_string_lossy().into_owned());
         }
@@ -4376,12 +4410,13 @@ mod tests {
         tokio::fs::write(dir.join(CHAIN_FILE), chain)
             .await
             .expect("chain");
-        for line in chain.lines() {
-            if let Some(file) = line.split_whitespace().nth(1) {
-                tokio::fs::write(dir.join(file), vec![0u8; 4096])
-                    .await
-                    .expect("image");
-            }
+        for file in chain
+            .lines()
+            .filter_map(|line| line.split_whitespace().nth(1))
+        {
+            tokio::fs::write(dir.join(file), vec![0u8; 4096])
+                .await
+                .expect("image");
         }
         dir
     }

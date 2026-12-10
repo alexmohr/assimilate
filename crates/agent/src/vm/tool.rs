@@ -59,10 +59,13 @@ pub(super) async fn run(
     // domain while the operator is told the backup was cancelled.
     cmd.kill_on_drop(false);
     shared::console::isolate(&mut cmd);
-    let child = spawn(&mut cmd).map_err(|source| VmError::Spawn {
+    // One error for both ways the tool can fail to run: it would not start,
+    // or its output could not be collected.
+    let not_run = |source| VmError::Spawn {
         command: rendered.clone(),
         source,
-    })?;
+    };
+    let child = spawn(&mut cmd).map_err(not_run)?;
     let mut guard = GracefulChild::new(
         child,
         binary.to_path_buf(),
@@ -70,13 +73,7 @@ pub(super) async fn run(
         extra_env.to_vec(),
         task_registry.clone(),
     );
-    let output = guard
-        .wait_with_output()
-        .await
-        .map_err(|source| VmError::Spawn {
-            command: rendered.clone(),
-            source,
-        })?;
+    let output = guard.wait_with_output().await.map_err(not_run)?;
 
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())

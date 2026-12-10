@@ -391,8 +391,9 @@ pub async fn update_repo_last_synced(pool: &PgPool, repo_id: i64) -> Result<(), 
 }
 
 /// Returns `true` if the agent is linked to the repo via at least one
-/// schedule target (i.e., the agent is assigned a schedule whose target
-/// repo matches `repo_id`).
+/// schedule target (i.e., the agent is assigned a schedule that writes into
+/// `repo_id`, whether as its primary target or as a further copy listed in
+/// `schedule_repos`).
 ///
 /// # Errors
 ///
@@ -405,8 +406,8 @@ pub async fn check_agent_repo_access(
     sqlx::query_scalar!(
         "SELECT EXISTS(
            SELECT 1 FROM schedule_targets st
-           JOIN schedules s ON s.id = st.schedule_id
-           WHERE st.agent_id = $1 AND s.repo_id = $2
+           JOIN schedule_repos sr ON sr.schedule_id = st.schedule_id
+           WHERE st.agent_id = $1 AND sr.repo_id = $2
          ) AS \"exists!\"",
         agent_id,
         repo_id,

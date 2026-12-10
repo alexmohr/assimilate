@@ -13,6 +13,7 @@
 use std::{future::Future, time::Duration};
 
 use russh_sftp::client::SftpSession;
+use shared::ssh_host_keys::SshHostKeyScan;
 use ssh_key::PublicKey;
 use tokio::io::AsyncWriteExt;
 use tracing::{info, warn};
@@ -63,6 +64,21 @@ pub enum SetupError {
          password is needed once"
     )]
     NeedsPassword,
+}
+
+impl SetupError {
+    /// This error, unless the host key is why the connection failed: that
+    /// refusal is returned instead, for the caller to answer 409 with.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's scan for a refused host key.
+    pub fn unless_refused(self) -> Result<Self, Box<SshHostKeyScan>> {
+        match self {
+            Self::Ssh(SshError::HostKey(scan)) => Err(scan),
+            other => Ok(other),
+        }
+    }
 }
 
 /// The SSH login a setting covers.

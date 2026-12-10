@@ -248,6 +248,10 @@ Assimilate enforces a **one-shot** relocation acceptance model:
 
 See [Repositories — Relocation Safety](repositories.md#repository-relocation-safety) for operational details.
 
+## SSH Host Key Pinning
+
+Every SSH connection the server opens itself, besides [reverse tunnels](ssh-tunnels.md), checks the host's key before it sends a password, a token or a command. The key must be the one an admin pinned for the host and port, or the repository host's own pinned key. A host with no pinned key, or with a different one, is refused with `409 Conflict` and the fingerprint it presents, for an admin to compare and pin. See [SSH Host Keys](ssh-host-keys.md).
+
 ## Append-only Repositories
 
 An [append-only repository](append-only.md) limits what a compromised backup machine can do to its own history. The repository host enforces it: the SSH key the agents use is restricted in `authorized_keys` to `borg serve --append-only`, so no setting on the agent can lift it.

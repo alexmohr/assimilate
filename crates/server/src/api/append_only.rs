@@ -340,6 +340,7 @@ async fn enable(
     access: Access<'_>,
 ) -> Result<Option<AppendOnlySetupFailure>, ApiError> {
     if let Err(e) = ssh::append_only::enable(ctx.login(), &ctx.repo_paths(), access).await {
+        let e = e.unless_refused()?;
         tracing::warn!(repo_id = ctx.repo_id, error = %e, "append-only setup failed");
         return Ok(Some(setup_failure(&e)));
     }
@@ -388,6 +389,7 @@ async fn disable(
     }
 
     if let Err(e) = ssh::append_only::disable(ctx.login(), access).await {
+        let e = e.unless_refused()?;
         tracing::warn!(repo_id = ctx.repo_id, error = %e, "removing append-only failed");
         return Ok(Some(setup_failure(&e)));
     }

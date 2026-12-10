@@ -43,6 +43,8 @@ pub mod restore_runs;
 pub mod run_events;
 /// Server-level quota database queries.
 pub mod server_quota;
+/// The SSH host key pinned for each host and port.
+pub mod ssh_host_keys;
 /// Tag database queries.
 pub mod tags;
 /// Queries for a host's virtual-machine staging settings and its domains.

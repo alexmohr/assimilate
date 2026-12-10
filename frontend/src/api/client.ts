@@ -3,6 +3,8 @@
 
 import axios, { isCancel } from 'axios'
 import type { AxiosRequestConfig } from 'axios'
+import { confirmHostKey } from '../composables/useHostKeyConfirm'
+import { hostKeyRefusalOf } from '../utils/hostKeyRefusal'
 
 /** Extra attempts for a GET that failed before any response arrived. */
 const MAX_TRANSPORT_RETRIES = 2
@@ -42,6 +44,28 @@ function shouldRetryTransport(
   return attempts < MAX_TRANSPORT_RETRIES
 }
 
+/** A request already sent again after its host's SSH key was pinned. */
+interface HostKeyRetryConfig extends AxiosRequestConfig {
+  hostKeyPinned?: boolean
+}
+
+/**
+ * A request the server refused because the SSH host it was to log in to has
+ * no pinned key, or presents another one, waits for an admin to confirm the
+ * key in `HostKeyConfirmDialog`, and is sent once more when it was pinned.
+ * The server refuses before it sends anything to the host, so the request
+ * did nothing the first time. Declined, the original error stands.
+ */
+async function retryAfterHostKeyPinned(error: unknown): Promise<unknown> {
+  const refusal = hostKeyRefusalOf(error)
+  if (refusal === null) return Promise.reject(error)
+  const config = (error as { config?: HostKeyRetryConfig }).config
+  if (config === undefined || config.hostKeyPinned) return Promise.reject(error)
+  if (!(await confirmHostKey(refusal))) return Promise.reject(error)
+  const retry: HostKeyRetryConfig = { ...config, hostKeyPinned: true }
+  return apiClient.request(retry)
+}
+
 /**
  * The retries run inside this one interceptor call, through plain `axios`
  * (which has no interceptors), not `apiClient.request`: re-entering the chain
@@ -67,6 +91,6 @@ apiClient.interceptors.response.use(
     if (last.response?.status === 401 && !last.config?.url?.includes('/auth/')) {
       window.location.assign('/login')
     }
-    return Promise.reject(last)
+    return retryAfterHostKeyPinned(last)
   },
 )

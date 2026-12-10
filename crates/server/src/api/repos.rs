@@ -406,6 +406,8 @@ fn stored_secrets(
         (status = 201, description = "Repository created", body = RepoResponse),
         (status = 400, description = "Validation error"),
         (status = 401, description = "Unauthorized"),
+        (status = 409, description = "The host's SSH key is not pinned, or changed; the body's \
+            `host_key` is the key it presents"),
     )
 )]
 /// Create a new repository.
@@ -428,9 +430,9 @@ pub async fn create_repo(
         new_repo_address(&state.pool, &req.ssh_host, req.ssh_port, req.provider).await?;
     helpers::validate_path_exists(&req.ssh_host, &req.ssh_user, ssh_port_u16, &req.repo_path)
         .await?;
-    let ssh_host_key = crate::ssh::scan_host_key(&req.ssh_host, ssh_port_u16)
+    let ssh_host_key = crate::ssh::host_keys::confirmed(&req.ssh_host, ssh_port_u16)
         .await
-        .map_err(|e| ApiError::BadGateway(e.to_string()))?;
+        .map_err(|e| ApiError::from_ssh(e, ApiError::BadGateway))?;
     check_known_repo_host(&state.pool, &req.ssh_host, ssh_port, &ssh_host_key).await?;
     let repo_url = build_repo_url(&req.ssh_user, &req.ssh_host, ssh_port_u16, &req.repo_path);
 
@@ -1091,7 +1093,8 @@ async fn resolve_provider(
         (status = 201, description = "Repository initialized", body = InitRepoResponse),
         (status = 400, description = "Validation error"),
         (status = 401, description = "Unauthorized"),
-        (status = 409, description = "Repository already exists"),
+        (status = 409, description = "Repository already exists, or the host's SSH key is not \
+            pinned or changed (the body's `host_key` is the key it presents)"),
         (status = 502, description = "Borg command failed"),
     )
 )]
@@ -1113,9 +1116,9 @@ pub async fn init_repo(
     RepoTextFields::from(&req).validate()?;
     let (ssh_port, ssh_port_u16, provider) =
         new_repo_address(&state.pool, &req.ssh_host, req.ssh_port, req.provider).await?;
-    let ssh_host_key = crate::ssh::scan_host_key(&req.ssh_host, ssh_port_u16)
+    let ssh_host_key = crate::ssh::host_keys::confirmed(&req.ssh_host, ssh_port_u16)
         .await
-        .map_err(|e| ApiError::BadGateway(e.to_string()))?;
+        .map_err(|e| ApiError::from_ssh(e, ApiError::BadGateway))?;
     check_known_repo_host(&state.pool, &req.ssh_host, ssh_port, &ssh_host_key).await?;
     let repo_url = build_repo_url(&req.ssh_user, &req.ssh_host, ssh_port_u16, &req.repo_path);
 

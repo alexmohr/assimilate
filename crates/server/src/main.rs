@@ -1111,6 +1111,11 @@ fn system_and_audit_routes() -> Router<AppState> {
         )
         .route("/api/ssh/list-dir", post(api::ssh::list_dir))
         .route("/api/ssh/mkdir", post(api::ssh::mkdir))
+        .route(
+            "/api/ssh/host-keys/scan",
+            post(api::ssh_host_keys::scan_host_key),
+        )
+        .route("/api/ssh/host-keys", post(api::ssh_host_keys::pin_host_key))
 }
 
 fn stats_routes() -> Router<AppState> {
@@ -1172,6 +1177,7 @@ fn stats_routes() -> Router<AppState> {
 /// key (see [`server::ssh::keys::prepare_admin_key`]).
 async fn prepare_ssh(pool: &PgPool) -> Result<(), StartupError> {
     load_append_only_logins(pool).await?;
+    load_pinned_host_keys(pool).await?;
     server::ssh::keys::prepare_admin_key().await;
     Ok(())
 }
@@ -1183,6 +1189,16 @@ async fn load_append_only_logins(pool: &PgPool) -> Result<(), StartupError> {
         .await
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     server::ssh::replace_append_only_logins(logins);
+    Ok(())
+}
+
+/// Loads the SSH host keys pinned per host and port, so that the server logs
+/// in only to hosts that present them.
+async fn load_pinned_host_keys(pool: &PgPool) -> Result<(), StartupError> {
+    let pins = server::db::ssh_host_keys::list_pins(pool)
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    server::ssh::host_keys::remember_all(pins);
     Ok(())
 }
 

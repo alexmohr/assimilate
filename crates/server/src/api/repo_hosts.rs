@@ -439,6 +439,15 @@ pub async fn accept_repo_host_key(
     helpers::validate_non_empty(ssh_host_key, "ssh_host_key")?;
     helpers::validate_max_len(ssh_host_key, "ssh_host_key", helpers::MaxLen::Text)?;
     db::repo_hosts::update_repo_host_key(&state.pool, repo_host_id, ssh_host_key).await?;
+    // The server's own connections to the host (shutting it down, append-only
+    // setup) trust the accepted key too.
+    let host = db::repo_hosts::get_repo_host(&state.pool, repo_host_id).await?;
+    if let (Ok(port), Ok((key, _))) = (
+        validate_port(host.ssh_port),
+        crate::ssh::host_keys::normalize(ssh_host_key),
+    ) {
+        super::ssh_host_keys::store_pin(&state.pool, &host.ssh_host, port, &key).await?;
+    }
     push_config_for_host(&state, repo_host_id).await?;
     info!(repo_host_id, "repository host SSH host key accepted");
     Ok(Json(RepoHostKeyResponse {

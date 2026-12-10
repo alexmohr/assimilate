@@ -54,6 +54,7 @@ nav:
       - Append-only Repositories: append-only.md
       - Dependency Hosts: dependency-hosts.md
       - SSH Agent Forwarding: ssh-agent-forwarding.md
+      - SSH Host Keys: ssh-host-keys.md
       - SSH Tunnels: ssh-tunnels.md
       - Power Management: power-management.md
       - VM Snapshots: vm-snapshots.md

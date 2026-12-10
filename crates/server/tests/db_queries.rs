@@ -18446,3 +18446,50 @@ async fn changing_a_missing_users_password_is_not_found(pool: PgPool) {
         "a missing user is reported missing: {result:?}"
     );
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn ssh_host_key_pins_are_upserted_per_host_regardless_of_case(pool: PgPool) {
+    assert_eq!(
+        db::ssh_host_keys::get_pin(&pool, "nas.lan", 22)
+            .await
+            .unwrap(),
+        None
+    );
+    let previous = db::ssh_host_keys::pin(&pool, "NAS.lan", 22, "ssh-ed25519 AAAAfirst")
+        .await
+        .unwrap();
+    assert_eq!(previous, None);
+    db::ssh_host_keys::pin(&pool, "nas.lan", 2222, "ssh-ed25519 AAAAother")
+        .await
+        .unwrap();
+
+    let previous = db::ssh_host_keys::pin(&pool, "nas.LAN", 22, "ssh-ed25519 AAAAsecond")
+        .await
+        .unwrap();
+    assert_eq!(previous.as_deref(), Some("ssh-ed25519 AAAAfirst"));
+    assert_eq!(
+        db::ssh_host_keys::get_pin(&pool, "nas.lan", 22)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("ssh-ed25519 AAAAsecond")
+    );
+
+    let mut pins = db::ssh_host_keys::list_pins(&pool).await.unwrap();
+    pins.sort_by_key(|(_, port, _)| *port);
+    assert_eq!(
+        pins,
+        [
+            (
+                "NAS.lan".to_owned(),
+                22,
+                "ssh-ed25519 AAAAsecond".to_owned()
+            ),
+            (
+                "nas.lan".to_owned(),
+                2222,
+                "ssh-ed25519 AAAAother".to_owned()
+            ),
+        ]
+    );
+}

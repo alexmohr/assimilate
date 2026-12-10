@@ -525,14 +525,17 @@ impl Fixture {
             }
         }
 
+        let host_key = crate::test_support::generate_test_key();
+        let public = host_key.public_key().to_openssh().expect("encode host key");
         let config = Arc::new(russh::server::Config {
-            keys: vec![crate::test_support::generate_test_key()],
+            keys: vec![host_key],
             auth_rejection_time: std::time::Duration::from_millis(1),
             auth_rejection_time_initial: Some(std::time::Duration::from_millis(1)),
             ..Default::default()
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("address").port();
+        super::host_keys::remember("127.0.0.1", port, &public);
         let mut server = StandIn {
             state: Arc::clone(&state),
             refused_keys: Arc::new(refused),
@@ -1285,7 +1288,8 @@ async fn deploying_the_servers_key_puts_it_in_authorized_keys_and_proves_it_work
 
     let response = host
         .scoped(super::deploy_key(&deploy_request(host.port)))
-        .await;
+        .await
+        .unwrap();
 
     assert!(response.success, "{:?}", response.error);
     assert!(!response.already_deployed);
@@ -1302,7 +1306,8 @@ async fn a_key_that_is_already_deployed_is_left_alone() {
 
     let response = host
         .scoped(super::deploy_key(&deploy_request(host.port)))
-        .await;
+        .await
+        .unwrap();
 
     assert!(response.success && response.already_deployed);
     assert_eq!(host.authorized_keys(), before);
@@ -1319,7 +1324,8 @@ async fn a_key_the_host_then_refuses_is_reported_as_uploaded_but_unproven() {
 
     let response = host
         .scoped(super::deploy_key(&deploy_request(host.port)))
-        .await;
+        .await
+        .unwrap();
 
     assert!(!response.success);
     assert!(

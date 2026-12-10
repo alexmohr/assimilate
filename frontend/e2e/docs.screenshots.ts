@@ -694,6 +694,16 @@ test.describe('signed in', () => {
       .filter({ has: page.locator('#acc-body-borgbase') })
     await expect(borgbasePanel.getByTestId('borgbase-repo').first()).toBeVisible()
     await shotOf(borgbasePanel, 'system-borgbase')
+
+    // The confirmation a host with no pinned SSH key asks for: the demo
+    // container's own sshd at a loopback address the seed did not pin.
+    const hostKeyScan = page.getByTestId('ssh-host-key-scan')
+    await hostKeyScan.locator('#host-key-host').fill('127.0.0.2')
+    await hostKeyScan.getByRole('button', { name: 'Scan key' }).click()
+    const hostKeyDialog = page.getByRole('dialog', { name: 'Confirm SSH host key' })
+    await expect(hostKeyDialog.getByTestId('host-key-fingerprint')).toHaveText(/^SHA256:/)
+    await shotOf(hostKeyDialog, 'ssh-host-key-confirm')
+    await hostKeyDialog.getByRole('button', { name: 'Cancel' }).click()
   })
 
   // The Browser logs tab with what this tab logged: the Server Logs tab's

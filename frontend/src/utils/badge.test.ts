@@ -219,6 +219,8 @@ describe('auditActionTone', () => {
     ['set_repo_quota', 'warning'],
     ['set_server_quota', 'warning'],
     ['delete_server_quota', 'danger'],
+    ['pin_ssh_host_key', 'warning'],
+    ['scan_ssh_host_key', 'info'],
     ['create_borgbase_repo', 'accent'],
     ['delete_borgbase_token', 'danger'],
     ['delete_user', 'danger'],

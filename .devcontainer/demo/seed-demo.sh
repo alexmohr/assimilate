@@ -196,6 +196,21 @@ api PUT "/api/agents/media-store-01" '{
     ]
 }' > /dev/null
 
+echo "==> Pinning the SSH host keys of the repository hosts..."
+# docs/ssh-host-keys.md: the server logs in over SSH only to a host whose key
+# an admin pinned. Every repository below lives on this container's own sshd,
+# reached as demo, localhost and 127.0.0.1, so each of those addresses is
+# pinned the way an admin would: scanned, and the key the scan found pinned.
+# Any other address of the same sshd (127.0.0.2, say) stays unpinned, and asks
+# for its key to be confirmed.
+pin_host_key() {
+    SCAN=$(api POST "/api/ssh/host-keys/scan" "{\"ssh_host\": \"$1\", \"ssh_port\": 22}")
+    api POST "/api/ssh/host-keys" "$(echo "$SCAN" | jq -c '{ssh_host, ssh_port, host_key}')" > /dev/null
+}
+for PINNED_HOST in demo localhost 127.0.0.1; do
+    pin_host_key "$PINNED_HOST"
+done
+
 echo "==> Registering repositories..."
 # ssh_host is "demo" (this container's own Compose service name), not
 # "localhost" like the repos below: server-daily is the one repo a real

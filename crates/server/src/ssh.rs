@@ -16,7 +16,7 @@ use russh_sftp::{
     protocol::{FileAttributes, OpenFlags},
 };
 use serde::{Deserialize, Serialize};
-use shared::responses::DeployStep;
+use shared::{responses::DeployStep, ssh_host_keys::SshHostKeyScan};
 use tokio::io::AsyncWriteExt;
 use tracing::{info, warn};
 
@@ -42,6 +42,30 @@ pub enum SshError {
     /// A local I/O error occurred while preparing or reading data for the SSH operation.
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
+    /// The host is not pinned, or presents another key than the pinned one,
+    /// so the server did not log in. Carries the key it presents, for an
+    /// admin to confirm and pin.
+    #[error("{}", host_keys::refusal_message(.0))]
+    HostKey(Box<SshHostKeyScan>),
+}
+
+impl SshError {
+    /// `on_error`'s answer for this error, unless the host key is why the
+    /// connection failed: that refusal is returned instead, so the caller
+    /// can answer 409 and let an admin confirm the key.
+    ///
+    /// # Errors
+    ///
+    /// Returns the scan of the refused host for [`SshError::HostKey`].
+    pub fn unless_refused<T>(
+        self,
+        on_error: impl FnOnce(String) -> T,
+    ) -> Result<T, Box<SshHostKeyScan>> {
+        match self {
+            Self::HostKey(scan) => Err(scan),
+            other => Ok(on_error(other.to_string())),
+        }
+    }
 }
 
 /// Request payload for testing SSH connectivity and borg availability on a candidate host.
@@ -510,16 +534,40 @@ pub(crate) async fn connect_with_key(
 }
 
 /// Opens an SSH connection to `host`, not authenticated yet, accepting only
-/// the host key `expected_host_key` when one is pinned.
+/// a pinned host key: `expected_host_key` where the caller has one (a
+/// repository host's own), otherwise the one pinned for the host and port
+/// ([`host_keys`]). A host with neither, or one that presents another key
+/// than the pinned one there, is refused with [`SshError::HostKey`] before
+/// anything is sent to it.
 pub(crate) async fn open_session(
     host: &str,
     port: u16,
     expected_host_key: Option<String>,
 ) -> Result<client::Handle<SshClientHandler>, SshError> {
-    let handler = SshClientHandler { expected_host_key };
-    client::connect(ssh_config(), (host, port), handler)
-        .await
-        .map_err(|e| SshError::Connection(format!("{host}:{port}: {e}")))
+    if let Some(expected) = expected_host_key {
+        return connect_expecting(host, port, expected)
+            .await
+            .map_err(|e| SshError::Connection(format!("{host}:{port}: {e}")));
+    }
+    let Some(pinned) = host_keys::pinned(host, port) else {
+        return Err(host_keys::refusal(host, port).await);
+    };
+    match connect_expecting(host, port, pinned).await {
+        Ok(session) => Ok(session),
+        Err(russh::Error::UnknownKey) => Err(host_keys::refusal(host, port).await),
+        Err(e) => Err(SshError::Connection(format!("{host}:{port}: {e}"))),
+    }
+}
+
+async fn connect_expecting(
+    host: &str,
+    port: u16,
+    expected: String,
+) -> Result<client::Handle<SshClientHandler>, russh::Error> {
+    let handler = SshClientHandler {
+        expected_host_key: Some(expected),
+    };
+    client::connect(ssh_config(), (host, port), handler).await
 }
 
 /// Connects and authenticates with the server's key for `role`.
@@ -568,8 +616,9 @@ pub(crate) async fn connect_with_password_pinned(
     Ok(session)
 }
 
-/// [`connect_with_password_pinned`] for a host whose key is not pinned yet:
-/// deploying a key or the agent, or reading a file, before the host is scanned.
+/// [`connect_with_password_pinned`] against the key pinned for the host and
+/// port: deploying a key or the agent, or reading a file. The password is
+/// only sent once the host has presented that key.
 async fn connect_with_password(
     host: &str,
     user: &str,
@@ -577,6 +626,19 @@ async fn connect_with_password(
     password: &str,
 ) -> Result<client::Handle<SshClientHandler>, SshError> {
     connect_with_password_pinned(host, user, port, password, None).await
+}
+
+/// Logs in to `host` as `user` with the server's key and opens an SFTP
+/// session; the login handle is returned with it, since dropping it closes
+/// the connection.
+async fn sftp_with_key(
+    host: &str,
+    user: &str,
+    port: u16,
+) -> Result<(client::Handle<SshClientHandler>, SftpSession), SshError> {
+    let session = connect_with_key(host, user, port, None).await?;
+    let sftp = open_sftp(&session).await?;
+    Ok((session, sftp))
 }
 
 pub(crate) async fn open_sftp(
@@ -660,18 +722,24 @@ async fn exec_command_with_input(
 /// Connect to a candidate host via SSH and check whether its `borg` (the
 /// provider's binary, if it has one) is installed, reporting connectivity and
 /// borg availability without mutating remote state.
-pub async fn test_connection(req: &TestConnectionRequest) -> TestConnectionResponse {
+///
+/// # Errors
+///
+/// Returns the host's scan when its key is not pinned or changed.
+pub async fn test_connection(
+    req: &TestConnectionRequest,
+) -> Result<TestConnectionResponse, Box<SshHostKeyScan>> {
     let port = req.ssh_port.unwrap_or(22);
 
     let session = match connect_with_key(&req.ssh_host, &req.ssh_user, port, None).await {
         Ok(s) => s,
         Err(e) => {
-            return TestConnectionResponse {
+            return e.unless_refused(|error| TestConnectionResponse {
                 ssh_ok: false,
                 borg_installed: false,
                 borg_version: None,
-                error: Some(e.to_string()),
-            };
+                error: Some(error),
+            });
         }
     };
 
@@ -679,31 +747,31 @@ pub async fn test_connection(req: &TestConnectionRequest) -> TestConnectionRespo
     let (exit_code, stdout, _stderr) = match exec_command(&session, &command).await {
         Ok(result) => result,
         Err(e) => {
-            return TestConnectionResponse {
+            return Ok(TestConnectionResponse {
                 ssh_ok: true,
                 borg_installed: false,
                 borg_version: None,
                 error: Some(format!("SSH ok, but failed to check borg: {e}")),
-            };
+            });
         }
     };
 
     if exit_code == 0 {
         let version = stdout.trim().to_string();
         info!(host = %req.ssh_host, version = %version, "connection test: borg found");
-        TestConnectionResponse {
+        Ok(TestConnectionResponse {
             ssh_ok: true,
             borg_installed: true,
             borg_version: Some(version),
             error: None,
-        }
+        })
     } else {
-        TestConnectionResponse {
+        Ok(TestConnectionResponse {
             ssh_ok: true,
             borg_installed: false,
             borg_version: None,
             error: None,
-        }
+        })
     }
 }
 
@@ -741,7 +809,12 @@ impl DeployedKey {
 /// Deploy the server's SSH public key (the one the agents borrow) to a
 /// repository host's `authorized_keys`, authenticating with the supplied
 /// password, then verify the key works.
-pub async fn deploy_key(req: &DeployKeyRequest) -> DeployKeyResponse {
+///
+/// # Errors
+///
+/// Returns the host's scan when its key is not pinned or changed: the
+/// password is never sent to such a host.
+pub async fn deploy_key(req: &DeployKeyRequest) -> Result<DeployKeyResponse, Box<SshHostKeyScan>> {
     deploy(req, DeployedKey::Repository).await
 }
 
@@ -749,43 +822,53 @@ pub async fn deploy_key(req: &DeployKeyRequest) -> DeployKeyResponse {
 /// authenticating with the supplied password, then verify the key works. The
 /// admin key is what the server logs in to agent hosts with; it is never in
 /// the SSH agent the relay offers to agents.
-pub async fn deploy_admin_key(req: &DeployKeyRequest) -> DeployKeyResponse {
+///
+/// # Errors
+///
+/// Returns the host's scan when its key is not pinned or changed: the
+/// password is never sent to such a host.
+pub async fn deploy_admin_key(
+    req: &DeployKeyRequest,
+) -> Result<DeployKeyResponse, Box<SshHostKeyScan>> {
     deploy(req, DeployedKey::Admin).await
 }
 
-async fn deploy(req: &DeployKeyRequest, key: DeployedKey) -> DeployKeyResponse {
+fn deploy_failed(error: String) -> DeployKeyResponse {
+    DeployKeyResponse {
+        success: false,
+        already_deployed: false,
+        error: Some(error),
+    }
+}
+
+async fn deploy(
+    req: &DeployKeyRequest,
+    key: DeployedKey,
+) -> Result<DeployKeyResponse, Box<SshHostKeyScan>> {
     let port = req.ssh_port.unwrap_or(22);
 
-    if key.log_in(&req.ssh_host, &req.ssh_user, port).await.is_ok() {
-        info!(host = %req.ssh_host, ?key, "key already deployed");
-        return DeployKeyResponse {
-            success: true,
-            already_deployed: true,
-            error: None,
-        };
+    match key.log_in(&req.ssh_host, &req.ssh_user, port).await {
+        Ok(()) => {
+            info!(host = %req.ssh_host, ?key, "key already deployed");
+            return Ok(DeployKeyResponse {
+                success: true,
+                already_deployed: true,
+                error: None,
+            });
+        }
+        Err(SshError::HostKey(scan)) => return Err(scan),
+        Err(_) => {}
     }
 
     let our_key = match key.public_line().await {
         Ok(k) => k,
-        Err(e) => {
-            return DeployKeyResponse {
-                success: false,
-                already_deployed: false,
-                error: Some(e.to_string()),
-            };
-        }
+        Err(e) => return Ok(deploy_failed(e.to_string())),
     };
 
     let session =
         match connect_with_password(&req.ssh_host, &req.ssh_user, port, &req.password).await {
             Ok(s) => s,
-            Err(e) => {
-                return DeployKeyResponse {
-                    success: false,
-                    already_deployed: false,
-                    error: Some(e.to_string()),
-                };
-            }
+            Err(e) => return e.unless_refused(deploy_failed),
         };
 
     let deploy_result = if req.use_sftp {
@@ -795,14 +878,10 @@ async fn deploy(req: &DeployKeyRequest, key: DeployedKey) -> DeployKeyResponse {
     };
 
     if let Err(e) = deploy_result {
-        return DeployKeyResponse {
-            success: false,
-            already_deployed: false,
-            error: Some(e.to_string()),
-        };
+        return Ok(deploy_failed(e.to_string()));
     }
 
-    match key.log_in(&req.ssh_host, &req.ssh_user, port).await {
+    Ok(match key.log_in(&req.ssh_host, &req.ssh_user, port).await {
         Ok(()) => {
             info!(host = %req.ssh_host, ?key, "key deployed and verified");
             DeployKeyResponse {
@@ -813,13 +892,9 @@ async fn deploy(req: &DeployKeyRequest, key: DeployedKey) -> DeployKeyResponse {
         }
         Err(e) => {
             warn!(host = %req.ssh_host, error = %e, "key deployed but verification failed");
-            DeployKeyResponse {
-                success: false,
-                already_deployed: false,
-                error: Some(format!("key was uploaded but verification failed: {e}")),
-            }
+            deploy_failed(format!("key was uploaded but verification failed: {e}"))
         }
-    }
+    })
 }
 
 async fn deploy_key_sftp(
@@ -936,30 +1011,22 @@ pub struct ListDirResponse {
 
 /// List the contents of a directory on a remote host over SFTP, resolving `req.path`
 /// to its canonical form and sorting directories before files.
-pub async fn list_dir(req: &ListDirRequest) -> ListDirResponse {
+///
+/// # Errors
+///
+/// Returns the host's scan when its key is not pinned or changed.
+pub async fn list_dir(req: &ListDirRequest) -> Result<ListDirResponse, Box<SshHostKeyScan>> {
     let port = req.ssh_port.unwrap_or(22);
     let path = if req.path.is_empty() { "/" } else { &req.path };
-
-    let session = match connect_with_key(&req.ssh_host, &req.ssh_user, port, None).await {
-        Ok(s) => s,
-        Err(e) => {
-            return ListDirResponse {
-                path: path.to_string(),
-                entries: Vec::new(),
-                error: Some(e.to_string()),
-            };
-        }
+    let failed = |error: String| ListDirResponse {
+        path: path.to_string(),
+        entries: Vec::new(),
+        error: Some(error),
     };
 
-    let sftp = match open_sftp(&session).await {
-        Ok(s) => s,
-        Err(e) => {
-            return ListDirResponse {
-                path: path.to_string(),
-                entries: Vec::new(),
-                error: Some(e.to_string()),
-            };
-        }
+    let (_session, sftp) = match sftp_with_key(&req.ssh_host, &req.ssh_user, port).await {
+        Ok(opened) => opened,
+        Err(e) => return e.unless_refused(failed),
     };
 
     let canonical = sftp
@@ -970,11 +1037,11 @@ pub async fn list_dir(req: &ListDirRequest) -> ListDirResponse {
     let read_dir = match sftp.read_dir(canonical.clone()).await {
         Ok(rd) => rd,
         Err(e) => {
-            return ListDirResponse {
+            return Ok(ListDirResponse {
                 path: canonical,
                 entries: Vec::new(),
                 error: Some(format!("failed to read directory: {e}")),
-            };
+            });
         }
     };
 
@@ -987,11 +1054,11 @@ pub async fn list_dir(req: &ListDirRequest) -> ListDirResponse {
 
     entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.cmp(&b.name)));
 
-    ListDirResponse {
+    Ok(ListDirResponse {
         path: canonical,
         entries,
         error: None,
-    }
+    })
 }
 
 /// Request payload for creating a directory on a remote host over SFTP.
@@ -1020,46 +1087,29 @@ pub struct MkdirResponse {
 }
 
 /// Create a directory on a remote host over SFTP and return its canonical path.
-pub async fn mkdir(req: &MkdirRequest) -> MkdirResponse {
+///
+/// # Errors
+///
+/// Returns the host's scan when its key is not pinned or changed.
+pub async fn mkdir(req: &MkdirRequest) -> Result<MkdirResponse, Box<SshHostKeyScan>> {
     let port = req.ssh_port.unwrap_or(22);
-    let path = if req.path.is_empty() {
-        return MkdirResponse {
-            success: false,
-            path: String::new(),
-            error: Some("path must not be empty".to_string()),
-        };
-    } else {
-        &req.path
+    let path = &req.path;
+    let failed = |error: String| MkdirResponse {
+        success: false,
+        path: path.clone(),
+        error: Some(error),
     };
+    if path.is_empty() {
+        return Ok(failed("path must not be empty".to_string()));
+    }
 
-    let session = match connect_with_key(&req.ssh_host, &req.ssh_user, port, None).await {
-        Ok(s) => s,
-        Err(e) => {
-            return MkdirResponse {
-                success: false,
-                path: path.clone(),
-                error: Some(e.to_string()),
-            };
-        }
-    };
-
-    let sftp = match open_sftp(&session).await {
-        Ok(s) => s,
-        Err(e) => {
-            return MkdirResponse {
-                success: false,
-                path: path.clone(),
-                error: Some(e.to_string()),
-            };
-        }
+    let (_session, sftp) = match sftp_with_key(&req.ssh_host, &req.ssh_user, port).await {
+        Ok(opened) => opened,
+        Err(e) => return e.unless_refused(failed),
     };
 
     if let Err(e) = sftp.create_dir(path.clone()).await {
-        return MkdirResponse {
-            success: false,
-            path: path.clone(),
-            error: Some(format!("failed to create directory: {e}")),
-        };
+        return Ok(failed(format!("failed to create directory: {e}")));
     }
 
     let canonical = sftp
@@ -1067,11 +1117,11 @@ pub async fn mkdir(req: &MkdirRequest) -> MkdirResponse {
         .await
         .unwrap_or_else(|_| path.clone());
 
-    MkdirResponse {
+    Ok(MkdirResponse {
         success: true,
         path: canonical,
         error: None,
-    }
+    })
 }
 
 /// Parameters for deploying (or upgrading) the agent binary and its systemd
@@ -1724,6 +1774,8 @@ pub(crate) mod admin;
 pub mod append_only;
 /// Editing a host's `authorized_keys` for append-only access.
 pub mod authorized_keys;
+/// The SSH host key pinned for each host and port the server logs in to.
+pub mod host_keys;
 /// The server's maintenance and admin keys.
 pub mod keys;
 /// The assignments on a systemd unit's `Environment=` lines.

@@ -1347,7 +1347,7 @@ async fn check_ssh_reachability(pool: &PgPool, repo_id: i64) -> Result<(), ApiEr
         ssh_port: Some(ssh_port),
         provider: None,
     })
-    .await;
+    .await?;
     if response.ssh_ok {
         Ok(())
     } else {

@@ -8,6 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde_json::json;
+use shared::ssh_host_keys::SshHostKeyScan;
 
 /// API error types with structured HTTP response mapping.
 #[derive(Debug, thiserror::Error)]
@@ -51,6 +52,25 @@ pub enum ApiError {
     /// Unexpected internal error (500).
     #[error("internal error: {0}")]
     Internal(String),
+    /// The SSH host is not pinned, or presents another key than the pinned
+    /// one (409). The body carries the key it presents as `host_key`, for an
+    /// admin to confirm and pin.
+    #[error("conflict: {}", crate::ssh::host_keys::refusal_message(.0))]
+    HostKeyRefused(Box<SshHostKeyScan>),
+}
+
+impl From<Box<SshHostKeyScan>> for ApiError {
+    fn from(scan: Box<SshHostKeyScan>) -> Self {
+        Self::HostKeyRefused(scan)
+    }
+}
+
+impl ApiError {
+    /// The error for a failed SSH operation: [`Self::HostKeyRefused`] when
+    /// the host key is why it failed, otherwise `other`'s error for it.
+    pub fn from_ssh(error: crate::ssh::SshError, other: impl FnOnce(String) -> Self) -> Self {
+        error.unless_refused(other).unwrap_or_else(Self::from)
+    }
 }
 
 /// JSON body extractor that returns `ApiError::BadRequest` on deserialization failure.
@@ -200,12 +220,21 @@ impl IntoResponse for ApiError {
                     Some(id),
                 )
             }
+            Self::HostKeyRefused(scan) => {
+                let message = crate::ssh::host_keys::refusal_message(scan);
+                tracing::warn!(error = %message, "SSH host key refused");
+                (StatusCode::CONFLICT, message, None)
+            }
         };
 
-        let body = match error_id {
-            Some(id) => json!({ "error": message, "error_id": id }),
-            None => json!({ "error": message }),
-        };
+        let mut body = serde_json::Map::new();
+        body.insert("error".to_owned(), message.into());
+        if let Some(id) = error_id {
+            body.insert("error_id".to_owned(), id.into());
+        }
+        if let Self::HostKeyRefused(scan) = &self {
+            body.insert("host_key".to_owned(), json!(scan));
+        }
 
         (status, Json(body)).into_response()
     }
@@ -219,6 +248,7 @@ mod tests {
     use sqlx::error::{DatabaseError, ErrorKind};
 
     use super::*;
+    use crate::ssh::SshError;
 
     /// A driver-agnostic database error, so the constraint-violation mapping
     /// can be exercised without a live database. The message names a table
@@ -439,5 +469,43 @@ mod tests {
             message.starts_with("name: invalid type: integer `1`"),
             "{message}"
         );
+    }
+
+    fn refused_scan() -> SshHostKeyScan {
+        SshHostKeyScan {
+            ssh_host: "nas.lan".to_owned(),
+            ssh_port: 2222,
+            host_key: "ssh-ed25519 AAAA".to_owned(),
+            fingerprint: "SHA256:presented".to_owned(),
+            pinned_fingerprint: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_host_key_is_a_conflict_that_carries_the_presented_key() {
+        let (status, body) = status_and_body(ApiError::from(Box::new(refused_scan()))).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(error_text(&body).contains("SHA256:presented"), "{body}");
+        let host_key: SshHostKeyScan =
+            serde_json::from_value(body.get("host_key").cloned().unwrap()).unwrap();
+        assert_eq!(host_key.ssh_port, 2222);
+        assert_eq!(host_key.fingerprint, "SHA256:presented");
+    }
+
+    #[tokio::test]
+    async fn only_a_host_key_refusal_of_an_ssh_error_becomes_a_conflict() {
+        let refused = ApiError::from_ssh(
+            SshError::HostKey(Box::new(refused_scan())),
+            ApiError::BadGateway,
+        );
+        assert!(matches!(refused, ApiError::HostKeyRefused(_)));
+
+        let other = ApiError::from_ssh(
+            SshError::Connection("refused".to_owned()),
+            ApiError::BadGateway,
+        );
+        assert!(matches!(other, ApiError::BadGateway(message) if message.contains("refused")));
+        let (_, body) = status_and_body(ApiError::BadRequest("x".into())).await;
+        assert!(body.get("host_key").is_none());
     }
 }

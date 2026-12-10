@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT host_key FROM ssh_host_keys\n         WHERE LOWER(ssh_host) = LOWER($1) AND ssh_port = $2\n         FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "host_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ssh_host_keys",
+            "name": "host_key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9ffab9ef856eb1f8a8266daaf21d4c9525800c95e484904cb1c06235414c99ec"
+}

@@ -26,6 +26,8 @@ use crate::{
         (status = 400, description = "Bad request"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden -- admin only"),
+        (status = 409, description = "The host's SSH key is not pinned, or changed; the body's \
+            `host_key` is the key it presents"),
     )
 )]
 /// Test SSH connectivity and check if borg is installed.
@@ -42,8 +44,7 @@ pub async fn test_connection(
     helpers::validate_non_empty(&req.ssh_user, "ssh_user")?;
 
     req.provider = Some(probe_provider(&state.pool, &req.ssh_host, req.provider).await?);
-    let response = ssh::test_connection(&req).await;
-    Ok(Json(response))
+    Ok(Json(ssh::test_connection(&req).await?))
 }
 
 /// The provider whose borg the probe asks for: the one named, else the one
@@ -73,6 +74,8 @@ async fn probe_provider(
         (status = 400, description = "Bad request"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden -- admin only"),
+        (status = 409, description = "The host's SSH key is not pinned, or changed; the body's \
+            `host_key` is the key it presents"),
     )
 )]
 /// Deploy the server's SSH public key, the one the agents borrow, to a
@@ -89,8 +92,7 @@ pub async fn deploy_key(
     helpers::validate_non_empty(&req.ssh_user, "ssh_user")?;
     helpers::validate_non_empty(&req.password, "password")?;
 
-    let response = ssh::deploy_key(&req).await;
-    Ok(Json(response))
+    Ok(Json(ssh::deploy_key(&req).await?))
 }
 
 #[utoipa::path(
@@ -104,6 +106,8 @@ pub async fn deploy_key(
         (status = 400, description = "Bad request"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden -- admin only"),
+        (status = 409, description = "The agent host's SSH key is not pinned, or changed; the \
+            body's `host_key` is the key it presents"),
     )
 )]
 /// Deploy the server's admin SSH key to an agent host. The server logs in to
@@ -122,8 +126,7 @@ pub async fn deploy_admin_key(
     helpers::validate_non_empty(&req.ssh_user, "ssh_user")?;
     helpers::validate_non_empty(&req.password, "password")?;
 
-    let response = ssh::deploy_admin_key(&req).await;
-    Ok(Json(response))
+    Ok(Json(ssh::deploy_admin_key(&req).await?))
 }
 
 #[utoipa::path(
@@ -137,6 +140,8 @@ pub async fn deploy_admin_key(
         (status = 400, description = "Bad request"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden -- admin only"),
+        (status = 409, description = "The host's SSH key is not pinned, or changed; the body's \
+            `host_key` is the key it presents"),
     )
 )]
 /// List directory contents on a remote host via SSH.
@@ -151,8 +156,7 @@ pub async fn list_dir(
     helpers::validate_non_empty(&req.ssh_host, "ssh_host")?;
     helpers::validate_non_empty(&req.ssh_user, "ssh_user")?;
 
-    let response = ssh::list_dir(&req).await;
-    Ok(Json(response))
+    Ok(Json(ssh::list_dir(&req).await?))
 }
 
 #[utoipa::path(
@@ -166,6 +170,8 @@ pub async fn list_dir(
         (status = 400, description = "Bad request"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden -- admin only"),
+        (status = 409, description = "The host's SSH key is not pinned, or changed; the body's \
+            `host_key` is the key it presents"),
     )
 )]
 /// Create a directory on a remote host via SSH.
@@ -181,8 +187,7 @@ pub async fn mkdir(
     helpers::validate_non_empty(&req.ssh_user, "ssh_user")?;
     helpers::validate_non_empty(&req.path, "path")?;
 
-    let response = ssh::mkdir(&req).await;
-    Ok(Json(response))
+    Ok(Json(ssh::mkdir(&req).await?))
 }
 
 #[cfg(test)]

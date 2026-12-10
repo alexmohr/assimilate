@@ -27,6 +27,7 @@ import BaseSpinner from '../components/BaseSpinner.vue'
 import BorgbaseAccountPanel from '../components/BorgbaseAccountPanel.vue'
 import MetricsSettingsPanel from '../components/MetricsSettingsPanel.vue'
 import SettingsRail, { type SettingsSections } from '../components/SettingsRail.vue'
+import SshHostKeyScanPanel from '../components/SshHostKeyScanPanel.vue'
 import TimezoneSelect from '../components/TimezoneSelect.vue'
 import type {
   ImportResultResponse,
@@ -468,6 +469,27 @@ const section = ref<SystemSection>('version')
                 {{ adminCopied ? 'Copied!' : 'Copy' }}
               </button>
             </div>
+          </section>
+
+          <section
+            class="ssh-key"
+            aria-labelledby="ssh-host-keys"
+            data-testid="ssh-host-keys"
+          >
+            <div class="pane-head">
+              <h3
+                id="ssh-host-keys"
+                class="section-title"
+              >
+                Host keys
+              </h3>
+            </div>
+            <p class="pane-lede">
+              The server logs in only to hosts whose SSH host key an admin pinned. A request that
+              reaches a new host asks you to confirm its key; scan a host here to pin it before
+              anything needs it, such as a host the server shuts down after a backup.
+            </p>
+            <SshHostKeyScanPanel />
           </section>
         </div>
       </template>

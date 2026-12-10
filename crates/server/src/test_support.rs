@@ -694,6 +694,7 @@ async fn spawn_test_ssh_server_with(
     use russh::server::Server as _;
 
     let host_key = generate_test_key();
+    let public = host_key.public_key().to_openssh().expect("encode host key");
     let config = std::sync::Arc::new(russh::server::Config {
         keys: vec![host_key],
         ..Default::default()
@@ -703,6 +704,7 @@ async fn spawn_test_ssh_server_with(
         .await
         .expect("bind test SSH server");
     let port = listener.local_addr().expect("listener addr").port();
+    crate::ssh::host_keys::remember("127.0.0.1", port, &public);
 
     let (handle_tx, handle_rx) = tokio::sync::oneshot::channel();
     let join = tokio::spawn(async move {

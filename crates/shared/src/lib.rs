@@ -75,6 +75,8 @@ pub mod schedule;
 pub mod snapshot;
 /// Types and helpers for SSH agent forwarding between server and agent.
 pub mod ssh;
+/// The SSH host keys the server pins per host and port before it logs in.
+pub mod ssh_host_keys;
 /// Tracks fire-and-forget background tasks so shutdown can join them.
 pub mod task_registry;
 /// The instant type shared by every crate, built on jiff, with its Postgres, TypeScript

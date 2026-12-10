@@ -594,4 +594,42 @@ export type AuditEvent =
        */
       ssh_host: string;
     };
+  }
+  | {
+    "action": "scan_ssh_host_key";
+    "details": {
+      /**
+       * The host that was scanned.
+       */
+      ssh_host: string;
+      /**
+       * Its SSH port.
+       */
+      ssh_port: number;
+      /**
+       * The fingerprint of the key it presented.
+       */
+      fingerprint: string;
+    };
+  }
+  | {
+    "action": "pin_ssh_host_key";
+    "details": {
+      /**
+       * The host the key was pinned for.
+       */
+      ssh_host: string;
+      /**
+       * Its SSH port.
+       */
+      ssh_port: number;
+      /**
+       * The fingerprint of the pinned key.
+       */
+      fingerprint: string;
+      /**
+       * The fingerprint of the key it replaced, if one was pinned before.
+       */
+      previous_fingerprint: string | null;
+    };
   };

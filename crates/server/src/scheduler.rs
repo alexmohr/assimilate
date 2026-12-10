@@ -1328,8 +1328,13 @@ async fn run_sequential_target(
     let msg = build_trigger_msg(schedule_type, repo_id, schedule_id, ctx.run_id);
     let action = schedule_type_label(schedule_type);
 
-    match ctx.registry.send_to(target.agent_id, msg).await {
-        Ok(()) => {
+    match crate::run_dispatch::send_trigger(ctx.pool, ctx.registry, target_site(ctx, target), msg)
+        .await
+    {
+        Ok(crate::run_dispatch::TriggerSent::CancelledBeforeDispatch) => {
+            return skip_cancelled_target(ctx, power, target, marked_triggered, triggered_tx).await;
+        }
+        Ok(crate::run_dispatch::TriggerSent::Sent) => {
             *streak_cleared = record_target_dispatched(
                 ctx,
                 target,
@@ -1432,6 +1437,47 @@ async fn record_target_dispatched(
     }
 }
 
+/// Which target of the run `target` is, for its timeline and its trigger.
+fn target_site<'a>(
+    ctx: &SequentialTargetCtx<'a>,
+    target: &'a DueScheduleRow,
+) -> power::RunEventSite<'a> {
+    power::RunEventSite {
+        run_id: ctx.run_id,
+        agent_id: target.agent_id,
+        repo_id: target.repo_id,
+        hostname: &target.hostname,
+    }
+}
+
+/// Settles a target whose run was cancelled before its trigger went out: no
+/// backup reached the agent, so there is nothing to wait for, only the hosts
+/// woken for it to tear down. Not a failure - the operator stopped this run -
+/// but the occurrence is spent all the same, so the schedule is marked
+/// triggered as a dispatched run would have marked it, rather than left due to
+/// fire again on the next tick. The rest of the run goes on, and each target
+/// the cancel covered ends up here in turn.
+async fn skip_cancelled_target(
+    ctx: &SequentialTargetCtx<'_>,
+    power: TargetPowerState<'_>,
+    target: &DueScheduleRow,
+    marked_triggered: &mut bool,
+    triggered_tx: &mut Option<tokio::sync::oneshot::Sender<()>>,
+) -> TargetControl {
+    tracing::info!(
+        hostname = %target.hostname,
+        repo_id = target.repo_id,
+        schedule_id = ctx.schedule_id,
+        "sequential: cancelled before dispatch, not starting this target"
+    );
+    teardown_power_for_target(power).await;
+    if !*marked_triggered {
+        mark_schedule_triggered_once(ctx, marked_triggered).await;
+    }
+    signal_first_target_attempted(triggered_tx);
+    TargetControl::Continue
+}
+
 /// The rows and reachability context [`run_sequential_target`] needs to pass
 /// on to [`teardown_power_for_target`] once it's done with a target,
 /// bundled to keep both functions' argument counts down.
@@ -1462,12 +1508,7 @@ async fn check_target_dependencies<'a>(
     recorded_failure: &mut bool,
     triggered_tx: &mut Option<tokio::sync::oneshot::Sender<()>>,
 ) -> Option<TargetControl> {
-    let site = power::RunEventSite {
-        run_id: ctx.run_id,
-        agent_id: target.agent_id,
-        repo_id: target.repo_id,
-        hostname: &target.hostname,
-    };
+    let site = target_site(ctx, target);
     let already_down = ctx
         .dependencies_down
         .lock()
@@ -1549,12 +1590,7 @@ async fn skip_if_waited_repo_host_is_down(
     recorded_failure: &mut bool,
     triggered_tx: &mut Option<tokio::sync::oneshot::Sender<()>>,
 ) -> Option<TargetControl> {
-    let site = power::RunEventSite {
-        run_id: ctx.run_id,
-        agent_id: target.agent_id,
-        repo_id: target.repo_id,
-        hostname: &target.hostname,
-    };
+    let site = target_site(ctx, target);
     let reason = ctx
         .repo_wait
         .check_before_power(ctx.power_ctx(), site)
@@ -3237,6 +3273,56 @@ esac
             }
             other => panic!("expected RunBackupNow, got: {other:?}"),
         }
+    }
+
+    /// A scheduled run cancelled while it is still on its way to the agent -
+    /// here, waiting for its repository - must not send its trigger once it
+    /// gets there: the agent would already have answered the cancel with
+    /// "nothing running" and would then run the backup regardless. The
+    /// occurrence is spent all the same, so the schedule is no longer due.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn tick_sends_no_trigger_for_a_run_cancelled_before_dispatch(pool: sqlx::PgPool) {
+        let key = tick_test_key();
+        let (repo_id, _, agent_id) = setup_due_schedule(&pool, &key).await;
+        let fixture = TickFixture::new(&pool);
+        let mut rx = register_fake_agent(&fixture.registry, agent_id).await;
+
+        let held = fixture.repo_lock.acquire(repo_id).await;
+        tokio::join!(fixture.run(&pool), async {
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                while fixture.repo_lock.queued(repo_id).await == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the run never queued for the repository lock");
+            let cancelled = db::dispatch::cancel_pending_backup_reports(&pool, agent_id, repo_id)
+                .await
+                .unwrap();
+            assert_eq!(cancelled.len(), 1, "the run's pending report is cancelled");
+            drop(held);
+        });
+        fixture
+            .background_task_tracker
+            .assert_idle(std::time::Duration::from_secs(30))
+            .await;
+
+        let mut sent = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            sent.push(msg);
+        }
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [shared::protocol::ServerToAgent::ConfigUpdate(_)]
+            ),
+            "only the config push may reach the agent, not the run; got {sent:?}"
+        );
+        assert!(
+            due_now(&pool).await.is_empty(),
+            "the cancelled occurrence is spent, not left due for the next tick"
+        );
     }
 
     /// `ConfigUpdate` sent before each trigger must reflect the *current* global

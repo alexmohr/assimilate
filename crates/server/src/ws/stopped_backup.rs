@@ -114,6 +114,7 @@ async fn stopped_event(
     let repo = db::get_repo_by_id(&state.pool, repo_id).await?;
     Ok(ServerToUi::BackupStopped {
         hostname: agent.hostname,
+        agent_id,
         target_name: repo.name,
         repo_id,
         schedule_id,
@@ -163,9 +164,10 @@ mod tests {
         (agent.id, repo.id)
     }
 
-    fn snapshot(repo_id: i64) -> ActiveBackupSnapshot {
+    fn snapshot(agent_id: i64, repo_id: i64) -> ActiveBackupSnapshot {
         ActiveBackupSnapshot {
             hostname: "stopped-host".to_owned(),
+            agent_id,
             target_name: "stopped-repo".to_owned(),
             archive_name: None,
             schedule_id: None,
@@ -192,7 +194,9 @@ mod tests {
                 Some(agent_id),
             )
             .await;
-        state.ui_broadcast.set_active_backup(snapshot(repo_id));
+        state
+            .ui_broadcast
+            .set_active_backup(snapshot(agent_id, repo_id));
         let mut ui = state.ui_broadcast.subscribe();
         let mut outcomes = state.completion_bus.subscribe();
 
@@ -222,8 +226,11 @@ mod tests {
         let events: Vec<ServerToUi> = std::iter::from_fn(|| ui.try_recv().ok()).collect();
         assert!(events.iter().any(|e| matches!(
             e,
-            ServerToUi::BackupStopped { hostname, target_name, repo_id: r, .. }
-                if hostname == "stopped-host" && target_name == "stopped-repo" && *r == repo_id
+            ServerToUi::BackupStopped { hostname, agent_id: a, target_name, repo_id: r, .. }
+                if hostname == "stopped-host"
+                    && *a == agent_id
+                    && target_name == "stopped-repo"
+                    && *r == repo_id
         )));
         assert!(
             events
@@ -245,7 +252,9 @@ mod tests {
         assert!(!cancelled);
         assert!(ui.try_recv().is_err());
 
-        state.ui_broadcast.set_active_backup(snapshot(repo_id));
+        state
+            .ui_broadcast
+            .set_active_backup(snapshot(agent_id, repo_id));
         let cancelled = cancel(&state, agent_id, repo_id, Announce::Always)
             .await
             .unwrap();
@@ -305,7 +314,7 @@ mod tests {
     #[sqlx::test(migrations = "./migrations")]
     async fn announce_clears_a_backup_it_cannot_name(pool: PgPool) {
         let state = build_test_state(pool);
-        state.ui_broadcast.set_active_backup(snapshot(77));
+        state.ui_broadcast.set_active_backup(snapshot(9999, 77));
         let mut ui = state.ui_broadcast.subscribe();
 
         let ((), logs) =

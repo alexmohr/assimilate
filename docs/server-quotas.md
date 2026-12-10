@@ -31,7 +31,7 @@ The thresholds follow the same rules as a [repository quota's](quotas.md#quota-o
 | Action | Behaviour |
 |--------|-----------|
 | `notify_only` | Send a notification; all schedules keep running normally |
-| `block_backups` | Disable every schedule for every repository on this host, in addition to notifying |
+| `block_backups` | Disable every schedule that writes to any repository on this host, whether as its primary target or as a further copy, in addition to notifying |
 | `disable_schedule` | Disable only the schedule whose backup triggered the breach, in addition to notifying |
 
 As with repository quotas, disabling a schedule immediately pushes an updated configuration to its assigned agents, and a disabled schedule can be re-enabled from the [Scheduling](scheduling.md) page.

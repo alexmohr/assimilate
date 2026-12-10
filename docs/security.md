@@ -97,6 +97,8 @@ Each agent registered in Assimilate has a unique agent token.
 
 Agent tokens are scoped to a single agent. Revoking an agent removes its token.
 
+Regenerating an agent's token, or deleting the agent, also ends every session the old token opened. The server closes the agent's connection with the reason `agent token revoked` and stops sending it anything, configuration and repository passphrases included. It also closes every SSH agent relay connection the agent has open, so nothing more is signed for it. A connection whose token was still being checked when the token changed is refused as well. So once the token is rotated, a stolen token is of no further use, even to a connection that was already open.
+
 What an agent reports about a backup is checked against its own assignments. A report about a repository none of its schedules back up to is refused and logged as a security event. A report naming a schedule that does not run on that agent and write into that repository is filed as a run without a schedule, so it cannot file results, notifications or catch-ups under another host's schedule. A repository size only the agent reports can make a [quota action](quotas.md#whose-numbers-count) stop that agent's own schedules, never another host's.
 
 A host without a token can [enroll itself](agents.md#install-with-one-command) with a single-use enrollment token. The token carries 32 random bytes, is stored only as a SHA-256 hash, expires after at most 24 hours, and is traded for the agent's own token inside the encrypted agent channel, so only a server holding the key the host pinned receives it. The server answers every refused token the same way.
@@ -188,6 +190,7 @@ The web UI receives live events (agents connecting, backups starting and finishi
 - **Same checks as the API.** The upgrade runs every check `AuthUser` applies to a session cookie: the session must exist and not be expired, must not be idle past the idle timeout, must not be waiting for TOTP verification, and its user must not be required to change their password first. A failed check refuses the upgrade with `401` (or `403` for a pending password change). API tokens cannot open it.
 - **Re-checked while open.** An open socket re-checks its session every 30 seconds and closes (close code `1008`, "session ended") once the session has been logged out, revoked, has expired or gone idle. These re-checks do not count as activity: an open tab alone does not keep an idle session alive.
 - **Filtered per user.** Each socket only receives events for the agents and repositories its user can see in the agent and repository lists, under the rules in [What a User Can See](access-control.md#what-a-user-can-see): an admin (`can_delete_repo`) receives everything, anyone else only events whose repository they may read and whose agent backs up to one. Events that name no agent or repository (a generic "data changed" refresh signal, a restore's id and status) reach every signed-in user. The visible set is reloaded on every re-check, so a change to a user's roles or repository permissions applies to an open socket within 30 seconds.
+  - **Agents are matched by id.** A hostname is unique only per domain, so two agents in different domains can share one, and a user may see one of them but not the other. Every event about an agent carries the agent's id next to its hostname, and the filter decides on the id: a user receives the events of the agent they can see and none of the other's, even when both back up into a repository the user may read. The web UI matches events to the agent on screen by the same id.
 
 ## Two-Factor Authentication (TOTP)
 
@@ -350,6 +353,6 @@ When you start Assimilate for the first time:
 4. **Enable TOTP/2FA** — enroll two-factor authentication on the **Profile** page for all administrative accounts.
 5. **Configure idle timeout** — set a session idle timeout under **System Settings** to automatically revoke inactive sessions.
 6. **Review user accounts** — create per-user accounts with the least privilege needed. Avoid sharing the admin account.
-7. **Rotate agent tokens** — if an agent token is ever exposed, delete the agent and recreate it to issue a new token.
+7. **Rotate agent tokens** — if an agent token is ever exposed, use **Regenerate token** on the agent's page. The old token stops working at once, and every connection opened with it is closed.
 
 See [Getting Started](getting-started.md) for the full setup walkthrough.

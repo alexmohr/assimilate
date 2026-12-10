@@ -201,11 +201,12 @@ async fn replay_snapshots(
     }
 
     for snap in state.ui_broadcast.current_active_backups() {
-        if !audience.may_see_backup(&snap.hostname, snap.repo_id) {
+        if !audience.may_see_backup(snap.agent_id, snap.repo_id) {
             continue;
         }
         let started = ServerToUi::BackupStarted {
             hostname: snap.hostname.clone(),
+            agent_id: snap.agent_id,
             target_name: snap.target_name.clone(),
             archive_name: snap.archive_name.clone(),
             schedule_id: snap.schedule_id,
@@ -215,6 +216,7 @@ async fn replay_snapshots(
         if let Some(line) = snap.progress_line {
             let progress = ServerToUi::BackupLog {
                 hostname: snap.hostname,
+                agent_id: snap.agent_id,
                 schedule_id: snap.schedule_id,
                 repo_id: snap.repo_id,
                 line,
@@ -705,7 +707,7 @@ mod tests {
         let viewer_repo = insert_repo(&pool, "viewer-agent-repo", None).await;
         crate::test_support::let_user_see_agent(&pool, viewer.user_id, visible.id, viewer_repo)
             .await;
-        db::insert_agent(
+        let hidden = db::insert_agent(
             &pool,
             "other-host",
             None,
@@ -721,20 +723,128 @@ mod tests {
 
         state.ui_broadcast.send(ServerToUi::AgentConnected {
             hostname: "other-host".to_owned(),
+            agent_id: hidden.id,
         });
         state.ui_broadcast.send(ServerToUi::AgentConnected {
             hostname: "viewer-host".to_owned(),
+            agent_id: visible.id,
         });
 
         assert_eq!(
             read_event(&mut socket).await,
-            agent_connected("viewer-host")
+            agent_connected("viewer-host", visible.id)
         );
     }
 
-    /// The JSON of an `AgentConnected` event for `hostname`.
-    fn agent_connected(hostname: &str) -> serde_json::Value {
-        json!({ "type": "AgentConnected", "payload": { "hostname": hostname } })
+    /// Two agents report the same hostname from different domains, both
+    /// backing up into a repository the user may read, but the user can see
+    /// only one of them. Every event of the other is withheld: hostnames are
+    /// unique only per domain, so the agent's id is what tells them apart.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_user_receives_only_the_visible_one_of_two_same_hostname_agents(pool: sqlx::PgPool) {
+        let state =
+            crate::test_support::build_test_state(pool.clone(), b"ui-handler-test-key-material");
+        let viewer = insert_auth_user(&pool, "twin-viewer").await;
+        let other = insert_auth_user(&pool, "twin-other").await;
+        let visible = db::insert_agent(
+            &pool,
+            "twin-host",
+            None,
+            "token-visible",
+            Some(viewer.user_id),
+            Some("a.example"),
+        )
+        .await
+        .expect("insert visible agent");
+        let hidden = db::insert_agent(
+            &pool,
+            "twin-host",
+            None,
+            "token-hidden",
+            Some(other.user_id),
+            Some("b.example"),
+        )
+        .await
+        .expect("insert hidden agent");
+        let repo = insert_repo(&pool, "twin-repo", None).await;
+        crate::test_support::let_user_see_agent(&pool, viewer.user_id, visible.id, repo).await;
+        let cookie = insert_session(&pool, viewer.user_id, false).await;
+        let addr = serve_ui_socket(state.clone(), Duration::from_secs(30)).await;
+        let mut socket = connect(addr, &cookie).await.expect("upgrade");
+
+        let visible_events = twin_events(visible.id);
+        twin_events(hidden.id)
+            .into_iter()
+            .chain(visible_events.iter().cloned())
+            .for_each(|event| state.ui_broadcast.send(event));
+
+        for expected in &visible_events {
+            let event = read_event(&mut socket).await;
+            assert_eq!(event.pointer("/payload/agent_id"), Some(&json!(visible.id)));
+            assert_eq!(event, serde_json::to_value(expected).expect("event json"));
+        }
+        let more = tokio::time::timeout(Duration::from_millis(200), socket.next()).await;
+        assert!(more.is_err(), "an unexpected event arrived: {more:?}");
+    }
+
+    /// Every event that names `agent_id` only by its id and the shared
+    /// `twin-host` hostname, about a backup into `twin-repo`.
+    fn twin_events(agent_id: i64) -> Vec<ServerToUi> {
+        let hostname = || "twin-host".to_owned();
+        let target_name = || "twin-repo".to_owned();
+        vec![
+            ServerToUi::AgentConnected {
+                hostname: hostname(),
+                agent_id,
+            },
+            ServerToUi::ConfigUpdated {
+                hostname: hostname(),
+                agent_id,
+            },
+            ServerToUi::BackupStarted {
+                hostname: hostname(),
+                agent_id,
+                target_name: target_name(),
+                archive_name: None,
+                schedule_id: None,
+                started_at: shared::time::Timestamp::now(),
+            },
+            ServerToUi::CheckCompleted {
+                hostname: hostname(),
+                agent_id,
+                target_name: target_name(),
+                success: true,
+                error_message: None,
+            },
+            ServerToUi::VerifyCompleted {
+                hostname: hostname(),
+                agent_id,
+                target_name: target_name(),
+                success: true,
+                error_message: None,
+            },
+            ServerToUi::CanaryVerified {
+                hostname: hostname(),
+                agent_id,
+                target_name: target_name(),
+                success: true,
+                error_message: None,
+            },
+            ServerToUi::AgentDisconnected {
+                hostname: hostname(),
+                agent_id,
+            },
+        ]
+    }
+
+    /// The JSON of an `AgentConnected` event for agent `agent_id` on
+    /// `hostname`.
+    fn agent_connected(hostname: &str, agent_id: i64) -> serde_json::Value {
+        json!({
+            "type": "AgentConnected",
+            "payload": { "hostname": hostname, "agent_id": agent_id }
+        })
     }
 
     /// Reads the next text frame from `socket` as a UI event's JSON.
@@ -774,9 +884,23 @@ mod tests {
         let own_repo = insert_repo(&pool, "viewer-repo", Some(viewer.user_id)).await;
         let hidden_repo = insert_repo(&pool, "other-repo", Some(other.user_id)).await;
         crate::test_support::let_user_see_agent(&pool, viewer.user_id, visible.id, own_repo).await;
-        for (hostname, repo_id) in [("other-host", hidden_repo), ("viewer-host", own_repo)] {
+        let hidden = db::insert_agent(
+            &pool,
+            "other-host",
+            None,
+            "token-b",
+            Some(other.user_id),
+            None,
+        )
+        .await
+        .expect("insert hidden agent");
+        for (hostname, agent_id, repo_id) in [
+            ("other-host", hidden.id, hidden_repo),
+            ("viewer-host", visible.id, own_repo),
+        ] {
             state.ui_broadcast.send(ServerToUi::BackupLog {
                 hostname: hostname.to_owned(),
+                agent_id,
                 schedule_id: None,
                 repo_id,
                 line: progress_line(hostname),
@@ -792,6 +916,10 @@ mod tests {
         assert_eq!(
             started.pointer("/payload/hostname"),
             Some(&json!("viewer-host"))
+        );
+        assert_eq!(
+            started.pointer("/payload/agent_id"),
+            Some(&json!(visible.id))
         );
         let progress = read_event(&mut socket).await;
         assert_eq!(progress.pointer("/type"), Some(&json!("BackupLog")));
@@ -832,6 +960,7 @@ mod tests {
             loop {
                 state.ui_broadcast.send(ServerToUi::AgentConnected {
                     hostname: "late-host".to_owned(),
+                    agent_id: late.id,
                 });
                 if let Ok(event) =
                     tokio::time::timeout(Duration::from_millis(100), read_event(&mut socket)).await
@@ -843,7 +972,7 @@ mod tests {
         .await
         .expect("the newly visible agent's event arrives");
 
-        assert_eq!(event, agent_connected("late-host"));
+        assert_eq!(event, agent_connected("late-host", late.id));
     }
 
     /// A complete `archive_progress` line naming a path on `hostname`, as
@@ -901,7 +1030,7 @@ mod tests {
         let audience = UiAudience::load(&pool, viewer.user_id)
             .await
             .expect("audience");
-        assert!(audience.may_see_backup("hidden-host", repo));
+        assert!(audience.may_see_backup(agent.id, repo));
 
         db::set_agent_hidden(&pool, agent.id, true)
             .await
@@ -910,7 +1039,7 @@ mod tests {
             .await
             .expect("audience");
 
-        assert!(!audience.may_see_backup("hidden-host", repo));
+        assert!(!audience.may_see_backup(agent.id, repo));
         assert!(
             !crate::api::read_scope::visible_agents(&pool, viewer.principal())
                 .await

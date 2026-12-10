@@ -8,7 +8,7 @@ use axum::{
 use serde::Deserialize;
 use shared::responses::{
     DeleteFailedReportsResponse, FailedReportCountResponse, ReportListResponse, ReportResponse,
-    RunEventResponse,
+    RunEventResponse, RunStats,
 };
 
 use super::{
@@ -98,11 +98,13 @@ pub(crate) fn row_to_report_response(
         started_at: row.started_at,
         finished_at: row.finished_at,
         status: row.status,
-        original_size: row.original_size,
-        compressed_size: row.compressed_size,
-        deduplicated_size: row.deduplicated_size,
-        files_processed: row.files_processed,
-        duration_secs: row.duration_secs,
+        stats: RunStats {
+            original_size: row.original_size,
+            compressed_size: row.compressed_size,
+            deduplicated_size: row.deduplicated_size,
+            files_processed: row.files_processed,
+            duration_secs: row.duration_secs,
+        },
         error_message: row.error_message,
         warnings: row.warnings,
         borg_version: row.borg_version,

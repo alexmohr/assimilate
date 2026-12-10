@@ -550,6 +550,7 @@ async fn broadcast_backup_started(
         let started_at = Timestamp::now();
         state.ui_broadcast.set_active_backup(ActiveBackupSnapshot {
             hostname: target.hostname.clone(),
+            agent_id: target.agent_id,
             target_name: target_name.clone(),
             archive_name: None,
             schedule_id: Some(schedule_id),
@@ -559,6 +560,7 @@ async fn broadcast_backup_started(
         });
         state.ui_broadcast.send(ServerToUi::BackupStarted {
             hostname: target.hostname.clone(),
+            agent_id: target.agent_id,
             target_name,
             archive_name: None,
             schedule_id: Some(schedule_id),

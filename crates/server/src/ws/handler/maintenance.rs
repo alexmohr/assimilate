@@ -54,6 +54,7 @@ pub(super) async fn handle_check_completed(args: CheckCompletedArgs<'_>) {
         .unwrap_or_else(|_| repo_id.0.to_string());
     state.ui_broadcast.send(ServerToUi::CheckCompleted {
         hostname: hostname.to_owned(),
+        agent_id,
         target_name: repo_name.clone(),
         success,
         error_message: error_message.clone(),
@@ -155,6 +156,7 @@ pub(super) async fn handle_verify_completed(args: VerifyCompletedArgs<'_>) {
     if let Ok(target_name) = db::get_repo_name(&state.pool, repo_id.0).await {
         state.ui_broadcast.send(ServerToUi::VerifyCompleted {
             hostname: hostname.to_owned(),
+            agent_id,
             target_name,
             success,
             error_message,
@@ -237,6 +239,7 @@ pub(super) async fn handle_canary_verified(args: CanaryVerifiedArgs<'_>) {
     if let Ok(target_name) = db::get_repo_name(&state.pool, repo_id.0).await {
         state.ui_broadcast.send(ServerToUi::CanaryVerified {
             hostname: hostname.to_owned(),
+            agent_id,
             target_name,
             success,
             error_message,

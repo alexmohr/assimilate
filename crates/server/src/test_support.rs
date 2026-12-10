@@ -288,6 +288,39 @@ pub(crate) async fn serve_on_loopback(app: Router) -> std::net::SocketAddr {
     addr
 }
 
+/// Blocks every query on the `agents` table, an agent's token check among
+/// them, until the returned transaction ends.
+pub(crate) async fn lock_agents(pool: &sqlx::PgPool) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut tx = pool.begin().await.expect("begin");
+    sqlx::query!("LOCK TABLE agents IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await
+        .expect("lock agents");
+    tx
+}
+
+/// Waits until a query in this test's database is blocked behind a lock,
+/// such as the one [`lock_agents`] takes.
+pub(crate) async fn wait_for_blocked_query(pool: &sqlx::PgPool) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let blocked = sqlx::query_scalar!(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND \
+                 datname = current_database()) AS \"blocked!\""
+            )
+            .fetch_one(pool)
+            .await
+            .expect("query activity");
+            if blocked {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a query blocks");
+}
+
 /// Installs `script` as the borg binary until the returned guard is dropped; keep the
 /// returned directory alive as long as the guard. Hold
 /// [`acquire_test_binary_gate`](crate::borg::acquire_test_binary_gate) for the whole test.

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT sr.schedule_id AS id FROM schedule_repos sr JOIN repos r ON r.id = sr.repo_id JOIN repo_hosts h ON h.id = r.repo_host_id WHERE h.ssh_host = $1 ORDER BY sr.schedule_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "schedule_repos",
+            "name": "schedule_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1e344c3566aba6ccebc09170cd5a03ed1c50761eb49a92a0e967962d78f9f853"
+}

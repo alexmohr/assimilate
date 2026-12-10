@@ -148,6 +148,9 @@ api POST "/api/agents" '{"hostname":"stale-report-01","display_name":"Stale Repo
 api POST "/api/agents" '{"hostname":"auto-disabled-01","display_name":"Auto-Disabled Demo"}' > /dev/null
 
 echo "==> Registering two hosts sharing a hostname across different domains..."
+# Live updates name each agent by id as well as hostname, so the Agents list
+# and each agent's page show only their own host's running backups and
+# connection changes (docs/security.md, "Live Updates WebSocket").
 api POST "/api/agents" '{"hostname":"edge-proxy","display_name":"Edge Proxy (DC1)","domain":"dc1.example.com"}' > /dev/null
 api POST "/api/agents" '{"hostname":"edge-proxy","display_name":"Edge Proxy (DC2)","domain":"dc2.example.com"}' > /dev/null
 

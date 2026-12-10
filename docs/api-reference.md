@@ -136,7 +136,7 @@ Agents are keyed by **hostname**. Hostname alone is not always unique — two ho
 | `GET` | `/api/agents` | List all registered agents |
 | `POST` | `/api/agents` | Register a new agent |
 | `GET` / `PUT` / `DELETE` | `/api/agents/{hostname}` | Get, update, or delete an agent |
-| `POST` | `/api/agents/{hostname}/regenerate-token` | Issue a new agent token |
+| `POST` | `/api/agents/{hostname}/regenerate-token` | Issue a new agent token; closes the agent's open connections, which used the old one |
 | `POST` | `/api/agents/{hostname}/restart` | Send a restart command to the agent |
 | `POST` / `GET` / `DELETE` | `/api/agents/{hostname}/deploy` | Start pushing the agent binary and installing a systemd unit over SSH (answers `202` at once), read the deploy's steps and result, or dismiss the result. Needs an admin or **Upgrade Agent**, and an agent the caller can see; any other answers `404` like an agent that does not exist. A caller who is not an admin may only use the SSH host, port and user recorded for the agent (`403` otherwise). The result's `token` is always `null` |
 | `POST` | `/api/agents/{hostname}/service-unit` | Generate the systemd unit file for the agent |
@@ -426,7 +426,7 @@ See [Audit Log](audit-log.md) for details.
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/system/version` | Server version and build info |
-| `GET` / `PUT` | `/api/system/settings` | Get or update system settings. Each `*_retention_days` field, and `retention_days`, takes `0` (keep forever) to `36500` days, except `archive_index_retention_days`, which takes up to `4294967295`; a value outside its range returns `400` naming the field, and nothing in the request is saved. See [System settings](configuration.md#system-settings) |
+| `GET` / `PUT` | `/api/system/settings` | Get or update system settings. Each `*_retention_days` field, and `retention_days`, takes `0` (keep forever) to `36500` days; a value outside its range returns `400` naming the field, and nothing in the request is saved. See [System settings](configuration.md#system-settings) |
 | `GET` | `/api/system/ssh-public-key` | Public SSH keys: `public_key`, the repository key for borg repository access, and `admin_public_key`, the key the server logs in to agent hosts with |
 | `GET` | `/api/system/agent-channel-key` | The key agents pin for their encrypted channel (`BORG_SERVER_KEY`), with its fingerprint; any signed-in user |
 | `POST` | `/api/system/ssh-regenerate-key` | Regenerate the server's repository SSH key pair |

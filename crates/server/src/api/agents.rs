@@ -565,6 +565,9 @@ pub async fn delete_agent(
     }
 
     db::delete_agent(&state.pool, agent.id).await?;
+    // After the delete, so a session that checks the agent's token from here
+    // on finds no agent.
+    state.registry.revoke(agent.id).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -605,6 +608,9 @@ pub async fn regenerate_token(
     let token_hash = bcrypt::hash(&token_hex, bcrypt::DEFAULT_COST)?;
 
     let agent = db::regenerate_agent_token(&state.pool, existing.id, &token_hash).await?;
+    // After the new token is stored, so a session that checks the old one
+    // from here on is refused; one already open, or still being checked, ends.
+    state.registry.revoke(agent.id).await;
 
     if was_imported {
         db::mark_agent_reports_matched(&state.pool, agent.id).await?;
@@ -1052,6 +1058,7 @@ pub async fn delete_agent_archives(
 
     if errors.is_empty() {
         db::delete_agent(&state.pool, agent.id).await?;
+        state.registry.revoke(agent.id).await;
     }
 
     Ok(Json(DeleteAgentArchivesResponse {
@@ -1239,5 +1246,114 @@ mod tests {
                 .contains(&response.token),
             "the new agent token must never reach the audit log"
         );
+    }
+
+    /// A live connection for `agent_id`, registered as an agent that just
+    /// checked its token would be, and the receiving end of its channel.
+    async fn connect(
+        state: &AppState,
+        agent_id: i64,
+    ) -> (
+        crate::ws::registry::Registration,
+        tokio::sync::mpsc::Receiver<ServerToAgent>,
+    ) {
+        let since = state.registry.revocation_epoch().await;
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let registration = state
+            .registry
+            .register_authenticated(agent_id, since, tx, false, None, None)
+            .await
+            .expect("not revoked");
+        (registration, rx)
+    }
+
+    /// Asserts the connection `connect` made is gone: out of the registry,
+    /// its channel closed, and told to end.
+    async fn assert_disconnected(
+        state: &AppState,
+        agent_id: i64,
+        (registration, mut rx): (
+            crate::ws::registry::Registration,
+            tokio::sync::mpsc::Receiver<ServerToAgent>,
+        ),
+    ) {
+        assert!(!state.registry.is_connected(agent_id).await);
+        assert!(registration.revoked.is_cancelled());
+        assert!(rx.recv().await.is_none());
+    }
+
+    fn query(domain: Option<&str>) -> Query<DomainQuery> {
+        Query(DomainQuery {
+            domain: domain.map(str::to_owned),
+        })
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn regenerating_an_agent_token_ends_its_live_connection(pool: PgPool) {
+        let state = build_test_state(pool.clone(), b"agents-revoke-test-key");
+        let admin = insert_auth_user(&pool, "agent-admin").await;
+        let agent = db::insert_agent(&pool, "stolen-host", None, "old-hash", None, None)
+            .await
+            .unwrap();
+        let connection = connect(&state, agent.id).await;
+
+        let Json(_) = regenerate_token(
+            State(state.clone()),
+            RequireAdmin(admin),
+            ClientIp::default(),
+            Path("stolen-host".to_owned()),
+            query(None),
+        )
+        .await
+        .unwrap();
+
+        assert_disconnected(&state, agent.id, connection).await;
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn deleting_an_agent_ends_its_live_connection(pool: PgPool) {
+        let state = build_test_state(pool.clone(), b"agents-revoke-test-key");
+        let admin = insert_auth_user(&pool, "agent-admin").await;
+        let agent = db::insert_agent(&pool, "deleted-host", None, "hash", None, None)
+            .await
+            .unwrap();
+        let connection = connect(&state, agent.id).await;
+
+        let status = delete_agent(
+            State(state.clone()),
+            RequireAdmin(admin),
+            Path("deleted-host".to_owned()),
+            query(None),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_disconnected(&state, agent.id, connection).await;
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn deleting_an_agent_with_its_archives_ends_its_live_connection(pool: PgPool) {
+        let state = build_test_state(pool.clone(), b"agents-revoke-test-key");
+        let admin = insert_auth_user(&pool, "agent-admin").await;
+        let agent = db::insert_agent(&pool, "archived-host", None, "hash", None, None)
+            .await
+            .unwrap();
+        let connection = connect(&state, agent.id).await;
+
+        let Json(response) = delete_agent_archives(
+            State(state.clone()),
+            RequireAdmin(admin),
+            Path("archived-host".to_owned()),
+            query(None),
+        )
+        .await
+        .unwrap();
+
+        assert!(response.success);
+        assert_disconnected(&state, agent.id, connection).await;
     }
 }

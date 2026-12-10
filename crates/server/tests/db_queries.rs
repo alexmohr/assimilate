@@ -2143,6 +2143,57 @@ async fn schedule_for_hostname_repo_filters_by_type(pool: PgPool) {
     );
 }
 
+/// A completion for a further copy of a multi-repository schedule carries only
+/// that copy's repo id; it must still be attributed to the schedule, which
+/// lists the copy in `schedule_repos` but not as its primary `repo_id`.
+#[sqlx::test(migrations = "./migrations")]
+async fn schedule_for_hostname_repo_matches_a_secondary_repository(pool: PgPool) {
+    let (_, repo, schedule) = create_test_schedule(&pool).await;
+    let offsite = create_test_repo_with_host(&pool, "offsite", "offsite.local").await;
+    db::replace_schedule_repos(&pool, schedule.id, &[(repo.id, true), (offsite.id, false)])
+        .await
+        .unwrap();
+
+    let found = db::get_schedule_for_hostname_repo(
+        &pool,
+        "sched-host",
+        offsite.id,
+        shared::types::ScheduleType::Backup,
+    )
+    .await
+    .unwrap()
+    .map(|s| s.id);
+    assert_eq!(
+        found,
+        Some(schedule.id),
+        "a repository the schedule writes as a further copy must resolve to that schedule"
+    );
+}
+
+/// When the same host and repository are reached by two schedules - one
+/// writing it as a further copy, one as its primary - the primary owner wins,
+/// whatever the insertion order.
+#[sqlx::test(migrations = "./migrations")]
+async fn schedule_for_hostname_repo_prefers_the_schedule_whose_primary_it_is(pool: PgPool) {
+    let (agent, repo, copying) = create_test_schedule(&pool).await;
+    let offsite = create_test_repo_with_host(&pool, "offsite", "offsite.local").await;
+    db::replace_schedule_repos(&pool, copying.id, &[(repo.id, true), (offsite.id, true)])
+        .await
+        .unwrap();
+    let owning = create_test_schedule_for(&pool, agent.id, offsite.id, "offsite-owner").await;
+
+    let found = db::get_schedule_for_hostname_repo(
+        &pool,
+        "sched-host",
+        offsite.id,
+        shared::types::ScheduleType::Backup,
+    )
+    .await
+    .unwrap()
+    .map(|s| s.id);
+    assert_eq!(found, Some(owning.id));
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn schedule_list_for_repo(pool: PgPool) {
     let (agent, repo, _) = create_test_schedule(&pool).await;
@@ -7239,6 +7290,41 @@ async fn list_schedule_ids_for_ssh_host_and_set_schedule_enabled(pool: PgPool) {
     assert!(updated.enabled);
 }
 
+/// A server-level `block_backups` must reach every schedule writing to the
+/// over-quota host, including one that writes there only as a further copy,
+/// and list a schedule with several repositories on that host once.
+#[sqlx::test(migrations = "./migrations")]
+async fn list_schedule_ids_for_ssh_host_includes_secondary_repositories(pool: PgPool) {
+    let (_, repo, schedule) = create_test_schedule(&pool).await;
+    let offsite = create_test_repo_with_host(&pool, "offsite", "offsite.local").await;
+    let offsite_two = create_test_repo_with_host(&pool, "offsite-two", "offsite.local").await;
+    db::replace_schedule_repos(
+        &pool,
+        schedule.id,
+        &[
+            (repo.id, true),
+            (offsite.id, false),
+            (offsite_two.id, false),
+        ],
+    )
+    .await
+    .unwrap();
+
+    let on_offsite = db::list_schedule_ids_for_ssh_host(&pool, "offsite.local")
+        .await
+        .unwrap();
+    assert_eq!(
+        on_offsite,
+        vec![schedule.id],
+        "the schedule writes copies to the host and must be listed exactly once"
+    );
+
+    let on_primary = db::list_schedule_ids_for_ssh_host(&pool, &repo.ssh_host)
+        .await
+        .unwrap();
+    assert_eq!(on_primary, vec![schedule.id]);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn test_backup_trends_empty(pool: PgPool) {
     let trends = db::get_backup_trends(&pool, None, 30, None).await.unwrap();
@@ -11467,6 +11553,32 @@ async fn check_agent_repo_access_unassigned_agent_is_rejected(pool: PgPool) {
     );
 }
 
+/// An agent's reports for a further copy of a multi-repository schedule carry
+/// that copy's repo id; validation must accept them, since the server already
+/// hands the agent that repository's config and passphrase.
+#[sqlx::test(migrations = "./migrations")]
+async fn check_agent_repo_access_covers_secondary_schedule_repositories(pool: PgPool) {
+    let (agent, repo, schedule) = create_test_schedule(&pool).await;
+    let offsite = create_test_repo_with_host(&pool, "offsite", "offsite.local").await;
+    let unrelated = create_test_repo_with_host(&pool, "unrelated", "unrelated.local").await;
+    db::replace_schedule_repos(&pool, schedule.id, &[(repo.id, true), (offsite.id, false)])
+        .await
+        .unwrap();
+
+    assert!(
+        server::db::check_agent_repo_access(&pool, agent.id, offsite.id)
+            .await
+            .unwrap(),
+        "a repository the agent's schedule writes as a further copy must be accessible"
+    );
+    assert!(
+        !server::db::check_agent_repo_access(&pool, agent.id, unrelated.id)
+            .await
+            .unwrap(),
+        "a repository no schedule of the agent writes must stay inaccessible"
+    );
+}
+
 /// Verify that the `validate_agent_repo` function in handler.rs correctly rejects
 /// an agent reporting on an unassigned repo and logs a `security_violation` system event.
 #[sqlx::test(migrations = "./migrations")]
@@ -14765,6 +14877,38 @@ impl CapturedLogs {
     }
 }
 
+/// Stores `value` as the archive index retention, then loads it and runs one
+/// eviction pass, returning the retention read, the archives evicted and
+/// everything logged meanwhile.
+#[cfg(test)]
+async fn evict_with_stored_index_retention(
+    pool: &PgPool,
+    repo_lock: &server::RepoLock,
+    value: &str,
+) -> (server::archive_index::eviction::IndexRetention, u64, String) {
+    db::set_setting(pool, "archive_index_retention_days", value)
+        .await
+        .unwrap();
+    let logs = CapturedLogs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer({
+            let logs = logs.clone();
+            move || logs.clone()
+        })
+        .with_ansi(false)
+        .finish();
+    let _subscriber_guard = tracing::subscriber::set_default(subscriber);
+
+    let retention = server::archive_index::eviction::load_retention(pool)
+        .await
+        .unwrap();
+    let evicted = server::archive_index::eviction::run_index_eviction(pool, repo_lock)
+        .await
+        .unwrap()
+        .archives;
+    (retention, evicted, logs.text())
+}
+
 /// A stored retention that parses as a number but is no day count the API
 /// accepts (beyond `u32`, or negative) keeps every index, and says so in the
 /// log rather than silently.
@@ -14774,39 +14918,57 @@ async fn an_out_of_range_index_retention_is_logged_and_keeps_every_index(pool: P
     let repo_lock = server::RepoLock::default();
 
     for value in ["4294967296", "-5"] {
-        db::set_setting(&pool, "archive_index_retention_days", value)
-            .await
-            .unwrap();
-        let logs = CapturedLogs::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer({
-                let logs = logs.clone();
-                move || logs.clone()
-            })
-            .with_ansi(false)
-            .finish();
-        let _subscriber_guard = tracing::subscriber::set_default(subscriber);
-
+        let (retention, evicted, text) =
+            evict_with_stored_index_retention(&pool, &repo_lock, value).await;
         assert_eq!(
-            server::archive_index::eviction::load_retention(&pool)
-                .await
-                .unwrap(),
+            retention,
             server::archive_index::eviction::IndexRetention::Forever,
             "{value} keeps every index"
         );
-        assert_eq!(
-            server::archive_index::eviction::run_index_eviction(&pool, &repo_lock)
-                .await
-                .unwrap()
-                .archives,
-            0
-        );
-        let text = logs.text();
+        assert_eq!(evicted, 0);
         assert!(
             text.contains("retention setting out of range") && text.contains(value),
             "{value} must be logged, got: {text}"
         );
     }
+}
+
+/// A retention above the API's hundred-year cap, stored by an older release,
+/// is still read as it is: one whose window is representable evicts only
+/// indexes older than that, and one reaching back past the earliest
+/// representable instant keeps every index and is logged, like the other
+/// retention settings.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_legacy_index_retention_beyond_the_cap_still_behaves(pool: PgPool) {
+    repo_with_one_indexed_archive(&pool).await;
+    let repo_lock = server::RepoLock::default();
+
+    let (retention, evicted, text) =
+        evict_with_stored_index_retention(&pool, &repo_lock, "50000").await;
+    assert_eq!(
+        retention,
+        server::archive_index::eviction::IndexRetention::from(50_000)
+    );
+    assert_eq!(evicted, 0, "the index is far younger than 50000 days");
+    assert!(!text.contains("out of range"), "{text}");
+
+    let (retention, evicted, text) =
+        evict_with_stored_index_retention(&pool, &repo_lock, "4294967295").await;
+    assert_eq!(
+        retention,
+        server::archive_index::eviction::IndexRetention::from(i64::from(u32::MAX))
+    );
+    assert_eq!(evicted, 0, "an unrepresentable window keeps every index");
+    assert!(
+        text.contains("retention setting out of range") && text.contains("4294967295"),
+        "an unrepresentable window is logged, got: {text}"
+    );
+
+    let (_, evicted, _) = evict_with_stored_index_retention(&pool, &repo_lock, "3650").await;
+    assert_eq!(
+        evicted, 1,
+        "an index 4000 days old is past a 3650-day window"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]

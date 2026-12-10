@@ -84,8 +84,21 @@ impl EvictionOutcome {
     }
 }
 
+/// Logs that the stored retention `days` is no window eviction can use, so
+/// every index is kept.
+fn warn_out_of_range(days: i64) {
+    tracing::warn!(
+        setting = RETENTION_SETTING,
+        value = days,
+        "retention setting out of range, keeping every index forever"
+    );
+}
+
 /// Reads the configured retention. An unparseable value, or one outside
-/// `0..=u32::MAX` (which the API rejects), is logged and read as "forever".
+/// `0..=u32::MAX`, is read as "forever", the latter logged. The API takes at
+/// most [`crate::settings::RetentionDays::MAX_DAYS`]; a larger value an older
+/// release stored is read as it is, and [`run_index_eviction`] keeps every
+/// index if its window reaches back past the earliest representable instant.
 ///
 /// # Errors
 ///
@@ -95,11 +108,7 @@ pub async fn load_retention(pool: &PgPool) -> Result<IndexRetention, ApiError> {
         .await?
         .map_or(IndexRetention::Forever, |days| {
             if u32::try_from(days).is_err() {
-                tracing::warn!(
-                    setting = RETENTION_SETTING,
-                    value = days,
-                    "retention setting out of range, keeping every index forever"
-                );
+                warn_out_of_range(days);
             }
             IndexRetention::from(days)
         }))
@@ -140,7 +149,9 @@ pub async fn record_index_access(
 }
 
 /// Runs one eviction pass with the configured retention. Does nothing when
-/// the retention is [`IndexRetention::Forever`].
+/// the retention is [`IndexRetention::Forever`], or when its window reaches
+/// back past the earliest representable instant - a value stored before the
+/// API capped it - which is logged.
 ///
 /// # Errors
 ///
@@ -149,7 +160,11 @@ pub async fn run_index_eviction(
     pool: &PgPool,
     repo_lock: &RepoLock,
 ) -> Result<EvictionOutcome, ApiError> {
-    let Some(cutoff) = load_retention(pool).await?.cutoff(Timestamp::now()) else {
+    let retention = load_retention(pool).await?;
+    let Some(cutoff) = retention.cutoff(Timestamp::now()) else {
+        if let IndexRetention::Days(days) = retention {
+            warn_out_of_range(i64::from(days.get()));
+        }
         return Ok(EvictionOutcome::default());
     };
     evict_stale_indexes(pool, repo_lock, cutoff).await

@@ -3,7 +3,7 @@
 
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, ref, type ComponentPublicInstance } from 'vue'
-import { createPinia } from 'pinia'
+import { createPinia, type Pinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 // Imported before '../api/client' on purpose: the hoisted vi.mock factory
@@ -95,6 +95,37 @@ function makeRouter(): ReturnType<typeof createRouter> {
   })
 }
 
+/** A dashboard overview with nothing protected, unassigned, failing or running. */
+const emptyOverview = {
+  protection: {
+    protected_agent_links: [],
+    unassigned_agents: [],
+    never_succeeded_agents: [],
+    disabled_only_agents: [],
+  },
+  running_operations: [],
+}
+
+/** Answers each GET with the data `routes` holds for its URL, and `[]` for any other URL. */
+function stubGet(routes: Record<string, unknown>): void {
+  vi.mocked(apiClient.get).mockImplementation((url: string) =>
+    Promise.resolve({ data: Object.hasOwn(routes, url) ? routes[url] : [] }),
+  )
+}
+
+/** Mounts the view on /agents in a fresh router, using `pinia` for its stores. */
+async function mountAtAgents(pinia: Pinia = createPinia()): Promise<{
+  wrapper: VueWrapper<ComponentPublicInstance>
+  router: ReturnType<typeof createRouter>
+}> {
+  const router = makeRouter()
+  await router.push('/agents')
+  await router.isReady()
+  const wrapper = mount(HostsView, { global: { plugins: [pinia, router] } })
+  await flushPromises()
+  return { wrapper, router }
+}
+
 /** The status pill whose label starts with `label`. */
 function pill(wrapper: ReturnType<typeof mount>, label: string): ReturnType<typeof wrapper.get> {
   const match = wrapper.findAll('.filter-pill').find((b) => b.text().startsWith(label))
@@ -173,26 +204,11 @@ async function mountWithAgent(
     default_backup_paths: [],
     ...agentOverrides,
   }
-  vi.mocked(apiClient.get).mockImplementation((url: string) => {
-    if (url === '/agents') return Promise.resolve({ data: [agent] })
-    if (url === '/system/version') return Promise.resolve({ data: versionData })
-    if (url === '/stats/dashboard-overview')
-      return Promise.resolve({
-        data: {
-          protection: {
-            protected_agent_links: [],
-            unassigned_agents: [],
-            never_succeeded_agents: [],
-            disabled_only_agents: [],
-          },
-          running_operations: [],
-        },
-      })
-    return Promise.resolve({ data: [] })
+  stubGet({
+    '/agents': [agent],
+    '/system/version': versionData,
+    '/stats/dashboard-overview': emptyOverview,
   })
-  const router = makeRouter()
-  await router.push('/agents')
-  await router.isReady()
   const pinia = createPinia()
   const authStore = useAuthStore(pinia)
   authStore.user = {
@@ -207,8 +223,7 @@ async function mountWithAgent(
     ...authUserOverrides,
   } as CurrentUserResponse
   useSystemModeStore(pinia).mode = mode
-  const wrapper = mount(HostsView, { global: { plugins: [pinia, router] } })
-  await flushPromises()
+  const { wrapper } = await mountAtAgents(pinia)
   return wrapper
 }
 
@@ -254,6 +269,7 @@ describe('HostsView', () => {
                 report_id: 1,
                 status: 'started',
                 hostname: 'protected-host',
+                agent_id: 1,
                 schedule_id: 1,
                 schedule_name: 'nightly',
                 repo_id: 1,
@@ -462,19 +478,7 @@ describe('HostsView', () => {
     vi.mocked(apiClient.get).mockImplementation((url: string) => {
       if (overrides[url]) return overrides[url]()
       if (url === '/agents') return Promise.resolve({ data: agents })
-      if (url === '/stats/dashboard-overview') {
-        return Promise.resolve({
-          data: {
-            protection: {
-              protected_agent_links: [],
-              unassigned_agents: [],
-              never_succeeded_agents: [],
-              disabled_only_agents: [],
-            },
-            running_operations: [],
-          },
-        })
-      }
+      if (url === '/stats/dashboard-overview') return Promise.resolve({ data: emptyOverview })
       return Promise.resolve({ data: [] })
     })
 
@@ -534,37 +538,16 @@ describe('HostsView', () => {
     available: string | null = '0.1.108',
   ): Promise<ReturnType<typeof mount>> {
     localStorage.setItem('assimilate-agents-group', 'version')
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') {
-        return Promise.resolve({
-          data: [
-            { ...agents[0], id: 1, hostname: 'old-host', agent_version: '0.1.98' },
-            { ...agents[0], id: 2, hostname: 'new-host', agent_version: '0.1.108' },
-            { ...agents[0], id: 3, hostname: 'quiet-host', agent_version: null },
-          ],
-        })
-      }
-      if (url === '/stats/dashboard-overview') {
-        return Promise.resolve({
-          data: {
-            protection: {
-              protected_agent_links: [],
-              unassigned_agents: [],
-              never_succeeded_agents: [],
-              disabled_only_agents: [],
-            },
-            running_operations: [],
-          },
-        })
-      }
-      if (url === '/system/version') return Promise.resolve({ data: { agent_version: available } })
-      return Promise.resolve({ data: [] })
+    stubGet({
+      '/agents': [
+        { ...agents[0], id: 1, hostname: 'old-host', agent_version: '0.1.98' },
+        { ...agents[0], id: 2, hostname: 'new-host', agent_version: '0.1.108' },
+        { ...agents[0], id: 3, hostname: 'quiet-host', agent_version: null },
+      ],
+      '/stats/dashboard-overview': emptyOverview,
+      '/system/version': { agent_version: available },
     })
-    const router = makeRouter()
-    await router.push('/agents')
-    await router.isReady()
-    const wrapper = mount(HostsView, { global: { plugins: [createPinia(), router] } })
-    await flushPromises()
+    const { wrapper } = await mountAtAgents()
     return wrapper
   }
 
@@ -620,71 +603,42 @@ describe('HostsView', () => {
   })
 
   it('groups agents by status: needs attention (failing first), online, offline', async () => {
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') {
-        return Promise.resolve({
-          data: [
-            { ...agents[0], id: 1, hostname: 'clean-host', is_connected: true },
-            { ...agents[0], id: 2, hostname: 'failing-host', is_connected: true },
-            { ...agents[0], id: 3, hostname: 'bare-host', is_connected: true },
-            { ...agents[0], id: 4, hostname: 'gone-host', is_connected: false },
-          ],
-        })
-      }
-      if (url === '/stats/schedule-counts') {
-        return Promise.resolve({
-          data: [
-            { agent_id: 1, count: 1 },
-            { agent_id: 2, count: 1 },
-            { agent_id: 4, count: 1 },
-          ],
-        })
-      }
-      if (url === '/stats/health') {
-        return Promise.resolve({
-          data: [
-            {
-              hostname: 'clean-host',
-              target_name: 'daily',
-              last_status: 'success',
-              last_backup_at: '2026-01-02T00:00:00Z',
-              last_backup_status: 'success',
-              is_overdue: false,
-              last_error_message: null,
-            },
-            {
-              hostname: 'failing-host',
-              target_name: 'daily',
-              last_status: 'failed',
-              last_backup_at: null,
-              last_backup_status: null,
-              is_overdue: false,
-              last_error_message: 'boom',
-            },
-          ],
-        })
-      }
-      if (url === '/stats/dashboard-overview') {
-        return Promise.resolve({
-          data: {
-            protection: {
-              protected_agent_links: [],
-              unassigned_agents: [],
-              never_succeeded_agents: [],
-              disabled_only_agents: [],
-            },
-            running_operations: [],
-          },
-        })
-      }
-      if (url === '/system/version') return Promise.resolve({ data: { agent_version: null } })
-      return Promise.resolve({ data: [] })
+    stubGet({
+      '/agents': [
+        { ...agents[0], id: 1, hostname: 'clean-host', is_connected: true },
+        { ...agents[0], id: 2, hostname: 'failing-host', is_connected: true },
+        { ...agents[0], id: 3, hostname: 'bare-host', is_connected: true },
+        { ...agents[0], id: 4, hostname: 'gone-host', is_connected: false },
+      ],
+      '/stats/schedule-counts': [
+        { agent_id: 1, count: 1 },
+        { agent_id: 2, count: 1 },
+        { agent_id: 4, count: 1 },
+      ],
+      '/stats/health': [
+        {
+          hostname: 'clean-host',
+          target_name: 'daily',
+          last_status: 'success',
+          last_backup_at: '2026-01-02T00:00:00Z',
+          last_backup_status: 'success',
+          is_overdue: false,
+          last_error_message: null,
+        },
+        {
+          hostname: 'failing-host',
+          target_name: 'daily',
+          last_status: 'failed',
+          last_backup_at: null,
+          last_backup_status: null,
+          is_overdue: false,
+          last_error_message: 'boom',
+        },
+      ],
+      '/stats/dashboard-overview': emptyOverview,
+      '/system/version': { agent_version: null },
     })
-    const router = makeRouter()
-    await router.push('/agents')
-    await router.isReady()
-    const wrapper = mount(HostsView, { global: { plugins: [createPinia(), router] } })
-    await flushPromises()
+    const { wrapper } = await mountAtAgents()
 
     expect(wrapper.findAll('.list-group-title').map((t) => t.text())).toEqual([
       'Needs attention',
@@ -734,69 +688,40 @@ describe('HostsView', () => {
   })
 
   it('ranks a late-only agent after failing and unscheduled ones in the attention group', async () => {
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') {
-        return Promise.resolve({
-          data: [
-            { ...agents[0], id: 1, hostname: 'a-late', is_connected: true },
-            { ...agents[0], id: 2, hostname: 'b-bare', is_connected: true },
-            { ...agents[0], id: 3, hostname: 'c-failing', is_connected: true },
-          ],
-        })
-      }
-      if (url === '/stats/schedule-counts') {
-        return Promise.resolve({
-          data: [
-            { agent_id: 1, count: 1 },
-            { agent_id: 3, count: 1 },
-          ],
-        })
-      }
-      if (url === '/stats/health') {
-        return Promise.resolve({
-          data: [
-            {
-              hostname: 'a-late',
-              target_name: 'daily',
-              last_status: 'success',
-              last_backup_at: '2026-01-02T00:00:00Z',
-              last_backup_status: 'success',
-              is_overdue: true,
-              last_error_message: null,
-            },
-            {
-              hostname: 'c-failing',
-              target_name: 'daily',
-              last_status: 'failed',
-              last_backup_at: null,
-              last_backup_status: null,
-              is_overdue: false,
-              last_error_message: 'boom',
-            },
-          ],
-        })
-      }
-      if (url === '/stats/dashboard-overview') {
-        return Promise.resolve({
-          data: {
-            protection: {
-              protected_agent_links: [],
-              unassigned_agents: [],
-              never_succeeded_agents: [],
-              disabled_only_agents: [],
-            },
-            running_operations: [],
-          },
-        })
-      }
-      if (url === '/system/version') return Promise.resolve({ data: { agent_version: null } })
-      return Promise.resolve({ data: [] })
+    stubGet({
+      '/agents': [
+        { ...agents[0], id: 1, hostname: 'a-late', is_connected: true },
+        { ...agents[0], id: 2, hostname: 'b-bare', is_connected: true },
+        { ...agents[0], id: 3, hostname: 'c-failing', is_connected: true },
+      ],
+      '/stats/schedule-counts': [
+        { agent_id: 1, count: 1 },
+        { agent_id: 3, count: 1 },
+      ],
+      '/stats/health': [
+        {
+          hostname: 'a-late',
+          target_name: 'daily',
+          last_status: 'success',
+          last_backup_at: '2026-01-02T00:00:00Z',
+          last_backup_status: 'success',
+          is_overdue: true,
+          last_error_message: null,
+        },
+        {
+          hostname: 'c-failing',
+          target_name: 'daily',
+          last_status: 'failed',
+          last_backup_at: null,
+          last_backup_status: null,
+          is_overdue: false,
+          last_error_message: 'boom',
+        },
+      ],
+      '/stats/dashboard-overview': emptyOverview,
+      '/system/version': { agent_version: null },
     })
-    const router = makeRouter()
-    await router.push('/agents')
-    await router.isReady()
-    const wrapper = mount(HostsView, { global: { plugins: [createPinia(), router] } })
-    await flushPromises()
+    const { wrapper } = await mountAtAgents()
 
     // Alphabetical order would put a-late first; a failure outranks a host
     // with nothing scheduled, which outranks one that is only late.
@@ -830,19 +755,7 @@ describe('HostsView', () => {
           ],
         })
       }
-      if (url === '/stats/dashboard-overview') {
-        return Promise.resolve({
-          data: {
-            protection: {
-              protected_agent_links: [],
-              unassigned_agents: [],
-              never_succeeded_agents: [],
-              disabled_only_agents: [],
-            },
-            running_operations: [],
-          },
-        })
-      }
+      if (url === '/stats/dashboard-overview') return Promise.resolve({ data: emptyOverview })
       if (url === '/system/version') {
         return Promise.resolve({ data: { agent_version: null } })
       }
@@ -889,16 +802,6 @@ describe('HostsView issue rows', () => {
     default_backup_paths: [],
   }
 
-  const emptyOverviewData = {
-    protection: {
-      protected_agent_links: [],
-      unassigned_agents: [],
-      never_succeeded_agents: [],
-      disabled_only_agents: [],
-    },
-    running_operations: [],
-  }
-
   async function mountAgentsList(
     agentsData: unknown[],
     healthData: unknown[] = [],
@@ -907,20 +810,14 @@ describe('HostsView issue rows', () => {
     wrapper: ReturnType<typeof mount>
     router: ReturnType<typeof createRouter>
   }> {
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') return Promise.resolve({ data: agentsData })
-      if (url === '/stats/health') return Promise.resolve({ data: healthData })
-      if (url === '/stats/schedule-counts') return Promise.resolve({ data: scheduleCounts })
-      if (url === '/stats/dashboard-overview') return Promise.resolve({ data: emptyOverviewData })
-      if (url === '/system/version') return Promise.resolve({ data: { agent_version: null } })
-      return Promise.resolve({ data: [] })
+    stubGet({
+      '/agents': agentsData,
+      '/stats/health': healthData,
+      '/stats/schedule-counts': scheduleCounts,
+      '/stats/dashboard-overview': emptyOverview,
+      '/system/version': { agent_version: null },
     })
-    const router = makeRouter()
-    await router.push('/agents')
-    await router.isReady()
-    const wrapper = mount(HostsView, { global: { plugins: [createPinia(), router] } })
-    await flushPromises()
-    return { wrapper, router }
+    return mountAtAgents()
   }
 
   async function mountWithHealth(): Promise<{
@@ -1007,7 +904,7 @@ describe('HostsView issue rows', () => {
   it('shows an issue rather than a backup in flight', async () => {
     const { wrapper } = await mountOverdueOnly()
 
-    ws.handlers['BackupStarted']({ hostname: 'flaky-host', target_name: 'onsite' })
+    ws.handlers['BackupStarted']({ hostname: 'flaky-host', agent_id: 42, target_name: 'onsite' })
     await flushPromises()
 
     expect(chips(wrapper)).toEqual(['1 overdue'])
@@ -1173,7 +1070,7 @@ describe('HostsView issue rows', () => {
     vi.mocked(apiClient.get).mockImplementation((url: string) => {
       if (url === '/agents') return Promise.resolve({ data: [issueAgent] })
       if (url === '/stats/schedule-counts') return Promise.reject(new Error('down'))
-      if (url === '/stats/dashboard-overview') return Promise.resolve({ data: emptyOverviewData })
+      if (url === '/stats/dashboard-overview') return Promise.resolve({ data: emptyOverview })
       if (url === '/system/version') return Promise.resolve({ data: { agent_version: null } })
       return Promise.resolve({ data: [] })
     })
@@ -1270,16 +1167,16 @@ describe('HostsView issue rows', () => {
     // Scheduled, so no "No schedules" issue takes the status column.
     const { wrapper } = await mountAgentsList([issueAgent], [], [{ agent_id: 42, count: 1 }])
 
-    ws.handlers['BackupStarted']({ hostname: 'flaky-host', target_name: 'offsite' })
+    ws.handlers['BackupStarted']({ hostname: 'flaky-host', agent_id: 42, target_name: 'offsite' })
     await flushPromises()
     expect(wrapper.text()).toContain('Backing up: offsite')
 
     // A repeated start for the same target must not list it twice.
-    ws.handlers['BackupStarted']({ hostname: 'flaky-host', target_name: 'offsite' })
+    ws.handlers['BackupStarted']({ hostname: 'flaky-host', agent_id: 42, target_name: 'offsite' })
     await flushPromises()
     expect(wrapper.text()).toContain('Backing up: offsite')
 
-    ws.handlers['BackupCompleted']({ hostname: 'flaky-host', target_name: 'offsite' })
+    ws.handlers['BackupCompleted']({ hostname: 'flaky-host', agent_id: 42, target_name: 'offsite' })
     await flushPromises()
     expect(wrapper.text()).not.toContain('Backing up')
   })
@@ -1288,18 +1185,39 @@ describe('HostsView issue rows', () => {
     // Scheduled, so no "No schedules" issue takes the status column.
     const { wrapper } = await mountAgentsList([issueAgent], [], [{ agent_id: 42, count: 1 }])
 
-    ws.handlers['BackupStarted']({ hostname: 'flaky-host', target_name: 'offsite' })
-    ws.handlers['BackupStarted']({ hostname: 'flaky-host', target_name: 'nightly' })
+    ws.handlers['BackupStarted']({ hostname: 'flaky-host', agent_id: 42, target_name: 'offsite' })
+    ws.handlers['BackupStarted']({ hostname: 'flaky-host', agent_id: 42, target_name: 'nightly' })
     await flushPromises()
     expect(wrapper.text()).toContain('Backing up: offsite, nightly')
 
-    ws.handlers['BackupStopped']({ hostname: 'flaky-host', target_name: 'offsite' })
+    ws.handlers['BackupStopped']({ hostname: 'flaky-host', agent_id: 42, target_name: 'offsite' })
     await flushPromises()
     expect(wrapper.text()).toContain('Backing up: nightly')
 
-    ws.handlers['BackupStopped']({ hostname: 'flaky-host', target_name: 'nightly' })
+    ws.handlers['BackupStopped']({ hostname: 'flaky-host', agent_id: 42, target_name: 'nightly' })
     await flushPromises()
     expect(wrapper.text()).not.toContain('Backing up')
+  })
+
+  // A hostname is unique only per domain: of two rows that share one, only
+  // the agent actually running the backup shows it.
+  it('shows a running backup only on the agent running it when two share a hostname', async () => {
+    const twin = { ...issueAgent, id: 43, domain: 'b.example' }
+    const { wrapper } = await mountAgentsList(
+      [{ ...issueAgent, domain: 'a.example' }, twin],
+      [],
+      [
+        { agent_id: 42, count: 1 },
+        { agent_id: 43, count: 1 },
+      ],
+    )
+
+    ws.handlers['BackupStarted']({ hostname: 'flaky-host', agent_id: 43, target_name: 'offsite' })
+    await flushPromises()
+
+    const running = wrapper.findAll('.list-row').map((row) => row.find('.agents-running').exists())
+    expect(running.filter(Boolean)).toHaveLength(1)
+    expect(wrapper.findAll('.agents-running')).toHaveLength(1)
   })
 
   it('surfaces a load failure when there is nothing already listed', async () => {
@@ -1341,32 +1259,20 @@ describe('HostsView issue rows', () => {
   ]
 
   async function mountFilterList(): Promise<ReturnType<typeof mount>> {
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') return Promise.resolve({ data: filterAgents })
+    stubGet({
+      '/agents': filterAgents,
       // Both are scheduled, so neither needs attention and the status groups
       // split them by connection alone.
-      if (url === '/stats/schedule-counts')
-        return Promise.resolve({
-          data: [
-            { agent_id: 1, count: 1 },
-            { agent_id: 2, count: 1 },
-          ],
-        })
-      if (url === '/agent-tags')
-        return Promise.resolve({
-          data: [{ agent_id: 2, tag_name: 'production', tag_color: '#f00' }],
-        })
-      if (url === '/tags')
-        return Promise.resolve({ data: [{ id: 7, name: 'production', color: '#f00' }] })
-      if (url === '/stats/dashboard-overview') return Promise.resolve({ data: emptyOverviewData })
-      if (url === '/system/version') return Promise.resolve({ data: { agent_version: null } })
-      return Promise.resolve({ data: [] })
+      '/stats/schedule-counts': [
+        { agent_id: 1, count: 1 },
+        { agent_id: 2, count: 1 },
+      ],
+      '/agent-tags': [{ agent_id: 2, tag_name: 'production', tag_color: '#f00' }],
+      '/tags': [{ id: 7, name: 'production', color: '#f00' }],
+      '/stats/dashboard-overview': emptyOverview,
+      '/system/version': { agent_version: null },
     })
-    const router = makeRouter()
-    await router.push('/agents')
-    await router.isReady()
-    const wrapper = mount(HostsView, { global: { plugins: [createPinia(), router] } })
-    await flushPromises()
+    const { wrapper } = await mountAtAgents()
     return wrapper
   }
 
@@ -1853,18 +1759,10 @@ describe('HostsView without the dependencies', () => {
   // the Agents page lists agents only, and its New only ever adds one.
   async function mountPage(): Promise<VueWrapper<ComponentPublicInstance>> {
     vi.clearAllMocks()
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') return Promise.resolve({ data: agents })
-      if (url === '/system/version') return Promise.resolve({ data: { agent_version: null } })
-      return Promise.resolve({ data: [] })
-    })
-    const router = makeRouter()
-    await router.push('/agents')
-    await router.isReady()
+    stubGet({ '/agents': agents, '/system/version': { agent_version: null } })
     const pinia = createPinia()
     useAuthStore(pinia).user = { id: 1, username: 'u', role: 'admin' } as CurrentUserResponse
-    const wrapper = mount(HostsView, { global: { plugins: [pinia, router] } })
-    await flushPromises()
+    const { wrapper } = await mountAtAgents(pinia)
     return wrapper
   }
 
@@ -1893,30 +1791,14 @@ describe('HostsView toolbar and empty state', () => {
     role = 'admin',
   ): Promise<VueWrapper<ComponentPublicInstance>> {
     vi.clearAllMocks()
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') return Promise.resolve({ data: agentList })
-      if (url === '/system/version') return Promise.resolve({ data: { agent_version: null } })
-      if (url === '/stats/dashboard-overview')
-        return Promise.resolve({
-          data: {
-            protection: {
-              protected_agent_links: [],
-              unassigned_agents: [],
-              never_succeeded_agents: [],
-              disabled_only_agents: [],
-            },
-            running_operations: [],
-          },
-        })
-      return Promise.resolve({ data: [] })
+    stubGet({
+      '/agents': agentList,
+      '/system/version': { agent_version: null },
+      '/stats/dashboard-overview': emptyOverview,
     })
-    const router = makeRouter()
-    await router.push('/agents')
-    await router.isReady()
     const pinia = createPinia()
     useAuthStore(pinia).user = { id: 1, username: 'u', role } as CurrentUserResponse
-    const wrapper = mount(HostsView, { global: { plugins: [pinia, router] } })
-    await flushPromises()
+    const { wrapper } = await mountAtAgents(pinia)
     return wrapper
   }
 
@@ -2015,27 +1897,12 @@ describe('HostsView list rows', () => {
     router: ReturnType<typeof createRouter>
   }> {
     vi.clearAllMocks()
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') return Promise.resolve({ data: agentList })
-      if (url === '/stats/schedule-counts') return Promise.resolve({ data: scheduleCounts })
-      if (url === '/system/version') return Promise.resolve({ data: { agent_version: null } })
-      if (url === '/stats/dashboard-overview')
-        return Promise.resolve({
-          data: {
-            protection: {
-              protected_agent_links: [],
-              unassigned_agents: [],
-              never_succeeded_agents: [],
-              disabled_only_agents: [],
-            },
-            running_operations: [],
-          },
-        })
-      return Promise.resolve({ data: [] })
+    stubGet({
+      '/agents': agentList,
+      '/stats/schedule-counts': scheduleCounts,
+      '/system/version': { agent_version: null },
+      '/stats/dashboard-overview': emptyOverview,
     })
-    const router = makeRouter()
-    await router.push('/agents')
-    await router.isReady()
     const pinia = createPinia()
     useAuthStore(pinia).user = {
       id: 1,
@@ -2043,9 +1910,7 @@ describe('HostsView list rows', () => {
       role: 'admin',
       can_upgrade_agent: true,
     } as CurrentUserResponse
-    const wrapper = mount(HostsView, { global: { plugins: [pinia, router] } })
-    await flushPromises()
-    return { wrapper, router }
+    return mountAtAgents(pinia)
   }
 
   it('shows the first five offline agents and toggles the rest', async () => {

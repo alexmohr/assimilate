@@ -601,15 +601,14 @@ describe('SystemView', () => {
       'system_event_retention_days',
       'notification_delivery_retention_days',
       'run_event_retention_days',
+      'archive_index_retention_days',
     ]) {
       const input = wrapper.find<HTMLInputElement>(`#settings-${key}`)
       expect(input.attributes('min'), key).toBe('0')
       expect(input.attributes('max'), key).toBe('36500')
     }
-    expect(
-      wrapper.find<HTMLInputElement>('#settings-archive_index_retention_days').attributes('max'),
-    ).toBe('4294967295')
     expect(wrapper.text()).toContain('At most 36500 days (100 years)')
+    expect(wrapper.text()).not.toContain('except archive browse indexes')
   })
 
   it('bounds the borg timeout input to a week', async () => {

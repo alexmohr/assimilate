@@ -20,6 +20,7 @@ use crate::{
 async fn finalize_backup_completion(
     state: &AppState,
     hostname: &str,
+    agent_id: i64,
     repo_id: i64,
     report_for_ui: shared::types::BackupReport,
     repo_name: String,
@@ -41,6 +42,7 @@ async fn finalize_backup_completion(
         .send(ServerToUi::RepoOpChanged { repo_id, op: None });
     state.ui_broadcast.send(ServerToUi::BackupCompleted {
         hostname: hostname.to_owned(),
+        agent_id,
         target_name: repo_name,
         report: Box::new(report_for_ui),
     });
@@ -246,5 +248,13 @@ pub(super) async fn handle_backup_completed(
     // changed the repository.
     post_backup_sync::spawn(state, finished_run);
 
-    finalize_backup_completion(state, hostname, repo_id, report_for_ui, completed_repo_name).await;
+    finalize_backup_completion(
+        state,
+        hostname,
+        agent_id,
+        repo_id,
+        report_for_ui,
+        completed_repo_name,
+    )
+    .await;
 }

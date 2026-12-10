@@ -21,12 +21,19 @@ use super::handle_agent_message;
 use crate::{
     AppState, catch_up, config_assembler, db,
     restore_runs::{self},
-    ws::stopped_backup,
+    ws::{
+        registry::{Registration, RevocationEpoch, Revoked},
+        stopped_backup,
+    },
 };
 
 const PING_INTERVAL: Duration = Duration::from_secs(30);
 
 const CHANNEL_BUFFER: usize = 32;
+
+/// The close reason an agent's connection ends with once its token is
+/// regenerated or the agent deleted.
+pub(super) const REVOKED_REASON: &str = "agent token revoked";
 
 #[derive(sqlx::FromRow)]
 #[allow(
@@ -270,6 +277,9 @@ where
         "agent attempting connection"
     );
 
+    // Taken before the token is checked: a token rotated while it is being
+    // checked must not open a session.
+    let since = state.registry.revocation_epoch().await;
     let Some(AuthenticatedAgent {
         id: agent_id,
         hostname,
@@ -279,33 +289,20 @@ where
     };
 
     record_agent_seen(&state.pool, agent_id, &hello).await;
-    let HelloFields {
-        supports_restart,
-        restart_unavailable_reason,
-        instance_id,
-        snapshot_tools,
-        borg,
-        ..
-    } = hello;
+    let instance_id = hello.instance_id.clone();
 
     let (outbound_tx, mut outbound_rx) = mpsc::channel::<ServerToAgent>(CHANNEL_BUFFER);
     let ping_tx = outbound_tx.clone();
     let connection_tx = outbound_tx.clone();
-    let replaced_connection = state
-        .registry
-        .register(
-            agent_id,
-            outbound_tx,
-            supports_restart,
-            restart_unavailable_reason,
-            instance_id.clone(),
-        )
-        .await;
-    state
-        .registry
-        .set_snapshot_tools(agent_id, snapshot_tools)
-        .await;
-    state.registry.set_borg(agent_id, borg).await;
+    let Ok(Registration {
+        replaced: replaced_connection,
+        revoked,
+    }) = register_connection(&state, agent_id, since, outbound_tx, hello).await
+    else {
+        tracing::warn!(hostname = %hostname, "agent token was revoked while it was being checked");
+        send_close(&mut ws_sink, REVOKED_REASON).await;
+        return;
+    };
 
     tracing::info!(hostname = %hostname, "agent connected");
 
@@ -328,6 +325,7 @@ where
 
     state.ui_broadcast.send(ServerToUi::AgentConnected {
         hostname: hostname.clone(),
+        agent_id,
     });
 
     send_reconnect_catchup(&state, &mut ws_sink, &hostname, agent_id, instance_id).await;
@@ -360,27 +358,68 @@ where
                 tracing::debug!(hostname = %hostname, "shutdown, closing agent connection");
                 break;
             }
+            () = revoked.cancelled() => {
+                tracing::info!(hostname = %hostname, "agent token revoked, closing connection");
+                send_close(&mut ws_sink, REVOKED_REASON).await;
+                break;
+            }
         }
     }
 
-    end_session(&state, agent_id, &hostname, &connection_tx).await;
+    end_session(&state, agent_id, &hostname, &connection_tx, &revoked).await;
+}
+
+/// Registers the connection an agent opened with `hello`, unless its token
+/// was revoked after `since`, and records what the Hello says its host can
+/// do.
+async fn register_connection(
+    state: &AppState,
+    agent_id: i64,
+    since: RevocationEpoch,
+    sender: mpsc::Sender<ServerToAgent>,
+    hello: HelloFields,
+) -> Result<Registration, Revoked> {
+    let registration = state
+        .registry
+        .register_authenticated(
+            agent_id,
+            since,
+            sender,
+            hello.supports_restart,
+            hello.restart_unavailable_reason,
+            hello.instance_id,
+        )
+        .await?;
+    state
+        .registry
+        .set_snapshot_tools(agent_id, hello.snapshot_tools)
+        .await;
+    state.registry.set_borg(agent_id, hello.borg).await;
+    Ok(registration)
 }
 
 /// Tears down an agent's registration once its session ends, unless the agent
 /// has already reconnected: a session left over from before the agent's host
 /// rebooted ends long after its replacement registered, and must not report
-/// the live agent as disconnected.
+/// the live agent as disconnected. A revoked session already left the
+/// registry when it was revoked, so it reports the agent disconnected unless
+/// a new session took its place.
 async fn end_session(
     state: &AppState,
     agent_id: i64,
     hostname: &str,
     connection_tx: &mpsc::Sender<ServerToAgent>,
+    revoked: &CancellationToken,
 ) {
-    if !state
-        .registry
-        .unregister_if_current(agent_id, connection_tx)
-        .await
-    {
+    let ended = if revoked.is_cancelled() {
+        !state.registry.is_connected(agent_id).await
+    } else {
+        state
+            .registry
+            .unregister_if_current(agent_id, connection_tx)
+            .await
+    };
+    if !ended {
         tracing::info!(
             hostname = %hostname,
             "stale agent connection closed after the agent reconnected"
@@ -396,6 +435,7 @@ async fn end_session(
     }
     state.ui_broadcast.send(ServerToUi::AgentDisconnected {
         hostname: hostname.to_owned(),
+        agent_id,
     });
     tracing::info!(hostname = %hostname, "agent disconnected");
 }

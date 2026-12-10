@@ -187,10 +187,10 @@ jobs:
     needs: gate
     if: needs.gate.outputs.should_run == 'true'
     runs-on: ubuntu-26.04
-    # The pre-flight check step below can wait up to 2h for the
-    # coverage-diff/duplicate-code check runs to complete - pad well past
+    # The pre-flight check step below can wait up to 4h for every other
+    # check run (a queued macOS job included) to complete - pad well past
     # that so the job itself is never what times out.
-    timeout-minutes: 180
+    timeout-minutes: 300
     # Handed to the `resync` job below, which does the post-review label
     # sync and auto-merge under its own, wider token.
     outputs:

@@ -854,13 +854,13 @@ async function loadAgents(): Promise<void> {
     })
     healthByHost.value = hMap
 
-    const activeMap: Record<string, string[]> = {}
+    const activeMap: Record<number, string[]> = {}
     overviewRes.running_operations.forEach((op) => {
-      const list = activeMap[op.hostname] ?? []
+      const list = activeMap[op.agent_id] ?? []
       if (!list.includes(op.repo_name)) list.push(op.repo_name)
-      activeMap[op.hostname] = list
+      activeMap[op.agent_id] = list
     })
-    activeBackupsByHost.value = activeMap
+    activeBackupsByAgent.value = activeMap
 
     coverageHostIds.value = {
       protected: new Set(overviewRes.protection.protected_agent_links.map((host) => host.agent_id)),
@@ -945,42 +945,46 @@ onMessage('AgentConnected', () => loadAgents().catch(logger.error))
 onMessage('AgentDisconnected', () => loadAgents().catch(logger.error))
 onMessage('DataChanged', () => loadAgents().catch(logger.error))
 
-const activeBackupsByHost = ref<Record<string, string[]>>({})
+/**
+ * Running backups' repository names, by agent id: a hostname is unique only
+ * per domain, so two rows can share one.
+ */
+const activeBackupsByAgent = ref<Record<number, string[]>>({})
 
 const availableAgentVersion = ref<string | null>(null)
 onMessage('BackupStarted', (payload) => {
-  const list = activeBackupsByHost.value[payload.hostname] ?? []
+  const list = activeBackupsByAgent.value[payload.agent_id] ?? []
   if (!list.includes(payload.target_name)) {
-    activeBackupsByHost.value = {
-      ...activeBackupsByHost.value,
-      [payload.hostname]: [...list, payload.target_name],
+    activeBackupsByAgent.value = {
+      ...activeBackupsByAgent.value,
+      [payload.agent_id]: [...list, payload.target_name],
     }
   }
 })
 
 onMessage('BackupCompleted', (payload) => {
-  dropActiveBackup(payload.hostname, payload.target_name)
+  dropActiveBackup(payload.agent_id, payload.target_name)
   loadAgents().catch(logger.error)
 })
 // A backup that was cancelled, or lost with an agent that restarted, never
 // completes; the DataChanged that follows reloads the hosts.
-onMessage('BackupStopped', (payload) => dropActiveBackup(payload.hostname, payload.target_name))
+onMessage('BackupStopped', (payload) => dropActiveBackup(payload.agent_id, payload.target_name))
 
-function dropActiveBackup(hostname: string, targetName: string): void {
-  const list = activeBackupsByHost.value[hostname]
+function dropActiveBackup(agentId: number, targetName: string): void {
+  const list = activeBackupsByAgent.value[agentId]
   if (!list) return
   const filtered = list.filter((t) => t !== targetName)
   if (filtered.length === 0) {
-    const copy = { ...activeBackupsByHost.value }
-    delete copy[hostname]
-    activeBackupsByHost.value = copy
+    const copy = { ...activeBackupsByAgent.value }
+    delete copy[agentId]
+    activeBackupsByAgent.value = copy
   } else {
-    activeBackupsByHost.value = { ...activeBackupsByHost.value, [hostname]: filtered }
+    activeBackupsByAgent.value = { ...activeBackupsByAgent.value, [agentId]: filtered }
   }
 }
 
 function hostActiveBackups(agent: AgentRow): string[] {
-  return activeBackupsByHost.value[agent.hostname] ?? []
+  return activeBackupsByAgent.value[agent.id] ?? []
 }
 
 function hostRunningLabel(agent: AgentRow): string {

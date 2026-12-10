@@ -79,6 +79,8 @@ interface ArchiveProgressData {
 }
 
 interface ActiveBackup {
+  /** Identifies the agent: its hostname is unique only per domain. */
+  agent_id: number
   hostname: string
   target_name: string
   started_at: number
@@ -208,13 +210,14 @@ const successActivity = ref<ActivityEntry[]>([])
 
 function mergeActiveBackups(operations: DashboardOperation[]): void {
   const existingByKey = new Map(
-    activeBackups.value.map((backup) => [`${backup.hostname}::${backup.target_name}`, backup]),
+    activeBackups.value.map((backup) => [`${backup.agent_id}::${backup.target_name}`, backup]),
   )
   activeBackups.value = operations.map((operation) => {
-    const key = `${operation.hostname}::${operation.repo_name}`
+    const key = `${operation.agent_id}::${operation.repo_name}`
     const existing = existingByKey.get(key)
     void fetchAvgDuration(operation.schedule_id, operation.repo_id)
     return {
+      agent_id: operation.agent_id,
       hostname: operation.hostname,
       target_name: operation.repo_name,
       started_at: existing?.started_at ?? Date.parse(operation.started_at),
@@ -266,25 +269,26 @@ function toggleSegment(name: string): void {
 const { onMessage, status: wsStatus } = useWebSocket()
 
 onMessage('BackupCompleted', (payload) => {
-  dropActiveBackup(payload.hostname, payload.target_name)
+  dropActiveBackup(payload.agent_id, payload.target_name)
   fetchAll().catch(logger.error)
 })
 // A backup that was cancelled, or lost with an agent that restarted, never
 // completes; the DataChanged that follows refreshes the rest.
 onMessage('BackupStopped', (payload) => {
-  dropActiveBackup(payload.hostname, payload.target_name)
+  dropActiveBackup(payload.agent_id, payload.target_name)
 })
-function dropActiveBackup(hostname: string, targetName: string): void {
+function dropActiveBackup(agentId: number, targetName: string): void {
   activeBackups.value = activeBackups.value.filter(
-    (b) => !(b.hostname === hostname && b.target_name === targetName),
+    (b) => !(b.agent_id === agentId && b.target_name === targetName),
   )
 }
 onMessage('BackupStarted', (payload) => {
   const exists = activeBackups.value.some(
-    (b) => b.hostname === payload.hostname && b.target_name === payload.target_name,
+    (b) => b.agent_id === payload.agent_id && b.target_name === payload.target_name,
   )
   if (!exists) {
     activeBackups.value.push({
+      agent_id: payload.agent_id,
       hostname: payload.hostname,
       target_name: payload.target_name,
       started_at: Date.parse(payload.started_at),
@@ -298,7 +302,7 @@ onMessage('BackupStarted', (payload) => {
 })
 onMessage('BackupLog', (payload) => {
   const backup = activeBackups.value.find(
-    (b) => b.hostname === payload.hostname && b.repo_id === payload.repo_id,
+    (b) => b.agent_id === payload.agent_id && b.repo_id === payload.repo_id,
   )
   if (!backup) return
   const progress = parseArchiveProgress(payload.line)
@@ -591,7 +595,7 @@ async function fetchOverview(): Promise<void> {
         <ul class="active-backups-list">
           <li
             v-for="backup in sortedActiveBackups"
-            :key="`${backup.hostname}-${backup.target_name}`"
+            :key="`${backup.agent_id}-${backup.target_name}`"
             class="active-backup-item"
           >
             <span class="pulse-dot pulse-dot--accent active-backup-dot" />

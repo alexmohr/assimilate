@@ -733,7 +733,7 @@ mod tests {
                 "--lock-wait",
                 "600",
                 "-a",
-                "*web-1-s3-*",
+                "web-1-s3-*",
                 "--keep-daily",
                 "7",
                 "--keep-monthly",
@@ -763,8 +763,7 @@ mod tests {
 
     #[test]
     fn prune_args_keep_every_period_that_is_set() {
-        let args =
-            prune_args(retention("h", [24, 7, 4, 6, 1]).retention(), "*h-s3-*", "r").unwrap();
+        let args = prune_args(retention("h", [24, 7, 4, 6, 1]).retention(), "h-s3-*", "r").unwrap();
         for flag in [
             "--keep-hourly",
             "--keep-daily",
@@ -781,8 +780,8 @@ mod tests {
 
     #[test]
     fn no_retention_means_no_prune_rather_than_pruning_everything() {
-        assert!(prune_args(retention("h", [0, 0, 0, 0, 0]).retention(), "*h-s3-*", "r").is_none());
-        assert!(prune_args(retention("h", [-1, 0, 0, 0, 0]).retention(), "*h-s3-*", "r").is_none());
+        assert!(prune_args(retention("h", [0, 0, 0, 0, 0]).retention(), "h-s3-*", "r").is_none());
+        assert!(prune_args(retention("h", [-1, 0, 0, 0, 0]).retention(), "h-s3-*", "r").is_none());
     }
 
     #[test]

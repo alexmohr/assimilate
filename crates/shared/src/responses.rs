@@ -859,6 +859,61 @@ pub struct MigrateEncryptionResponse {
     pub migrated_path: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+/// How a schedule captures its sources before backing them up. Flattened into
+/// [`ScheduleResponse`] and [`ScheduleExportResponse`], so its fields sit at
+/// the top level of each on the wire.
+pub struct ScheduleCaptureOptions {
+    /// Whether this schedule stages the virtual machines each host includes
+    /// before backing up.
+    #[serde(default)]
+    pub vm_snapshot_enabled: bool,
+    /// Whether this schedule dumps the database sources each host includes
+    /// into its archive.
+    #[serde(default)]
+    pub database_backup_enabled: bool,
+    /// Whether this schedule's backups read from filesystem snapshots of
+    /// their sources.
+    #[serde(default)]
+    pub fs_snapshot: crate::snapshot::FsSnapshotMode,
+    /// Size of an LVM snapshot, in percent of the volume it snapshots.
+    #[serde(default = "default_lvm_snapshot_percent")]
+    pub lvm_snapshot_percent: i16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+/// What a schedule's runs skip, keep, compact and throttle, and the commands
+/// they run around the backup. Flattened into [`ScheduleResponse`] and
+/// [`ScheduleExportResponse`], so its fields sit at the top level of each on
+/// the wire.
+pub struct ScheduleBackupPolicy {
+    /// Whether global exclude patterns are ignored.
+    pub ignore_global_excludes: bool,
+    /// Number of hourly backups to retain.
+    pub keep_hourly: i32,
+    /// Number of daily backups to retain.
+    pub keep_daily: i32,
+    /// Number of weekly backups to retain.
+    pub keep_weekly: i32,
+    /// Number of monthly backups to retain.
+    pub keep_monthly: i32,
+    /// Number of yearly backups to retain.
+    pub keep_yearly: i32,
+    /// Whether automatic compaction is enabled.
+    pub compact_enabled: bool,
+    /// Rate limit in kilobytes per second.
+    // Explicit, though serde already reads a missing Option as None: an
+    // export that omits it means no limit.
+    #[serde(default)]
+    pub rate_limit_kbps: Option<i32>,
+    /// Commands to run before the backup.
+    pub pre_backup_commands: Vec<HookCommand>,
+    /// Commands to run after the backup.
+    pub post_backup_commands: Vec<HookCommand>,
+}
+
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
 #[ts(export)]
 #[allow(
@@ -885,21 +940,10 @@ pub struct ScheduleResponse {
     pub enabled: bool,
     /// Whether canary deployments are enabled.
     pub canary_enabled: bool,
-    /// Whether this schedule stages the virtual machines each host includes
-    /// before backing up.
-    #[serde(default)]
-    pub vm_snapshot_enabled: bool,
-    /// Whether this schedule dumps the database sources each host includes
-    /// into its archive.
-    #[serde(default)]
-    pub database_backup_enabled: bool,
-    /// Whether this schedule's backups read from filesystem snapshots of
-    /// their sources.
-    #[serde(default)]
-    pub fs_snapshot: crate::snapshot::FsSnapshotMode,
-    /// Size of an LVM snapshot, in percent of the volume it snapshots.
-    #[serde(default = "default_lvm_snapshot_percent")]
-    pub lvm_snapshot_percent: i16,
+    /// How this schedule captures its sources: staged virtual machines,
+    /// database dumps and filesystem snapshots.
+    #[serde(flatten)]
+    pub capture: ScheduleCaptureOptions,
     /// Where this schedule's files come from: each host's own file set, the
     /// schedule's own set instead, or no files at all.
     #[serde(default)]
@@ -919,26 +963,9 @@ pub struct ScheduleResponse {
     pub include_patterns_raw: String,
     /// Raw file change detection patterns.
     pub file_change_patterns_raw: String,
-    /// Whether global exclude patterns are ignored.
-    pub ignore_global_excludes: bool,
-    /// Number of hourly backups to retain.
-    pub keep_hourly: i32,
-    /// Number of daily backups to retain.
-    pub keep_daily: i32,
-    /// Number of weekly backups to retain.
-    pub keep_weekly: i32,
-    /// Number of monthly backups to retain.
-    pub keep_monthly: i32,
-    /// Number of yearly backups to retain.
-    pub keep_yearly: i32,
-    /// Whether automatic compaction is enabled.
-    pub compact_enabled: bool,
-    /// Rate limit in kilobytes per second.
-    pub rate_limit_kbps: Option<i32>,
-    /// Commands to run before the backup.
-    pub pre_backup_commands: Vec<HookCommand>,
-    /// Commands to run after the backup.
-    pub post_backup_commands: Vec<HookCommand>,
+    /// Global excludes, retention, compaction, rate limit and hook commands.
+    #[serde(flatten)]
+    pub policy: ScheduleBackupPolicy,
     /// Timeout in seconds applied to each pre/post-backup hook command.
     pub hook_timeout_seconds: i32,
     /// How many consecutive missed backups (agent unreachable, target/config
@@ -1147,6 +1174,29 @@ pub struct PerAgentFileChangePatternsResponse {
     pub raw_text: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+/// Sizes, file count and duration of a finished run. Flattened into
+/// [`ReportResponse`] and [`ActivityEntryResponse`], so its fields sit at the
+/// top level of each on the wire.
+pub struct RunStats {
+    #[ts(type = "number")]
+    /// Original size of the data before compression.
+    pub original_size: i64,
+    #[ts(type = "number")]
+    /// Compressed size of the data.
+    pub compressed_size: i64,
+    #[ts(type = "number")]
+    /// Deduplicated size of the data.
+    pub deduplicated_size: i64,
+    #[ts(type = "number")]
+    /// Number of files processed.
+    pub files_processed: i64,
+    #[ts(type = "number")]
+    /// Duration of the operation in seconds.
+    pub duration_secs: i64,
+}
+
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
 #[ts(export)]
 /// Response containing report.
@@ -1173,21 +1223,9 @@ pub struct ReportResponse {
     /// `pending`/`started`/`cancelled` - states `BackupStatus` doesn't have
     /// variants for, since it exists to describe a *finished* run's outcome.
     pub status: ReportStatus,
-    #[ts(type = "number")]
-    /// Original size of the data before compression.
-    pub original_size: i64,
-    #[ts(type = "number")]
-    /// Compressed size of the data.
-    pub compressed_size: i64,
-    #[ts(type = "number")]
-    /// Deduplicated size of the data.
-    pub deduplicated_size: i64,
-    #[ts(type = "number")]
-    /// Number of files processed.
-    pub files_processed: i64,
-    #[ts(type = "number")]
-    /// Duration of the operation in seconds.
-    pub duration_secs: i64,
+    /// Sizes, file count and duration of the run.
+    #[serde(flatten)]
+    pub stats: RunStats,
     /// Error message, if any.
     pub error_message: Option<String>,
     /// Warning messages.
@@ -2305,21 +2343,9 @@ pub struct ActivityEntryResponse {
     pub status: BackupStatus,
     /// Name of the archive.
     pub archive_name: Option<String>,
-    #[ts(type = "number")]
-    /// Original size of the data before compression.
-    pub original_size: i64,
-    #[ts(type = "number")]
-    /// Compressed size of the data.
-    pub compressed_size: i64,
-    #[ts(type = "number")]
-    /// Deduplicated size of the data.
-    pub deduplicated_size: i64,
-    #[ts(type = "number")]
-    /// Number of files processed.
-    pub files_processed: i64,
-    #[ts(type = "number")]
-    /// Duration of the operation in seconds.
-    pub duration_secs: i64,
+    /// Sizes, file count and duration of the run.
+    #[serde(flatten)]
+    pub stats: RunStats,
     /// Error message, if any.
     pub error_message: Option<String>,
     /// Timestamp of when the started occurred.
@@ -2415,22 +2441,14 @@ pub struct StorageTrendEntryResponse {
 #[ts(export)]
 /// Response containing storage trend by repo entry.
 pub struct StorageTrendByRepoEntryResponse {
-    /// Date string.
-    pub date: String,
     #[ts(type = "number")]
     /// Identifier of the associated repo.
     pub repo_id: i64,
     /// Name of the repository.
     pub repo_name: String,
-    #[ts(type = "number")]
-    /// Original size of the data before compression.
-    pub original_size: i64,
-    #[ts(type = "number")]
-    /// Compressed size of the data.
-    pub compressed_size: i64,
-    #[ts(type = "number | null")]
-    /// Deduplicated size of the data.
-    pub deduplicated_size: Option<i64>,
+    /// The repository's date and sizes.
+    #[serde(flatten)]
+    pub entry: StorageTrendEntryResponse,
 }
 
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
@@ -2633,6 +2651,10 @@ pub struct DashboardOperationResponse {
     pub status: FindingStatus,
     /// Hostname of the machine.
     pub hostname: String,
+    #[ts(type = "number")]
+    /// Identifier of the agent running the operation. A hostname is unique
+    /// only per domain, so this is what matches the agent's live events.
+    pub agent_id: i64,
     #[ts(type = "number")]
     /// Identifier of the associated schedule.
     pub schedule_id: i64,
@@ -2848,12 +2870,6 @@ pub struct ScheduleTargetExportResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, utoipa::ToSchema)]
 #[ts(export)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent flags mirroring the API/DB contract, not mutually-exclusive states; \
-              splitting into enums or sub-structs would break the frontend TS bindings and RBAC \
-              field names for no correctness benefit"
-)]
 /// Response containing schedule export.
 pub struct ScheduleExportResponse {
     /// Display name.
@@ -2867,21 +2883,10 @@ pub struct ScheduleExportResponse {
     pub enabled: bool,
     /// Whether canary deployments are enabled.
     pub canary_enabled: bool,
-    /// Whether this schedule stages the virtual machines each host includes
-    /// before backing up.
-    #[serde(default)]
-    pub vm_snapshot_enabled: bool,
-    /// Whether this schedule dumps the database sources each host includes
-    /// into its archive.
-    #[serde(default)]
-    pub database_backup_enabled: bool,
-    /// Whether this schedule's backups read from filesystem snapshots of
-    /// their sources.
-    #[serde(default)]
-    pub fs_snapshot: crate::snapshot::FsSnapshotMode,
-    /// Size of an LVM snapshot, in percent of the volume it snapshots.
-    #[serde(default = "default_lvm_snapshot_percent")]
-    pub lvm_snapshot_percent: i16,
+    /// How this schedule captures its sources: staged virtual machines,
+    /// database dumps and filesystem snapshots.
+    #[serde(flatten)]
+    pub capture: ScheduleCaptureOptions,
     /// Where this schedule's files come from. Absent from an export written
     /// before schedules had the choice; the import then works it out from
     /// whether the schedule set any file field of its own.
@@ -2904,26 +2909,9 @@ pub struct ScheduleExportResponse {
     /// Raw file change detection patterns.
     #[serde(default)]
     pub file_change_patterns_raw: String,
-    /// Whether global exclude patterns are ignored.
-    pub ignore_global_excludes: bool,
-    /// Number of hourly backups to retain.
-    pub keep_hourly: i32,
-    /// Number of daily backups to retain.
-    pub keep_daily: i32,
-    /// Number of weekly backups to retain.
-    pub keep_weekly: i32,
-    /// Number of monthly backups to retain.
-    pub keep_monthly: i32,
-    /// Number of yearly backups to retain.
-    pub keep_yearly: i32,
-    /// Whether automatic compaction is enabled.
-    pub compact_enabled: bool,
-    /// Rate limit in kilobytes per second.
-    pub rate_limit_kbps: Option<i32>,
-    /// Commands to run before the backup.
-    pub pre_backup_commands: Vec<HookCommand>,
-    /// Commands to run after the backup.
-    pub post_backup_commands: Vec<HookCommand>,
+    /// Global excludes, retention, compaction, rate limit and hook commands.
+    #[serde(flatten)]
+    pub policy: ScheduleBackupPolicy,
     /// Timeout in seconds applied to each pre/post-backup hook command.
     #[serde(default = "default_hook_timeout_seconds")]
     pub hook_timeout_seconds: i32,
@@ -3336,7 +3324,167 @@ pub struct SyncResponse {
 
 #[cfg(test)]
 mod tests {
-    use super::{Theme, UserPreferences};
+    use super::{
+        RunStats, ScheduleBackupPolicy, ScheduleCaptureOptions, ScheduleExportResponse,
+        StorageTrendByRepoEntryResponse, StorageTrendEntryResponse, Theme, UserPreferences,
+    };
+    use crate::snapshot::FsSnapshotMode;
+
+    /// A schedule export carrying only its required fields, the way an export
+    /// written before the optional ones existed looks.
+    fn minimal_schedule_export() -> serde_json::Value {
+        serde_json::json!({
+            "name": "nightly",
+            "schedule_type": "backup",
+            "cron_expression": "0 2 * * *",
+            "enabled": true,
+            "canary_enabled": false,
+            "execution_mode": "sequential",
+            "on_failure": "stop",
+            "exclude_patterns_raw": "*.tmp",
+            "ignore_global_excludes": true,
+            "keep_hourly": 1,
+            "keep_daily": 2,
+            "keep_weekly": 3,
+            "keep_monthly": 4,
+            "keep_yearly": 5,
+            "compact_enabled": true,
+            "pre_backup_commands": [],
+            "post_backup_commands": [],
+            "backup_sources": ["/srv"],
+            "targets": [],
+            "repo_name": "primary",
+        })
+    }
+
+    #[test]
+    fn schedule_export_without_optional_fields_takes_their_defaults() {
+        let export: ScheduleExportResponse =
+            serde_json::from_value(minimal_schedule_export()).unwrap();
+
+        assert_eq!(
+            export.capture,
+            ScheduleCaptureOptions {
+                vm_snapshot_enabled: false,
+                database_backup_enabled: false,
+                fs_snapshot: FsSnapshotMode::Off,
+                lvm_snapshot_percent: 10,
+            }
+        );
+        assert_eq!(
+            export.policy,
+            ScheduleBackupPolicy {
+                ignore_global_excludes: true,
+                keep_hourly: 1,
+                keep_daily: 2,
+                keep_weekly: 3,
+                keep_monthly: 4,
+                keep_yearly: 5,
+                compact_enabled: true,
+                rate_limit_kbps: None,
+                pre_backup_commands: Vec::new(),
+                post_backup_commands: Vec::new(),
+            }
+        );
+        assert_eq!(export.files_mode, None);
+        assert!(export.run_host_commands);
+        assert_eq!(export.include_patterns_raw, "");
+        assert_eq!(export.file_change_patterns_raw, "");
+        assert_eq!(export.hook_timeout_seconds, 60);
+        assert_eq!(export.missed_backup_threshold, 3);
+        assert_eq!(export.catch_up_min_lead_minutes, 120);
+        assert!(export.repo_targets.is_empty());
+    }
+
+    #[test]
+    fn schedule_export_still_requires_the_grouped_fields_it_required() {
+        for field in [
+            "keep_daily",
+            "ignore_global_excludes",
+            "pre_backup_commands",
+        ] {
+            let mut json = minimal_schedule_export();
+            json.as_object_mut().unwrap().remove(field);
+            assert!(
+                serde_json::from_value::<ScheduleExportResponse>(json).is_err(),
+                "an export without {field} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn schedule_export_serializes_grouped_fields_at_the_top_level() {
+        let export: ScheduleExportResponse =
+            serde_json::from_value(minimal_schedule_export()).unwrap();
+        let json = serde_json::to_value(&export).unwrap();
+        let object = json.as_object().unwrap();
+
+        assert!(!object.contains_key("capture"));
+        assert!(!object.contains_key("policy"));
+        let expected = [
+            ("vm_snapshot_enabled", serde_json::json!(false)),
+            ("database_backup_enabled", serde_json::json!(false)),
+            ("fs_snapshot", serde_json::json!("off")),
+            ("lvm_snapshot_percent", serde_json::json!(10)),
+            ("ignore_global_excludes", serde_json::json!(true)),
+            ("keep_yearly", serde_json::json!(5)),
+            ("compact_enabled", serde_json::json!(true)),
+            ("rate_limit_kbps", serde_json::Value::Null),
+            ("pre_backup_commands", serde_json::json!([])),
+        ];
+        for (key, value) in expected {
+            assert_eq!(object.get(key), Some(&value), "{key}");
+        }
+        assert!(!object.contains_key("files_mode"));
+
+        let reparsed: ScheduleExportResponse = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&reparsed).unwrap(), json);
+    }
+
+    #[test]
+    fn run_stats_and_storage_trend_entries_serialize_flat() {
+        let stats = serde_json::to_value(RunStats {
+            original_size: 1,
+            compressed_size: 2,
+            deduplicated_size: 3,
+            files_processed: 4,
+            duration_secs: 5,
+        })
+        .unwrap();
+        assert_eq!(
+            stats,
+            serde_json::json!({
+                "original_size": 1,
+                "compressed_size": 2,
+                "deduplicated_size": 3,
+                "files_processed": 4,
+                "duration_secs": 5,
+            })
+        );
+
+        let entry = serde_json::to_value(StorageTrendByRepoEntryResponse {
+            repo_id: 7,
+            repo_name: "primary".to_owned(),
+            entry: StorageTrendEntryResponse {
+                date: "2026-01-02".to_owned(),
+                original_size: 10,
+                compressed_size: 6,
+                deduplicated_size: None,
+            },
+        })
+        .unwrap();
+        assert_eq!(
+            entry,
+            serde_json::json!({
+                "repo_id": 7,
+                "repo_name": "primary",
+                "date": "2026-01-02",
+                "original_size": 10,
+                "compressed_size": 6,
+                "deduplicated_size": null,
+            })
+        );
+    }
 
     #[test]
     fn theme_uses_lowercase_wire_names() {

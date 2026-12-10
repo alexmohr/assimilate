@@ -1155,7 +1155,7 @@ mod tests {
             db::insert_user(&pool, "lockout-owner", "not-a-bcrypt-hash")
                 .await
                 .unwrap();
-            sqlx::query("ALTER TABLE users RENAME COLUMN password_hash TO hidden_hash")
+            sqlx::query!("ALTER TABLE users RENAME COLUMN password_hash TO hidden_hash")
                 .execute(&pool)
                 .await
                 .unwrap();

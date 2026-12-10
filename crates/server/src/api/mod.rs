@@ -64,6 +64,9 @@ pub mod metrics;
 pub mod notifications;
 /// Repository permission endpoints.
 pub mod permissions;
+/// Who a request acts as, and the permissions a restricted token narrows
+/// that to.
+pub mod principal;
 /// Repository quota endpoints.
 pub mod quota;
 /// Role-based access control (groups, roles) endpoints.

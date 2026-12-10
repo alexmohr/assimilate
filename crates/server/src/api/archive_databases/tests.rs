@@ -337,6 +337,7 @@ async fn auth_user(pool: &PgPool, username: &str) -> AuthUser {
         user_id: user.id,
         username: username.to_owned(),
         session_id: None,
+        token: None,
     }
 }
 

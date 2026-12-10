@@ -444,7 +444,7 @@ pub async fn list_schedules(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<Vec<ScheduleView>>, ApiError> {
-    let scope = visible_schedules(&state.pool, auth.user_id).await?;
+    let scope = visible_schedules(&state.pool, auth.principal()).await?;
     let visible = db::list_schedules(&state.pool)
         .await?
         .into_iter()
@@ -737,7 +737,8 @@ pub async fn create_schedule(
     auth: AuthUser,
     ApiJson(req): ApiJson<CreateScheduleRequest>,
 ) -> Result<(StatusCode, Json<ScheduleView>), ApiError> {
-    let effective = db::get_effective_permissions(&state.pool, auth.user_id).await?;
+    let effective =
+        crate::api::principal::effective_permissions(&state.pool, auth.principal()).await?;
     if !(effective.can_create_schedule || effective.can_delete_repo) {
         return Err(ApiError::Forbidden(
             "your role does not allow creating schedules".into(),
@@ -1196,7 +1197,7 @@ pub(crate) async fn check_schedule_edit_permission(
 ) -> Result<(), ApiError> {
     if let Some(rid) = existing.repo_id {
         check_repo_permission(&state.pool, auth, rid, |p| p.can_modify_schedules).await?;
-    } else if !db::get_effective_permissions(&state.pool, auth.user_id)
+    } else if !crate::api::principal::effective_permissions(&state.pool, auth.principal())
         .await?
         .can_delete_repo
     {
@@ -1314,7 +1315,8 @@ pub async fn delete_schedule(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let existing = db::get_schedule_by_id(&state.pool, id).await?;
-    let effective = db::get_effective_permissions(&state.pool, auth.user_id).await?;
+    let effective =
+        crate::api::principal::effective_permissions(&state.pool, auth.principal()).await?;
     if let Some(rid) = existing.repo_id {
         check_repo_permission(&state.pool, &auth, rid, |p| p.can_modify_schedules).await?;
     } else if !effective.can_delete_repo {
@@ -1959,7 +1961,8 @@ pub async fn delete_failed_schedule_reports(
     if let Some(rid) = schedule.repo_id {
         check_repo_permission(&state.pool, &auth, rid, |p| p.can_modify_schedules).await?;
     } else {
-        let effective = db::get_effective_permissions(&state.pool, auth.user_id).await?;
+        let effective =
+            crate::api::principal::effective_permissions(&state.pool, auth.principal()).await?;
         if !effective.can_delete_repo {
             return Err(ApiError::Forbidden(
                 "only admins can delete orphaned schedules' reports".into(),

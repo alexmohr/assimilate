@@ -118,8 +118,9 @@ echo "==> Setting timezone to Europe/Berlin, configuring session idle timeout, b
 api PUT /api/system/settings '{"timezone":"Europe/Berlin","retention_days":7,"report_retention_days":365,"failed_report_retention_days":365,"system_event_retention_days":90,"notification_delivery_retention_days":30,"archive_index_retention_days":90,"borg_query_timeout_secs":600,"session_idle_timeout_minutes":480,"public_url":"http://localhost:8080"}'
 
 # No API token is seeded: the profile's empty token list is itself a
-# documented state (e2e/settings.spec.ts), and e2e/metrics.spec.ts creates the
-# monitoring token it scrapes with.
+# documented state (e2e/settings.spec.ts), e2e/metrics.spec.ts creates the
+# monitoring token it scrapes with, and e2e/restricted-token.spec.ts the
+# restricted token, limited to server-daily, that it checks the scopes of.
 echo "==> Enabling the Prometheus /metrics endpoint (192.0.2.0/24 may scrape without a token)..."
 api PUT /api/system/metrics '{"enabled":true,"allowed_networks":["192.0.2.0/24"]}' > /dev/null
 

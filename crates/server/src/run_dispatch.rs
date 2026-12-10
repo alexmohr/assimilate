@@ -193,7 +193,21 @@ async fn run_target(
 
     let _repo_guard = state.repo_lock.acquire(repo_id.0).await;
 
-    let command_sent = push_config_and_trigger_target(state, target, request, repo_id).await;
+    let dispatch = trigger_target(state, target, request, repo_id).await;
+    if matches!(dispatch, TargetDispatch::CancelledBeforeDispatch) {
+        // Nothing reached the agent, so nothing will ever report back:
+        // there is no backup to show as started, no completion to wait for,
+        // and no reason for a catch-up to try the run again.
+        tracing::info!(
+            hostname = %target.hostname,
+            schedule_id,
+            %origin,
+            "cancelled before dispatch; not starting it"
+        );
+        release_target(state, target, request, &dependencies, released).await;
+        return false;
+    }
+    let command_sent = matches!(dispatch, TargetDispatch::Sent);
     // A catch-up handed a dependency marker that never reached its agent hands
     // it back, so the poller tries again rather than the wait silently ending.
     if !command_sent && matches!(origin, RunOrigin::CatchUp) {
@@ -259,14 +273,26 @@ async fn run_target(
         }
     }
 
+    release_target(state, target, request, &dependencies, released).await;
+    command_sent
+}
+
+/// Releases what a target held for its run once the run is over there:
+/// first the dependencies its check holds on to, then its own hosts.
+async fn release_target(
+    state: &AppState,
+    target: &db::ScheduleRunTarget,
+    request: &RunRequest,
+    dependencies: &crate::dependencies::DependencyCheck,
+    released: ReleasedTarget,
+) {
     crate::dependencies::release(
         power_ctx(state),
-        &dependencies,
-        run_event_site(target, request, repo_id.0),
+        dependencies,
+        run_event_site(target, request, released.repo_id),
     )
     .await;
     release_target_power(state, released, request, &target.hostname).await;
-    command_sent
 }
 
 fn run_event_site<'a>(
@@ -448,15 +474,38 @@ struct ReleasedTarget {
     reserved_repo_host: i64,
 }
 
-/// Pushes a fresh config to the target agent, then sends the run-now command for
-/// the schedule type. Returns whether the command was actually sent (i.e. the
-/// agent was reachable for both steps).
+/// What [`trigger_target`] did with one target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetDispatch {
+    /// The run-now command reached the agent.
+    Sent,
+    /// The agent could not be reached, or its config could not be built.
+    NotSent,
+    /// The run was cancelled before its command went out, so none was sent.
+    CancelledBeforeDispatch,
+}
+
+/// [`trigger_target`], reduced to whether the command was actually sent (i.e.
+/// the agent was reachable for both steps).
+#[cfg(test)]
 async fn push_config_and_trigger_target(
     state: &AppState,
     target: &db::ScheduleRunTarget,
     request: &RunRequest,
     repo_id: RepoId,
 ) -> bool {
+    trigger_target(state, target, request, repo_id).await == TargetDispatch::Sent
+}
+
+/// Pushes a fresh config to the target agent, then sends the run-now command for
+/// the schedule type, unless the run was cancelled in the meantime - see
+/// [`send_trigger`].
+async fn trigger_target(
+    state: &AppState,
+    target: &db::ScheduleRunTarget,
+    request: &RunRequest,
+    repo_id: RepoId,
+) -> TargetDispatch {
     let origin = request.origin;
     let schedule_id = request.schedule_id;
     let agent_reachable = match config_assembler::assemble_config(
@@ -498,7 +547,7 @@ async fn push_config_and_trigger_target(
     };
 
     if !agent_reachable {
-        return false;
+        return TargetDispatch::NotSent;
     }
 
     let msg = match request.schedule_type {
@@ -518,16 +567,18 @@ async fn push_config_and_trigger_target(
         },
     };
 
-    match state.registry.send_to(target.agent_id, msg).await {
-        Ok(()) => {
+    let site = run_event_site(target, request, repo_id.0);
+    match send_trigger(&state.pool, &state.registry, site, msg).await {
+        Ok(TriggerSent::Sent) => {
             tracing::info!(
                 hostname = %target.hostname,
                 schedule_id,
                 %origin,
                 "triggered"
             );
-            true
+            TargetDispatch::Sent
         }
+        Ok(TriggerSent::CancelledBeforeDispatch) => TargetDispatch::CancelledBeforeDispatch,
         Err(e) => {
             tracing::warn!(
                 hostname = %target.hostname,
@@ -535,9 +586,77 @@ async fn push_config_and_trigger_target(
                 %origin,
                 "agent not connected"
             );
-            false
+            TargetDispatch::NotSent
         }
     }
+}
+
+/// What [`send_trigger`] did with a trigger the agent was there to receive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TriggerSent {
+    /// The trigger went out.
+    Sent,
+    /// The run was cancelled before its trigger went out, so it was not sent.
+    CancelledBeforeDispatch,
+}
+
+/// Sends a run's trigger (`RunBackupNow` and the like) to its agent, unless
+/// the run was cancelled since its pending report was recorded. Every
+/// dispatch of a run - a scheduled tick, Run now and a catch-up - sends it
+/// through here.
+///
+/// A cancel sends `CancelBackup` at once, while a dispatch first wakes hosts,
+/// waits for the repository and pushes a config. Without this check the
+/// cancel could reach the agent first: the agent, running nothing yet, would
+/// answer that it has nothing to cancel, and then run the backup anyway, its
+/// report matching no run.
+///
+/// The report rows stay locked until the trigger is queued for the agent, and
+/// [`db::dispatch::cancel_pending_backup_reports`] waits for that lock, so the cancel's
+/// own `CancelBackup` can only be queued after the trigger. The agent handles
+/// both in order, so it cancels the run it was just given.
+///
+/// A failed check is logged and the trigger sent all the same, as it was
+/// before runs could be cancelled ahead of their dispatch.
+///
+/// # Errors
+///
+/// Returns the trigger back if the agent is not connected.
+pub(crate) async fn send_trigger(
+    pool: &sqlx::PgPool,
+    registry: &AgentRegistry,
+    target: power::RunEventSite<'_>,
+    msg: ServerToAgent,
+) -> Result<TriggerSent, Box<tokio::sync::mpsc::error::SendError<ServerToAgent>>> {
+    let power::RunEventSite {
+        run_id,
+        agent_id,
+        repo_id,
+        hostname,
+    } = target;
+    let lock = match db::dispatch::lock_report_for_dispatch(pool, run_id, agent_id, repo_id).await {
+        Ok(db::dispatch::DispatchLock::Cancelled) => {
+            return Ok(TriggerSent::CancelledBeforeDispatch);
+        }
+        Ok(db::dispatch::DispatchLock::Locked(tx)) => Some(tx),
+        Err(e) => {
+            tracing::error!(
+                hostname = %hostname,
+                repo_id,
+                error = %e,
+                "failed to check whether the run was cancelled; sending its trigger anyway"
+            );
+            None
+        }
+    };
+    let sent = registry.send_to(agent_id, msg).await;
+    if let Some(tx) = lock {
+        // Nothing was written: committing only releases the lock, and a
+        // failure to do so releases it just the same when the connection
+        // drops the transaction.
+        let _released = tx.commit().await;
+    }
+    sent.map(|()| TriggerSent::Sent)
 }
 
 async fn broadcast_backup_started(
@@ -899,6 +1018,109 @@ mod tests {
         assert!(
             updated.last_run_at.is_none(),
             "a failed advance must leave last_run_at untouched"
+        );
+    }
+
+    /// A run whose report cannot be checked is dispatched all the same, as
+    /// it was before runs could be cancelled ahead of their dispatch: a
+    /// failing database must not also stop backups from starting.
+    #[tokio::test]
+    async fn send_trigger_sends_when_the_cancel_check_fails() {
+        let pool = sqlx::PgPool::connect_lazy("postgres://localhost/nonexistent_test_db").unwrap();
+        let registry = AgentRegistry::new();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        registry.register(42, tx, false, None, None).await;
+
+        let sent = send_trigger(
+            &pool,
+            &registry,
+            power::RunEventSite {
+                run_id: "run-unchecked",
+                agent_id: 42,
+                repo_id: 7,
+                hostname: "unchecked-host",
+            },
+            ServerToAgent::RunCheckNow {
+                repo_id: RepoId(7),
+                request_id: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(sent, TriggerSent::Sent);
+        assert!(
+            matches!(rx.try_recv(), Ok(ServerToAgent::RunCheckNow { .. })),
+            "the trigger must reach the agent"
+        );
+    }
+
+    /// A pending run is dispatched as usual; one cancelled before its trigger
+    /// went out is not sent at all.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn send_trigger_sends_a_pending_run_but_not_a_cancelled_one(pool: sqlx::PgPool) {
+        let (agent, repo, schedule) =
+            insert_schedule_with_target(&pool, "send-trigger-host", "0 2 * * *").await;
+        let registry = AgentRegistry::new();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        registry.register(agent.id, tx, false, None, None).await;
+        let trigger = |run_id| power::RunEventSite {
+            run_id,
+            agent_id: agent.id,
+            repo_id: repo.id,
+            hostname: &agent.hostname,
+        };
+        let msg = |run_id: &str| ServerToAgent::RunBackupNow {
+            repo_id: RepoId(repo.id),
+            schedule_id: Some(schedule.id),
+            request_id: None,
+            run_id: Some(run_id.to_owned()),
+        };
+        for run_id in ["run-pending", "run-cancelled"] {
+            db::insert_backup_pending(
+                &pool,
+                agent.id,
+                repo.id,
+                Some(schedule.id),
+                run_id,
+                Timestamp::now(),
+            )
+            .await
+            .unwrap();
+        }
+        db::settle_pending_report_for_target(
+            &pool,
+            "run-cancelled",
+            agent.id,
+            repo.id,
+            shared::types::ReportStatus::Cancelled,
+            "cancelled",
+        )
+        .await
+        .unwrap();
+
+        let pending = send_trigger(&pool, &registry, trigger("run-pending"), msg("run-pending"))
+            .await
+            .unwrap();
+        let cancelled = send_trigger(
+            &pool,
+            &registry,
+            trigger("run-cancelled"),
+            msg("run-cancelled"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(pending, TriggerSent::Sent);
+        assert_eq!(cancelled, TriggerSent::CancelledBeforeDispatch);
+        let Ok(ServerToAgent::RunBackupNow { run_id, .. }) = rx.try_recv() else {
+            panic!("the pending run's trigger must reach the agent");
+        };
+        assert_eq!(run_id.as_deref(), Some("run-pending"));
+        assert!(
+            rx.try_recv().is_err(),
+            "the cancelled run's trigger must not be sent"
         );
     }
 

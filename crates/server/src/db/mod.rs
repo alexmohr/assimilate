@@ -18,6 +18,8 @@ pub mod databases;
 pub mod dependency_catch_ups;
 /// Dependency hosts: machines a backup needs besides its agent and repository.
 pub mod dependency_hosts;
+/// A run's report rows as its dispatch and a cancel of it see them.
+pub mod dispatch;
 /// Enrollment tokens: single-use tokens a new host trades for an agent token.
 pub mod enrollment_tokens;
 /// Machines: the wake, shutdown and availability settings agents,

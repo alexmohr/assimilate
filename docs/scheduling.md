@@ -336,6 +336,8 @@ If a host is offline when you press **Run now** or **Retry** (here, or on a fail
 
 A run stays cancellable even when its agent was stopped or restarted after the run was handed to it. The restarted agent answers the cancel by saying it has no such backup running, and the run is closed as cancelled. A backup the agent was already running when it restarted ends with it: once the agent reconnects as a new process, the run is marked failed with *Agent '<host>' restarted; backup abandoned*, and its progress card goes away. A run that hadn't started yet is sent to the restarted agent instead.
 
+**Cancel** also stops a run that has not reached its agent yet, for example one still waking its hosts or waiting for another operation on its repository to finish. The run is closed as cancelled right away and never sent to the agent, so pressing **Cancel** straight after **Run now** never leaves a backup running. The same goes for a scheduled run.
+
 Manual runs follow the same retention policy and exclude patterns as scheduled runs, and write every [backup target](#backup-targets) in the same order, so **Run now** produces the same copies the cron would. Because it writes them all, it needs permission on every target repository, not only the schedule's primary one. **Cancel** stops the run on all of them and asks only for permission on the schedule, so whoever can pause it can also stop a run already going.
 
 A manual run also updates **Last run** and **Next run** exactly as a scheduled one does, so the schedule doesn't look overdue right after you've just run it, and the regular cron run for the same occurrence is skipped rather than duplicating the work.

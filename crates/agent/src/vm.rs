@@ -2638,7 +2638,6 @@ mod tests {
                 .unwrap_or_default()
         }
 
-        #[cfg(unix)]
         /// Every call the doubles received so far, one per line.
         async fn calls(&self) -> String {
             tokio::fs::read_to_string(self.state().join("calls.log"))
@@ -2671,6 +2670,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     /// Asserts that a run staged its one domain without an error, the way
     /// `action` says.
     fn assert_staged(outcomes: &[VmSnapshotOutcome], action: VmRunAction) {

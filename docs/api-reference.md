@@ -520,8 +520,9 @@ For setup instructions and Docker configuration, see [SSH Agent Forwarding](ssh-
 
 The server applies two brute-force protections to the login endpoint:
 
-- **IP rate limiting** — the `/api/auth/login` route is limited to 10 requests per 60 seconds per client; excess requests receive `429 Too Many Requests`.
-- **Account lockout** — after 5 failed login attempts for a username within a 15-minute rolling window, further attempts are rejected until the window elapses.
+- **IP rate limiting** — the `/api/auth/login` route is limited to 30 requests per 60 seconds per client; excess requests receive `429 Too Many Requests`.
+- **Per-address limit** — after 5 failed login attempts for a username from one address within a 15-minute rolling window, further attempts from that address receive `429 Too Many Requests` until the window elapses.
+- **Account lockout** — after 10 failed login attempts for a username from any addresses, the account is locked for an escalating time and logins from addresses that never logged in to it are refused with `401`. Addresses that logged in to it before can still log in. See [Brute-force protection](security.md#brute-force-protection).
 
 Other API routes are not rate-limited by the server. For production deployments:
 

@@ -6200,6 +6200,232 @@ async fn record_failed_login_inserts_exactly_one_attempt(pool: PgPool) {
     assert_eq!(count_after, count_before.checked_add(1).unwrap());
 }
 
+const TEST_LOGIN_LIMITS: db::LoginLimits = db::LoginLimits {
+    max_per_source: 5,
+    window_minutes: 15,
+    max_account_failures: 10,
+};
+
+/// Reserves a login attempt that the caller expects to be admitted; `None`
+/// when it was throttled or the query failed.
+async fn try_admit_login(pool: &PgPool, username: &str, ip: &str) -> Option<db::LoginAttempt> {
+    match db::begin_login_attempt(pool, username, ip, TEST_LOGIN_LIMITS)
+        .await
+        .ok()?
+    {
+        db::LoginGate::Admitted(attempt) => Some(attempt),
+        db::LoginGate::Throttled => None,
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn concurrent_login_attempts_from_one_source_cannot_exceed_its_limit(pool: PgPool) {
+    db::insert_user(&pool, "burst-user", "hash").await.unwrap();
+
+    let gates =
+        futures_util::future::join_all((0..20).map(|_| {
+            db::begin_login_attempt(&pool, "burst-user", "203.0.113.5", TEST_LOGIN_LIMITS)
+        }))
+        .await;
+
+    let admitted = gates
+        .into_iter()
+        .map(Result::unwrap)
+        .filter(|gate| matches!(gate, db::LoginGate::Admitted(_)))
+        .count();
+    assert_eq!(
+        admitted, 5,
+        "a burst from one IP must get exactly its 5 attempts past the gate"
+    );
+    let stored = db::count_failed_login_attempts(&pool, "burst-user", "203.0.113.5", 15)
+        .await
+        .unwrap();
+    assert_eq!(stored, 5, "a throttled attempt must not be recorded");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn concurrent_login_attempts_from_many_sources_cannot_exceed_the_account_limit(pool: PgPool) {
+    db::insert_user(&pool, "spread-user", "hash").await.unwrap();
+
+    let ips: Vec<String> = (1..=30).map(|n| format!("198.51.100.{n}")).collect();
+    let gates = futures_util::future::join_all(
+        ips.iter()
+            .map(|ip| db::begin_login_attempt(&pool, "spread-user", ip, TEST_LOGIN_LIMITS)),
+    )
+    .await;
+
+    let attempts: Vec<db::LoginAttempt> = gates
+        .into_iter()
+        .map(|gate| match gate.unwrap() {
+            db::LoginGate::Admitted(attempt) => attempt,
+            db::LoginGate::Throttled => panic!("one attempt per IP is never throttled"),
+        })
+        .collect();
+    let past_the_lockout = attempts
+        .iter()
+        .filter(|attempt| !attempt.refused_by_lockout())
+        .count();
+    assert_eq!(
+        past_the_lockout, 10,
+        "only the first 10 attempts of a burst may be judged on their password"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_locked_account_still_admits_its_owner_from_a_known_good_ip(pool: PgPool) {
+    db::insert_user(&pool, "owner-user", "hash").await.unwrap();
+
+    let first = try_admit_login(&pool, "owner-user", "192.0.2.10")
+        .await
+        .expect("attempt should be admitted");
+    assert_eq!(first.source, db::LoginSource::Unknown);
+    db::record_login_success(&pool, first).await.unwrap();
+
+    // An attacker locks the account from addresses the owner never used.
+    for n in 0..10 {
+        let ip = format!("203.0.113.{}", n / 5);
+        let attempt = try_admit_login(&pool, "owner-user", &ip)
+            .await
+            .expect("attempt should be admitted");
+        db::record_login_failure(&pool, attempt, 10).await.unwrap();
+    }
+    let user = db::get_user_by_username(&pool, "owner-user").await.unwrap();
+    assert!(
+        user.locked_until
+            .is_some_and(|until| until > Timestamp::now())
+    );
+
+    let stranger = try_admit_login(&pool, "owner-user", "203.0.113.200")
+        .await
+        .expect("attempt should be admitted");
+    assert_eq!(stranger.lock, db::AccountLock::Locked);
+    assert!(stranger.refused_by_lockout());
+
+    let owner = try_admit_login(&pool, "owner-user", "192.0.2.10")
+        .await
+        .expect("attempt should be admitted");
+    assert_eq!(owner.lock, db::AccountLock::Locked);
+    assert_eq!(owner.source, db::LoginSource::KnownGood);
+    assert!(!owner.refused_by_lockout());
+
+    db::record_login_success(&pool, owner).await.unwrap();
+    let user = db::get_user_by_username(&pool, "owner-user").await.unwrap();
+    assert!(
+        user.locked_until.is_none(),
+        "the owner's login clears the lock"
+    );
+    assert_eq!(
+        db::count_failed_login_attempts(&pool, "owner-user", "192.0.2.10", 15)
+            .await
+            .unwrap(),
+        0,
+        "the successful attempt's reserved row is no longer a failure"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn record_login_failure_locks_the_account_at_the_threshold(pool: PgPool) {
+    db::insert_user(&pool, "reserved-fail-user", "hash")
+        .await
+        .unwrap();
+
+    for n in 0..9 {
+        let ip = format!("203.0.113.{}", n / 5);
+        let attempt = try_admit_login(&pool, "reserved-fail-user", &ip)
+            .await
+            .expect("attempt should be admitted");
+        db::record_login_failure(&pool, attempt, 10).await.unwrap();
+    }
+    let user = db::get_user_by_username(&pool, "reserved-fail-user")
+        .await
+        .unwrap();
+    assert!(user.locked_until.is_none(), "9 failures must not lock");
+
+    let tenth = try_admit_login(&pool, "reserved-fail-user", "203.0.113.50")
+        .await
+        .expect("attempt should be admitted");
+    assert_eq!(tenth.lock, db::AccountLock::Unlocked);
+    db::record_login_failure(&pool, tenth, 10).await.unwrap();
+    let user = db::get_user_by_username(&pool, "reserved-fail-user")
+        .await
+        .unwrap();
+    assert!(
+        user.locked_until
+            .is_some_and(|until| until > Timestamp::now())
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_discarded_login_attempt_leaves_no_failure_behind(pool: PgPool) {
+    db::insert_user(&pool, "second-factor-user", "hash")
+        .await
+        .unwrap();
+
+    let attempt = try_admit_login(&pool, "second-factor-user", "192.0.2.20")
+        .await
+        .expect("attempt should be admitted");
+    assert_eq!(
+        db::count_failed_login_attempts(&pool, "second-factor-user", "192.0.2.20", 15)
+            .await
+            .unwrap(),
+        1,
+        "a reserved attempt counts as a failure until it is finished"
+    );
+
+    db::discard_login_attempt(&pool, attempt).await.unwrap();
+    assert_eq!(
+        db::count_failed_login_attempts(&pool, "second-factor-user", "192.0.2.20", 15)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn concurrent_totp_attempts_cannot_exceed_the_account_limit(pool: PgPool) {
+    let user = db::insert_user(&pool, "totp-burst-user", "hash")
+        .await
+        .unwrap();
+
+    let ips: Vec<String> = (1..=20).map(|n| format!("198.51.100.{n}")).collect();
+    let gates = futures_util::future::join_all(
+        ips.iter()
+            .map(|ip| db::begin_totp_attempt(&pool, user.id, ip, 5, 15)),
+    )
+    .await;
+
+    let admitted: Vec<db::TotpAttemptId> = gates
+        .into_iter()
+        .filter_map(|gate| match gate.unwrap() {
+            db::TotpGate::Admitted(id) => Some(id),
+            db::TotpGate::Throttled => None,
+        })
+        .collect();
+    assert_eq!(
+        admitted.len(),
+        5,
+        "a burst must get exactly 5 guesses past the gate"
+    );
+
+    // A right guess gives its slot back.
+    let [first, ..] = admitted.as_slice() else {
+        panic!("expected admitted attempts");
+    };
+    db::discard_totp_attempt(&pool, *first).await.unwrap();
+    assert!(matches!(
+        db::begin_totp_attempt(&pool, user.id, "198.51.100.99", 5, 15)
+            .await
+            .unwrap(),
+        db::TotpGate::Admitted(_)
+    ));
+    assert_eq!(
+        db::begin_totp_attempt(&pool, user.id, "198.51.100.99", 5, 15)
+            .await
+            .unwrap(),
+        db::TotpGate::Throttled
+    );
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn api_token_crud(pool: PgPool) {
     let user = db::insert_user(&pool, "tokenuser", "hash").await.unwrap();

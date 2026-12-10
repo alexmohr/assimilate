@@ -295,17 +295,23 @@ pub async fn login(
     let client_ip = state.client_ip_resolver.resolve(peer.ip(), &headers);
     let ip = client_ip.to_string();
 
-    // Per-(username, IP) rate limit check, before touching the user/password
-    // table at all, so a caller already over the limit is fast-rejected
-    // instead of paying for a DB lookup on every throttled request.
-    let failed_count =
-        db::count_failed_login_attempts(&state.pool, &req.username, &ip, LOGIN_WINDOW_MINUTES)
-            .await?;
-    if failed_count >= MAX_LOGIN_ATTEMPTS {
-        return Err(ApiError::TooManyRequests(
-            "Too many failed login attempts. Try again later.".to_string(),
-        ));
-    }
+    // Reserve this attempt before checking the password: the per-(username,
+    // IP) limit, the account's lock state and the stored attempt row are
+    // decided in one serialized step, so concurrent requests cannot all see
+    // a count under the limit and then each get a guess in.
+    let limits = db::LoginLimits {
+        max_per_source: MAX_LOGIN_ATTEMPTS,
+        window_minutes: LOGIN_WINDOW_MINUTES,
+        max_account_failures: MAX_ACCOUNT_FAILURES,
+    };
+    let attempt = match db::begin_login_attempt(&state.pool, &req.username, &ip, limits).await? {
+        db::LoginGate::Throttled => {
+            return Err(ApiError::TooManyRequests(
+                "Too many failed login attempts. Try again later.".to_string(),
+            ));
+        }
+        db::LoginGate::Admitted(attempt) => attempt,
+    };
 
     // Look up user. If not found, use a dummy hash so that the bcrypt
     // verification below runs in constant time regardless of whether the
@@ -329,8 +335,8 @@ pub async fn login(
 
     // Run the (real or dummy) bcrypt verification unconditionally, before
     // branching on lockout state, so that the locked/not-found/wrong-password
-    // outcomes are indistinguishable by response timing. Branching on
-    // `locked_until` before this call would let an attacker detect the exact
+    // outcomes are indistinguishable by response timing. Branching on the
+    // lock state before this call would let an attacker detect the exact
     // moment a candidate username gets locked out by watching responses go
     // fast again, re-opening the username-enumeration side channel.
     let password = req.password.clone();
@@ -338,38 +344,15 @@ pub async fn login(
         .await
         .map_err(|_| ApiError::Unauthorized("invalid credentials".to_string()))?;
 
-    if let Some(locked_until) = user.locked_until
-        && locked_until > Timestamp::now()
-    {
-        // Record the attempt through the same DB path as the wrong-password
-        // branch below (record_failed_login_and_check_lockout already no-ops
-        // its re-lock/escalation logic while the account is still locked) so
-        // this branch does comparable DB work instead of returning
-        // immediately -- otherwise a locked account responds measurably
-        // faster than a wrong-password one, letting an attacker distinguish
-        // "this account is currently locked" from "wrong password" by
-        // timing alone, even though both return the identical 401 body.
-        db::record_failed_login_and_check_lockout(
-            &state.pool,
-            &req.username,
-            &ip,
-            MAX_ACCOUNT_FAILURES,
-        )
-        .await?;
-
-        return Err(ApiError::Unauthorized("invalid credentials".to_string()));
-    }
-
-    if !valid {
-        // Atomic transaction: insert failed attempt, check threshold, set lockout
-        db::record_failed_login_and_check_lockout(
-            &state.pool,
-            &req.username,
-            &ip,
-            MAX_ACCOUNT_FAILURES,
-        )
-        .await?;
-
+    // A wrong password, or a right one that the lockout refuses, both go
+    // through the same DB path (the lockout logic no-ops its
+    // re-lock/escalation while the account is still locked) and return the
+    // identical 401, so neither the body nor the timing tells an attacker
+    // whether the account is locked. The lockout lets a right password
+    // through from an IP that has logged in to the account before; see
+    // `LoginAttempt::refused_by_lockout`.
+    if !valid || attempt.refused_by_lockout() {
+        db::record_login_failure(&state.pool, attempt, MAX_ACCOUNT_FAILURES).await?;
         return Err(ApiError::Unauthorized("invalid credentials".to_string()));
     }
 
@@ -387,7 +370,9 @@ pub async fn login(
         // reset the password-lockout escalation tier (and mark the audit
         // trail as "successful") before the caller has proven they also
         // hold the TOTP secret. `totp_verify_login` (totp.rs) records the
-        // real success once the TOTP code is verified.
+        // real success once the TOTP code is verified, so the reserved
+        // attempt is dropped rather than left behind as a failure.
+        db::discard_login_attempt(&state.pool, attempt).await?;
         let temp_token = Uuid::new_v4().to_string();
         let temp_hashed = hash_token(&temp_token);
         let temp_expires = Timestamp::now()
@@ -416,7 +401,7 @@ pub async fn login(
     }
 
     // No TOTP step required, so this is the actual completion of login.
-    db::record_successful_login(&state.pool, &req.username, &ip).await?;
+    db::record_login_success(&state.pool, attempt).await?;
 
     let response = create_session_response(
         &state,
@@ -1019,6 +1004,74 @@ mod tests {
             assert_eq!(entry.event, AuditEvent::Logout {});
             assert_eq!(entry.target_type.as_deref(), Some("user"));
             assert_eq!(entry.ip_address.as_deref(), Some("203.0.113.9"));
+        }
+    }
+
+    mod lockout {
+        use axum::{
+            extract::{ConnectInfo, State},
+            http::HeaderMap,
+        };
+        use sqlx::PgPool;
+
+        use super::super::{LoginRequest, login};
+        use crate::{
+            api::helpers,
+            db,
+            error::{ApiError, ApiJson},
+            test_support::build_test_state,
+        };
+
+        const KEY: &[u8] = b"auth-lockout-test-key";
+        const OWNER_ADDRESS: &str = "192.0.2.44:40000";
+
+        async fn login_from(pool: &PgPool, address: &str, password: &str) -> Result<(), ApiError> {
+            login(
+                State(build_test_state(pool.clone(), KEY)),
+                ConnectInfo(address.parse().unwrap()),
+                HeaderMap::new(),
+                ApiJson(LoginRequest {
+                    username: "lockout-owner".to_owned(),
+                    password: password.to_owned(),
+                    remember_me: false,
+                }),
+            )
+            .await
+            .map(drop)
+        }
+
+        #[ignore = "requires DATABASE_URL"]
+        #[sqlx::test(migrations = "./migrations")]
+        async fn strangers_cannot_lock_the_owner_out_of_their_usual_address(pool: PgPool) {
+            let hash = helpers::hash_password("owner-password".to_owned())
+                .await
+                .unwrap();
+            db::insert_user(&pool, "lockout-owner", &hash)
+                .await
+                .unwrap();
+            login_from(&pool, OWNER_ADDRESS, "owner-password")
+                .await
+                .unwrap();
+
+            for address in ["203.0.113.1:1", "203.0.113.2:1"] {
+                for _ in 0..5 {
+                    let result = login_from(&pool, address, "guess").await;
+                    assert!(matches!(result, Err(ApiError::Unauthorized(_))));
+                }
+            }
+
+            let stranger = login_from(&pool, "203.0.113.3:1", "owner-password").await;
+            assert!(
+                matches!(stranger, Err(ApiError::Unauthorized(_))),
+                "the lock still refuses a right password from an unknown address"
+            );
+            login_from(&pool, OWNER_ADDRESS, "owner-password")
+                .await
+                .expect("the owner's usual address passes the lock");
+            let user = db::get_user_by_username(&pool, "lockout-owner")
+                .await
+                .unwrap();
+            assert!(user.locked_until.is_none());
         }
     }
 }

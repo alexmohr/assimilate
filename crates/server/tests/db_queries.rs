@@ -6426,6 +6426,91 @@ async fn concurrent_totp_attempts_cannot_exceed_the_account_limit(pool: PgPool) 
     );
 }
 
+/// An attempt that an error stopped before its outcome was known is dropped,
+/// and the caller gets that error back.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_abandoned_attempt_leaves_no_failure_behind(pool: PgPool) {
+    let user = db::insert_user(&pool, "abandoned-user", "hash")
+        .await
+        .unwrap();
+
+    let attempt = try_admit_login(&pool, "abandoned-user", "192.0.2.21")
+        .await
+        .expect("attempt should be admitted");
+    let err = db::abandon_login_attempt(
+        &pool,
+        attempt,
+        server::error::ApiError::Internal("lookup failed".to_owned()),
+    )
+    .await;
+    assert!(matches!(err, server::error::ApiError::Internal(msg) if msg == "lookup failed"));
+    assert_eq!(
+        db::count_failed_login_attempts(&pool, "abandoned-user", "192.0.2.21", 15)
+            .await
+            .unwrap(),
+        0
+    );
+
+    let db::TotpGate::Admitted(totp_attempt) =
+        db::begin_totp_attempt(&pool, user.id, "192.0.2.21", 1, 15)
+            .await
+            .unwrap()
+    else {
+        panic!("expected the attempt to be admitted");
+    };
+    let err = db::abandon_totp_attempt(
+        &pool,
+        totp_attempt,
+        server::error::ApiError::Internal("decrypt failed".to_owned()),
+    )
+    .await;
+    assert!(matches!(err, server::error::ApiError::Internal(msg) if msg == "decrypt failed"));
+    assert!(
+        matches!(
+            db::begin_totp_attempt(&pool, user.id, "192.0.2.21", 1, 15)
+                .await
+                .unwrap(),
+            db::TotpGate::Admitted(_)
+        ),
+        "with a limit of one, a second attempt is admitted only if the first left nothing behind"
+    );
+}
+
+/// When the attempt cannot be dropped either, the caller still gets the
+/// error that stopped it, not the one from dropping it.
+#[sqlx::test(migrations = "./migrations")]
+async fn abandoning_an_attempt_keeps_the_original_error_when_dropping_fails(pool: PgPool) {
+    let user = db::insert_user(&pool, "abandon-fails-user", "hash")
+        .await
+        .unwrap();
+    let attempt = try_admit_login(&pool, "abandon-fails-user", "192.0.2.22")
+        .await
+        .expect("attempt should be admitted");
+    let db::TotpGate::Admitted(totp_attempt) =
+        db::begin_totp_attempt(&pool, user.id, "192.0.2.22", 5, 15)
+            .await
+            .unwrap()
+    else {
+        panic!("expected the attempt to be admitted");
+    };
+
+    pool.close().await;
+    let err = db::abandon_login_attempt(
+        &pool,
+        attempt,
+        server::error::ApiError::Internal("lookup failed".to_owned()),
+    )
+    .await;
+    assert!(matches!(err, server::error::ApiError::Internal(msg) if msg == "lookup failed"));
+    let err = db::abandon_totp_attempt(
+        &pool,
+        totp_attempt,
+        server::error::ApiError::Internal("decrypt failed".to_owned()),
+    )
+    .await;
+    assert!(matches!(err, server::error::ApiError::Internal(msg) if msg == "decrypt failed"));
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn api_token_crud(pool: PgPool) {
     let user = db::insert_user(&pool, "tokenuser", "hash").await.unwrap();

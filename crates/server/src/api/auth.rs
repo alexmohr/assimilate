@@ -1146,5 +1146,33 @@ mod tests {
                 .unwrap();
             assert!(user.locked_until.is_none());
         }
+
+        #[ignore = "requires DATABASE_URL"]
+        #[sqlx::test(migrations = "./migrations")]
+        async fn a_failed_user_lookup_after_the_reservation_is_not_counted(pool: PgPool) {
+            // Only the password lookup reads this column, so the attempt is
+            // still reserved and its lookup then fails with a database error.
+            db::insert_user(&pool, "lockout-owner", "not-a-bcrypt-hash")
+                .await
+                .unwrap();
+            sqlx::query("ALTER TABLE users RENAME COLUMN password_hash TO hidden_hash")
+                .execute(&pool)
+                .await
+                .unwrap();
+
+            let result = login_from(&pool, OWNER_ADDRESS, "owner-password").await;
+            assert!(
+                matches!(result, Err(ApiError::Database(_))),
+                "the lookup's own error must reach the caller: {result:?}"
+            );
+
+            assert_eq!(
+                db::count_failed_login_attempts(&pool, "lockout-owner", "192.0.2.44", 15)
+                    .await
+                    .unwrap(),
+                0,
+                "no reserved attempt may be left behind as a failure"
+            );
+        }
     }
 }

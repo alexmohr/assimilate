@@ -23,20 +23,21 @@
 
 mod job;
 mod space;
+mod tool;
+mod unfinished;
 
 use std::{
     collections::{BTreeSet, HashMap},
     convert::Infallible,
     fmt::Write as _,
     path::{Path, PathBuf},
-    process::Stdio,
     str::FromStr,
     sync::{Arc, LazyLock},
     time::Duration,
 };
 
 use shared::{
-    borg::{GracefulChild, kill_escalation_delay},
+    borg::kill_escalation_delay,
     format::format_bytes,
     task_registry::TaskRegistry,
     time::Timestamp,
@@ -45,12 +46,14 @@ use shared::{
         VmSnapshotMode, VmSnapshotOutcome, VmState,
     },
 };
-use tokio::{process::Command, sync::Mutex as TokioMutex};
+use tokio::sync::Mutex as TokioMutex;
 use tracing::{info, warn};
 
 use self::{
     job::JobReport,
     space::{FsSpace, MIN_HEADROOM_BYTES, SpaceProbe},
+    tool::Virsh,
+    unfinished::UnfinishedJob,
 };
 
 /// Prefix of the checkpoints and temporary snapshots this agent owns, so a
@@ -71,6 +74,12 @@ const STAGING_REMEDY: &str =
 /// Name of the file recording which staged files belong to the current chain,
 /// in the order they must be merged to restore the domain.
 const CHAIN_FILE: &str = "chain.txt";
+
+/// Name of the file recording the checkpoint the last image in `chain.txt`
+/// was taken at. An increment is only taken from that checkpoint: a newer
+/// one belongs to a job whose images never joined the chain, and continuing
+/// from it would leave a gap in the chain no restore would notice.
+const CHECKPOINT_FILE: &str = "checkpoint.txt";
 
 /// Escapes the five XML metacharacters in a value this agent interpolates
 /// into a document `virsh` reads back.
@@ -180,23 +189,6 @@ enum IncrementFailure {
     /// Anything else - a local I/O error, a domain that stopped, a libvirtd
     /// hiccup. The chain is still good and the next run can try again.
     Other,
-}
-
-/// Starts a libvirt or qemu-img command.
-#[cfg(unix)]
-fn spawn_tool(cmd: &mut Command) -> std::io::Result<tokio::process::Child> {
-    cmd.spawn()
-}
-
-/// Only Linux hosts run libvirt: elsewhere a virtual machine backup is
-/// refused with that reason, rather than failing to find `virsh`.
-#[cfg(not(unix))]
-fn spawn_tool(cmd: &mut Command) -> std::io::Result<tokio::process::Child> {
-    let _ = cmd;
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "virtual machine backups need libvirt, which only Linux hosts run",
-    ))
 }
 
 impl From<&VmError> for IncrementFailure {
@@ -759,51 +751,16 @@ impl VmStager {
 
     /// Runs `binary` with `args` and returns its standard output.
     async fn run(&self, binary: &Path, args: &[&str]) -> Result<String, VmError> {
-        let rendered = format!("{} {}", binary.display(), args.join(" "));
-        let mut cmd = Command::new(binary);
-        // The C locale keeps libvirt's and qemu-img's messages untranslated:
-        // `IncrementFailure` recognises a refused checkpoint by libvirt's
-        // English wording, and on a host with another locale the refusal
-        // would never be recognised and the domain would stay stuck on it.
-        cmd.args(args)
-            .env("LC_ALL", "C")
-            .envs(self.extra_env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        // Not `kill_on_drop`: a dropped future would SIGKILL `qemu-img`
-        // mid-write. `GracefulChild` sends SIGTERM first and escalates, which
-        // is what lets a cancelled backup or an agent shutdown actually stop
-        // a copy instead of orphaning it to run to completion against the
-        // domain while the operator is told the backup was cancelled.
-        cmd.kill_on_drop(false);
-        shared::console::isolate(&mut cmd);
-        let child = spawn_tool(&mut cmd).map_err(|source| VmError::Spawn {
-            command: rendered.clone(),
-            source,
-        })?;
-        let mut guard = GracefulChild::new(
-            child,
-            binary.to_path_buf(),
-            None,
-            self.extra_env.clone(),
-            self.task_registry.clone(),
-        );
-        let output = guard
-            .wait_with_output()
-            .await
-            .map_err(|source| VmError::Spawn {
-                command: rendered.clone(),
-                source,
-            })?;
+        tool::run(binary, args, &self.extra_env, &self.task_registry).await
+    }
 
-        if output.status.success() {
-            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-        } else {
-            Err(VmError::Command {
-                command: rendered,
-                stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-            })
+    /// An owned handle on `virsh`, for work that has to outlive a borrow of
+    /// the stager: the clean-up of a job whose run was dropped.
+    fn virsh_tool(&self) -> Virsh {
+        Virsh {
+            binary: self.virsh.clone(),
+            extra_env: self.extra_env.clone(),
+            task_registry: self.task_registry.clone(),
         }
     }
 
@@ -1440,34 +1397,10 @@ impl VmStager {
 
     /// Drops every checkpoint this agent owns for a domain, so the next run
     /// starts a fresh chain.
-    ///
-    /// A plain `checkpoint-delete` also removes the checkpoint's bitmap from
-    /// the qcow2 image, which is what keeps abandoned chains from piling up
-    /// on the host. `--metadata` is only the last resort: it frees libvirt of
-    /// a checkpoint it can no longer delete properly, but may leave the
-    /// bitmap in the image, so that case is logged.
     async fn drop_checkpoints(&self, domain: &str) {
+        let virsh = self.virsh_tool();
         for checkpoint in self.owned_checkpoints(domain).await {
-            let Err(error) = self
-                .virsh(&["checkpoint-delete", domain, &checkpoint])
-                .await
-            else {
-                continue;
-            };
-            if self
-                .virsh(&["checkpoint-delete", domain, &checkpoint, "--metadata"])
-                .await
-                .is_ok()
-            {
-                warn!(
-                    domain,
-                    checkpoint,
-                    %error,
-                    "deleted only the checkpoint's metadata, its bitmap may remain in the image"
-                );
-            } else {
-                warn!(domain, checkpoint, %error, "could not delete checkpoint");
-            }
+            virsh.delete_checkpoint(domain, &checkpoint).await;
         }
     }
 
@@ -1512,6 +1445,7 @@ impl VmStager {
             }
         }
 
+        Self::forget_checkpoint(dest).await?;
         let mut chain = String::new();
         for disk in disks {
             let _ = writeln!(chain, "{} {}.{final_suffix}", disk.target, disk.target);
@@ -1581,6 +1515,40 @@ impl VmStager {
             })
     }
 
+    /// The checkpoint the chain was last recorded at, if any.
+    async fn recorded_checkpoint(dest: &Path) -> Option<String> {
+        tokio::fs::read_to_string(dest.join(CHECKPOINT_FILE))
+            .await
+            .ok()
+            .map(|text| text.trim().to_owned())
+            .filter(|name| !name.is_empty())
+    }
+
+    /// Records `checkpoint` as the one the chain now ends at. Written only
+    /// once the chain names the images taken at it, so a run that stops in
+    /// between leaves a checkpoint the next run will not continue from.
+    async fn record_checkpoint(dest: &Path, checkpoint: &str) -> Result<(), VmError> {
+        let path = dest.join(CHECKPOINT_FILE);
+        tokio::fs::write(&path, format!("{checkpoint}\n"))
+            .await
+            .map_err(|source| VmError::Io {
+                action: format!("write {}", path.display()),
+                source,
+            })
+    }
+
+    /// Forgets the checkpoint the chain ended at, before the chain is
+    /// replaced by something no increment may be taken on top of.
+    async fn forget_checkpoint(dest: &Path) -> Result<(), VmError> {
+        let path = dest.join(CHECKPOINT_FILE);
+        remove_if_present(&path)
+            .await
+            .map_err(|source| VmError::Io {
+                action: format!("remove {}", path.display()),
+                source,
+            })
+    }
+
     /// Space a fresh full copy of these disks would need.
     async fn full_size(disks: &[Disk]) -> u64 {
         let mut total: u64 = 0;
@@ -1613,6 +1581,45 @@ impl VmStager {
         Ok(())
     }
 
+    /// The checkpoint the next increment can be taken from, or `None` when
+    /// this run has to write a full image.
+    async fn continuable_checkpoint(&self, domain: &str, dest: &Path) -> Option<String> {
+        let checkpoints = self.owned_checkpoints(domain).await;
+        let chain_exists = is_file(&dest.join(CHAIN_FILE)).await;
+        let recorded = Self::recorded_checkpoint(dest).await;
+
+        // An increment holds only what changed since the checkpoint it is
+        // taken from, so it is only whole if that checkpoint is the one the
+        // chain's last image was taken at. A newer checkpoint is left by a
+        // run that stopped after starting its job - cancelled, timed out, an
+        // agent restart - and taking the increment from it would leave out
+        // everything that run's unrecorded image held, which no restore
+        // notices. Without a recorded checkpoint, the chain cannot be
+        // vouched for either.
+        let newest = checkpoints.last();
+        let continues = chain_exists && newest.is_some() && newest == recorded.as_ref();
+        if chain_exists && !continues {
+            warn!(
+                domain,
+                newest = newest.map_or("none", String::as_str),
+                recorded = recorded.as_deref().unwrap_or("none"),
+                "the newest checkpoint is not the one the staged chain was recorded at, writing a \
+                 new full image"
+            );
+        }
+
+        // Every run creates a checkpoint, the full image's included, so the
+        // number of increments actually written is one less than the count.
+        // Comparing the raw count starts a new chain an increment early -
+        // `full_interval` is documented, and labelled in the UI, as the
+        // increments written before a fresh full image is taken.
+        let increments_written =
+            u32::try_from(checkpoints.len().saturating_sub(1)).unwrap_or(u32::MAX);
+        newest
+            .filter(|_| continues && increments_written < self.config.full_interval)
+            .cloned()
+    }
+
     /// Stages a live domain through libvirt's incremental backup API.
     async fn stage_with_checkpoints(
         &self,
@@ -1622,21 +1629,8 @@ impl VmStager {
         limit: u64,
         deadline: tokio::time::Instant,
     ) -> Result<VmRunAction, VmError> {
-        let checkpoints = self.owned_checkpoints(domain).await;
-        let chain_exists = is_file(&dest.join(CHAIN_FILE)).await;
+        let mut from = self.continuable_checkpoint(domain, dest).await;
         let used = path_usage(dest).await;
-
-        // Every run creates a checkpoint, the full image's included, so the
-        // number of increments actually written is one less than the count.
-        // Comparing the raw count starts a new chain an increment early -
-        // `full_interval` is documented, and labelled in the UI, as the
-        // increments written before a fresh full image is taken.
-        let increments_written =
-            u32::try_from(checkpoints.len().saturating_sub(1)).unwrap_or(u32::MAX);
-        let mut from = (!checkpoints.is_empty()
-            && increments_written < self.config.full_interval
-            && chain_exists)
-            .then(|| checkpoints.last().cloned().unwrap_or_default());
 
         // An increment that would push the chain past its limit is replaced by
         // a new full image, which drops the increments and reclaims the space.
@@ -1709,7 +1703,7 @@ impl VmStager {
         // disk, a domain that stopped, a libvirtd hiccup - leaves a chain
         // that is still good, and dropping it would only turn the next
         // successful run into a full image for nothing.
-        if let Err(error) = self
+        let (created, job) = match self
             .begin_backup(
                 domain,
                 disks,
@@ -1720,52 +1714,58 @@ impl VmStager {
             )
             .await
         {
-            let (Some(stale), IncrementFailure::InconsistentCheckpoint) =
-                (from.take(), IncrementFailure::from(&error))
-            else {
-                return Err(error);
-            };
-            warn!(
-                domain,
-                checkpoint = stale,
-                %error,
-                "libvirt refused the checkpoint, writing a new full image"
-            );
-            self.clear_for_full(domain, disks, dest, limit).await?;
-            // Under a name of its own: libvirt may have registered the refused
-            // job's checkpoint, and if it also cannot be deleted, asking for
-            // the same name again would be refused in turn and leave the
-            // domain stuck. The suffix sorts after the refused name, so the
-            // next run continues from this checkpoint and not that one.
-            let full_name = format!("{checkpoint_name}-full");
-            self.begin_backup(domain, disks, dest, None, &stamp, &full_name)
-                .await?;
-        }
+            Ok(job) => (checkpoint_name, job),
+            Err(error) => {
+                let (Some(stale), IncrementFailure::InconsistentCheckpoint) =
+                    (from.take(), IncrementFailure::from(&error))
+                else {
+                    return Err(error);
+                };
+                warn!(
+                    domain,
+                    checkpoint = stale,
+                    %error,
+                    "libvirt refused the checkpoint, writing a new full image"
+                );
+                self.clear_for_full(domain, disks, dest, limit).await?;
+                // Under a name of its own: libvirt may have registered the
+                // refused job's checkpoint, and if it also cannot be deleted,
+                // asking for the same name again would be refused in turn and
+                // leave the domain stuck. The suffix sorts after the refused
+                // name, so the next run continues from this checkpoint and not
+                // that one.
+                let full_name = format!("{checkpoint_name}-full");
+                let job = self
+                    .begin_backup(domain, disks, dest, None, &stamp, &full_name)
+                    .await?;
+                (full_name, job)
+            }
+        };
 
         let forced_full = from.is_none();
         let suffix = Self::backup_suffix(from.as_deref(), &stamp);
 
-        // `backup-begin` has already written `<target>.<suffix>` by the time
-        // the job is polled. An incremental suffix carries a fresh millisecond
-        // stamp, so nothing later ever reuses or overwrites that name: a
-        // failure here would leave a partial image in the staging directory
-        // for good, counted by the post-run `path_usage` check against the
-        // domain's limit on every subsequent run until it fails the domain
-        // outright. Only the forced-full `.part` name is self-overwriting.
         if let Err(error) = self.wait_for_job(domain, dest, deadline).await {
-            Self::remove_images(dest, disks, &suffix).await;
+            job.discard().await;
             return Err(error);
         }
+        job.finished();
 
         // The new full exists now, so the chain it replaces can go and it can
         // take the name. A failure anywhere above returns before this, leaving
         // the previous chain untouched and nothing of this run behind.
+        //
+        // The checkpoint is recorded last. A run that stops between the two
+        // leaves the chain one image ahead of its recorded checkpoint, and
+        // the next run, finding a newer checkpoint than the recorded one,
+        // writes a full image rather than trusting the chain.
         if forced_full {
             self.place_images(dest, disks, &suffix, "full.qcow2")
                 .await?;
         } else {
             self.record_chain(dest, disks, &suffix).await?;
         }
+        Self::record_checkpoint(dest, &created).await?;
 
         Ok(if from.is_some() {
             VmRunAction::Increment
@@ -1776,7 +1776,8 @@ impl VmStager {
 
     /// Makes way for a full image: refuses one that cannot fit the domain's
     /// limit or the staging filesystem before anything is touched, then drops
-    /// the checkpoints of the chain it replaces.
+    /// the checkpoints of the chain it replaces, which can no longer be
+    /// continued.
     async fn clear_for_full(
         &self,
         domain: &str,
@@ -1787,6 +1788,7 @@ impl VmStager {
         let needed = Self::check_full_fits(domain, disks, limit).await?;
         self.make_room(domain, dest, needed, Self::stored_images(dest))
             .await?;
+        Self::forget_checkpoint(dest).await?;
         self.drop_checkpoints(domain).await;
         Ok(())
     }
@@ -1973,6 +1975,15 @@ impl VmStager {
     /// Starts a push-mode backup job of `disks` into `dest`, an increment
     /// from the checkpoint `from` or a full image without one, and has it
     /// create the checkpoint `checkpoint_name` for the next run.
+    ///
+    /// From the moment `backup-begin` is asked for until the chain records
+    /// the job, its checkpoint is one the chain does not end at. The returned
+    /// job - and, while `backup-begin` itself is still running, the run being
+    /// dropped - aborts the job, deletes that checkpoint and removes what the
+    /// job wrote unless the run marks it finished: an incremental suffix
+    /// carries a fresh millisecond stamp, so nothing later would ever reuse
+    /// or overwrite a partial image, and it would count against the domain's
+    /// limit on every later run.
     async fn begin_backup(
         &self,
         domain: &str,
@@ -1981,7 +1992,7 @@ impl VmStager {
         from: Option<&str>,
         stamp: &str,
         checkpoint_name: &str,
-    ) -> Result<(), VmError> {
+    ) -> Result<UnfinishedJob, VmError> {
         let suffix = Self::backup_suffix(from, stamp);
         let backup_xml = Self::backup_xml(dest, disks, from, &suffix);
         let checkpoint_xml = Self::checkpoint_xml(disks, checkpoint_name);
@@ -1994,6 +2005,20 @@ impl VmStager {
         // job's result.
         let _ = self.virsh(&["domjobinfo", domain, "--completed"]).await;
 
+        // Armed before `backup-begin` runs: libvirt creates the checkpoint as
+        // the job starts, so a run dropped while waiting for `backup-begin`
+        // to return would otherwise leave that checkpoint behind, and the
+        // job's XML files with it.
+        let job = UnfinishedJob::new(
+            self.virsh_tool(),
+            domain,
+            checkpoint_name,
+            disks
+                .iter()
+                .map(|disk| dest.join(format!("{}.{suffix}", disk.target)))
+                .chain([backup_file.clone(), checkpoint_file.clone()])
+                .collect(),
+        );
         let started = self
             .virsh(&[
                 "backup-begin",
@@ -2004,11 +2029,17 @@ impl VmStager {
             .await;
         let _ = tokio::fs::remove_file(&backup_file).await;
         let _ = tokio::fs::remove_file(&checkpoint_file).await;
-        if started.is_err() {
-            // A job that did not start may still have created its targets.
-            Self::remove_images(dest, disks, &suffix).await;
+        match started {
+            Ok(_) => Ok(job),
+            Err(error) => {
+                // A job that did not start has nothing to abort, and what to
+                // do with a checkpoint libvirt refused is the caller's call.
+                job.finished();
+                // It may still have created its targets.
+                Self::remove_images(dest, disks, &suffix).await;
+                Err(error)
+            }
         }
-        started.map(drop)
     }
 
     /// Removes the images `<target>.<suffix>` of every disk, if present.
@@ -2410,6 +2441,7 @@ impl VmStager {
             }
         }
 
+        Self::forget_checkpoint(dest).await?;
         tokio::fs::write(dest.join(CHAIN_FILE), chain)
             .await
             .map_err(|source| VmError::Io {
@@ -2607,6 +2639,27 @@ mod tests {
         }
 
         #[cfg(unix)]
+        /// Every call the doubles received so far, one per line.
+        async fn calls(&self) -> String {
+            tokio::fs::read_to_string(self.state().join("calls.log"))
+                .await
+                .unwrap_or_default()
+        }
+
+        #[cfg(unix)]
+        /// One run with the default settings and the doubles' `env`.
+        async fn stage_with(&self, env: &[(&str, &str)]) -> Vec<VmSnapshotOutcome> {
+            let env = env
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect();
+            self.stager_with_env(self.config(), env)
+                .stage_all()
+                .await
+                .unwrap()
+        }
+
+        #[cfg(unix)]
         async fn checkpoints(&self, domain: &str) -> Vec<String> {
             tokio::fs::read_to_string(self.state().join(format!("checkpoints-{domain}")))
                 .await
@@ -2615,6 +2668,40 @@ mod tests {
                 .filter(|line| !line.trim().is_empty())
                 .map(ToOwned::to_owned)
                 .collect()
+        }
+    }
+
+    /// Asserts that a run staged its one domain without an error, the way
+    /// `action` says.
+    fn assert_staged(outcomes: &[VmSnapshotOutcome], action: VmRunAction) {
+        let outcome = only(outcomes);
+        assert!(outcome.error.is_none(), "{:?}", outcome.error);
+        assert_eq!(outcome.action, action);
+    }
+
+    /// Settings that leave `domain` out of staging.
+    fn excluding(host: &FakeHost, domain: &str) -> VmSnapshotConfig {
+        let mut config = host.config();
+        config.domains = vec![shared::vm::VmDomainConfig {
+            name: domain.to_owned(),
+            included: Some(false),
+            limit_bytes: None,
+        }];
+        config
+    }
+
+    /// A build of the staged domain in `source` as `web01-restored`, its
+    /// images placed in `images`.
+    fn restore_request(
+        source: &Path,
+        images: &Path,
+        action: shared::vm::VmBuildAction,
+    ) -> VmBuildRequest {
+        VmBuildRequest {
+            source_dir: source.to_string_lossy().into_owned(),
+            name: "web01-restored".to_owned(),
+            image_dir: images.to_string_lossy().into_owned(),
+            action,
         }
     }
 
@@ -2650,12 +2737,7 @@ mod tests {
     async fn scan_reports_an_excluded_domain_as_excluded() {
         let host = FakeHost::new().await;
         host.define("win-ci", "running", "win-ci.qcow2", 8).await;
-        let mut config = host.config();
-        config.domains = vec![shared::vm::VmDomainConfig {
-            name: "win-ci".to_owned(),
-            included: Some(false),
-            limit_bytes: None,
-        }];
+        let config = excluding(&host, "win-ci");
 
         let found = host.stager(config).scan().await.expect("scan");
         let vm = found.first().expect("one domain");
@@ -2707,18 +2789,9 @@ mod tests {
         // The bitmap behind the checkpoint is gone - an unclean shutdown or a
         // host reboot - so libvirt refuses every increment from it. The run
         // must not keep failing on that checkpoint forever.
-        let broken = host.stager_with_env(
-            host.config(),
-            vec![("MOCK_VIRT_BROKEN_BITMAP".to_owned(), "1".to_owned())],
-        );
-        let outcomes = broken.stage_all().await.unwrap();
+        let outcomes = host.stage_with(&[("MOCK_VIRT_BROKEN_BITMAP", "1")]).await;
 
-        assert!(
-            only(&outcomes).error.is_none(),
-            "{:?}",
-            only(&outcomes).error
-        );
-        assert_eq!(only(&outcomes).action, VmRunAction::FullImage);
+        assert_staged(&outcomes, VmRunAction::FullImage);
         assert!(
             !host
                 .last_backup_xml("web01")
@@ -2732,9 +2805,7 @@ mod tests {
 
         // The abandoned checkpoint is deleted with its bitmap, not just
         // forgotten, so stale checkpoints do not pile up on the host.
-        let calls = tokio::fs::read_to_string(host.state().join("calls.log"))
-            .await
-            .unwrap_or_default();
+        let calls = host.calls().await;
         for checkpoint in &stale {
             assert!(
                 calls.contains(&format!("virsh checkpoint-delete web01 {checkpoint}\n")),
@@ -2766,18 +2837,9 @@ mod tests {
         host.add_disk("web01", "vdb", "web01-data.qcow2", 8).await;
         host.stager(host.config()).stage_all().await.unwrap();
 
-        let broken = host.stager_with_env(
-            host.config(),
-            vec![("MOCK_VIRT_BROKEN_BITMAP".to_owned(), "1".to_owned())],
-        );
-        let outcomes = broken.stage_all().await.unwrap();
+        let outcomes = host.stage_with(&[("MOCK_VIRT_BROKEN_BITMAP", "1")]).await;
 
-        assert!(
-            only(&outcomes).error.is_none(),
-            "{:?}",
-            only(&outcomes).error
-        );
-        assert_eq!(only(&outcomes).action, VmRunAction::FullImage);
+        assert_staged(&outcomes, VmRunAction::FullImage);
         assert_eq!(
             host.chain("web01").await.trim(),
             "vda vda.full.qcow2\nvdb vdb.full.qcow2"
@@ -2825,12 +2887,7 @@ mod tests {
         );
         let outcomes = broken.stage_all().await.unwrap();
 
-        assert!(
-            only(&outcomes).error.is_none(),
-            "{:?}",
-            only(&outcomes).error
-        );
-        assert_eq!(only(&outcomes).action, VmRunAction::FullImage);
+        assert_staged(&outcomes, VmRunAction::FullImage);
         assert_eq!(host.chain("web01").await.trim(), "vda vda.full.qcow2");
 
         // The leftovers stay, but the newest checkpoint is the full image's,
@@ -2866,12 +2923,7 @@ mod tests {
         );
         let outcomes = broken.stage_all().await.unwrap();
 
-        assert!(
-            only(&outcomes).error.is_none(),
-            "{:?}",
-            only(&outcomes).error
-        );
-        assert_eq!(only(&outcomes).action, VmRunAction::FullImage);
+        assert_staged(&outcomes, VmRunAction::FullImage);
     }
 
     #[cfg(unix)]
@@ -2883,18 +2935,11 @@ mod tests {
 
         // libvirt registers the new checkpoint and then refuses the job, so
         // the full image that follows asks for a name that is already taken.
-        let broken = host.stager_with_env(
-            host.config(),
-            vec![("MOCK_VIRT_BROKEN_BITMAP".to_owned(), "keep".to_owned())],
-        );
-        let outcomes = broken.stage_all().await.unwrap();
+        let outcomes = host
+            .stage_with(&[("MOCK_VIRT_BROKEN_BITMAP", "keep")])
+            .await;
 
-        assert!(
-            only(&outcomes).error.is_none(),
-            "{:?}",
-            only(&outcomes).error
-        );
-        assert_eq!(only(&outcomes).action, VmRunAction::FullImage);
+        assert_staged(&outcomes, VmRunAction::FullImage);
         assert_eq!(host.checkpoints("web01").await.len(), 1);
         let next = host.stager(host.config()).stage_all().await.unwrap();
         assert_eq!(only(&next).action, VmRunAction::Increment);
@@ -2911,11 +2956,7 @@ mod tests {
 
         // A refusal that says nothing about the checkpoint - the chain is
         // still good, so nothing of it may be dropped.
-        let failing = host.stager_with_env(
-            host.config(),
-            vec![("MOCK_VIRT_FAIL_BACKUP".to_owned(), "1".to_owned())],
-        );
-        let outcomes = failing.stage_all().await.unwrap();
+        let outcomes = host.stage_with(&[("MOCK_VIRT_FAIL_BACKUP", "1")]).await;
 
         assert!(only(&outcomes).error.is_some());
         assert!(
@@ -2925,14 +2966,299 @@ mod tests {
         );
         assert_eq!(host.chain("web01").await, chain);
         assert_eq!(host.checkpoints("web01").await, checkpoints);
-        let calls = tokio::fs::read_to_string(host.state().join("calls.log"))
-            .await
-            .unwrap_or_default();
+        let calls = host.calls().await;
         assert!(!calls.contains("checkpoint-delete"), "{calls}");
 
         // The next run continues the chain it kept.
         let next = host.stager(host.config()).stage_all().await.unwrap();
         assert_eq!(only(&next).action, VmRunAction::Increment);
+    }
+
+    /// The checkpoint a run's chain was recorded at, as the staging directory
+    /// holds it.
+    #[cfg(unix)]
+    async fn recorded_checkpoint(host: &FakeHost, domain: &str) -> Option<String> {
+        VmStager::recorded_checkpoint(&host.staged(domain)).await
+    }
+
+    /// A run that stopped after `backup-begin` - the operator cancelled it,
+    /// the agent restarted - leaves libvirt with a checkpoint whose image
+    /// never joined the chain. Taking the next increment from it would leave
+    /// out every block that run held, and the restore would merge the gap
+    /// without a word, so the chain has to start over instead.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_checkpoint_the_chain_never_recorded_starts_a_new_full_image() {
+        let host = FakeHost::new().await;
+        host.define("web01", "running", "web01.qcow2", 8).await;
+        let stager = host.stager(host.config());
+        stager.stage_all().await.unwrap();
+        stager.stage_all().await.unwrap();
+        let recorded = recorded_checkpoint(&host, "web01").await;
+        assert_eq!(
+            recorded.as_ref(),
+            host.checkpoints("web01").await.last(),
+            "a finished run records the checkpoint its image was taken at"
+        );
+
+        // What the interrupted run left behind: a newer checkpoint, and the
+        // image its job wrote, which the chain does not name.
+        let orphan = "assimilate-99991231T235959999Z";
+        append(
+            &host.state().join("checkpoints-web01"),
+            &format!("{orphan}\n"),
+        )
+        .await;
+        tokio::fs::write(
+            host.staged("web01").join("vda.99991231T235959999Z.qcow2"),
+            b"never recorded",
+        )
+        .await
+        .unwrap();
+
+        let outcomes = stager.stage_all().await.unwrap();
+
+        assert_staged(&outcomes, VmRunAction::FullImage);
+        assert!(
+            !host
+                .last_backup_xml("web01")
+                .await
+                .contains("<incremental>"),
+            "no increment may be taken from a checkpoint the chain does not end at"
+        );
+        assert_eq!(host.chain("web01").await.trim(), "vda vda.full.qcow2");
+        assert_eq!(
+            staged_names(&host, "web01")
+                .await
+                .into_iter()
+                .filter(|name| is_staged_image(Path::new(name)))
+                .collect::<Vec<_>>(),
+            vec!["vda.full.qcow2".to_owned()],
+            "the unrecorded image goes with the chain it was never part of"
+        );
+        let checkpoints = host.checkpoints("web01").await;
+        assert_eq!(checkpoints.len(), 1, "{checkpoints:?}");
+        assert_eq!(
+            recorded_checkpoint(&host, "web01").await.as_ref(),
+            checkpoints.last()
+        );
+
+        let next = stager.stage_all().await.unwrap();
+        assert_eq!(only(&next).action, VmRunAction::Increment);
+    }
+
+    /// A chain with no recorded checkpoint - staged by an agent that did not
+    /// record one, or whose record was lost - cannot be vouched for.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_chain_without_a_recorded_checkpoint_starts_a_new_full_image() {
+        let host = FakeHost::new().await;
+        host.define("web01", "running", "web01.qcow2", 8).await;
+        let stager = host.stager(host.config());
+        stager.stage_all().await.unwrap();
+        tokio::fs::remove_file(host.staged("web01").join(CHECKPOINT_FILE))
+            .await
+            .unwrap();
+
+        let outcomes = stager.stage_all().await.unwrap();
+
+        assert_eq!(only(&outcomes).action, VmRunAction::FullImage);
+        assert_eq!(host.chain("web01").await.trim(), "vda vda.full.qcow2");
+        assert!(recorded_checkpoint(&host, "web01").await.is_some());
+    }
+
+    /// A job that fails gives its checkpoint back, so libvirt is where the
+    /// chain is and the next run continues it rather than starting over.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_job_gives_back_its_checkpoint_and_the_chain_continues() {
+        let host = FakeHost::new().await;
+        host.define("web01", "running", "web01.qcow2", 8).await;
+        host.stager(host.config()).stage_all().await.unwrap();
+        let chain = host.chain("web01").await;
+        let checkpoints = host.checkpoints("web01").await;
+
+        let outcomes = host.stage_with(&[("MOCK_VIRT_JOB_FAILED", "1")]).await;
+
+        assert!(only(&outcomes).error.is_some());
+        assert_eq!(host.chain("web01").await, chain);
+        assert_eq!(host.checkpoints("web01").await, checkpoints);
+        assert_eq!(
+            recorded_checkpoint(&host, "web01").await.as_ref(),
+            checkpoints.last()
+        );
+
+        let next = host.stager(host.config()).stage_all().await.unwrap();
+        assert_eq!(only(&next).action, VmRunAction::Increment);
+        let from = checkpoints.last().cloned().unwrap_or_default();
+        assert!(
+            host.last_backup_xml("web01")
+                .await
+                .contains(&format!("<incremental>{from}</incremental>"))
+        );
+    }
+
+    /// When the failed job's checkpoint cannot be given back, the chain is
+    /// no longer where libvirt is, and the next run starts over.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_job_whose_checkpoint_stays_is_followed_by_a_full_image() {
+        let host = FakeHost::new().await;
+        host.define("web01", "running", "web01.qcow2", 8).await;
+        host.stager(host.config()).stage_all().await.unwrap();
+
+        let failing = host.stager_with_env(
+            host.config(),
+            vec![
+                ("MOCK_VIRT_JOB_FAILED".to_owned(), "1".to_owned()),
+                (
+                    "MOCK_VIRT_FAIL_CHECKPOINT_DELETE".to_owned(),
+                    "all".to_owned(),
+                ),
+            ],
+        );
+        assert!(only(&failing.stage_all().await.unwrap()).error.is_some());
+        assert_eq!(host.checkpoints("web01").await.len(), 2);
+
+        let next = host.stager(host.config()).stage_all().await.unwrap();
+        assert_eq!(only(&next).action, VmRunAction::FullImage);
+        assert_eq!(host.chain("web01").await.trim(), "vda vda.full.qcow2");
+    }
+
+    /// A full image that fails once the previous chain's checkpoints are
+    /// gone leaves that chain on disk, but it can no longer be continued.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_full_image_is_not_continued_by_the_next_run() {
+        let host = FakeHost::new().await;
+        host.define("web01", "running", "web01.qcow2", 8).await;
+        host.stager(host.config()).stage_all().await.unwrap();
+        host.stager(host.config()).stage_all().await.unwrap();
+
+        let failing = host.stager_with_env(
+            VmSnapshotConfig {
+                full_interval: 0,
+                ..host.config()
+            },
+            vec![
+                ("MOCK_VIRT_JOB_FAILED".to_owned(), "1".to_owned()),
+                (
+                    "MOCK_VIRT_FAIL_CHECKPOINT_DELETE".to_owned(),
+                    "all".to_owned(),
+                ),
+            ],
+        );
+        assert!(only(&failing.stage_all().await.unwrap()).error.is_some());
+        assert!(recorded_checkpoint(&host, "web01").await.is_none());
+
+        let next = host.stager(host.config()).stage_all().await.unwrap();
+        assert_eq!(only(&next).action, VmRunAction::FullImage);
+        assert_eq!(host.chain("web01").await.trim(), "vda vda.full.qcow2");
+    }
+
+    /// A cancelled backup drops the run mid-poll, with no error path to
+    /// clean up on. The job is still aborted and its checkpoint given back,
+    /// so the next run continues the chain from where it really ends.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cancelled_increment_gives_back_its_checkpoint() {
+        cancel_an_increment_once_checkpointed(("MOCK_VIRT_JOB_RUNNING", "1")).await;
+    }
+
+    /// libvirt creates the checkpoint as `backup-begin` starts the job, so a
+    /// backup cancelled before `backup-begin` has returned must give it back
+    /// just the same.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_increment_cancelled_during_backup_begin_gives_back_its_checkpoint() {
+        cancel_an_increment_once_checkpointed(("MOCK_VIRT_HANG_BEGIN", "30")).await;
+    }
+
+    /// Drops an increment run, with `env` set for libvirt, as soon as its
+    /// checkpoint exists, and checks the job is undone and the chain can be
+    /// continued from where it really ends.
+    #[cfg(unix)]
+    async fn cancel_an_increment_once_checkpointed(env: (&str, &str)) {
+        let host = FakeHost::new().await;
+        host.define("web01", "running", "web01.qcow2", 8).await;
+        host.stager(host.config()).stage_all().await.unwrap();
+        let checkpoints = host.checkpoints("web01").await;
+        let before = staged_names(&host, "web01").await;
+
+        let stager = host.stager_with_env(
+            VmSnapshotConfig {
+                timeout_seconds: 60,
+                ..host.config()
+            },
+            vec![(env.0.to_owned(), env.1.to_owned())],
+        );
+        let running = tokio::spawn(async move { stager.stage_all().await });
+        let calls = host.state().join("calls.log");
+        let started = tokio::time::timeout(Duration::from_secs(20), async {
+            while host.checkpoints("web01").await.len() < 2 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(started.is_ok(), "the job never started");
+
+        running.abort();
+        let _ = running.await;
+
+        let undone = tokio::time::timeout(Duration::from_secs(20), async {
+            while host.checkpoints("web01").await != checkpoints {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(
+            undone.is_ok(),
+            "the cancelled job's checkpoint must be deleted, have {:?}",
+            host.checkpoints("web01").await
+        );
+        let log = tokio::fs::read_to_string(&calls).await.unwrap_or_default();
+        assert!(log.contains("virsh domjobabort web01"), "{log}");
+        let images_gone = tokio::time::timeout(Duration::from_secs(20), async {
+            while staged_names(&host, "web01").await != before {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(
+            images_gone.is_ok(),
+            "the cancelled job's image must not stay behind, have {:?}",
+            staged_names(&host, "web01").await
+        );
+
+        // Straight to the domain: the cancelled run keeps the staging
+        // directory held for the kill escalation window.
+        let next = host.stager(host.config()).stage_domain("web01").await;
+        assert_eq!(next.action, VmRunAction::Increment);
+        let from = checkpoints.last().cloned().unwrap_or_default();
+        assert!(
+            host.last_backup_xml("web01")
+                .await
+                .contains(&format!("<incremental>{from}</incremental>"))
+        );
+    }
+
+    /// A shut off domain's copies replace its qcow2 chain, which no increment
+    /// may be taken on top of once the domain runs again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_copy_forgets_the_checkpoint_of_the_chain_it_replaces() {
+        let host = FakeHost::new().await;
+        host.define("web01", "running", "web01.qcow2", 8).await;
+        host.stager(host.config()).stage_all().await.unwrap();
+        assert!(recorded_checkpoint(&host, "web01").await.is_some());
+
+        tokio::fs::write(host.state().join("states"), "web01 shut off\n")
+            .await
+            .unwrap();
+        let outcomes = host.stager(host.config()).stage_all().await.unwrap();
+
+        assert_eq!(only(&outcomes).action, VmRunAction::Copy);
+        assert!(recorded_checkpoint(&host, "web01").await.is_none());
     }
 
     #[test]
@@ -2980,15 +3306,8 @@ mod tests {
         );
         let outcomes = broken.stage_all().await.unwrap();
 
-        assert!(
-            only(&outcomes).error.is_none(),
-            "{:?}",
-            only(&outcomes).error
-        );
-        assert_eq!(only(&outcomes).action, VmRunAction::FullImage);
-        let calls = tokio::fs::read_to_string(host.state().join("calls.log"))
-            .await
-            .unwrap_or_default();
+        assert_staged(&outcomes, VmRunAction::FullImage);
+        let calls = host.calls().await;
         for checkpoint in &stale {
             assert!(
                 calls.contains(&format!(
@@ -3023,12 +3342,7 @@ mod tests {
 
         // The leftover is only logged: the full image is what makes the
         // domain restorable again, so it is still written.
-        assert!(
-            only(&outcomes).error.is_none(),
-            "{:?}",
-            only(&outcomes).error
-        );
-        assert_eq!(only(&outcomes).action, VmRunAction::FullImage);
+        assert_staged(&outcomes, VmRunAction::FullImage);
         assert_eq!(host.chain("web01").await.trim(), "vda vda.full.qcow2");
         assert_eq!(host.checkpoints("web01").await.len(), 2);
     }
@@ -3177,11 +3491,7 @@ mod tests {
         assert!(is_file(&copy).await, "the first run must leave a copy");
         let before = tokio::fs::read(&copy).await.unwrap();
 
-        let failing = host.stager_with_env(
-            host.config(),
-            vec![("MOCK_VIRT_FAIL_SNAPSHOT".to_owned(), "1".to_owned())],
-        );
-        let outcomes = failing.stage_all().await.unwrap();
+        let outcomes = host.stage_with(&[("MOCK_VIRT_FAIL_SNAPSHOT", "1")]).await;
         assert!(
             only(&outcomes).error.is_some(),
             "a snapshot libvirt refuses must fail the domain"
@@ -3207,12 +3517,7 @@ mod tests {
     async fn an_excluded_domain_is_left_alone() {
         let host = FakeHost::new().await;
         host.define("win-ci", "running", "win-ci.qcow2", 8).await;
-        let mut config = host.config();
-        config.domains = vec![shared::vm::VmDomainConfig {
-            name: "win-ci".to_owned(),
-            included: Some(false),
-            limit_bytes: None,
-        }];
+        let config = excluding(&host, "win-ci");
 
         let outcomes = host.stager(config).stage_all().await.unwrap();
 
@@ -3902,9 +4207,7 @@ mod tests {
         );
         // The mock logs every call it receives, so this is the real proof the
         // abort was reached rather than the poll loop being dropped mid-sleep.
-        let calls = tokio::fs::read_to_string(host.state().join("calls.log"))
-            .await
-            .unwrap_or_default();
+        let calls = host.calls().await;
         assert!(
             calls.contains("virsh domjobabort web01"),
             "the timed-out job must actually be aborted, not left running on the host; calls \
@@ -3917,12 +4220,7 @@ mod tests {
     async fn a_domain_without_a_guest_agent_is_snapshotted_without_quiesce() {
         let host = FakeHost::new().await;
         host.define("build01", "running", "build01.raw", 16).await;
-        let stager = host.stager_with_env(
-            host.config(),
-            vec![("MOCK_VIRT_NO_QUIESCE".to_owned(), "1".to_owned())],
-        );
-
-        let outcomes = stager.stage_all().await.unwrap();
+        let outcomes = host.stage_with(&[("MOCK_VIRT_NO_QUIESCE", "1")]).await;
 
         assert_eq!(only(&outcomes).action, VmRunAction::Copy);
         assert!(
@@ -3945,12 +4243,7 @@ mod tests {
     async fn a_failing_backup_job_is_reported_against_the_domain() {
         let host = FakeHost::new().await;
         host.define("web01", "running", "web01.qcow2", 8).await;
-        let stager = host.stager_with_env(
-            host.config(),
-            vec![("MOCK_VIRT_FAIL_BACKUP".to_owned(), "1".to_owned())],
-        );
-
-        let outcomes = stager.stage_all().await.unwrap();
+        let outcomes = host.stage_with(&[("MOCK_VIRT_FAIL_BACKUP", "1")]).await;
 
         assert!(only(&outcomes).error.is_some());
         assert!(!is_file(&host.staged("web01").join("vda.full.qcow2")).await);
@@ -4112,12 +4405,11 @@ mod tests {
             vec![("MOCK_VIRT_FAIL_MERGE".to_owned(), "commit".to_owned())],
         );
         let error = stager
-            .build(&VmBuildRequest {
-                source_dir: source.to_string_lossy().into_owned(),
-                name: "web01-restored".to_owned(),
-                image_dir: images.to_string_lossy().into_owned(),
-                action: shared::vm::VmBuildAction::Define,
-            })
+            .build(&restore_request(
+                &source,
+                &images,
+                shared::vm::VmBuildAction::Define,
+            ))
             .await
             .expect_err("a merge that failed must fail the restore");
 
@@ -4125,9 +4417,7 @@ mod tests {
             format!("{error}").contains("commit"),
             "the failure must name the step that failed, got {error}"
         );
-        let calls = tokio::fs::read_to_string(host.state().join("calls.log"))
-            .await
-            .unwrap_or_default();
+        let calls = host.calls().await;
         assert!(
             !calls.contains("virsh define"),
             "a domain must not be defined over an image that was never assembled"
@@ -4162,9 +4452,7 @@ mod tests {
             format!("{error}").contains("already exists"),
             "the failure must name the collision, got {error}"
         );
-        let calls = tokio::fs::read_to_string(host.state().join("calls.log"))
-            .await
-            .unwrap_or_default();
+        let calls = host.calls().await;
         assert!(
             !calls.contains("virsh define"),
             "nothing may be defined once the collision is known; calls were:\n{calls}"
@@ -4185,12 +4473,11 @@ mod tests {
 
         let outcome = host
             .stager(host.config())
-            .build(&VmBuildRequest {
-                source_dir: source.to_string_lossy().into_owned(),
-                name: "web01-restored".to_owned(),
-                image_dir: images.to_string_lossy().into_owned(),
-                action: shared::vm::VmBuildAction::Define,
-            })
+            .build(&restore_request(
+                &source,
+                &images,
+                shared::vm::VmBuildAction::Define,
+            ))
             .await
             .expect("build");
 
@@ -4247,9 +4534,7 @@ mod tests {
         assert!(!outcome.defined);
         assert!(is_file(&images.join("mail01-restored-vda.img")).await);
 
-        let calls = tokio::fs::read_to_string(host.state().join("calls.log"))
-            .await
-            .unwrap_or_default();
+        let calls = host.calls().await;
         assert!(!calls.contains("virsh define"));
     }
 
@@ -4262,12 +4547,11 @@ mod tests {
 
         let outcome = host
             .stager(host.config())
-            .build(&VmBuildRequest {
-                source_dir: source.to_string_lossy().into_owned(),
-                name: "web01-restored".to_owned(),
-                image_dir: images.to_string_lossy().into_owned(),
-                action: shared::vm::VmBuildAction::DefineAndStart,
-            })
+            .build(&restore_request(
+                &source,
+                &images,
+                shared::vm::VmBuildAction::DefineAndStart,
+            ))
             .await
             .expect("build");
 
@@ -4293,12 +4577,11 @@ mod tests {
 
         let error = host
             .stager(host.config())
-            .build(&VmBuildRequest {
-                source_dir: source.to_string_lossy().into_owned(),
-                name: "web01-restored".to_owned(),
-                image_dir: images.to_string_lossy().into_owned(),
-                action: shared::vm::VmBuildAction::Define,
-            })
+            .build(&restore_request(
+                &source,
+                &images,
+                shared::vm::VmBuildAction::Define,
+            ))
             .await
             .expect_err("incomplete chain");
 
@@ -4522,12 +4805,11 @@ mod tests {
         let images = host.root.path().join("images-restored");
 
         host.stager(host.config())
-            .build(&VmBuildRequest {
-                source_dir: source.to_string_lossy().into_owned(),
-                name: "web01-restored".to_owned(),
-                image_dir: images.to_string_lossy().into_owned(),
-                action: shared::vm::VmBuildAction::Define,
-            })
+            .build(&restore_request(
+                &source,
+                &images,
+                shared::vm::VmBuildAction::Define,
+            ))
             .await
             .expect("build");
 
@@ -4578,12 +4860,11 @@ mod tests {
 
         let error = host
             .stager(host.config())
-            .build(&VmBuildRequest {
-                source_dir: source.to_string_lossy().into_owned(),
-                name: "web01-restored".to_owned(),
-                image_dir: images.to_string_lossy().into_owned(),
-                action: shared::vm::VmBuildAction::Define,
-            })
+            .build(&restore_request(
+                &source,
+                &images,
+                shared::vm::VmBuildAction::Define,
+            ))
             .await
             .expect_err("missing base image");
 
@@ -4612,6 +4893,39 @@ mod tests {
             tokio::fs::write(self.space_file(), format!("{available} 102400\n"))
                 .await
                 .expect("write space");
+        }
+
+        /// One run with `available` bytes free that writes 96 KiB images,
+        /// starting a new chain once `full_interval` increments are written.
+        async fn stage_full_with_room(
+            &self,
+            available: u64,
+            full_interval: u32,
+        ) -> Vec<VmSnapshotOutcome> {
+            self.set_free(available).await;
+            self.measured_stager(
+                VmSnapshotConfig {
+                    full_interval,
+                    ..self.config()
+                },
+                backup_kib(96),
+            )
+            .stage_all()
+            .await
+            .unwrap()
+        }
+
+        /// One run that is refused for lack of space, and the calls the
+        /// doubles received.
+        async fn refused_for_space(&self) -> String {
+            let outcomes = self
+                .measured_stager(self.config(), Vec::new())
+                .stage_all()
+                .await
+                .unwrap();
+            let error = only(&outcomes).error.as_deref().expect("refused");
+            assert!(error.contains("not enough free space"), "{error}");
+            self.calls().await
         }
 
         /// A stager that reads the staging filesystem's space from
@@ -4648,25 +4962,19 @@ mod tests {
 
         // Room for neither the chain and a new 64 KiB full image beside it,
         // nor the new image alone, only for the new image in its place.
-        host.set_free(40 * 1024).await;
-        let outcomes = host
-            .measured_stager(
-                VmSnapshotConfig {
-                    full_interval: 1,
-                    ..host.config()
-                },
-                backup_kib(96),
-            )
-            .stage_all()
-            .await
-            .unwrap();
+        let outcomes = host.stage_full_with_room(40 * 1024, 1).await;
 
         assert_eq!(only(&outcomes).error, None);
         assert_eq!(only(&outcomes).action, VmRunAction::FullImage);
         assert_eq!(host.chain("truenas").await.trim(), "vda vda.full.qcow2");
         assert_eq!(
             staged_names(&host, "truenas").await,
-            vec!["chain.txt", "domain.xml", "vda.full.qcow2"],
+            vec![
+                "chain.txt",
+                "checkpoint.txt",
+                "domain.xml",
+                "vda.full.qcow2"
+            ],
             "the increments of the replaced chain must be gone"
         );
     }
@@ -4752,18 +5060,7 @@ mod tests {
         tokio::fs::remove_file(&chain).await.unwrap();
         tokio::fs::create_dir(&chain).await.unwrap();
 
-        host.set_free(40 * 1024).await;
-        let outcomes = host
-            .measured_stager(
-                VmSnapshotConfig {
-                    full_interval: 0,
-                    ..host.config()
-                },
-                backup_kib(96),
-            )
-            .stage_all()
-            .await
-            .unwrap();
+        let outcomes = host.stage_full_with_room(40 * 1024, 0).await;
 
         let error = only(&outcomes).error.as_deref().expect("refused");
         assert!(error.contains("could not be deleted"), "{error}");
@@ -4796,26 +5093,13 @@ mod tests {
             .await
             .unwrap();
 
-        host.set_free(40 * 1024).await;
-        let outcomes = host
-            .measured_stager(
-                VmSnapshotConfig {
-                    full_interval: 0,
-                    ..host.config()
-                },
-                backup_kib(96),
-            )
-            .stage_all()
-            .await
-            .unwrap();
+        let outcomes = host.stage_full_with_room(40 * 1024, 0).await;
 
         let error = only(&outcomes).error.as_deref().expect("refused");
         assert!(error.contains("cannot all be deleted"), "{error}");
         assert!(error.contains("vda.stuck.qcow2"), "{error}");
         assert!(error.contains("Nothing was deleted"), "{error}");
-        let calls = tokio::fs::read_to_string(host.state().join("calls.log"))
-            .await
-            .unwrap_or_default();
+        let calls = host.calls().await;
         assert_eq!(
             calls.matches("virsh backup-begin").count(),
             1,
@@ -4882,17 +5166,7 @@ mod tests {
         host.define("truenas", "running", "truenas.qcow2", 64).await;
         host.set_free(32 * 1024).await;
 
-        let outcomes = host
-            .measured_stager(host.config(), Vec::new())
-            .stage_all()
-            .await
-            .unwrap();
-
-        let error = only(&outcomes).error.as_deref().expect("refused");
-        assert!(error.contains("not enough free space"), "{error}");
-        let calls = tokio::fs::read_to_string(host.state().join("calls.log"))
-            .await
-            .unwrap_or_default();
+        let calls = host.refused_for_space().await;
         assert!(!calls.contains("virsh backup-begin"), "{calls}");
     }
 
@@ -4953,9 +5227,7 @@ mod tests {
             error.contains("aborted because the staging filesystem"),
             "{error}"
         );
-        let calls = tokio::fs::read_to_string(host.state().join("calls.log"))
-            .await
-            .unwrap_or_default();
+        let calls = host.calls().await;
         assert!(calls.contains("virsh domjobabort truenas"), "{calls}");
         assert!(
             !is_file(&host.staged("truenas").join("vda.full.qcow2.part")).await,
@@ -5248,17 +5520,7 @@ mod tests {
         host.define("build01", "running", "build01.raw", 64).await;
         host.set_free(4 * 1024).await;
 
-        let outcomes = host
-            .measured_stager(host.config(), Vec::new())
-            .stage_all()
-            .await
-            .unwrap();
-
-        let error = only(&outcomes).error.as_deref().expect("refused");
-        assert!(error.contains("not enough free space"), "{error}");
-        let calls = tokio::fs::read_to_string(host.state().join("calls.log"))
-            .await
-            .unwrap_or_default();
+        let calls = host.refused_for_space().await;
         assert!(!calls.contains("snapshot-create-as"), "{calls}");
     }
 

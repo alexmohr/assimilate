@@ -903,6 +903,30 @@ mod tests {
         );
     }
 
+    /// A Run now of `schedule`'s backup on `agent` as `run_id`: the target
+    /// and the request `run_target` takes for it.
+    fn manual_backup(
+        agent: &db::AgentRow,
+        repo: &db::RepoRow,
+        schedule: &db::ScheduleRow,
+        run_id: &str,
+    ) -> (db::ScheduleRunTarget, RunRequest) {
+        let target = db::ScheduleRunTarget {
+            agent_id: agent.id,
+            hostname: agent.hostname.clone(),
+        };
+        let request = RunRequest {
+            repo_ids: vec![RepoId(repo.id)],
+            schedule_type: ScheduleType::Backup,
+            schedule_id: schedule.id,
+            cron_expression: schedule.cron_expression.clone(),
+            now: Timestamp::now(),
+            run_id: run_id.to_owned(),
+            origin: RunOrigin::Manual,
+        };
+        (target, request)
+    }
+
     /// Dispatches `run_target` against a freshly registered (but otherwise
     /// silent) agent for a one-target schedule with the given
     /// `cron_expression`, publishing a successful completion concurrently so
@@ -927,19 +951,7 @@ mod tests {
             .register(agent.id, tx, false, None, None)
             .await;
 
-        let target = db::ScheduleRunTarget {
-            agent_id: agent.id,
-            hostname: agent.hostname.clone(),
-        };
-        let request = RunRequest {
-            repo_ids: vec![RepoId(repo.id)],
-            schedule_type: ScheduleType::Backup,
-            schedule_id: schedule.id,
-            cron_expression: schedule.cron_expression.clone(),
-            now: Timestamp::now(),
-            run_id: run_id.to_owned(),
-            origin: RunOrigin::Manual,
-        };
+        let (target, request) = manual_backup(&agent, &repo, &schedule, run_id);
         let mut marked_triggered = false;
 
         tokio::join!(
@@ -1018,6 +1030,85 @@ mod tests {
         assert!(
             updated.last_run_at.is_none(),
             "a failed advance must leave last_run_at untouched"
+        );
+    }
+
+    /// An agent that takes the config push but is gone by the time the
+    /// trigger follows it has not been reached: the run is not counted as
+    /// dispatched, so the schedule is not marked triggered.
+    ///
+    /// The test holds the run's report row the way a dispatch does, so the
+    /// trigger cannot go out until the agent has disconnected.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn run_target_does_not_dispatch_to_an_agent_gone_after_its_config_push(
+        pool: sqlx::PgPool,
+    ) {
+        let (agent, repo, schedule) =
+            insert_schedule_with_target(&pool, "gone-after-config-host", "0 2 * * *").await;
+        let state = test_app_state(pool.clone());
+        let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+        state
+            .registry
+            .register(agent.id, tx, false, None, None)
+            .await;
+        let run_id = "run-gone-after-config";
+        db::insert_backup_pending(
+            &pool,
+            agent.id,
+            repo.id,
+            Some(schedule.id),
+            run_id,
+            Timestamp::now(),
+        )
+        .await
+        .unwrap();
+        let Ok(db::dispatch::DispatchLock::Locked(held)) =
+            db::dispatch::lock_report_for_dispatch(&pool, run_id, agent.id, repo.id).await
+        else {
+            panic!("the pending report must be lockable");
+        };
+        let (target, request) = manual_backup(&agent, &repo, &schedule, run_id);
+        let mut marked_triggered = false;
+
+        let ((sent, first), logs) = crate::test_support::formatted_logs_while(async {
+            tokio::join!(
+                run_target(
+                    &state,
+                    &target,
+                    &request,
+                    RepoId(repo.id),
+                    &mut marked_triggered
+                ),
+                async {
+                    // The config push is through; the trigger waits on the
+                    // report row until the agent is gone.
+                    let first = rx.recv().await;
+                    state.registry.unregister(agent.id).await;
+                    held.commit().await.unwrap();
+                    first
+                }
+            )
+        })
+        .await;
+
+        assert!(
+            matches!(first, Some(ServerToAgent::ConfigUpdate(_))),
+            "the agent must have been there for the config push; got {first:?}"
+        );
+        assert!(!sent, "a trigger that reached no agent is not a dispatch");
+        assert!(
+            logs.contains("agent not connected") && !logs.contains("for config push"),
+            "the trigger send, not the config push, must be what failed: {logs}"
+        );
+        assert!(
+            !marked_triggered,
+            "a run that reached no agent must not mark the schedule triggered"
+        );
+        let updated = db::get_schedule_by_id(&pool, schedule.id).await.unwrap();
+        assert!(
+            updated.last_run_at.is_none(),
+            "a run that reached no agent must not advance last_run_at"
         );
     }
 

@@ -18,6 +18,118 @@ use sqlx::PgPool;
 use super::HookCommands;
 use crate::error::ApiError;
 
+/// Runs a `query_as!` for [`ScheduleRow`] that reads every column the struct
+/// holds straight off the `schedules` table. `$head` is the SQL before the
+/// column list (`SELECT `, or a write ending in `RETURNING `), `$tail` the SQL
+/// after it, and the rest are the query's arguments.
+macro_rules! query_schedule_rows {
+    ($head:tt, $tail:tt $(, $($args:tt)*)?) => {
+        sqlx::query_as!(
+            ScheduleRow,
+            $head
+                + "id, repo_id, name, schedule_type AS \"schedule_type: ScheduleType\", \
+                   cron_expression, enabled, canary_enabled, vm_snapshot_enabled, \
+                   database_backup_enabled, fs_snapshot AS \"fs_snapshot: FsSnapshotMode\", \
+                   lvm_snapshot_percent, files_mode AS \"files_mode: ScheduleFilesMode\", \
+                   run_host_commands, last_run_at, next_run_at, exclude_patterns_raw, \
+                   include_patterns_raw, file_change_patterns_raw, ignore_global_excludes, \
+                   keep_hourly, keep_daily, keep_weekly, keep_monthly, keep_yearly, \
+                   compact_enabled, rate_limit_kbps, pre_backup_commands AS \
+                   \"pre_backup_commands: HookCommands\", post_backup_commands AS \
+                   \"post_backup_commands: HookCommands\", hook_timeout_seconds, \
+                   missed_backup_threshold, catch_up_min_lead_minutes, execution_mode AS \
+                   \"execution_mode: ExecutionMode\", on_failure AS \"on_failure: OnFailure\", \
+                   owner_id, visibility AS \"visibility: Visibility\", wake_override AS \
+                   \"wake_override: ScheduleWakeOverride\", consecutive_failures, \
+                   auto_disabled_agent_unreachable, ARRAY[]::TEXT[] AS \"target_hostnames!\", \
+                   (SELECT COUNT(*) FROM schedule_targets stc WHERE stc.schedule_id = \
+                   schedules.id AND stc.catch_up_pending_for IS NOT NULL) + (SELECT COUNT(*) \
+                   FROM schedule_repos src WHERE src.schedule_id = schedules.id AND \
+                   src.catch_up_pending_for IS NOT NULL) AS \"catch_up_pending_count!\""
+                + $tail
+            $(, $($args)*)?
+        )
+    };
+}
+
+/// Runs the `INSERT` or `UPDATE` in `$head` (ending in `RETURNING `) through
+/// [`query_schedule_rows`], binding the [`ScheduleParams`] in `$p` that both
+/// writes share in the order both take them: `$before` are the arguments ahead
+/// of `cron_expression`, `$between` those between `on_failure` and
+/// `hook_timeout_seconds`.
+macro_rules! write_schedule_row {
+    ($head:tt, $p:ident, [$($before:tt)*], [$($between:tt)*] $(,)?) => {
+        query_schedule_rows!(
+            $head,
+            "",
+            $($before)*
+            $p.cron_expression,
+            $p.enabled,
+            $p.canary_enabled,
+            $p.exclude_patterns_raw,
+            $p.file_change_patterns_raw,
+            $p.ignore_global_excludes,
+            $p.keep_hourly,
+            $p.keep_daily,
+            $p.keep_weekly,
+            $p.keep_monthly,
+            $p.keep_yearly,
+            $p.compact_enabled,
+            $p.rate_limit_kbps,
+            sqlx::types::Json($p.pre_backup_commands) as _,
+            sqlx::types::Json($p.post_backup_commands) as _,
+            $p.on_failure.to_string(),
+            $($between)*
+            $p.hook_timeout_seconds,
+            $p.missed_backup_threshold,
+            $p.vm_snapshot_enabled,
+            $p.catch_up_min_lead_minutes,
+            $p.wake_override.to_string(),
+            $p.include_patterns_raw,
+            $p.database_backup_enabled,
+            $p.fs_snapshot.to_string(),
+            $p.lvm_snapshot_percent,
+            $p.files_mode.to_string(),
+            $p.run_host_commands,
+        )
+    };
+}
+
+/// Runs a `query_as!` for [`ScheduleRow`] over `schedules s`, for queries that
+/// join further tables. `$hostnames` is the SQL for the `target_hostnames`
+/// column, `$tail` the SQL after `FROM schedules s `, and the rest are the
+/// query's arguments.
+macro_rules! query_aliased_schedule_rows {
+    ($hostnames:tt, $tail:tt $(, $($args:tt)*)?) => {
+        sqlx::query_as!(
+            ScheduleRow,
+            "SELECT s.id, s.repo_id, s.name, s.schedule_type AS \"schedule_type: ScheduleType\", \
+             s.cron_expression, s.enabled, s.canary_enabled, s.vm_snapshot_enabled, \
+             s.database_backup_enabled, s.fs_snapshot AS \"fs_snapshot: FsSnapshotMode\", \
+             s.lvm_snapshot_percent, s.files_mode AS \"files_mode: ScheduleFilesMode\", \
+             s.run_host_commands, s.last_run_at, s.next_run_at, s.exclude_patterns_raw, \
+             s.include_patterns_raw, s.file_change_patterns_raw, s.ignore_global_excludes, \
+             s.keep_hourly, s.keep_daily, s.keep_weekly, s.keep_monthly, s.keep_yearly, \
+             s.compact_enabled, s.rate_limit_kbps, s.pre_backup_commands AS \
+             \"pre_backup_commands: HookCommands\", s.post_backup_commands AS \
+             \"post_backup_commands: HookCommands\", s.hook_timeout_seconds, \
+             s.missed_backup_threshold, s.catch_up_min_lead_minutes, s.execution_mode AS \
+             \"execution_mode: ExecutionMode\", s.on_failure AS \"on_failure: OnFailure\", \
+             s.owner_id, s.visibility AS \"visibility: Visibility\", s.wake_override AS \
+             \"wake_override: ScheduleWakeOverride\", s.consecutive_failures, \
+             s.auto_disabled_agent_unreachable, "
+                + $hostnames
+                + " AS \"target_hostnames!\", (SELECT COUNT(*) FROM schedule_targets stc WHERE \
+                   stc.schedule_id = s.id AND stc.catch_up_pending_for IS NOT NULL) + (SELECT \
+                   COUNT(*) FROM schedule_repos src WHERE src.schedule_id = s.id AND \
+                   src.catch_up_pending_for IS NOT NULL) AS \"catch_up_pending_count!\" FROM \
+                   schedules s "
+                + $tail
+            $(, $($args)*)?
+        )
+    };
+}
+
 /// Takes a `SELECT ... FOR UPDATE` lock on every schedule that currently targets
 /// `agent_id`, so a concurrent single-statement `UPDATE schedules ...` for one of
 /// them - most importantly `record_schedule_failure`, run by an in-flight scheduler
@@ -360,27 +472,10 @@ pub async fn get_schedule_target_agents_for_repo(
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn list_schedules(pool: &PgPool) -> Result<Vec<ScheduleRow>, ApiError> {
-    let rows = sqlx::query_as!(
-        ScheduleRow,
-        "SELECT s.id, s.repo_id, s.name, s.schedule_type AS \"schedule_type: ScheduleType\", \
-         s.cron_expression, s.enabled, s.canary_enabled, s.vm_snapshot_enabled, \
-         s.database_backup_enabled, s.fs_snapshot AS \"fs_snapshot: FsSnapshotMode\", \
-         s.lvm_snapshot_percent, s.files_mode AS \"files_mode: ScheduleFilesMode\", \
-         s.run_host_commands, s.last_run_at, s.next_run_at, s.exclude_patterns_raw, \
-         s.include_patterns_raw, s.file_change_patterns_raw, s.ignore_global_excludes, \
-         s.keep_hourly, s.keep_daily, s.keep_weekly, s.keep_monthly, s.keep_yearly, \
-         s.compact_enabled, s.rate_limit_kbps, s.pre_backup_commands AS \"pre_backup_commands: \
-         HookCommands\", s.post_backup_commands AS \"post_backup_commands: HookCommands\", \
-         s.hook_timeout_seconds, s.missed_backup_threshold, s.catch_up_min_lead_minutes, \
-         s.execution_mode AS \"execution_mode: ExecutionMode\", s.on_failure AS \"on_failure: \
-         OnFailure\", s.owner_id, s.visibility AS \"visibility: Visibility\", s.wake_override AS \
-         \"wake_override: ScheduleWakeOverride\", s.consecutive_failures, \
-         s.auto_disabled_agent_unreachable, ARRAY(SELECT a.hostname FROM schedule_targets st JOIN \
-         agents a ON a.id = st.agent_id WHERE st.schedule_id = s.id ORDER BY st.execution_order, \
-         a.hostname) AS \"target_hostnames!\", (SELECT COUNT(*) FROM schedule_targets stc WHERE \
-         stc.schedule_id = s.id AND stc.catch_up_pending_for IS NOT NULL) + (SELECT COUNT(*) FROM \
-         schedule_repos src WHERE src.schedule_id = s.id AND src.catch_up_pending_for IS NOT \
-         NULL) AS \"catch_up_pending_count!\" FROM schedules s ORDER BY s.id",
+    let rows = query_aliased_schedule_rows!(
+        "ARRAY(SELECT a.hostname FROM schedule_targets st JOIN agents a ON a.id = st.agent_id \
+         WHERE st.schedule_id = s.id ORDER BY st.execution_order, a.hostname)",
+        "ORDER BY s.id",
     )
     .fetch_all(pool)
     .await
@@ -516,8 +611,7 @@ pub async fn insert_schedule(
     // and never reach an agent's config, with no error surfaced to anyone.
     let mut tx = pool.begin().await.map_err(ApiError::Database)?;
 
-    let schedule = sqlx::query_as!(
-        ScheduleRow,
+    let schedule = write_schedule_row!(
         "INSERT INTO schedules (repo_id, name, schedule_type, cron_expression, enabled, \
          canary_enabled, exclude_patterns_raw, file_change_patterns_raw, ignore_global_excludes, \
          keep_hourly, keep_daily, keep_weekly, keep_monthly, keep_yearly, compact_enabled, \
@@ -526,54 +620,10 @@ pub async fn insert_schedule(
          catch_up_min_lead_minutes, wake_override, include_patterns_raw, database_backup_enabled, \
          fs_snapshot, lvm_snapshot_percent, files_mode, run_host_commands) VALUES ($1, $2, $3, \
          $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, 'sequential', $19, \
-         $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31) RETURNING id, repo_id, name, \
-         schedule_type AS \"schedule_type: ScheduleType\", cron_expression, enabled, \
-         canary_enabled, vm_snapshot_enabled, database_backup_enabled, fs_snapshot AS \
-         \"fs_snapshot: FsSnapshotMode\", lvm_snapshot_percent, files_mode AS \"files_mode: \
-         ScheduleFilesMode\", run_host_commands, last_run_at, next_run_at, exclude_patterns_raw, \
-         include_patterns_raw, file_change_patterns_raw, ignore_global_excludes, keep_hourly, \
-         keep_daily, keep_weekly, keep_monthly, keep_yearly, compact_enabled, rate_limit_kbps, \
-         pre_backup_commands AS \"pre_backup_commands: HookCommands\", post_backup_commands AS \
-         \"post_backup_commands: HookCommands\", hook_timeout_seconds, missed_backup_threshold, \
-         catch_up_min_lead_minutes, execution_mode AS \"execution_mode: ExecutionMode\", \
-         on_failure AS \"on_failure: OnFailure\", owner_id, visibility AS \"visibility: \
-         Visibility\", wake_override AS \"wake_override: ScheduleWakeOverride\", \
-         consecutive_failures, auto_disabled_agent_unreachable, ARRAY[]::TEXT[] AS \
-         \"target_hostnames!\", (SELECT COUNT(*) FROM schedule_targets stc WHERE stc.schedule_id \
-         = schedules.id AND stc.catch_up_pending_for IS NOT NULL) + (SELECT COUNT(*) FROM \
-         schedule_repos src WHERE src.schedule_id = schedules.id AND src.catch_up_pending_for IS \
-         NOT NULL) AS \"catch_up_pending_count!\"",
-        repo_id,
-        params.name,
-        params.schedule_type.to_string(),
-        params.cron_expression,
-        params.enabled,
-        params.canary_enabled,
-        params.exclude_patterns_raw,
-        params.file_change_patterns_raw,
-        params.ignore_global_excludes,
-        params.keep_hourly,
-        params.keep_daily,
-        params.keep_weekly,
-        params.keep_monthly,
-        params.keep_yearly,
-        params.compact_enabled,
-        params.rate_limit_kbps,
-        sqlx::types::Json(params.pre_backup_commands) as _,
-        sqlx::types::Json(params.post_backup_commands) as _,
-        params.on_failure.to_string(),
-        owner_id,
-        params.hook_timeout_seconds,
-        params.missed_backup_threshold,
-        params.vm_snapshot_enabled,
-        params.catch_up_min_lead_minutes,
-        params.wake_override.to_string(),
-        params.include_patterns_raw,
-        params.database_backup_enabled,
-        params.fs_snapshot.to_string(),
-        params.lvm_snapshot_percent,
-        params.files_mode.to_string(),
-        params.run_host_commands,
+         $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31) RETURNING ",
+        params,
+        [repo_id, params.name, params.schedule_type.to_string(),],
+        [owner_id,],
     )
     .fetch_one(&mut *tx)
     .await
@@ -618,8 +668,7 @@ pub async fn update_schedule(
     // `enabled` is actually transitioning - i.e. a human explicitly toggled it
     // through this same form - the same "direct write from outside the failure-
     // tracking path" trigger set_schedule_enabled uses.
-    sqlx::query_as!(
-        ScheduleRow,
+    write_schedule_row!(
         "UPDATE schedules SET name = $2, cron_expression = $3, enabled = $4, canary_enabled = $5, \
          exclude_patterns_raw = $6, file_change_patterns_raw = $7, ignore_global_excludes = $8, \
          keep_hourly = $9, keep_daily = $10, keep_weekly = $11, keep_monthly = $12, keep_yearly = \
@@ -634,51 +683,10 @@ pub async fn update_schedule(
          enabled IS DISTINCT FROM $4 THEN true ELSE failure_streak_pure_connectivity END, \
          include_patterns_raw = $24, database_backup_enabled = $25, fs_snapshot = $26, \
          lvm_snapshot_percent = $27, files_mode = $28, run_host_commands = $29 WHERE id = $1 \
-         RETURNING id, repo_id, name, schedule_type AS \"schedule_type: ScheduleType\", \
-         cron_expression, enabled, canary_enabled, vm_snapshot_enabled, database_backup_enabled, \
-         fs_snapshot AS \"fs_snapshot: FsSnapshotMode\", lvm_snapshot_percent, files_mode AS \
-         \"files_mode: ScheduleFilesMode\", run_host_commands, last_run_at, next_run_at, \
-         exclude_patterns_raw, include_patterns_raw, file_change_patterns_raw, \
-         ignore_global_excludes, keep_hourly, keep_daily, keep_weekly, keep_monthly, keep_yearly, \
-         compact_enabled, rate_limit_kbps, pre_backup_commands AS \"pre_backup_commands: \
-         HookCommands\", post_backup_commands AS \"post_backup_commands: HookCommands\", \
-         hook_timeout_seconds, missed_backup_threshold, catch_up_min_lead_minutes, execution_mode \
-         AS \"execution_mode: ExecutionMode\", on_failure AS \"on_failure: OnFailure\", owner_id, \
-         visibility AS \"visibility: Visibility\", wake_override AS \"wake_override: \
-         ScheduleWakeOverride\", consecutive_failures, auto_disabled_agent_unreachable, \
-         ARRAY[]::TEXT[] AS \"target_hostnames!\", (SELECT COUNT(*) FROM schedule_targets stc \
-         WHERE stc.schedule_id = schedules.id AND stc.catch_up_pending_for IS NOT NULL) + (SELECT \
-         COUNT(*) FROM schedule_repos src WHERE src.schedule_id = schedules.id AND \
-         src.catch_up_pending_for IS NOT NULL) AS \"catch_up_pending_count!\"",
-        id,
-        params.name,
-        params.cron_expression,
-        params.enabled,
-        params.canary_enabled,
-        params.exclude_patterns_raw,
-        params.file_change_patterns_raw,
-        params.ignore_global_excludes,
-        params.keep_hourly,
-        params.keep_daily,
-        params.keep_weekly,
-        params.keep_monthly,
-        params.keep_yearly,
-        params.compact_enabled,
-        params.rate_limit_kbps,
-        sqlx::types::Json(params.pre_backup_commands) as _,
-        sqlx::types::Json(params.post_backup_commands) as _,
-        params.on_failure.to_string(),
-        params.hook_timeout_seconds,
-        params.missed_backup_threshold,
-        params.vm_snapshot_enabled,
-        params.catch_up_min_lead_minutes,
-        params.wake_override.to_string(),
-        params.include_patterns_raw,
-        params.database_backup_enabled,
-        params.fs_snapshot.to_string(),
-        params.lvm_snapshot_percent,
-        params.files_mode.to_string(),
-        params.run_host_commands,
+         RETURNING ",
+        params,
+        [id, params.name,],
+        [],
     )
     .fetch_one(pool)
     .await
@@ -717,30 +725,10 @@ pub async fn get_schedule_for_repo(
     pool: &PgPool,
     repo_id: i64,
 ) -> Result<Option<ScheduleRow>, ApiError> {
-    sqlx::query_as!(
-        ScheduleRow,
-        "SELECT id, repo_id, name, schedule_type AS \"schedule_type: ScheduleType\", \
-         cron_expression, enabled, canary_enabled, vm_snapshot_enabled, database_backup_enabled, \
-         fs_snapshot AS \"fs_snapshot: FsSnapshotMode\", lvm_snapshot_percent, files_mode AS \
-         \"files_mode: ScheduleFilesMode\", run_host_commands, last_run_at, next_run_at, \
-         exclude_patterns_raw, include_patterns_raw, file_change_patterns_raw, \
-         ignore_global_excludes, keep_hourly, keep_daily, keep_weekly, keep_monthly, keep_yearly, \
-         compact_enabled, rate_limit_kbps, pre_backup_commands AS \"pre_backup_commands: \
-         HookCommands\", post_backup_commands AS \"post_backup_commands: HookCommands\", \
-         hook_timeout_seconds, missed_backup_threshold, catch_up_min_lead_minutes, execution_mode \
-         AS \"execution_mode: ExecutionMode\", on_failure AS \"on_failure: OnFailure\", owner_id, \
-         visibility AS \"visibility: Visibility\", wake_override AS \"wake_override: \
-         ScheduleWakeOverride\", consecutive_failures, auto_disabled_agent_unreachable, \
-         ARRAY[]::TEXT[] AS \"target_hostnames!\", (SELECT COUNT(*) FROM schedule_targets stc \
-         WHERE stc.schedule_id = schedules.id AND stc.catch_up_pending_for IS NOT NULL) + (SELECT \
-         COUNT(*) FROM schedule_repos src WHERE src.schedule_id = schedules.id AND \
-         src.catch_up_pending_for IS NOT NULL) AS \"catch_up_pending_count!\" FROM schedules \
-         WHERE repo_id = $1",
-        repo_id,
-    )
-    .fetch_optional(pool)
-    .await
-    .map_err(ApiError::Database)
+    query_schedule_rows!("SELECT ", " FROM schedules WHERE repo_id = $1", repo_id,)
+        .fetch_optional(pool)
+        .await
+        .map_err(ApiError::Database)
 }
 
 /// Finds the schedule (of the given type) that targets `hostname` and writes
@@ -760,29 +748,11 @@ pub async fn get_schedule_for_hostname_repo(
     repo_id: i64,
     schedule_type: ScheduleType,
 ) -> Result<Option<ScheduleRow>, ApiError> {
-    sqlx::query_as!(
-        ScheduleRow,
-        "SELECT s.id, s.repo_id, s.name, s.schedule_type AS \"schedule_type: ScheduleType\", \
-         s.cron_expression, s.enabled, s.canary_enabled, s.vm_snapshot_enabled, \
-         s.database_backup_enabled, s.fs_snapshot AS \"fs_snapshot: FsSnapshotMode\", \
-         s.lvm_snapshot_percent, s.files_mode AS \"files_mode: ScheduleFilesMode\", \
-         s.run_host_commands, s.last_run_at, s.next_run_at, s.exclude_patterns_raw, \
-         s.include_patterns_raw, s.file_change_patterns_raw, s.ignore_global_excludes, \
-         s.keep_hourly, s.keep_daily, s.keep_weekly, s.keep_monthly, s.keep_yearly, \
-         s.compact_enabled, s.rate_limit_kbps, s.pre_backup_commands AS \"pre_backup_commands: \
-         HookCommands\", s.post_backup_commands AS \"post_backup_commands: HookCommands\", \
-         s.hook_timeout_seconds, s.missed_backup_threshold, s.catch_up_min_lead_minutes, \
-         s.execution_mode AS \"execution_mode: ExecutionMode\", s.on_failure AS \"on_failure: \
-         OnFailure\", s.owner_id, s.visibility AS \"visibility: Visibility\", s.wake_override AS \
-         \"wake_override: ScheduleWakeOverride\", s.consecutive_failures, \
-         s.auto_disabled_agent_unreachable, ARRAY[]::TEXT[] AS \"target_hostnames!\", (SELECT \
-         COUNT(*) FROM schedule_targets stc WHERE stc.schedule_id = s.id AND \
-         stc.catch_up_pending_for IS NOT NULL) + (SELECT COUNT(*) FROM schedule_repos src WHERE \
-         src.schedule_id = s.id AND src.catch_up_pending_for IS NOT NULL) AS \
-         \"catch_up_pending_count!\" FROM schedules s JOIN schedule_targets st ON st.schedule_id \
-         = s.id JOIN agents m ON st.agent_id = m.id JOIN schedule_repos sr ON sr.schedule_id = \
-         s.id WHERE m.hostname = $1 AND sr.repo_id = $2 AND s.schedule_type = $3 ORDER BY \
-         s.repo_id = $2 DESC, s.id LIMIT 1",
+    query_aliased_schedule_rows!(
+        "ARRAY[]::TEXT[]",
+        "JOIN schedule_targets st ON st.schedule_id = s.id JOIN agents m ON st.agent_id = m.id \
+         JOIN schedule_repos sr ON sr.schedule_id = s.id WHERE m.hostname = $1 AND sr.repo_id = \
+         $2 AND s.schedule_type = $3 ORDER BY s.repo_id = $2 DESC, s.id LIMIT 1",
         hostname,
         repo_id,
         schedule_type.to_string(),
@@ -802,29 +772,12 @@ pub async fn list_schedules_for_repo(
     pool: &PgPool,
     repo_id: i64,
 ) -> Result<Vec<ScheduleRow>, ApiError> {
-    sqlx::query_as!(
-        ScheduleRow,
-        "SELECT s.id, s.repo_id, s.name, s.schedule_type AS \"schedule_type: ScheduleType\", \
-         s.cron_expression, s.enabled, s.canary_enabled, s.vm_snapshot_enabled, \
-         s.database_backup_enabled, s.fs_snapshot AS \"fs_snapshot: FsSnapshotMode\", \
-         s.lvm_snapshot_percent, s.files_mode AS \"files_mode: ScheduleFilesMode\", \
-         s.run_host_commands, s.last_run_at, s.next_run_at, s.exclude_patterns_raw, \
-         s.include_patterns_raw, s.file_change_patterns_raw, s.ignore_global_excludes, \
-         s.keep_hourly, s.keep_daily, s.keep_weekly, s.keep_monthly, s.keep_yearly, \
-         s.compact_enabled, s.rate_limit_kbps, s.pre_backup_commands AS \"pre_backup_commands: \
-         HookCommands\", s.post_backup_commands AS \"post_backup_commands: HookCommands\", \
-         s.hook_timeout_seconds, s.missed_backup_threshold, s.catch_up_min_lead_minutes, \
-         s.execution_mode AS \"execution_mode: ExecutionMode\", s.on_failure AS \"on_failure: \
-         OnFailure\", s.owner_id, s.visibility AS \"visibility: Visibility\", s.wake_override AS \
-         \"wake_override: ScheduleWakeOverride\", s.consecutive_failures, \
-         s.auto_disabled_agent_unreachable, COALESCE(ARRAY(SELECT a.hostname FROM \
-         schedule_targets st JOIN agents a ON a.id = st.agent_id WHERE st.schedule_id = s.id \
-         ORDER BY st.execution_order, a.hostname), ARRAY[]::TEXT[]) AS \"target_hostnames!\", \
-         (SELECT COUNT(*) FROM schedule_targets stc WHERE stc.schedule_id = s.id AND \
-         stc.catch_up_pending_for IS NOT NULL) + (SELECT COUNT(*) FROM schedule_repos src WHERE \
-         src.schedule_id = s.id AND src.catch_up_pending_for IS NOT NULL) AS \
-         \"catch_up_pending_count!\" FROM schedules s WHERE EXISTS (SELECT 1 FROM schedule_repos \
-         sr WHERE sr.schedule_id = s.id AND sr.repo_id = $1) ORDER BY s.id",
+    query_aliased_schedule_rows!(
+        "COALESCE(ARRAY(SELECT a.hostname FROM schedule_targets st JOIN agents a ON a.id = \
+         st.agent_id WHERE st.schedule_id = s.id ORDER BY st.execution_order, a.hostname), \
+         ARRAY[]::TEXT[])",
+        "WHERE EXISTS (SELECT 1 FROM schedule_repos sr WHERE sr.schedule_id = s.id AND sr.repo_id \
+         = $1) ORDER BY s.id",
         repo_id,
     )
     .fetch_all(pool)
@@ -856,27 +809,9 @@ pub async fn list_schedules_for_agent(
     pool: &PgPool,
     agent_id: i64,
 ) -> Result<Vec<ScheduleRow>, ApiError> {
-    sqlx::query_as!(
-        ScheduleRow,
-        "SELECT s.id, s.repo_id, s.name, s.schedule_type AS \"schedule_type: ScheduleType\", \
-         s.cron_expression, s.enabled, s.canary_enabled, s.vm_snapshot_enabled, \
-         s.database_backup_enabled, s.fs_snapshot AS \"fs_snapshot: FsSnapshotMode\", \
-         s.lvm_snapshot_percent, s.files_mode AS \"files_mode: ScheduleFilesMode\", \
-         s.run_host_commands, s.last_run_at, s.next_run_at, s.exclude_patterns_raw, \
-         s.include_patterns_raw, s.file_change_patterns_raw, s.ignore_global_excludes, \
-         s.keep_hourly, s.keep_daily, s.keep_weekly, s.keep_monthly, s.keep_yearly, \
-         s.compact_enabled, s.rate_limit_kbps, s.pre_backup_commands AS \"pre_backup_commands: \
-         HookCommands\", s.post_backup_commands AS \"post_backup_commands: HookCommands\", \
-         s.hook_timeout_seconds, s.missed_backup_threshold, s.catch_up_min_lead_minutes, \
-         s.execution_mode AS \"execution_mode: ExecutionMode\", s.on_failure AS \"on_failure: \
-         OnFailure\", s.owner_id, s.visibility AS \"visibility: Visibility\", s.wake_override AS \
-         \"wake_override: ScheduleWakeOverride\", s.consecutive_failures, \
-         s.auto_disabled_agent_unreachable, ARRAY[]::TEXT[] AS \"target_hostnames!\", (SELECT \
-         COUNT(*) FROM schedule_targets stc WHERE stc.schedule_id = s.id AND \
-         stc.catch_up_pending_for IS NOT NULL) + (SELECT COUNT(*) FROM schedule_repos src WHERE \
-         src.schedule_id = s.id AND src.catch_up_pending_for IS NOT NULL) AS \
-         \"catch_up_pending_count!\" FROM schedules s JOIN schedule_targets st ON st.schedule_id \
-         = s.id WHERE st.agent_id = $1 ORDER by s.id",
+    query_aliased_schedule_rows!(
+        "ARRAY[]::TEXT[]",
+        "JOIN schedule_targets st ON st.schedule_id = s.id WHERE st.agent_id = $1 ORDER by s.id",
         agent_id,
     )
     .fetch_all(pool)
@@ -1356,33 +1291,13 @@ pub async fn list_schedule_ids_for_ssh_host(
 /// - [`ApiError::NotFound`]: the requested resource does not exist
 /// - [`ApiError::Database`]: the database query fails
 pub async fn get_schedule_by_id(pool: &PgPool, id: i64) -> Result<ScheduleRow, ApiError> {
-    sqlx::query_as!(
-        ScheduleRow,
-        "SELECT id, repo_id, name, schedule_type AS \"schedule_type: ScheduleType\", \
-         cron_expression, enabled, canary_enabled, vm_snapshot_enabled, database_backup_enabled, \
-         fs_snapshot AS \"fs_snapshot: FsSnapshotMode\", lvm_snapshot_percent, files_mode AS \
-         \"files_mode: ScheduleFilesMode\", run_host_commands, last_run_at, next_run_at, \
-         exclude_patterns_raw, include_patterns_raw, file_change_patterns_raw, \
-         ignore_global_excludes, keep_hourly, keep_daily, keep_weekly, keep_monthly, keep_yearly, \
-         compact_enabled, rate_limit_kbps, pre_backup_commands AS \"pre_backup_commands: \
-         HookCommands\", post_backup_commands AS \"post_backup_commands: HookCommands\", \
-         hook_timeout_seconds, missed_backup_threshold, catch_up_min_lead_minutes, execution_mode \
-         AS \"execution_mode: ExecutionMode\", on_failure AS \"on_failure: OnFailure\", owner_id, \
-         visibility AS \"visibility: Visibility\", wake_override AS \"wake_override: \
-         ScheduleWakeOverride\", consecutive_failures, auto_disabled_agent_unreachable, \
-         ARRAY[]::TEXT[] AS \"target_hostnames!\", (SELECT COUNT(*) FROM schedule_targets stc \
-         WHERE stc.schedule_id = schedules.id AND stc.catch_up_pending_for IS NOT NULL) + (SELECT \
-         COUNT(*) FROM schedule_repos src WHERE src.schedule_id = schedules.id AND \
-         src.catch_up_pending_for IS NOT NULL) AS \"catch_up_pending_count!\" FROM schedules \
-         WHERE id = $1",
-        id,
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(|e| match e {
-        sqlx::Error::RowNotFound => ApiError::NotFound(format!("schedule {id} not found")),
-        other => ApiError::Database(other),
-    })
+    query_schedule_rows!("SELECT ", " FROM schedules WHERE id = $1", id,)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| match e {
+            sqlx::Error::RowNotFound => ApiError::NotFound(format!("schedule {id} not found")),
+            other => ApiError::Database(other),
+        })
 }
 
 /// Reads a schedule's display name (falling back to `default_name` when unset) and its next

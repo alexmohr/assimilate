@@ -190,6 +190,8 @@ After each successful backup, Assimilate runs `borg prune` using the retention s
 
 Each schedule prunes only its own archives. New archives are named `<hostname>-s<schedule id>-<timestamp>`, and a schedule's prune matches that name alone, so two schedules that back up the same host into one repository (say monthly VM images and daily photos) never delete each other's history.
 
+A prune also matches only names that start with the agent's own hostname (`db-s12-*`, never `*db-s12-*`), so when several agents share a schedule and a repository, one whose hostname ends with another's (`db` and `web-db`) never prunes the other's archives. Glob characters in a hostname (`*`, `?`, `[`, `]`) are matched as themselves.
+
 !!! note "Archives created before this naming"
     Older archives are named `<hostname>-<timestamp>` and do not say which schedule made them. They are pruned separately, using for each bucket the largest value across all of the repository's schedules for that host, so they are never kept for less time than any of those schedules would have kept them. They age out under that policy, and new archives are unaffected.
 
@@ -359,7 +361,9 @@ Pruning is automatic and runs as part of the backup lifecycle:
 3. Pruned archives are removed from the repository.
 4. If `compact_enabled` is set (default: true), `borg compact` runs to reclaim freed space.
 
-Pruning only removes archives whose names match the prefix used by this schedule. Archives created outside Assimilate are not touched.
+Pruning only removes archives whose names start with this agent's hostname and this schedule's id. Archives created outside Assimilate, and archives other agents wrote into the same repository, are not touched.
+
+A verify run checks the newest archive this agent wrote: it lists the archives that start with the agent's hostname and skips those of a host whose name merely continues it (`db-2` for `db`).
 
 An [append-only](append-only.md) repository is not pruned or compacted by the backup: the agent's key cannot delete from it. The server applies every schedule's retention, once per agent, during the repository's maintenance run. A schedule's retention settings table lists where retention runs for each target repository.
 

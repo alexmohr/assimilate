@@ -674,12 +674,9 @@ pub async fn update_role(
         can_upgrade_agent,
         can_view_all_agents,
     )
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| match e {
-        sqlx::Error::RowNotFound => ApiError::NotFound(format!("role {id} not found")),
-        other => ApiError::Database(other),
-    })?;
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| ApiError::NotFound(format!("role {id} not found")))?;
     guard.ensure_an_admin_remains(&mut tx).await?;
     tx.commit().await?;
     Ok(role)

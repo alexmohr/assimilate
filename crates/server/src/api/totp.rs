@@ -36,6 +36,30 @@ const RECOVERY_CODE_BYTES: usize = 8;
 const TOTP_MAX_ATTEMPTS: i64 = 5;
 const TOTP_ATTEMPTS_WINDOW_MINUTES: i32 = 15;
 
+/// Reserves one attempt against the account-level limit above, before the
+/// code or password is checked, so concurrent guesses cannot get past it.
+/// The attempt is stored as a failure; a caller whose check passes drops it
+/// with [`db::discard_totp_attempt`].
+async fn begin_attempt(
+    state: &AppState,
+    user_id: i64,
+    ip: &str,
+    throttled_message: &str,
+) -> Result<db::TotpAttemptId, ApiError> {
+    match db::begin_totp_attempt(
+        &state.pool,
+        user_id,
+        ip,
+        TOTP_MAX_ATTEMPTS,
+        TOTP_ATTEMPTS_WINDOW_MINUTES,
+    )
+    .await?
+    {
+        db::TotpGate::Throttled => Err(ApiError::TooManyRequests(throttled_message.to_owned())),
+        db::TotpGate::Admitted(attempt) => Ok(attempt),
+    }
+}
+
 /// Refuses to start or finish TOTP enrollment in desktop mode. The desktop
 /// app signs in as its built-in admin with only a password; once TOTP is on,
 /// that login stops at the second-factor step and the app can never open
@@ -369,19 +393,10 @@ pub async fn totp_verify(
 ) -> Result<Json<TotpVerifyResponse>, ApiError> {
     ensure_totp_enrollment_allowed(state.deployment_mode)?;
 
-    // Same account-level lockout as totp_disable: a hijacked authenticated
-    // session (stolen cookie, XSS) belonging to a user who started but
-    // hasn't finished enrollment could otherwise brute-force this
-    // guessable 6-digit code with no rate limit at all.
-    let failed_count =
-        db::count_failed_totp_attempts(&state.pool, auth.user_id, TOTP_ATTEMPTS_WINDOW_MINUTES)
-            .await?;
-    if failed_count >= TOTP_MAX_ATTEMPTS {
-        return Err(ApiError::TooManyRequests(
-            "Too many failed attempts. Try again later.".to_string(),
-        ));
-    }
-
+    let ip = state
+        .client_ip_resolver
+        .resolve(peer.ip(), &headers)
+        .to_string();
     let totp_fields = db::get_user_totp_fields(&state.pool, auth.user_id)
         .await?
         .ok_or_else(|| ApiError::BadRequest("TOTP not set up".to_string()))?;
@@ -390,16 +405,24 @@ pub async fn totp_verify(
         return Err(ApiError::BadRequest("TOTP not set up".to_string()));
     };
 
+    // Same account-level lockout as totp_disable: a hijacked authenticated
+    // session (stolen cookie, XSS) belonging to a user who started but
+    // hasn't finished enrollment could otherwise brute-force this
+    // guessable 6-digit code with no rate limit at all.
+    let attempt = begin_attempt(
+        &state,
+        auth.user_id,
+        &ip,
+        "Too many failed attempts. Try again later.",
+    )
+    .await?;
+
     let Some(step) = verify_totp_code(&state, encrypted, &req.code)? else {
-        let ip = state
-            .client_ip_resolver
-            .resolve(peer.ip(), &headers)
-            .to_string();
-        db::insert_totp_attempt(&state.pool, auth.user_id, &ip, false).await?;
         return Err(ApiError::BadRequest(
             "Invalid verification code".to_string(),
         ));
     };
+    db::discard_totp_attempt(&state.pool, attempt).await?;
 
     db::enable_user_totp(&state.pool, auth.user_id, step).await?;
 
@@ -454,14 +477,6 @@ pub async fn totp_verify_login(
     let client_ip = state.client_ip_resolver.resolve(peer.ip(), &headers);
     let ip = client_ip.to_string();
 
-    let failed_count =
-        db::count_failed_totp_attempts(&state.pool, user.id, TOTP_ATTEMPTS_WINDOW_MINUTES).await?;
-    if failed_count >= TOTP_MAX_ATTEMPTS {
-        return Err(ApiError::TooManyRequests(
-            "Too many failed verification attempts. Try again later.".to_string(),
-        ));
-    }
-
     let totp_fields = db::get_user_totp_fields(&state.pool, user.id)
         .await?
         .ok_or_else(|| ApiError::BadRequest("TOTP not set up".to_string()))?;
@@ -475,12 +490,20 @@ pub async fn totp_verify_login(
         return Err(ApiError::BadRequest("TOTP not configured".to_string()));
     };
 
+    let attempt = begin_attempt(
+        &state,
+        user.id,
+        &ip,
+        "Too many failed verification attempts. Try again later.",
+    )
+    .await?;
+
     let Some(step) = verify_totp_code(&state, encrypted, &req.code)? else {
-        db::insert_totp_attempt(&state.pool, user.id, &ip, false).await?;
         return Err(ApiError::Unauthorized(
             "invalid verification code".to_string(),
         ));
     };
+    db::discard_totp_attempt(&state.pool, attempt).await?;
 
     // TOTP replay protection: reject only if this code's time-step is at or
     // before the last one actually consumed - not merely because a prior
@@ -586,14 +609,17 @@ pub(crate) async fn verify_current_password(
     headers: &HeaderMap,
     password: String,
 ) -> Result<(), ApiError> {
-    let failed_count =
-        db::count_failed_totp_attempts(&state.pool, auth.user_id, TOTP_ATTEMPTS_WINDOW_MINUTES)
-            .await?;
-    if failed_count >= TOTP_MAX_ATTEMPTS {
-        return Err(ApiError::TooManyRequests(
-            "Too many failed attempts. Try again later.".to_string(),
-        ));
-    }
+    let ip = state
+        .client_ip_resolver
+        .resolve(peer.ip(), headers)
+        .to_string();
+    let attempt = begin_attempt(
+        state,
+        auth.user_id,
+        &ip,
+        "Too many failed attempts. Try again later.",
+    )
+    .await?;
 
     let hash = db::get_user_password_hash_by_id(&state.pool, auth.user_id).await?;
 
@@ -602,14 +628,9 @@ pub(crate) async fn verify_current_password(
         .map_err(|_| ApiError::BadRequest("incorrect password".to_string()))?;
 
     if !valid {
-        let ip = state
-            .client_ip_resolver
-            .resolve(peer.ip(), headers)
-            .to_string();
-        db::insert_totp_attempt(&state.pool, auth.user_id, &ip, false).await?;
         return Err(ApiError::BadRequest("incorrect password".to_string()));
     }
-    Ok(())
+    db::discard_totp_attempt(&state.pool, attempt).await
 }
 
 #[utoipa::path(
@@ -651,14 +672,13 @@ pub async fn totp_recovery(
     let client_ip = state.client_ip_resolver.resolve(peer.ip(), &headers);
     let ip = client_ip.to_string();
 
-    let failed_count =
-        db::count_failed_totp_attempts(&state.pool, session.user_id, TOTP_ATTEMPTS_WINDOW_MINUTES)
-            .await?;
-    if failed_count >= TOTP_MAX_ATTEMPTS {
-        return Err(ApiError::TooManyRequests(
-            "Too many failed verification attempts. Try again later.".to_string(),
-        ));
-    }
+    let attempt = begin_attempt(
+        &state,
+        session.user_id,
+        &ip,
+        "Too many failed verification attempts. Try again later.",
+    )
+    .await?;
 
     let totp_fields = db::get_user_totp_fields(&state.pool, session.user_id)
         .await?
@@ -666,9 +686,9 @@ pub async fn totp_recovery(
 
     let matched_hash = verify_recovery_code(&req.code, &totp_fields.recovery_codes).await?;
     let Some(matched_hash) = matched_hash else {
-        db::insert_totp_attempt(&state.pool, session.user_id, &ip, false).await?;
         return Err(ApiError::Unauthorized("invalid recovery code".to_string()));
     };
+    db::discard_totp_attempt(&state.pool, attempt).await?;
 
     // Consume the matched code atomically (remove-if-present in one
     // statement) so a second request racing the same code can't also

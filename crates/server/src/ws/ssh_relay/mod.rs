@@ -14,6 +14,7 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
     time,
 };
+use tokio_util::sync::CancellationToken;
 
 use self::{
     agent_protocol::{
@@ -76,8 +77,16 @@ async fn handle_ssh_relay(
             }
         };
 
+    // Taken before the token is checked: a token rotated while it is being
+    // checked must not open a relay.
+    let since = state.registry.revocation_epoch().await;
     let Some(authenticated) = verify_agent_token(&state.pool, &hostname, &token).await else {
         tracing::warn!(hostname = %hostname, "ssh relay: authentication failed");
+        let _ = sink.send(Message::Close(None)).await;
+        return;
+    };
+    let Ok(revoked) = state.registry.session_token(authenticated.id, since).await else {
+        tracing::warn!(hostname = %hostname, "ssh relay: agent token revoked while being checked");
         let _ = sink.send(Message::Close(None)).await;
         return;
     };
@@ -108,7 +117,20 @@ async fn handle_ssh_relay(
             return;
         }
     };
-    relay(sink, stream, agent, Session::new(scope), &hostname, &state).await;
+    let ends = RelayEnds {
+        shutdown: &state.shutdown_token,
+        revoked: &revoked,
+    };
+    relay(sink, stream, agent, Session::new(scope), &hostname, ends).await;
+}
+
+/// What, besides either side closing it, ends a relay.
+#[derive(Clone, Copy)]
+struct RelayEnds<'a> {
+    /// The server shutting down.
+    shutdown: &'a CancellationToken,
+    /// The agent's token being regenerated, or the agent deleted.
+    revoked: &'a CancellationToken,
 }
 
 /// Why a relay ended early.
@@ -137,7 +159,7 @@ async fn relay<S, Si, St, E>(
     agent: S,
     mut session: Session,
     hostname: &str,
-    state: &AppState,
+    ends: RelayEnds<'_>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
     Si: Sink<Message> + Unpin,
@@ -154,8 +176,11 @@ async fn relay<S, Si, St, E>(
                 tracing::warn!(hostname = %hostname, error = %e, "ssh relay ended");
             }
         }
-        () = state.shutdown_token.cancelled() => {
+        () = ends.shutdown.cancelled() => {
             tracing::debug!(hostname = %hostname, "shutdown signal received, closing relay");
+        }
+        () = ends.revoked.cancelled() => {
+            tracing::info!(hostname = %hostname, "agent token revoked, closing relay");
         }
     }
     // Dropping the agent connection on return closes it.
@@ -332,7 +357,6 @@ mod tests {
     use sqlx::PgPool;
     use tokio::net::{UnixListener, UnixStream};
     use tokio_tungstenite::tungstenite::Message as WsMessage;
-    use tokio_util::sync::CancellationToken;
 
     use super::{
         agent_protocol::tests::message,
@@ -358,29 +382,27 @@ mod tests {
     /// against the SSH agent at `agent`, and returns a client already
     /// authenticated to it.
     async fn connect(pool: PgPool, hostname: &'static str, agent: Option<String>) -> Client {
-        connect_with_shutdown(pool, hostname, agent).await.0
+        connect_with_state(pool, hostname, agent).await.0
     }
 
-    /// As [`connect`], also returning the server's shutdown token.
-    async fn connect_with_shutdown(
+    /// As [`connect`], also returning the server's state.
+    async fn connect_with_state(
         pool: PgPool,
         hostname: &'static str,
         agent: Option<String>,
-    ) -> (Client, CancellationToken) {
+    ) -> (Client, AppState) {
         authenticate(open(pool, hostname, agent).await).await
     }
 
     /// Runs the handshake on an opened connection and sends the token.
-    async fn authenticate(
-        (ws, shutdown): (Socket, CancellationToken),
-    ) -> (Client, CancellationToken) {
+    async fn authenticate((ws, state): (Socket, AppState)) -> (Client, AppState) {
         let mut client = encrypt(ws).await;
         client
             .sink
             .send(WsMessage::Text(TOKEN.into()))
             .await
             .expect("send token");
-        (client, shutdown)
+        (client, state)
     }
 
     /// Runs the agent's side of the handshake on `ws`.
@@ -459,7 +481,7 @@ mod tests {
         pool: PgPool,
         hostname: &'static str,
         agent: Option<String>,
-    ) -> (Socket, CancellationToken) {
+    ) -> (Socket, AppState) {
         open_with_repo_hosts(pool, hostname, agent, &[]).await
     }
 
@@ -470,7 +492,7 @@ mod tests {
         hostname: &'static str,
         agent: Option<String>,
         repo_hosts: &[(&HostKey, &str)],
-    ) -> (Socket, CancellationToken) {
+    ) -> (Socket, AppState) {
         let hash = bcrypt::hash(TOKEN, 4).expect("hash token");
         let agent_row = crate::db::insert_agent(&pool, hostname, None, &hash, None, None)
             .await
@@ -480,7 +502,6 @@ mod tests {
             add_repo_host(&pool, agent_row.id, &repo_name, host_key, ssh_user).await;
         }
         let state = crate::test_support::build_test_state(pool, b"ssh-relay-test-secret-key");
-        let shutdown = state.shutdown_token.clone();
         let app = axum::Router::new()
             .route(
                 "/ws/ssh-agent/{hostname}",
@@ -495,14 +516,14 @@ mod tests {
                     },
                 ),
             )
-            .with_state(state);
+            .with_state(state.clone());
         let addr = crate::test_support::serve_on_loopback(app).await;
 
         let (ws, _) =
             tokio_tungstenite::connect_async(format!("ws://{addr}/ws/ssh-agent/{hostname}"))
                 .await
                 .expect("connect");
-        (ws, shutdown)
+        (ws, state)
     }
 
     /// A fake SSH agent listening on a Unix socket in `dir`, and its path.
@@ -510,6 +531,58 @@ mod tests {
         let path = dir.path().join("agent.sock");
         let listener = UnixListener::bind(&path).expect("bind agent");
         (listener, path.to_str().expect("utf-8 path").to_owned())
+    }
+
+    /// A fake SSH agent in `dir` that answers one key listing with no keys,
+    /// then takes whatever else it is sent until the relay closes it: its
+    /// path, and everything it received.
+    fn agent_answering_one_listing(
+        dir: &tempfile::TempDir,
+    ) -> (String, tokio::task::JoinHandle<Vec<u8>>) {
+        let (listener, path) = fake_agent(dir);
+        let agent = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let mut request = vec![0; list_keys().len()];
+            stream.read_exact(&mut request).await.expect("read");
+            stream.write_all(&no_keys()).await.expect("write");
+            let mut rest = Vec::new();
+            stream.read_to_end(&mut rest).await.expect("read rest");
+            [request, rest].concat()
+        });
+        (path, agent)
+    }
+
+    /// A fake SSH agent in `dir` that answers nothing: its path, and
+    /// everything it received before the relay closed it.
+    fn recording_agent(dir: &tempfile::TempDir) -> (String, tokio::task::JoinHandle<Vec<u8>>) {
+        let (listener, path) = fake_agent(dir);
+        let agent = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let mut received = Vec::new();
+            stream.read_to_end(&mut received).await.expect("read");
+            received
+        });
+        (path, agent)
+    }
+
+    /// As [`connect_with_state`], against a fake SSH agent in `dir` the
+    /// relay has connected to by the time this returns. The handle reports
+    /// whether the relay then closed that connection.
+    async fn connect_to_watched_agent(
+        pool: PgPool,
+        hostname: &'static str,
+        dir: &tempfile::TempDir,
+    ) -> (Client, AppState, tokio::task::JoinHandle<bool>) {
+        let (listener, path) = fake_agent(dir);
+        let (connected, accepted) = tokio::sync::oneshot::channel();
+        let agent = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            connected.send(()).expect("test waits");
+            reaches_eof(&mut stream).await
+        });
+        let (ws, state) = connect_with_state(pool, hostname, Some(path)).await;
+        accepted.await.expect("agent connected");
+        (ws, state, agent)
     }
 
     /// Reads binary frames from `ws` until `len` bytes have arrived.
@@ -610,16 +683,7 @@ mod tests {
     #[sqlx::test(migrations = "./migrations")]
     async fn requests_that_change_the_ssh_agent_never_reach_it(pool: PgPool) {
         let dir = tempfile::tempdir().expect("tempdir");
-        let (listener, path) = fake_agent(&dir);
-        let agent = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
-            let mut request = vec![0; list_keys().len()];
-            stream.read_exact(&mut request).await.expect("read");
-            stream.write_all(&no_keys()).await.expect("write");
-            let mut rest = Vec::new();
-            stream.read_to_end(&mut rest).await.expect("read rest");
-            [request, rest].concat()
-        });
+        let (path, agent) = agent_answering_one_listing(&dir);
 
         let mut ws = connect(pool, "relay-refuse-host", Some(path)).await;
         let lock = message(22, b"\0\0\0\x08password");
@@ -646,16 +710,7 @@ mod tests {
     #[sqlx::test(migrations = "./migrations")]
     async fn extensions_the_relay_does_not_accept_never_reach_the_ssh_agent(pool: PgPool) {
         let dir = tempfile::tempdir().expect("tempdir");
-        let (listener, path) = fake_agent(&dir);
-        let agent = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
-            let mut request = vec![0; list_keys().len()];
-            stream.read_exact(&mut request).await.expect("read");
-            stream.write_all(&no_keys()).await.expect("write");
-            let mut rest = Vec::new();
-            stream.read_to_end(&mut rest).await.expect("read rest");
-            [request, rest].concat()
-        });
+        let (path, agent) = agent_answering_one_listing(&dir);
 
         let mut ws = connect(pool, "relay-extension-host", Some(path)).await;
         // A name said to be 255 bytes long with none of them sent.
@@ -695,7 +750,7 @@ mod tests {
             .execute(&pool)
             .await
             .expect("hide the repository hosts");
-        let (mut ws, _shutdown) = authenticate(opened).await;
+        let (mut ws, _state) = authenticate(opened).await;
 
         assert!(closes_without_data(&mut ws).await);
         let accepted = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
@@ -737,13 +792,7 @@ mod tests {
     #[sqlx::test(migrations = "./migrations")]
     async fn an_oversized_request_ends_the_relay(pool: PgPool) {
         let dir = tempfile::tempdir().expect("tempdir");
-        let (listener, path) = fake_agent(&dir);
-        let agent = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
-            let mut received = Vec::new();
-            stream.read_to_end(&mut received).await.expect("read");
-            received
-        });
+        let (path, agent) = recording_agent(&dir);
 
         let mut ws = connect(pool, "relay-oversized-host", Some(path)).await;
         let len = u32::try_from(agent_protocol::MAX_MESSAGE_LEN + 1).expect("length");
@@ -761,7 +810,7 @@ mod tests {
     async fn a_plain_text_token_is_refused(pool: PgPool) {
         let dir = tempfile::tempdir().expect("tempdir");
         let (listener, path) = fake_agent(&dir);
-        let (mut ws, _shutdown) = open(pool, "relay-plain-host", Some(path)).await;
+        let (mut ws, _state) = open(pool, "relay-plain-host", Some(path)).await;
         ws.send(WsMessage::Text(TOKEN.into()))
             .await
             .expect("send token");
@@ -789,12 +838,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let (listener, path) = fake_agent(&dir);
 
-        let (ws, _shutdown) = open(pool.clone(), "relay-closed-host", Some(path.clone())).await;
+        let (ws, _state) = open(pool.clone(), "relay-closed-host", Some(path.clone())).await;
         let mut closed = encrypt(ws).await;
         closed.sink.close().await.expect("close");
         assert!(closes_without_data(&mut closed).await);
 
-        let (ws, _shutdown) = open(pool.clone(), "relay-wrong-host", Some(path.clone())).await;
+        let (ws, _state) = open(pool.clone(), "relay-wrong-host", Some(path.clone())).await;
         let mut wrong = encrypt(ws).await;
         wrong
             .sink
@@ -803,7 +852,7 @@ mod tests {
             .expect("send token");
         assert!(closes_without_data(&mut wrong).await);
 
-        let (ws, _shutdown) = open(pool, "relay-silent-host", Some(path)).await;
+        let (ws, _state) = open(pool, "relay-silent-host", Some(path)).await;
         let mut silent = encrypt(ws).await;
         assert!(closes_without_data(&mut silent).await);
 
@@ -970,13 +1019,7 @@ mod tests {
     #[sqlx::test(migrations = "./migrations")]
     async fn a_repository_host_without_a_pinned_key_is_never_signed_for(pool: PgPool) {
         let dir = tempfile::tempdir().expect("tempdir");
-        let (listener, path) = fake_agent(&dir);
-        let agent = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
-            let mut received = Vec::new();
-            stream.read_to_end(&mut received).await.expect("read");
-            received
-        });
+        let (path, agent) = recording_agent(&dir);
         let host = HostKey::generate();
         let opened = open_with_repo_hosts(
             pool.clone(),
@@ -991,7 +1034,7 @@ mod tests {
             .execute(&pool)
             .await
             .expect("unpin");
-        let (mut ws, _shutdown) = authenticate(opened).await;
+        let (mut ws, _state) = authenticate(opened).await;
 
         send(&mut ws, &session_bind(&host, b"session", false)).await;
         let refused_bind = receive(&mut ws, FAILURE_REPLY.len()).await;
@@ -1040,20 +1083,52 @@ mod tests {
     #[sqlx::test(migrations = "./migrations")]
     async fn shutting_down_ends_the_relay(pool: PgPool) {
         let dir = tempfile::tempdir().expect("tempdir");
-        let (listener, path) = fake_agent(&dir);
-        let (connected, accepted) = tokio::sync::oneshot::channel();
-        let agent = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
-            connected.send(()).expect("test waits");
-            reaches_eof(&mut stream).await
-        });
-
-        let (mut ws, shutdown) =
-            connect_with_shutdown(pool, "relay-shutdown-host", Some(path)).await;
-        accepted.await.expect("agent connected");
-        shutdown.cancel();
+        let (mut ws, state, agent) =
+            connect_to_watched_agent(pool, "relay-shutdown-host", &dir).await;
+        state.shutdown_token.cancel();
 
         assert!(closes_without_data(&mut ws).await);
         assert!(agent.await.expect("agent"));
+    }
+
+    /// The relay's agent, as the registry knows it.
+    async fn agent_id(state: &AppState, hostname: &str) -> i64 {
+        crate::db::get_agent_by_hostname(&state.pool, hostname, None)
+            .await
+            .expect("the agent")
+            .id
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn revoking_the_agent_ends_the_relay(pool: PgPool) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut ws, state, agent) =
+            connect_to_watched_agent(pool, "relay-revoked-host", &dir).await;
+        state
+            .registry
+            .revoke(agent_id(&state, "relay-revoked-host").await)
+            .await;
+
+        assert!(closes_without_data(&mut ws).await);
+        assert!(agent.await.expect("agent"));
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_token_revoked_while_it_is_checked_opens_no_relay(pool: PgPool) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Left listening: a relay that started would stay open.
+        let (_listener, path) = fake_agent(&dir);
+        let opened = open(pool.clone(), "relay-racing-host", Some(path)).await;
+        let agent = agent_id(&opened.1, "relay-racing-host").await;
+        let lock = crate::test_support::lock_agents(&pool).await;
+        let (mut ws, state) = authenticate(opened).await;
+        crate::test_support::wait_for_blocked_query(&pool).await;
+
+        state.registry.revoke(agent).await;
+        lock.commit().await.expect("release the lock");
+
+        assert!(closes_without_data(&mut ws).await);
     }
 }

@@ -4,7 +4,8 @@
 use std::{collections::HashMap, sync::Arc};
 
 use shared::{borg::BorgStatus, protocol::ServerToAgent, snapshot::FsSnapshotKind};
-use tokio::sync::{RwLock, mpsc};
+use tokio::sync::{Mutex, RwLock, mpsc};
+use tokio_util::sync::CancellationToken;
 
 /// A connected agent's outbound channel and capability flags.
 #[derive(Debug)]
@@ -25,6 +26,62 @@ pub struct AgentConnection {
     pub borg: Option<BorgStatus>,
 }
 
+/// A point in the registry's history of revocations, taken before an agent's
+/// token is checked. A session whose agent was revoked after this point was
+/// authenticated with a token that no longer holds, and must not start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RevocationEpoch(u64);
+
+/// The agent's sessions were revoked (its token regenerated, or the agent
+/// deleted) after the token it presented was checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the agent's token was revoked after it was checked")]
+pub struct Revoked;
+
+/// A connection the registry accepted.
+#[derive(Debug)]
+pub struct Registration {
+    /// Whether this replaced an already-registered connection for the same
+    /// agent (a reconnect).
+    pub replaced: bool,
+    /// Cancelled when the agent's sessions are revoked; the connection must
+    /// then close.
+    pub revoked: CancellationToken,
+}
+
+/// Which agents' sessions were revoked, and the means to end the ones still
+/// open.
+#[derive(Debug, Default)]
+struct Revocations {
+    /// Advanced by every revocation.
+    epoch: u64,
+    /// The epoch each agent's sessions were last revoked at.
+    revoked_at: HashMap<i64, u64>,
+    /// Per agent, the token every session it has open is a child of. A
+    /// revocation cancels it, and the agent's next session gets a fresh one.
+    sessions: HashMap<i64, CancellationToken>,
+}
+
+impl Revocations {
+    /// A token cancelled when `agent_id`'s sessions are next revoked, unless
+    /// they already were after `since`.
+    fn session_token(
+        &mut self,
+        agent_id: i64,
+        since: Option<RevocationEpoch>,
+    ) -> Result<CancellationToken, Revoked> {
+        let revoked_since = since.is_some_and(|RevocationEpoch(since)| {
+            self.revoked_at
+                .get(&agent_id)
+                .is_some_and(|&revoked_at| revoked_at > since)
+        });
+        if revoked_since {
+            return Err(Revoked);
+        }
+        Ok(self.sessions.entry(agent_id).or_default().child_token())
+    }
+}
+
 /// Registry of all currently connected agents, keyed by agent ID.
 ///
 /// Keyed by ID rather than hostname because more than one agent can share
@@ -38,6 +95,7 @@ pub struct AgentRegistry {
     /// which lost whatever the old one was running) from a reconnect of the
     /// same process (which carried on).
     last_instances: Arc<RwLock<HashMap<i64, String>>>,
+    revocations: Arc<Mutex<Revocations>>,
 }
 
 impl AgentRegistry {
@@ -47,6 +105,7 @@ impl AgentRegistry {
         Self {
             connections: Arc::new(RwLock::new(HashMap::new())),
             last_instances: Arc::new(RwLock::new(HashMap::new())),
+            revocations: Arc::new(Mutex::new(Revocations::default())),
         }
     }
 
@@ -72,11 +131,100 @@ impl AgentRegistry {
             snapshot_tools: Vec::new(),
             borg: None,
         };
-        self.connections
-            .write()
+        self.insert(agent_id, None, connection)
             .await
-            .insert(agent_id, connection)
-            .is_some()
+            .is_ok_and(|registration| registration.replaced)
+    }
+
+    /// As [`register`](Self::register), for an agent whose token was checked
+    /// after `since`: refused if its sessions were revoked in the meantime,
+    /// so a token rotated while it was being checked opens no session.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Revoked`] if the agent's sessions were revoked after
+    /// `since`.
+    pub async fn register_authenticated(
+        &self,
+        agent_id: i64,
+        since: RevocationEpoch,
+        sender: mpsc::Sender<ServerToAgent>,
+        supports_restart: bool,
+        restart_unavailable_reason: Option<String>,
+        instance_id: Option<String>,
+    ) -> Result<Registration, Revoked> {
+        let connection = AgentConnection {
+            sender,
+            supports_restart,
+            restart_unavailable_reason,
+            instance_id,
+            snapshot_tools: Vec::new(),
+            borg: None,
+        };
+        self.insert(agent_id, Some(since), connection).await
+    }
+
+    async fn insert(
+        &self,
+        agent_id: i64,
+        since: Option<RevocationEpoch>,
+        connection: AgentConnection,
+    ) -> Result<Registration, Revoked> {
+        // Held across the revocation check so a revocation cannot slip in
+        // between it and the insert.
+        let mut connections = self.connections.write().await;
+        let revoked = self
+            .revocations
+            .lock()
+            .await
+            .session_token(agent_id, since)?;
+        let replaced = connections.insert(agent_id, connection).is_some();
+        Ok(Registration { replaced, revoked })
+    }
+
+    /// The current point in the history of revocations. Take it before
+    /// checking an agent's token, and hand it to
+    /// [`register_authenticated`](Self::register_authenticated) or
+    /// [`session_token`](Self::session_token).
+    pub async fn revocation_epoch(&self) -> RevocationEpoch {
+        RevocationEpoch(self.revocations.lock().await.epoch)
+    }
+
+    /// A token cancelled when `agent_id`'s sessions are revoked, for a
+    /// session outside the registry (an SSH agent relay) whose token was
+    /// checked after `since`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Revoked`] if the agent's sessions were revoked after
+    /// `since`.
+    pub async fn session_token(
+        &self,
+        agent_id: i64,
+        since: RevocationEpoch,
+    ) -> Result<CancellationToken, Revoked> {
+        self.revocations
+            .lock()
+            .await
+            .session_token(agent_id, Some(since))
+    }
+
+    /// Ends every session `agent_id` has open, because the token they were
+    /// opened with no longer holds: its connection leaves the registry, and
+    /// it and any SSH agent relay it has open are told to close. A session
+    /// whose token was checked before this call cannot start afterwards.
+    /// Returns whether the agent had a connection registered.
+    pub async fn revoke(&self, agent_id: i64) -> bool {
+        let mut connections = self.connections.write().await;
+        let removed = connections.remove(&agent_id).is_some();
+        let mut revocations = self.revocations.lock().await;
+        revocations.epoch = revocations.epoch.saturating_add(1);
+        let epoch = revocations.epoch;
+        revocations.revoked_at.insert(agent_id, epoch);
+        if let Some(sessions) = revocations.sessions.remove(&agent_id) {
+            sessions.cancel();
+        }
+        removed
     }
 
     /// Records `instance_id` as the agent process `agent_id` now runs as, and
@@ -239,7 +387,67 @@ mod tests {
     use shared::{borg::BorgStatus, protocol::ServerToAgent, snapshot::FsSnapshotKind};
     use tokio::sync::mpsc;
 
-    use super::AgentRegistry;
+    use super::{AgentRegistry, Revoked};
+
+    #[tokio::test]
+    async fn revoking_an_agent_drops_its_connection_and_ends_its_sessions() {
+        let registry = AgentRegistry::new();
+        let since = registry.revocation_epoch().await;
+        let (tx, mut rx) = mpsc::channel(4);
+        let registration = registry
+            .register_authenticated(1, since, tx, false, None, None)
+            .await
+            .expect("not revoked");
+        let relay = registry.session_token(1, since).await.expect("not revoked");
+        let (other_tx, _other_rx) = mpsc::channel(4);
+        let other = registry
+            .register_authenticated(2, since, other_tx, false, None, None)
+            .await
+            .expect("not revoked");
+
+        assert!(registry.revoke(1).await);
+
+        assert!(!registry.is_connected(1).await);
+        assert!(registration.revoked.is_cancelled());
+        assert!(relay.is_cancelled());
+        // Nothing sends to it any more, and the channel's last sender is gone.
+        assert!(registry.send_to(1, ServerToAgent::Ping).await.is_err());
+        assert!(rx.recv().await.is_none());
+        // Another agent's session is untouched.
+        assert!(registry.is_connected(2).await);
+        assert!(!other.revoked.is_cancelled());
+        // An agent with no connection has nothing to drop.
+        assert!(!registry.revoke(1).await);
+    }
+
+    #[tokio::test]
+    async fn a_token_checked_before_a_revocation_opens_no_session() {
+        let registry = AgentRegistry::new();
+        let before = registry.revocation_epoch().await;
+        registry.revoke(1).await;
+        let after = registry.revocation_epoch().await;
+        let (tx, _rx) = mpsc::channel(4);
+
+        let stale = registry
+            .register_authenticated(1, before, tx.clone(), false, None, None)
+            .await;
+
+        assert!(matches!(stale, Err(Revoked)));
+        assert_eq!(
+            registry.session_token(1, before).await.unwrap_err(),
+            Revoked
+        );
+        assert!(!registry.is_connected(1).await);
+        // Another agent was not revoked.
+        assert!(registry.session_token(2, before).await.is_ok());
+        // A token checked since is the agent's new one.
+        let fresh = registry
+            .register_authenticated(1, after, tx, false, None, None)
+            .await
+            .expect("not revoked");
+        assert!(!fresh.revoked.is_cancelled());
+        assert!(registry.session_token(1, after).await.is_ok());
+    }
 
     #[tokio::test]
     async fn record_instance_reports_a_restart_only_for_a_new_process() {

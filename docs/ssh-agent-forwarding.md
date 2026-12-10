@@ -208,6 +208,7 @@ Every agent borrows this key, so whatever it may do on the host, a compromised a
 | `SSH_AUTH_SOCK` not set on server | Relay endpoint closes immediately; agent logs a warning; backup proceeds without forwarding |
 | Server's ssh-agent socket unreachable | Same as above — relay closes, backup falls back to local keys |
 | Token authentication fails | Server closes the WebSocket; agent logs a warning; backup proceeds without forwarding |
+| The agent's token is regenerated, or the agent deleted, while a relay is open | Server closes the WebSocket and logs `agent token revoked, closing relay`; nothing more is signed on it |
 | Agent sends a request other than listing keys, binding the session or signing | Server answers `SSH_AGENT_FAILURE` and keeps relaying; the server's SSH agent never sees the request. A request to change keys logs a warning naming the host; an unknown protocol extension is logged at debug level |
 | `session-bind` names a host that is not one of the agent's repository hosts, or its signature does not verify | Server answers `SSH_AGENT_FAILURE`, logs `ssh relay: refused a session-bind` with the reason, and signs nothing on that connection |
 | Sign request without an accepted `session-bind` (OpenSSH older than 8.9), or for another session, host or user | Server answers `SSH_AGENT_FAILURE` and logs `ssh relay: refused a sign request` with the reason; `ssh` falls back to the agent machine's own keys |

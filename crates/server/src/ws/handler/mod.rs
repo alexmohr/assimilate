@@ -4804,6 +4804,73 @@ exit 0
         assert!(!state.registry.is_connected(agent.id).await);
     }
 
+    /// Regenerating an agent's token or deleting the agent ends the session
+    /// it has open: the connection leaves the registry, the agent is told
+    /// why, and the UI learns it is gone.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn revoking_an_agent_ends_its_session(pool: PgPool) {
+        let agent = socket_agent(&pool, "revoked-host").await;
+        let state = build_test_state(pool);
+        let mut ui = state.ui_broadcast.subscribe();
+        let (sink, sent) = recording_sink();
+        let session = tokio::spawn(serve_agent(
+            sink,
+            frames_then_open(vec![hello_frame("revoked-host", SOCKET_TOKEN)]),
+            state.clone(),
+        ));
+        wait_for_agent_connected(&mut ui)
+            .await
+            .expect("the agent connects");
+
+        assert!(state.registry.revoke(agent.id).await);
+        assert!(!state.registry.is_connected(agent.id).await);
+
+        timeout(Duration::from_secs(10), session)
+            .await
+            .expect("the session ends")
+            .expect("the session does not panic");
+        assert_eq!(
+            close_reason(&sent).as_deref(),
+            Some(connection::REVOKED_REASON)
+        );
+        assert!(
+            drain_ui(&mut ui)
+                .iter()
+                .any(|e| matches!(e, ServerToUi::AgentDisconnected { .. }))
+        );
+    }
+
+    /// A session whose token was being checked when it was revoked does not
+    /// start, though the token matched when it was read.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_token_revoked_while_it_is_checked_opens_no_session(pool: PgPool) {
+        let agent = socket_agent(&pool, "racing-host").await;
+        let state = build_test_state(pool.clone());
+        let lock = crate::test_support::lock_agents(&pool).await;
+        let (sink, sent) = recording_sink();
+        let session = tokio::spawn(serve_agent(
+            sink,
+            frames_then_open(vec![hello_frame("racing-host", SOCKET_TOKEN)]),
+            state.clone(),
+        ));
+        crate::test_support::wait_for_blocked_query(&pool).await;
+
+        state.registry.revoke(agent.id).await;
+        lock.commit().await.expect("release the lock");
+
+        timeout(Duration::from_secs(10), session)
+            .await
+            .expect("the session ends")
+            .expect("the session does not panic");
+        assert!(!state.registry.is_connected(agent.id).await);
+        assert_eq!(
+            close_reason(&sent).as_deref(),
+            Some(connection::REVOKED_REASON)
+        );
+    }
+
     /// Waits until the next `AgentConnected` reaches the UI broadcast.
     async fn wait_for_agent_connected(
         ui: &mut tokio::sync::broadcast::Receiver<ServerToUi>,

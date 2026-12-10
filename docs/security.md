@@ -77,6 +77,8 @@ Each agent registered in Assimilate has a unique agent token.
 
 Agent tokens are scoped to a single agent. Revoking an agent removes its token.
 
+Regenerating an agent's token, or deleting the agent, also ends every session the old token opened. The server closes the agent's connection with the reason `agent token revoked` and stops sending it anything, configuration and repository passphrases included. It also closes every SSH agent relay connection the agent has open, so nothing more is signed for it. A connection whose token was still being checked when the token changed is refused as well. So once the token is rotated, a stolen token is of no further use, even to a connection that was already open.
+
 What an agent reports about a backup is checked against its own assignments. A report about a repository none of its schedules back up to is refused and logged as a security event. A report naming a schedule that does not run on that agent and write into that repository is filed as a run without a schedule, so it cannot file results, notifications or catch-ups under another host's schedule. A repository size only the agent reports can make a [quota action](quotas.md#whose-numbers-count) stop that agent's own schedules, never another host's.
 
 A host without a token can [enroll itself](agents.md#install-with-one-command) with a single-use enrollment token. The token carries 32 random bytes, is stored only as a SHA-256 hash, expires after at most 24 hours, and is traded for the agent's own token inside the encrypted agent channel, so only a server holding the key the host pinned receives it. The server answers every refused token the same way.
@@ -331,6 +333,6 @@ When you start Assimilate for the first time:
 4. **Enable TOTP/2FA** — enroll two-factor authentication on the **Profile** page for all administrative accounts.
 5. **Configure idle timeout** — set a session idle timeout under **System Settings** to automatically revoke inactive sessions.
 6. **Review user accounts** — create per-user accounts with the least privilege needed. Avoid sharing the admin account.
-7. **Rotate agent tokens** — if an agent token is ever exposed, delete the agent and recreate it to issue a new token.
+7. **Rotate agent tokens** — if an agent token is ever exposed, use **Regenerate token** on the agent's page. The old token stops working at once, and every connection opened with it is closed.
 
 See [Getting Started](getting-started.md) for the full setup walkthrough.

@@ -121,7 +121,7 @@ Agents are keyed by **hostname**. Hostname alone is not always unique — two ho
 | `GET` | `/api/agents` | List all registered agents |
 | `POST` | `/api/agents` | Register a new agent |
 | `GET` / `PUT` / `DELETE` | `/api/agents/{hostname}` | Get, update, or delete an agent |
-| `POST` | `/api/agents/{hostname}/regenerate-token` | Issue a new agent token |
+| `POST` | `/api/agents/{hostname}/regenerate-token` | Issue a new agent token; closes the agent's open connections, which used the old one |
 | `POST` | `/api/agents/{hostname}/restart` | Send a restart command to the agent |
 | `POST` / `GET` / `DELETE` | `/api/agents/{hostname}/deploy` | Start pushing the agent binary and installing a systemd unit over SSH (answers `202` at once), read the deploy's steps and result, or dismiss the result. Needs an admin or **Upgrade Agent**, and an agent the caller can see; any other answers `404` like an agent that does not exist. A caller who is not an admin may only use the SSH host, port and user recorded for the agent (`403` otherwise). The result's `token` is always `null` |
 | `GET` / `POST` | `/api/agents/{hostname}/hostname-patterns` | List or add hostname alias patterns |

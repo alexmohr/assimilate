@@ -451,7 +451,7 @@ To regenerate a token:
 3. Copy the new token immediately.
 
 !!! warning
-    Regenerating a token **immediately invalidates the old one**. The running agent will be disconnected and will fail to reconnect until it is restarted with the new token. Update `BORG_AGENT_TOKEN` in the agent's environment or its token file (`/etc/assimilate-agent.env` for an agent installed with **Deploy agent**) before restarting.
+    Regenerating a token **immediately invalidates the old one**. The server closes the running agent's connection, and any SSH agent relay connection it has open, with the reason `agent token revoked`. The agent will fail to reconnect until it is restarted with the new token. Update `BORG_AGENT_TOKEN` in the agent's environment or its token file (`/etc/assimilate-agent.env` for an agent installed with **Deploy agent**) before restarting.
 
 SSH deploy automatically gives the agent a new token as part of the deployment process, and retires the old one once the restarted agent connects with the new one. The [desktop app](desktop.md) doesn't offer **Regenerate token**: it issues its own agent a fresh token every time it starts.
 
@@ -653,6 +653,7 @@ Tags let you organize agents for filtering on the Agents list page.
 
 - The agent record and its token hash
 - Any SSH reverse tunnel configured for this agent (the tunnel is stopped immediately)
+- The agent's live sessions: its connection and any SSH agent relay connection it has open are closed at once, with the reason `agent token revoked`
 
 **What is retained:**
 

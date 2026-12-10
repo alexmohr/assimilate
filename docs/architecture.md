@@ -139,7 +139,7 @@ Assimilate uses multiple layers of authentication and encryption. See [Security]
 | Brute-force protection | Failed login attempts are tracked in `login_attempts`; accounts are locked after repeated failures |
 | RBAC | Role-based access control with groups, roles, and per-repo permissions |
 
-Agent tokens are validated on every `Hello` message, which arrives only inside the encrypted channel. Passphrases are decrypted in memory only when needed and are never logged or transmitted in plaintext.
+Agent tokens are validated on every `Hello` message, which arrives only inside the encrypted channel. Regenerating an agent's token or deleting the agent closes the connections the old token opened, the agent's main connection and its SSH agent relays both. Passphrases are decrypted in memory only when needed and are never logged or transmitted in plaintext.
 
 For configuration details see [Configuration](configuration.md).
 

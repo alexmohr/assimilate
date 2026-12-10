@@ -130,6 +130,65 @@ async fn verify_dry_runs_an_extract_of_the_newest_archive() {
 }
 
 #[tokio::test]
+async fn verify_lists_only_names_that_start_with_this_hosts_name() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let log_path = log.path().to_string_lossy().into_owned();
+
+    engine(&[("MOCK_BORG_LOG", &log_path)])
+        .run_verify(&test_target())
+        .await
+        .unwrap();
+
+    let calls = std::fs::read_to_string(log.path()).unwrap();
+    assert!(
+        calls.contains("list --lock-wait 600 --short --sort-by timestamp -a test-host-*"),
+        "{calls}"
+    );
+}
+
+#[tokio::test]
+async fn verify_picks_the_newest_of_this_hosts_own_archives() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let log_path = log.path().to_string_lossy().into_owned();
+    // `test-host-*` also lists `test-host-2`'s archives; the newest of them
+    // is not this host's to verify.
+    let listing = [
+        "test-host-2026-01-01T00:00:00",
+        "test-host-s3-2026-01-02T00:00:00",
+        "test-host-2-s3-2026-01-03T00:00:00",
+        "test-host-2-2026-01-04T00:00:00",
+    ]
+    .join("\n");
+
+    engine(&[
+        ("MOCK_BORG_LOG", &log_path),
+        ("MOCK_BORG_LIST_SHORT", &listing),
+    ])
+    .run_verify(&test_target())
+    .await
+    .unwrap();
+
+    let calls = std::fs::read_to_string(log.path()).unwrap();
+    assert!(
+        calls.contains("-- ::test-host-s3-2026-01-02T00:00:00"),
+        "{calls}"
+    );
+}
+
+#[tokio::test]
+async fn verify_fails_when_only_other_hosts_archives_are_listed() {
+    let message = borg_failure(
+        engine(&[(
+            "MOCK_BORG_LIST_SHORT",
+            "test-host-2-2026-01-04T00:00:00\nweb-test-host-2026-01-04T00:00:00",
+        )])
+        .run_verify(&test_target())
+        .await,
+    );
+    assert_eq!(message, "no archives found for verification");
+}
+
+#[tokio::test]
 async fn verify_fails_when_the_archives_cannot_be_listed() {
     let message = borg_failure(ending("list", "2").run_verify(&test_target()).await);
     assert!(

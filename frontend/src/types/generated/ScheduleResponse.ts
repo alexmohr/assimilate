@@ -39,25 +39,6 @@ export type ScheduleResponse = {
    */
   canary_enabled: boolean;
   /**
-   * Whether this schedule stages the virtual machines each host includes
-   * before backing up.
-   */
-  vm_snapshot_enabled: boolean;
-  /**
-   * Whether this schedule dumps the database sources each host includes
-   * into its archive.
-   */
-  database_backup_enabled: boolean;
-  /**
-   * Whether this schedule's backups read from filesystem snapshots of
-   * their sources.
-   */
-  fs_snapshot: FsSnapshotMode;
-  /**
-   * Size of an LVM snapshot, in percent of the volume it snapshots.
-   */
-  lvm_snapshot_percent: number;
-  /**
    * Where this schedule's files come from: each host's own file set, the
    * schedule's own set instead, or no files at all.
    */
@@ -87,46 +68,6 @@ export type ScheduleResponse = {
    * Raw file change detection patterns.
    */
   file_change_patterns_raw: string;
-  /**
-   * Whether global exclude patterns are ignored.
-   */
-  ignore_global_excludes: boolean;
-  /**
-   * Number of hourly backups to retain.
-   */
-  keep_hourly: number;
-  /**
-   * Number of daily backups to retain.
-   */
-  keep_daily: number;
-  /**
-   * Number of weekly backups to retain.
-   */
-  keep_weekly: number;
-  /**
-   * Number of monthly backups to retain.
-   */
-  keep_monthly: number;
-  /**
-   * Number of yearly backups to retain.
-   */
-  keep_yearly: number;
-  /**
-   * Whether automatic compaction is enabled.
-   */
-  compact_enabled: boolean;
-  /**
-   * Rate limit in kilobytes per second.
-   */
-  rate_limit_kbps: number | null;
-  /**
-   * Commands to run before the backup.
-   */
-  pre_backup_commands: Array<HookCommand>;
-  /**
-   * Commands to run after the backup.
-   */
-  post_backup_commands: Array<HookCommand>;
   /**
    * Timeout in seconds applied to each pre/post-backup hook command.
    */
@@ -188,4 +129,63 @@ export type ScheduleResponse = {
    * enforcement. Only ever true while `enabled` is false.
    */
   auto_disabled_agent_unreachable: boolean;
+  /**
+   * Whether this schedule stages the virtual machines each host includes
+   * before backing up.
+   */
+  vm_snapshot_enabled: boolean;
+  /**
+   * Whether this schedule dumps the database sources each host includes
+   * into its archive.
+   */
+  database_backup_enabled: boolean;
+  /**
+   * Whether this schedule's backups read from filesystem snapshots of
+   * their sources.
+   */
+  fs_snapshot: FsSnapshotMode;
+  /**
+   * Size of an LVM snapshot, in percent of the volume it snapshots.
+   */
+  lvm_snapshot_percent: number;
+  /**
+   * Whether global exclude patterns are ignored.
+   */
+  ignore_global_excludes: boolean;
+  /**
+   * Number of hourly backups to retain.
+   */
+  keep_hourly: number;
+  /**
+   * Number of daily backups to retain.
+   */
+  keep_daily: number;
+  /**
+   * Number of weekly backups to retain.
+   */
+  keep_weekly: number;
+  /**
+   * Number of monthly backups to retain.
+   */
+  keep_monthly: number;
+  /**
+   * Number of yearly backups to retain.
+   */
+  keep_yearly: number;
+  /**
+   * Whether automatic compaction is enabled.
+   */
+  compact_enabled: boolean;
+  /**
+   * Rate limit in kilobytes per second.
+   */
+  rate_limit_kbps: number | null;
+  /**
+   * Commands to run before the backup.
+   */
+  pre_backup_commands: Array<HookCommand>;
+  /**
+   * Commands to run after the backup.
+   */
+  post_backup_commands: Array<HookCommand>;
 };

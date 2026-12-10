@@ -24,12 +24,14 @@ Once a host quota exists, admins can also see it visualized on the [Repositories
 5. Choose the **action** for each threshold — the same three actions available for repository quotas.
 6. Toggle **Enabled** and click **Save**.
 
+The thresholds follow the same rules as a [repository quota's](quotas.md#quota-options): neither can be negative, and the warning threshold can't be higher than the critical one.
+
 ## Actions
 
 | Action | Behaviour |
 |--------|-----------|
 | `notify_only` | Send a notification; all schedules keep running normally |
-| `block_backups` | Disable every schedule for every repository on this host, in addition to notifying |
+| `block_backups` | Disable every schedule that writes to any repository on this host, whether as its primary target or as a further copy, in addition to notifying |
 | `disable_schedule` | Disable only the schedule whose backup triggered the breach, in addition to notifying |
 
 As with repository quotas, disabling a schedule immediately pushes an updated configuration to its assigned agents, and a disabled schedule can be re-enabled from the [Scheduling](scheduling.md) page.

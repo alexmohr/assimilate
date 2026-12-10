@@ -27,6 +27,7 @@ pub(super) async fn handle_backup_log(
     }
     state.ui_broadcast.send(ServerToUi::BackupLog {
         hostname: hostname.to_owned(),
+        agent_id,
         schedule_id,
         repo_id: repo_id.0,
         line,

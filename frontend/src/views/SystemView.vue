@@ -78,20 +78,38 @@ type RetentionKey =
   | 'archive_index_retention_days'
 
 /**
+ * The server's limit on every retention row, `RetentionDays::MAX_DAYS` in
+ * `crates/server/src/settings.rs`: a hundred years.
+ */
+const RETENTION_MAX_DAYS = 36500
+
+/**
  * The rows of the Keep for table, each a retention setting in days. The old
  * catch-all `retention_days` is not among them: the server falls back to it
  * only for a setting that was never saved, and saving this form saves every
  * one of them, so it would be a box that changes nothing. The form still
  * sends the value it loaded, which the server requires.
  */
-const RETENTION_ROWS: readonly { key: RetentionKey; label: string; hint: string }[] = [
-  { key: 'report_retention_days', label: 'Reports', hint: 'Successful and archived reports.' },
+const RETENTION_ROWS: readonly {
+  key: RetentionKey
+  label: string
+  hint: string
+}[] = [
+  {
+    key: 'report_retention_days',
+    label: 'Reports',
+    hint: 'Successful and archived reports.',
+  },
   {
     key: 'failed_report_retention_days',
     label: 'Failed reports',
     hint: 'Failed reports, and reports without an archive.',
   },
-  { key: 'system_event_retention_days', label: 'System events', hint: 'System events.' },
+  {
+    key: 'system_event_retention_days',
+    label: 'System events',
+    hint: 'System events.',
+  },
   {
     key: 'notification_delivery_retention_days',
     label: 'Notification deliveries',
@@ -550,6 +568,7 @@ const section = ref<SystemSection>('version')
                           v-model.number="settingsForm[row.key]"
                           type="number"
                           min="0"
+                          :max="RETENTION_MAX_DAYS"
                           step="1"
                           class="input retention-input"
                         />
@@ -559,7 +578,9 @@ const section = ref<SystemSection>('version')
                   </tbody>
                 </table>
               </div>
-              <span class="field-hint">0 keeps it forever.</span>
+              <span class="field-hint"
+                >0 keeps it forever. At most {{ RETENTION_MAX_DAYS }} days (100 years).</span
+              >
             </div>
 
             <!-- The two timeouts, laid out like Keep for above them. -->

@@ -29,6 +29,18 @@ export type ActivityEntryResponse = {
    */
   archive_name: string | null;
   /**
+   * Error message, if any.
+   */
+  error_message: string | null;
+  /**
+   * Timestamp of when the started occurred.
+   */
+  started_at: string;
+  /**
+   * Timestamp of when the finished occurred.
+   */
+  finished_at: string;
+  /**
    * Original size of the data before compression.
    */
   original_size: number;
@@ -48,16 +60,4 @@ export type ActivityEntryResponse = {
    * Duration of the operation in seconds.
    */
   duration_secs: number;
-  /**
-   * Error message, if any.
-   */
-  error_message: string | null;
-  /**
-   * Timestamp of when the started occurred.
-   */
-  started_at: string;
-  /**
-   * Timestamp of when the finished occurred.
-   */
-  finished_at: string;
 };

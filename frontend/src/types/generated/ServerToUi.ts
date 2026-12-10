@@ -17,6 +17,11 @@ export type ServerToUi =
        * The hostname of the agent that connected.
        */
       hostname: string;
+      /**
+       * The agent's id. A hostname is unique only per domain, so this,
+       * not the hostname, is what identifies the agent.
+       */
+      agent_id: number;
     };
   }
   | {
@@ -26,6 +31,11 @@ export type ServerToUi =
        * The hostname of the agent that disconnected.
        */
       hostname: string;
+      /**
+       * The agent's id. A hostname is unique only per domain, so this,
+       * not the hostname, is what identifies the agent.
+       */
+      agent_id: number;
     };
   }
   | {
@@ -35,6 +45,11 @@ export type ServerToUi =
        * The hostname of the agent running the backup.
        */
       hostname: string;
+      /**
+       * The agent's id. A hostname is unique only per domain, so this,
+       * not the hostname, is what identifies the agent.
+       */
+      agent_id: number;
       /**
        * The name of the backup target (repository).
        */
@@ -63,6 +78,11 @@ export type ServerToUi =
        */
       hostname: string;
       /**
+       * The agent's id. A hostname is unique only per domain, so this,
+       * not the hostname, is what identifies the agent.
+       */
+      agent_id: number;
+      /**
        * The name of the backup target (repository).
        */
       target_name: string;
@@ -79,6 +99,11 @@ export type ServerToUi =
        * The hostname of the agent the backup was on.
        */
       hostname: string;
+      /**
+       * The agent's id. A hostname is unique only per domain, so this,
+       * not the hostname, is what identifies the agent.
+       */
+      agent_id: number;
       /**
        * The name of the backup target (repository).
        */
@@ -101,6 +126,11 @@ export type ServerToUi =
        */
       hostname: string;
       /**
+       * The agent's id. A hostname is unique only per domain, so this,
+       * not the hostname, is what identifies the agent.
+       */
+      agent_id: number;
+      /**
        * The name of the target that was checked.
        */
       target_name: string;
@@ -121,6 +151,11 @@ export type ServerToUi =
        * The hostname of the agent that ran the verification.
        */
       hostname: string;
+      /**
+       * The agent's id. A hostname is unique only per domain, so this,
+       * not the hostname, is what identifies the agent.
+       */
+      agent_id: number;
       /**
        * The name of the target that was verified.
        */
@@ -143,6 +178,11 @@ export type ServerToUi =
        */
       hostname: string;
       /**
+       * The agent's id. A hostname is unique only per domain, so this,
+       * not the hostname, is what identifies the agent.
+       */
+      agent_id: number;
+      /**
        * The name of the target where the canary resides.
        */
       target_name: string;
@@ -163,6 +203,11 @@ export type ServerToUi =
        * The hostname of the agent whose config was updated.
        */
       hostname: string;
+      /**
+       * The agent's id. A hostname is unique only per domain, so this,
+       * not the hostname, is what identifies the agent.
+       */
+      agent_id: number;
     };
   }
   | { "type": "DataChanged" }
@@ -237,6 +282,11 @@ export type ServerToUi =
        * The hostname of the agent generating the log.
        */
       hostname: string;
+      /**
+       * The agent's id. A hostname is unique only per domain, so this,
+       * not the hostname, is what identifies the agent.
+       */
+      agent_id: number;
       /**
        * The schedule that triggered the backup, if any.
        */

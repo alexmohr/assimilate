@@ -118,6 +118,8 @@ Every deploy, upgrade and redeploy records both entries, a skipped one included,
 | `set_server_quota` | none | the `ssh_host` of the [repository host](server-quotas.md) and the `limits` its quota was set to, as for `set_repo_quota` |
 | `delete_server_quota` | none | the `ssh_host` whose quota was removed |
 
+A quota change refused for its [thresholds](quotas.md#quota-options), such as a negative one, changes nothing and isn't recorded.
+
 ### BorgBase
 
 | Action | Resource | Details |

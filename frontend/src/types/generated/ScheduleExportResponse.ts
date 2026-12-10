@@ -30,25 +30,6 @@ export type ScheduleExportResponse = {
    */
   canary_enabled: boolean;
   /**
-   * Whether this schedule stages the virtual machines each host includes
-   * before backing up.
-   */
-  vm_snapshot_enabled: boolean;
-  /**
-   * Whether this schedule dumps the database sources each host includes
-   * into its archive.
-   */
-  database_backup_enabled: boolean;
-  /**
-   * Whether this schedule's backups read from filesystem snapshots of
-   * their sources.
-   */
-  fs_snapshot: FsSnapshotMode;
-  /**
-   * Size of an LVM snapshot, in percent of the volume it snapshots.
-   */
-  lvm_snapshot_percent: number;
-  /**
    * Where this schedule's files come from. Absent from an export written
    * before schedules had the choice; the import then works it out from
    * whether the schedule set any file field of its own.
@@ -78,6 +59,64 @@ export type ScheduleExportResponse = {
    * Raw file change detection patterns.
    */
   file_change_patterns_raw: string;
+  /**
+   * Timeout in seconds applied to each pre/post-backup hook command.
+   */
+  hook_timeout_seconds: number;
+  /**
+   * How many consecutive missed backups this schedule tolerates before it
+   * is marked failed and auto-disabled.
+   */
+  missed_backup_threshold: number;
+  /**
+   * Whether this schedule wakes the hosts it needs, overriding what those
+   * hosts default to. Defaulted for exports predating the field.
+   */
+  wake_override: string;
+  /**
+   * How much time must be left before the next scheduled run for a catch-up
+   * to still start. An export that still carries the retired
+   * `catch_up_missed_runs` flag imports fine: unknown fields are ignored,
+   * and whether a host is waited for is now set on the host.
+   */
+  catch_up_min_lead_minutes: number;
+  /**
+   * Backup source paths.
+   */
+  backup_sources: Array<string>;
+  /**
+   * Per-target overrides.
+   */
+  targets: Array<ScheduleTargetExportResponse>;
+  /**
+   * Name of the schedule's primary repository. Kept for exports written
+   * before a schedule could have more than one.
+   */
+  repo_name: string | null;
+  /**
+   * Every repository the schedule writes into, in write order. Empty in an
+   * export predating multiple targets, where `repo_name` is the only one.
+   */
+  repo_targets: Array<ScheduleRepoExportResponse>;
+  /**
+   * Whether this schedule stages the virtual machines each host includes
+   * before backing up.
+   */
+  vm_snapshot_enabled: boolean;
+  /**
+   * Whether this schedule dumps the database sources each host includes
+   * into its archive.
+   */
+  database_backup_enabled: boolean;
+  /**
+   * Whether this schedule's backups read from filesystem snapshots of
+   * their sources.
+   */
+  fs_snapshot: FsSnapshotMode;
+  /**
+   * Size of an LVM snapshot, in percent of the volume it snapshots.
+   */
+  lvm_snapshot_percent: number;
   /**
    * Whether global exclude patterns are ignored.
    */
@@ -118,43 +157,4 @@ export type ScheduleExportResponse = {
    * Commands to run after the backup.
    */
   post_backup_commands: Array<HookCommand>;
-  /**
-   * Timeout in seconds applied to each pre/post-backup hook command.
-   */
-  hook_timeout_seconds: number;
-  /**
-   * How many consecutive missed backups this schedule tolerates before it
-   * is marked failed and auto-disabled.
-   */
-  missed_backup_threshold: number;
-  /**
-   * Whether this schedule wakes the hosts it needs, overriding what those
-   * hosts default to. Defaulted for exports predating the field.
-   */
-  wake_override: string;
-  /**
-   * How much time must be left before the next scheduled run for a catch-up
-   * to still start. An export that still carries the retired
-   * `catch_up_missed_runs` flag imports fine: unknown fields are ignored,
-   * and whether a host is waited for is now set on the host.
-   */
-  catch_up_min_lead_minutes: number;
-  /**
-   * Backup source paths.
-   */
-  backup_sources: Array<string>;
-  /**
-   * Per-target overrides.
-   */
-  targets: Array<ScheduleTargetExportResponse>;
-  /**
-   * Name of the schedule's primary repository. Kept for exports written
-   * before a schedule could have more than one.
-   */
-  repo_name: string | null;
-  /**
-   * Every repository the schedule writes into, in write order. Empty in an
-   * export predating multiple targets, where `repo_name` is the only one.
-   */
-  repo_targets: Array<ScheduleRepoExportResponse>;
 };

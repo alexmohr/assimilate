@@ -19,6 +19,11 @@ export type DashboardOperationResponse = {
    */
   hostname: string;
   /**
+   * Identifier of the agent running the operation. A hostname is unique
+   * only per domain, so this is what matches the agent's live events.
+   */
+  agent_id: number;
+  /**
    * Identifier of the associated schedule.
    */
   schedule_id: number;

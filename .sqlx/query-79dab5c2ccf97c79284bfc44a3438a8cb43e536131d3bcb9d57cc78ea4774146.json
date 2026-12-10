@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO system_events (created_at, event_type, message) VALUES (NOW() - INTERVAL '2 days', 'repo_sync', 'old')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "79dab5c2ccf97c79284bfc44a3438a8cb43e536131d3bcb9d57cc78ea4774146"
+}

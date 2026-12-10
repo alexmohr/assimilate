@@ -213,12 +213,12 @@ export async function mockScheduleOnePatch(
 // web-server-01 / server-daily, attributed to the "Colliding daily window"
 // schedule rather than schedule 1 (see seed-demo.sh) - so the real API
 // response this mock builds on can already contain an entry for the same
-// hostname/repo pair, just under a different `schedule_id`. Both
-// DashboardView's `mergeActiveBackups` (keyed by `hostname::repo_name`) and
-// HostsView's active-backup map (keyed by `hostname`+`repo_name`) treat two
+// agent/repo pair, just under a different `schedule_id`. Both
+// DashboardView's `mergeActiveBackups` (keyed by `agent_id::repo_name`) and
+// HostsView's active-backup map (keyed by agent id, then `repo_name`) treat two
 // entries for that pair as two separate active backups, so filtering on
 // `schedule_id !== 1` alone would miss the real entry and leave both it and
-// this synthetic one in the response. Filter by hostname/repo instead, so
+// this synthetic one in the response. Filter by agent/repo instead, so
 // only one entry for this pair ever survives, regardless of which schedule
 // the real seed data currently attributes it to.
 export async function mockRunningBackupOperation(page: Page): Promise<void> {
@@ -227,16 +227,18 @@ export async function mockRunningBackupOperation(page: Page): Promise<void> {
     async (route) => {
       const response = await route.fetch()
       const overview = (await response.json()) as {
-        running_operations: Array<{ hostname: unknown; repo_id: unknown }>
+        running_operations: Array<{ agent_id: unknown; repo_id: unknown }>
       }
+      const agentId = await seededAgentId(page, 'web-server-01')
       overview.running_operations = [
         ...overview.running_operations.filter(
-          (op) => !(op.hostname === 'web-server-01' && op.repo_id === 1),
+          (op) => !(op.agent_id === agentId && op.repo_id === 1),
         ),
         {
           report_id: 999_999,
           status: 'started',
           hostname: 'web-server-01',
+          agent_id: agentId,
           schedule_id: 1,
           schedule_name: 'server-daily',
           repo_id: 1,
@@ -497,6 +499,19 @@ export async function interceptScheduleSave(
  * an order other specs depend on, so a spec that needs one of the later ones
  * asks for it rather than assuming an id.
  */
+/**
+ * The id of the seeded agent reporting `hostname`. Live events and running
+ * operations name an agent by id, since a hostname is unique only per domain;
+ * the demo has a single agent for each hostname this is asked about.
+ */
+export async function seededAgentId(page: Page, hostname: string): Promise<number> {
+  const response = await page.request.get('/api/agents')
+  const agents = (await response.json()) as { id: number; hostname: string }[]
+  const matches = agents.filter((agent) => agent.hostname === hostname)
+  expect(matches, `exactly one seeded agent reports "${hostname}"`).toHaveLength(1)
+  return matches[0].id
+}
+
 /**
  * Looks up the id of a seeded entry by name from a list endpoint such as
  * `/api/repos` or `/api/schedules`, failing the test if no entry has that name.

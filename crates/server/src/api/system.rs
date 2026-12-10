@@ -25,7 +25,7 @@ use crate::{
     cookies::CookieSecurity,
     db,
     error::ApiError,
-    settings::BorgQueryTimeout,
+    settings::{BorgQueryTimeout, RetentionDays},
 };
 
 /// The admin key's `authorized_keys` line, generating the key first if the
@@ -379,7 +379,8 @@ pub async fn get_settings(
 /// Request payload for updating system settings.
 #[derive(Deserialize, utoipa::ToSchema)]
 pub struct UpdateSettingsRequest {
-    /// Number of days to retain backup data.
+    /// Number of days to retain backup data, from 0 to
+    /// [`RetentionDays::MAX_DAYS`] (as are the `*_retention_days` fields).
     pub retention_days: i64,
     /// Number of days to retain backup reports.
     pub report_retention_days: Option<i64>,
@@ -462,12 +463,7 @@ pub async fn update_settings(
     State(state): State<AppState>,
     Json(body): Json<UpdateSettingsRequest>,
 ) -> Result<Json<SettingsResponse>, ApiError> {
-    if body.retention_days < 0 {
-        return Err(ApiError::BadRequest(
-            "retention_days must be non-negative".to_string(),
-        ));
-    }
-
+    let retention_days = RetentionDays::parse("retention_days", body.retention_days)?;
     let retention_fields = [
         ("report_retention_days", body.report_retention_days),
         (
@@ -487,31 +483,15 @@ pub async fn update_settings(
             crate::archive_index::eviction::RETENTION_SETTING,
             body.archive_index_retention_days,
         ),
-    ];
-    for (key, val) in retention_fields {
-        if let Some(v) = val
-            && v < 0
-        {
-            return Err(ApiError::BadRequest(format!("{key} must be non-negative")));
-        }
-    }
+    ]
+    .into_iter()
+    .filter_map(|(key, days)| days.map(|days| RetentionDays::parse(key, days).map(|d| (key, d))))
+    .collect::<Result<Vec<_>, _>>()?;
 
     // Before parsing, so an oversized value is never echoed back in the
     // "invalid timezone" error.
     helpers::validate_opt_max_len(body.timezone.as_deref(), "timezone", MaxLen::Name)?;
     helpers::validate_opt_max_len(body.public_url.as_deref(), "public_url", MaxLen::Url)?;
-
-    // The eviction counts days in a `u32`; a larger value would otherwise be
-    // stored and then silently read back as "keep forever".
-    if let Some(v) = body.archive_index_retention_days
-        && u32::try_from(v).is_err()
-    {
-        return Err(ApiError::BadRequest(format!(
-            "{} must be at most {}",
-            crate::archive_index::eviction::RETENTION_SETTING,
-            u32::MAX
-        )));
-    }
 
     if let Some(ref timezone) = body.timezone
         && !timezone.is_empty()
@@ -541,17 +521,10 @@ pub async fn update_settings(
         .map(parse_public_url)
         .transpose()?;
 
-    db::set_setting(
-        &state.pool,
-        "retention_days",
-        &body.retention_days.to_string(),
-    )
-    .await?;
+    db::set_setting(&state.pool, "retention_days", &retention_days.to_string()).await?;
 
-    for (key, val) in retention_fields {
-        if let Some(v) = val {
-            db::set_setting(&state.pool, key, &v.to_string()).await?;
-        }
+    for (key, days) in retention_fields {
+        db::set_setting(&state.pool, key, &days.to_string()).await?;
     }
 
     // Unlike the retention fields above, an omitted `timezone`/
@@ -805,6 +778,7 @@ mod tests {
             .ui_broadcast
             .set_active_backup(crate::ws::ui_broadcast::ActiveBackupSnapshot {
                 hostname: "reset-host".to_owned(),
+                agent_id: agent.id,
                 target_name: "reset-repo".to_owned(),
                 archive_name: None,
                 schedule_id: None,

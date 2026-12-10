@@ -12569,15 +12569,20 @@ async fn test_archive_index_retention_setting_round_trips() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
-/// A retention that fits an `i64` but not the eviction's `u32` day count is
-/// rejected rather than stored, where it would silently mean "keep forever";
-/// the largest day count that fits is still accepted.
+/// A retention beyond a hundred years is rejected like every other retention
+/// setting's, naming the field, and nothing is stored; the cap itself is
+/// still accepted.
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
-async fn test_archive_index_retention_setting_rejects_values_beyond_u32() {
+async fn test_archive_index_retention_setting_rejects_values_beyond_the_cap() {
     let (pool, mut app) = authed_test_app().await;
 
-    for oversized in [i64::from(u32::MAX) + 1, i64::MAX] {
+    for oversized in [
+        36_501,
+        i64::from(u32::MAX),
+        i64::from(u32::MAX) + 1,
+        i64::MAX,
+    ] {
         let body = json!({ "retention_days": 7, "archive_index_retention_days": oversized });
         let resp = oneshot(
             &mut app,
@@ -12586,12 +12591,10 @@ async fn test_archive_index_retention_setting_rejects_values_beyond_u32() {
         .await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{oversized}");
         let error = body_json(resp).await;
-        assert!(
-            error
-                .get("error")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|message| message.contains("archive_index_retention_days")),
-            "the error names the field: {error}"
+        assert_eq!(
+            error.get("error").and_then(serde_json::Value::as_str),
+            Some("archive_index_retention_days must be at most 36500 days"),
+            "the error names the field and the cap: {error}"
         );
     }
     assert_eq!(
@@ -12602,7 +12605,7 @@ async fn test_archive_index_retention_setting_rejects_values_beyond_u32() {
         "a rejected value is never stored"
     );
 
-    let body = json!({ "retention_days": 7, "archive_index_retention_days": u32::MAX });
+    let body = json!({ "retention_days": 7, "archive_index_retention_days": 36_500 });
     let resp = oneshot(
         &mut app,
         json_request("PUT", "/api/system/settings", Some(body)),
@@ -12614,8 +12617,73 @@ async fn test_archive_index_retention_setting_rejects_values_beyond_u32() {
             .await
             .get("archive_index_retention_days")
             .unwrap(),
-        u32::MAX
+        36_500
     );
+}
+
+/// Every capped retention setting refuses a value beyond a hundred years with
+/// a `400` naming the field, and stores nothing; the cap itself is accepted.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_update_settings_rejects_retention_beyond_the_cap() {
+    let (pool, mut app) = authed_test_app().await;
+    let keys = [
+        "retention_days",
+        "report_retention_days",
+        "failed_report_retention_days",
+        "system_event_retention_days",
+        "notification_delivery_retention_days",
+        "run_event_retention_days",
+    ];
+
+    for key in keys {
+        for oversized in [36_501, 999_999_999_999, i64::MAX] {
+            let mut body = json!({ "retention_days": 7, "report_retention_days": 5 });
+            body.as_object_mut()
+                .unwrap()
+                .insert(key.to_owned(), json!(oversized));
+            let resp = oneshot(
+                &mut app,
+                json_request("PUT", "/api/system/settings", Some(body.clone())),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{body}");
+            let error = body_json(resp).await;
+            assert_eq!(
+                error.get("error").and_then(serde_json::Value::as_str),
+                Some(format!("{key} must be at most 36500 days").as_str()),
+                "{body}"
+            );
+            let stored = futures_util::future::join_all(
+                keys.map(|stored_key| server::db::get_setting(&pool, stored_key)),
+            )
+            .await
+            .into_iter()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>();
+            assert_eq!(
+                stored,
+                [Some("7".to_owned()), None, None, None, None, None],
+                "nothing is stored for {body}"
+            );
+        }
+    }
+
+    let body: serde_json::Map<_, _> = keys
+        .into_iter()
+        .map(|key| (key.to_owned(), json!(36_500)))
+        .collect();
+    let body = serde_json::Value::Object(body);
+    let resp = oneshot(
+        &mut app,
+        json_request("PUT", "/api/system/settings", Some(body)),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let saved = body_json(resp).await;
+    for key in keys {
+        assert_eq!(saved.get(key).unwrap(), 36_500, "{key}");
+    }
 }
 
 /// Browses `archive` at `path` and returns the reported index status and the
@@ -17440,10 +17508,10 @@ esac
         assert!(position("prune") < position("compact"));
         // The schedule prunes the archives it wrote, and archives from before
         // schedule ids are pruned on their own with the most any schedule keeps.
-        let scheduled = format!("-a *ao-ok-host-s{schedule_id}-*");
+        let scheduled = format!("-a ao-ok-host-s{schedule_id}-*");
         for glob in [
             scheduled.as_str(),
-            "-a *ao-ok-host-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*",
+            "-a ao-ok-host-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*",
         ] {
             assert!(
                 calls.iter().any(|c| c.starts_with("prune ")
@@ -19333,4 +19401,64 @@ async fn a_server_quota_is_admin_only_and_each_change_is_audited(pool: sqlx::PgP
             ),
         ]
     );
+}
+
+/// A quota body with the given thresholds and a backup-blocking critical action.
+#[cfg(test)]
+fn quota_body_with(warn_bytes: i64, critical_bytes: i64) -> Value {
+    json!({
+        "warn_bytes": warn_bytes,
+        "critical_bytes": critical_bytes,
+        "warn_action": "notify_only",
+        "critical_action": "block_backups",
+        "enabled": true,
+    })
+}
+
+/// A negative threshold or a warning above the critical threshold is refused
+/// on both the repository and the host quota, and nothing is stored or audited.
+#[sqlx::test(migrations = "./migrations")]
+async fn invalid_quota_thresholds_are_refused(pool: sqlx::PgPool) {
+    let repo_id = insert_test_repo(&pool, "quota-validated-repo").await;
+    create_test_user_and_session(&pool).await;
+    let mut app = build_test_app(pool.clone());
+    let repo_uri = format!("/api/repos/{repo_id}/quota");
+    let host_uri = "/api/server-quotas/nas.local";
+
+    let refusals = [
+        (quota_body_with(-1, 2), "warn_bytes must not be negative"),
+        (
+            quota_body_with(1, -2),
+            "critical_bytes must not be negative",
+        ),
+        (
+            quota_body_with(3, 2),
+            "warn_bytes (3) must not exceed critical_bytes (2)",
+        ),
+    ];
+    for (body, message) in refusals {
+        for uri in [repo_uri.as_str(), host_uri] {
+            let resp = oneshot(&mut app, json_request("PUT", uri, Some(body.clone()))).await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{uri} {body}");
+            let error = body_json(resp).await;
+            assert!(
+                error.to_string().contains(message),
+                "{uri}: {error} should name {message:?}"
+            );
+        }
+    }
+
+    assert!(
+        server::db::quota::get_quota(&pool, repo_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        server::db::server_quota::get_server_quota(&pool, "nas.local")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(quota_audit_entries(&pool).await, Vec::new());
 }

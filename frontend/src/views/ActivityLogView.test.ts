@@ -249,6 +249,19 @@ function mockEmptyData(): void {
   })
 }
 
+/**
+ * Lists the default agents, no backup activity, and the system events
+ * `events` builds (called afresh on every request, like the server would).
+ */
+function mockSystemEventsOnly(events: () => unknown[]): void {
+  mockGet.mockImplementation((url: string) => {
+    if (url === '/agents') return Promise.resolve({ data: AGENTS })
+    if (url === '/stats/activity') return Promise.resolve({ data: [] })
+    if (url === '/stats/system-events') return Promise.resolve({ data: events() })
+    return Promise.resolve({ data: [] })
+  })
+}
+
 async function mountDefault(): Promise<ReturnType<typeof mount>> {
   setupDefaultMocks()
   const wrapper = mountView()
@@ -327,7 +340,7 @@ describe('ActivityLogView', () => {
   describe('page header', () => {
     it('drops the live output of a backup that was stopped instead of completing', async () => {
       const wrapper = await mountDefault()
-      const backup = { hostname: 'web-server-01', target_name: 'server-daily' }
+      const backup = { hostname: 'web-server-01', agent_id: 1, target_name: 'server-daily' }
 
       triggerWsMessage('BackupStarted', backup)
       triggerWsMessage('BackupLog', { ...backup, repo_id: 1, line: 'Creating archive' })
@@ -917,15 +930,9 @@ describe('ActivityLogView', () => {
 
     it('unacknowledges an already acknowledged event', async () => {
       mockDelete.mockResolvedValue({ data: undefined })
-      mockGet.mockImplementation((url: string) => {
-        if (url === '/agents') return Promise.resolve({ data: AGENTS })
-        if (url === '/stats/activity') return Promise.resolve({ data: [] })
-        if (url === '/stats/system-events')
-          return Promise.resolve({
-            data: SYSTEM_EVENTS.map((e) => (e.id === 2 ? { ...e, acknowledged: true } : { ...e })),
-          })
-        return Promise.resolve({ data: [] })
-      })
+      mockSystemEventsOnly(() =>
+        SYSTEM_EVENTS.map((e) => (e.id === 2 ? { ...e, acknowledged: true } : { ...e })),
+      )
       const wrapper = mountView('admin')
       await flushPromises()
       // An acknowledged event only shows up once the filter asks for it.
@@ -945,15 +952,9 @@ describe('ActivityLogView', () => {
 
     it('drops an unacknowledged event from the "only acknowledged" view', async () => {
       mockDelete.mockResolvedValue({ data: undefined })
-      mockGet.mockImplementation((url: string) => {
-        if (url === '/agents') return Promise.resolve({ data: AGENTS })
-        if (url === '/stats/activity') return Promise.resolve({ data: [] })
-        if (url === '/stats/system-events')
-          return Promise.resolve({
-            data: SYSTEM_EVENTS.map((e) => (e.id === 2 ? { ...e, acknowledged: true } : { ...e })),
-          })
-        return Promise.resolve({ data: [] })
-      })
+      mockSystemEventsOnly(() =>
+        SYSTEM_EVENTS.map((e) => (e.id === 2 ? { ...e, acknowledged: true } : { ...e })),
+      )
       const wrapper = mountView('admin')
       await flushPromises()
       await setAcknowledgedFilter(wrapper, 'acknowledged')
@@ -1016,15 +1017,7 @@ describe('ActivityLogView', () => {
     })
 
     it('names the host and the event type on the row, or the server for a global event', async () => {
-      mockGet.mockImplementation((url: string) => {
-        if (url === '/agents') return Promise.resolve({ data: AGENTS })
-        if (url === '/stats/activity') return Promise.resolve({ data: [] })
-        if (url === '/stats/system-events')
-          return Promise.resolve({
-            data: [SYSTEM_EVENTS[1], { ...SYSTEM_EVENTS[0], hostname: null }],
-          })
-        return Promise.resolve({ data: [] })
-      })
+      mockSystemEventsOnly(() => [SYSTEM_EVENTS[1], { ...SYSTEM_EVENTS[0], hostname: null }])
       const wrapper = mountView()
       await flushPromises()
 
@@ -1096,7 +1089,7 @@ describe('ActivityLogView', () => {
   })
 
   describe('live backup output', () => {
-    const run = { hostname: 'web-01', target_name: '/var/www' }
+    const run = { hostname: 'web-01', agent_id: 7, target_name: '/var/www' }
 
     it('shows the lines of a running backup, without progress records, until it ends', async () => {
       const wrapper = await mountDefault()
@@ -1105,12 +1098,13 @@ describe('ActivityLogView', () => {
       // A started run with nothing logged yet has no card.
       expect(wrapper.find('.live-session-card').exists()).toBe(false)
 
-      triggerWsMessage('BackupLog', { hostname: 'web-01', line: 'Creating archive' })
+      triggerWsMessage('BackupLog', { hostname: 'web-01', agent_id: 7, line: 'Creating archive' })
       triggerWsMessage('BackupLog', {
         hostname: 'web-01',
+        agent_id: 7,
         line: JSON.stringify({ type: 'archive_progress', nfiles: 3 }),
       })
-      triggerWsMessage('BackupLog', { hostname: 'web-01', line: 'Done' })
+      triggerWsMessage('BackupLog', { hostname: 'web-01', agent_id: 7, line: 'Done' })
       await flushPromises()
 
       const card = wrapper.get('.live-session-card')
@@ -1125,11 +1119,35 @@ describe('ActivityLogView', () => {
       expect(wrapper.find('.live-session-card').exists()).toBe(false)
     })
 
+    // A hostname is unique only per domain: another agent reporting the same
+    // one has its own live session, and its lines stay out of this one.
+    it('keeps the output of two agents that share a hostname apart', async () => {
+      const wrapper = await mountDefault()
+      const twin = { ...run, agent_id: 8 }
+      triggerWsMessage('BackupStarted', run)
+      triggerWsMessage('BackupStarted', twin)
+      triggerWsMessage('BackupLog', { hostname: 'web-01', agent_id: 8, line: 'Twin line' })
+      await flushPromises()
+
+      const cards = wrapper.findAll('.live-session-card')
+      expect(cards).toHaveLength(1)
+      expect(cards[0].findAll('.live-session-line').map((l) => l.text())).toEqual(['Twin line'])
+
+      triggerWsMessage('BackupCompleted', twin)
+      triggerWsMessage('BackupLog', { hostname: 'web-01', agent_id: 7, line: 'Own line' })
+      await flushPromises()
+
+      const remaining = wrapper.findAll('.live-session-card')
+      expect(remaining).toHaveLength(1)
+      expect(remaining[0].findAll('.live-session-line').map((l) => l.text())).toEqual(['Own line'])
+    })
+
     it('shows what a script printed as text, not as the JSON line that carried it', async () => {
       const wrapper = await mountDefault()
       triggerWsMessage('BackupStarted', run)
       triggerWsMessage('BackupLog', {
         hostname: 'web-01',
+        agent_id: 7,
         line: JSON.stringify({
           type: 'hook_output',
           phase: 'pre_backup',
@@ -1948,24 +1966,18 @@ describe('ActivityLogView', () => {
     ]
 
     it('colors each system event by what it means', async () => {
-      mockGet.mockImplementation((url: string) => {
-        if (url === '/agents') return Promise.resolve({ data: AGENTS })
-        if (url === '/stats/activity') return Promise.resolve({ data: [] })
-        if (url === '/stats/system-events')
-          return Promise.resolve({
-            data: SYSTEM_EVENTS.map((e, i) => ({
-              id: i + 1,
-              created_at: `2026-01-01T0${7 - i}:00:00Z`,
-              event_type: e.type,
-              severity: e.severity,
-              acknowledgeable: e.severity === 'warning' || e.severity === 'failed',
-              acknowledged: false,
-              hostname: null,
-              message: e.label,
-            })),
-          })
-        return Promise.resolve({ data: [] })
-      })
+      mockSystemEventsOnly(() =>
+        SYSTEM_EVENTS.map((e, i) => ({
+          id: i + 1,
+          created_at: `2026-01-01T0${7 - i}:00:00Z`,
+          event_type: e.type,
+          severity: e.severity,
+          acknowledgeable: e.severity === 'warning' || e.severity === 'failed',
+          acknowledged: false,
+          hostname: null,
+          message: e.label,
+        })),
+      )
 
       const wrapper = mountView()
       await flushPromises()
@@ -1985,24 +1997,18 @@ describe('ActivityLogView', () => {
     })
 
     it('shows each expanded system event message in its own tone', async () => {
-      mockGet.mockImplementation((url: string) => {
-        if (url === '/agents') return Promise.resolve({ data: AGENTS })
-        if (url === '/stats/activity') return Promise.resolve({ data: [] })
-        if (url === '/stats/system-events')
-          return Promise.resolve({
-            data: SYSTEM_EVENTS.map((e, i) => ({
-              id: i + 1,
-              created_at: `2026-01-01T0${7 - i}:00:00Z`,
-              event_type: e.type,
-              severity: e.severity,
-              acknowledgeable: false,
-              acknowledged: false,
-              hostname: null,
-              message: `${e.label} message`,
-            })),
-          })
-        return Promise.resolve({ data: [] })
-      })
+      mockSystemEventsOnly(() =>
+        SYSTEM_EVENTS.map((e, i) => ({
+          id: i + 1,
+          created_at: `2026-01-01T0${7 - i}:00:00Z`,
+          event_type: e.type,
+          severity: e.severity,
+          acknowledgeable: false,
+          acknowledged: false,
+          hostname: null,
+          message: `${e.label} message`,
+        })),
+      )
       const wrapper = mountView()
       await flushPromises()
 

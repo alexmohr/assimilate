@@ -4,6 +4,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { flushPromises, type DOMWrapper, type VueWrapper } from '@vue/test-utils'
 import { ref, nextTick, type ComponentPublicInstance } from 'vue'
+import { mockToast, toastSpies } from '../test-utils/sharedMocks'
 import { dismissModal, openModals, renderWithPlugins } from '../test-utils'
 import AgentDetailView from './AgentDetailView.vue'
 import MergeAgentDialog from '../components/MergeAgentDialog.vue'
@@ -54,17 +55,9 @@ vi.mock('../utils/error', () => ({
     fallback ?? 'Unknown error',
 }))
 
-const mockToastSuccess = vi.fn()
-const mockToastError = vi.fn()
-vi.mock('../composables/useToast', () => ({
-  useToast: (): {
-    success: ReturnType<typeof vi.fn>
-    error: ReturnType<typeof vi.fn>
-  } => ({
-    success: mockToastSuccess,
-    error: mockToastError,
-  }),
-}))
+vi.mock('../composables/useToast', () => mockToast())
+const mockToastSuccess = toastSpies.success
+const mockToastError = toastSpies.error
 
 vi.mock('../components/MergeAgentDialog.vue', () => ({
   default: {
@@ -168,6 +161,74 @@ const mockReports = [
   },
 ]
 
+/**
+ * The GETs a render makes that most tests here don't vary: no tags, no
+ * hostname patterns, no reports. `anyReportsUrl` also answers the reports
+ * sub-routes (e.g. the failed count) with the empty page, not `[]`.
+ */
+function emptyAgentGet(url: string, anyReportsUrl = false): Promise<{ data: unknown }> {
+  if (String(url).includes('/tags')) return Promise.resolve({ data: [] })
+  if (String(url).includes('/hostname-patterns')) return Promise.resolve({ data: [] })
+  const isReports = anyReportsUrl
+    ? String(url).includes('/reports')
+    : String(url).endsWith('/reports')
+  if (isReports) return Promise.resolve({ data: { reports: [], total: 0 } })
+  return Promise.resolve({ data: [] })
+}
+
+/** Mocks `/agents` to list `agents`, with every other GET answered by {@link emptyAgentGet}. */
+function mockAgentsList(agents: unknown[], anyReportsUrl = false): void {
+  vi.mocked(apiClient.get).mockImplementation((url: string) =>
+    url === '/agents' ? Promise.resolve({ data: agents }) : emptyAgentGet(url, anyReportsUrl),
+  )
+}
+
+/**
+ * Fires a background refresh (`DataChanged`) whose `/agents` now lists a
+ * second agent, in another domain, sharing `agent`'s hostname.
+ */
+async function refreshIntoAmbiguousHost(agent: unknown): Promise<void> {
+  const otherAgent = { ...mockAgent, id: 2, domain: 'b.example.com' }
+  vi.mocked(apiClient.get).mockImplementation((url: string) =>
+    Promise.resolve({ data: url === '/agents' ? [agent, otherAgent] : [] }),
+  )
+  wsHandlers['DataChanged']?.({})
+  await flushPromises()
+}
+
+/** Opens the header's overflow menu and clicks the item labelled exactly `label`. */
+async function chooseOverflowItem(
+  wrapper: VueWrapper<ComponentPublicInstance>,
+  label: string,
+): Promise<void> {
+  await wrapper.find('.overflow-toggle').trigger('click')
+  await flushPromises()
+  await wrapper
+    .findAll('.overflow-menu-item')
+    .find((i) => i.text().trim() === label)!
+    .trigger('click')
+  await flushPromises()
+}
+
+/** Fires a background refresh (`DataChanged`) after which every GET, `/agents` included, is empty. */
+async function refreshWithoutHost(): Promise<void> {
+  vi.mocked(apiClient.get).mockImplementation(() => Promise.resolve({ data: [] }))
+  wsHandlers['DataChanged']?.({})
+  await flushPromises()
+}
+
+/** Clicks the open dialog's footer button labelled exactly `label`. */
+async function clickFooterButton(
+  wrapper: VueWrapper<ComponentPublicInstance>,
+  label: string,
+): Promise<void> {
+  await wrapper
+    .findAll('.modal-footer button')
+    .find((b) => b.text().trim() === label)!
+    .trigger('click')
+  await flushPromises()
+}
+
 function setupApi(reports = mockReports, repos: unknown[] = [], schedules: unknown[] = []): void {
   vi.mocked(apiClient.get).mockImplementation((url: string) => {
     if (url === '/agents') return Promise.resolve({ data: [mockAgent] })
@@ -179,12 +240,42 @@ function setupApi(reports = mockReports, repos: unknown[] = [], schedules: unkno
       const count = reports.filter((r) => r.status === 'failed').length
       return Promise.resolve({ data: { count } })
     }
-    if (String(url).includes('/tags')) return Promise.resolve({ data: [] })
-    if (String(url).includes('/hostname-patterns')) return Promise.resolve({ data: [] })
-    if (String(url).endsWith('/reports'))
-      return Promise.resolve({ data: { reports: [], total: 0 } })
-    return Promise.resolve({ data: [] })
+    return emptyAgentGet(url)
   })
+}
+
+/**
+ * Mocks the GETs the header needs, with `mockAgent` on 1.0.0 and the server
+ * shipping `agentVersion` - so Upgrade is offered only when they differ.
+ */
+function setupApiWithServerAgentVersion(agentVersion: string): void {
+  vi.mocked(apiClient.get).mockImplementation((url: string) => {
+    if (url === '/agents') return Promise.resolve({ data: [mockAgent] })
+    if (url === '/system/version')
+      return Promise.resolve({ data: { agent_version: agentVersion, server_commit_count: null } })
+    return emptyAgentGet(url)
+  })
+}
+
+/** Renders the view for `test-host` as an admin (plus any extra `user` fields) and lets it settle. */
+async function mountAsAdmin(
+  user: Record<string, unknown> = {},
+): Promise<VueWrapper<ComponentPublicInstance>> {
+  const wrapper = renderWithPlugins(AgentDetailView, {
+    props: { hostname: 'test-host' },
+    storeState: { auth: { user: { role: 'admin', ...user } } },
+  })
+  await flushPromises()
+  return wrapper
+}
+
+/** Clicks the header's Upgrade button, opening `AgentDeployDialog`. */
+async function openUpgradeDialog(wrapper: VueWrapper<ComponentPublicInstance>): Promise<void> {
+  await wrapper
+    .findAll('.detail-actions > button')
+    .find((b) => b.text().includes('Upgrade'))!
+    .trigger('click')
+  await flushPromises()
 }
 
 async function openSchedulesTab(wrapper: VueWrapper<ComponentPublicInstance>): Promise<void> {
@@ -213,11 +304,7 @@ describe('AgentDetailView — live run updates', () => {
   // any user action, not just on the next full page load.
   it('picks up a new report from a DataChanged event without user action', async () => {
     setupApi([mockReports[0]])
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
     expect(wrapper.get('.verdict').text()).toContain('All 1 recent runs were clean.')
 
     setupApi([mockReports[0], { ...mockReports[0], id: 4, finished_at: '2026-06-04T10:00:00Z' }])
@@ -236,11 +323,7 @@ describe('AgentDetailView — backups tab (archives)', () => {
 
   it('renders an archive browser section for each repository, not the run log', async () => {
     setupApi(mockReports, [{ id: 10, name: 'server-daily' }])
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
     await openBackupsArchivesTab(wrapper)
 
     expect(wrapper.text()).toContain('server-daily')
@@ -275,11 +358,7 @@ describe('AgentDetailView — schedules tab', () => {
       },
     ]
     setupApi(mockReports, [{ id: 10, name: 'shared-repo' }], schedules)
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
 
     const agentSchedules = (
       wrapper.vm as unknown as { agentSchedules: Array<{ id: number; name: string }> }
@@ -291,11 +370,7 @@ describe('AgentDetailView — schedules tab', () => {
     schedules: unknown[],
   ): Promise<VueWrapper<ComponentPublicInstance>> {
     setupApi(mockReports, [{ id: 10, name: 'shared-repo' }], schedules)
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
     await openSchedulesTab(wrapper)
     return wrapper
   }
@@ -322,11 +397,7 @@ describe('AgentDetailView — schedules tab', () => {
 
   it('shows empty state when no schedules target the agent', async () => {
     setupApi(mockReports, [{ id: 10, name: 'shared-repo' }], [])
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
     await openSchedulesTab(wrapper)
 
     expect(wrapper.find('.empty-state').exists()).toBe(true)
@@ -390,11 +461,7 @@ describe('AgentDetailView — schedules tab', () => {
       if (url === '/agents/test-host/reports')
         return Promise.resolve({ data: { reports, total: reports.length } })
       if (url === '/stats/health') return Promise.resolve({ data: health })
-      if (String(url).includes('/tags')) return Promise.resolve({ data: [] })
-      if (String(url).includes('/hostname-patterns')) return Promise.resolve({ data: [] })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      return Promise.resolve({ data: [] })
+      return emptyAgentGet(url)
     })
   }
 
@@ -452,11 +519,7 @@ describe('AgentDetailView — schedules tab', () => {
     setupApiWithHealth(overdueSchedule, [
       { ...overdueHealth[0], is_overdue: false, last_status: 'failed' },
     ])
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
     await openSchedulesTab(wrapper)
 
     const failed = wrapper.get('.sched-row[data-schedule-id="1"] .sched-error--failed')
@@ -494,16 +557,14 @@ describe('AgentDetailView — backup progress', () => {
   async function startBackupOnHost(
     archiveName: string | null = null,
     eventHostname: string = 'test-host',
+    eventAgentId: number = 1,
   ) {
     setupApi([], [{ id: 10, name: 'server-daily' }])
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
 
     wsHandlers['BackupStarted']?.({
       hostname: eventHostname,
+      agent_id: eventAgentId,
       target_name: 'server-daily',
       archive_name: archiveName,
       schedule_id: 1,
@@ -530,9 +591,32 @@ describe('AgentDetailView — backup progress', () => {
   })
 
   it('BackupStarted for a different host does not show a progress card', async () => {
-    const wrapper = await startBackupOnHost(null, 'other-host')
+    const wrapper = await startBackupOnHost(null, 'other-host', 2)
 
     expect(wrapper.find('.live-log-card').exists()).toBe(false)
+  })
+
+  // A hostname is unique only per domain: another agent can report this
+  // page's hostname, and its backups are not this agent's.
+  it('BackupStarted for another agent sharing this hostname does not show a progress card', async () => {
+    const wrapper = await startBackupOnHost(null, 'test-host', 2)
+
+    expect(wrapper.find('.live-log-card').exists()).toBe(false)
+  })
+
+  it('BackupStopped for another agent sharing this hostname leaves the progress card alone', async () => {
+    const wrapper = await startBackupOnHost()
+
+    wsHandlers['BackupStopped']?.({
+      hostname: 'test-host',
+      agent_id: 2,
+      target_name: 'server-daily',
+      repo_id: 10,
+      schedule_id: null,
+    })
+    await nextTick()
+
+    expect(wrapper.find('.live-log-card').exists()).toBe(true)
   })
 
   // Regression test: a page reload reconnects the WS, and the server replays
@@ -543,15 +627,12 @@ describe('AgentDetailView — backup progress', () => {
   // long the backup has actually been running.
   it('seeds elapsed time from the real backup start carried on BackupStarted, not the reload time', async () => {
     setupApi([], [{ id: 10, name: 'server-daily' }])
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
 
     const tenMinutesAgo = new Date(Date.now() - 10 * 60_000).toISOString()
     wsHandlers['BackupStarted']?.({
       hostname: 'test-host',
+      agent_id: 1,
       target_name: 'server-daily',
       archive_name: null,
       schedule_id: 1,
@@ -560,6 +641,7 @@ describe('AgentDetailView — backup progress', () => {
     // The card shows "Waiting for progress..." until progress data arrives.
     wsHandlers['BackupLog']?.({
       hostname: 'test-host',
+      agent_id: 1,
       schedule_id: 1,
       repo_id: 10,
       line: JSON.stringify({ type: 'archive_progress', nfiles: 1, original_size: 1, path: 'x' }),
@@ -580,6 +662,7 @@ describe('AgentDetailView — backup progress', () => {
 
     wsHandlers['BackupCompleted']?.({
       hostname: 'test-host',
+      agent_id: 1,
       target_name: 'server-daily',
       report: { id: 1 },
     })
@@ -594,6 +677,7 @@ describe('AgentDetailView — backup progress', () => {
 
     wsHandlers['BackupStopped']?.({
       hostname: 'test-host',
+      agent_id: 1,
       target_name: 'server-daily',
       repo_id: 10,
       schedule_id: null,
@@ -608,6 +692,7 @@ describe('AgentDetailView — backup progress', () => {
 
     wsHandlers['BackupStopped']?.({
       hostname: 'other-host',
+      agent_id: 2,
       target_name: 'server-daily',
       repo_id: 10,
       schedule_id: null,
@@ -622,6 +707,7 @@ describe('AgentDetailView — backup progress', () => {
 
     wsHandlers['BackupLog']?.({
       hostname: 'test-host',
+      agent_id: 1,
       schedule_id: 1,
       repo_id: 10,
       line: JSON.stringify({
@@ -645,11 +731,7 @@ describe('AgentDetailView — backup progress', () => {
       started_at: '2026-07-06T09:55:00Z',
     }
     setupApi([runningReport], [{ id: 10, name: 'server-daily' }])
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
 
     expect(wrapper.find('.live-log-card').exists()).toBe(true)
   })
@@ -692,26 +774,29 @@ describe('AgentDetailView — power phase badge', () => {
 
   async function mountAgent(): Promise<VueWrapper<ComponentPublicInstance>> {
     setupApi([], [{ id: 10, name: 'server-daily' }])
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
     return wrapper
+  }
+
+  /** Fires a `RunEvent` at the view (a source-target wake for this agent by default) and waits a tick. */
+  async function sendRunEvent(overrides: Record<string, unknown> = {}): Promise<void> {
+    wsHandlers['RunEvent']?.({
+      run_id: 'run-1',
+      target: 'source',
+      event_type: 'wake_sent',
+      message: 'Sent Wake-on-LAN packet',
+      occurred_at: '2026-06-01T03:00:00Z',
+      hostname: 'test-host',
+      agent_id: 1,
+      ...overrides,
+    })
+    await nextTick()
   }
 
   it('shows the phase label from a source-target RunEvent for this host', async () => {
     const wrapper = await mountAgent()
 
-    wsHandlers['RunEvent']?.({
-      run_id: 'run-1',
-      target: 'source',
-      event_type: 'wake_sent',
-      message: 'Sent Wake-on-LAN packet to 3C:97:0E:2B:9A:44',
-      occurred_at: '2026-06-01T03:00:00Z',
-      hostname: 'test-host',
-    })
-    await nextTick()
+    await sendRunEvent({ message: 'Sent Wake-on-LAN packet to 3C:97:0E:2B:9A:44' })
 
     expect(wrapper.find('.badge--info').text()).toContain('Waking host...')
   })
@@ -719,15 +804,7 @@ describe('AgentDetailView — power phase badge', () => {
   it('ignores a RunEvent for a different agent', async () => {
     const wrapper = await mountAgent()
 
-    wsHandlers['RunEvent']?.({
-      run_id: 'run-1',
-      target: 'source',
-      event_type: 'wake_sent',
-      message: 'Sent Wake-on-LAN packet',
-      occurred_at: '2026-06-01T03:00:00Z',
-      hostname: 'other-host',
-    })
-    await nextTick()
+    await sendRunEvent({ hostname: 'other-host', agent_id: 2 })
 
     expect(wrapper.text()).not.toContain('Waking host...')
   })
@@ -735,15 +812,7 @@ describe('AgentDetailView — power phase badge', () => {
   it('ignores a repository-target RunEvent for this same run', async () => {
     const wrapper = await mountAgent()
 
-    wsHandlers['RunEvent']?.({
-      run_id: 'run-1',
-      target: 'repository',
-      event_type: 'wake_sent',
-      message: 'Sent Wake-on-LAN packet',
-      occurred_at: '2026-06-01T03:00:00Z',
-      hostname: 'test-host',
-    })
-    await nextTick()
+    await sendRunEvent({ target: 'repository' })
 
     expect(wrapper.text()).not.toContain('Waking host...')
   })
@@ -751,18 +820,10 @@ describe('AgentDetailView — power phase badge', () => {
   it('clears the phase and shows Online once the agent actually connects', async () => {
     const wrapper = await mountAgent()
 
-    wsHandlers['RunEvent']?.({
-      run_id: 'run-1',
-      target: 'source',
-      event_type: 'wake_sent',
-      message: 'Sent Wake-on-LAN packet',
-      occurred_at: '2026-06-01T03:00:00Z',
-      hostname: 'test-host',
-    })
-    await nextTick()
+    await sendRunEvent()
     expect(wrapper.find('.badge--info').exists()).toBe(true)
 
-    wsHandlers['AgentConnected']?.({ hostname: 'test-host' })
+    wsHandlers['AgentConnected']?.({ hostname: 'test-host', agent_id: 1 })
     await nextTick()
 
     expect(wrapper.find('.badge--info').exists()).toBe(false)
@@ -770,30 +831,32 @@ describe('AgentDetailView — power phase badge', () => {
 
   // An unrelated agent connecting elsewhere while this page is open must not
   // clear a phase that belongs to the agent actually shown on this page.
-  // Note: this only covers the different-hostname case. `AgentConnected`
-  // carries no `domain`, so two agents sharing the same hostname across
-  // different domains can still cross-contaminate each other's phase here -
-  // a known, low-impact limitation (self-heals via the safety-net timeout
-  // below) that would need `domain`/`agent_id` added to the WS payload to
-  // close, not something this test can exercise as written.
   it('does not clear the phase when a different agent connects', async () => {
     const wrapper = await mountAgent()
 
-    wsHandlers['RunEvent']?.({
-      run_id: 'run-1',
-      target: 'source',
-      event_type: 'wake_sent',
-      message: 'Sent Wake-on-LAN packet',
-      occurred_at: '2026-06-01T03:00:00Z',
-      hostname: 'test-host',
-    })
-    await nextTick()
+    await sendRunEvent()
     expect(wrapper.find('.badge--info').exists()).toBe(true)
 
-    wsHandlers['AgentConnected']?.({ hostname: 'some-other-host' })
+    wsHandlers['AgentConnected']?.({ hostname: 'some-other-host', agent_id: 2 })
     await nextTick()
 
     expect(wrapper.find('.badge--info').exists()).toBe(true)
+  })
+
+  // Two agents can share a hostname from different domains; the events carry
+  // the agent's id, so the other one's connect and RunEvent leave this
+  // page's phase alone.
+  it('ignores another agent that shares this hostname', async () => {
+    const wrapper = await mountAgent()
+
+    await sendRunEvent({ run_id: 'run-2', agent_id: 2 })
+    expect(wrapper.text()).not.toContain('Waking host...')
+
+    await sendRunEvent()
+    wsHandlers['AgentConnected']?.({ hostname: 'test-host', agent_id: 2 })
+    await nextTick()
+
+    expect(wrapper.find('.badge--info').text()).toContain('Waking host...')
   })
 
   // If the SSH command behind a shutdown/agent-stop attempt fails partway,
@@ -805,15 +868,7 @@ describe('AgentDetailView — power phase badge', () => {
     try {
       const wrapper = await mountAgent()
 
-      wsHandlers['RunEvent']?.({
-        run_id: 'run-1',
-        target: 'source',
-        event_type: 'shutdown_sent',
-        message: 'Shutting down host',
-        occurred_at: '2026-06-01T03:00:00Z',
-        hostname: 'test-host',
-      })
-      await nextTick()
+      await sendRunEvent({ event_type: 'shutdown_sent', message: 'Shutting down host' })
       expect(wrapper.text()).toContain('Shutting down...')
 
       await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
@@ -839,11 +894,7 @@ describe('AgentDetailView — default file change patterns', () => {
 
   it('shows empty state when no default patterns are configured', async () => {
     setupApi()
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
     await openSourcesFiles(wrapper)
 
     expect(wrapper.text()).toContain('No file change patterns configured.')
@@ -860,17 +911,9 @@ describe('AgentDetailView — default file change patterns', () => {
             },
           ],
         })
-      if (String(url).includes('/tags')) return Promise.resolve({ data: [] })
-      if (String(url).includes('/hostname-patterns')) return Promise.resolve({ data: [] })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      return Promise.resolve({ data: [] })
+      return emptyAgentGet(url)
     })
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
     await openSourcesFiles(wrapper)
 
     const text = wrapper.text()
@@ -885,11 +928,7 @@ describe('AgentDetailView — default file change patterns', () => {
     vi.mocked(apiClient.put).mockResolvedValue({
       data: { ...mockAgent, default_file_change_patterns_raw: '*/var/log* ignore' },
     })
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
     await openSourcesFiles(wrapper)
 
     const findCard = (): DOMWrapper<Element> => wrapper.find('.settings-pane')
@@ -924,37 +963,16 @@ describe('AgentDetailView — deploy/upgrade button permission gate', () => {
     vi.clearAllMocks()
   })
 
-  function setupApiWithUpgradeAvailable(): void {
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') return Promise.resolve({ data: [mockAgent] })
-      if (url === '/system/version')
-        return Promise.resolve({ data: { agent_version: '2.0.0', server_commit_count: null } })
-      if (String(url).includes('/tags')) return Promise.resolve({ data: [] })
-      if (String(url).includes('/hostname-patterns')) return Promise.resolve({ data: [] })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      return Promise.resolve({ data: [] })
-    })
-  }
-
   it('shows the Upgrade button when the user has can_upgrade_agent', async () => {
-    setupApiWithUpgradeAvailable()
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin', can_upgrade_agent: true } } },
-    })
-    await flushPromises()
+    setupApiWithServerAgentVersion('2.0.0')
+    const wrapper = await mountAsAdmin({ can_upgrade_agent: true })
 
     expect(wrapper.text()).toContain('Upgrade')
   })
 
   it('hides the Upgrade button without can_upgrade_agent permission', async () => {
-    setupApiWithUpgradeAvailable()
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin', can_upgrade_agent: false } } },
-    })
-    await flushPromises()
+    setupApiWithServerAgentVersion('2.0.0')
+    const wrapper = await mountAsAdmin({ can_upgrade_agent: false })
 
     expect(wrapper.text()).not.toContain('Upgrade')
   })
@@ -962,7 +980,7 @@ describe('AgentDetailView — deploy/upgrade button permission gate', () => {
   // The desktop app's agent is bundled with it and updated with the app, so
   // neither Upgrade nor Redeploy is offered there.
   it('offers neither Upgrade nor Redeploy agent in desktop mode', async () => {
-    setupApiWithUpgradeAvailable()
+    setupApiWithServerAgentVersion('2.0.0')
     const wrapper = renderWithPlugins(AgentDetailView, {
       props: { hostname: 'test-host' },
       storeState: {
@@ -980,39 +998,16 @@ describe('AgentDetailView — deploy/upgrade button permission gate', () => {
     expect(items).toContain('Deploy SSH key')
   })
 
-  function setupApiAlreadyCurrent(): void {
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') return Promise.resolve({ data: [mockAgent] })
-      if (url === '/system/version')
-        return Promise.resolve({ data: { agent_version: '1.0.0', server_commit_count: null } })
-      if (String(url).includes('/tags')) return Promise.resolve({ data: [] })
-      if (String(url).includes('/hostname-patterns')) return Promise.resolve({ data: [] })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      return Promise.resolve({ data: [] })
-    })
-  }
-
   // Once the agent is already current there is nothing to upgrade, but the
   // host may still need reinstalling (a reimaged machine, a lost service
   // unit) - that is Redeploy, reached through the menu rather than the
   // primary slot.
   it('offers Redeploy agent from the menu once the agent is already current', async () => {
-    setupApiAlreadyCurrent()
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin', can_upgrade_agent: true } } },
-    })
-    await flushPromises()
+    setupApiWithServerAgentVersion('1.0.0')
+    const wrapper = await mountAsAdmin({ can_upgrade_agent: true })
     expect(wrapper.text()).not.toContain('Upgrade')
 
-    await wrapper.find('.overflow-toggle').trigger('click')
-    await flushPromises()
-    await wrapper
-      .findAll('.overflow-menu-item')
-      .find((i) => i.text().trim() === 'Redeploy agent')!
-      .trigger('click')
-    await flushPromises()
+    await chooseOverflowItem(wrapper, 'Redeploy agent')
 
     const dialog = wrapper.findComponent({ name: 'AgentDeployDialog' })
     expect(dialog.exists()).toBe(true)
@@ -1020,12 +1015,8 @@ describe('AgentDetailView — deploy/upgrade button permission gate', () => {
   })
 
   it('hides Redeploy agent from the menu without can_upgrade_agent permission', async () => {
-    setupApiAlreadyCurrent()
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin', can_upgrade_agent: false } } },
-    })
-    await flushPromises()
+    setupApiWithServerAgentVersion('1.0.0')
+    const wrapper = await mountAsAdmin({ can_upgrade_agent: false })
 
     await wrapper.find('.overflow-toggle').trigger('click')
     await flushPromises()
@@ -1044,19 +1035,8 @@ describe('AgentDetailView - identity, token and merge', () => {
     agentOverrides: Record<string, unknown> = {},
   ): Promise<VueWrapper<ComponentPublicInstance>> {
     const agent = { ...mockAgent, ...agentOverrides }
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') return Promise.resolve({ data: [agent] })
-      if (String(url).includes('/tags')) return Promise.resolve({ data: [] })
-      if (String(url).includes('/hostname-patterns')) return Promise.resolve({ data: [] })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      return Promise.resolve({ data: [] })
-    })
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin', can_upgrade_agent: true } } },
-    })
-    await flushPromises()
+    mockAgentsList([agent])
+    const wrapper = await mountAsAdmin({ can_upgrade_agent: true })
     return wrapper
   }
 
@@ -1256,17 +1236,7 @@ describe('AgentDetailView - identity, token and merge', () => {
     await clickButton(wrapper, 'Merge into...')
     expect(wrapper.findComponent(MergeAgentDialog).exists()).toBe(true)
 
-    const otherAgent = { ...mockAgent, id: 2, domain: 'b.example.com' }
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents')
-        return Promise.resolve({ data: [{ ...mockAgent, is_imported: true }, otherAgent] })
-      if (String(url).includes('/tags')) return Promise.resolve({ data: [] })
-      if (String(url).includes('/hostname-patterns')) return Promise.resolve({ data: [] })
-      return Promise.resolve({ data: [] })
-    })
-
-    wsHandlers['DataChanged']?.({})
-    await flushPromises()
+    await refreshIntoAmbiguousHost({ ...mockAgent, is_imported: true })
 
     expect(wrapper.text()).toContain('More than one host is named')
     expect(wrapper.findComponent(MergeAgentDialog).exists()).toBe(false)
@@ -1283,11 +1253,7 @@ describe('AgentDetailView - tab bar and list controls', () => {
   // bar's own binding.
   it('switches tabs by clicking the tab bar', async () => {
     setupApi()
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
 
     const schedulesTab = wrapper.findAll('button.tab').find((t) => t.text().includes('Schedules'))
     expect(schedulesTab).toBeDefined()
@@ -1316,11 +1282,7 @@ describe('AgentDetailView - links to places that moved', () => {
 
   async function openWith(query: Record<string, string>): Promise<RouterLike> {
     setupApi()
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
     const router = (wrapper.vm as unknown as { $router: RouterLike }).$router
     await router.push({ query })
     await flushPromises()
@@ -1401,17 +1363,9 @@ describe('AgentDetailView - tab structure and settings', () => {
       if (url === '/schedules') return Promise.resolve({ data: schedules })
       if (url === '/agents/test-host/reports')
         return Promise.resolve({ data: { reports: mockReports, total: mockReports.length } })
-      if (String(url).includes('/tags')) return Promise.resolve({ data: [] })
-      if (String(url).includes('/hostname-patterns')) return Promise.resolve({ data: [] })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      return Promise.resolve({ data: [] })
+      return emptyAgentGet(url)
     })
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
     return wrapper
   }
 
@@ -1610,14 +1564,7 @@ describe('AgentDetailView - tab structure and settings', () => {
   })
 
   it('hides the admin-only sections from a non-admin', async () => {
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') return Promise.resolve({ data: [mockAgent] })
-      if (String(url).includes('/tags')) return Promise.resolve({ data: [] })
-      if (String(url).includes('/hostname-patterns')) return Promise.resolve({ data: [] })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      return Promise.resolve({ data: [] })
-    })
+    mockAgentsList([mockAgent])
     const wrapper = renderWithPlugins(AgentDetailView, {
       props: { hostname: 'test-host' },
       storeState: { auth: { user: { role: 'viewer' } } },
@@ -1645,19 +1592,6 @@ describe('AgentDetailView - tab structure and settings', () => {
   // Removing the host used to be a Settings section of its own; it now sits
   // at the end of the header's overflow menu, like the schedule page's Delete.
   describe('removing the host', () => {
-    async function chooseFromMenu(
-      wrapper: VueWrapper<ComponentPublicInstance>,
-      label: string,
-    ): Promise<void> {
-      await wrapper.find('.overflow-toggle').trigger('click')
-      await flushPromises()
-      await wrapper
-        .findAll('.overflow-menu-item')
-        .find((i) => i.text().trim() === label)!
-        .trigger('click')
-      await flushPromises()
-    }
-
     it('drops the danger zone from the settings sub-nav', async () => {
       const wrapper = await render()
       await goTo(wrapper, { tab: 'settings' })
@@ -1674,7 +1608,7 @@ describe('AgentDetailView - tab structure and settings', () => {
     it('deletes the agent from the overflow menu after confirming', async () => {
       vi.mocked(apiClient.delete).mockResolvedValue({} as never)
       const wrapper = await render()
-      await chooseFromMenu(wrapper, 'Delete agent')
+      await chooseOverflowItem(wrapper, 'Delete agent')
 
       expect(openModals(wrapper)).toHaveLength(1)
       expect(apiClient.delete).not.toHaveBeenCalled()
@@ -1691,7 +1625,7 @@ describe('AgentDetailView - tab structure and settings', () => {
     it('hides an imported host straight from the menu', async () => {
       vi.mocked(apiClient.put).mockResolvedValue({} as never)
       const wrapper = await render({ is_imported: true })
-      await chooseFromMenu(wrapper, 'Hide agent')
+      await chooseOverflowItem(wrapper, 'Hide agent')
 
       expect(apiClient.put).toHaveBeenCalledWith('/agents/test-host/hide', {}, { params: {} })
     })
@@ -1699,7 +1633,7 @@ describe('AgentDetailView - tab structure and settings', () => {
     it('unhides a hidden host in place, without leaving the page', async () => {
       vi.mocked(apiClient.put).mockResolvedValue({} as never)
       const wrapper = await render({ is_imported: true, is_hidden: true })
-      await chooseFromMenu(wrapper, 'Unhide agent')
+      await chooseOverflowItem(wrapper, 'Unhide agent')
 
       expect(apiClient.put).toHaveBeenCalledWith('/agents/test-host/unhide', {}, { params: {} })
       await wrapper.find('.overflow-toggle').trigger('click')
@@ -1712,7 +1646,7 @@ describe('AgentDetailView - tab structure and settings', () => {
     it('keeps a host hidden when unhiding it fails', async () => {
       vi.mocked(apiClient.put).mockRejectedValue(new Error('forbidden'))
       const wrapper = await render({ is_imported: true, is_hidden: true })
-      await chooseFromMenu(wrapper, 'Unhide agent')
+      await chooseOverflowItem(wrapper, 'Unhide agent')
 
       await wrapper.find('.overflow-toggle').trigger('click')
       await flushPromises()
@@ -1722,7 +1656,7 @@ describe('AgentDetailView - tab structure and settings', () => {
 
     it('confirms before deleting an imported host archives', async () => {
       const wrapper = await render({ is_imported: true })
-      await chooseFromMenu(wrapper, 'Delete archives and remove')
+      await chooseOverflowItem(wrapper, 'Delete archives and remove')
 
       expect(openModals(wrapper)).toHaveLength(1)
       expect(apiClient.post).not.toHaveBeenCalled()
@@ -1733,13 +1667,7 @@ describe('AgentDetailView - tab structure and settings', () => {
   // form in the app opens through BaseModal.
   it('edits identity in a dialog rather than an inline panel', async () => {
     const wrapper = await render()
-    await wrapper.find('.overflow-toggle').trigger('click')
-    await flushPromises()
-    await wrapper
-      .findAll('.overflow-menu-item')
-      .find((i) => i.text().trim() === 'Edit identity')!
-      .trigger('click')
-    await flushPromises()
+    await chooseOverflowItem(wrapper, 'Edit identity')
 
     expect(openModals(wrapper)).toHaveLength(1)
     expect(wrapper.find('input[placeholder="hostname"]').exists()).toBe(true)
@@ -1789,27 +1717,10 @@ describe('AgentDetailView - tab structure and settings', () => {
   })
 
   it('opens the deploy dialog from the header', async () => {
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') return Promise.resolve({ data: [mockAgent] })
-      if (url === '/system/version')
-        return Promise.resolve({ data: { agent_version: '2.0.0', server_commit_count: null } })
-      if (String(url).includes('/tags')) return Promise.resolve({ data: [] })
-      if (String(url).includes('/hostname-patterns')) return Promise.resolve({ data: [] })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      return Promise.resolve({ data: [] })
-    })
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin', can_upgrade_agent: true } } },
-    })
-    await flushPromises()
+    setupApiWithServerAgentVersion('2.0.0')
+    const wrapper = await mountAsAdmin({ can_upgrade_agent: true })
 
-    await wrapper
-      .findAll('.detail-actions > button')
-      .find((b) => b.text().includes('Upgrade'))!
-      .trigger('click')
-    await flushPromises()
+    await openUpgradeDialog(wrapper)
 
     const dialog = wrapper.findComponent({ name: 'AgentDeployDialog' })
     expect(dialog.exists()).toBe(true)
@@ -1817,27 +1728,10 @@ describe('AgentDetailView - tab structure and settings', () => {
   })
 
   it('closes the deploy dialog when it is dismissed', async () => {
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') return Promise.resolve({ data: [mockAgent] })
-      if (url === '/system/version')
-        return Promise.resolve({ data: { agent_version: '2.0.0', server_commit_count: null } })
-      if (String(url).includes('/tags')) return Promise.resolve({ data: [] })
-      if (String(url).includes('/hostname-patterns')) return Promise.resolve({ data: [] })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      return Promise.resolve({ data: [] })
-    })
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin', can_upgrade_agent: true } } },
-    })
-    await flushPromises()
+    setupApiWithServerAgentVersion('2.0.0')
+    const wrapper = await mountAsAdmin({ can_upgrade_agent: true })
 
-    await wrapper
-      .findAll('.detail-actions > button')
-      .find((b) => b.text().includes('Upgrade'))!
-      .trigger('click')
-    await flushPromises()
+    await openUpgradeDialog(wrapper)
 
     wrapper.findComponent({ name: 'AgentDeployDialog' }).vm.$emit('close')
     await flushPromises()
@@ -1856,24 +1750,12 @@ describe('AgentDetailView - tab structure and settings', () => {
       if (url === '/agents') return Promise.resolve({ data: [mockAgent] })
       if (url === '/system/version')
         return Promise.resolve({ data: { agent_version: '2.0.0', server_commit_count: null } })
-      if (String(url).includes('/tags')) return Promise.resolve({ data: [] })
-      if (String(url).includes('/hostname-patterns')) return Promise.resolve({ data: [] })
-      if (String(url).includes('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      return Promise.resolve({ data: [] })
+      return emptyAgentGet(url, true)
     })
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin', can_upgrade_agent: true } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin({ can_upgrade_agent: true })
     const detailNameEl = wrapper.find('.detail-name').element
 
-    await wrapper
-      .findAll('.detail-actions > button')
-      .find((b) => b.text().includes('Upgrade'))!
-      .trigger('click')
-    await flushPromises()
+    await openUpgradeDialog(wrapper)
 
     wrapper.findComponent({ name: 'AgentDeployDialog' }).vm.$emit('deployed', '2.0.0')
     await flushPromises()
@@ -1884,13 +1766,7 @@ describe('AgentDetailView - tab structure and settings', () => {
   })
 
   async function openSshKeyDialog(wrapper: VueWrapper<ComponentPublicInstance>): Promise<void> {
-    await wrapper.find('.overflow-toggle').trigger('click')
-    await flushPromises()
-    await wrapper
-      .findAll('.overflow-menu-item')
-      .find((i) => i.text().trim() === 'Deploy SSH key')!
-      .trigger('click')
-    await flushPromises()
+    await chooseOverflowItem(wrapper, 'Deploy SSH key')
     expect(openModals(wrapper)).toHaveLength(1)
   }
 
@@ -1898,11 +1774,7 @@ describe('AgentDetailView - tab structure and settings', () => {
     const wrapper = await render()
     await openSshKeyDialog(wrapper)
 
-    await wrapper
-      .findAll('.modal-footer button')
-      .find((b) => b.text().trim() === 'Close')!
-      .trigger('click')
-    await flushPromises()
+    await clickFooterButton(wrapper, 'Close')
 
     expect(openModals(wrapper)).toHaveLength(0)
   })
@@ -1944,13 +1816,7 @@ describe('AgentDetailView - tab structure and settings', () => {
     const wrapper = await render()
     await openSshKeyDialog(wrapper)
 
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') return Promise.resolve({ data: [] })
-      return Promise.resolve({ data: [] })
-    })
-
-    wsHandlers['DataChanged']?.({})
-    await flushPromises()
+    await refreshWithoutHost()
 
     expect(openModals(wrapper)).toHaveLength(0)
   })
@@ -1963,35 +1829,17 @@ describe('AgentDetailView - tab structure and settings', () => {
   // now ambiguous or gone while it's open.
   it('closes the identity dialog if a background refresh can no longer find the host', async () => {
     const wrapper = await render()
-    await wrapper.find('.overflow-toggle').trigger('click')
-    await flushPromises()
-    await wrapper
-      .findAll('.overflow-menu-item')
-      .find((i) => i.text().trim() === 'Edit identity')!
-      .trigger('click')
-    await flushPromises()
+    await chooseOverflowItem(wrapper, 'Edit identity')
     expect(openModals(wrapper)).toHaveLength(1)
 
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') return Promise.resolve({ data: [] })
-      return Promise.resolve({ data: [] })
-    })
-
-    wsHandlers['DataChanged']?.({})
-    await flushPromises()
+    await refreshWithoutHost()
 
     expect(openModals(wrapper)).toHaveLength(0)
   })
 
   it('deploys an SSH key from a dialog', async () => {
     const wrapper = await render()
-    await wrapper.find('.overflow-toggle').trigger('click')
-    await flushPromises()
-    await wrapper
-      .findAll('.overflow-menu-item')
-      .find((i) => i.text().trim() === 'Deploy SSH key')!
-      .trigger('click')
-    await flushPromises()
+    await chooseOverflowItem(wrapper, 'Deploy SSH key')
 
     expect(openModals(wrapper)).toHaveLength(1)
   })
@@ -2007,19 +1855,8 @@ describe('AgentDetailView - adoption, restart and live updates', () => {
     agentOverrides: Record<string, unknown> = {},
   ): Promise<VueWrapper<ComponentPublicInstance>> {
     const agent = { ...mockAgent, ...agentOverrides }
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') return Promise.resolve({ data: [agent] })
-      if (String(url).includes('/tags')) return Promise.resolve({ data: [] })
-      if (String(url).includes('/hostname-patterns')) return Promise.resolve({ data: [] })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      return Promise.resolve({ data: [] })
-    })
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    mockAgentsList([agent])
+    const wrapper = await mountAsAdmin()
     return wrapper
   }
 
@@ -2136,11 +1973,7 @@ describe('AgentDetailView - adoption, restart and live updates', () => {
         return Promise.resolve({ data: { reports: [], total: 0 } }) as never
       return Promise.resolve({ data: [] }) as never
     })
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
     await wrapper.setProps({ hostname: 'other-host' })
     await flushPromises()
     expect(wrapper.find('.detail-subtitle').text()).toBe('Fresh name')
@@ -2173,13 +2006,7 @@ describe('AgentDetailView - adoption, restart and live updates', () => {
     const wrapper = await render({ supports_restart: true })
     vi.mocked(apiClient.post).mockResolvedValue({ data: {} } as never)
 
-    await wrapper.find('.overflow-toggle').trigger('click')
-    await flushPromises()
-    await wrapper
-      .findAll('.overflow-menu-item')
-      .find((i) => i.text().trim() === 'Restart agent')!
-      .trigger('click')
-    await flushPromises()
+    await chooseOverflowItem(wrapper, 'Restart agent')
 
     expect(apiClient.post).toHaveBeenCalledWith('/agents/test-host/restart', {}, { params: {} })
   })
@@ -2188,26 +2015,14 @@ describe('AgentDetailView - adoption, restart and live updates', () => {
     const wrapper = await render({ supports_restart: true })
     vi.mocked(apiClient.post).mockRejectedValue(new Error('agent offline'))
 
-    await wrapper.find('.overflow-toggle').trigger('click')
-    await flushPromises()
-    await wrapper
-      .findAll('.overflow-menu-item')
-      .find((i) => i.text().trim() === 'Restart agent')!
-      .trigger('click')
-    await flushPromises()
+    await chooseOverflowItem(wrapper, 'Restart agent')
 
     expect(wrapper.find('.form-error').exists()).toBe(true)
   })
 
   it('navigates to this agent’s activity log from the overflow menu', async () => {
     const wrapper = await render()
-    await wrapper.find('.overflow-toggle').trigger('click')
-    await flushPromises()
-    await wrapper
-      .findAll('.overflow-menu-item')
-      .find((i) => i.text().trim() === 'Activity log')!
-      .trigger('click')
-    await flushPromises()
+    await chooseOverflowItem(wrapper, 'Activity log')
 
     const router = (wrapper.vm as { $router: { currentRoute: { value: { fullPath: string } } } })
       .$router
@@ -2221,11 +2036,7 @@ describe('AgentDetailView - adoption, restart and live updates', () => {
         return Promise.resolve({ data: { reports: [], total: 0 } })
       return Promise.resolve({ data: [] })
     })
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
 
     // extractError is stubbed to a fixed string in this file, so the thrown
     // "not found" message cannot be asserted - only that it surfaced at all.
@@ -2237,7 +2048,7 @@ describe('AgentDetailView - adoption, restart and live updates', () => {
   // changed what it is showing rather than waiting for a navigation.
   it.each([
     ['DataChanged', {}],
-    ['AgentConnected', { hostname: 'test-host' }],
+    ['AgentConnected', { hostname: 'test-host', agent_id: 1 }],
     ['AgentDisconnected', {}],
   ])('refetches on %s', async (event, payload) => {
     await render()
@@ -2301,13 +2112,7 @@ describe('AgentDetailView - adoption, restart and live updates', () => {
     const wrapper = await render()
     expect(wrapper.find('.detail-name').exists()).toBe(true)
 
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') return Promise.resolve({ data: [] })
-      return Promise.resolve({ data: [] })
-    })
-
-    wsHandlers['DataChanged']?.({})
-    await flushPromises()
+    await refreshWithoutHost()
 
     expect(logger.error).toHaveBeenCalledWith('background agent refresh failed', expect.any(Error))
     expect(wrapper.find('.error-banner').exists()).toBe(false)
@@ -2355,11 +2160,7 @@ describe('AgentDetailView - adoption, restart and live updates', () => {
       if (url === '/agents') return Promise.resolve({ data: [agentA] })
       if (url === '/agents/host-a/reports')
         return Promise.resolve({ data: { reports: mockReports, total: mockReports.length } })
-      if (String(url).includes('/tags')) return Promise.resolve({ data: [] })
-      if (String(url).includes('/hostname-patterns')) return Promise.resolve({ data: [] })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      return Promise.resolve({ data: [] })
+      return emptyAgentGet(url)
     })
     const wrapper = renderWithPlugins(AgentDetailView, {
       props: { hostname: 'host-a' },
@@ -2368,14 +2169,7 @@ describe('AgentDetailView - adoption, restart and live updates', () => {
     await flushPromises()
     expect(wrapper.get('.verdict').text()).toContain('1 of the last 3 runs failed.')
 
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') return Promise.resolve({ data: [agentB] })
-      if (String(url).includes('/tags')) return Promise.resolve({ data: [] })
-      if (String(url).includes('/hostname-patterns')) return Promise.resolve({ data: [] })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      return Promise.resolve({ data: [] })
-    })
+    mockAgentsList([agentB])
     // Only settles the reactive update the watcher runs on - deliberately
     // not flushPromises() yet, so this catches host-a's runs still being on
     // screen while host-b's own reportsPager.load() is still in flight.
@@ -2395,22 +2189,11 @@ describe('AgentDetailView — duplicate hostnames', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') return Promise.resolve({ data: [AGENT_A, AGENT_B] })
-      if (String(url).includes('/tags')) return Promise.resolve({ data: [] })
-      if (String(url).includes('/hostname-patterns')) return Promise.resolve({ data: [] })
-      if (String(url).endsWith('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      return Promise.resolve({ data: [] })
-    })
+    mockAgentsList([AGENT_A, AGENT_B])
   })
 
   it('shows a picker instead of guessing which agent is meant', async () => {
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
 
     expect(wrapper.text()).toContain('a.example.com')
     expect(wrapper.text()).toContain('b.example.com')
@@ -2420,11 +2203,7 @@ describe('AgentDetailView — duplicate hostnames', () => {
   const AMBIGUOUS_TEXT = 'More than one host is named'
 
   it('re-resolves when the domain query changes without the hostname changing', async () => {
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
     expect(wrapper.text()).toContain(AMBIGUOUS_TEXT)
 
     const router = (wrapper.vm as { $router: { push: (loc: unknown) => Promise<void> } }).$router
@@ -2444,11 +2223,7 @@ describe('AgentDetailView — duplicate hostnames', () => {
   })
 
   it('clicking a candidate in the picker resolves to that agent', async () => {
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
     expect(wrapper.text()).toContain(AMBIGUOUS_TEXT)
 
     const candidate = wrapper.findAll('.entity-card').find((c) => c.text().includes('Host B'))
@@ -2468,21 +2243,10 @@ describe('AgentDetailView — duplicate hostnames', () => {
   // picker, the picker stayed on screen forever instead of falling through
   // to the now-unambiguous agent.
   it('falls through to the resolved agent once a background refresh clears the ambiguity', async () => {
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
     expect(wrapper.text()).toContain(AMBIGUOUS_TEXT)
 
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') return Promise.resolve({ data: [AGENT_B] })
-      if (String(url).includes('/tags')) return Promise.resolve({ data: [] })
-      if (String(url).includes('/hostname-patterns')) return Promise.resolve({ data: [] })
-      if (String(url).includes('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      return Promise.resolve({ data: [] })
-    })
+    mockAgentsList([AGENT_B], true)
 
     wsHandlers['DataChanged']?.({})
     await flushPromises()
@@ -2497,20 +2261,10 @@ describe('AgentDetailView — duplicate hostnames', () => {
   // refreshes) - this hits the "not found" throw path directly, skipping
   // the single-match branch the previous test exercises.
   it('clears the picker once a background refresh finds no match at all', async () => {
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
     expect(wrapper.text()).toContain(AMBIGUOUS_TEXT)
 
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') return Promise.resolve({ data: [] })
-      return Promise.resolve({ data: [] })
-    })
-
-    wsHandlers['DataChanged']?.({})
-    await flushPromises()
+    await refreshWithoutHost()
 
     expect(wrapper.text()).not.toContain(AMBIGUOUS_TEXT)
     expect(wrapper.find('.entity-card').exists()).toBe(false)
@@ -2523,20 +2277,10 @@ describe('AgentDetailView — duplicate hostnames', () => {
   // v-else-if chain has nothing left to render: no picker, no agent view,
   // just a bare breadcrumb.
   it('shows an error banner if a background refresh finds nothing left to show at all', async () => {
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
     expect(wrapper.text()).toContain(AMBIGUOUS_TEXT)
 
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') return Promise.resolve({ data: [] })
-      return Promise.resolve({ data: [] })
-    })
-
-    wsHandlers['DataChanged']?.({})
-    await flushPromises()
+    await refreshWithoutHost()
 
     expect(wrapper.text()).not.toContain(AMBIGUOUS_TEXT)
     expect(wrapper.find('.error-banner').exists()).toBe(true)
@@ -2550,29 +2294,11 @@ describe('AgentDetailView — duplicate hostnames', () => {
   // showing the stale domain next to the hostname while the picker below
   // asked which one was meant.
   it('clears the stale breadcrumb domain hint once a background refresh turns ambiguous', async () => {
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') return Promise.resolve({ data: [AGENT_A] })
-      if (String(url).includes('/tags')) return Promise.resolve({ data: [] })
-      if (String(url).includes('/hostname-patterns')) return Promise.resolve({ data: [] })
-      if (String(url).includes('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      return Promise.resolve({ data: [] })
-    })
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    mockAgentsList([AGENT_A], true)
+    const wrapper = await mountAsAdmin()
     expect(wrapper.find('.detail-breadcrumb .muted').text()).toBe('(a.example.com)')
 
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') return Promise.resolve({ data: [AGENT_A, AGENT_B] })
-      if (String(url).includes('/tags')) return Promise.resolve({ data: [] })
-      if (String(url).includes('/hostname-patterns')) return Promise.resolve({ data: [] })
-      if (String(url).includes('/reports'))
-        return Promise.resolve({ data: { reports: [], total: 0 } })
-      return Promise.resolve({ data: [] })
-    })
+    mockAgentsList([AGENT_A, AGENT_B], true)
 
     wsHandlers['DataChanged']?.({})
     await flushPromises()
@@ -2592,16 +2318,22 @@ describe('AgentDetailView - clean up failed backups', () => {
 
   async function renderAsAdmin(): Promise<VueWrapper<ComponentPublicInstance>> {
     setupApi()
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
     return wrapper
   }
 
   async function openMenu(wrapper: VueWrapper<ComponentPublicInstance>): Promise<void> {
     await wrapper.find('.overflow-toggle').trigger('click')
+    await flushPromises()
+  }
+
+  /** Opens the cleanup confirmation from the menu item carrying `mockReports`' one failed run. */
+  async function openCleanupDialog(wrapper: VueWrapper<ComponentPublicInstance>): Promise<void> {
+    await openMenu(wrapper)
+    await wrapper
+      .findAll('.overflow-menu-item')
+      .find((i) => i.text() === 'Clean up failed backups (1)')!
+      .trigger('click')
     await flushPromises()
   }
 
@@ -2631,11 +2363,7 @@ describe('AgentDetailView - clean up failed backups', () => {
   it('is omitted once there is nothing failed', async () => {
     const onlySuccess = mockReports.filter((r) => r.status !== 'failed')
     setupApi(onlySuccess)
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
     await openMenu(wrapper)
 
     expect(
@@ -2660,11 +2388,7 @@ describe('AgentDetailView - clean up failed backups', () => {
         return Promise.resolve({ data: { reports: [], total: 0 } })
       return Promise.resolve({ data: [] })
     })
-    const wrapper = renderWithPlugins(AgentDetailView, {
-      props: { hostname: 'test-host' },
-      storeState: { auth: { user: { role: 'admin' } } },
-    })
-    await flushPromises()
+    const wrapper = await mountAsAdmin()
 
     expect(wrapper.find('.detail-name').text()).toBe('test-host')
     expect(logger.error).toHaveBeenCalledWith('countFailedReports failed', expect.any(Error))
@@ -2676,12 +2400,7 @@ describe('AgentDetailView - clean up failed backups', () => {
 
   it('reaches the confirmation through the menu', async () => {
     const wrapper = await renderAsAdmin()
-    await openMenu(wrapper)
-    await wrapper
-      .findAll('.overflow-menu-item')
-      .find((i) => i.text() === 'Clean up failed backups (1)')!
-      .trigger('click')
-    await flushPromises()
+    await openCleanupDialog(wrapper)
 
     expect(openModals(wrapper)).toHaveLength(1)
     expect(wrapper.text()).toContain('This action cannot be undone.')
@@ -2689,18 +2408,9 @@ describe('AgentDetailView - clean up failed backups', () => {
 
   it('closes the dialog without deleting when Cancel is clicked', async () => {
     const wrapper = await renderAsAdmin()
-    await openMenu(wrapper)
-    await wrapper
-      .findAll('.overflow-menu-item')
-      .find((i) => i.text() === 'Clean up failed backups (1)')!
-      .trigger('click')
-    await flushPromises()
+    await openCleanupDialog(wrapper)
 
-    await wrapper
-      .findAll('.modal-footer button')
-      .find((b) => b.text().trim() === 'Cancel')!
-      .trigger('click')
-    await flushPromises()
+    await clickFooterButton(wrapper, 'Cancel')
 
     expect(apiClient.delete).not.toHaveBeenCalled()
     expect(openModals(wrapper)).toHaveLength(0)
@@ -2708,12 +2418,7 @@ describe('AgentDetailView - clean up failed backups', () => {
 
   it('closes the dialog without deleting on dismissal', async () => {
     const wrapper = await renderAsAdmin()
-    await openMenu(wrapper)
-    await wrapper
-      .findAll('.overflow-menu-item')
-      .find((i) => i.text() === 'Clean up failed backups (1)')!
-      .trigger('click')
-    await flushPromises()
+    await openCleanupDialog(wrapper)
 
     await dismissModal(wrapper)
 
@@ -2724,18 +2429,9 @@ describe('AgentDetailView - clean up failed backups', () => {
   it('deletes the failed reports on confirmation and shows a toast', async () => {
     const wrapper = await renderAsAdmin()
     vi.mocked(apiClient.delete).mockResolvedValue({ data: { deleted: 1 } } as never)
-    await openMenu(wrapper)
-    await wrapper
-      .findAll('.overflow-menu-item')
-      .find((i) => i.text() === 'Clean up failed backups (1)')!
-      .trigger('click')
-    await flushPromises()
+    await openCleanupDialog(wrapper)
 
-    await wrapper
-      .findAll('.modal-footer button')
-      .find((b) => b.text().trim() === 'Delete failed reports')!
-      .trigger('click')
-    await flushPromises()
+    await clickFooterButton(wrapper, 'Delete failed reports')
 
     expect(apiClient.delete).toHaveBeenCalledWith('/agents/test-host/reports/failed', {
       params: {},
@@ -2752,18 +2448,9 @@ describe('AgentDetailView - clean up failed backups', () => {
     const wrapper = await renderAsAdmin()
     vi.mocked(apiClient.delete).mockResolvedValue({ data: { deleted: 1 } } as never)
     const detailNameEl = wrapper.find('.detail-name').element
-    await openMenu(wrapper)
-    await wrapper
-      .findAll('.overflow-menu-item')
-      .find((i) => i.text() === 'Clean up failed backups (1)')!
-      .trigger('click')
-    await flushPromises()
+    await openCleanupDialog(wrapper)
 
-    await wrapper
-      .findAll('.modal-footer button')
-      .find((b) => b.text().trim() === 'Delete failed reports')!
-      .trigger('click')
-    await flushPromises()
+    await clickFooterButton(wrapper, 'Delete failed reports')
 
     expect(wrapper.find('.spinner-wrapper').exists()).toBe(false)
     expect(wrapper.find('.detail-name').element).toBe(detailNameEl)
@@ -2772,18 +2459,9 @@ describe('AgentDetailView - clean up failed backups', () => {
   it('reports a failure and leaves the dialog open', async () => {
     const wrapper = await renderAsAdmin()
     vi.mocked(apiClient.delete).mockRejectedValue(new Error('locked'))
-    await openMenu(wrapper)
-    await wrapper
-      .findAll('.overflow-menu-item')
-      .find((i) => i.text() === 'Clean up failed backups (1)')!
-      .trigger('click')
-    await flushPromises()
+    await openCleanupDialog(wrapper)
 
-    await wrapper
-      .findAll('.modal-footer button')
-      .find((b) => b.text().trim() === 'Delete failed reports')!
-      .trigger('click')
-    await flushPromises()
+    await clickFooterButton(wrapper, 'Delete failed reports')
 
     expect(mockToastError).toHaveBeenCalled()
     expect(openModals(wrapper)).toHaveLength(1)
@@ -2797,24 +2475,10 @@ describe('AgentDetailView - clean up failed backups', () => {
   // open.
   it('closes the cleanup dialog if a background refresh makes the host ambiguous', async () => {
     const wrapper = await renderAsAdmin()
-    await openMenu(wrapper)
-    await wrapper
-      .findAll('.overflow-menu-item')
-      .find((i) => i.text() === 'Clean up failed backups (1)')!
-      .trigger('click')
-    await flushPromises()
+    await openCleanupDialog(wrapper)
     expect(openModals(wrapper)).toHaveLength(1)
 
-    const otherAgent = { ...mockAgent, id: 2, domain: 'b.example.com' }
-    vi.mocked(apiClient.get).mockImplementation((url: string) => {
-      if (url === '/agents') return Promise.resolve({ data: [mockAgent, otherAgent] })
-      if (String(url).includes('/tags')) return Promise.resolve({ data: [] })
-      if (String(url).includes('/hostname-patterns')) return Promise.resolve({ data: [] })
-      return Promise.resolve({ data: [] })
-    })
-
-    wsHandlers['DataChanged']?.({})
-    await flushPromises()
+    await refreshIntoAmbiguousHost(mockAgent)
 
     expect(wrapper.text()).toContain('More than one host is named')
     expect(openModals(wrapper)).toHaveLength(0)

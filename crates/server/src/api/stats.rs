@@ -318,6 +318,7 @@ fn dashboard_running_operations(
                 report_id,
                 status: FindingStatus::Running,
                 hostname: target.hostname.clone(),
+                agent_id: target.agent_id,
                 schedule_id: target.schedule_id,
                 schedule_name: target.schedule_name.clone().unwrap_or_default(),
                 repo_id: target.repo_id,
@@ -1320,28 +1321,32 @@ pub async fn health(
     let response = rows
         .into_iter()
         .filter(|row| repos.allows(row.repo_id) && schedules.allows(row.schedule_id))
-        .map(|row| {
-            let overdue = !row.last_status.is_some_and(ReportStatus::is_in_flight)
-                && is_overdue(row.last_backup_at, row.cron_expression.as_deref(), &tz);
-            HealthResponse {
-                repo_id: row.repo_id,
-                schedule_id: row.schedule_id,
-                hostname: row.hostname,
-                target_name: row.target_name,
-                last_status: row.last_status.and_then(ReportStatus::outcome),
-                last_backup_at: row.last_backup_at,
-                last_backup_status: row.last_backup_status.and_then(ReportStatus::outcome),
-                last_success_at: row.last_success_at,
-                is_overdue: overdue,
-                last_error_message: row.last_error_message,
-                cron_expression: row.cron_expression,
-                schedule_enabled: row.schedule_enabled,
-                consecutive_missed_backups: row.consecutive_missed_backups,
-                missed_backup_threshold: row.missed_backup_threshold,
-            }
-        })
+        .map(|row| health_response(row, &tz))
         .collect();
     Ok(Json(response))
+}
+
+/// Turns one health-summary row into its API shape. A target whose last run
+/// is still in flight is never overdue: that run is the one that is late.
+fn health_response(row: db::HealthRow, tz: &jiff::tz::TimeZone) -> HealthResponse {
+    let overdue = !row.last_status.is_some_and(ReportStatus::is_in_flight)
+        && is_overdue(row.last_backup_at, row.cron_expression.as_deref(), tz);
+    HealthResponse {
+        repo_id: row.repo_id,
+        schedule_id: row.schedule_id,
+        hostname: row.hostname,
+        target_name: row.target_name,
+        last_status: row.last_status.and_then(ReportStatus::outcome),
+        last_backup_at: row.last_backup_at,
+        last_backup_status: row.last_backup_status.and_then(ReportStatus::outcome),
+        last_success_at: row.last_success_at,
+        is_overdue: overdue,
+        last_error_message: row.last_error_message,
+        cron_expression: row.cron_expression,
+        schedule_enabled: row.schedule_enabled,
+        consecutive_missed_backups: row.consecutive_missed_backups,
+        missed_backup_threshold: row.missed_backup_threshold,
+    }
 }
 
 fn is_overdue(
@@ -1492,12 +1497,14 @@ pub async fn storage_trends_by_repo(
         .into_iter()
         .filter(|row| repos.allows(row.repo_id))
         .map(|row| StorageTrendByRepoEntryResponse {
-            date: row.date.to_string(),
             repo_id: row.repo_id,
             repo_name: row.repo_name,
-            original_size: row.original_size,
-            compressed_size: row.compressed_size,
-            deduplicated_size: row.deduplicated_size,
+            entry: StorageTrendEntryResponse {
+                date: row.date.to_string(),
+                original_size: row.original_size,
+                compressed_size: row.compressed_size,
+                deduplicated_size: row.deduplicated_size,
+            },
         })
         .collect();
     Ok(Json(entries))
@@ -1813,7 +1820,6 @@ async fn trend_scope(
 #[cfg(test)]
 mod tests {
     use shared::{
-        responses::HealthResponse,
         time::Timestamp,
         types::{BackupStatus, FindingKind, FindingSeverity},
     };
@@ -1895,47 +1901,40 @@ mod tests {
         );
     }
 
-    #[test]
-    fn health_response_parses_valid_status() {
-        let row = crate::db::HealthRow {
+    /// An hourly schedule's health row with the given last run, last
+    /// completed run and its timestamp.
+    fn health_row(
+        last_status: Option<shared::types::ReportStatus>,
+        last_backup_at: Option<Timestamp>,
+        last_backup_status: Option<shared::types::ReportStatus>,
+    ) -> crate::db::HealthRow {
+        crate::db::HealthRow {
             repo_id: 1,
             schedule_id: 1,
             hostname: "host".into(),
             target_name: "target".into(),
-            last_status: Some(shared::types::ReportStatus::Success),
-            last_backup_at: Some(Timestamp::now()),
-            last_backup_status: Some(shared::types::ReportStatus::Success),
+            last_status,
+            last_backup_at,
+            last_backup_status,
             last_success_at: None,
             last_error_message: None,
             cron_expression: Some("0 * * * *".into()),
             schedule_enabled: Some(true),
             consecutive_missed_backups: 0,
             missed_backup_threshold: 3,
-        };
-        let response = HealthResponse {
-            repo_id: row.repo_id,
-            schedule_id: row.schedule_id,
-            hostname: row.hostname.clone(),
-            target_name: row.target_name.clone(),
-            last_status: row
-                .last_status
-                .and_then(shared::types::ReportStatus::outcome),
-            last_backup_at: row.last_backup_at,
-            last_backup_status: row
-                .last_backup_status
-                .and_then(shared::types::ReportStatus::outcome),
-            last_success_at: row.last_success_at,
-            is_overdue: super::is_overdue(
-                row.last_backup_at,
-                row.cron_expression.as_deref(),
-                &jiff::tz::TimeZone::UTC,
+        }
+    }
+
+    #[test]
+    fn health_response_parses_valid_status() {
+        let response = super::health_response(
+            health_row(
+                Some(shared::types::ReportStatus::Success),
+                Some(Timestamp::now()),
+                Some(shared::types::ReportStatus::Success),
             ),
-            last_error_message: row.last_error_message,
-            cron_expression: row.cron_expression,
-            schedule_enabled: row.schedule_enabled,
-            consecutive_missed_backups: row.consecutive_missed_backups,
-            missed_backup_threshold: row.missed_backup_threshold,
-        };
+            &jiff::tz::TimeZone::UTC,
+        );
         assert_eq!(response.last_status, Some(BackupStatus::Success));
         assert_eq!(response.last_backup_status, Some(BackupStatus::Success));
     }
@@ -1954,45 +1953,8 @@ mod tests {
 
     #[test]
     fn health_response_none_status_when_no_last_backup() {
-        let row = crate::db::HealthRow {
-            repo_id: 1,
-            schedule_id: 1,
-            hostname: "host".into(),
-            target_name: "target".into(),
-            last_status: None,
-            last_backup_at: None,
-            last_backup_status: None,
-            last_success_at: None,
-            last_error_message: None,
-            cron_expression: Some("0 * * * *".into()),
-            schedule_enabled: Some(true),
-            consecutive_missed_backups: 0,
-            missed_backup_threshold: 3,
-        };
-        let response = HealthResponse {
-            repo_id: row.repo_id,
-            schedule_id: row.schedule_id,
-            hostname: row.hostname.clone(),
-            target_name: row.target_name.clone(),
-            last_status: row
-                .last_status
-                .and_then(shared::types::ReportStatus::outcome),
-            last_backup_at: row.last_backup_at,
-            last_backup_status: row
-                .last_backup_status
-                .and_then(shared::types::ReportStatus::outcome),
-            last_success_at: row.last_success_at,
-            is_overdue: super::is_overdue(
-                row.last_backup_at,
-                row.cron_expression.as_deref(),
-                &jiff::tz::TimeZone::UTC,
-            ),
-            last_error_message: row.last_error_message,
-            cron_expression: row.cron_expression,
-            schedule_enabled: row.schedule_enabled,
-            consecutive_missed_backups: row.consecutive_missed_backups,
-            missed_backup_threshold: row.missed_backup_threshold,
-        };
+        let response =
+            super::health_response(health_row(None, None, None), &jiff::tz::TimeZone::UTC);
         assert_eq!(response.last_status, None);
         assert_eq!(response.last_backup_status, None);
         assert!(!response.is_overdue);
@@ -2006,45 +1968,14 @@ mod tests {
     /// the in-flight run.
     #[test]
     fn health_response_keeps_last_backup_status_while_last_status_is_in_flight() {
-        let row = crate::db::HealthRow {
-            repo_id: 1,
-            schedule_id: 1,
-            hostname: "host".into(),
-            target_name: "target".into(),
-            last_status: Some(shared::types::ReportStatus::Pending),
-            last_backup_at: Some(Timestamp::now() - shared::time::hours(5)),
-            last_backup_status: Some(shared::types::ReportStatus::Success),
-            last_success_at: None,
-            last_error_message: None,
-            cron_expression: Some("0 * * * *".into()),
-            schedule_enabled: Some(true),
-            consecutive_missed_backups: 0,
-            missed_backup_threshold: 3,
-        };
-        let response = HealthResponse {
-            repo_id: row.repo_id,
-            schedule_id: row.schedule_id,
-            hostname: row.hostname.clone(),
-            target_name: row.target_name.clone(),
-            last_status: row
-                .last_status
-                .and_then(shared::types::ReportStatus::outcome),
-            last_backup_at: row.last_backup_at,
-            last_backup_status: row
-                .last_backup_status
-                .and_then(shared::types::ReportStatus::outcome),
-            last_success_at: row.last_success_at,
-            is_overdue: super::is_overdue(
-                row.last_backup_at,
-                row.cron_expression.as_deref(),
-                &jiff::tz::TimeZone::UTC,
+        let response = super::health_response(
+            health_row(
+                Some(shared::types::ReportStatus::Pending),
+                Some(Timestamp::now() - shared::time::hours(5)),
+                Some(shared::types::ReportStatus::Success),
             ),
-            last_error_message: row.last_error_message,
-            cron_expression: row.cron_expression,
-            schedule_enabled: row.schedule_enabled,
-            consecutive_missed_backups: row.consecutive_missed_backups,
-            missed_backup_threshold: row.missed_backup_threshold,
-        };
+            &jiff::tz::TimeZone::UTC,
+        );
         assert_eq!(
             response.last_status, None,
             "'pending' has no BackupStatus counterpart"

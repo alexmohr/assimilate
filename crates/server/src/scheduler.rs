@@ -12,6 +12,7 @@ use shared::{
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use self::supervise::supervise;
 use crate::{
     AppState, RepoLock,
     api::repos::sync_existing_archives,
@@ -25,6 +26,8 @@ use crate::{
         ui_broadcast::UiBroadcast,
     },
 };
+
+mod supervise;
 
 const DEFAULT_TICK_INTERVAL: Duration = Duration::from_secs(30);
 const DEFAULT_RETENTION_INTERVAL: Duration = Duration::from_hours(1);
@@ -163,124 +166,139 @@ async fn run_power_hold_sweeps(
 /// function returns promptly once shutdown starts instead of keeping the process alive
 /// (and, in a coverage build, keeping LLVM's atexit-flush from ever running) until the
 /// runtime is torn down out from under it.
+///
+/// Each loop runs as its own supervised task (see [`supervise`]): a panic in one is logged
+/// and that loop restarted, instead of silently stopping scheduled backups, catch-ups,
+/// maintenance and session cleanup along with it.
 pub async fn run(state: AppState) {
     let _receiver = state.completion_bus.subscribe();
-    let schedule_state = state.clone();
-    let retention_pool = state.pool.clone();
-    let sync_state = state.clone();
-    let repo_catch_up_state = state.clone();
-    let session_pool = state.pool.clone();
-    let shutdown_token = state.shutdown_token.clone();
-
-    let schedule_task = run_schedule_ticks(schedule_state, shutdown_token.clone());
-    let power_hold_task = run_power_hold_sweeps(state.clone(), shutdown_token.clone());
-
-    // Its own loop rather than a step inside `tick`: a pass can spend the SSH
-    // probe timeout on each repository it asks, and the schedule tick is what
-    // every other backup on the server waits behind.
-    //
-    // Named for the repository half because that is where it started, but it
-    // also ends host waits that have run out of time - see
-    // `catch_up::expire_agent_catch_ups` - and asks dependency hosts whether
-    // they are back - see `dependencies::catch_up`.
-    let repo_catch_up_task = {
-        let shutdown_token = shutdown_token.clone();
-        async move {
-            let mut interval = tokio::time::interval(crate::repo_catch_up::poll_interval());
-            loop {
-                tokio::select! {
-                    biased;
-                    () = shutdown_token.cancelled() => return,
-                    _ = interval.tick() => {}
-                }
-                // Both halves of the give-up window, on the same pass: a
-                // repository is asked whether it is back, and a host that was
-                // never going to come back stops being waited for.
-                crate::catch_up::expire_agent_catch_ups(&repo_catch_up_state).await;
-                crate::repo_catch_up::run_pending_repo_catch_ups(&repo_catch_up_state).await;
-                crate::dependencies::catch_up::run_pending_dependency_catch_ups(
-                    &repo_catch_up_state,
-                )
-                .await;
-            }
-        }
-    };
-
-    let retention_task = {
-        let shutdown_token = shutdown_token.clone();
-        async move {
-            let mut interval = tokio::time::interval(retention_interval());
-            loop {
-                tokio::select! {
-                    biased;
-                    () = shutdown_token.cancelled() => return,
-                    _ = interval.tick() => {}
-                }
-                if let Err(e) = run_retention_cleanup(&retention_pool).await {
-                    tracing::error!(error = %e, "retention cleanup failed");
-                }
-            }
-        }
-    };
-
-    let index_eviction_task = run_index_eviction_ticks(state.clone(), shutdown_token.clone());
-
-    let sync_task = {
-        let shutdown_token = shutdown_token.clone();
-        async move {
-            let mut interval = tokio::time::interval(sync_check_interval());
-            loop {
-                tokio::select! {
-                    biased;
-                    () = shutdown_token.cancelled() => return,
-                    _ = interval.tick() => {}
-                }
-                run_repo_sync(
-                    &sync_state.pool,
-                    &sync_state.encryption_key,
-                    &sync_state.ui_broadcast,
-                    &sync_state.repo_op_tracker,
-                    &sync_state.repo_lock,
-                    &sync_state.background_task_tracker,
-                    &sync_state.task_registry,
-                )
-                .await;
-            }
-        }
-    };
-
-    let maintenance_task = run_maintenance_ticks(state.clone(), shutdown_token.clone());
-
-    let session_cleanup_task = async move {
-        let mut interval = tokio::time::interval(session_cleanup_interval());
-        loop {
-            tokio::select! {
-                biased;
-                () = shutdown_token.cancelled() => return,
-                _ = interval.tick() => {}
-            }
-            match db::delete_expired_sessions(&session_pool).await {
-                Ok(count) if count > 0 => {
-                    tracing::debug!(count, "deleted expired sessions");
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    tracing::warn!(error = %e, "session cleanup failed");
-                }
-            }
-        }
-    };
 
     tokio::join!(
-        schedule_task,
-        retention_task,
-        index_eviction_task,
-        sync_task,
-        repo_catch_up_task,
-        power_hold_task,
-        maintenance_task,
-        session_cleanup_task
+        supervised("schedule ticks", &state, run_schedule_ticks),
+        supervised("retention cleanup", &state, run_retention_ticks),
+        supervised("index eviction", &state, run_index_eviction_ticks),
+        supervised("repository sync", &state, run_repo_sync_ticks),
+        supervised("repository catch-up", &state, run_repo_catch_up_ticks),
+        supervised("power hold sweep", &state, run_power_hold_sweeps),
+        supervised("maintenance", &state, run_maintenance_ticks),
+        supervised("session cleanup", &state, run_session_cleanup_ticks),
     );
+}
+
+/// Supervises one of [`run`]'s loops, starting it afresh with its own copy of `state`
+/// whenever it stops unexpectedly.
+fn supervised<Fut>(
+    name: &'static str,
+    state: &AppState,
+    run_loop: fn(AppState, tokio_util::sync::CancellationToken) -> Fut,
+) -> impl Future<Output = ()> + use<Fut>
+where
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let state = state.clone();
+    let shutdown_token = state.shutdown_token.clone();
+    supervise(name, shutdown_token, move || {
+        run_loop(state.clone(), state.shutdown_token.clone())
+    })
+}
+
+/// Its own loop rather than a step inside `tick`: a pass can spend the SSH probe timeout
+/// on each repository it asks, and the schedule tick is what every other backup on the
+/// server waits behind.
+///
+/// Named for the repository half because that is where it started, but it also ends host
+/// waits that have run out of time - see `catch_up::expire_agent_catch_ups` - and asks
+/// dependency hosts whether they are back - see `dependencies::catch_up`.
+async fn run_repo_catch_up_ticks(
+    state: AppState,
+    shutdown_token: tokio_util::sync::CancellationToken,
+) {
+    let mut interval = tokio::time::interval(crate::repo_catch_up::poll_interval());
+    loop {
+        tokio::select! {
+            biased;
+            () = shutdown_token.cancelled() => return,
+            _ = interval.tick() => {}
+        }
+        // Both halves of the give-up window, on the same pass: a repository is asked
+        // whether it is back, and a host that was never going to come back stops being
+        // waited for.
+        crate::catch_up::expire_agent_catch_ups(&state).await;
+        crate::repo_catch_up::run_pending_repo_catch_ups(&state).await;
+        crate::dependencies::catch_up::run_pending_dependency_catch_ups(&state).await;
+    }
+}
+
+/// Prunes old reports, events and delivery history on [`retention_interval`].
+async fn run_retention_ticks(state: AppState, shutdown_token: tokio_util::sync::CancellationToken) {
+    let mut interval = tokio::time::interval(retention_interval());
+    loop {
+        tokio::select! {
+            biased;
+            () = shutdown_token.cancelled() => return,
+            _ = interval.tick() => {}
+        }
+        retention_tick(&state.pool).await;
+    }
+}
+
+/// One retention pass; a failure is logged and the next tick tries again.
+async fn retention_tick(pool: &sqlx::PgPool) {
+    if let Err(e) = run_retention_cleanup(pool).await {
+        tracing::error!(error = %e, "retention cleanup failed");
+    }
+}
+
+/// Syncs the repositories whose `sync_schedule` has come due, on [`sync_check_interval`].
+async fn run_repo_sync_ticks(state: AppState, shutdown_token: tokio_util::sync::CancellationToken) {
+    let mut interval = tokio::time::interval(sync_check_interval());
+    loop {
+        tokio::select! {
+            biased;
+            () = shutdown_token.cancelled() => return,
+            _ = interval.tick() => {}
+        }
+        run_repo_sync(
+            &state.pool,
+            &state.encryption_key,
+            &state.ui_broadcast,
+            &state.repo_op_tracker,
+            &state.repo_lock,
+            &state.background_task_tracker,
+            &state.task_registry,
+        )
+        .await;
+    }
+}
+
+/// Deletes expired sessions on [`session_cleanup_interval`].
+async fn run_session_cleanup_ticks(
+    state: AppState,
+    shutdown_token: tokio_util::sync::CancellationToken,
+) {
+    let mut interval = tokio::time::interval(session_cleanup_interval());
+    loop {
+        tokio::select! {
+            biased;
+            () = shutdown_token.cancelled() => return,
+            _ = interval.tick() => {}
+        }
+        session_cleanup_tick(&state.pool).await;
+    }
+}
+
+/// Deletes the sessions that have expired; a failure is logged and the next
+/// tick tries again.
+async fn session_cleanup_tick(pool: &sqlx::PgPool) {
+    match db::delete_expired_sessions(pool).await {
+        Ok(count) if count > 0 => {
+            tracing::debug!(count, "deleted expired sessions");
+        }
+        Ok(_) => {}
+        Err(e) => {
+            tracing::warn!(error = %e, "session cleanup failed");
+        }
+    }
 }
 
 /// Runs the maintenance of append-only repositories as it comes due: the
@@ -630,6 +648,26 @@ async fn retention_days_setting(
         .unwrap_or(default))
 }
 
+/// The instant records kept for `days` must be newer than, or `None` when the
+/// setting `key` deletes nothing: `0` (or less) keeps them forever, and a
+/// window reaching back past the earliest representable instant - a value
+/// stored before the API capped it - is logged and skipped, so it holds up
+/// neither the other cleanups nor the scheduler.
+fn retention_cutoff(key: &str, days: i64, now: Timestamp) -> Option<Timestamp> {
+    if days <= 0 {
+        return None;
+    }
+    let cutoff = now.checked_sub(shared::time::days(days));
+    if cutoff.is_none() {
+        tracing::warn!(
+            setting = key,
+            days,
+            "retention setting out of range, skipping its cleanup"
+        );
+    }
+    cutoff
+}
+
 async fn run_retention_cleanup(pool: &PgPool) -> Result<(), crate::error::ApiError> {
     let legacy_retention = db::get_parsed_setting::<i64>(pool, "retention_days").await?;
 
@@ -662,44 +700,32 @@ async fn run_retention_cleanup(pool: &PgPool) -> Result<(), crate::error::ApiErr
         login_attempts_deleted = db::delete_login_attempts_before(pool, cutoff).await?;
     }
 
-    if report_days > 0 {
-        let Some(cutoff) = Timestamp::now().checked_sub(shared::time::days(report_days)) else {
-            return Ok(()); // clock went backwards, skip this cycle
-        };
+    let now = Timestamp::now();
+    if let Some(cutoff) = retention_cutoff("report_retention_days", report_days, now) {
         archive_reports_deleted =
             db::delete_backup_reports_with_archive_before(pool, cutoff).await?;
     }
 
-    if failed_days > 0 {
-        let Some(cutoff) = Timestamp::now().checked_sub(shared::time::days(failed_days)) else {
-            return Ok(());
-        };
+    if let Some(cutoff) = retention_cutoff("failed_report_retention_days", failed_days, now) {
         reports_deleted = db::delete_backup_reports_before(pool, cutoff).await?;
     }
 
-    if event_days > 0 {
-        let Some(cutoff) = Timestamp::now().checked_sub(shared::time::days(event_days)) else {
-            return Ok(());
-        };
+    if let Some(cutoff) = retention_cutoff("system_event_retention_days", event_days, now) {
         events_deleted = db::delete_system_events_before(pool, cutoff).await?;
         restore_runs_deleted =
             db::restore_runs::delete_finished_restore_runs_before(pool, cutoff).await?;
     }
 
-    if notification_delivery_days > 0 {
-        let Some(cutoff) =
-            Timestamp::now().checked_sub(shared::time::days(notification_delivery_days))
-        else {
-            return Ok(());
-        };
+    if let Some(cutoff) = retention_cutoff(
+        "notification_delivery_retention_days",
+        notification_delivery_days,
+        now,
+    ) {
         notification_deliveries_deleted =
             db::delete_notification_deliveries_before(pool, cutoff).await?;
     }
 
-    if run_event_days > 0 {
-        let Some(cutoff) = Timestamp::now().checked_sub(shared::time::days(run_event_days)) else {
-            return Ok(());
-        };
+    if let Some(cutoff) = retention_cutoff("run_event_retention_days", run_event_days, now) {
         run_events_deleted = db::run_events::delete_run_events_before(pool, cutoff).await?;
     }
 
@@ -2316,6 +2342,43 @@ mod tests {
     /// `biased`, `tokio::select!` would break that tie randomly instead of
     /// deterministically preferring shutdown. `run()` returns without ever
     /// touching the DB, so a lazily-connected, never-reachable pool is fine here.
+    /// A retention pass or session cleanup that cannot reach the database
+    /// logs the failure and returns, so the loop carries on with the next tick.
+    #[tokio::test]
+    async fn a_cleanup_tick_that_cannot_reach_the_database_only_logs() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_secs(2))
+            .connect_lazy("postgres://localhost:1/nonexistent_test_db")
+            .unwrap();
+
+        retention_tick(&pool).await;
+        session_cleanup_tick(&pool).await;
+
+        assert!(pool.acquire().await.is_err());
+    }
+
+    /// Session cleanup deletes expired sessions and keeps the others.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn session_cleanup_tick_deletes_only_expired_sessions(pool: sqlx::PgPool) {
+        let user = db::insert_user(&pool, "session-cleanup-user", "hash")
+            .await
+            .unwrap();
+        let expired = Timestamp::now().checked_sub(shared::time::days(1)).unwrap();
+        let valid = Timestamp::now().checked_add(shared::time::days(1)).unwrap();
+        db::insert_session(&pool, "expired-session", user.id, expired, false, false)
+            .await
+            .unwrap();
+        db::insert_session(&pool, "valid-session", user.id, valid, false, false)
+            .await
+            .unwrap();
+
+        session_cleanup_tick(&pool).await;
+
+        assert!(db::get_session(&pool, "expired-session").await.is_err());
+        assert!(db::get_session(&pool, "valid-session").await.is_ok());
+    }
+
     #[tokio::test]
     async fn run_returns_promptly_when_shutdown_token_is_cancelled() {
         let _guard = scheduler_env_lock().await;
@@ -5877,5 +5940,68 @@ esac
                 .unwrap()
                 .is_some()
         );
+    }
+
+    /// `0` keeps forever and an ordinary window yields its cutoff. One that
+    /// reaches back past the earliest representable instant is covered by
+    /// the database test below, which also checks its warning: hitting that
+    /// log line here, without a subscriber, could race the test that does.
+    #[test]
+    fn retention_cutoff_skips_a_disabled_window() {
+        let now = Timestamp::now();
+        assert_eq!(retention_cutoff("report_retention_days", 0, now), None);
+        assert_eq!(
+            retention_cutoff("report_retention_days", 2, now),
+            now.checked_sub(shared::time::days(2))
+        );
+    }
+
+    /// An absurd retention stored before the API capped it (here on the two
+    /// report settings, which run first) is logged and skipped; the cleanups
+    /// after it still run, and the pass succeeds.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn retention_pass_skips_an_out_of_range_setting_and_runs_the_rest(pool: sqlx::PgPool) {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        for (key, value) in [
+            ("report_retention_days", "999999999999"),
+            ("failed_report_retention_days", &i64::MAX.to_string()),
+            ("system_event_retention_days", "1"),
+            ("notification_delivery_retention_days", "1"),
+            ("run_event_retention_days", "1"),
+        ] {
+            db::set_setting(&pool, key, value).await.unwrap();
+        }
+        sqlx::query!(
+            "INSERT INTO system_events (created_at, event_type, message) VALUES (NOW() - INTERVAL \
+             '2 days', 'repo_sync', 'old')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let logs = crate::log_buffer::LogBuffer::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(crate::log_buffer::LogBufferLayer::new(logs.clone()));
+        let _subscriber_guard = tracing::subscriber::set_default(subscriber);
+
+        run_retention_cleanup(&pool).await.unwrap();
+
+        let remaining = sqlx::query_scalar!("SELECT COUNT(*) AS \"count!\" FROM system_events")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(remaining, 0, "the system-event cleanup still ran");
+        let skipped = logs.entries(
+            usize::MAX,
+            Some("warn"),
+            Some("retention setting out of range"),
+        );
+        assert_eq!(skipped.len(), 2, "{skipped:?}");
+
+        for key in ["report_retention_days", "failed_report_retention_days"] {
+            db::set_setting(&pool, key, "1").await.unwrap();
+        }
+        run_retention_cleanup(&pool).await.unwrap();
     }
 }

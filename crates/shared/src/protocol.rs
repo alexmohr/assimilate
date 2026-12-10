@@ -677,16 +677,28 @@ pub enum ServerToUi {
     AgentConnected {
         /// The hostname of the agent that connected.
         hostname: String,
+        /// The agent's id. A hostname is unique only per domain, so this,
+        /// not the hostname, is what identifies the agent.
+        #[ts(type = "number")]
+        agent_id: i64,
     },
     /// Notification that an agent has disconnected.
     AgentDisconnected {
         /// The hostname of the agent that disconnected.
         hostname: String,
+        /// The agent's id. A hostname is unique only per domain, so this,
+        /// not the hostname, is what identifies the agent.
+        #[ts(type = "number")]
+        agent_id: i64,
     },
     /// Notification that a backup has started on an agent.
     BackupStarted {
         /// The hostname of the agent running the backup.
         hostname: String,
+        /// The agent's id. A hostname is unique only per domain, so this,
+        /// not the hostname, is what identifies the agent.
+        #[ts(type = "number")]
+        agent_id: i64,
         /// The name of the backup target (repository).
         target_name: String,
         /// The archive name being created, if known.
@@ -705,6 +717,10 @@ pub enum ServerToUi {
     BackupCompleted {
         /// The hostname of the agent that ran the backup.
         hostname: String,
+        /// The agent's id. A hostname is unique only per domain, so this,
+        /// not the hostname, is what identifies the agent.
+        #[ts(type = "number")]
+        agent_id: i64,
         /// The name of the backup target (repository).
         target_name: String,
         /// The backup result report.
@@ -716,6 +732,10 @@ pub enum ServerToUi {
     BackupStopped {
         /// The hostname of the agent the backup was on.
         hostname: String,
+        /// The agent's id. A hostname is unique only per domain, so this,
+        /// not the hostname, is what identifies the agent.
+        #[ts(type = "number")]
+        agent_id: i64,
         /// The name of the backup target (repository).
         target_name: String,
         /// The repository the backup wrote to.
@@ -730,6 +750,10 @@ pub enum ServerToUi {
     CheckCompleted {
         /// The hostname of the agent that ran the check.
         hostname: String,
+        /// The agent's id. A hostname is unique only per domain, so this,
+        /// not the hostname, is what identifies the agent.
+        #[ts(type = "number")]
+        agent_id: i64,
         /// The name of the target that was checked.
         target_name: String,
         /// Whether the check succeeded.
@@ -741,6 +765,10 @@ pub enum ServerToUi {
     VerifyCompleted {
         /// The hostname of the agent that ran the verification.
         hostname: String,
+        /// The agent's id. A hostname is unique only per domain, so this,
+        /// not the hostname, is what identifies the agent.
+        #[ts(type = "number")]
+        agent_id: i64,
         /// The name of the target that was verified.
         target_name: String,
         /// Whether the verification succeeded.
@@ -752,6 +780,10 @@ pub enum ServerToUi {
     CanaryVerified {
         /// The hostname of the agent that verified the canary.
         hostname: String,
+        /// The agent's id. A hostname is unique only per domain, so this,
+        /// not the hostname, is what identifies the agent.
+        #[ts(type = "number")]
+        agent_id: i64,
         /// The name of the target where the canary resides.
         target_name: String,
         /// Whether the canary verification succeeded.
@@ -763,6 +795,10 @@ pub enum ServerToUi {
     ConfigUpdated {
         /// The hostname of the agent whose config was updated.
         hostname: String,
+        /// The agent's id. A hostname is unique only per domain, so this,
+        /// not the hostname, is what identifies the agent.
+        #[ts(type = "number")]
+        agent_id: i64,
     },
     /// Generic signal that data has changed and the UI should refresh.
     DataChanged,
@@ -814,6 +850,10 @@ pub enum ServerToUi {
     BackupLog {
         /// The hostname of the agent generating the log.
         hostname: String,
+        /// The agent's id. A hostname is unique only per domain, so this,
+        /// not the hostname, is what identifies the agent.
+        #[ts(type = "number")]
+        agent_id: i64,
         /// The schedule that triggered the backup, if any.
         #[serde(default)]
         #[ts(type = "number | null")]
@@ -1244,6 +1284,7 @@ mod tests {
     fn server_to_ui_backup_log_round_trips() {
         let msg = ServerToUi::BackupLog {
             hostname: "web-01".to_owned(),
+            agent_id: 5,
             schedule_id: Some(3),
             repo_id: 7,
             line: r#"{"type":"log_message","levelname":"WARNING","message":"File changed"}"#
@@ -1256,6 +1297,7 @@ mod tests {
     fn server_to_ui_backup_started_round_trips() {
         let msg = ServerToUi::BackupStarted {
             hostname: "web-01".to_owned(),
+            agent_id: 5,
             target_name: "server-daily".to_owned(),
             archive_name: Some("server-daily-2026-06-27T00:00:00".to_owned()),
             schedule_id: Some(3),
@@ -1268,6 +1310,7 @@ mod tests {
     fn server_to_ui_backup_stopped_round_trips() {
         let msg = ServerToUi::BackupStopped {
             hostname: "web-01".to_owned(),
+            agent_id: 5,
             target_name: "server-daily".to_owned(),
             repo_id: 7,
             schedule_id: Some(3),

@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "ALTER TABLE users RENAME COLUMN password_hash TO hidden_hash",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "4b4b8ca66c6f05f9cfc3916395aee9cf8ee9b66c39dc4f23ace866b79fd9f065"
+}

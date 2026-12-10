@@ -223,6 +223,7 @@ pub(crate) fn build_test_state(pool: sqlx::PgPool, key_material: &[u8]) -> crate
         repo_op_tracker: crate::repo_op_tracker::RepoOpTracker::default(),
         background_task_tracker: crate::background_tasks::BackgroundTaskTracker::default(),
         repo_lock: crate::RepoLock::default(),
+        in_flight_schedules: crate::scheduler::InFlightSchedules::default(),
         import_tasks: crate::ImportTaskRegistry::default(),
         pending_dryruns: crate::new_pending_map(),
         pending_vm_scans: crate::new_pending_map(),

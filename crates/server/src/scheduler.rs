@@ -12,7 +12,8 @@ use shared::{
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use self::supervise::supervise;
+pub use self::in_flight::InFlightSchedules;
+use self::{in_flight::FirstAttempt, supervise::supervise};
 use crate::{
     AppState, RepoLock,
     api::repos::sync_existing_archives,
@@ -27,6 +28,7 @@ use crate::{
     },
 };
 
+mod in_flight;
 mod supervise;
 
 const DEFAULT_TICK_INTERVAL: Duration = Duration::from_secs(30);
@@ -115,7 +117,7 @@ async fn run_schedule_ticks(state: AppState, shutdown_token: tokio_util::sync::C
             () = shutdown_token.cancelled() => return,
             _ = interval.tick() => {}
         }
-        let ticked = tick(&TickDeps {
+        let ticked = dispatch_due_schedules(&TickDeps {
             pool: &state.pool,
             registry: &state.registry,
             encryption_key: &state.encryption_key,
@@ -128,10 +130,13 @@ async fn run_schedule_ticks(state: AppState, shutdown_token: tokio_util::sync::C
             power_sessions: &state.power_sessions,
             notification_service: &state.notification_service,
             task_registry: &state.task_registry,
+            in_flight: &state.in_flight_schedules,
         })
         .await;
         match ticked {
-            Ok(()) => state.metrics.record_scheduler_tick(Timestamp::now()),
+            // Each run carries on as its own task: one waiting for a repository
+            // lock or a host to wake must not hold up the next tick's schedules.
+            Ok(_) => state.metrics.record_scheduler_tick(Timestamp::now()),
             Err(e) => tracing::error!(error = %e, "scheduler tick failed"),
         }
     }
@@ -818,9 +823,18 @@ struct TickDeps<'a> {
     power_sessions: &'a crate::power::PowerSessionTracker,
     notification_service: &'a crate::notifications::NotificationService,
     task_registry: &'a shared::task_registry::TaskRegistry,
+    /// Schedules with a run still on its way to its first target, which a
+    /// tick must not start again - see [`in_flight`].
+    in_flight: &'a InFlightSchedules,
 }
 
-async fn tick(deps: &TickDeps<'_>) -> Result<(), crate::error::ApiError> {
+/// Starts a run, as its own task, for every due schedule that has none on its
+/// way to its first target yet, and returns without waiting for any of them.
+/// Each returned receiver hears when its run has attempted its first target
+/// (or ended without one).
+async fn dispatch_due_schedules(
+    deps: &TickDeps<'_>,
+) -> Result<Vec<tokio::sync::oneshot::Receiver<()>>, crate::error::ApiError> {
     let TickDeps {
         pool,
         registry,
@@ -834,12 +848,13 @@ async fn tick(deps: &TickDeps<'_>) -> Result<(), crate::error::ApiError> {
         power_sessions,
         notification_service,
         task_registry,
+        in_flight,
     } = *deps;
     let now = Timestamp::now();
     let due = db::list_due_schedules(pool, now).await?;
 
     if due.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
 
     let tz = db::get_schedule_timezone(pool).await?;
@@ -858,11 +873,22 @@ async fn tick(deps: &TickDeps<'_>) -> Result<(), crate::error::ApiError> {
         }
     }
 
+    let mut dispatched = Vec::with_capacity(schedule_groups.len());
     for (schedule_id, cron, targets) in schedule_groups {
         let Some(first) = targets.first() else {
             continue;
         };
         let on_failure = first.on_failure;
+        // Its `next_run_at` only moves on once that run attempts its first
+        // target, so until then the schedule still reads as due.
+        let Some(claim) = in_flight.claim(schedule_id) else {
+            tracing::debug!(
+                schedule_id,
+                "schedule's previous run has not reached its first target yet, not starting \
+                 another"
+            );
+            continue;
+        };
 
         let run_id = Uuid::new_v4().to_string();
 
@@ -886,7 +912,7 @@ async fn tick(deps: &TickDeps<'_>) -> Result<(), crate::error::ApiError> {
             }
         }
 
-        let (triggered_tx, triggered_rx) = tokio::sync::oneshot::channel();
+        let (triggered_tx, triggered_rx) = FirstAttempt::new(claim);
         // Claimed synchronously (before spawning) rather than inside run_sequential_schedule,
         // so background_task_tracker.any_active() reflects this task immediately instead of
         // only once it gets its first poll - same pattern as run_scheduled_repo_sync above,
@@ -921,11 +947,19 @@ async fn tick(deps: &TickDeps<'_>) -> Result<(), crate::error::ApiError> {
         tokio::spawn(async move {
             run_sequential_schedule(ctx).await;
         });
-        // Yield so the spawned task can run and send the initial messages before tick returns.
-        // This ensures callers can observe messages immediately after tick() completes.
-        let _ = triggered_rx.await;
+        dispatched.push(triggered_rx);
     }
 
+    Ok(dispatched)
+}
+
+/// One tick, waiting until every run it started has attempted its first
+/// target, so a test sees that target's messages and bookkeeping as soon as
+/// this returns.
+#[cfg(test)]
+async fn tick(deps: &TickDeps<'_>) -> Result<(), crate::error::ApiError> {
+    let dispatched = dispatch_due_schedules(deps).await?;
+    futures_util::future::join_all(dispatched).await;
     Ok(())
 }
 
@@ -991,12 +1025,12 @@ struct SequentialExecution {
     triggered_at: Timestamp,
     tz: jiff::tz::TimeZone,
     run_id: String,
-    /// Signalled once the first target's messages have been sent (or skipped).
-    /// Allows `tick()` to wait briefly so callers using `try_recv()` see messages.
-    triggered_tx: tokio::sync::oneshot::Sender<()>,
+    /// Signalled once the first target's messages have been sent (or skipped),
+    /// releasing the schedule's in-flight claim - see [`in_flight`].
+    triggered_tx: FirstAttempt,
     /// Held for the lifetime of `run_sequential_schedule`; dropping it (task
     /// completion or panic) is what `background_task_tracker.any_active()`
-    /// observes - see the claim site in `tick()` above.
+    /// observes - see the claim site in [`dispatch_due_schedules`] above.
     task_guard: crate::background_tasks::BackgroundTaskGuard,
 }
 
@@ -1153,10 +1187,10 @@ async fn run_sequential_schedule(ctx: SequentialExecution) {
     }
 }
 
-/// Records a target's failure and signals `tick()` that the first target has been
-/// attempted, in that order - the signal lets `tick()` stop waiting as soon as the
-/// first target has been attempted, and if it fired first, the DB write would race the
-/// caller reading the schedule's updated failure count right after `tick()` returns.
+/// Records a target's failure and signals that the first target has been attempted,
+/// in that order - the signal releases the schedule's in-flight claim, and if it fired
+/// first, the next tick could start the schedule again before the DB write moved its
+/// `next_run_at` on (and a test's `tick()` would read the failure count too early).
 /// Shared by all three `run_sequential_target` failure paths (config-push
 /// unreachable/error, and trigger-send failure), which differ only in whether
 /// the failure was a connectivity problem (`agent_unreachable`).
@@ -1165,7 +1199,7 @@ async fn fail_target(
     target: &DueScheduleRow,
     agent_unreachable: bool,
     recorded_failure: &mut bool,
-    triggered_tx: &mut Option<tokio::sync::oneshot::Sender<()>>,
+    triggered_tx: &mut Option<FirstAttempt>,
 ) -> TargetControl {
     // Marked before the best-effort return below: the host missed this run
     // whichever target it was writing when it went unreachable.
@@ -1236,7 +1270,7 @@ async fn run_sequential_target(
     target: &DueScheduleRow,
     marked_triggered: &mut bool,
     recorded_failure: &mut bool,
-    triggered_tx: &mut Option<tokio::sync::oneshot::Sender<()>>,
+    triggered_tx: &mut Option<FirstAttempt>,
     is_last_target: bool,
     streak_cleared: &mut bool,
 ) -> TargetControl {
@@ -1460,7 +1494,7 @@ async fn check_target_dependencies<'a>(
     target: &DueScheduleRow,
     power: &mut TargetPowerState<'a>,
     recorded_failure: &mut bool,
-    triggered_tx: &mut Option<tokio::sync::oneshot::Sender<()>>,
+    triggered_tx: &mut Option<FirstAttempt>,
 ) -> Option<TargetControl> {
     let site = power::RunEventSite {
         run_id: ctx.run_id,
@@ -1547,7 +1581,7 @@ async fn skip_if_waited_repo_host_is_down(
     ctx: &SequentialTargetCtx<'_>,
     target: &DueScheduleRow,
     recorded_failure: &mut bool,
-    triggered_tx: &mut Option<tokio::sync::oneshot::Sender<()>>,
+    triggered_tx: &mut Option<FirstAttempt>,
 ) -> Option<TargetControl> {
     let site = power::RunEventSite {
         run_id: ctx.run_id,
@@ -1604,7 +1638,7 @@ async fn check_before_dispatch<'a>(
     power: &mut TargetPowerState<'a>,
     repo_reachable: Option<bool>,
     recorded_failure: &mut bool,
-    triggered_tx: &mut Option<tokio::sync::oneshot::Sender<()>>,
+    triggered_tx: &mut Option<FirstAttempt>,
 ) -> Option<TargetControl> {
     if repo_reachable == Some(false)
         && let Some(reason) = ctx
@@ -1652,7 +1686,7 @@ async fn fail_target_with_teardown(
     target: &DueScheduleRow,
     agent_unreachable: bool,
     recorded_failure: &mut bool,
-    triggered_tx: &mut Option<tokio::sync::oneshot::Sender<()>>,
+    triggered_tx: &mut Option<FirstAttempt>,
 ) -> TargetControl {
     teardown_power_for_target(power).await;
     fail_target(
@@ -1808,8 +1842,8 @@ async fn teardown_power_for_target(power: TargetPowerState<'_>) {
     // ensure_target_power wakes them concurrently: one host's SSH round-trip
     // (up to SSH_ACTION_TIMEOUT) must not add to, rather than overlap, the
     // other's -- this runs while the success path still holds the per-repo
-    // lock, and on the failure path before signaling tick() to move on to
-    // the next due schedule.
+    // lock, and on the failure path before signalling that the first target
+    // has been attempted.
     tokio::join!(
         async {
             if let Some(agent) = power.agent {
@@ -1840,9 +1874,9 @@ async fn teardown_power_for_target(power: TargetPowerState<'_>) {
     );
 }
 
-fn signal_first_target_attempted(triggered_tx: &mut Option<tokio::sync::oneshot::Sender<()>>) {
-    if let Some(tx) = triggered_tx.take() {
-        let _ = tx.send(());
+fn signal_first_target_attempted(triggered_tx: &mut Option<FirstAttempt>) {
+    if let Some(first_attempt) = triggered_tx.take() {
+        first_attempt.signal();
     }
 }
 
@@ -3537,6 +3571,7 @@ esac
         notification_service: crate::notifications::NotificationService,
         task_registry: shared::task_registry::TaskRegistry,
         repo_lock: RepoLock,
+        in_flight: InFlightSchedules,
     }
 
     impl TickFixture {
@@ -3553,6 +3588,7 @@ esac
                 notification_service: crate::test_support::test_notification_service(pool.clone()),
                 task_registry: shared::task_registry::TaskRegistry::default(),
                 repo_lock: RepoLock::default(),
+                in_flight: InFlightSchedules::default(),
             }
         }
 
@@ -3570,6 +3606,7 @@ esac
                 power_sessions: &self.power_sessions,
                 notification_service: &self.notification_service,
                 task_registry: &self.task_registry,
+                in_flight: &self.in_flight,
             }
         }
 
@@ -5094,6 +5131,132 @@ esac
                 .await,
             "background_task_tracker must go idle once both targets have completed"
         );
+    }
+
+    /// A due backup schedule on its own repository and agent, named `stem`,
+    /// with that agent connected to `fixture`. Returns `(schedule_id, repo_id,
+    /// agent_id, what the agent is sent)`.
+    async fn due_schedule_with_connected_agent(
+        pool: &sqlx::PgPool,
+        fixture: &TickFixture,
+        stem: &str,
+    ) -> (
+        i64,
+        i64,
+        i64,
+        mpsc::Receiver<shared::protocol::ServerToAgent>,
+    ) {
+        let agent = db::insert_agent(pool, &format!("{stem}-agent"), None, "hash", None, None)
+            .await
+            .unwrap();
+        let repo = insert_tick_repo(pool, &fixture.key, stem, "ssh-ed25519 AAAASTALLTEST").await;
+        let schedule_id = insert_tick_schedule(
+            pool,
+            repo.id,
+            &format!("{stem}-sched"),
+            shared::types::OnFailure::Stop,
+            &[(agent.id, 0)],
+        )
+        .await;
+        make_due(pool, schedule_id).await;
+        let rx = register_fake_agent(&fixture.registry, agent.id).await;
+        (schedule_id, repo.id, agent.id, rx)
+    }
+
+    /// The first message `rx` is sent after its pre-run config push.
+    async fn trigger_after_config(
+        rx: &mut mpsc::Receiver<shared::protocol::ServerToAgent>,
+    ) -> shared::protocol::ServerToAgent {
+        loop {
+            match rx.recv().await.expect("expected messages for the target") {
+                shared::protocol::ServerToAgent::ConfigUpdate(_) => {}
+                other => break other,
+            }
+        }
+    }
+
+    /// One schedule waiting for its repository's lock - held here, as a long
+    /// run of another schedule on that repository would hold it - must not
+    /// keep the tick from starting a schedule on an unrelated repository, nor
+    /// keep the next tick from running at all (#752). Bounded by a timeout only
+    /// so a regression fails rather than hangs: nothing here waits for time to
+    /// pass.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_schedule_waiting_for_its_repository_lock_does_not_stall_the_others(
+        pool: sqlx::PgPool,
+    ) {
+        let fixture = TickFixture::new(&pool);
+        let (stalled_id, stalled_repo, stalled_agent, mut stalled_rx) =
+            due_schedule_with_connected_agent(&pool, &fixture, "stalled").await;
+        let (other_id, other_repo, other_agent, mut other_rx) =
+            due_schedule_with_connected_agent(&pool, &fixture, "other").await;
+        let lock_held_by_another_run = fixture.repo_lock.acquire(stalled_repo).await;
+
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let mut dispatched = dispatch_due_schedules(&fixture.deps(&pool)).await.unwrap();
+            assert_eq!(dispatched.len(), 2, "both due schedules are started");
+            let stalled_attempted = dispatched.remove(0);
+            dispatched.remove(0).await.unwrap();
+            assert!(
+                matches!(
+                    trigger_after_config(&mut other_rx).await,
+                    ServerToAgent::RunBackupNow { .. }
+                ),
+                "the unrelated schedule must run while the other waits for its lock"
+            );
+            assert!(
+                stalled_rx.try_recv().is_err(),
+                "the stalled schedule must not reach its agent while the lock is held"
+            );
+
+            // Still due - its run has not moved `next_run_at` on - but already
+            // running, so the next tick must neither wait for it nor start it again.
+            assert!(fixture.in_flight.is_claimed(stalled_id));
+            assert!(
+                due_now(&pool)
+                    .await
+                    .iter()
+                    .any(|row| row.schedule_id == stalled_id)
+            );
+            assert!(
+                dispatch_due_schedules(&fixture.deps(&pool))
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "a schedule whose run is waiting for its first target must not be started twice"
+            );
+
+            drop(lock_held_by_another_run);
+            stalled_attempted.await.unwrap();
+            assert!(matches!(
+                trigger_after_config(&mut stalled_rx).await,
+                ServerToAgent::RunBackupNow { .. }
+            ));
+        })
+        .await
+        .unwrap();
+
+        assert!(!fixture.in_flight.is_claimed(stalled_id));
+        assert!(
+            due_now(&pool).await.is_empty(),
+            "both runs moved their schedule's next run on"
+        );
+        for (agent_id, repo_id) in [(stalled_agent, stalled_repo), (other_agent, other_repo)] {
+            fixture.bus.publish(completion_bus::OperationOutcome {
+                agent_id,
+                repo_id,
+                success: true,
+            });
+        }
+        assert!(
+            fixture
+                .background_task_tracker
+                .wait_until_idle(Duration::from_secs(5))
+                .await,
+            "both runs must finish"
+        );
+        assert!(!fixture.in_flight.is_claimed(other_id));
     }
 
     /// Regression test: `teardown_power_for_target` must act on the agent's

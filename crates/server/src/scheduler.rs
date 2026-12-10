@@ -3325,6 +3325,97 @@ esac
         );
     }
 
+    /// A cancel that covers every target of a sequential run skips each of
+    /// them in turn without sending a trigger, and spends the occurrence only
+    /// once: the first skip marks the schedule triggered, the second leaves
+    /// that alone.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn tick_skips_every_target_of_a_sequential_run_cancelled_before_dispatch(
+        pool: sqlx::PgPool,
+    ) {
+        let key = tick_test_key();
+        let (repo_id, agent1_id, agent2_id) = setup_due_sequential_schedule(&pool, &key).await;
+        let schedule_id = due_now(&pool)
+            .await
+            .first()
+            .expect("the sequential schedule is due")
+            .schedule_id;
+        let fixture = TickFixture::new(&pool);
+        let mut rx1 = register_fake_agent(&fixture.registry, agent1_id).await;
+        let mut rx2 = register_fake_agent(&fixture.registry, agent2_id).await;
+        let repo_lock = &fixture.repo_lock;
+        let queued = move || async move {
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                while repo_lock.queued(repo_id).await == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("no target queued for the repository lock");
+        };
+        // What the schedule reads as once the first target is settled; a
+        // second marking would overwrite it.
+        let first_marked = Timestamp::now()
+            .checked_sub(shared::time::hours(2))
+            .unwrap();
+        let next_run = Timestamp::now().checked_add(shared::time::days(1)).unwrap();
+
+        let held = fixture.repo_lock.acquire(repo_id).await;
+        tokio::join!(fixture.run(&pool), async {
+            queued().await;
+            for agent_id in [agent1_id, agent2_id] {
+                let cancelled =
+                    db::dispatch::cancel_pending_backup_reports(&pool, agent_id, repo_id)
+                        .await
+                        .unwrap();
+                assert_eq!(
+                    cancelled.len(),
+                    1,
+                    "each target's pending report is cancelled"
+                );
+            }
+            drop(held);
+            // Queued behind the first target, so this runs once it is settled
+            // and before the second target gets the repository.
+            let between = fixture.repo_lock.acquire(repo_id).await;
+            let schedule = db::get_schedule_by_id(&pool, schedule_id).await.unwrap();
+            assert!(
+                schedule.last_run_at.is_some(),
+                "the first skipped target spends the occurrence"
+            );
+            db::mark_schedule_triggered(&pool, schedule_id, first_marked, next_run)
+                .await
+                .unwrap();
+            queued().await;
+            drop(between);
+        });
+        fixture
+            .background_task_tracker
+            .assert_idle(std::time::Duration::from_secs(30))
+            .await;
+
+        for rx in [&mut rx1, &mut rx2] {
+            let sent: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+            assert!(
+                !sent
+                    .iter()
+                    .any(|msg| matches!(msg, shared::protocol::ServerToAgent::RunBackupNow { .. })),
+                "no target of a cancelled run may be started; got {sent:?}"
+            );
+        }
+        let schedule = db::get_schedule_by_id(&pool, schedule_id).await.unwrap();
+        assert_eq!(
+            schedule.last_run_at.map(Timestamp::unix_secs),
+            Some(first_marked.unix_secs()),
+            "the second skipped target must not mark the schedule triggered again"
+        );
+        assert!(
+            due_now(&pool).await.is_empty(),
+            "the cancelled occurrence is spent, not left due for the next tick"
+        );
+    }
+
     /// `ConfigUpdate` sent before each trigger must reflect the *current* global
     /// excludes, not those that were in place when the schedule was created.
     #[ignore = "requires DATABASE_URL"]

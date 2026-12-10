@@ -395,6 +395,10 @@ pub async fn update_repo_last_synced(pool: &PgPool, repo_id: i64) -> Result<(), 
 /// `repo_id`, whether as its primary target or as a further copy listed in
 /// `schedule_repos`).
 ///
+/// The primary target is checked first, against `schedules` alone, so the
+/// common case needs no join and does not depend on `schedule_repos`; only an
+/// agent with no schedule whose primary is `repo_id` is looked up there.
+///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
@@ -403,6 +407,21 @@ pub async fn check_agent_repo_access(
     agent_id: i64,
     repo_id: i64,
 ) -> Result<bool, ApiError> {
+    let primary = sqlx::query_scalar!(
+        "SELECT EXISTS(
+           SELECT 1 FROM schedule_targets st
+           JOIN schedules s ON s.id = st.schedule_id
+           WHERE st.agent_id = $1 AND s.repo_id = $2
+         ) AS \"exists!\"",
+        agent_id,
+        repo_id,
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(ApiError::Database)?;
+    if primary {
+        return Ok(true);
+    }
     sqlx::query_scalar!(
         "SELECT EXISTS(
            SELECT 1 FROM schedule_targets st

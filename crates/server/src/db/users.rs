@@ -1178,8 +1178,9 @@ pub enum LoginGate {
 /// from unknown IPs, past the password check.
 ///
 /// The row is stored as a failure. Finish it with exactly one of
-/// [`record_login_failure`], [`record_login_success`] or
-/// [`discard_login_attempt`].
+/// [`record_login_failure`], [`record_login_success`],
+/// [`discard_login_attempt`] or, when an error stops the attempt before its
+/// outcome is known, [`abandon_login_attempt`].
 ///
 /// # Errors
 ///
@@ -1316,6 +1317,23 @@ pub async fn discard_login_attempt(pool: &PgPool, attempt: LoginAttempt) -> Resu
     Ok(())
 }
 
+/// Drops a reserved attempt that an error stopped before its outcome was
+/// known, and hands that error back. Nothing was judged, so the attempt must
+/// not count toward the throttle or the account lockout.
+///
+/// Dropping the row is best effort: the caller is already failing with
+/// `err`, so a failure here is logged instead of replacing it.
+pub async fn abandon_login_attempt(
+    pool: &PgPool,
+    attempt: LoginAttempt,
+    err: ApiError,
+) -> ApiError {
+    if let Err(discard_err) = discard_login_attempt(pool, attempt).await {
+        tracing::warn!(error = %discard_err, "failed to drop an unfinished login attempt");
+    }
+    err
+}
+
 /// Database id of a reserved `totp_attempts` row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TotpAttemptId(i64);
@@ -1336,7 +1354,9 @@ pub enum TotpGate {
 /// failure, happen in one transaction under a per-user advisory lock, so
 /// concurrent requests cannot get more than `max_attempts` guesses within
 /// `window_minutes` past the check. A guess that turns out right is undone
-/// with [`discard_totp_attempt`]; a wrong one needs nothing more.
+/// with [`discard_totp_attempt`]; a wrong one needs nothing more. An attempt
+/// that an error stops before the guess is judged is undone with
+/// [`abandon_totp_attempt`].
 ///
 /// # Errors
 ///
@@ -1388,6 +1408,16 @@ pub async fn discard_totp_attempt(pool: &PgPool, id: TotpAttemptId) -> Result<()
         .await
         .map_err(ApiError::Database)?;
     Ok(())
+}
+
+/// Drops a reserved second-factor attempt that an error stopped before its
+/// guess was judged, and hands that error back, as
+/// [`abandon_login_attempt`] does for password logins.
+pub async fn abandon_totp_attempt(pool: &PgPool, id: TotpAttemptId, err: ApiError) -> ApiError {
+    if let Err(discard_err) = discard_totp_attempt(pool, id).await {
+        tracing::warn!(error = %discard_err, "failed to drop an unfinished second-factor attempt");
+    }
+    err
 }
 
 /// Prunes old login-attempt history by age. `record_failed_login_and_check_lockout`

@@ -36,17 +36,24 @@ const RECOVERY_CODE_BYTES: usize = 8;
 const TOTP_MAX_ATTEMPTS: i64 = 5;
 const TOTP_ATTEMPTS_WINDOW_MINUTES: i32 = 15;
 
-/// Reserves one attempt against the account-level limit above, before the
-/// code or password is checked, so concurrent guesses cannot get past it.
-/// The attempt is stored as a failure; a caller whose check passes drops it
-/// with [`db::discard_totp_attempt`].
-async fn begin_attempt(
+/// Reserves one attempt against the account-level limit above, then runs
+/// `check`, which judges the guess: `Some` for a right one, `None` for a
+/// wrong one. Reserving before the check means concurrent guesses cannot get
+/// past the limit.
+///
+/// The reservation is stored as a failure. A right guess drops it, a wrong
+/// one keeps it, and an error in `check` drops it too: nothing was judged,
+/// so it must not count toward the lockout. `check` is the only code that
+/// runs between the reservation and its outcome, so no early return can
+/// leave a spurious failure behind.
+async fn check_attempt<T>(
     state: &AppState,
     user_id: i64,
     ip: &str,
     throttled_message: &str,
-) -> Result<db::TotpAttemptId, ApiError> {
-    match db::begin_totp_attempt(
+    check: impl Future<Output = Result<Option<T>, ApiError>>,
+) -> Result<Option<T>, ApiError> {
+    let attempt = match db::begin_totp_attempt(
         &state.pool,
         user_id,
         ip,
@@ -55,8 +62,19 @@ async fn begin_attempt(
     )
     .await?
     {
-        db::TotpGate::Throttled => Err(ApiError::TooManyRequests(throttled_message.to_owned())),
-        db::TotpGate::Admitted(attempt) => Ok(attempt),
+        db::TotpGate::Throttled => {
+            return Err(ApiError::TooManyRequests(throttled_message.to_owned()));
+        }
+        db::TotpGate::Admitted(attempt) => attempt,
+    };
+
+    match check.await {
+        Ok(Some(matched)) => {
+            db::discard_totp_attempt(&state.pool, attempt).await?;
+            Ok(Some(matched))
+        }
+        Ok(None) => Ok(None),
+        Err(err) => Err(db::abandon_totp_attempt(&state.pool, attempt, err).await),
     }
 }
 
@@ -409,20 +427,19 @@ pub async fn totp_verify(
     // session (stolen cookie, XSS) belonging to a user who started but
     // hasn't finished enrollment could otherwise brute-force this
     // guessable 6-digit code with no rate limit at all.
-    let attempt = begin_attempt(
+    let checked = check_attempt(
         &state,
         auth.user_id,
         &ip,
         "Too many failed attempts. Try again later.",
+        async { verify_totp_code(&state, encrypted, &req.code) },
     )
     .await?;
-
-    let Some(step) = verify_totp_code(&state, encrypted, &req.code)? else {
+    let Some(step) = checked else {
         return Err(ApiError::BadRequest(
             "Invalid verification code".to_string(),
         ));
     };
-    db::discard_totp_attempt(&state.pool, attempt).await?;
 
     db::enable_user_totp(&state.pool, auth.user_id, step).await?;
 
@@ -490,20 +507,19 @@ pub async fn totp_verify_login(
         return Err(ApiError::BadRequest("TOTP not configured".to_string()));
     };
 
-    let attempt = begin_attempt(
+    let checked = check_attempt(
         &state,
         user.id,
         &ip,
         "Too many failed verification attempts. Try again later.",
+        async { verify_totp_code(&state, encrypted, &req.code) },
     )
     .await?;
-
-    let Some(step) = verify_totp_code(&state, encrypted, &req.code)? else {
+    let Some(step) = checked else {
         return Err(ApiError::Unauthorized(
             "invalid verification code".to_string(),
         ));
     };
-    db::discard_totp_attempt(&state.pool, attempt).await?;
 
     // TOTP replay protection: reject only if this code's time-step is at or
     // before the last one actually consumed - not merely because a prior
@@ -613,24 +629,21 @@ pub(crate) async fn verify_current_password(
         .client_ip_resolver
         .resolve(peer.ip(), headers)
         .to_string();
-    let attempt = begin_attempt(
+    let checked = check_attempt(
         state,
         auth.user_id,
         &ip,
         "Too many failed attempts. Try again later.",
+        async {
+            let hash = db::get_user_password_hash_by_id(&state.pool, auth.user_id).await?;
+            let valid = super::helpers::verify_password(password, hash)
+                .await
+                .map_err(|_| ApiError::BadRequest("incorrect password".to_string()))?;
+            Ok(valid.then_some(()))
+        },
     )
     .await?;
-
-    let hash = db::get_user_password_hash_by_id(&state.pool, auth.user_id).await?;
-
-    let valid = super::helpers::verify_password(password, hash)
-        .await
-        .map_err(|_| ApiError::BadRequest("incorrect password".to_string()))?;
-
-    if !valid {
-        return Err(ApiError::BadRequest("incorrect password".to_string()));
-    }
-    db::discard_totp_attempt(&state.pool, attempt).await
+    checked.ok_or_else(|| ApiError::BadRequest("incorrect password".to_string()))
 }
 
 #[utoipa::path(
@@ -672,23 +685,22 @@ pub async fn totp_recovery(
     let client_ip = state.client_ip_resolver.resolve(peer.ip(), &headers);
     let ip = client_ip.to_string();
 
-    let attempt = begin_attempt(
+    let matched_hash = check_attempt(
         &state,
         session.user_id,
         &ip,
         "Too many failed verification attempts. Try again later.",
+        async {
+            let totp_fields = db::get_user_totp_fields(&state.pool, session.user_id)
+                .await?
+                .ok_or_else(|| ApiError::BadRequest("TOTP not set up".to_string()))?;
+            verify_recovery_code(&req.code, &totp_fields.recovery_codes).await
+        },
     )
     .await?;
-
-    let totp_fields = db::get_user_totp_fields(&state.pool, session.user_id)
-        .await?
-        .ok_or_else(|| ApiError::BadRequest("TOTP not set up".to_string()))?;
-
-    let matched_hash = verify_recovery_code(&req.code, &totp_fields.recovery_codes).await?;
     let Some(matched_hash) = matched_hash else {
         return Err(ApiError::Unauthorized("invalid recovery code".to_string()));
     };
-    db::discard_totp_attempt(&state.pool, attempt).await?;
 
     // Consume the matched code atomically (remove-if-present in one
     // statement) so a second request racing the same code can't also
@@ -889,6 +901,45 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert!(!fields.enabled, "TOTP must stay off in desktop mode");
+        }
+
+        #[ignore = "requires DATABASE_URL"]
+        #[sqlx::test(migrations = "./migrations")]
+        async fn a_code_that_errors_before_it_is_judged_is_not_counted(pool: PgPool) {
+            let auth = insert_auth_user(&pool, "undecryptable-secret-user").await;
+            let user_id = auth.user_id;
+            // A secret that cannot be decrypted makes the check fail with an
+            // error after the attempt is reserved.
+            db::set_user_totp_secret(&pool, user_id, b"not an encrypted secret", &[])
+                .await
+                .unwrap();
+
+            for _ in 0..7 {
+                let result = totp_verify(
+                    State(state_in(&pool, DeploymentMode::Server)),
+                    auth.clone(),
+                    ConnectInfo("198.51.100.31:40000".parse().unwrap()),
+                    HeaderMap::new(),
+                    ApiJson(TotpVerifyRequest {
+                        code: "123456".to_owned(),
+                    }),
+                )
+                .await;
+                assert!(
+                    matches!(result, Err(ApiError::Crypto(_))),
+                    "an errored attempt must never be throttled: {result:?}"
+                );
+            }
+
+            assert!(
+                matches!(
+                    db::begin_totp_attempt(&pool, user_id, "198.51.100.31", 1, 15)
+                        .await
+                        .unwrap(),
+                    db::TotpGate::Admitted(_)
+                ),
+                "no reserved attempt may be left behind as a failure"
+            );
         }
 
         #[ignore = "requires DATABASE_URL"]

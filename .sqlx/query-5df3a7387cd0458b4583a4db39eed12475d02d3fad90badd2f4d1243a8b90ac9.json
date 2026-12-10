@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO notification_rules (channel_id, event_type, repo_id, agent_id, schedule_id, enabled) VALUES ($1, 'backup_failed', $2, $3, $4, true)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5df3a7387cd0458b4583a4db39eed12475d02d3fad90badd2f4d1243a8b90ac9"
+}

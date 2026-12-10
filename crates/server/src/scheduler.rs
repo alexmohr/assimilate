@@ -5198,11 +5198,9 @@ esac
             assert_eq!(dispatched.len(), 2, "both due schedules are started");
             let stalled_attempted = dispatched.remove(0);
             dispatched.remove(0).await.unwrap();
+            let other_trigger = trigger_after_config(&mut other_rx).await;
             assert!(
-                matches!(
-                    trigger_after_config(&mut other_rx).await,
-                    ServerToAgent::RunBackupNow { .. }
-                ),
+                matches!(other_trigger, ServerToAgent::RunBackupNow { .. }),
                 "the unrelated schedule must run while the other waits for its lock"
             );
             assert!(

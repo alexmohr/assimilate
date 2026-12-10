@@ -380,8 +380,7 @@ pub async fn get_settings(
 #[derive(Deserialize, utoipa::ToSchema)]
 pub struct UpdateSettingsRequest {
     /// Number of days to retain backup data, from 0 to
-    /// [`RetentionDays::MAX_DAYS`] (as are the other `*_retention_days`
-    /// fields except `archive_index_retention_days`).
+    /// [`RetentionDays::MAX_DAYS`] (as are the `*_retention_days` fields).
     pub retention_days: i64,
     /// Number of days to retain backup reports.
     pub report_retention_days: Option<i64>,
@@ -394,7 +393,7 @@ pub struct UpdateSettingsRequest {
     /// Number of days to retain a run's power-management event timeline.
     pub run_event_retention_days: Option<i64>,
     /// Number of days an archive's content index is kept after it was last
-    /// indexed or browsed, at most `u32::MAX`. `0` keeps every index forever.
+    /// indexed or browsed. `0` keeps every index forever.
     pub archive_index_retention_days: Option<i64>,
     /// New timezone (e.g. `"America/New_York"`).
     pub timezone: Option<String>,
@@ -480,6 +479,10 @@ pub async fn update_settings(
             body.notification_delivery_retention_days,
         ),
         ("run_event_retention_days", body.run_event_retention_days),
+        (
+            crate::archive_index::eviction::RETENTION_SETTING,
+            body.archive_index_retention_days,
+        ),
     ]
     .into_iter()
     .filter_map(|(key, days)| days.map(|days| RetentionDays::parse(key, days).map(|d| (key, d))))
@@ -489,27 +492,6 @@ pub async fn update_settings(
     // "invalid timezone" error.
     helpers::validate_opt_max_len(body.timezone.as_deref(), "timezone", MaxLen::Name)?;
     helpers::validate_opt_max_len(body.public_url.as_deref(), "public_url", MaxLen::Url)?;
-
-    // Bounded by the eviction's `u32` day count rather than
-    // `RetentionDays::MAX_DAYS`: a larger value would otherwise be stored and
-    // then silently read back as "keep forever".
-    if let Some(v) = body.archive_index_retention_days
-        && v < 0
-    {
-        return Err(ApiError::BadRequest(format!(
-            "{} must be non-negative",
-            crate::archive_index::eviction::RETENTION_SETTING
-        )));
-    }
-    if let Some(v) = body.archive_index_retention_days
-        && u32::try_from(v).is_err()
-    {
-        return Err(ApiError::BadRequest(format!(
-            "{} must be at most {}",
-            crate::archive_index::eviction::RETENTION_SETTING,
-            u32::MAX
-        )));
-    }
 
     if let Some(ref timezone) = body.timezone
         && !timezone.is_empty()
@@ -543,15 +525,6 @@ pub async fn update_settings(
 
     for (key, days) in retention_fields {
         db::set_setting(&state.pool, key, &days.to_string()).await?;
-    }
-
-    if let Some(v) = body.archive_index_retention_days {
-        db::set_setting(
-            &state.pool,
-            crate::archive_index::eviction::RETENTION_SETTING,
-            &v.to_string(),
-        )
-        .await?;
     }
 
     // Unlike the retention fields above, an omitted `timezone`/

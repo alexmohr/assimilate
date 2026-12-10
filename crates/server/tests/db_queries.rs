@@ -14876,6 +14876,38 @@ impl CapturedLogs {
     }
 }
 
+/// Stores `value` as the archive index retention, then loads it and runs one
+/// eviction pass, returning the retention read, the archives evicted and
+/// everything logged meanwhile.
+#[cfg(test)]
+async fn evict_with_stored_index_retention(
+    pool: &PgPool,
+    repo_lock: &server::RepoLock,
+    value: &str,
+) -> (server::archive_index::eviction::IndexRetention, u64, String) {
+    db::set_setting(pool, "archive_index_retention_days", value)
+        .await
+        .unwrap();
+    let logs = CapturedLogs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer({
+            let logs = logs.clone();
+            move || logs.clone()
+        })
+        .with_ansi(false)
+        .finish();
+    let _subscriber_guard = tracing::subscriber::set_default(subscriber);
+
+    let retention = server::archive_index::eviction::load_retention(pool)
+        .await
+        .unwrap();
+    let evicted = server::archive_index::eviction::run_index_eviction(pool, repo_lock)
+        .await
+        .unwrap()
+        .archives;
+    (retention, evicted, logs.text())
+}
+
 /// A stored retention that parses as a number but is no day count the API
 /// accepts (beyond `u32`, or negative) keeps every index, and says so in the
 /// log rather than silently.
@@ -14885,39 +14917,57 @@ async fn an_out_of_range_index_retention_is_logged_and_keeps_every_index(pool: P
     let repo_lock = server::RepoLock::default();
 
     for value in ["4294967296", "-5"] {
-        db::set_setting(&pool, "archive_index_retention_days", value)
-            .await
-            .unwrap();
-        let logs = CapturedLogs::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer({
-                let logs = logs.clone();
-                move || logs.clone()
-            })
-            .with_ansi(false)
-            .finish();
-        let _subscriber_guard = tracing::subscriber::set_default(subscriber);
-
+        let (retention, evicted, text) =
+            evict_with_stored_index_retention(&pool, &repo_lock, value).await;
         assert_eq!(
-            server::archive_index::eviction::load_retention(&pool)
-                .await
-                .unwrap(),
+            retention,
             server::archive_index::eviction::IndexRetention::Forever,
             "{value} keeps every index"
         );
-        assert_eq!(
-            server::archive_index::eviction::run_index_eviction(&pool, &repo_lock)
-                .await
-                .unwrap()
-                .archives,
-            0
-        );
-        let text = logs.text();
+        assert_eq!(evicted, 0);
         assert!(
             text.contains("retention setting out of range") && text.contains(value),
             "{value} must be logged, got: {text}"
         );
     }
+}
+
+/// A retention above the API's hundred-year cap, stored by an older release,
+/// is still read as it is: one whose window is representable evicts only
+/// indexes older than that, and one reaching back past the earliest
+/// representable instant keeps every index and is logged, like the other
+/// retention settings.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_legacy_index_retention_beyond_the_cap_still_behaves(pool: PgPool) {
+    repo_with_one_indexed_archive(&pool).await;
+    let repo_lock = server::RepoLock::default();
+
+    let (retention, evicted, text) =
+        evict_with_stored_index_retention(&pool, &repo_lock, "50000").await;
+    assert_eq!(
+        retention,
+        server::archive_index::eviction::IndexRetention::from(50_000)
+    );
+    assert_eq!(evicted, 0, "the index is far younger than 50000 days");
+    assert!(!text.contains("out of range"), "{text}");
+
+    let (retention, evicted, text) =
+        evict_with_stored_index_retention(&pool, &repo_lock, "4294967295").await;
+    assert_eq!(
+        retention,
+        server::archive_index::eviction::IndexRetention::from(i64::from(u32::MAX))
+    );
+    assert_eq!(evicted, 0, "an unrepresentable window keeps every index");
+    assert!(
+        text.contains("retention setting out of range") && text.contains("4294967295"),
+        "an unrepresentable window is logged, got: {text}"
+    );
+
+    let (_, evicted, _) = evict_with_stored_index_retention(&pool, &repo_lock, "3650").await;
+    assert_eq!(
+        evicted, 1,
+        "an index 4000 days old is past a 3650-day window"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]

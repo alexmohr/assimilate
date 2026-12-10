@@ -411,7 +411,7 @@ See [Audit Log](audit-log.md) for details.
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/system/version` | Server version and build info |
-| `GET` / `PUT` | `/api/system/settings` | Get or update system settings. Each `*_retention_days` field, and `retention_days`, takes `0` (keep forever) to `36500` days, except `archive_index_retention_days`, which takes up to `4294967295`; a value outside its range returns `400` naming the field, and nothing in the request is saved. See [System settings](configuration.md#system-settings) |
+| `GET` / `PUT` | `/api/system/settings` | Get or update system settings. Each `*_retention_days` field, and `retention_days`, takes `0` (keep forever) to `36500` days; a value outside its range returns `400` naming the field, and nothing in the request is saved. See [System settings](configuration.md#system-settings) |
 | `GET` | `/api/system/ssh-public-key` | Public SSH keys: `public_key`, the repository key for borg repository access, and `admin_public_key`, the key the server logs in to agent hosts with |
 | `GET` | `/api/system/agent-channel-key` | The key agents pin for their encrypted channel (`BORG_SERVER_KEY`), with its fingerprint; any signed-in user |
 | `POST` | `/api/system/ssh-regenerate-key` | Regenerate the server's repository SSH key pair |

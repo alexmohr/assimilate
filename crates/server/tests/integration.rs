@@ -12573,15 +12573,20 @@ async fn test_archive_index_retention_setting_round_trips() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
-/// A retention that fits an `i64` but not the eviction's `u32` day count is
-/// rejected rather than stored, where it would silently mean "keep forever";
-/// the largest day count that fits is still accepted.
+/// A retention beyond a hundred years is rejected like every other retention
+/// setting's, naming the field, and nothing is stored; the cap itself is
+/// still accepted.
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
-async fn test_archive_index_retention_setting_rejects_values_beyond_u32() {
+async fn test_archive_index_retention_setting_rejects_values_beyond_the_cap() {
     let (pool, mut app) = authed_test_app().await;
 
-    for oversized in [i64::from(u32::MAX) + 1, i64::MAX] {
+    for oversized in [
+        36_501,
+        i64::from(u32::MAX),
+        i64::from(u32::MAX) + 1,
+        i64::MAX,
+    ] {
         let body = json!({ "retention_days": 7, "archive_index_retention_days": oversized });
         let resp = oneshot(
             &mut app,
@@ -12590,12 +12595,10 @@ async fn test_archive_index_retention_setting_rejects_values_beyond_u32() {
         .await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{oversized}");
         let error = body_json(resp).await;
-        assert!(
-            error
-                .get("error")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|message| message.contains("archive_index_retention_days")),
-            "the error names the field: {error}"
+        assert_eq!(
+            error.get("error").and_then(serde_json::Value::as_str),
+            Some("archive_index_retention_days must be at most 36500 days"),
+            "the error names the field and the cap: {error}"
         );
     }
     assert_eq!(
@@ -12606,7 +12609,7 @@ async fn test_archive_index_retention_setting_rejects_values_beyond_u32() {
         "a rejected value is never stored"
     );
 
-    let body = json!({ "retention_days": 7, "archive_index_retention_days": u32::MAX });
+    let body = json!({ "retention_days": 7, "archive_index_retention_days": 36_500 });
     let resp = oneshot(
         &mut app,
         json_request("PUT", "/api/system/settings", Some(body)),
@@ -12618,7 +12621,7 @@ async fn test_archive_index_retention_setting_rejects_values_beyond_u32() {
             .await
             .get("archive_index_retention_days")
             .unwrap(),
-        u32::MAX
+        36_500
     );
 }
 

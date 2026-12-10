@@ -2679,6 +2679,7 @@ mod tests {
         assert_eq!(outcome.action, action);
     }
 
+    #[cfg(unix)]
     /// Settings that leave `domain` out of staging.
     fn excluding(host: &FakeHost, domain: &str) -> VmSnapshotConfig {
         let mut config = host.config();

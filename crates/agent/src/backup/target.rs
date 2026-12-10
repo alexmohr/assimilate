@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use shared::{
+    archive_names::ArchiveGlob,
     hooks::HookCommand,
     prune::Retention,
     types::{Compression, FileChangePattern},
@@ -145,14 +146,14 @@ impl BackupTarget {
     }
 
     /// Matches this schedule's archives; `None` without a schedule.
-    pub fn schedule_archive_glob(&self) -> Option<String> {
+    pub fn schedule_archive_glob(&self) -> Option<ArchiveGlob> {
         self.schedule_id
             .map(|id| shared::archive_names::schedule_glob(&self.hostname, id))
     }
 
     /// Matches archives named before schedule ids were added to the name.
     /// Spelling out the date keeps it from matching the newer names.
-    pub fn legacy_archive_glob(&self) -> String {
+    pub fn legacy_archive_glob(&self) -> ArchiveGlob {
         shared::archive_names::legacy_glob(&self.hostname)
     }
 

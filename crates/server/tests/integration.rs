@@ -17530,10 +17530,10 @@ esac
         assert!(position("prune") < position("compact"));
         // The schedule prunes the archives it wrote, and archives from before
         // schedule ids are pruned on their own with the most any schedule keeps.
-        let scheduled = format!("-a *ao-ok-host-s{schedule_id}-*");
+        let scheduled = format!("-a ao-ok-host-s{schedule_id}-*");
         for glob in [
             scheduled.as_str(),
-            "-a *ao-ok-host-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*",
+            "-a ao-ok-host-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*",
         ] {
             assert!(
                 calls.iter().any(|c| c.starts_with("prune ")

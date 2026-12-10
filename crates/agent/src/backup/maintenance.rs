@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use shared::prune::keep_args;
+use shared::{archive_names, prune::keep_args};
 use tracing::{error, info, warn};
 
 use super::{
@@ -140,16 +140,18 @@ impl BackupEngine {
 
         info!(target = %target.target_name, "Running borg extract --dry-run (verify)");
 
-        let glob_pattern = format!("*{hostname}-*");
+        // One pattern also takes `db-2`'s archives for `db`, so the listing is
+        // narrowed to this host's own names before the newest is picked.
+        let glob_pattern = archive_names::host_glob(hostname);
         let list_args = [
             "list",
             "--lock-wait",
             "600",
             "--short",
-            "--last",
-            "1",
+            "--sort-by",
+            "timestamp",
             "-a",
-            glob_pattern.as_str(),
+            &*glob_pattern,
         ];
         let output = self.run_borg_command(target, &list_args, &env_vars).await?;
 
@@ -161,13 +163,16 @@ impl BackupEngine {
             )));
         }
 
-        let archive_name = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-
-        if archive_name.is_empty() {
+        let listing = String::from_utf8_lossy(&output.stdout);
+        let Some(archive_name) = listing
+            .lines()
+            .map(str::trim)
+            .rfind(|name| archive_names::is_written_by(hostname, name))
+        else {
             return Err(BackupError::BorgFailed(
                 "no archives found for verification".to_owned(),
             ));
-        }
+        };
 
         let archive_ref = format!("::{archive_name}");
         let extract_args = [

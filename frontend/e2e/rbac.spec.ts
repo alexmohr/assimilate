@@ -145,3 +145,77 @@ test.describe('RBAC - a viewer sees a machine only through a role they can see',
     await expect(detail.locator('.settings-pane')).toHaveCount(0)
   })
 })
+
+test.describe('RBAC - the server keeps an administrator', () => {
+  test("the built-in admin role's Delete Repo cannot be unticked, and the role stays as it was", async ({
+    page,
+  }) => {
+    await loginAsAdmin(page)
+    await page.goto('/admin/roles')
+
+    const adminRow = page
+      .locator('tbody tr')
+      .filter({ has: page.locator('.role-name', { hasText: /^admin$/ }) })
+    const deleteRepoCell = adminRow.locator('td[data-label="Delete Repo"]')
+    await expect(deleteRepoCell.locator('.perm-yes')).toBeVisible()
+
+    await adminRow.getByRole('button', { name: 'Edit' }).click()
+    const dialog = page.getByRole('dialog', { name: /Edit Role/ })
+    const deleteRepo = dialog.getByRole('checkbox', { name: 'Delete Repo', exact: true })
+    await expect(deleteRepo).toBeChecked()
+    await deleteRepo.uncheck()
+    await dialog.getByRole('button', { name: 'Save' }).click()
+
+    // The refusal is shown in the dialog, which stays open.
+    await expect(dialog.locator('.form-error')).toContainText(
+      "cannot take Delete Repo away from built-in role 'admin'",
+    )
+    await expect(dialog).toBeVisible()
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(dialog).toBeHidden()
+
+    const roles = (await (await page.request.get('/api/roles')).json()) as {
+      name: string
+      can_delete_repo: boolean
+    }[]
+    expect(roles.find((role) => role.name === 'admin')?.can_delete_repo).toBe(true)
+    await page.reload()
+    await expect(deleteRepoCell.locator('.perm-yes')).toBeVisible()
+  })
+
+  test("replacing the last admin's roles is refused and changes nothing", async ({ page }) => {
+    // The demo's "admin" is its only user holding a role that grants Delete
+    // Repo, and the page does not let an admin edit their own roles, so the
+    // refusal is checked through the API the page would call.
+    await loginAsAdmin(page)
+    const users = (await (await page.request.get('/api/users')).json()) as {
+      id: number
+      username: string
+    }[]
+    const adminId = users.find((user) => user.username === 'admin')?.id
+    expect(adminId, 'seeded user "admin" must exist').toBeDefined()
+    const rolesUri = `/api/users/${adminId}/roles`
+    const heldRoles = async (): Promise<string[]> =>
+      ((await (await page.request.get(rolesUri)).json()) as { name: string }[])
+        .map((role) => role.name)
+        .sort()
+    const before = await heldRoles()
+    expect(before).toContain('admin')
+
+    // Swapping admin for viewer would leave no administrator: nothing of the
+    // replacement is kept, not even the viewer role it adds.
+    const viewerId = await seededIdByName(page, '/api/roles', 'viewer')
+    for (const roleIds of [[], [viewerId]]) {
+      const response = await page.request.put(rolesUri, { data: { role_ids: roleIds } })
+      expect(response.status()).toBe(409)
+      expect(((await response.json()) as { error: string }).error).toContain(
+        'would leave no user with admin rights',
+      )
+      expect(await heldRoles()).toEqual(before)
+    }
+
+    // The admin still holds admin rights.
+    await page.goto('/admin/roles')
+    await expect(page).toHaveURL(/\/admin\/roles/)
+  })
+})

@@ -193,11 +193,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        pin::Pin,
-        sync::{Arc, Mutex},
-        task::{Context, Poll},
-    };
+    use std::sync::{Arc, Mutex};
 
     use axum::extract::ws::Message;
     use futures_util::{Sink, Stream};
@@ -212,35 +208,10 @@ mod tests {
 
     /// The sending half of a socket whose peer stopped reading: no frame is
     /// ever taken.
-    struct StuckSink;
-
-    impl Sink<Message> for StuckSink {
-        type Error = std::io::Error;
-
-        fn poll_ready(
-            self: Pin<&mut Self>,
-            _cx: &mut Context<'_>,
-        ) -> Poll<Result<(), Self::Error>> {
-            Poll::Pending
-        }
-
-        fn start_send(self: Pin<&mut Self>, _item: Message) -> Result<(), Self::Error> {
-            Err(std::io::Error::other("not ready"))
-        }
-
-        fn poll_flush(
-            self: Pin<&mut Self>,
-            _cx: &mut Context<'_>,
-        ) -> Poll<Result<(), Self::Error>> {
-            Poll::Pending
-        }
-
-        fn poll_close(
-            self: Pin<&mut Self>,
-            _cx: &mut Context<'_>,
-        ) -> Poll<Result<(), Self::Error>> {
-            Poll::Pending
-        }
+    fn stuck_sink() -> impl Sink<Message, Error = std::io::Error> + Unpin {
+        Box::pin(futures_util::sink::unfold((), |(), _frame: Message| {
+            std::future::pending::<Result<(), std::io::Error>>()
+        }))
     }
 
     type Taken = Arc<Mutex<Vec<Message>>>;
@@ -329,7 +300,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_frame_the_agent_never_takes_times_out() {
-        let sent = write_frame(&mut StuckSink, Message::Text("ping".into())).await;
+        let sent = write_frame(&mut stuck_sink(), Message::Text("ping".into())).await;
 
         assert!(matches!(sent, Err(WriteError::TimedOut)));
     }
@@ -342,7 +313,7 @@ mod tests {
         tx.send(ServerToAgent::Ping).await.unwrap();
         let tokens = Tokens::new();
 
-        let (end, _, took) = session(StuckSink, Vec::new(), &mut rx, &tokens).await;
+        let (end, _, took) = session(stuck_sink(), Vec::new(), &mut rx, &tokens).await;
 
         assert_eq!(end, SessionEnd::WriteTimedOut);
         assert_eq!(took, WRITE_TIMEOUT);

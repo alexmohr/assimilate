@@ -32,7 +32,6 @@ use sqlx::PgPool;
 use tower_http::services::{ServeDir, ServeFile};
 use tracing_subscriber::{EnvFilter, Layer as _, layer::SubscriberExt, util::SubscriberInitExt};
 use utoipa::OpenApi as _;
-use utoipa_scalar::{Scalar, Servable as _};
 
 #[derive(Debug, thiserror::Error)]
 enum StartupError {
@@ -338,7 +337,7 @@ async fn main() -> Result<(), StartupError> {
             security_headers,
         ))
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024));
-    let app = configure_docs_and_static(app).await;
+    let app = configure_docs_and_static(app, cookie_security).await;
 
     tracing::info!("listening on {addr}");
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -1528,7 +1527,6 @@ fn misc_routes() -> Router<AppState> {
             "/api/openapi.json",
             get(|| async { Json(ApiDoc::openapi()) }),
         )
-        .merge(Scalar::with_url("/api/docs", ApiDoc::openapi()))
 }
 
 fn build_router(state: &AppState, login_router: Router<AppState>) -> Router<AppState> {
@@ -1567,7 +1565,10 @@ fn build_router(state: &AppState, login_router: Router<AppState>) -> Router<AppS
         .merge(misc_routes())
 }
 
-async fn configure_docs_and_static(app: Router) -> Router {
+async fn configure_docs_and_static(
+    app: Router,
+    cookie_security: server::cookies::CookieSecurity,
+) -> Router {
     let docs_dir = std::env::var("ASSIMILATE_DOCS_DIR")
         .map_or_else(|_| PathBuf::from("./docs_html"), PathBuf::from);
     let app = if tokio::fs::try_exists(&docs_dir).await.unwrap_or(false) {
@@ -1585,7 +1586,8 @@ async fn configure_docs_and_static(app: Router) -> Router {
         .map_or_else(|_| PathBuf::from("./static"), PathBuf::from);
     if tokio::fs::try_exists(&static_dir).await.unwrap_or(false) {
         let index = static_dir.join("index.html");
-        app.fallback_service(ServeDir::new(&static_dir).fallback(ServeFile::new(index)))
+        app.merge(server::api_docs::router(&static_dir, cookie_security))
+            .fallback_service(ServeDir::new(&static_dir).fallback(ServeFile::new(index)))
     } else {
         app
     }

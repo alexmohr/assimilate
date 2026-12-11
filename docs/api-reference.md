@@ -9,13 +9,15 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 The server ships with a built-in interactive API explorer and a downloadable OpenAPI specification:
 
-- **Scalar UI**: `http://<server>/api/docs` — a modern API explorer powered by [Scalar](https://scalar.com/)
+- **API explorer**: `http://<server>/api/docs` — an interactive reference rendered by [RapiDoc](https://github.com/rapi-doc/RapiDoc). The web UI links to it from the **API reference** button.
 - **OpenAPI spec**: `http://<server>/api/openapi.json` — download for use with Postman, Insomnia, code generators, etc.
 
-The Scalar UI lets you browse every endpoint, inspect request/response schemas, and execute requests directly from the browser. The OpenAPI document is generated with [utoipa](https://github.com/juhaku/utoipa) and always reflects the routes compiled into the running server.
+The explorer lets you browse every endpoint, inspect request/response schemas, and execute requests directly from the browser with **Try**. The OpenAPI document is generated with [utoipa](https://github.com/juhaku/utoipa) and always reflects the routes compiled into the running server.
+
+The explorer is self-hosted. Its viewer is bundled into the web UI build, it reads the spec from `/api/openapi.json`, and it loads no scripts, styles, fonts or telemetry from any other host, so it works on an air-gapped install. **Try** only sends requests to the server that served the page. The page is served under the same strict Content-Security-Policy as the API (see [Security](security.md#response-security-headers)). The server answers `/api/docs` from the built web UI in `ASSIMILATE_STATIC_DIR`, so the route is not available when that directory is missing.
 
 !!! note
-    This page serves the built MkDocs documentation site (`/docs`), which is a different route from the Scalar API explorer (`/api/docs`).
+    This page serves the built MkDocs documentation site (`/docs`), which is a different route from the API explorer (`/api/docs`).
 
 ## Authentication
 

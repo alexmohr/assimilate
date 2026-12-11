@@ -301,7 +301,7 @@ Every HTTP response from the server carries a standard set of hardening headers,
 
 | Header | Value | Purpose |
 |--------|-------|---------|
-| `Content-Security-Policy` | `default-src 'self'; ...; connect-src 'self'; ...` | Restricts script/style/image/font/connect sources to the app's own origin. The API docs route (`/api/docs`) uses a relaxed variant that additionally allows `https://cdn.jsdelivr.net` for the Scalar UI. `connect-src` is same-origin only — it does not allow WebSocket connections to arbitrary hosts. |
+| `Content-Security-Policy` | `default-src 'self'; ...; connect-src 'self'; ...` | Restricts script/style/image/font/connect sources to the app's own origin. No directive names another host, and scripts must be files from this origin: inline script is never allowed. Styles also allow inline `style` attributes. The API explorer (`/api/docs`) gets the same policy: its viewer is self-hosted and bundled into the web UI build, so it loads nothing from a CDN and works air-gapped. `connect-src` is same-origin only — it does not allow WebSocket connections to arbitrary hosts. |
 | `X-Content-Type-Options` | `nosniff` | Stops browsers from MIME-sniffing responses (e.g. archive/file content served via export) into an executable type. |
 | `Referrer-Policy` | `no-referrer` | Prevents the app's URL/path from leaking to webhook or other external targets via the `Referer` header. |
 | `Permissions-Policy` | `geolocation=(), camera=(), microphone=()` | Disables browser features the app never uses. |

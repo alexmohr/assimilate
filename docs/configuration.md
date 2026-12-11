@@ -13,7 +13,7 @@ Assimilate is configured in two places:
 | `ASSIMILATE_SECRET_KEY` | — | Yes | Secret used to derive the AES-256-GCM encryption key for repository passphrases. |
 | `ASSIMILATE_PREVIOUS_SECRET_KEY` | — | No | The `ASSIMILATE_SECRET_KEY` the server ran with before. Set only while [rotating the secret key](#rotating-the-secret-key): at startup the server re-encrypts every stored secret under the current key, and it keeps accepting agents pinned to the previous [agent channel key](agents.md#encrypted-connection). A blank value counts as unset. |
 | `ASSIMILATE_BIND_ADDR` | `0.0.0.0:8080` | No | TCP address and port the server listens on. |
-| `ASSIMILATE_STATIC_DIR` | `./static` | No | Directory containing the compiled Vue SPA. If absent, the static file route is disabled. |
+| `ASSIMILATE_STATIC_DIR` | `./static` | No | Directory containing the compiled Vue SPA, including the self-hosted API explorer served at `/api/docs`. If absent, the static file route and `/api/docs` are disabled. |
 | `ASSIMILATE_DOCS_DIR` | `./docs_html` | No | Directory containing the built MkDocs site served at `/docs`. If absent, the `/docs` route is disabled. |
 | `SSH_AUTH_SOCK` | — | No | Path to the SSH agent socket on the server. Required for [SSH agent forwarding](ssh-agent-forwarding.md) and borg repository initialisation. |
 | `SSH_KEY_DIR` | `/app/ssh` | No | Directory where the server stores its managed Ed25519 key pair (`id_ed25519` / `id_ed25519.pub`, the repository key the agents borrow), its admin key for logging in to agent hosts (`id_ed25519_admin`, mode 0600, generated on first start, never loaded into the SSH agent) and, for [append-only repositories](append-only.md), its maintenance key (`id_ed25519_maintenance`, mode 0600, never loaded into the SSH agent). |

@@ -183,6 +183,28 @@ test.describe('RBAC - the server keeps an administrator', () => {
     await expect(deleteRepoCell.locator('.perm-yes')).toBeVisible()
   })
 
+  test('renaming a built-in role is refused and leaves the role as it was', async ({ page }) => {
+    // The page offers no rename that would reach the server's refusal, so it
+    // is checked through the API the Edit Role dialog calls.
+    await loginAsAdmin(page)
+    const roleNamed = async (name: string): Promise<Record<string, unknown> | undefined> =>
+      ((await (await page.request.get('/api/roles')).json()) as { name: string }[]).find(
+        (role) => role.name === name,
+      )
+    const before = await roleNamed('viewer')
+    expect(before, 'seeded role "viewer" must exist').toBeDefined()
+
+    const response = await page.request.put(`/api/roles/${String(before?.id)}`, {
+      data: { ...before, name: 'viewer-renamed' },
+    })
+    expect(response.status()).toBe(400)
+    expect(((await response.json()) as { error: string }).error).toContain(
+      "cannot rename built-in role 'viewer'",
+    )
+    expect(await roleNamed('viewer')).toEqual(before)
+    expect(await roleNamed('viewer-renamed')).toBeUndefined()
+  })
+
   test("replacing the last admin's roles is refused and changes nothing", async ({ page }) => {
     // The demo's "admin" is its only user holding a role that grants Delete
     // Repo, and the page does not let an admin edit their own roles, so the
@@ -217,5 +239,51 @@ test.describe('RBAC - the server keeps an administrator', () => {
     // The admin still holds admin rights.
     await page.goto('/admin/roles')
     await expect(page).toHaveURL(/\/admin\/roles/)
+  })
+
+  test("replacing a group's members with a user that does not exist is refused and changes nothing", async ({
+    page,
+  }) => {
+    // The group is made for this test alone, without repository grants, so
+    // its members see nothing they did not see before and the demo's groups
+    // stay as seeded.
+    await loginAsAdmin(page)
+    const created = await page.request.post('/api/groups', {
+      data: { name: `e2e-missing-member-${Date.now()}` },
+    })
+    expect(created.status()).toBe(201)
+    const groupId = ((await created.json()) as { id: number }).id
+    try {
+      const users = (await (await page.request.get('/api/users')).json()) as {
+        id: number
+        username: string
+      }[]
+      const userId = (username: string): number => {
+        const id = users.find((user) => user.username === username)?.id
+        expect(id, `seeded user "${username}" must exist`).toBeDefined()
+        return id ?? 0
+      }
+      const membersUri = `/api/groups/${groupId}/members`
+      const members = async (): Promise<number[]> =>
+        ((await (await page.request.get(membersUri)).json()) as { user_ids: number[] }).user_ids
+      const kept = [userId('operator1')]
+      const seeded = await page.request.put(membersUri, { data: { user_ids: kept } })
+      expect(seeded.status()).toBe(204)
+      expect(await members()).toEqual(kept)
+
+      // No user has an id this large; neither the missing user alone nor
+      // together with a real one replaces the members.
+      const missing = Math.max(...users.map((user) => user.id)) + 1_000_000
+      for (const userIds of [[missing], [userId('viewer1'), missing]]) {
+        const response = await page.request.put(membersUri, { data: { user_ids: userIds } })
+        expect(response.status()).toBe(400)
+        expect(((await response.json()) as { error: string }).error).toContain(
+          `user ${missing} does not exist`,
+        )
+        expect(await members()).toEqual(kept)
+      }
+    } finally {
+      expect((await page.request.delete(`/api/groups/${groupId}`)).status()).toBe(204)
+    }
   })
 })

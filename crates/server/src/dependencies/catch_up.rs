@@ -505,9 +505,12 @@ mod tests {
     /// extend it.
     #[test]
     fn probing_does_not_extend_the_give_up_window() {
-        let mut c = candidate();
-        c.give_up_minutes = 60;
-        c.last_probe_at = Some(c.pending_for + shared::time::minutes(45));
+        let skipped = candidate();
+        let c = DependencyCatchUpCandidate {
+            give_up_minutes: 60,
+            last_probe_at: Some(skipped.pending_for + shared::time::minutes(45)),
+            ..skipped
+        };
         assert_eq!(
             next_action(&c, c.pending_for + shared::time::minutes(61)),
             PendingAction::GiveUp

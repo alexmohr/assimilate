@@ -12645,6 +12645,14 @@ async fn update_repo_power_persists_all_fields(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn repo_exists_answers_for_present_and_missing_repositories(pool: PgPool) {
+    let repo = create_test_repo(&pool).await;
+
+    assert!(repo_exists(&pool, repo.id).await.unwrap());
+    assert!(!repo_exists(&pool, i64::MAX).await.unwrap());
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn get_repo_by_id_includes_power_fields(pool: PgPool) {
     let repo = create_test_repo(&pool).await;
     update_repo_power(

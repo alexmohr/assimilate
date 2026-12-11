@@ -148,12 +148,9 @@ pub async fn effective_repo_permission(
         return Ok(grant);
     };
     let role = db::get_effective_permissions(pool, principal.user_id).await?;
-    let every_repo = if role.can_delete_repo || role.can_view_all_repos {
-        match db::get_repo_by_id(pool, repo_id).await {
-            Ok(repo) => vec![repo.id],
-            Err(ApiError::NotFound(_)) => Vec::new(),
-            Err(other) => return Err(other),
-        }
+    let spans_every_repo = role.can_delete_repo || role.can_view_all_repos;
+    let every_repo = if spans_every_repo && db::repo_exists(pool, repo_id).await? {
+        vec![repo_id]
     } else {
         Vec::new()
     };

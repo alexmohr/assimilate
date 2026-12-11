@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use shared::{borg::BorgStatus, protocol::ServerToAgent, snapshot::FsSnapshotKind};
-use tokio::sync::{Mutex, RwLock, mpsc};
+use tokio::sync::{
+    Mutex, RwLock,
+    mpsc::{self, error::SendTimeoutError},
+};
 use tokio_util::sync::CancellationToken;
+
+/// How long a message may wait for room in an agent's outbound channel. An
+/// agent whose channel stays full that long has stopped taking messages, and
+/// its connection is closed.
+const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A connected agent's outbound channel and capability flags.
 #[derive(Debug)]
@@ -24,6 +32,25 @@ pub struct AgentConnection {
     /// Whether the agent's host can run borg, from its Hello or its latest
     /// answer to a check; `None` for an agent too old to say.
     pub borg: Option<BorgStatus>,
+    /// Cancelled when the registry gives up on this connection because the
+    /// agent stopped taking messages; the connection must then close.
+    pub stalled: CancellationToken,
+}
+
+/// Where a message for a connected agent goes, taken out of the registry so
+/// it is sent without holding the registry's lock.
+struct Route {
+    sender: mpsc::Sender<ServerToAgent>,
+    stalled: CancellationToken,
+}
+
+impl Route {
+    fn of(connection: &AgentConnection) -> Self {
+        Self {
+            sender: connection.sender.clone(),
+            stalled: connection.stalled.clone(),
+        }
+    }
 }
 
 /// A point in the registry's history of revocations, taken before an agent's
@@ -47,6 +74,9 @@ pub struct Registration {
     /// Cancelled when the agent's sessions are revoked; the connection must
     /// then close.
     pub revoked: CancellationToken,
+    /// Cancelled when the registry gives up on the connection because the
+    /// agent stopped taking messages; it was unregistered, and must close.
+    pub stalled: CancellationToken,
 }
 
 /// Which agents' sessions were revoked, and the means to end the ones still
@@ -130,6 +160,7 @@ impl AgentRegistry {
             instance_id,
             snapshot_tools: Vec::new(),
             borg: None,
+            stalled: CancellationToken::new(),
         };
         self.insert(agent_id, None, connection)
             .await
@@ -160,6 +191,7 @@ impl AgentRegistry {
             instance_id,
             snapshot_tools: Vec::new(),
             borg: None,
+            stalled: CancellationToken::new(),
         };
         self.insert(agent_id, Some(since), connection).await
     }
@@ -178,8 +210,13 @@ impl AgentRegistry {
             .lock()
             .await
             .session_token(agent_id, since)?;
+        let stalled = connection.stalled.clone();
         let replaced = connections.insert(agent_id, connection).is_some();
-        Ok(Registration { replaced, revoked })
+        Ok(Registration {
+            replaced,
+            revoked,
+            stalled,
+        })
     }
 
     /// The current point in the history of revocations. Take it before
@@ -272,44 +309,88 @@ impl AgentRegistry {
         is_current
     }
 
+    /// Sends `msg` to `agent_id`. The message waits at most
+    /// [`SEND_TIMEOUT`] for room in the agent's channel, and never while the
+    /// registry is locked, so one agent that stopped reading cannot hold up
+    /// the others. An agent whose channel stays full that long is given up:
+    /// its connection is unregistered and told to close.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the underlying operation fails.
+    /// Returns the message back if the agent is not connected, its
+    /// connection is closing, or it stopped taking messages.
     pub async fn send_to(
         &self,
         agent_id: i64,
         msg: ServerToAgent,
     ) -> Result<(), Box<mpsc::error::SendError<ServerToAgent>>> {
-        let connections = self.connections.read().await;
-        if let Some(conn) = connections.get(&agent_id) {
-            conn.sender.send(msg).await.map_err(Box::new)
-        } else {
-            Err(Box::new(mpsc::error::SendError(msg)))
-        }
+        let route = self.connections.read().await.get(&agent_id).map(Route::of);
+        self.deliver(agent_id, route, msg).await
     }
 
     /// Sends `msg` to `agent_id` only if its connection is still the agent
-    /// process `instance_id` names. A restore is recorded against the process
-    /// it goes to; a connection replaced since (the agent restarted) must not
-    /// receive it under the old process's name.
+    /// process `instance_id` names, as [`send_to`](Self::send_to) does. A
+    /// restore is recorded against the process it goes to; a connection
+    /// replaced since (the agent restarted) must not receive it under the old
+    /// process's name.
     ///
     /// # Errors
     ///
     /// Returns the message back if the agent is not connected, is now a
-    /// different process, or its connection is closing.
+    /// different process, its connection is closing, or it stopped taking
+    /// messages.
     pub async fn send_to_instance(
         &self,
         agent_id: i64,
         instance_id: Option<&str>,
         msg: ServerToAgent,
     ) -> Result<(), Box<mpsc::error::SendError<ServerToAgent>>> {
-        let connections = self.connections.read().await;
-        match connections.get(&agent_id) {
-            Some(conn) if conn.instance_id.as_deref() == instance_id => {
-                conn.sender.send(msg).await.map_err(Box::new)
+        let route = self
+            .connections
+            .read()
+            .await
+            .get(&agent_id)
+            .filter(|conn| conn.instance_id.as_deref() == instance_id)
+            .map(Route::of);
+        self.deliver(agent_id, route, msg).await
+    }
+
+    async fn deliver(
+        &self,
+        agent_id: i64,
+        route: Option<Route>,
+        msg: ServerToAgent,
+    ) -> Result<(), Box<mpsc::error::SendError<ServerToAgent>>> {
+        let Some(route) = route else {
+            return Err(Box::new(mpsc::error::SendError(msg)));
+        };
+        match route.sender.send_timeout(msg, SEND_TIMEOUT).await {
+            Ok(()) => Ok(()),
+            Err(SendTimeoutError::Closed(msg)) => Err(Box::new(mpsc::error::SendError(msg))),
+            Err(SendTimeoutError::Timeout(msg)) => {
+                tracing::warn!(
+                    agent_id,
+                    "agent stopped taking messages, closing its connection"
+                );
+                self.give_up(agent_id, &route).await;
+                Err(Box::new(mpsc::error::SendError(msg)))
             }
-            _ => Err(Box::new(mpsc::error::SendError(msg))),
         }
+    }
+
+    /// Unregisters the connection `route` leads to, if it is still the
+    /// agent's, and tells it to close. Both happen under the registry's lock,
+    /// so a session that ends meanwhile sees either its entry still there or
+    /// the connection already marked stalled.
+    async fn give_up(&self, agent_id: i64, route: &Route) {
+        let mut connections = self.connections.write().await;
+        if connections
+            .get(&agent_id)
+            .is_some_and(|conn| conn.sender.same_channel(&route.sender))
+        {
+            connections.remove(&agent_id);
+        }
+        route.stalled.cancel();
     }
 
     /// Return the IDs of all currently connected agents.
@@ -385,9 +466,127 @@ impl AgentRegistry {
 #[cfg(test)]
 mod tests {
     use shared::{borg::BorgStatus, protocol::ServerToAgent, snapshot::FsSnapshotKind};
-    use tokio::sync::mpsc;
+    use tokio::{
+        sync::{mpsc, mpsc::error::SendError},
+        task::JoinHandle,
+    };
 
-    use super::{AgentRegistry, Revoked};
+    use super::{AgentRegistry, Registration, Revoked, SEND_TIMEOUT};
+
+    /// Lets every other task run until it parks.
+    async fn settle() {
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Agent 1, connected with a full channel nobody drains, and a message
+    /// for it already waiting for room.
+    async fn stuck_agent(
+        registry: &AgentRegistry,
+    ) -> (
+        Registration,
+        mpsc::Receiver<ServerToAgent>,
+        JoinHandle<Result<(), Box<SendError<ServerToAgent>>>>,
+    ) {
+        let since = registry.revocation_epoch().await;
+        let (tx, rx) = mpsc::channel(1);
+        let registration = registry
+            .register_authenticated(1, since, tx, false, None, None)
+            .await
+            .expect("not revoked");
+        registry
+            .send_to(1, ServerToAgent::Ping)
+            .await
+            .expect("the first message fits");
+        let waiting = tokio::spawn({
+            let registry = registry.clone();
+            async move { registry.send_to(1, ServerToAgent::Ping).await }
+        });
+        settle().await;
+        (registration, rx, waiting)
+    }
+
+    /// An agent that stopped reading its socket: a message for it waits for
+    /// room in its full channel, and while it does, every other agent can
+    /// still be registered, reached and unregistered at once. Once the wait
+    /// runs out the stuck agent is given up and told to close.
+    #[tokio::test(start_paused = true)]
+    async fn an_agent_that_stops_reading_does_not_hold_up_the_others() {
+        let registry = AgentRegistry::new();
+        let (stuck, _never_drained, waiting) = stuck_agent(&registry).await;
+        assert!(!waiting.is_finished());
+
+        let started = tokio::time::Instant::now();
+        let (other_tx, mut other_rx) = mpsc::channel(4);
+        assert!(
+            !registry
+                .register(2, other_tx.clone(), false, None, None)
+                .await
+        );
+        assert!(registry.send_to(2, ServerToAgent::Ping).await.is_ok());
+        assert!(registry.is_connected(1).await);
+        assert!(registry.unregister_if_current(2, &other_tx).await);
+        assert_eq!(started.elapsed(), std::time::Duration::ZERO);
+        assert!(matches!(other_rx.try_recv(), Ok(ServerToAgent::Ping)));
+
+        assert!(waiting.await.expect("no panic").is_err());
+        assert_eq!(started.elapsed(), SEND_TIMEOUT);
+        assert!(stuck.stalled.is_cancelled());
+        assert!(!stuck.revoked.is_cancelled());
+        assert!(!registry.is_connected(1).await);
+    }
+
+    /// Room that frees up within the wait is all a healthy agent needs: the
+    /// message goes through and its connection stays.
+    #[tokio::test(start_paused = true)]
+    async fn a_full_channel_that_drains_in_time_still_delivers() {
+        let registry = AgentRegistry::new();
+        let since = registry.revocation_epoch().await;
+        let (tx, mut rx) = mpsc::channel(1);
+        let registration = registry
+            .register_authenticated(1, since, tx, false, None, None)
+            .await
+            .expect("not revoked");
+        registry.send_to(1, ServerToAgent::Ping).await.unwrap();
+        let waiting = tokio::spawn({
+            let registry = registry.clone();
+            async move {
+                registry
+                    .send_to_instance(1, None, ServerToAgent::CheckBorg)
+                    .await
+            }
+        });
+        settle().await;
+
+        tokio::time::advance(SEND_TIMEOUT / 2).await;
+        assert!(matches!(rx.recv().await, Some(ServerToAgent::Ping)));
+
+        assert!(waiting.await.expect("no panic").is_ok());
+        assert!(matches!(rx.recv().await, Some(ServerToAgent::CheckBorg)));
+        assert!(!registration.stalled.is_cancelled());
+        assert!(registry.is_connected(1).await);
+    }
+
+    /// A connection given up as stalled after the agent reconnected is told
+    /// to close, but its replacement stays registered.
+    #[tokio::test(start_paused = true)]
+    async fn giving_up_a_stale_connection_keeps_its_replacement() {
+        let registry = AgentRegistry::new();
+        let (stuck, _never_drained, waiting) = stuck_agent(&registry).await;
+        let since = registry.revocation_epoch().await;
+        let (live_tx, _live_rx) = mpsc::channel(4);
+        let live = registry
+            .register_authenticated(1, since, live_tx.clone(), false, None, None)
+            .await
+            .expect("not revoked");
+
+        assert!(waiting.await.expect("no panic").is_err());
+
+        assert!(stuck.stalled.is_cancelled());
+        assert!(!live.stalled.is_cancelled());
+        assert!(registry.unregister_if_current(1, &live_tx).await);
+    }
 
     #[tokio::test]
     async fn revoking_an_agent_drops_its_connection_and_ends_its_sessions() {

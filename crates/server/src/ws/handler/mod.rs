@@ -5,7 +5,8 @@
 //! [`AgentToServer`] message to its handler.
 //!
 //! The handlers live in submodules by concern: [`connection`] (handshake,
-//! socket loop, reconnect catch-up), [`backup`] and [`completion`] (a backup
+//! reconnect catch-up), [`session`] (the socket loop and its write and
+//! liveness timeouts), [`backup`] and [`completion`] (a backup
 //! run from start to finished report), [`failure`] (classifying a failed run
 //! and its catch-up), [`quota`] and [`notify`] (what a finished run triggers),
 //! [`maintenance`] (check, verify and canary results), [`replies`] (answers
@@ -50,6 +51,7 @@ mod notify;
 mod quota;
 mod replies;
 mod run_event;
+mod session;
 
 pub(crate) use connection::verify_agent_token;
 

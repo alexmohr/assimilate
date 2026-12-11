@@ -432,7 +432,14 @@ pub async fn deliver_to_channel(
         }
         ChannelConfig::Webhook(cfg) => {
             let headers = webhook::load_headers(&service.pool, channel_id).await?;
-            webhook::send(cfg, &headers, &service.encryption_key, payload).await
+            webhook::send(
+                cfg,
+                &headers,
+                &service.encryption_key,
+                payload,
+                net::HttpTimeouts::DEFAULT,
+            )
+            .await
         }
         ChannelConfig::WebPush(cfg) => deliver_web_push(cfg, payload, &service.pool).await,
     }
@@ -508,20 +515,23 @@ async fn deliver_web_push(
         &subscriptions,
         &push_payload,
         |endpoint| async move { self::net::validate_outbound_url(&endpoint).await },
+        net::HttpTimeouts::DEFAULT,
     )
     .await
 }
 
 /// Pushes `payload` to each of `subscriptions`, whose endpoints `validate`
-/// checks and resolves first. Delivered once any push service accepts it;
-/// otherwise the last failure is returned, or, when every subscription was
-/// gone and removed, an error saying so.
+/// checks and resolves first, all at once so that one slow push service cannot
+/// hold back the user's other devices; each push gives up after `timeouts`.
+/// Delivered once any push service accepts it; otherwise the last failure is
+/// returned, or, when every subscription was gone and removed, an error saying so.
 async fn push_to_all<V, F>(
     pool: &PgPool,
     vapid_private_key: &str,
     subscriptions: &[PushSubscriptionRow],
     payload: &serde_json::Value,
     validate: V,
+    timeouts: net::HttpTimeouts,
 ) -> Result<(), NotificationError>
 where
     V: Fn(String) -> F,
@@ -529,37 +539,54 @@ where
             Output = Result<(reqwest::Url, Vec<std::net::SocketAddr>), NotificationError>,
         >,
 {
-    let mut delivered_to_any = false;
-    let mut last_error: Option<NotificationError> = None;
+    let outcomes = futures_util::future::join_all(subscriptions.iter().map(|sub| {
+        let validated = validate(sub.endpoint.clone());
+        validate_and_push(pool, vapid_private_key, sub, payload, validated, timeouts)
+    }))
+    .await;
 
-    for sub in subscriptions {
-        let (url, addrs) = match validate(sub.endpoint.clone()).await {
-            Ok(result) => result,
-            Err(e) => {
-                tracing::warn!(endpoint = %sub.endpoint, error = %e, "skipping push subscription with non-routable endpoint");
-                last_error = Some(e);
-                continue;
-            }
-        };
-        match push_to_subscription(pool, vapid_private_key, sub, payload, &url, &addrs).await {
-            Ok(PushOutcome::Delivered) => delivered_to_any = true,
-            Ok(PushOutcome::Removed) => {}
-            Err(e) => {
-                tracing::error!(endpoint = %sub.endpoint, error = %e, "web push delivery failed");
-                last_error = Some(e);
-            }
-        }
-    }
-
+    let delivered_to_any = outcomes
+        .iter()
+        .any(|outcome| matches!(outcome, Ok(PushOutcome::Delivered)));
     if delivered_to_any {
-        Ok(())
-    } else {
-        Err(last_error.unwrap_or_else(|| {
+        return Ok(());
+    }
+    Err(outcomes
+        .into_iter()
+        .filter_map(Result::err)
+        .last()
+        .unwrap_or_else(|| {
             NotificationError::Config(
                 "all push subscriptions were stale and have been removed".to_owned(),
             )
         }))
-    }
+}
+
+/// Waits for `validated`, the check of `sub`'s endpoint, then pushes to it, logging why
+/// either step failed.
+async fn validate_and_push(
+    pool: &PgPool,
+    vapid_private_key: &str,
+    sub: &PushSubscriptionRow,
+    payload: &serde_json::Value,
+    validated: impl std::future::Future<
+        Output = Result<(reqwest::Url, Vec<std::net::SocketAddr>), NotificationError>,
+    >,
+    timeouts: net::HttpTimeouts,
+) -> Result<PushOutcome, NotificationError> {
+    let (url, addrs) = validated.await.inspect_err(|e| {
+        tracing::warn!(endpoint = %sub.endpoint, error = %e, "skipping push subscription with non-routable endpoint");
+    })?;
+    let destination = net::Destination {
+        url: &url,
+        addrs: &addrs,
+        timeouts,
+    };
+    push_to_subscription(pool, vapid_private_key, sub, payload, destination)
+        .await
+        .inspect_err(|e| {
+            tracing::error!(endpoint = %sub.endpoint, error = %e, "web push delivery failed");
+        })
 }
 
 /// What became of a push to one subscription.
@@ -571,7 +598,7 @@ enum PushOutcome {
     Removed,
 }
 
-/// Sends `payload` to one subscription at its validated `url` and `addrs`. A
+/// Sends `payload` to one subscription at its validated `destination`. A
 /// subscription the push service reports gone (`410`) is deleted rather than
 /// counted as a failure: its browser will never take a push on it again.
 async fn push_to_subscription(
@@ -579,8 +606,7 @@ async fn push_to_subscription(
     vapid_private_key: &str,
     sub: &PushSubscriptionRow,
     payload: &serde_json::Value,
-    url: &reqwest::Url,
-    addrs: &[std::net::SocketAddr],
+    destination: net::Destination<'_>,
 ) -> Result<PushOutcome, NotificationError> {
     match web_push::send(
         vapid_private_key,
@@ -588,8 +614,7 @@ async fn push_to_subscription(
         sub.p256dh.clone(),
         sub.auth.clone(),
         payload,
-        url,
-        addrs,
+        destination,
     )
     .await
     {
@@ -1267,7 +1292,10 @@ mod tests {
         addr: std::net::SocketAddr,
         paths: &[&str],
     ) -> (Result<(), NotificationError>, Vec<String>) {
-        use super::web_push::tests::VAPID_PRIVATE_KEY;
+        use super::{
+            net::tests::{HUNG_AFTER, SHORT_TIMEOUTS, silent_endpoint},
+            web_push::tests::VAPID_PRIVATE_KEY,
+        };
 
         let user = crate::test_support::insert_auth_user(pool, "push-user").await;
         for path in paths {
@@ -1283,22 +1311,34 @@ mod tests {
             .fetch_all(pool)
         };
         let all = subscriptions().await.unwrap();
+        let silent = silent_endpoint().await;
         // Stands in for the outbound URL check, which refuses a local push service:
-        // an endpoint named "unroutable" fails it, every other one resolves to `addr`.
+        // an endpoint named "unroutable" fails it, one named "silent" resolves to a push
+        // service that never answers, every other one resolves to `addr`.
         let validate = |endpoint: String| async move {
             if endpoint.contains("unroutable") {
                 return Err(NotificationError::Config("not routable".to_owned()));
             }
-            Ok((endpoint.parse().unwrap(), vec![addr]))
+            let to = if endpoint.contains("silent") {
+                silent
+            } else {
+                addr
+            };
+            Ok((endpoint.parse().unwrap(), vec![to]))
         };
-        let result = push_to_all(
-            pool,
-            VAPID_PRIVATE_KEY,
-            &all,
-            &serde_json::json!({"title": "t"}),
-            validate,
+        let result = tokio::time::timeout(
+            HUNG_AFTER,
+            push_to_all(
+                pool,
+                VAPID_PRIVATE_KEY,
+                &all,
+                &serde_json::json!({"title": "t"}),
+                validate,
+                SHORT_TIMEOUTS,
+            ),
         )
-        .await;
+        .await
+        .expect("every push must give up on its own");
         let left = subscriptions().await.unwrap();
         (result, left.into_iter().map(|sub| sub.endpoint).collect())
     }
@@ -1361,6 +1401,41 @@ mod tests {
             left.iter().all(|endpoint| !endpoint.ends_with("/gone")),
             "{left:?}"
         );
+    }
+
+    /// A push service that never answers neither hangs the delivery nor keeps the user's
+    /// other devices from getting the push: it times out on its own while the others are
+    /// sent to.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_push_service_that_never_answers_does_not_hold_back_the_others(pool: sqlx::PgPool) {
+        use super::web_push::tests::push_service;
+
+        let (addr, server) = push_service(&[("accepted", "201 Created", "")]).await;
+
+        let (result, left) = push_to_all_of(&pool, addr, &["silent", "accepted"]).await;
+
+        server.await.unwrap();
+        result.expect("the answering push service delivers despite the silent one");
+        assert_eq!(left.len(), 2, "a timed-out subscription is kept: {left:?}");
+    }
+
+    /// A delivery whose only push service never answers fails with the timeout as the
+    /// reason, rather than hanging.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_delivery_whose_only_push_service_never_answers_fails(pool: sqlx::PgPool) {
+        let (result, _) = push_to_all_of(
+            &pool,
+            std::net::SocketAddr::from(([127, 0, 0, 1], 1)),
+            &["silent"],
+        )
+        .await;
+
+        let Err(NotificationError::Config(message)) = result else {
+            panic!("a delivery nobody answered must fail");
+        };
+        assert!(message.contains("timed out"), "{message}");
     }
 
     /// When every subscription was gone and removed, the delivery fails with a message

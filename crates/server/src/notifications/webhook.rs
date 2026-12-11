@@ -4,7 +4,11 @@
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 pub use shared::notifications::{EnteredHeaderValue, WebhookConfig};
 
-use super::{NotificationError, template::render_template};
+use super::{
+    NotificationError,
+    net::{Destination, HttpTimeouts, pinned_client},
+    template::render_template,
+};
 
 /// A webhook header value as stored in `notification_channel_headers.value_encrypted`. Every
 /// header value is treated as a secret (it is usually an `Authorization` token), and only this
@@ -119,34 +123,53 @@ fn build_payload(config: &WebhookConfig, payload: &serde_json::Value) -> serde_j
     merged
 }
 
-/// POSTs `payload` to the channel's URL with its custom `headers`, decrypted under `key`.
+/// POSTs `payload` to the channel's URL with its custom `headers`, decrypted under `key`,
+/// giving up after `timeouts`.
 ///
 /// # Errors
 ///
-/// Returns [`NotificationError::Config`] if the notification channel is misconfigured, or
-/// [`NotificationError::Crypto`] if a stored header value cannot be decrypted.
+/// Returns [`NotificationError::Config`] if the notification channel is misconfigured,
+/// [`NotificationError::Crypto`] if a stored header value cannot be decrypted, or
+/// [`NotificationError::Http`] if the request fails or times out.
 pub async fn send(
     config: &WebhookConfig,
     headers: &[StoredWebhookHeader],
     key: &[u8; 32],
     payload: &serde_json::Value,
+    timeouts: HttpTimeouts,
 ) -> Result<(), NotificationError> {
     let headers = build_headers(headers, key)?;
     let (url, addrs) = super::net::validate_outbound_url(&config.url).await?;
+    let destination = Destination {
+        url: &url,
+        addrs: &addrs,
+        timeouts,
+    };
+    post(config, headers, payload, destination).await
+}
 
+/// POSTs the channel's payload to its already validated `destination`.
+async fn post(
+    config: &WebhookConfig,
+    headers: HeaderMap,
+    payload: &serde_json::Value,
+    destination: Destination<'_>,
+) -> Result<(), NotificationError> {
+    let Destination {
+        url,
+        addrs,
+        timeouts,
+    } = destination;
     let host = url
         .host_str()
         .ok_or_else(|| NotificationError::Config("webhook URL has no host".to_string()))?;
 
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .resolve_to_addrs(host, &addrs)
-        .build()
+    let client = pinned_client(host, addrs, timeouts)
         .map_err(|e| NotificationError::Config(format!("failed to build HTTP client: {e}")))?;
 
     let body = build_payload(config, payload);
     let response = client
-        .post(&config.url)
+        .post(url.clone())
         .headers(headers)
         .json(&body)
         .send()
@@ -172,6 +195,63 @@ mod tests {
             title_template: title_template.map(str::to_owned),
             body_template: body_template.map(str::to_owned),
         }
+    }
+
+    /// POSTs a payload to the local endpoint `addr` at `/{path}`, the way `send` would after
+    /// checking the URL (which refuses a local address).
+    async fn post_to(addr: std::net::SocketAddr, path: &str) -> Result<(), NotificationError> {
+        use crate::notifications::net::tests::{HUNG_AFTER, SHORT_TIMEOUTS};
+
+        let url: reqwest::Url = format!("http://127.0.0.1:{}/{path}", addr.port())
+            .parse()
+            .unwrap();
+        let destination = Destination {
+            url: &url,
+            addrs: &[addr],
+            timeouts: SHORT_TIMEOUTS,
+        };
+        let payload = serde_json::json!({ "event_type": "backup_success" });
+        tokio::time::timeout(
+            HUNG_AFTER,
+            post(&config(None, None), HeaderMap::new(), &payload, destination),
+        )
+        .await
+        .expect("the webhook request must give up on its own")
+    }
+
+    #[tokio::test]
+    async fn a_webhook_answered_with_success_is_delivered() {
+        use crate::notifications::web_push::tests::push_service;
+
+        let (addr, server) = push_service(&[("hook", "204 No Content", "")]).await;
+        let result = post_to(addr, "hook").await;
+        server.await.unwrap();
+        result.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_webhook_answered_with_an_error_status_fails_with_it() {
+        use crate::notifications::web_push::tests::push_service;
+
+        let (addr, server) = push_service(&[("hook", "500 Internal Server Error", "")]).await;
+        let result = post_to(addr, "hook").await;
+        server.await.unwrap();
+        let Err(NotificationError::Config(message)) = result else {
+            panic!("expected the status as the reason, got {result:?}");
+        };
+        assert!(message.contains("500"), "{message}");
+    }
+
+    /// A webhook receiver that accepts the connection but never answers fails the delivery
+    /// once the request timeout passes, instead of holding it forever.
+    #[tokio::test]
+    async fn a_webhook_that_never_answers_times_out() {
+        let addr = crate::notifications::net::tests::silent_endpoint().await;
+        let result = post_to(addr, "hook").await;
+        assert!(
+            matches!(&result, Err(NotificationError::Http(e)) if e.is_timeout()),
+            "{result:?}"
+        );
     }
 
     #[test]

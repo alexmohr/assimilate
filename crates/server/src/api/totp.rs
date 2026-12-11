@@ -45,7 +45,9 @@ const TOTP_ATTEMPTS_WINDOW_MINUTES: i32 = 15;
 /// one keeps it, and an error in `check` drops it too: nothing was judged,
 /// so it must not count toward the lockout. `check` is the only code that
 /// runs between the reservation and its outcome, so no early return can
-/// leave a spurious failure behind.
+/// leave a spurious failure behind. Dropping the reservation of a right
+/// guess is best effort: if it fails, the right guess is still returned
+/// rather than replaced by that error.
 async fn check_attempt<T>(
     state: &AppState,
     user_id: i64,
@@ -70,7 +72,7 @@ async fn check_attempt<T>(
 
     match check.await {
         Ok(Some(matched)) => {
-            db::discard_totp_attempt(&state.pool, attempt).await?;
+            db::release_totp_attempt(&state.pool, attempt).await;
             Ok(Some(matched))
         }
         Ok(None) => Ok(None),
@@ -939,6 +941,35 @@ mod tests {
                     db::TotpGate::Admitted(_)
                 ),
                 "no reserved attempt may be left behind as a failure"
+            );
+        }
+
+        #[ignore = "requires DATABASE_URL"]
+        #[sqlx::test(migrations = "./migrations")]
+        async fn a_right_code_is_kept_when_its_attempt_cannot_be_dropped(pool: PgPool) {
+            let auth = insert_auth_user(&pool, "undroppable-attempt-user").await;
+            let state = state_in(&pool, DeploymentMode::Server);
+
+            // The check renames the column the drop needs, so the reserved
+            // attempt of this right guess cannot be dropped afterwards.
+            let checked = super::super::check_attempt(
+                &state,
+                auth.user_id,
+                "198.51.100.32",
+                "throttled",
+                async {
+                    sqlx::query!("ALTER TABLE totp_attempts RENAME COLUMN id TO hidden_id")
+                        .execute(&pool)
+                        .await
+                        .map_err(ApiError::Database)?;
+                    Ok(Some("matched"))
+                },
+            )
+            .await;
+
+            assert!(
+                matches!(checked, Ok(Some("matched"))),
+                "a right guess must not be replaced by the failed drop: {checked:?}"
             );
         }
 

@@ -210,6 +210,23 @@ pin_host_key() {
 for PINNED_HOST in demo localhost 127.0.0.1; do
     pin_host_key "$PINNED_HOST"
 done
+# media-store-01 and web-server-01 are shut down over SSH after a backup that
+# woke them (see "Configuring power management" below). That runs in the
+# background, where nobody can confirm a key, so they are pinned ahead of time
+# (docs/ssh-host-keys.md, "Hosts started or shut down in the background"), or
+# the server refuses them and records "SSH host key unpinned" at startup. Their
+# containers run no sshd to scan, so the key an admin would read off each
+# host's console is stood in for by one made here, pinned as an admin would.
+pin_unscanned_host_key() {
+    KEY_FILE=$(mktemp -u)
+    ssh-keygen -q -t ed25519 -N "" -C "" -f "$KEY_FILE"
+    api POST "/api/ssh/host-keys" "$(jq -cn --arg host "$1" --arg key "$(cat "$KEY_FILE.pub")" \
+        '{ssh_host: $host, ssh_port: 22, host_key: $key}')" > /dev/null
+    rm -f "$KEY_FILE" "$KEY_FILE.pub"
+}
+for POWER_HOST in media-store-01 web-server-01; do
+    pin_unscanned_host_key "$POWER_HOST"
+done
 
 echo "==> Registering repositories..."
 # ssh_host is "demo" (this container's own Compose service name), not

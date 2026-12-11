@@ -1,0 +1,45 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT h.ssh_host, h.ssh_port,\n                  (SELECT MIN(r.id) FROM repos r WHERE r.repo_host_id = h.id) AS \"repo_id!\"\n           FROM repo_hosts h\n           JOIN machines m ON m.id = h.machine_id\n           WHERE m.shutdown_after_backup\n             AND EXISTS (SELECT 1 FROM repos r WHERE r.repo_host_id = h.id)\n             AND NOT EXISTS (\n                 SELECT 1 FROM ssh_host_keys k\n                 WHERE LOWER(k.ssh_host) = LOWER(h.ssh_host) AND k.ssh_port = h.ssh_port\n             )\n           ORDER BY h.ssh_host, h.ssh_port",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ssh_host",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repo_hosts",
+            "name": "ssh_host"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "ssh_port",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "repo_hosts",
+            "name": "ssh_port"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "repo_id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "708a84c4ff5826bd19a7c144e67fa6fb07989839388692926feec78822a5a326"
+}

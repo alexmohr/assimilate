@@ -3508,6 +3508,7 @@ exit 0
             .publish(crate::ws::completion_bus::OperationOutcome {
                 agent_id: agent.id,
                 repo_id: repo_id.0,
+                kind: shared::types::ScheduleType::Backup,
                 success: true,
             });
         state

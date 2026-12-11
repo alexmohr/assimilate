@@ -171,6 +171,7 @@ pub(super) async fn handle_backup_completed(
     state.completion_bus.publish(OperationOutcome {
         agent_id,
         repo_id,
+        kind: shared::types::ScheduleType::Backup,
         success: outcome_success,
     });
 

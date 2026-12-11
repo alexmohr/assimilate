@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use shared::types::ScheduleType;
 use tokio::sync::broadcast;
 
 use super::registry::AgentRegistry;
@@ -20,8 +21,36 @@ pub struct OperationOutcome {
     pub agent_id: i64,
     /// Repository ID the operation was performed on.
     pub repo_id: i64,
+    /// Which kind of operation finished: a backup, a check or a verify.
+    ///
+    /// A waiter only accepts an outcome of the kind it dispatched, so a
+    /// stale backup announcement (a cancel, or an abandonment on reconnect)
+    /// is never taken as the end of a check on the same agent and repository.
+    pub kind: ScheduleType,
     /// Whether the operation succeeded.
     pub success: bool,
+}
+
+/// The operation a caller dispatched and now waits for: which agent runs it,
+/// on which repository, and what kind of operation it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AwaitedOperation {
+    /// ID of the agent the command was sent to.
+    pub agent_id: i64,
+    /// Repository the command runs against.
+    pub repo_id: i64,
+    /// The kind of operation the command started.
+    pub kind: ScheduleType,
+}
+
+impl OperationOutcome {
+    /// Whether this outcome reports the end of `awaited`.
+    #[must_use]
+    pub fn concludes(&self, awaited: AwaitedOperation) -> bool {
+        self.agent_id == awaited.agent_id
+            && self.repo_id == awaited.repo_id
+            && self.kind == awaited.kind
+    }
 }
 
 /// Broadcast bus for operation completion events, allowing callers to await
@@ -70,7 +99,13 @@ pub enum CompletionOutcome {
     AgentDisconnected,
 }
 
-/// Waits for the matching completion event for `agent_id`/`repo_id` on `rx`.
+/// Waits for the completion event of `awaited` on `rx`.
+///
+/// `rx` must be subscribed only once the caller holds the repository's lock,
+/// right before it sends the command. Subscribing any earlier - say, before
+/// queueing on the lock behind another run on the same agent and repository -
+/// buffers that earlier run's completion, which this wait would then take as
+/// its own and return while its own operation is still running (#748).
 ///
 /// There is deliberately no fixed timeout: a legitimate backup of a large
 /// repository can run for many hours, and bailing out early would let the next
@@ -81,31 +116,22 @@ pub enum CompletionOutcome {
 pub async fn wait_for_completion(
     registry: &AgentRegistry,
     rx: broadcast::Receiver<OperationOutcome>,
-    agent_id: i64,
-    repo_id: i64,
+    awaited: AwaitedOperation,
 ) -> CompletionOutcome {
-    wait_for_completion_with_poll_interval(
-        registry,
-        rx,
-        agent_id,
-        repo_id,
-        CONNECTIVITY_POLL_INTERVAL,
-    )
-    .await
+    wait_for_completion_with_poll_interval(registry, rx, awaited, CONNECTIVITY_POLL_INTERVAL).await
 }
 
 async fn wait_for_completion_with_poll_interval(
     registry: &AgentRegistry,
     mut rx: broadcast::Receiver<OperationOutcome>,
-    agent_id: i64,
-    repo_id: i64,
+    awaited: AwaitedOperation,
     poll_interval: Duration,
 ) -> CompletionOutcome {
     loop {
         tokio::select! {
             outcome = rx.recv() => {
                 match outcome {
-                    Ok(o) if o.agent_id == agent_id && o.repo_id == repo_id => {
+                    Ok(o) if o.concludes(awaited) => {
                         return if o.success {
                             CompletionOutcome::Success
                         } else {
@@ -119,7 +145,7 @@ async fn wait_for_completion_with_poll_interval(
                 }
             }
             () = tokio::time::sleep(poll_interval) => {
-                if !registry.is_connected(agent_id).await {
+                if !registry.is_connected(awaited.agent_id).await {
                     return CompletionOutcome::AgentDisconnected;
                 }
             }
@@ -131,19 +157,37 @@ async fn wait_for_completion_with_poll_interval(
 mod tests {
     use super::*;
 
+    /// A backup by agent `1` of repository `1`: what every waiter below
+    /// dispatched unless a test says otherwise.
+    const BACKUP: AwaitedOperation = AwaitedOperation {
+        agent_id: 1,
+        repo_id: 1,
+        kind: ScheduleType::Backup,
+    };
+
+    fn finished(
+        agent_id: i64,
+        repo_id: i64,
+        kind: ScheduleType,
+        success: bool,
+    ) -> OperationOutcome {
+        OperationOutcome {
+            agent_id,
+            repo_id,
+            kind,
+            success,
+        }
+    }
+
     #[tokio::test]
     async fn wait_for_completion_returns_success_on_matching_outcome() {
         let bus = CompletionBus::new();
         let registry = AgentRegistry::new();
         let rx = bus.subscribe();
 
-        bus.publish(OperationOutcome {
-            agent_id: 1,
-            repo_id: 1,
-            success: true,
-        });
+        bus.publish(finished(1, 1, ScheduleType::Backup, true));
 
-        let outcome = wait_for_completion(&registry, rx, 1, 1).await;
+        let outcome = wait_for_completion(&registry, rx, BACKUP).await;
         assert_eq!(outcome, CompletionOutcome::Success);
     }
 
@@ -153,24 +197,33 @@ mod tests {
         let registry = AgentRegistry::new();
         let rx = bus.subscribe();
 
-        bus.publish(OperationOutcome {
-            agent_id: 2,
-            repo_id: 1,
-            success: true,
-        });
-        bus.publish(OperationOutcome {
-            agent_id: 1,
-            repo_id: 2,
-            success: true,
-        });
-        bus.publish(OperationOutcome {
-            agent_id: 1,
-            repo_id: 1,
-            success: false,
-        });
+        bus.publish(finished(2, 1, ScheduleType::Backup, true));
+        bus.publish(finished(1, 2, ScheduleType::Backup, true));
+        bus.publish(finished(1, 1, ScheduleType::Backup, false));
 
-        let outcome = wait_for_completion(&registry, rx, 1, 1).await;
+        let outcome = wait_for_completion(&registry, rx, BACKUP).await;
         assert_eq!(outcome, CompletionOutcome::Failed);
+    }
+
+    #[tokio::test]
+    async fn wait_for_completion_ignores_outcomes_of_another_kind() {
+        // A backup announcement for the same agent and repository - say, a
+        // cancel of a backup that is no longer running - must not end the
+        // wait for a check: the check is still running on the agent.
+        let bus = CompletionBus::new();
+        let registry = AgentRegistry::new();
+        let rx = bus.subscribe();
+
+        bus.publish(finished(1, 1, ScheduleType::Backup, false));
+        bus.publish(finished(1, 1, ScheduleType::Verify, false));
+        bus.publish(finished(1, 1, ScheduleType::Check, true));
+
+        let check = AwaitedOperation {
+            kind: ScheduleType::Check,
+            ..BACKUP
+        };
+        let outcome = wait_for_completion(&registry, rx, check).await;
+        assert_eq!(outcome, CompletionOutcome::Success);
     }
 
     /// Sets up a `CompletionBus`/`AgentRegistry` pair with agent `1` connected
@@ -195,8 +248,7 @@ mod tests {
                 wait_for_completion_with_poll_interval(
                     &registry,
                     rx,
-                    1,
-                    1,
+                    BACKUP,
                     Duration::from_millis(10),
                 )
                 .await
@@ -249,11 +301,7 @@ mod tests {
         assert!(replaced);
         assert!(registry.is_connected(1).await);
 
-        bus.publish(OperationOutcome {
-            agent_id: 1,
-            repo_id: 1,
-            success: false,
-        });
+        bus.publish(finished(1, 1, ScheduleType::Backup, false));
 
         let outcome = tokio::time::timeout(Duration::from_secs(1), wait)
             .await

@@ -142,7 +142,6 @@ async fn run_target(
 ) -> bool {
     let schedule_id = request.schedule_id;
     let origin = request.origin;
-    let rx = state.completion_bus.subscribe();
 
     // Keyed by the repository's host, resolved once here and carried to the
     // release below, so both sides touch the same session even if the
@@ -193,6 +192,11 @@ async fn run_target(
 
     let _repo_guard = state.repo_lock.acquire(repo_id.0).await;
 
+    // Subscribed only once the repo lock is held, right before the command
+    // goes out: a receiver opened before queueing on the lock would buffer
+    // the completion of the run that held it first, and the wait below would
+    // take it as this run's own while this run is still going (#748).
+    let rx = state.completion_bus.subscribe();
     let dispatch = trigger_target(state, target, request, repo_id).await;
     if matches!(dispatch, TargetDispatch::CancelledBeforeDispatch) {
         // Nothing reached the agent, so nothing will ever report back:
@@ -253,9 +257,12 @@ async fn run_target(
     if command_sent {
         let hostname = target.hostname.clone();
         let repo_id_val = repo_id.0;
-        let outcome =
-            completion_bus::wait_for_completion(&state.registry, rx, target.agent_id, repo_id_val)
-                .await;
+        let awaited = completion_bus::AwaitedOperation {
+            agent_id: target.agent_id,
+            repo_id: repo_id_val,
+            kind: request.schedule_type,
+        };
+        let outcome = completion_bus::wait_for_completion(&state.registry, rx, awaited).await;
 
         state.repo_op_tracker.clear(repo_id_val).await;
         state.ui_broadcast.send(ServerToUi::RepoOpChanged {
@@ -903,6 +910,32 @@ mod tests {
         );
     }
 
+    /// Plays the agent's part of a backup: once `rx` - its end of the
+    /// registry channel - receives the backup trigger, reports that backup
+    /// done. Returns without reporting if the channel closes first.
+    ///
+    /// Waits for the trigger rather than publishing up front, since the
+    /// waiter subscribes only right before the trigger goes out (#748): an
+    /// outcome published any earlier is, correctly, never seen.
+    async fn complete_backup_once_triggered(
+        bus: &completion_bus::CompletionBus,
+        rx: &mut tokio::sync::mpsc::Receiver<ServerToAgent>,
+        agent_id: i64,
+        repo_id: i64,
+    ) {
+        while let Some(message) = rx.recv().await {
+            if matches!(message, ServerToAgent::RunBackupNow { .. }) {
+                bus.publish(completion_bus::OperationOutcome {
+                    agent_id,
+                    repo_id,
+                    kind: ScheduleType::Backup,
+                    success: true,
+                });
+                return;
+            }
+        }
+    }
+
     /// A Run now of `schedule`'s backup on `agent` as `run_id`: the target
     /// and the request `run_target` takes for it.
     fn manual_backup(
@@ -945,7 +978,7 @@ mod tests {
         let (agent, repo, schedule) =
             insert_schedule_with_target(pool, hostname, cron_expression).await;
         let state = test_app_state(pool.clone());
-        let (tx, _rx) = tokio::sync::mpsc::channel(32);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(32);
         state
             .registry
             .register(agent.id, tx, false, None, None)
@@ -962,19 +995,108 @@ mod tests {
                 RepoId(repo.id),
                 &mut marked_triggered
             ),
-            async {
-                state
-                    .completion_bus
-                    .publish(completion_bus::OperationOutcome {
-                        agent_id: agent.id,
-                        repo_id: repo.id,
-                        success: true,
-                    });
-            }
+            complete_backup_once_triggered(&state.completion_bus, &mut rx, agent.id, repo.id)
         );
 
         let updated = db::get_schedule_by_id(pool, schedule.id).await.unwrap();
         (marked_triggered, updated)
+    }
+
+    /// The `run_id` of the next backup trigger `rx` - the agent's end of the
+    /// registry channel - receives, skipping the config pushes ahead of it.
+    async fn next_backup_trigger(rx: &mut tokio::sync::mpsc::Receiver<ServerToAgent>) -> String {
+        let wait = async {
+            loop {
+                let message = rx.recv().await.expect("registry channel open");
+                if let ServerToAgent::RunBackupNow { run_id, .. } = message {
+                    break run_id.expect("a run's trigger carries its run_id");
+                }
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), wait)
+            .await
+            .expect("the backup must be triggered")
+    }
+
+    /// #748: a run queued on the repo lock behind another run of the same
+    /// agent and repository must not take that run's completion as its own.
+    /// Had it subscribed before queueing, the first run's completion would
+    /// sit in its receiver, and once it got the lock and sent its own command
+    /// it would return at once - releasing the lock, the op tracker and its
+    /// hold on the host while its own backup was still running.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_queued_run_does_not_take_the_previous_runs_completion_as_its_own(
+        pool: sqlx::PgPool,
+    ) {
+        let (agent, repo, schedule) =
+            insert_schedule_with_target(&pool, "queued-run-host", "0 2 * * *").await;
+        let state = test_app_state(pool.clone());
+        let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+        state
+            .registry
+            .register(agent.id, tx, false, None, None)
+            .await;
+        let spawn_run = |run_id: &str| {
+            let state = state.clone();
+            let (target, request) = manual_backup(&agent, &repo, &schedule, run_id);
+            let repo_id = RepoId(repo.id);
+            tokio::spawn(async move {
+                let mut marked_triggered = false;
+                run_target(&state, &target, &request, repo_id, &mut marked_triggered).await
+            })
+        };
+        let finish = |run: tokio::task::JoinHandle<bool>| async move {
+            tokio::time::timeout(std::time::Duration::from_secs(10), run)
+                .await
+                .expect("the run must finish once its own backup reports back")
+                .expect("the run must not panic")
+        };
+        let complete_backup = || {
+            state
+                .completion_bus
+                .publish(completion_bus::OperationOutcome {
+                    agent_id: agent.id,
+                    repo_id: repo.id,
+                    kind: ScheduleType::Backup,
+                    success: true,
+                });
+        };
+
+        let first = spawn_run("first-run");
+        assert_eq!(next_backup_trigger(&mut rx).await, "first-run");
+
+        let second = spawn_run("second-run");
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while state.repo_lock.queued(repo.id).await == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the second run must queue on the repo lock the first one holds");
+
+        complete_backup();
+        assert!(finish(first).await, "the first run reached its agent");
+
+        assert_eq!(
+            next_backup_trigger(&mut rx).await,
+            "second-run",
+            "the second run must take the lock and send its own command"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(
+            !second.is_finished(),
+            "the second run must keep waiting for its own backup, not end on the first one's \
+             completion"
+        );
+        assert!(
+            state.repo_op_tracker.get(repo.id).await.is_some(),
+            "the repository must still show the second run's backup as running"
+        );
+
+        complete_backup();
+        assert!(finish(second).await, "the second run reached its agent");
+        assert!(state.repo_op_tracker.get(repo.id).await.is_none());
     }
 
     /// Regression test for the same bug, one level up: `run_target` - what a
@@ -1239,12 +1361,15 @@ mod tests {
         connected: bool,
     ) -> i32 {
         let state = test_app_state(pool.clone());
-        let (tx, _rx) = tokio::sync::mpsc::channel(32);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(32);
         if connected {
             state
                 .registry
                 .register(agent.id, tx, false, None, None)
                 .await;
+        } else {
+            // Nothing can reach the agent, so nothing ever completes.
+            drop(tx);
         }
         let request = RunRequest {
             repo_ids: vec![RepoId(repo.id)],
@@ -1261,15 +1386,7 @@ mod tests {
         }];
         tokio::join!(
             run_targets_sequential(state.clone(), targets, request),
-            async {
-                state
-                    .completion_bus
-                    .publish(completion_bus::OperationOutcome {
-                        agent_id: agent.id,
-                        repo_id: repo.id,
-                        success: true,
-                    });
-            }
+            complete_backup_once_triggered(&state.completion_bus, &mut rx, agent.id, repo.id)
         );
         db::get_schedule_by_id(pool, schedule.id)
             .await

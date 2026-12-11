@@ -93,7 +93,7 @@ Borg locks a repository while it writes, so two runs into the same repository at
 
 Each next run is taken to last as long as the median of the schedule's recent runs. A schedule with no finished runs is assumed to take 5 minutes, and the notice says so. Runs that touch — one starting the moment the other is expected to end — do not overlap. Only a schedule's next run is checked.
 
-A scheduled run that finds its repository busy with another run Assimilate started waits for it to finish. That wait holds up only the schedule that is waiting: other schedules that come due meanwhile, on other repositories, start on time. The same is true of a run waiting for a machine to wake.
+A scheduled run that finds its repository busy with another run Assimilate started waits for it to finish. That wait holds up only the schedule that is waiting: other schedules that come due meanwhile, on other repositories, start on time. The same is true of a run waiting for a machine to wake. Once the waiting run gets its turn, it counts as running until its own backup, check or verify reports back: the end of the run it waited for never ends it early, so it does not release the repository to the next run, or let its hosts shut down, while it is still working. This holds for **Run now** too.
 
 Two schedules on the same agent never overlap: an agent runs its jobs one after another. Two runs that share a storage host but write to different repositories don't block each other either, and are not flagged. The check covers every enabled schedule, whatever the filters show.
 

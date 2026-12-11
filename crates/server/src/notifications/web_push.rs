@@ -328,11 +328,11 @@ pub(super) mod tests {
                 .await
                 .expect("the push must give up on its own");
 
-        let Err(NotificationError::Config(message)) = result else {
-            panic!("expected a transport error, got {result:?}");
-        };
-        assert!(message.contains("web push transport error"), "{message}");
-        assert!(message.contains("timed out"), "{message}");
+        assert!(
+            matches!(&result, Err(NotificationError::Config(message))
+                if message.contains("web push transport error") && message.contains("timed out")),
+            "expected a transport error that timed out, got {result:?}"
+        );
     }
 
     /// A key that cannot be read stops the push before anything is sent, with the

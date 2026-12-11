@@ -131,22 +131,15 @@ pub(super) mod tests {
     /// it hung: well past the timeout, far short of a real one.
     pub(in crate::notifications) const HUNG_AFTER: Duration = Duration::from_secs(5);
 
-    /// A local endpoint that accepts every connection and reads what is sent but never
-    /// answers, like a stalled webhook receiver or push service.
+    /// A local endpoint that takes every connection but never answers, like a stalled
+    /// webhook receiver or push service. Nothing ever accepts on the listener: the kernel
+    /// completes each handshake from its backlog and holds what the client sends. The
+    /// listener is leaked so the endpoint stays up for the rest of the test.
     pub(in crate::notifications) async fn silent_endpoint() -> SocketAddr {
-        use tokio::io::AsyncReadExt;
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            while let Ok((mut socket, _)) = listener.accept().await {
-                tokio::spawn(async move {
-                    let mut buf = [0u8; 4096];
-                    while socket.read(&mut buf).await.is_ok_and(|n| n > 0) {}
-                });
-            }
-        });
-        addr
+        let listener: &'static tokio::net::TcpListener = Box::leak(Box::new(
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
+        ));
+        listener.local_addr().unwrap()
     }
 
     /// A client to an endpoint that never answers gives up after its request timeout

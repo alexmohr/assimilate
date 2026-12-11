@@ -138,8 +138,30 @@ pub async fn send(
     payload: &serde_json::Value,
     timeouts: HttpTimeouts,
 ) -> Result<(), NotificationError> {
+    send_checked(config, headers, key, payload, timeouts, |url| async move {
+        super::net::validate_outbound_url(&url).await
+    })
+    .await
+}
+
+/// [`send`] with the outbound URL check passed in, so a test can point a webhook at a
+/// local receiver the real check refuses.
+async fn send_checked<V, F>(
+    config: &WebhookConfig,
+    headers: &[StoredWebhookHeader],
+    key: &[u8; 32],
+    payload: &serde_json::Value,
+    timeouts: HttpTimeouts,
+    validate: V,
+) -> Result<(), NotificationError>
+where
+    V: FnOnce(String) -> F,
+    F: std::future::Future<
+            Output = Result<(reqwest::Url, Vec<std::net::SocketAddr>), NotificationError>,
+        >,
+{
     let headers = build_headers(headers, key)?;
-    let (url, addrs) = super::net::validate_outbound_url(&config.url).await?;
+    let (url, addrs) = validate(config.url.clone()).await?;
     let destination = Destination {
         url: &url,
         addrs: &addrs,
@@ -197,23 +219,20 @@ mod tests {
         }
     }
 
-    /// POSTs a payload to the local endpoint `addr` at `/{path}`, the way `send` would after
-    /// checking the URL (which refuses a local address).
+    /// Sends a payload to the local endpoint `addr` at `/{path}`, with the outbound URL
+    /// check (which refuses a local address) standing aside for `addr`.
     async fn post_to(addr: std::net::SocketAddr, path: &str) -> Result<(), NotificationError> {
         use crate::notifications::net::tests::{HUNG_AFTER, SHORT_TIMEOUTS};
 
-        let url: reqwest::Url = format!("http://127.0.0.1:{}/{path}", addr.port())
-            .parse()
-            .unwrap();
-        let destination = Destination {
-            url: &url,
-            addrs: &[addr],
-            timeouts: SHORT_TIMEOUTS,
+        let config = WebhookConfig {
+            url: format!("http://127.0.0.1:{}/{path}", addr.port()),
+            ..config(None, None)
         };
         let payload = serde_json::json!({ "event_type": "backup_success" });
+        let local = |url: String| async move { Ok((url.parse().unwrap(), vec![addr])) };
         tokio::time::timeout(
             HUNG_AFTER,
-            post(&config(None, None), HeaderMap::new(), &payload, destination),
+            send_checked(&config, &[], &[0; 32], &payload, SHORT_TIMEOUTS, local),
         )
         .await
         .expect("the webhook request must give up on its own")
@@ -236,10 +255,10 @@ mod tests {
         let (addr, server) = push_service(&[("hook", "500 Internal Server Error", "")]).await;
         let result = post_to(addr, "hook").await;
         server.await.unwrap();
-        let Err(NotificationError::Config(message)) = result else {
-            panic!("expected the status as the reason, got {result:?}");
-        };
-        assert!(message.contains("500"), "{message}");
+        assert!(
+            matches!(&result, Err(NotificationError::Config(message)) if message.contains("500")),
+            "expected the status as the reason, got {result:?}"
+        );
     }
 
     /// A webhook receiver that accepts the connection but never answers fails the delivery

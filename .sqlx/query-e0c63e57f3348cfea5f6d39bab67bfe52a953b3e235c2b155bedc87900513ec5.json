@@ -1,0 +1,74 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.hostname, a.ssh_host AS \"ssh_host!\", a.ssh_port, a.start_agent_enabled,\n                  m.shutdown_after_backup\n           FROM agents a\n           JOIN machines m ON m.id = a.machine_id\n           WHERE a.ssh_host IS NOT NULL AND a.ssh_host <> ''\n             AND (a.start_agent_enabled OR m.shutdown_after_backup)\n             AND NOT EXISTS (\n                 SELECT 1 FROM ssh_host_keys k\n                 WHERE LOWER(k.ssh_host) = LOWER(a.ssh_host) AND k.ssh_port = a.ssh_port\n             )\n           ORDER BY a.hostname",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "hostname",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "hostname"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "ssh_host!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "ssh_host"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "ssh_port",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "ssh_port"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "start_agent_enabled",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "start_agent_enabled"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "shutdown_after_backup",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "machines",
+            "name": "shutdown_after_backup"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "e0c63e57f3348cfea5f6d39bab67bfe52a953b3e235c2b155bedc87900513ec5"
+}

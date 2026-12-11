@@ -43,7 +43,22 @@ Some connections run in the background, where nobody can confirm a key: shutting
 2. Click **Scan key**. The server connects without logging in and reads the key the host presents.
 3. Compare the fingerprint, then click **Pin key**.
 
-A background connection to a host that is not pinned fails, and its error names the fingerprint the host presents.
+## Hosts started or shut down in the background
+
+[Power management](power-management.md) logs in to a host over SSH with nobody there to confirm its key: to start an agent before a backup (**Start agent before backup**), to stop it afterwards (**Stop agent after backup**), and to shut the machine down after a backup that woke it (**Shut down after backup**). Pin the key of every such host ahead of time, for the agent's **SSH host / port** or the repository host's address.
+
+A background connection to a host that is not pinned, or that presents another key, is refused:
+
+- The step is skipped. An agent that is not started stays disconnected, so its backup cannot run, and a machine that is not shut down stays on.
+- The Activity Log records an **SSH host key refused** warning naming the step, the host and the fingerprint it presents. It is recorded once until you acknowledge it, however many runs are refused.
+- The server log records the failure.
+
+When the server starts, it also checks every agent host and repository host whose power settings log in to it over SSH. For each one with no pinned key it logs a warning and records an **SSH host key unpinned** entry in the Activity Log, once until you acknowledge it.
+
+!!! warning "Upgrading"
+    Before host keys were pinned, the server kept a key only for repository hosts, so only those are pinned when you upgrade. An agent host that is not also a repository host has no pinned key, even if starting its agent or shutting it down worked before. Nothing on file can be trusted in its place: the only other key the server holds is a [reverse SSH tunnel](ssh-tunnels.md)'s, which was accepted on first use without anybody checking it.
+
+After upgrading, check the Activity Log for **SSH host key unpinned** entries, and pin each host they name on **System > SSH public key > Host keys**. Until you do, its agent is not started over SSH and its machine is not shut down after a backup.
 
 ## When a host key changes
 
@@ -63,7 +78,7 @@ A host that presents a different key than the pinned one is refused the same way
 | Append-only setup, moving a repository's data | The [repository host](repository-hosts.md)'s own key where it has one, otherwise the key pinned for the host |
 | [Reverse SSH tunnels](ssh-tunnels.md) | The tunnel's own key, unchanged |
 
-Accepting a new key on a [repository host's page](repository-hosts.md) pins it for the host's address too. When you upgrade, the keys already pinned for repository hosts are pinned for their addresses, so connections to them keep working.
+Accepting a new key on a [repository host's page](repository-hosts.md) pins it for the host's address too. When you upgrade, the keys already pinned for repository hosts are pinned for their addresses, so connections to them keep working. Agent hosts have no key to carry over: pin the ones a run starts or shuts down, as [Hosts started or shut down in the background](#hosts-started-or-shut-down-in-the-background) describes.
 
 ## API
 

@@ -47,6 +47,7 @@ A dependency joins a repository host's machine from its own pane (**Machine → 
 - **Wake-on-LAN**: the host's network interface must have WOL enabled in firmware/BIOS and in the OS, and the network between the Assimilate server and the host must allow broadcast UDP traffic on port 9. Wake-on-LAN packets do not cross routed network boundaries unless the router is configured to forward them.
 - **Starting the agent process over SSH**: the server's admin SSH key must already be authorized on the host — deploy it once from the agent's header (**Deploy SSH key**, or as part of **Deploy agent**; see [Agent Deployment](agents.md#agent-deployment)). Starting the process requires the deploying user to have permission to manage systemd units (directly, or via passwordless `sudo`).
 - **Shutting a host down**: uses the same SSH connection and permission requirements as starting the agent — the connecting user needs permission to run `shutdown` (directly or via passwordless `sudo`).
+- **A pinned SSH host key**: starting, stopping and shutting down run in the background, where nobody can confirm a host's key, so the server logs in only to a host whose key an admin already pinned. Pin it on **System > SSH public key > Host keys** for the agent's **SSH host / port**, or the repository host's address. Without one, the step is skipped and the Activity Log records why; see [SSH Host Keys](ssh-host-keys.md#hosts-started-or-shut-down-in-the-background).
 
 ## Configuring an Agent's Host
 

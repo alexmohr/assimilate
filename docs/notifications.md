@@ -147,6 +147,10 @@ deliver, and redirects are not followed. See
 [Outbound notification requests](security.md#outbound-notification-requests) for every
 blocked range.
 
+The webhook must accept the connection within 5 seconds and answer within 15 seconds.
+An endpoint that is slower, or that accepts the connection and never answers, fails the
+delivery with a timeout error instead of holding it open.
+
 #### Stored header values
 
 Every header value is treated as a secret, because it is usually an API token. Header
@@ -219,6 +223,11 @@ the host, if the exact run isn't known), a schedule auto-disabled or backup-skip
 opens that schedule, a repository check failure opens the affected host's overview (checks
 aren't recorded in the Activity Log, so there's no run detail to link to), and everything
 else opens the affected host or repository.
+
+When a user has several subscribed browsers or devices, the push goes to all of them at
+once. Each push service gets the same limits as a webhook (5 seconds to connect, 15 seconds
+to answer), so a push service that stalls times out without delaying the user's other
+devices. The delivery counts as sent if any device's push service accepted it.
 
 ## Custom Content
 
@@ -386,7 +395,7 @@ No special volume mounts or environment variables are needed. VAPID keys are sto
 
 ## Testing
 
-Choose **Send test** in the **...** menu of a channel's page to send a sample notification and verify the configuration. A message at the bottom of the screen says whether the test was sent, or why it failed. Check the channel's **Delivery history** to see delivery status and error messages for recent notifications.
+Choose **Send test** in the **...** menu of a channel's page to send a sample notification and verify the configuration. A message at the bottom of the screen says whether the test was sent, or why it failed; a webhook or push service that does not answer in time fails the test with a timeout rather than leaving it waiting. Check the channel's **Delivery history** to see delivery status and error messages for recent notifications.
 
 ## Delivery History
 

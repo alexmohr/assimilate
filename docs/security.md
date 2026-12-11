@@ -309,7 +309,7 @@ Every HTTP response from the server carries a standard set of hardening headers,
 
 ## Outbound Notification Requests
 
-Webhook URLs and Web Push endpoints are chosen by users, and any signed-in user can register a push endpoint, so the server checks every address such a request would go to. Before each request it resolves the host, refuses the request if any resolved address is not public, and then connects only to the addresses it checked. Redirects are not followed.
+Webhook URLs and Web Push endpoints are chosen by users, and any signed-in user can register a push endpoint, so the server checks every address such a request would go to. Before each request it resolves the host, refuses the request if any resolved address is not public, and then connects only to the addresses it checked. Redirects are not followed. Each request must connect within 5 seconds and complete within 15 seconds, so an endpoint that accepts the connection and never answers cannot hold a delivery, or the server's resources, open.
 
 The blocked addresses are:
 

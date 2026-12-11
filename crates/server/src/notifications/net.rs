@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use std::net::SocketAddr;
+use std::{net::SocketAddr, time::Duration};
 
 pub(crate) use self::ip::is_private_ip;
 use super::NotificationError;
@@ -25,6 +25,58 @@ impl From<&str> for Scheme {
             other => Self::Other(other.to_owned()),
         }
     }
+}
+
+/// How long an outbound notification request (webhook POST, web push) may take: `connect`
+/// bounds opening the TCP (and TLS) connection, `request` the whole exchange from connect to
+/// the last byte of the answer. Without them, an endpoint that accepts the connection and
+/// never answers would hold its delivery task, and the channel's test request, forever.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HttpTimeouts {
+    /// The longest opening the connection may take.
+    pub connect: Duration,
+    /// The longest the whole request may take, from connecting to the last byte of the answer.
+    pub request: Duration,
+}
+
+impl HttpTimeouts {
+    /// The limits every real delivery uses. Tests pass shorter ones.
+    pub const DEFAULT: Self = Self {
+        connect: Duration::from_secs(5),
+        request: Duration::from_secs(15),
+    };
+}
+
+/// Where one outbound notification request goes: a URL [`validate_outbound_url`] checked,
+/// the addresses it resolved to, and how long the request may take.
+#[derive(Debug, Clone, Copy)]
+pub struct Destination<'a> {
+    /// The checked URL.
+    pub url: &'a reqwest::Url,
+    /// The addresses the URL's host resolved to; the only ones connected to.
+    pub addrs: &'a [SocketAddr],
+    /// How long the request may take.
+    pub timeouts: HttpTimeouts,
+}
+
+/// Builds the HTTP client for one outbound notification request to `host`: it connects
+/// only to `addrs` (the addresses [`validate_outbound_url`] checked), follows no redirect
+/// (which could lead to an unchecked address) and gives up after `timeouts`.
+///
+/// # Errors
+///
+/// Returns the [`reqwest::Error`] if the client cannot be built.
+pub(crate) fn pinned_client(
+    host: &str,
+    addrs: &[SocketAddr],
+    timeouts: HttpTimeouts,
+) -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(host, addrs)
+        .connect_timeout(timeouts.connect)
+        .timeout(timeouts.request)
+        .build()
 }
 
 pub(crate) async fn validate_outbound_url(
@@ -64,10 +116,63 @@ pub(crate) async fn validate_outbound_url(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     use super::*;
+
+    /// Timeouts short enough that a test waiting on one stays fast.
+    pub(in crate::notifications) const SHORT_TIMEOUTS: HttpTimeouts = HttpTimeouts {
+        connect: Duration::from_millis(500),
+        request: Duration::from_millis(500),
+    };
+
+    /// The longest a test lets a request bounded by [`SHORT_TIMEOUTS`] take before calling
+    /// it hung: well past the timeout, far short of a real one.
+    pub(in crate::notifications) const HUNG_AFTER: Duration = Duration::from_secs(5);
+
+    /// A local endpoint that accepts every connection and reads what is sent but never
+    /// answers, like a stalled webhook receiver or push service.
+    pub(in crate::notifications) async fn silent_endpoint() -> SocketAddr {
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    while socket.read(&mut buf).await.is_ok_and(|n| n > 0) {}
+                });
+            }
+        });
+        addr
+    }
+
+    /// A client to an endpoint that never answers gives up after its request timeout
+    /// instead of waiting forever.
+    #[tokio::test]
+    async fn a_request_to_an_endpoint_that_never_answers_times_out() {
+        let addr = silent_endpoint().await;
+        let client = pinned_client("hook.test", &[addr], SHORT_TIMEOUTS).unwrap();
+
+        let result = tokio::time::timeout(
+            HUNG_AFTER,
+            client
+                .post(format!("http://hook.test:{}/", addr.port()))
+                .send(),
+        )
+        .await
+        .expect("the request must give up on its own");
+
+        assert!(result.is_err_and(|e| e.is_timeout()));
+    }
+
+    #[test]
+    fn real_deliveries_connect_within_5s_and_finish_within_15s() {
+        assert_eq!(HttpTimeouts::DEFAULT.connect, Duration::from_secs(5));
+        assert_eq!(HttpTimeouts::DEFAULT.request, Duration::from_secs(15));
+    }
 
     #[test]
     fn scheme_accepts_http_and_https() {

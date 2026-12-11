@@ -4,12 +4,15 @@
 use std::net::SocketAddr;
 
 use base64::Engine as _;
-use reqwest::{StatusCode, Url};
+use reqwest::StatusCode;
 use web_push_native::{
     Auth, WebPushBuilder, jwt_simple::algorithms::ES256KeyPair, p256::PublicKey,
 };
 
-use super::NotificationError;
+use super::{
+    NotificationError,
+    net::{Destination, pinned_client},
+};
 
 /// The contact the VAPID signature names, which a push service may use to
 /// reach whoever runs the server.
@@ -35,23 +38,27 @@ pub enum PushRejected {
 }
 
 /// Encrypts `payload` for one subscription, signs the request with the
-/// server's VAPID key and sends it to the push service at `url`, connecting
-/// only to `addrs`, the endpoint's already validated addresses.
+/// server's VAPID key and sends it to the push service at the endpoint's
+/// already validated `destination`.
 ///
 /// # Errors
 ///
 /// Returns [`NotificationError::Config`] if a key cannot be read or the
-/// request cannot be sent, and [`NotificationError::WebPush`] if the push
-/// service refuses it.
+/// request cannot be sent or times out, and [`NotificationError::WebPush`] if
+/// the push service refuses it.
 pub async fn send(
     vapid_private_key: &str,
     endpoint: String,
     p256dh: String,
     auth: String,
     payload: &serde_json::Value,
-    url: &Url,
-    addrs: &[SocketAddr],
+    destination: Destination<'_>,
 ) -> Result<(), NotificationError> {
+    let Destination {
+        url,
+        addrs,
+        timeouts,
+    } = destination;
     let decode = |value: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(value);
     let key_pair = decode(vapid_private_key)
         .map_err(|e| e.to_string())
@@ -85,10 +92,7 @@ pub async fn send(
     let host = url
         .host_str()
         .ok_or_else(|| NotificationError::Config("push endpoint URL has no host".to_string()))?;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .resolve_to_addrs(host, &reachable_addrs(addrs).await)
-        .build()
+    let client = pinned_client(host, &reachable_addrs(addrs).await, timeouts)
         .map_err(|e| NotificationError::Config(format!("web push client error: {e}")))?;
 
     let response = match client.execute(request).await {
@@ -242,7 +246,10 @@ where
 
 #[cfg(test)]
 pub(super) mod tests {
+    use reqwest::Url;
+
     use super::*;
+    use crate::notifications::net::tests::{HUNG_AFTER, SHORT_TIMEOUTS, silent_endpoint};
 
     // Public example VAPID key and subscription fixture from the `web-push` crate's own
     // test suite (`vapid/builder.rs`) -- shape-valid but not tied to any real subscriber,
@@ -301,10 +308,31 @@ pub(super) mod tests {
             p256dh.to_owned(),
             auth.to_owned(),
             &serde_json::json!({"title": "t"}),
-            &url,
-            &[addr],
+            Destination {
+                url: &url,
+                addrs: &[addr],
+                timeouts: SHORT_TIMEOUTS,
+            },
         )
         .await
+    }
+
+    /// A push service that accepts the connection but never answers fails the push once
+    /// the request timeout passes, instead of holding the delivery forever.
+    #[tokio::test]
+    async fn a_push_service_that_never_answers_times_out() {
+        let addr = silent_endpoint().await;
+
+        let result =
+            tokio::time::timeout(HUNG_AFTER, send_to(addr, VAPID_PRIVATE_KEY, P256DH, AUTH))
+                .await
+                .expect("the push must give up on its own");
+
+        let Err(NotificationError::Config(message)) = result else {
+            panic!("expected a transport error, got {result:?}");
+        };
+        assert!(message.contains("web push transport error"), "{message}");
+        assert!(message.contains("timed out"), "{message}");
     }
 
     /// A key that cannot be read stops the push before anything is sent, with the
@@ -391,8 +419,11 @@ pub(super) mod tests {
             P256DH.to_owned(),
             AUTH.to_owned(),
             &serde_json::json!({"title": "t"}),
-            &url,
-            &addrs,
+            Destination {
+                url: &url,
+                addrs: &addrs,
+                timeouts: SHORT_TIMEOUTS,
+            },
         )
         .await;
 
@@ -417,8 +448,11 @@ pub(super) mod tests {
             P256DH.to_owned(),
             AUTH.to_owned(),
             &serde_json::json!({"title": "t"}),
-            &url,
-            &addrs,
+            Destination {
+                url: &url,
+                addrs: &addrs,
+                timeouts: SHORT_TIMEOUTS,
+            },
         )
         .await;
 

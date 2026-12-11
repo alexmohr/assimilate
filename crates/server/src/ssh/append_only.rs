@@ -15,13 +15,12 @@ use std::{future::Future, time::Duration};
 use russh_sftp::client::SftpSession;
 use shared::ssh_host_keys::SshHostKeyScan;
 use ssh_key::PublicKey;
-use tokio::io::AsyncWriteExt;
 use tracing::{info, warn};
 
 use super::{
     KeyRole, SshClientHandler, SshError,
     authorized_keys::{self, AuthorizedKeysError, Restriction},
-    connect_as, connect_with_password_pinned, keys, open_sftp,
+    connect_as, connect_with_password_pinned, keys, open_sftp, write_and_close,
 };
 
 const AUTHORIZED_KEYS: &str = ".ssh/authorized_keys";
@@ -191,16 +190,13 @@ async fn put(sftp: &SftpSession, path: &str, bytes: &[u8]) -> Result<(), SetupEr
 }
 
 async fn put_unbounded(sftp: &SftpSession, path: &str, bytes: &[u8]) -> Result<(), SshError> {
-    let mut file = sftp
+    let file = sftp
         .create(path)
         .await
         .map_err(|e| SshError::Sftp(format!("failed to open {path}: {e}")))?;
-    file.write_all(bytes)
+    write_and_close(file, bytes)
         .await
-        .map_err(|e| SshError::Sftp(format!("failed to write {path}: {e}")))?;
-    file.shutdown()
-        .await
-        .map_err(|e| SshError::Sftp(format!("failed to close {path}: {e}")))
+        .map_err(|e| SshError::Sftp(format!("failed to save {path}: {e}")))
 }
 
 async fn write_authorized_keys(sftp: &SftpSession, text: &str) -> Result<(), SetupError> {

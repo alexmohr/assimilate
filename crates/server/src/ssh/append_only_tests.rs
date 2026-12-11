@@ -44,6 +44,8 @@ struct HostState {
     sftp_refused: usize,
     /// Directories that exist, so making one again fails as it does on sshd.
     dirs: HashSet<String>,
+    /// Files whose latest open was for writing.
+    open_for_writing: HashSet<String>,
     /// The commands run over `exec`, answered with success.
     commands: Vec<String>,
     faults: Faults,
@@ -60,6 +62,8 @@ pub(crate) struct Faults {
     pub(crate) exit_status: u32,
     /// A path whose writes fail once this many have succeeded.
     pub(crate) fail_writes_to: Option<(String, usize)>,
+    /// A path whose closes fail after it was opened for writing.
+    pub(crate) fail_closes_of: Option<String>,
     writes_seen: HashMap<String, usize>,
     /// The agents' key is refused while the file holds it this way.
     pub(crate) refuse_backup_when: Option<Restriction>,
@@ -74,6 +78,9 @@ pub(crate) struct Faults {
 }
 
 type Shared = Arc<Mutex<HostState>>;
+
+/// Sets one of the [`Faults`] on a host.
+type Fault = fn(&mut Faults);
 
 impl HostState {
     fn authorized_keys(&self) -> String {
@@ -270,6 +277,11 @@ impl russh_sftp::server::Handler for Files {
         _attrs: FileAttributes,
     ) -> impl Future<Output = Result<Handle, Self::Error>> + Send {
         let mut state = self.state.lock().expect("state");
+        if flags.contains(OpenFlags::WRITE) {
+            state.open_for_writing.insert(filename.clone());
+        } else {
+            state.open_for_writing.remove(&filename);
+        }
         let exists = state.files.contains_key(&filename);
         let result = if !exists && !flags.contains(OpenFlags::CREATE) {
             Err(StatusCode::NoSuchFile)
@@ -288,9 +300,18 @@ impl russh_sftp::server::Handler for Files {
     fn close(
         &mut self,
         id: u32,
-        _handle: SftpHandle,
+        handle: SftpHandle,
     ) -> impl Future<Output = Result<Status, Self::Error>> + Send {
-        std::future::ready(Ok(status(id, StatusCode::Ok)))
+        let handle = String::from_utf8_lossy(handle.as_bytes()).into_owned();
+        let state = self.state.lock().expect("state");
+        let code = if state.faults.fail_closes_of.as_ref() == Some(&handle)
+            && state.open_for_writing.contains(&handle)
+        {
+            StatusCode::Failure
+        } else {
+            StatusCode::Ok
+        };
+        std::future::ready(Ok(status(id, code)))
     }
 
     fn read(
@@ -1366,6 +1387,73 @@ async fn failed_deploy(host: &Fixture, request: &super::DeployKeyRequest) -> Str
         .expect("the host is pinned");
     assert!(!response.success && !response.already_deployed);
     response.error.expect("a failed deploy says why")
+}
+
+/// Deploys the server's key over SFTP to a host that misbehaves as `fault`
+/// says, and returns why the deploy failed.
+async fn failed_sftp_deploy(fault: impl FnOnce(&mut Faults)) -> String {
+    let host = host_without_the_servers_key().await;
+    host.fault(fault);
+
+    let error = failed_deploy(&host, &deploy_request(host.port)).await;
+
+    let key = tokio::fs::read_to_string(host.key_dir().join("id_ed25519.pub"))
+        .await
+        .expect("read the public key");
+    let key_data = key.split_whitespace().nth(1).expect("the key's base64");
+    assert!(
+        !error.contains(key_data),
+        "the error holds the key: {error}"
+    );
+    assert!(!error.contains("verification failed"), "{error}");
+    error
+}
+
+#[tokio::test]
+async fn an_sftp_deploy_whose_write_the_host_refuses_reports_the_write() {
+    let error =
+        failed_sftp_deploy(|f| f.fail_writes_to = Some((AUTHORIZED_KEYS.to_owned(), 0))).await;
+
+    assert!(
+        error.contains("failed to save authorized_keys: writing failed"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn an_sftp_deploy_whose_file_the_host_cannot_close_reports_the_close() {
+    let error = failed_sftp_deploy(|f| f.fail_closes_of = Some(AUTHORIZED_KEYS.to_owned())).await;
+
+    assert!(
+        error.contains("failed to save authorized_keys: closing failed"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_write_to_authorized_keys_stops_the_setup_with_the_write_error() {
+    let faults: [(Fault, &str); 2] = [
+        (
+            |f| f.fail_writes_to = Some((AUTHORIZED_KEYS.to_owned(), 0)),
+            "failed to save .ssh/authorized_keys: writing failed",
+        ),
+        (
+            |f| f.fail_closes_of = Some(AUTHORIZED_KEYS.to_owned()),
+            "failed to save .ssh/authorized_keys: closing failed",
+        ),
+    ];
+    for (fault, expected) in faults {
+        let host = Fixture::start(HostOptions::default()).await;
+        host.fault(fault);
+
+        let result = host.enable_with_server_key(&["/srv/borg/a"]).await;
+
+        let message = match &result {
+            Err(SetupError::Ssh(super::SshError::Sftp(message))) => message.as_str(),
+            _ => panic!("{expected}: {result:?}"),
+        };
+        assert!(message.contains(expected), "{message}");
+    }
 }
 
 #[tokio::test]

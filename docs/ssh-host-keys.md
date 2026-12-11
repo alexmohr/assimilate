@@ -72,7 +72,7 @@ A host that presents a different key than the pinned one is refused the same way
 | Connection | Key checked |
 |------------|-------------|
 | Testing a connection, browsing and creating folders, deploying the repository or admin key | The key pinned for the host |
-| Deploying, upgrading and redeploying an agent, and reading its service unit | The key pinned for the host. A deploy to a host that is not pinned is refused before it starts |
+| Deploying, upgrading and redeploying an agent | The key pinned for the host. A deploy to a host that is not pinned is refused before it starts |
 | Starting and stopping an agent, shutting a host down | The key pinned for the host |
 | Adding or initializing a repository | The key pinned for the host. The repository is then pinned to the same key, so borg trusts only a key an admin confirmed |
 | Append-only setup, moving a repository's data | The [repository host](repository-hosts.md)'s own key where it has one, otherwise the key pinned for the host |

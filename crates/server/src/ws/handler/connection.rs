@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
-use futures_util::{Sink, SinkExt, Stream, StreamExt};
+use futures_util::{Sink, Stream, StreamExt};
 use shared::{
     protocol::{AgentToServer, ServerToAgent, ServerToUi},
     time::Timestamp,
@@ -17,7 +17,10 @@ use sqlx::PgPool;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::handle_agent_message;
+use super::{
+    handle_agent_message,
+    session::{Session, SessionSignals, Step, write_frame},
+};
 use crate::{
     AppState, catch_up, config_assembler, db,
     restore_runs::{self},
@@ -27,7 +30,7 @@ use crate::{
     },
 };
 
-const PING_INTERVAL: Duration = Duration::from_secs(30);
+pub(super) const PING_INTERVAL: Duration = Duration::from_secs(30);
 
 const CHANNEL_BUFFER: usize = 32;
 
@@ -129,7 +132,7 @@ where
         code: 4001,
         reason: reason.into(),
     }));
-    if let Err(e) = ws_sink.send(close).await {
+    if let Err(e) = write_frame(ws_sink, close).await {
         tracing::debug!(error = %e, "ws send failed");
     }
 }
@@ -297,6 +300,7 @@ where
     let Ok(Registration {
         replaced: replaced_connection,
         revoked,
+        stalled,
     }) = register_connection(&state, agent_id, since, outbound_tx, hello).await
     else {
         tracing::warn!(hostname = %hostname, "agent token was revoked while it was being checked");
@@ -332,41 +336,36 @@ where
 
     tokio::spawn(ping_loop(ping_tx, state.shutdown_token.clone()));
 
-    loop {
-        tokio::select! {
-            outbound = outbound_rx.recv() => {
-                let Some(msg) = outbound else { break };
-                let Ok(json) = serde_json::to_string(&msg) else { continue };
-                if ws_sink.send(Message::Text(json.into())).await.is_err() {
-                    break;
-                }
+    let mut session = Session::new(
+        &mut ws_sink,
+        &mut ws_stream,
+        &mut outbound_rx,
+        SessionSignals {
+            shutdown: &state.shutdown_token,
+            revoked: &revoked,
+            stalled: &stalled,
+        },
+        &hostname,
+    );
+    let end = loop {
+        match session.next().await {
+            Step::Text(text) => {
+                handle_agent_message(text.as_str(), &hostname, agent_id, &state).await;
             }
-            inbound = ws_stream.next() => {
-                match inbound {
-                    Some(Ok(Message::Text(text))) => {
-                        handle_agent_message(text.as_str(), &hostname, agent_id, &state).await;
-                    }
-                    Some(Ok(Message::Close(_))) | None => break,
-                    Some(Err(e)) => {
-                        tracing::warn!(hostname = %hostname, error = %e, "ws read error");
-                        break;
-                    }
-                    Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Binary(_))) => {}
-                }
-            }
-            () = state.shutdown_token.cancelled() => {
-                tracing::debug!(hostname = %hostname, "shutdown, closing agent connection");
-                break;
-            }
-            () = revoked.cancelled() => {
-                tracing::info!(hostname = %hostname, "agent token revoked, closing connection");
-                send_close(&mut ws_sink, REVOKED_REASON).await;
-                break;
-            }
+            Step::End(end) => break end,
         }
-    }
+    };
+    tracing::debug!(hostname = %hostname, ?end, "agent session ended");
 
-    end_session(&state, agent_id, &hostname, &connection_tx, &revoked).await;
+    end_session(
+        &state,
+        agent_id,
+        &hostname,
+        &connection_tx,
+        &revoked,
+        &stalled,
+    )
+    .await;
 }
 
 /// Registers the connection an agent opened with `hello`, unless its token
@@ -403,13 +402,15 @@ async fn register_connection(
 /// rebooted ends long after its replacement registered, and must not report
 /// the live agent as disconnected. A revoked session already left the
 /// registry when it was revoked, so it reports the agent disconnected unless
-/// a new session took its place.
+/// a new session took its place. So does a session the registry gave up on
+/// as stalled, which it unregistered as it did.
 async fn end_session(
     state: &AppState,
     agent_id: i64,
     hostname: &str,
     connection_tx: &mpsc::Sender<ServerToAgent>,
     revoked: &CancellationToken,
+    stalled: &CancellationToken,
 ) {
     let ended = if revoked.is_cancelled() {
         !state.registry.is_connected(agent_id).await
@@ -418,6 +419,7 @@ async fn end_session(
             .registry
             .unregister_if_current(agent_id, connection_tx)
             .await
+            || (stalled.is_cancelled() && !state.registry.is_connected(agent_id).await)
     };
     if !ended {
         tracing::info!(
@@ -644,7 +646,9 @@ where
     let Ok(json) = serde_json::to_string(msg) else {
         return false;
     };
-    ws_sink.send(Message::Text(json.into())).await.is_ok()
+    write_frame(ws_sink, Message::Text(json.into()))
+        .await
+        .is_ok()
 }
 
 /// Catches the agent up on state it may have missed while offline: pushes a

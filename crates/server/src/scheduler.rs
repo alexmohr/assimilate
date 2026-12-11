@@ -1277,9 +1277,6 @@ async fn run_sequential_target(
     let schedule_id = ctx.schedule_id;
     let schedule_type = target.schedule_type;
 
-    // Subscribe before sending so we don't miss the completion event.
-    let rx = ctx.completion_bus.subscribe();
-
     // A repository host this run waits for and never wakes is asked first:
     // if it is not there, nothing - the agent included - is woken for a
     // backup that could not be written.
@@ -1361,6 +1358,13 @@ async fn run_sequential_target(
     let repo_id = RepoId(target.repo_id);
     let msg = build_trigger_msg(schedule_type, repo_id, schedule_id, ctx.run_id);
     let action = schedule_type_label(schedule_type);
+
+    // Subscribed only now - holding the repo lock, right before the command
+    // goes out - so nothing this target ever reads predates its own command.
+    // Subscribing before queueing on the lock would buffer the completion of
+    // whichever run on this agent and repository held it first, and the wait
+    // below would take that as this target's own (#748).
+    let rx = ctx.completion_bus.subscribe();
 
     match crate::run_dispatch::send_trigger(ctx.pool, ctx.registry, target_site(ctx, target), msg)
         .await
@@ -2275,8 +2279,12 @@ async fn await_target_completion(
     let schedule_id = ctx.schedule_id;
     let repo_id_val = target.repo_id;
 
-    let outcome =
-        completion_bus::wait_for_completion(ctx.registry, rx, target.agent_id, repo_id_val).await;
+    let awaited = completion_bus::AwaitedOperation {
+        agent_id: target.agent_id,
+        repo_id: repo_id_val,
+        kind: target.schedule_type,
+    };
+    let outcome = completion_bus::wait_for_completion(ctx.registry, rx, awaited).await;
 
     ctx.repo_op_tracker.clear(repo_id_val).await;
     ctx.ui_broadcast.send(ServerToUi::RepoOpChanged {
@@ -4274,6 +4282,7 @@ esac
         fixture.bus.publish(completion_bus::OperationOutcome {
             agent_id,
             repo_id,
+            kind: shared::types::ScheduleType::Backup,
             success: true,
         });
         assert!(
@@ -4324,6 +4333,7 @@ esac
         fixture.bus.publish(completion_bus::OperationOutcome {
             agent_id,
             repo_id,
+            kind: shared::types::ScheduleType::Backup,
             success: true,
         });
         assert!(
@@ -4376,6 +4386,7 @@ esac
         fixture.bus.publish(completion_bus::OperationOutcome {
             agent_id,
             repo_id,
+            kind: shared::types::ScheduleType::Backup,
             success: true,
         });
         assert!(
@@ -5024,6 +5035,7 @@ esac
             fixture.bus.publish(completion_bus::OperationOutcome {
                 agent_id: reachable_agent.id,
                 repo_id: repo.id,
+                kind: shared::types::ScheduleType::Backup,
                 success: true,
             });
             assert!(
@@ -5275,6 +5287,7 @@ esac
         fixture.bus.publish(completion_bus::OperationOutcome {
             agent_id: agent1_id,
             repo_id,
+            kind: shared::types::ScheduleType::Backup,
             success: true,
         });
 
@@ -5298,6 +5311,7 @@ esac
         fixture.bus.publish(completion_bus::OperationOutcome {
             agent_id: agent2_id,
             repo_id,
+            kind: shared::types::ScheduleType::Backup,
             success: true,
         });
 
@@ -5421,6 +5435,7 @@ esac
             fixture.bus.publish(completion_bus::OperationOutcome {
                 agent_id,
                 repo_id,
+                kind: shared::types::ScheduleType::Backup,
                 success: true,
             });
         }

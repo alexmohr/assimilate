@@ -198,6 +198,7 @@ pub(super) async fn handle_backup_rejected(
     state.completion_bus.publish(OperationOutcome {
         agent_id,
         repo_id: repo_id.0,
+        kind: shared::types::ScheduleType::Backup,
         success: false,
     });
 }

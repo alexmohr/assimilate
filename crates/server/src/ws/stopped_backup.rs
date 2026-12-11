@@ -133,6 +133,7 @@ pub async fn announce_stopped(
     state.completion_bus.publish(OperationOutcome {
         agent_id,
         repo_id,
+        kind: shared::types::ScheduleType::Backup,
         success: false,
     });
     if state
@@ -271,12 +272,14 @@ mod tests {
         let OperationOutcome {
             agent_id: outcome_agent,
             repo_id: outcome_repo,
+            kind,
             success,
         } = outcomes.try_recv().unwrap();
         assert_eq!(
             (outcome_agent, outcome_repo, success),
             (agent_id, repo_id, false)
         );
+        assert_eq!(kind, shared::types::ScheduleType::Backup);
         assert!(state.repo_op_tracker.get(repo_id).await.is_none());
         assert!(state.ui_broadcast.current_active_backups().is_empty());
         let events: Vec<ServerToUi> = std::iter::from_fn(|| ui.try_recv().ok()).collect();

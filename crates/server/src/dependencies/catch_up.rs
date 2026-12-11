@@ -735,6 +735,7 @@ mod tests {
             fx.state.completion_bus.publish(OperationOutcome {
                 agent_id: fx.agent.id,
                 repo_id: fx.repo.id,
+                kind: shared::types::ScheduleType::Backup,
                 success: true,
             });
         }

@@ -412,4 +412,71 @@ mod tests {
             [(5, [true, false, false, false, false])]
         );
     }
+
+    // What a restricted token holds on one repository, which every
+    // repository-scoped endpoint checks, follows the same rules as the list.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_token_holds_on_one_repository_what_it_holds_in_the_list(pool: sqlx::PgPool) {
+        let state = crate::test_support::build_test_state(pool.clone(), b"principal-test-key");
+        let viewer = crate::test_support::insert_auth_user(&pool, "viewer").await;
+        let admin = crate::test_support::insert_auth_user(&pool, "admin-owner").await;
+        let named = crate::test_support::insert_test_repo(&state, "named").await;
+        let other = crate::test_support::insert_test_repo(&state, "other").await;
+        crate::test_support::grant_repo_view(&pool, viewer.user_id, named).await;
+        crate::test_support::make_admin(&pool, admin.user_id).await;
+        let backup_on_named = token(
+            &[],
+            &[RepoPermission::View, RepoPermission::Backup],
+            Some(&[named]),
+        );
+        let on = |user_id, token: &ApiTokenPermissions, repo_id| {
+            let pool = pool.clone();
+            let token = token.clone();
+            async move {
+                effective_repo_permission(
+                    &pool,
+                    Principal {
+                        user_id,
+                        token: Some(&token),
+                    },
+                    repo_id,
+                )
+                .await
+                .unwrap()
+                .map(|row| flags(&row))
+            }
+        };
+
+        assert_eq!(
+            on(viewer.user_id, &backup_on_named, named).await,
+            Some((named, [true, false, false, false, false])),
+            "the token asked for backup, but its owner may only view"
+        );
+        assert_eq!(on(viewer.user_id, &backup_on_named, other).await, None);
+        assert_eq!(
+            on(admin.user_id, &backup_on_named, named).await,
+            Some((named, [true, true, false, false, false])),
+            "an admin's token holds what it names on what it names"
+        );
+        assert_eq!(
+            on(admin.user_id, &backup_on_named, other).await,
+            None,
+            "the admin reaches every repository, the token only the one it names"
+        );
+        let anywhere = token(&[], &[RepoPermission::View], None);
+        assert_eq!(
+            on(admin.user_id, &anywhere, i64::MAX).await,
+            None,
+            "no such repository"
+        );
+        assert_eq!(
+            effective_repo_permission(&pool, Principal::user(viewer.user_id), named)
+                .await
+                .unwrap()
+                .map(|row| flags(&row)),
+            Some((named, [true, false, false, false, false])),
+            "without a token the user acts with their own grant"
+        );
+    }
 }

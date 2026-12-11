@@ -61,6 +61,37 @@ pub async fn insert_repo_system_event(
     insert_event(pool, event_type, None, Some(repo_id), message).await
 }
 
+/// Records a system event about an agent (`hostname`) or a repository
+/// (`repo_id`), unless the same event is already waiting to be acknowledged:
+/// for a warning that is raised again on every start until it is dealt with.
+/// Returns whether it was recorded.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn insert_system_event_unless_outstanding(
+    pool: &PgPool,
+    event_type: SystemEventType,
+    hostname: Option<&str>,
+    repo_id: Option<i64>,
+    message: &str,
+) -> Result<bool, ApiError> {
+    let event_type_str = event_type.to_string();
+    let inserted = sqlx::query!(
+        "INSERT INTO system_events (event_type, hostname, repo_id, message) SELECT $1::TEXT, \
+         $2::TEXT, $3::BIGINT, $4::TEXT WHERE NOT EXISTS (SELECT 1 FROM system_events WHERE \
+         event_type = $1 AND message = $4 AND NOT acknowledged)",
+        event_type_str,
+        hostname,
+        repo_id,
+        message,
+    )
+    .execute(pool)
+    .await
+    .map_err(ApiError::Database)?;
+    Ok(inserted.rows_affected() > 0)
+}
+
 async fn insert_event(
     pool: &PgPool,
     event_type: SystemEventType,

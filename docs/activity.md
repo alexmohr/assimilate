@@ -101,6 +101,8 @@ System events record significant server-side occurrences:
 - A pending catch-up [abandoned](scheduling.md#catch-up-runs) because the host never came back inside its give-up window
 - A backup target skipped because its schedule [waits for a machine](power-management.md#waiting-for-a-machine) that was not there (**Backup waiting for host**), caught up once the machine is back
 - A machine left on because a run interrupted by a [server restart](power-management.md#server-restarts) never reported back within 24 hours, so its shut-down after the backup was skipped (**Power release abandoned**)
+- A run's power management refused a host's SSH key while starting its agent, stopping it or shutting the machine down, because the key is not pinned or has changed (**SSH host key refused**). See [SSH Host Keys](ssh-host-keys.md#hosts-started-or-shut-down-in-the-background)
+- A machine set to have its agent started or to be shut down over SSH that has no pinned SSH host key, recorded when the server starts (**SSH host key unpinned**). Each is recorded once until it is acknowledged
 - A dependency the [machines migration](power-management.md#machines) merged into its repository host's machine, and how their availability settings were reconciled (**Machine migrated**)
 - A decision the [repository hosts migration](repository-hosts.md#upgrading-from-per-repository-settings) made about a repository that changes where or how it connects — a new hostname, another port, a different pinned key or wake address, or a removed server quota
 

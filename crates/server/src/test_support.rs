@@ -223,6 +223,7 @@ pub(crate) fn build_test_state(pool: sqlx::PgPool, key_material: &[u8]) -> crate
         repo_op_tracker: crate::repo_op_tracker::RepoOpTracker::default(),
         background_task_tracker: crate::background_tasks::BackgroundTaskTracker::default(),
         repo_lock: crate::RepoLock::default(),
+        in_flight_schedules: crate::scheduler::InFlightSchedules::default(),
         import_tasks: crate::ImportTaskRegistry::default(),
         pending_dryruns: crate::new_pending_map(),
         pending_vm_scans: crate::new_pending_map(),
@@ -694,6 +695,7 @@ async fn spawn_test_ssh_server_with(
     use russh::server::Server as _;
 
     let host_key = generate_test_key();
+    let public = host_key.public_key().to_openssh().expect("encode host key");
     let config = std::sync::Arc::new(russh::server::Config {
         keys: vec![host_key],
         ..Default::default()
@@ -703,6 +705,7 @@ async fn spawn_test_ssh_server_with(
         .await
         .expect("bind test SSH server");
     let port = listener.local_addr().expect("listener addr").port();
+    crate::ssh::host_keys::remember("127.0.0.1", port, &public);
 
     let (handle_tx, handle_rx) = tokio::sync::oneshot::channel();
     let join = tokio::spawn(async move {

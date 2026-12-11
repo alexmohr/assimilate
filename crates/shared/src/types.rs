@@ -1192,6 +1192,15 @@ pub enum SystemEventType {
     /// shutting the machine down or stopping its agent. The machine may still
     /// be on.
     PowerReleaseAbandoned,
+    /// A run's power management could not start an agent, stop it or shut a
+    /// machine down over SSH, because the host's SSH host key is not pinned
+    /// or has changed. Nobody is at hand to confirm a key in the background,
+    /// so this entry is where an admin learns to pin it.
+    SshHostKeyRefused,
+    /// At startup, a machine set to have its agent started or to be shut down
+    /// over SSH had no SSH host key pinned for its address, so those steps
+    /// will be refused until an admin pins one.
+    SshHostKeyUnpinned,
 }
 
 impl std::fmt::Display for SystemEventType {
@@ -1221,6 +1230,8 @@ impl std::fmt::Display for SystemEventType {
             Self::BackupWaitingForHost => write!(f, "backup_waiting_for_host"),
             Self::MachineMigrated => write!(f, "machine_migrated"),
             Self::PowerReleaseAbandoned => write!(f, "power_release_abandoned"),
+            Self::SshHostKeyRefused => write!(f, "ssh_host_key_refused"),
+            Self::SshHostKeyUnpinned => write!(f, "ssh_host_key_unpinned"),
         }
     }
 }
@@ -1252,6 +1263,8 @@ impl FromStr for SystemEventType {
             "backup_waiting_for_host" => Ok(Self::BackupWaitingForHost),
             "machine_migrated" => Ok(Self::MachineMigrated),
             "power_release_abandoned" => Ok(Self::PowerReleaseAbandoned),
+            "ssh_host_key_refused" => Ok(Self::SshHostKeyRefused),
+            "ssh_host_key_unpinned" => Ok(Self::SshHostKeyUnpinned),
             other => Err(format!("unknown system event type: {other}")),
         }
     }
@@ -1307,7 +1320,7 @@ pub enum SystemEventSeverity {
 impl SystemEventType {
     /// Every variant, so callers can enumerate the closed set the
     /// `system_events_event_type_check` constraint locks the column to.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 24] = [
         Self::AuthFailed,
         Self::RepoSync,
         Self::RepoSyncCancelled,
@@ -1330,6 +1343,8 @@ impl SystemEventType {
         Self::BackupWaitingForHost,
         Self::MachineMigrated,
         Self::PowerReleaseAbandoned,
+        Self::SshHostKeyRefused,
+        Self::SshHostKeyUnpinned,
     ];
 
     /// How this event reads in the activity feed. Drives both the badge the
@@ -1350,7 +1365,9 @@ impl SystemEventType {
             | Self::BackupSkippedDependencyOffline
             | Self::RepoHostMigrated
             | Self::MachineMigrated
-            | Self::PowerReleaseAbandoned => SystemEventSeverity::Warning,
+            | Self::PowerReleaseAbandoned
+            | Self::SshHostKeyRefused
+            | Self::SshHostKeyUnpinned => SystemEventSeverity::Warning,
             Self::RepoSyncFailed
             | Self::ArchiveDeleteFailed
             | Self::ArchiveCompactFailed
@@ -2338,6 +2355,8 @@ mod tests {
                 SystemEventType::PowerReleaseAbandoned,
                 "power_release_abandoned",
             ),
+            (SystemEventType::SshHostKeyRefused, "ssh_host_key_refused"),
+            (SystemEventType::SshHostKeyUnpinned, "ssh_host_key_unpinned"),
         ];
         for (variant, expected) in variants {
             assert_eq!(variant.to_string(), expected);
@@ -2374,6 +2393,8 @@ mod tests {
             "backup_waiting_for_host",
             "machine_migrated",
             "power_release_abandoned",
+            "ssh_host_key_refused",
+            "ssh_host_key_unpinned",
         ];
         assert_eq!(SystemEventType::ALL.len(), persisted.len());
         for raw in persisted {
@@ -2443,6 +2464,14 @@ mod tests {
             ),
             (
                 SystemEventType::PowerReleaseAbandoned,
+                SystemEventSeverity::Warning,
+            ),
+            (
+                SystemEventType::SshHostKeyRefused,
+                SystemEventSeverity::Warning,
+            ),
+            (
+                SystemEventType::SshHostKeyUnpinned,
                 SystemEventSeverity::Warning,
             ),
             (

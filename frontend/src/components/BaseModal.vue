@@ -6,6 +6,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 <script setup lang="ts">
 import { ref, watch, onMounted, onUnmounted, nextTick, useId } from 'vue'
 import { X } from '@lucide/vue'
+import { useModalLayer } from '../composables/useModalLayer'
 
 interface Props {
   open: boolean
@@ -35,6 +36,11 @@ const previousActiveElement = ref<Element | null>(null)
 // Unique per instance: a view may declare several modals, and a duplicated
 // id would point aria-labelledby at another dialog's heading.
 const titleId = useId()
+const { layer, raise, release, isTop } = useModalLayer()
+// Above the app shell, below the toasts (400). Raised by one per modal open
+// beneath it, so the one opened last sits on top whatever order the modals
+// mounted in (see `useModalLayer`).
+const BACKDROP_Z_INDEX = 300
 
 function trapFocus(e: KeyboardEvent): void {
   if (!dialogRef.value) return
@@ -56,6 +62,8 @@ function trapFocus(e: KeyboardEvent): void {
 }
 
 function onKeydown(e: KeyboardEvent): void {
+  // A modal opened over this one owns the keyboard until it closes.
+  if (!isTop()) return
   if (e.key === 'Escape') {
     emit('close')
   } else if (e.key === 'Tab') {
@@ -65,6 +73,7 @@ function onKeydown(e: KeyboardEvent): void {
 
 function activate(): void {
   previousActiveElement.value = document.activeElement
+  raise()
   document.documentElement.style.overflow = 'hidden'
   // Bind synchronously. Deferring this until after the nextTick below would let
   // a close that lands in between remove a listener that is not attached yet,
@@ -76,6 +85,7 @@ function activate(): void {
 }
 
 function deactivate(): void {
+  release()
   document.documentElement.style.overflow = ''
   document.removeEventListener('keydown', onKeydown)
   if (previousActiveElement.value instanceof HTMLElement) {
@@ -104,6 +114,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  release()
   document.removeEventListener('keydown', onKeydown)
   document.documentElement.style.overflow = ''
 })
@@ -115,6 +126,7 @@ onUnmounted(() => {
       <div
         v-if="open"
         class="modal-backdrop"
+        :style="{ zIndex: BACKDROP_Z_INDEX + layer }"
         @mousedown.self="emit('close')"
       >
         <div
@@ -196,7 +208,6 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 300;
   backdrop-filter: blur(2px);
   padding: var(--space-6);
 }

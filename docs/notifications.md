@@ -326,7 +326,11 @@ A webhook channel scoped to the repository **server-backup** and the agent **web
 
 Each channel has one **rule** per event type it is told about. The wizard's **Events** step and the **Events** section of the channel's page switch them on and off.
 
-Through the API, a rule can also be scoped to a specific **repository** or **agent**, so only events from it trigger the rule. If no scope is set on a rule, the rule matches all events (subject to channel-level scope).
+Through the API, a rule can also be scoped to a specific **repository** (`repo_id`) or **agent** (`agent_id`), so only events about it trigger the rule. If no scope is set on a rule, the rule matches all events of its type (subject to channel-level scope).
+
+- A rule scoped to a repository fires only for events that name that repository; one scoped to an agent fires only for events that name that agent. A rule scoped to both needs both to match.
+- An event that names no repository or no agent does **not** fire a rule scoped to one. A **Check Failed** alert from the server's own [maintenance of an append-only repository](append-only.md#maintenance), for example, names the repository but no agent, so it fires a rule scoped to that repository and no rule scoped to an agent. This is stricter than [channel scope](#channel-scope), which lets such events through: a rule asks for events *about* a repository or agent, and an event about none is not.
+- A channel with several rules for the same event type is delivered to once if any of them matches.
 
 ## VAPID Keys (Web Push)
 

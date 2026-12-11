@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO system_events (event_type, hostname, repo_id, message) SELECT $1::TEXT, $2::TEXT, $3::BIGINT, $4::TEXT WHERE NOT EXISTS (SELECT 1 FROM system_events WHERE event_type = $1 AND message = $4 AND NOT acknowledged)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3a68b8a7753cf890074b7f57af92a561b7babcc914f095275fd594ed816feb50"
+}

@@ -9,6 +9,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { onErrorCaptured } from 'vue'
 import AppLayout from './layouts/AppLayout.vue'
 import ToastContainer from './components/ToastContainer.vue'
+import HostKeyConfirmDialog from './components/HostKeyConfirmDialog.vue'
 import { logger } from './utils/logger'
 import { storeErrorDetails } from './utils/errorDetails'
 
@@ -51,4 +52,5 @@ onErrorCaptured((err) => {
     <AppLayout v-else />
   </template>
   <ToastContainer />
+  <HostKeyConfirmDialog />
 </template>

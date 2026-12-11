@@ -259,12 +259,15 @@ impl Server for StandIn {
 /// contain `refuse`, and returns the port and what it records.
 pub(crate) async fn stand_in_host(refuse: Option<&'static str>) -> (u16, Shared) {
     let recorded = Shared::default();
+    let host_key = crate::test_support::generate_test_key();
+    let public = host_key.public_key().to_openssh().expect("encode host key");
     let config = Arc::new(russh::server::Config {
-        keys: vec![crate::test_support::generate_test_key()],
+        keys: vec![host_key],
         ..Default::default()
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("address").port();
+    super::host_keys::remember("127.0.0.1", port, &public);
     let mut server = StandIn {
         recorded: Arc::clone(&recorded),
         refuse,

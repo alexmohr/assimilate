@@ -109,6 +109,7 @@ export function auditActionTone(action: AuditEvent['action']): BadgeTone {
     case 'set_global_excludes':
     case 'set_repo_quota':
     case 'set_server_quota':
+    case 'pin_ssh_host_key':
       return 'warning'
     case 'create_user':
     case 'create_group':
@@ -122,6 +123,7 @@ export function auditActionTone(action: AuditEvent['action']): BadgeTone {
       return 'accent'
     case 'download_files':
     case 'read_live_file':
+    case 'scan_ssh_host_key':
     case 'key_export':
     case 'login':
     case 'logout':

@@ -245,6 +245,9 @@ pub struct AppState {
     pub background_task_tracker: BackgroundTaskTracker,
     /// Per-repository mutex for serialising borg operations.
     pub repo_lock: RepoLock,
+    /// Schedules whose current run has not yet attempted its first target, so
+    /// the scheduler does not start them again in the meantime.
+    pub in_flight_schedules: scheduler::InFlightSchedules,
     /// Tracks running repository import tasks.
     pub import_tasks: ImportTaskRegistry,
     /// One-shot channels for pending dry-run operations.

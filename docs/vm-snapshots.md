@@ -89,12 +89,12 @@ flowchart TD
     B -- No --> C[Copy each disk<br/>skip unchanged disks]
     B -- Yes --> D{backup-begin and<br/>all disks qcow2?}
     D -- No --> E[External snapshot,<br/>copy, blockcommit]
-    D -- Yes --> F{Checkpoint present and<br/>below the full interval?}
+    D -- Yes --> F{Newest checkpoint is the one<br/>the chain was recorded at,<br/>and below the full interval?}
     F -- No --> G[Full image<br/>plus a new checkpoint]
     F -- Yes --> H[Increment<br/>plus a new checkpoint]
 ```
 
-Every mode also writes `domain.xml` (the persistent domain definition) and, for UEFI domains, `nvram.fd`. `chain.txt` records which files belong to the current chain, in the order they must be merged to restore the domain.
+Every mode also writes `domain.xml` (the persistent domain definition) and, for UEFI domains, `nvram.fd`. `chain.txt` records which files belong to the current chain, in the order they must be merged to restore the domain. For a domain staged through checkpoints, `checkpoint.txt` names the libvirt checkpoint the chain's newest image was taken at; it is written only once that image is complete and recorded in `chain.txt`.
 
 A directory after four runs of a qcow2 domain and one run of a shut off domain:
 
@@ -102,6 +102,7 @@ A directory after four runs of a qcow2 domain and one run of a shut off domain:
 /srv/vm-staging/
 ├── web01
 │   ├── chain.txt
+│   ├── checkpoint.txt
 │   ├── domain.xml
 │   ├── vda.20260902T020112123Z.qcow2
 │   ├── vda.20260903T020049881Z.qcow2
@@ -209,7 +210,10 @@ Cancelling a backup does not release the directory immediately. The agent asks t
 - A domain killed by the snapshot timeout during a fallback copy keeps running on the snapshot overlay. Commit it manually with `virsh blockcommit <domain> <target> --active --pivot --wait`.
 - A checkpoint whose bitmap is gone from the qcow2 image - typically after a host reboot or a domain that was not shut down cleanly - makes libvirt refuse the increment with `checkpoint inconsistent: missing or broken bitmap`. The run then drops the domain's checkpoints and writes a new full image instead, so the chain starts over rather than failing on every later run. The agent log records which checkpoint was abandoned. This needs room for the full image: when it would exceed the domain's limit, the run fails with the limit error and keeps the chain and its checkpoints, so raise the limit to let the domain recover. Any other failure to start an increment fails only that run and keeps the chain.
 - A domain whose run was refused for lack of space, or whose job was aborted to keep the disk from filling, is tried again on the next run. Free space on the staging filesystem, or move the staging directory to a larger one.
-- An incremental backup that passes the timeout is aborted with `virsh domjobabort`, so the libvirt job does not outlive the run that started it. The checkpoint that job was creating may or may not exist afterwards; either way the next run sees the chain it expects is incomplete and writes a new full image.
+- An increment holds only what changed since the checkpoint it is taken from, so the agent only takes one from the checkpoint recorded in `checkpoint.txt`. A run that stops after starting its job - a cancelled backup, the snapshot timeout, a failed job, an agent restart - would otherwise leave a newer checkpoint whose image never joined the chain, and an increment from it would leave a gap that a restore merges without any error.
+  - A run that fails or is cancelled aborts its job with `virsh domjobabort`, deletes the checkpoint the job created and removes the images it wrote, so the next run continues the chain from where it really ends.
+  - When that clean-up cannot happen - the agent was killed, libvirt would not delete the checkpoint - the next run finds a checkpoint newer than the recorded one, logs a warning, drops the domain's checkpoints and writes a new full image.
+  - A chain with no `checkpoint.txt` - including one staged by an agent older than this check - is also replaced by a new full image on its next run.
 
 ## Related pages
 

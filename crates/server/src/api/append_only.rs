@@ -1049,8 +1049,12 @@ mod tests {
         test_support::build_test_state(pool, b"append-only-api-test-key-material")
     }
 
-    async fn set(state: &AppState, repo_id: i64, enabled: bool) -> AppendOnlyStatusResponse {
-        let Json(status) = Box::pin(set_append_only(
+    async fn try_set(
+        state: &AppState,
+        repo_id: i64,
+        enabled: bool,
+    ) -> Result<Json<AppendOnlyStatusResponse>, ApiError> {
+        Box::pin(set_append_only(
             State(state.clone()),
             admin(),
             Path(repo_id),
@@ -1060,7 +1064,10 @@ mod tests {
             }),
         ))
         .await
-        .unwrap();
+    }
+
+    async fn set(state: &AppState, repo_id: i64, enabled: bool) -> AppendOnlyStatusResponse {
+        let Json(status) = try_set(state, repo_id, enabled).await.unwrap();
         status
     }
 
@@ -1220,6 +1227,37 @@ mod tests {
 
         assert!(!status.enabled);
         assert!(status.setup_failure.is_some());
+        assert!(
+            !db::append_only::is_repo_append_only(&state.pool, repo.id)
+                .await
+                .unwrap()
+        );
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_host_whose_key_is_not_pinned_is_refused_with_its_key_and_left_as_it_was(
+        pool: sqlx::PgPool,
+    ) {
+        let host = Fixture::start(HostOptions::default()).await;
+        let repo = add_repo(
+            &pool,
+            "unpinned",
+            "/srv/borg/unpinned",
+            i32::from(host.port),
+        )
+        .await;
+        let state = state(pool);
+        crate::ssh::host_keys::forget("127.0.0.1", host.port);
+        let before = host.authorized_keys();
+
+        let refused = host.scoped(try_set(&state, repo.id, true)).await;
+
+        assert!(matches!(
+            refused,
+            Err(ApiError::HostKeyRefused(scan)) if scan.ssh_port == host.port
+        ));
+        assert_eq!(host.authorized_keys(), before);
         assert!(
             !db::append_only::is_repo_append_only(&state.pool, repo.id)
                 .await

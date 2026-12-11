@@ -242,21 +242,7 @@ async fn try_bearer_auth(parts: &Parts, state: &AppState) -> Result<Option<AuthU
 
     let token_hash = hash_token(token);
     let lookup = db::get_user_by_token_hash(&state.pool, &token_hash).await?;
-    let token = match (lookup.scope, lookup.permissions) {
-        (ApiTokenScope::Full, None) => None,
-        (ApiTokenScope::Restricted, Some(permissions)) => Some(Arc::new(permissions)),
-        // A monitoring token only ever reads `/metrics`, which checks it
-        // itself; every endpoint that authenticates a user refuses it.
-        (ApiTokenScope::Monitoring, _) => {
-            return Err(ApiError::Unauthorized(
-                "monitoring tokens can only read /metrics".to_string(),
-            ));
-        }
-        // The table's constraints rule these out; refuse rather than guess.
-        (ApiTokenScope::Full, Some(_)) | (ApiTokenScope::Restricted, None) => {
-            return Err(ApiError::Unauthorized("invalid api token".to_string()));
-        }
-    };
+    let token = token_restriction(lookup.scope, lookup.permissions)?;
     db::update_api_token_last_used(&state.pool, &token_hash).await?;
 
     let user = db::get_user_by_id(&state.pool, lookup.user_id).await?;
@@ -267,6 +253,33 @@ async fn try_bearer_auth(parts: &Parts, state: &AppState) -> Result<Option<AuthU
         session_id: None,
         token,
     }))
+}
+
+/// What a stored API token restricts its owner to: `None` for a full token,
+/// the token's permissions for a restricted one.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Unauthorized`] for a monitoring token, which
+/// authenticates no user, and for a scope that does not match whether
+/// permissions are stored (the table's constraints rule that out; refuse
+/// rather than guess).
+fn token_restriction(
+    scope: ApiTokenScope,
+    permissions: Option<ApiTokenPermissions>,
+) -> Result<Option<Arc<ApiTokenPermissions>>, ApiError> {
+    match (scope, permissions) {
+        (ApiTokenScope::Full, None) => Ok(None),
+        (ApiTokenScope::Restricted, Some(permissions)) => Ok(Some(Arc::new(permissions))),
+        // A monitoring token only ever reads `/metrics`, which checks it
+        // itself; every endpoint that authenticates a user refuses it.
+        (ApiTokenScope::Monitoring, _) => Err(ApiError::Unauthorized(
+            "monitoring tokens can only read /metrics".to_string(),
+        )),
+        (ApiTokenScope::Full, Some(_)) | (ApiTokenScope::Restricted, None) => {
+            Err(ApiError::Unauthorized("invalid api token".to_string()))
+        }
+    }
 }
 
 /// Extractor that requires the current user to have admin (delete repo) permission.
@@ -915,9 +928,44 @@ pub async fn revoke_session(
 
 #[cfg(test)]
 mod tests {
-    use shared::responses::MeResponse;
+    use shared::{
+        responses::MeResponse,
+        types::{ApiTokenPermissions, ApiTokenScope},
+    };
 
-    use super::{DUMMY_BCRYPT_HASH, helpers};
+    use super::{DUMMY_BCRYPT_HASH, helpers, token_restriction};
+    use crate::error::ApiError;
+
+    #[test]
+    fn a_tokens_scope_decides_what_it_restricts_its_owner_to() {
+        let permissions = ApiTokenPermissions {
+            role_permissions: Vec::new(),
+            repo_permissions: vec![shared::audit::RepoPermission::View],
+            repo_ids: Some(vec![7]),
+        };
+
+        assert!(matches!(
+            token_restriction(ApiTokenScope::Full, None),
+            Ok(None)
+        ));
+        assert!(matches!(
+            token_restriction(ApiTokenScope::Restricted, Some(permissions.clone())),
+            Ok(Some(held)) if *held == permissions
+        ));
+        assert!(matches!(
+            token_restriction(ApiTokenScope::Monitoring, None),
+            Err(ApiError::Unauthorized(_))
+        ));
+        // What the table's constraints rule out is refused, never guessed at.
+        assert!(matches!(
+            token_restriction(ApiTokenScope::Full, Some(permissions)),
+            Err(ApiError::Unauthorized(_))
+        ));
+        assert!(matches!(
+            token_restriction(ApiTokenScope::Restricted, None),
+            Err(ApiError::Unauthorized(_))
+        ));
+    }
 
     #[test]
     fn me_response_includes_can_upgrade_agent() {

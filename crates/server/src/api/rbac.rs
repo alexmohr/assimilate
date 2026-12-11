@@ -914,4 +914,47 @@ mod tests {
         assert_eq!(req.name, "updated-role");
         assert!(!req.perms.can_create_agent);
     }
+
+    // An admin reads anyone's permissions; anyone else only their own, and a
+    // restricted token reads back what it holds rather than all its owner does.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn effective_permissions_are_read_by_admins_or_by_their_own_user(pool: PgPool) {
+        let state = build_test_state(pool.clone(), KEY);
+        let roles = db::list_roles(&pool).await.unwrap();
+        let role_named = |name: &str| roles.iter().find(|role| role.name == name).unwrap().id;
+        let admin = insert_auth_user(&pool, "perm-admin").await;
+        let operator = insert_auth_user(&pool, "perm-operator").await;
+        db::set_user_roles(&pool, admin.user_id, &[role_named("admin")])
+            .await
+            .unwrap();
+        db::set_user_roles(&pool, operator.user_id, &[role_named("operator")])
+            .await
+            .unwrap();
+        let read = |caller: AuthUser, user_id: i64| {
+            get_effective_permissions(State(state.clone()), caller, Path(user_id))
+        };
+
+        let Json(theirs) = read(admin.clone(), operator.user_id).await.unwrap();
+        assert!(!theirs.can_delete_repo, "the operator's, not the admin's");
+        assert!(theirs.can_create_schedule);
+
+        let refused = read(operator.clone(), admin.user_id).await;
+        assert!(
+            matches!(refused, Err(ApiError::Forbidden(_))),
+            "{refused:?}"
+        );
+
+        let narrowed = AuthUser {
+            token: Some(std::sync::Arc::new(shared::types::ApiTokenPermissions {
+                role_permissions: vec![shared::audit::RolePermission::CreateSchedule],
+                repo_permissions: Vec::new(),
+                repo_ids: None,
+            })),
+            ..operator.clone()
+        };
+        let Json(held) = read(narrowed, operator.user_id).await.unwrap();
+        assert!(held.can_create_schedule);
+        assert!(!held.can_create_repo, "the operator may, the token may not");
+    }
 }

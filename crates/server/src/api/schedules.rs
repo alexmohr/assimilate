@@ -2841,4 +2841,59 @@ mod tests {
             Vec::<i64>::new(),
         );
     }
+
+    // A schedule whose repository was deleted has nothing to check a grant
+    // against, so only an admin may edit it or clear its failed reports - and
+    // a token of the admin's only while it, too, holds Delete repo.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn only_an_admin_handles_an_orphaned_schedule(pool: sqlx::PgPool) {
+        use axum::{
+            Json,
+            extract::{Path, State},
+        };
+
+        use crate::{api::auth::AuthUser, db, error::ApiError, test_support};
+
+        let state = test_support::build_test_state(pool.clone(), b"orphaned-schedule-key");
+        let orphan_id = sqlx::query_scalar!(
+            "INSERT INTO schedules (cron_expression) VALUES ('0 3 * * *') RETURNING id"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let orphan = db::get_schedule_by_id(&pool, orphan_id).await.unwrap();
+        assert_eq!(orphan.repo_id, None);
+        let admin = test_support::insert_auth_user(&pool, "orphan-admin").await;
+        test_support::make_admin(&pool, admin.user_id).await;
+        let user = test_support::insert_auth_user(&pool, "orphan-user").await;
+        let narrowed = AuthUser {
+            token: Some(std::sync::Arc::new(shared::types::ApiTokenPermissions {
+                role_permissions: vec![shared::audit::RolePermission::CreateSchedule],
+                repo_permissions: vec![shared::audit::RepoPermission::ModifySchedules],
+                repo_ids: None,
+            })),
+            ..admin.clone()
+        };
+
+        super::check_schedule_edit_permission(&state, &admin, &orphan)
+            .await
+            .unwrap();
+        let Json(cleared) =
+            super::delete_failed_schedule_reports(State(state.clone()), admin, Path(orphan_id))
+                .await
+                .unwrap();
+        assert_eq!(cleared.deleted, 0);
+        for caller in [user, narrowed] {
+            let edit = super::check_schedule_edit_permission(&state, &caller, &orphan).await;
+            assert!(matches!(edit, Err(ApiError::Forbidden(_))), "{edit:?}");
+            let clear = super::delete_failed_schedule_reports(
+                State(state.clone()),
+                caller,
+                Path(orphan_id),
+            )
+            .await;
+            assert!(matches!(clear, Err(ApiError::Forbidden(_))), "{clear:?}");
+        }
+    }
 }

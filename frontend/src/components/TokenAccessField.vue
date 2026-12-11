@@ -84,32 +84,27 @@ function blocked(permission: RolePermission): boolean {
   return draft.value.limitRepos && isSpanning(permission)
 }
 
+/** `list` with `item` added, or taken out when it is already there. */
+function toggled<T>(list: readonly T[], item: T): T[] {
+  return list.includes(item) ? list.filter((entry) => entry !== item) : [...list, item]
+}
+
 function toggleRole(permission: RolePermission): void {
-  const current = draft.value.rolePermissions
   draft.value = {
     ...draft.value,
-    rolePermissions: current.includes(permission)
-      ? current.filter((p) => p !== permission)
-      : [...current, permission],
+    rolePermissions: toggled(draft.value.rolePermissions, permission),
   }
 }
 
 function toggleRepoPermission(permission: RepoPermission): void {
-  const current = draft.value.repoPermissions
   draft.value = {
     ...draft.value,
-    repoPermissions: current.includes(permission)
-      ? current.filter((p) => p !== permission)
-      : [...current, permission],
+    repoPermissions: toggled(draft.value.repoPermissions, permission),
   }
 }
 
 function toggleRepo(id: number): void {
-  const current = draft.value.repoIds
-  draft.value = {
-    ...draft.value,
-    repoIds: current.includes(id) ? current.filter((r) => r !== id) : [...current, id],
-  }
+  draft.value = { ...draft.value, repoIds: toggled(draft.value.repoIds, id) }
 }
 
 /** Limiting to repositories drops what no repository list can bound. */
@@ -125,8 +120,8 @@ function setLimit(limit: boolean): void {
 
 const problem = computed(() => draftProblem(draft.value))
 
-const scopeHint = computed(() => {
-  switch (scope.value) {
+function hintFor(value: ApiTokenScope): string {
+  switch (value) {
     case 'monitoring':
       return 'Can only scrape /metrics.'
     case 'restricted':
@@ -134,8 +129,9 @@ const scopeHint = computed(() => {
     case 'full':
       return 'Acts as you on every API endpoint.'
   }
-  return ''
-})
+}
+
+const scopeHint = computed(() => hintFor(scope.value))
 </script>
 
 <template>

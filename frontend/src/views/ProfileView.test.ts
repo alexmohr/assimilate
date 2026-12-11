@@ -753,6 +753,41 @@ describe('ProfileView', () => {
       expect(apiClient.post).toHaveBeenCalledWith('/tokens', { name: 'ci-token' })
     })
 
+    // A user who is not an admin narrows a token with a checkbox, and the
+    // permissions picked below it travel with the request.
+    it('creates a token restricted to the permissions picked in the dialog', async () => {
+      vi.mocked(apiClient.get).mockImplementation((url: string) => {
+        if (url === '/users/1/effective-permissions') {
+          return Promise.resolve({ data: { id: 0, name: 'effective', created_at: '' } })
+        }
+        if (url === '/repos') return Promise.resolve({ data: [] })
+        return Promise.resolve({ data: { tokens: [] } })
+      })
+      vi.mocked(apiClient.post).mockResolvedValue({
+        data: { token: mockToken, plaintext: 'tok_secret' },
+      } as never)
+
+      const wrapper = renderWithPlugins(ProfileView)
+      await openCreateTokenModal(wrapper)
+
+      await wrapper.find('.modal-dialog input').setValue('ci-token')
+      await wrapper.find('#profile-token-restricted').setValue(true)
+      await flushPromises()
+      const view = wrapper
+        .find('[data-testid="profile-token-repo-permissions"]')
+        .findAll('label')
+        .find((l) => l.text() === 'View')!
+      await view.find('input').setValue(true)
+      await findInModal(wrapper, 'Create')!.trigger('click')
+      await flushPromises()
+
+      expect(apiClient.post).toHaveBeenCalledWith('/tokens', {
+        name: 'ci-token',
+        scope: 'restricted',
+        permissions: { role_permissions: [], repo_permissions: ['view'], repo_ids: null },
+      })
+    })
+
     // Enter is a real submit path here, not decoration - the dialog is a
     // single field and typing then pressing Enter is the obvious gesture.
     it('creates the token on Enter as well as the button', async () => {

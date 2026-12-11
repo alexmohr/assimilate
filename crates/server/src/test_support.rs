@@ -81,6 +81,19 @@ pub(crate) async fn insert_auth_user(
     }
 }
 
+/// Gives `user_id` the built-in admin role.
+pub(crate) async fn make_admin(pool: &sqlx::PgPool, user_id: i64) {
+    let admin = crate::db::list_roles(pool)
+        .await
+        .expect("list roles")
+        .into_iter()
+        .find(|role| role.name == "admin")
+        .expect("the admin role is seeded");
+    crate::db::set_user_roles(pool, user_id, &[admin.id])
+        .await
+        .expect("make admin");
+}
+
 /// Inserts a repository named `name` at `backup@storage.local:22/backups/<name>`
 /// whose passphrase, `secret`, is encrypted with `state`'s key, and returns its id.
 pub(crate) async fn insert_test_repo(state: &crate::AppState, name: &str) -> i64 {

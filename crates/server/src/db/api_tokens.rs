@@ -395,3 +395,64 @@ pub async fn touch_monitoring_token(pool: &PgPool, token_hash: &str) -> Result<b
     .map_err(ApiError::Database)?;
     Ok(id.is_some())
 }
+
+#[cfg(test)]
+mod tests {
+    use shared::{
+        audit::{RepoPermission, RolePermission},
+        types::ApiTokenPermissions,
+    };
+
+    use super::StoredPermissions;
+    use crate::error::ApiError;
+
+    fn stored(role: &[&str], repo: &[&str]) -> StoredPermissions {
+        StoredPermissions {
+            role_permissions: Some(role.iter().map(|&value| value.to_owned()).collect()),
+            repo_permissions: Some(repo.iter().map(|&value| value.to_owned()).collect()),
+            repo_ids: Some(vec![4]),
+        }
+    }
+
+    #[test]
+    fn stored_permissions_read_back_as_the_token_was_given_them() {
+        let read = Option::<ApiTokenPermissions>::try_from(stored(&["create_agent"], &["view"]));
+
+        assert_eq!(
+            read.unwrap(),
+            Some(ApiTokenPermissions {
+                role_permissions: vec![RolePermission::CreateAgent],
+                repo_permissions: vec![RepoPermission::View],
+                repo_ids: Some(vec![4]),
+            })
+        );
+    }
+
+    #[test]
+    fn a_token_without_stored_permissions_is_not_restricted() {
+        let unrestricted = StoredPermissions {
+            role_permissions: None,
+            repo_permissions: None,
+            repo_ids: None,
+        };
+
+        assert_eq!(
+            Option::<ApiTokenPermissions>::try_from(unrestricted).unwrap(),
+            None
+        );
+    }
+
+    // A name no permission answers to is a corrupt row, never a permission
+    // quietly dropped or guessed at.
+    #[test]
+    fn a_stored_permission_nobody_knows_is_refused() {
+        for unknown in [
+            stored(&["rule_the_world"], &["view"]),
+            stored(&[], &["wipe"]),
+        ] {
+            let read = Option::<ApiTokenPermissions>::try_from(unknown);
+
+            assert!(matches!(read, Err(ApiError::Internal(_))), "{read:?}");
+        }
+    }
+}

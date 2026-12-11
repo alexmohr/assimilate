@@ -1297,9 +1297,18 @@ mod tests {
             web_push::tests::VAPID_PRIVATE_KEY,
         };
 
+        let silent = silent_endpoint().await;
         let user = crate::test_support::insert_auth_user(pool, "push-user").await;
         for path in paths {
-            let endpoint = format!("http://127.0.0.1:{}/{path}", addr.port());
+            // The endpoints name an IP address, so the HTTP client connects to the
+            // port in the URL rather than to the address the check below pins: each
+            // must carry the port of the stand-in it is meant to reach.
+            let to = if path.contains("silent") {
+                silent
+            } else {
+                addr
+            };
+            let endpoint = format!("http://127.0.0.1:{}/{path}", to.port());
             insert_push_subscription(pool, user.user_id, &endpoint).await;
         }
         let subscriptions = || {
@@ -1311,7 +1320,6 @@ mod tests {
             .fetch_all(pool)
         };
         let all = subscriptions().await.unwrap();
-        let silent = silent_endpoint().await;
         // Stands in for the outbound URL check, which refuses a local push service:
         // an endpoint named "unroutable" fails it, one named "silent" resolves to a push
         // service that never answers, every other one resolves to `addr`.

@@ -651,6 +651,29 @@ mod tests {
         assert_eq!(audit_events(&pool).await, Vec::<AuditEvent>::new());
     }
 
+    // The cap bounds what each request on the token has to check against.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_token_naming_too_many_repositories_is_refused(pool: PgPool) {
+        let state = build_test_state(pool.clone(), b"tokens-many-repos-test-key");
+        let user = insert_auth_user(&pool, "limited-to-too-many").await;
+        let too_many = (0..=i64::try_from(MAX_TOKEN_REPOS).unwrap()).collect();
+
+        let refused = create_token(
+            State(state),
+            user,
+            ClientIp::default(),
+            restricted(&[], &[RepoPermission::View], Some(too_many)),
+        )
+        .await;
+
+        assert!(
+            matches!(refused, Err(ApiError::BadRequest(_))),
+            "{refused:?}"
+        );
+        assert_eq!(audit_events(&pool).await, Vec::<AuditEvent>::new());
+    }
+
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn a_forbidden_revocation_is_not_audited(pool: PgPool) {

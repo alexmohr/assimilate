@@ -622,6 +622,35 @@ mod tests {
         ));
     }
 
+    // An empty list would read as "every repository" to anyone skimming the
+    // token, while it reaches none: it is refused, and nothing is stored.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_token_limited_to_no_repository_is_refused(pool: PgPool) {
+        let state = build_test_state(pool.clone(), b"tokens-no-repos-test-key");
+        let user = insert_auth_user(&pool, "limited-to-nothing").await;
+
+        let refused = create_token(
+            State(state),
+            user.clone(),
+            ClientIp::default(),
+            restricted(&[], &[RepoPermission::View], Some(Vec::new())),
+        )
+        .await;
+
+        assert!(
+            matches!(refused, Err(ApiError::BadRequest(_))),
+            "{refused:?}"
+        );
+        assert!(
+            db::list_api_tokens_for_user(&pool, user.user_id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(audit_events(&pool).await, Vec::<AuditEvent>::new());
+    }
+
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn a_forbidden_revocation_is_not_audited(pool: PgPool) {

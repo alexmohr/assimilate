@@ -77,4 +77,47 @@ describe('TokenAccessField', () => {
     expect(wrapper.find('.form-error').exists()).toBe(true)
     expect(wrapper.find('[data-testid="profile-token-repo-permissions"]').exists()).toBe(false)
   })
+
+  it('takes a ticked permission or repository back out when it is unticked', async () => {
+    mockApiGet.mockImplementation((url: string) =>
+      Promise.resolve({
+        data:
+          url === '/repos'
+            ? [{ id: 1, name: 'only-repo' }]
+            : { id: 0, name: 'effective', created_at: '', can_create_agent: true },
+      }),
+    )
+    const picked = {
+      rolePermissions: ['create_agent' as const],
+      repoPermissions: ['view' as const],
+      limitRepos: true,
+      repoIds: [1],
+    }
+    const wrapper = renderWithPlugins(TokenAccessField, {
+      storeState: { auth: { user: { id: 3, role: 'viewer' } } },
+      props: {
+        idPrefix: 'profile-token',
+        allowMonitoring: false,
+        modelValue: 'restricted',
+        permissions: picked,
+      },
+    })
+    await flushPromises()
+
+    const checkbox = (group: string, label: string) =>
+      wrapper
+        .find(`[data-testid="profile-token-${group}"]`)
+        .findAll('label')
+        .find((l) => l.text() === label)!
+        .find('input')
+    await checkbox('role-permissions', 'Create agent').setValue(false)
+    await checkbox('repo-permissions', 'View').setValue(false)
+    await checkbox('repos', 'only-repo').setValue(false)
+
+    expect(wrapper.emitted('update:permissions')).toEqual([
+      [{ ...picked, rolePermissions: [] }],
+      [{ ...picked, rolePermissions: [], repoPermissions: [] }],
+      [{ limitRepos: true, rolePermissions: [], repoPermissions: [], repoIds: [] }],
+    ])
+  })
 })

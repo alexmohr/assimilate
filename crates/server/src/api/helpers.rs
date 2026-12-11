@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 mod max_len;
+mod query_bounds;
 
 use std::collections::HashMap;
 
@@ -14,9 +15,12 @@ use tracing::warn;
 
 #[cfg(test)]
 pub(crate) use self::max_len::rejection_message;
-pub use self::max_len::{
-    MaxLen, validate_each_command_max_len, validate_each_max_len, validate_max_len,
-    validate_opt_max_len,
+pub use self::{
+    max_len::{
+        MaxLen, validate_each_command_max_len, validate_each_max_len, validate_max_len,
+        validate_opt_max_len,
+    },
+    query_bounds::{Bounded, Days, MAX_DAYS, OutOfRange, PageLimit},
 };
 use crate::{error::ApiError, ssh};
 

@@ -75,6 +75,17 @@ Passwords, passphrases and other secrets are not covered by these limits.
 
 The previews apply the same limits as the endpoints they preview, so they never accept a value the save would refuse. `GET /api/schedules/cron-preview` reports an over-long `cron_expression` as an invalid expression, with the message saving the schedule returns. `POST /api/notifications/template-preview` rejects an over-long `title_template` or `body_template` with `400`, as saving the channel would.
 
+### Query Parameter Limits
+
+`days` windows and row `limit`s on read endpoints are bounded, so one request cannot make the server build or return an unbounded result. A value outside its range, including zero or a negative number, returns `400` with an error that names the range, for example `must be between 1 and 3650, got 2000000`.
+
+| Parameter | Range | Endpoints |
+|-----------|-------|-----------|
+| `days` | 1 to 3650 | `GET /api/stats/activity`, `/api/stats/trends`, `/api/stats/storage-trends`, `/api/stats/storage-trends/by-repo` |
+| `limit`, `limit_per_schedule` | 1 to 1000 | `GET /api/stats/activity`, `/api/stats/system-events`, `/api/notifications/deliveries` |
+
+Other list endpoints document their own bounds next to the endpoint. The `days` of `acknowledge-all` and `outstanding` is clamped instead: a negative window matches nothing.
+
 ### Schedule Sources
 
 A backup schedule's `files_mode` decides whose files it reads: `host` (each host's own **Sources › Files**), `own` (the schedule's `backup_sources`, excludes, patterns and commands) or `off`. `POST /api/schedules` without `files_mode` takes `own` when the request sends backup paths and `host` otherwise. Excludes, include patterns, file change patterns and commands are only used with `own`, so a request that leaves out `files_mode` and sends no paths but sends any of them returns `400` rather than storing values no backup reads. Turning per-host paths off means sending `backup_sources_per_agent: []`: per-host paths left in place are used instead of `backup_sources`. A `host` schedule is refused when any of its hosts lists no backup paths, an `own` one without a path, and an `off` one that takes neither virtual machines nor databases. See [Scheduling](scheduling.md#sources).
@@ -310,7 +321,7 @@ See [SSH Tunnels](ssh-tunnels.md) for configuration details.
 | `POST` | `/api/notifications/channels/{id}/test` | Send a test notification |
 | `GET` / `POST` | `/api/notifications/rules` | List or create notification rules |
 | `DELETE` | `/api/notifications/rules/{id}` | Delete a rule |
-| `GET` | `/api/notifications/deliveries` | List recent notification deliveries |
+| `GET` | `/api/notifications/deliveries` | List recent notification deliveries (`limit`, default 50, 1 to 1000) |
 | `POST` | `/api/notifications/template-preview` | Render a title and body template against the sample for an event type, exactly as a channel would deliver it (admin only) |
 | `POST` | `/api/notifications/validate-smtp` | Validate SMTP settings (with `channel_id` and a blank `smtp_password`, logs in with that channel's saved password) |
 | `GET` / `PUT` | `/api/notifications/push/vapid-key` | Get or set the Web Push VAPID keys |
@@ -358,17 +369,17 @@ See [Access Control](access-control.md) for roles, groups, and permissions manag
 | `GET` | `/api/stats/summary` | Top-level dashboard summary |
 | `GET` | `/api/stats/dashboard-overview` | Dashboard overview (coverage, success rates, findings) |
 | `GET` | `/api/stats/health` | Aggregate backup health (`?schedule_id=` narrows it to one schedule) |
-| `GET` | `/api/stats/activity` | Backup activity entries (`?acknowledged=all\|unacknowledged\|acknowledged`) |
+| `GET` | `/api/stats/activity` | Backup activity entries (`?acknowledged=all\|unacknowledged\|acknowledged`; `limit`, default 20, 1 to 1000; or `days`, 1 to 3650, with an optional `limit_per_schedule`, 1 to 1000) |
 | `POST` / `DELETE` | `/api/stats/activity/{id}/acknowledge` | Acknowledge or clear a warning/failed run |
 | `POST` | `/api/stats/activity/acknowledge-all` | Acknowledge every outstanding warning and failure the caller may act on (`?repo_id=&days=` narrows it to one repository and window, and leaves system events alone) |
 | `GET` | `/api/stats/activity/outstanding` | Counts still awaiting acknowledgement, scoped to the caller's permissions (same optional `?repo_id=&days=`) |
-| `GET` | `/api/stats/system-events` | System event log (same `?acknowledged=` filter) |
+| `GET` | `/api/stats/system-events` | System event log (same `?acknowledged=` filter; `limit`, default 50, 1 to 1000) |
 | `POST` / `DELETE` | `/api/stats/system-events/{id}/acknowledge` | Acknowledge or clear a problem system event (admin only) |
-| `GET` | `/api/stats/trends` | Backup success/failure trends |
+| `GET` | `/api/stats/trends` | Backup success/failure trends (`days`, default 30, 1 to 3650) |
 | `GET` | `/api/stats/storage` | Storage usage per repository |
 | `GET` | `/api/stats/storage-breakdown` | Storage breakdown by category |
-| `GET` | `/api/stats/storage-trends` | Storage growth over time |
-| `GET` | `/api/stats/storage-trends/by-repo` | Storage growth per repository |
+| `GET` | `/api/stats/storage-trends` | Storage growth over time (`days`, default 30, 1 to 3650) |
+| `GET` | `/api/stats/storage-trends/by-repo` | Storage growth per repository (`days`, default 30, 1 to 3650) |
 | `GET` | `/api/stats/calendar` | Calendar heatmap data |
 | `GET` | `/api/stats/schedule-counts` | Counts of schedules by type/state |
 | `POST` / `DELETE` | `/api/stats/findings/{finding_id}/dismiss` | Dismiss or undismiss a health finding |

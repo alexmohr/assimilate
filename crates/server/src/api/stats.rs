@@ -25,6 +25,7 @@ use shared::{
 
 use super::{
     auth::{AuthUser, RequireAdmin},
+    helpers::{Days, PageLimit},
     permissions::check_repo_permission,
     read_scope::{
         readable_repos, require_readable_repo, visible_agent_hostnames, visible_agents,
@@ -76,17 +77,22 @@ fn finding_reason(message: Option<&str>, fallback: &str) -> String {
 /// Query parameters for filtering the activity feed.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct ActivityQuery {
-    /// Maximum number of entries to return, across the whole result set.
-    pub limit: Option<i64>,
-    /// Return entries from the last N days.
-    pub days: Option<i64>,
+    /// Maximum number of entries to return, across the whole result set
+    /// (1 to 1000).
+    #[schema(value_type = Option<i64>)]
+    pub limit: Option<PageLimit>,
+    /// Return entries from the last N days (1 to 3650).
+    #[schema(value_type = Option<i64>)]
+    pub days: Option<Days>,
     /// Maximum number of runs to return *per schedule*, instead of entries
     /// across the whole result set. A run is every report sharing a `run_id`
     /// (one per target of a multi-agent schedule), so all of a run's reports
     /// are returned together. Only applies when `days` is also set; a plain
     /// `limit` would let one frequently-running schedule's reports crowd out
     /// every row belonging to a less-frequent one in the ranked window.
-    pub limit_per_schedule: Option<i64>,
+    /// 1 to 1000.
+    #[schema(value_type = Option<i64>)]
+    pub limit_per_schedule: Option<PageLimit>,
     /// Filter by activity category.
     pub category: Option<String>,
     /// Filter by repository ID.
@@ -844,10 +850,11 @@ pub async fn storage_breakdown(
     tag = "Statistics",
     operation_id = "getActivity",
     params(
-        ("limit" = Option<i64>, Query, description = "Max entries, across the whole result set"),
-        ("days" = Option<i64>, Query, description = "Return entries from last N days"),
+        ("limit" = Option<i64>, Query,
+            description = "Max entries, across the whole result set (1 to 1000)"),
+        ("days" = Option<i64>, Query, description = "Return entries from last N days (1 to 3650)"),
         ("limit_per_schedule" = Option<i64>, Query,
-            description = "Max runs (with all their reports) per schedule; needs days"),
+            description = "Max runs (with all their reports) per schedule (1 to 1000); needs days"),
         ("repo_id" = Option<i64>, Query, description = "Filter by repository ID"),
         ("hostname" = Option<String>, Query, description = "Filter by agent hostname"),
         ("schedule_id" = Option<i64>, Query, description = "Filter by schedule ID"),
@@ -855,6 +862,7 @@ pub async fn storage_breakdown(
     ),
     responses(
         (status = 200, description = "Activity feed", body = Vec<crate::db::ActivityRow>),
+        (status = 400, description = "A limit or days value is out of range"),
         (status = 401, description = "Unauthorized"),
     )
 )]
@@ -889,9 +897,10 @@ pub async fn activity(
         repo_ids: repo_ids.as_deref(),
     };
     let rows = if let Some(days) = query.days {
-        db::get_activity_feed_days(&state.pool, days, query.limit_per_schedule, filters).await?
+        let per_schedule = query.limit_per_schedule.map(PageLimit::get);
+        db::get_activity_feed_days(&state.pool, days.get(), per_schedule, filters).await?
     } else {
-        let limit = query.limit.unwrap_or(20);
+        let limit = query.limit.map_or(20, PageLimit::get);
         db::get_activity_feed(&state.pool, limit, filters).await?
     };
     Ok(Json(rows))
@@ -1250,9 +1259,10 @@ pub async fn unacknowledge_system_event(
     path = "/api/stats/system-events",
     tag = "Statistics",
     operation_id = "getSystemEvents",
-    params(("limit" = Option<i64>, Query, description = "Max entries to return")),
+    params(("limit" = Option<i64>, Query, description = "Max entries to return (1 to 1000)")),
     responses(
         (status = 200, description = "System events", body = Vec<crate::db::SystemEventRow>),
+        (status = 400, description = "The limit is out of range"),
         (status = 401, description = "Unauthorized"),
     )
 )]
@@ -1266,7 +1276,7 @@ pub async fn system_events(
     auth: AuthUser,
     Query(query): Query<ActivityQuery>,
 ) -> Result<Json<Vec<db::SystemEventRow>>, ApiError> {
-    let limit = query.limit.unwrap_or(50);
+    let limit = query.limit.map_or(50, PageLimit::get);
     let hostnames = visible_agent_hostnames(&state.pool, auth.user_id).await?;
     let repo_ids = readable_repos(&state.pool, auth.user_id).await?.sql_ids();
     let scope = db::SystemEventScope {
@@ -1368,8 +1378,9 @@ fn is_overdue(
 pub struct TrendsQuery {
     /// Filter by repository ID.
     pub repo_id: Option<i64>,
-    /// Number of days (30, 90, 365).
-    pub days: Option<i64>,
+    /// Number of days (1 to 3650; the UI offers 14, 30, 90 and 365).
+    #[schema(value_type = Option<i64>)]
+    pub days: Option<Days>,
 }
 
 #[utoipa::path(
@@ -1379,10 +1390,11 @@ pub struct TrendsQuery {
     operation_id = "getBackupTrends",
     params(
         ("repo_id" = Option<i64>, Query, description = "Filter by repository ID"),
-        ("days" = Option<i64>, Query, description = "Number of days (30, 90, 365)"),
+        ("days" = Option<i64>, Query, description = "Number of days (1 to 3650, default 30)"),
     ),
     responses(
         (status = 200, description = "Backup trends", body = Vec<TrendEntryResponse>),
+        (status = 400, description = "days is out of range"),
         (status = 401, description = "Unauthorized"),
     )
 )]
@@ -1396,7 +1408,7 @@ pub async fn trends(
     auth: AuthUser,
     Query(query): Query<TrendsQuery>,
 ) -> Result<Json<Vec<TrendEntryResponse>>, ApiError> {
-    let days = query.days.unwrap_or(30);
+    let days = query.days.map_or(30, Days::get);
     let repo_ids = trend_scope(&state, &auth, query.repo_id).await?;
     let rows = db::get_backup_trends(&state.pool, query.repo_id, days, repo_ids.as_deref()).await?;
     let entries = rows
@@ -1433,10 +1445,11 @@ pub async fn trends(
     operation_id = "getStorageTrends",
     params(
         ("repo_id" = Option<i64>, Query, description = "Filter by repository ID"),
-        ("days" = Option<i64>, Query, description = "Number of days (14, 30, 90, 365)"),
+        ("days" = Option<i64>, Query, description = "Number of days (1 to 3650, default 30)"),
     ),
     responses(
         (status = 200, description = "Storage trends", body = Vec<StorageTrendEntryResponse>),
+        (status = 400, description = "days is out of range"),
         (status = 401, description = "Unauthorized"),
     )
 )]
@@ -1450,7 +1463,7 @@ pub async fn storage_trends(
     auth: AuthUser,
     Query(query): Query<TrendsQuery>,
 ) -> Result<Json<Vec<StorageTrendEntryResponse>>, ApiError> {
-    let days = query.days.unwrap_or(30);
+    let days = query.days.map_or(30, Days::get);
     let repo_ids = trend_scope(&state, &auth, query.repo_id).await?;
     let rows =
         db::get_storage_trends(&state.pool, query.repo_id, days, repo_ids.as_deref()).await?;
@@ -1472,11 +1485,12 @@ pub async fn storage_trends(
     tag = "Statistics",
     operation_id = "getStorageTrendsByRepo",
     params(
-        ("days" = Option<i64>, Query, description = "Number of days (14, 30, 90, 365)"),
+        ("days" = Option<i64>, Query, description = "Number of days (1 to 3650, default 30)"),
     ),
     responses(
         (status = 200, description = "Per-repo storage trends",
             body = Vec<StorageTrendByRepoEntryResponse>),
+        (status = 400, description = "days is out of range"),
         (status = 401, description = "Unauthorized"),
     )
 )]
@@ -1490,7 +1504,7 @@ pub async fn storage_trends_by_repo(
     auth: AuthUser,
     Query(query): Query<TrendsQuery>,
 ) -> Result<Json<Vec<StorageTrendByRepoEntryResponse>>, ApiError> {
-    let days = query.days.unwrap_or(30);
+    let days = query.days.map_or(30, Days::get);
     let repos = readable_repos(&state.pool, auth.user_id).await?;
     let rows = db::get_storage_trends_by_repo(&state.pool, days).await?;
     let entries = rows

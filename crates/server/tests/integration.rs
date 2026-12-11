@@ -584,6 +584,10 @@ fn test_app_stats_and_notification_routes() -> Router<server::AppState> {
         .route("/api/stats/calendar", get(server::api::stats::calendar))
         .route("/api/stats/trends", get(server::api::stats::trends))
         .route(
+            "/api/stats/storage-trends",
+            get(server::api::stats::storage_trends),
+        )
+        .route(
             "/api/stats/storage-trends/by-repo",
             get(server::api::stats::storage_trends_by_repo),
         )
@@ -11504,6 +11508,58 @@ async fn storage_health_and_trend_statistics_cover_only_readable_repositories() 
     )
     .await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+/// Every `days` window and `limit` on the stats and delivery endpoints is
+/// bounded: an oversized, zero or negative value is a 400 that names the
+/// range, before it can reach `generate_series`/`LIMIT` as a huge query or a
+/// database error, while the values the UI sends keep working.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn out_of_range_days_and_limits_are_rejected() {
+    let (_pool, mut app) = authed_test_app().await;
+    let rejected = [
+        "/api/stats/storage-trends/by-repo?days=2000000",
+        "/api/stats/storage-trends/by-repo?days=2147483647",
+        "/api/stats/storage-trends?days=3651",
+        "/api/stats/trends?days=-1",
+        "/api/stats/trends?days=0",
+        "/api/stats/activity?days=-7",
+        "/api/stats/activity?days=7&limit_per_schedule=-1",
+        "/api/stats/activity?limit=-1",
+        "/api/stats/activity?limit=1001",
+        "/api/stats/system-events?limit=-1",
+        "/api/stats/system-events?limit=9223372036854775807",
+        "/api/notifications/deliveries?limit=-1",
+        "/api/notifications/deliveries?limit=100000",
+    ];
+    for uri in rejected {
+        let resp = oneshot(&mut app, get_request(uri)).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{uri}");
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert!(body.contains("must be between 1 and"), "{uri}: {body}");
+    }
+
+    let accepted = [
+        "/api/stats/storage-trends/by-repo?days=365",
+        "/api/stats/storage-trends/by-repo?days=3650",
+        "/api/stats/storage-trends?days=14",
+        "/api/stats/trends?days=90",
+        "/api/stats/trends",
+        "/api/stats/activity?days=7&limit_per_schedule=1",
+        "/api/stats/activity?days=30&limit_per_schedule=10",
+        "/api/stats/activity?limit=1000",
+        "/api/stats/activity",
+        "/api/stats/system-events?limit=50",
+        "/api/stats/system-events",
+        "/api/notifications/deliveries?limit=200",
+        "/api/notifications/deliveries",
+    ];
+    for uri in accepted {
+        let resp = oneshot(&mut app, get_request(uri)).await;
+        assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+    }
 }
 
 /// A schedule that writes a further copy into a repository the viewer may

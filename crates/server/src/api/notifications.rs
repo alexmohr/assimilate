@@ -30,7 +30,7 @@ use sqlx::{FromRow, types::Json as JsonColumn};
 use super::{
     audit_trail::{self, Actor, AuditTarget, ClientIp},
     auth::{AuthUser, RequireAdmin},
-    helpers::{self, MaxLen},
+    helpers::{self, MaxLen, PageLimit},
 };
 use crate::{
     AppState, db,
@@ -225,8 +225,8 @@ pub struct SetVapidKeysRequest {
 /// Query parameters for listing notification deliveries.
 #[derive(Debug, Deserialize)]
 pub struct DeliveryQuery {
-    /// Maximum number of deliveries to return; defaults to 50.
-    pub limit: Option<i64>,
+    /// Maximum number of deliveries to return (1 to 1000); defaults to 50.
+    pub limit: Option<PageLimit>,
 }
 
 /// Rejects a channel configuration whose content templates are present but blank. Its shape
@@ -888,7 +888,7 @@ pub async fn list_deliveries(
     _admin: RequireAdmin,
     Query(query): Query<DeliveryQuery>,
 ) -> Result<Json<Vec<NotificationDeliveryResponse>>, ApiError> {
-    let limit = query.limit.unwrap_or(50);
+    let limit = query.limit.map_or(50, PageLimit::get);
     let rows = sqlx::query_as!(
         DeliveryRow,
         "SELECT id, channel_id, event_type, payload, status, error_message, attempted_at FROM \

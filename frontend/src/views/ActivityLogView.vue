@@ -149,6 +149,15 @@ const expandedSystemId = ref<number | null>(null)
 const offset = ref(0)
 const hasMore = ref(true)
 const PAGE_SIZE = 50
+/**
+ * The most rows the server returns for one feed request (`PageLimit::MAX` in
+ * `crates/server/src/api/helpers/query_bounds.rs`). "Load more" asks for a
+ * longer prefix each time, so it stops here rather than send a limit the
+ * server refuses.
+ */
+const MAX_FEED_LIMIT = 1000
+/** Whether the feed stopped at {@link MAX_FEED_LIMIT} with older rows left. */
+const feedCapped = ref(false)
 
 const BASE_CATEGORY_OPTIONS: readonly SegmentedOption<CategoryFilter>[] = [
   { value: 'all', label: 'All' },
@@ -502,7 +511,7 @@ async function fetchData(reset: boolean, preserveExpanded = false): Promise<void
   }
 
   try {
-    const limit = PAGE_SIZE + offset.value
+    const limit = Math.min(PAGE_SIZE + offset.value, MAX_FEED_LIMIT)
     const cat = activeCategory.value
 
     if (cat === 'backup' || cat === 'all') {
@@ -526,7 +535,9 @@ async function fetchData(reset: boolean, preserveExpanded = false): Promise<void
         : cat === 'backup'
           ? rows.value.length
           : systemEvents.value.length
-    hasMore.value = totalFetched >= limit
+    const full = totalFetched >= limit
+    feedCapped.value = full && limit >= MAX_FEED_LIMIT
+    hasMore.value = full && !feedCapped.value
     offset.value += PAGE_SIZE
     // Only on a reset. Paging further into history cannot change what is
     // still outstanding, so "Load more" has nothing to re-probe.
@@ -1410,6 +1421,12 @@ function filterByRun(runId: string): void {
           {{ loadingMore ? 'Loading...' : 'Load more' }}
         </button>
       </div>
+      <p
+        v-if="!loading && feedCapped"
+        class="field-hint load-more"
+      >
+        Showing the newest {{ MAX_FEED_LIMIT }} entries. Narrow the filters to find older ones.
+      </p>
     </template>
   </div>
 </template>

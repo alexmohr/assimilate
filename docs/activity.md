@@ -161,7 +161,7 @@ The activity feed updates automatically via WebSocket. When a backup completes o
 
 ## Pagination
 
-The activity view loads entries in pages. Click **Load more** at the bottom to fetch older entries. The entry count is shown in the page header.
+The activity view loads entries in pages. Click **Load more** at the bottom to fetch older entries. The view shows at most the newest 1000 entries; past that, **Load more** gives way to a note, and the filters are the way to reach older entries. The entry count is shown in the page header.
 
 ## API Endpoints
 

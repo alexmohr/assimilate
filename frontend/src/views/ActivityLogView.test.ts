@@ -1792,6 +1792,38 @@ describe('ActivityLogView', () => {
     })
   })
 
+  describe('feed cap', () => {
+    it('stops loading more at the server limit and says so', async () => {
+      // Every activity request is answered in full, so the feed always looks
+      // like it has older rows; "Load more" must still stop at the server's limit.
+      const fullPage = (params?: { limit?: number }) =>
+        Array.from({ length: params?.limit ?? 0 }, (_, i) => ({ ...ACTIVITY_ROWS[0], id: i + 1 }))
+      mockGet.mockImplementation((url: string, config?: { params?: { limit?: number } }) => {
+        if (url === '/agents') return Promise.resolve({ data: AGENTS })
+        if (url === '/stats/activity') return Promise.resolve({ data: fullPage(config?.params) })
+        if (url === '/stats/system-events') return Promise.resolve({ data: [] })
+        return Promise.resolve({ data: [] })
+      })
+
+      const wrapper = mountView()
+      await flushPromises()
+
+      const loadMoreButton = () => wrapper.findAll('button').find((b) => b.text() === 'Load more')
+      for (let page = 0; page < 30 && loadMoreButton(); page++) {
+        await loadMoreButton()!.trigger('click')
+        await flushPromises()
+      }
+
+      expect(loadMoreButton()).toBeUndefined()
+      expect(wrapper.text()).toContain('Showing the newest 1000 entries')
+      const limits = mockGet.mock.calls
+        .filter((call) => call[0] === '/stats/activity')
+        .map((call) => (call[1] as { params?: { limit?: number } } | undefined)?.params?.limit)
+        .filter((limit): limit is number => limit !== undefined)
+      expect(Math.max(...limits)).toBe(1000)
+    }, 60_000) // twenty pages of up to a thousand rendered rows take a while
+  })
+
   describe('server logs tab', () => {
     it('shows log search and level filter when Server Logs tab is active', async () => {
       mockGet.mockImplementation((url: string) => {

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ssh_host_keys (ssh_host, ssh_port, host_key)\n         VALUES ($1, $2, $3)\n         ON CONFLICT (LOWER(ssh_host), ssh_port)\n         DO UPDATE SET host_key = EXCLUDED.host_key, pinned_at = NOW()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int4",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4eba8dad2c8d1adc0e6d0571c22b67167f335d122e9338bd29936ce439d312b1"
+}

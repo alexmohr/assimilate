@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "ALTER TABLE totp_attempts RENAME COLUMN id TO hidden_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "201c39b1eecb2712203a8e32a7c741ec1f7f753112dcf4c51cac41c79a7e27d4"
+}

@@ -45,11 +45,14 @@ use tracing::warn;
 pub use self::orphans::{power_hold_sweep_interval, release_orphaned_holds};
 
 mod orphans;
+pub mod unpinned;
+use self::unpinned::PowerStep;
 use crate::{
     db::{
         AgentRow, RepoRow,
         power_holds::{self, PowerHoldRow},
         run_events,
+        ssh_host_keys::PowerHostOwner,
     },
     ssh::{self, SystemctlAction},
     ws::{registry::AgentRegistry, ui_broadcast::UiBroadcast},
@@ -823,7 +826,7 @@ async fn start_agent_process(
     {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
-            warn!(agent_id = agent.id, error = %e, "failed to start agent process over SSH");
+            agent_step_failed(ctx, agent, PowerStep::StartAgent, ssh_host, &e).await;
             return false;
         }
         Err(_) => {
@@ -846,6 +849,20 @@ async fn start_agent_process(
     .await;
 
     true
+}
+
+/// Logs that `step` failed on `agent`'s host at `ssh_host`, and records it in
+/// the Activity Log if the host's SSH key was why.
+async fn agent_step_failed(
+    ctx: PowerCtx<'_>,
+    agent: &AgentRow,
+    step: PowerStep,
+    ssh_host: &str,
+    error: &ssh::SshError,
+) {
+    warn!(agent_id = agent.id, %step, error = %error, "SSH power step on an agent host failed");
+    let owner = PowerHostOwner::Agent(agent.hostname.clone());
+    unpinned::report_refusal(ctx.pool, owner, step, ssh_host, error).await;
 }
 
 /// Makes sure `repo`'s host is reachable over SSH before a backup writes to
@@ -1025,7 +1042,7 @@ pub async fn teardown_agent_power(ctx: PowerCtx<'_>, agent: &AgentRow, repo_id: 
                 )
                 .await;
             }
-            Ok(Err(e)) => warn!(agent_id = agent.id, error = %e, "failed to shut down agent host"),
+            Ok(Err(e)) => agent_step_failed(ctx, agent, PowerStep::ShutDown, ssh_host, &e).await,
             Err(_) => warn!(agent_id = agent.id, "timed out shutting down agent host"),
         }
     } else if started_agent && agent.stop_agent_after_backup {
@@ -1063,7 +1080,7 @@ pub async fn teardown_agent_power(ctx: PowerCtx<'_>, agent: &AgentRow, repo_id: 
                 )
                 .await;
             }
-            Ok(Err(e)) => warn!(agent_id = agent.id, error = %e, "failed to stop agent process"),
+            Ok(Err(e)) => agent_step_failed(ctx, agent, PowerStep::StopAgent, ssh_host, &e).await,
             Err(_) => warn!(agent_id = agent.id, "timed out stopping agent process"),
         }
     }
@@ -1223,7 +1240,17 @@ async fn shutdown_repo_host(
             )
             .await;
         }
-        Ok(Err(e)) => warn!(repo_id = repo.id, error = %e, "failed to shut down repository host"),
+        Ok(Err(e)) => {
+            warn!(repo_id = repo.id, error = %e, "failed to shut down repository host");
+            unpinned::report_refusal(
+                ctx.pool,
+                PowerHostOwner::Repository(repo.id),
+                PowerStep::ShutDown,
+                &repo.ssh_host,
+                &e,
+            )
+            .await;
+        }
         Err(_) => warn!(repo_id = repo.id, "timed out shutting down repository host"),
     }
 }
@@ -1454,14 +1481,14 @@ mod tests {
 
     /// The registry, power sessions and UI broadcast a run's power steps use,
     /// and those steps for run `run-1`.
-    struct Power {
+    pub(super) struct Power {
         registry: AgentRegistry,
-        sessions: PowerSessionTracker,
+        pub(super) sessions: PowerSessionTracker,
         bus: UiBroadcast,
     }
 
     impl Power {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             Self {
                 registry: AgentRegistry::new(),
                 sessions: PowerSessionTracker::default(),
@@ -1469,7 +1496,7 @@ mod tests {
             }
         }
 
-        fn ctx<'a>(&'a self, pool: &'a sqlx::PgPool) -> PowerCtx<'a> {
+        pub(super) fn ctx<'a>(&'a self, pool: &'a sqlx::PgPool) -> PowerCtx<'a> {
             ctx(pool, &self.registry, &self.bus, &self.sessions)
         }
 

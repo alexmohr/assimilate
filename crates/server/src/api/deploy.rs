@@ -145,7 +145,8 @@ pub async fn query_available_agent_version(binary_dir: &std::path::Path) -> Opti
             server runs in desktop mode"),
         (status = 404, description = "No such agent, or one the caller may not see"),
         (status = 409, description = "Hostname is ambiguous; specify a domain, or a deploy of \
-            this agent is already running"),
+            this agent is already running, or the host's SSH key is not pinned (the body's \
+            `host_key` is the key it presents)"),
         (status = 500, description = "Agent binary not found or internal error"),
     )
 )]
@@ -184,6 +185,8 @@ pub async fn deploy_agent(
             &req.ssh_user,
         )?;
     }
+
+    ssh::host_keys::check_pinned(&req.ssh_host, req.ssh_port.unwrap_or(22)).await?;
 
     let binary_dir = agent_binary_dir().await;
     let (status, started) = start_deploy(

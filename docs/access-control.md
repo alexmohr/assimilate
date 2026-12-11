@@ -24,7 +24,7 @@ graph TD
 
 Users are assigned one or more roles in the **Roles & groups** section of the user's page (**Users**, then click the user). Each role bundles a set of system-wide capabilities. A user's effective permissions are the union of all capabilities across every role they hold.
 
-Built-in roles cannot be deleted:
+Built-in roles cannot be deleted or renamed (see [Keeping an Admin](#keeping-an-admin)):
 
 | Role | Description |
 |------|-------------|
@@ -58,6 +58,20 @@ Admins can create custom roles with any combination of these capabilities:
 ### Admin Bypass
 
 A user with a role that grants `can_delete_repo` bypasses all permission checks — they can view, modify, and delete any resource in the system. The admin built-in role includes this capability. Custom roles can also grant it.
+
+### Keeping an Admin
+
+The server always keeps at least one admin, since it only creates a new one by itself while it has no users at all. It refuses, with `409 Conflict` and nothing changed, any change that would leave no user with `can_delete_repo`:
+
+- replacing the last admin's roles with roles that don't grant it, or with none,
+- deleting the last admin's account,
+- taking **Delete Repo** away from, or deleting, the last role that makes anyone an admin.
+
+Give another user an admin role first, then make the change. Changes like these run one at a time, so two admins can't demote each other at the same moment and both succeed.
+
+The built-in roles keep their names, and the **admin** role keeps **Delete Repo**: renaming a built-in role, or unticking **Delete Repo** on **admin**, fails with `400 Bad Request`.
+
+A user's roles and a group's members are each saved as a whole: if any part of the change fails, for example because it names a role or user that does not exist, nothing is saved. A role or user named twice counts once.
 
 ### When to Use Roles
 

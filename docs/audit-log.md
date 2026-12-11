@@ -120,6 +120,13 @@ Every deploy, upgrade and redeploy records both entries, a skipped one included,
 
 A quota change refused for its [thresholds](quotas.md#quota-options), such as a negative one, changes nothing and isn't recorded.
 
+### SSH host keys
+
+| Action | Resource | Details |
+|--------|----------|---------|
+| `scan_ssh_host_key` | none | the `ssh_host` and `ssh_port` that were [scanned](ssh-host-keys.md), and the `fingerprint` of the key the host presented |
+| `pin_ssh_host_key` | none | the `ssh_host` and `ssh_port` a key was [pinned](ssh-host-keys.md) for, its `fingerprint`, and the `previous_fingerprint` of the key it replaced, if any |
+
 ### BorgBase
 
 | Action | Resource | Details |

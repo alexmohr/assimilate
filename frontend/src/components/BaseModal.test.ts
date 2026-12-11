@@ -215,4 +215,71 @@ describe('BaseModal', () => {
     })
     expect(document.querySelector('.modal-dialog form')).toBeNull()
   })
+
+  describe('stacked modals', () => {
+    let lower: VueWrapper<ComponentPublicInstance> | null = null
+
+    afterEach(() => {
+      lower?.unmount()
+      lower = null
+    })
+
+    function zIndexOf(title: string): number {
+      const backdrop = Array.from(document.querySelectorAll<HTMLElement>('.modal-backdrop')).find(
+        (el) => el.textContent?.includes(title),
+      )
+      return Number(backdrop?.style.zIndex)
+    }
+
+    it('puts the modal opened last on top, whichever mounted first', async () => {
+      // Mounted first, like HostKeyConfirmDialog in App.vue: its teleport
+      // anchor precedes the other modal's, so only the layer can lift it.
+      wrapper = mount(BaseModal, {
+        props: { open: false, title: 'Mounted first' },
+        attachTo: document.body,
+      })
+      lower = mount(BaseModal, {
+        props: { open: true, title: 'Opened first' },
+        attachTo: document.body,
+      })
+      await wrapper.setProps({ open: true })
+
+      expect(zIndexOf('Mounted first')).toBeGreaterThan(zIndexOf('Opened first'))
+    })
+
+    it('lets only the top modal answer Escape, then hands it back', async () => {
+      lower = mount(BaseModal, {
+        props: { open: true, title: 'Below' },
+        attachTo: document.body,
+      })
+      wrapper = mount(BaseModal, {
+        props: { open: true, title: 'Above' },
+        attachTo: document.body,
+      })
+
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      expect(wrapper.emitted('close')).toHaveLength(1)
+      expect(lower.emitted('close')).toBeFalsy()
+
+      await wrapper.setProps({ open: false })
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      expect(lower.emitted('close')).toHaveLength(1)
+    })
+
+    it('leaves the stack when unmounted while open', async () => {
+      lower = mount(BaseModal, {
+        props: { open: true, title: 'Remaining' },
+        attachTo: document.body,
+      })
+      wrapper = mount(BaseModal, {
+        props: { open: true, title: 'Unmounted' },
+        attachTo: document.body,
+      })
+      wrapper.unmount()
+      wrapper = null
+
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      expect(lower.emitted('close')).toHaveLength(1)
+    })
+  })
 })

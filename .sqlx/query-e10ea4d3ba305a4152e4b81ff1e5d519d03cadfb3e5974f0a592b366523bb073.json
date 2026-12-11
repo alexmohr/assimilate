@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM login_attempts WHERE id = $1 AND NOT success",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e10ea4d3ba305a4152e4b81ff1e5d519d03cadfb3e5974f0a592b366523bb073"
+}

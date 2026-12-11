@@ -341,7 +341,7 @@ See [Notifications](notifications.md) for channel and rule configuration.
 | `GET` / `POST` | `/api/groups` | List or create groups |
 | `PUT` / `DELETE` | `/api/groups/{id}` | Update or delete a group |
 | `GET` / `PUT` | `/api/groups/{id}/members` | List or set group members |
-| `GET` / `PUT` | `/api/users/{id}/roles` | List or set a user's roles |
+| `GET` / `PUT` | `/api/users/{id}/roles` | List or set a user's roles; `409 Conflict` if it would leave no admin ([Keeping an Admin](access-control.md#keeping-an-admin)) |
 | `GET` | `/api/users/{id}/groups` | List a user's groups |
 | `GET` | `/api/users/{id}/permissions` | List a user's directly assigned repo permissions |
 | `GET` | `/api/groups/{id}/permissions` | List a group's repository permissions |
@@ -519,8 +519,9 @@ For setup instructions and Docker configuration, see [SSH Agent Forwarding](ssh-
 
 The server applies two brute-force protections to the login endpoint:
 
-- **IP rate limiting** — the `/api/auth/login` route is limited to 10 requests per 60 seconds per client; excess requests receive `429 Too Many Requests`.
-- **Account lockout** — after 5 failed login attempts for a username within a 15-minute rolling window, further attempts are rejected until the window elapses.
+- **IP rate limiting** — the `/api/auth/login` route is limited to 30 requests per 60 seconds per client; excess requests receive `429 Too Many Requests`.
+- **Per-address limit** — after 5 failed login attempts for a username from one address within a 15-minute rolling window, further attempts from that address receive `429 Too Many Requests` until the window elapses.
+- **Account lockout** — after 10 failed login attempts for a username from any addresses, the account is locked for an escalating time and logins from addresses that never logged in to it are refused with `401`. Addresses that logged in to it before can still log in. See [Brute-force protection](security.md#brute-force-protection).
 
 Other API routes are not rate-limited by the server. For production deployments:
 

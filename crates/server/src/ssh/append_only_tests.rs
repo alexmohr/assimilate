@@ -54,6 +54,10 @@ struct HostState {
 pub(crate) struct Faults {
     /// A path whose `stat` is denied rather than answered.
     pub(crate) deny_stat: Option<String>,
+    /// A directory whose listing is denied.
+    pub(crate) deny_listing: Option<String>,
+    /// The status every command exits with: 0, success, unless set.
+    pub(crate) exit_status: u32,
     /// A path whose writes fail once this many have succeeded.
     pub(crate) fail_writes_to: Option<(String, usize)>,
     writes_seen: HashMap<String, usize>,
@@ -214,13 +218,15 @@ impl Connection {
         if !self.full_access {
             return session.channel_failure(channel);
         }
-        self.state
-            .lock()
-            .expect("state")
-            .commands
-            .push(String::from_utf8_lossy(data).into_owned());
+        let exit_status = {
+            let mut state = self.state.lock().expect("state");
+            state
+                .commands
+                .push(String::from_utf8_lossy(data).into_owned());
+            state.faults.exit_status
+        };
         session.channel_success(channel)?;
-        session.exit_status_request(channel, 0)?;
+        session.exit_status_request(channel, exit_status)?;
         session.eof(channel)?;
         session.close(channel)
     }
@@ -383,10 +389,17 @@ impl russh_sftp::server::Handler for Files {
         id: u32,
         path: String,
     ) -> impl Future<Output = Result<Handle, Self::Error>> + Send {
-        std::future::ready(Ok(Handle {
-            id,
-            handle: SftpHandle::from(path),
-        }))
+        let state = self.state.lock().expect("state");
+        let denied = state.faults.deny_listing.as_deref() == Some(path.as_str());
+        drop(state);
+        std::future::ready(if denied {
+            Err(StatusCode::PermissionDenied)
+        } else {
+            Ok(Handle {
+                id,
+                handle: SftpHandle::from(path),
+            })
+        })
     }
 
     fn readdir(
@@ -525,14 +538,17 @@ impl Fixture {
             }
         }
 
+        let host_key = crate::test_support::generate_test_key();
+        let public = host_key.public_key().to_openssh().expect("encode host key");
         let config = Arc::new(russh::server::Config {
-            keys: vec![crate::test_support::generate_test_key()],
+            keys: vec![host_key],
             auth_rejection_time: std::time::Duration::from_millis(1),
             auth_rejection_time_initial: Some(std::time::Duration::from_millis(1)),
             ..Default::default()
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("address").port();
+        super::host_keys::remember("127.0.0.1", port, &public);
         let mut server = StandIn {
             state: Arc::clone(&state),
             refused_keys: Arc::new(refused),
@@ -1285,7 +1301,8 @@ async fn deploying_the_servers_key_puts_it_in_authorized_keys_and_proves_it_work
 
     let response = host
         .scoped(super::deploy_key(&deploy_request(host.port)))
-        .await;
+        .await
+        .unwrap();
 
     assert!(response.success, "{:?}", response.error);
     assert!(!response.already_deployed);
@@ -1302,7 +1319,8 @@ async fn a_key_that_is_already_deployed_is_left_alone() {
 
     let response = host
         .scoped(super::deploy_key(&deploy_request(host.port)))
-        .await;
+        .await
+        .unwrap();
 
     assert!(response.success && response.already_deployed);
     assert_eq!(host.authorized_keys(), before);
@@ -1319,7 +1337,8 @@ async fn a_key_the_host_then_refuses_is_reported_as_uploaded_but_unproven() {
 
     let response = host
         .scoped(super::deploy_key(&deploy_request(host.port)))
-        .await;
+        .await
+        .unwrap();
 
     assert!(!response.success);
     assert!(
@@ -1327,4 +1346,147 @@ async fn a_key_the_host_then_refuses_is_reported_as_uploaded_but_unproven() {
             .error
             .is_some_and(|e| e.contains("verification failed")),
     );
+}
+
+/// A host that does not have the server's key yet, so a deploy logs in with
+/// the password.
+async fn host_without_the_servers_key() -> Fixture {
+    Fixture::start(HostOptions {
+        server_key_authorized: false,
+        ..HostOptions::default()
+    })
+    .await
+}
+
+/// Deploys the server's key with `request`, which fails, and returns why.
+async fn failed_deploy(host: &Fixture, request: &super::DeployKeyRequest) -> String {
+    let response = host
+        .scoped(super::deploy_key(request))
+        .await
+        .expect("the host is pinned");
+    assert!(!response.success && !response.already_deployed);
+    response.error.expect("a failed deploy says why")
+}
+
+#[tokio::test]
+async fn a_wrong_deploy_password_is_reported_and_installs_nothing() {
+    let host = host_without_the_servers_key().await;
+    let mut request = deploy_request(host.port);
+    request.password = "wrong".to_owned();
+
+    let error = failed_deploy(&host, &request).await;
+
+    assert!(error.contains("password authentication failed"), "{error}");
+    assert_eq!(host.authorized_keys(), "");
+}
+
+#[tokio::test]
+async fn a_server_without_its_public_key_has_nothing_to_deploy() {
+    let host = host_without_the_servers_key().await;
+    tokio::fs::remove_file(host.key_dir().join("id_ed25519.pub"))
+        .await
+        .expect("remove the public key");
+
+    let error = failed_deploy(&host, &deploy_request(host.port)).await;
+
+    assert!(error.contains("public key not found"), "{error}");
+    assert_eq!(host.authorized_keys(), "");
+}
+
+#[tokio::test]
+async fn a_shell_deploy_the_host_fails_is_reported_as_not_deployed() {
+    let host = host_without_the_servers_key().await;
+    host.fault(|f| f.exit_status = 1);
+    let mut request = deploy_request(host.port);
+    request.use_sftp = false;
+
+    let error = failed_deploy(&host, &request).await;
+
+    assert!(error.contains("exited with status 1"), "{error}");
+    assert_eq!(
+        authorized_keys::restriction_of(&host.authorized_keys(), &host.backup),
+        Restriction::Absent
+    );
+}
+
+#[tokio::test]
+async fn a_folder_that_cannot_be_listed_is_reported_with_its_path() {
+    let host = Fixture::start(HostOptions::default()).await;
+    host.fault(|f| f.deny_listing = Some("/srv/private".to_owned()));
+
+    let listed = host
+        .scoped(super::list_dir(&super::ListDirRequest {
+            ssh_host: "127.0.0.1".to_owned(),
+            ssh_user: "borg".to_owned(),
+            ssh_port: Some(host.port),
+            path: "/srv/private".to_owned(),
+        }))
+        .await
+        .expect("the host is pinned");
+
+    assert_eq!(listed.path, "/srv/private");
+    assert!(listed.entries.is_empty());
+    let error = listed.error.expect("the denied listing is reported");
+    assert!(error.contains("failed to read directory"), "{error}");
+}
+
+fn connection_test(port: u16) -> super::TestConnectionRequest {
+    super::TestConnectionRequest {
+        ssh_host: "127.0.0.1".to_owned(),
+        ssh_user: "borg".to_owned(),
+        ssh_port: Some(port),
+        provider: None,
+    }
+}
+
+#[tokio::test]
+async fn a_host_without_borg_is_reported_as_reachable_without_it() {
+    let host = Fixture::start(HostOptions::default()).await;
+    host.fault(|f| f.exit_status = 127);
+
+    let tested = host
+        .scoped(super::test_connection(&connection_test(host.port)))
+        .await
+        .expect("the host is pinned");
+
+    assert!(tested.ssh_ok);
+    assert!(!tested.borg_installed);
+    assert_eq!(tested.borg_version, None);
+    assert_eq!(tested.error, None);
+    assert_eq!(host.commands().len(), 1, "the borg probe ran");
+}
+
+#[tokio::test]
+async fn a_host_that_runs_no_commands_is_reachable_but_its_borg_unknown() {
+    // The fixture only provides the server's keys; the host accepts them but
+    // opens no channel to run a command on.
+    let keys = Fixture::start(HostOptions::default()).await;
+    let server = crate::test_support::spawn_test_ssh_server().await;
+
+    let tested = keys
+        .scoped(super::test_connection(&connection_test(server.port)))
+        .await
+        .expect("the host is pinned");
+
+    assert!(tested.ssh_ok);
+    assert!(!tested.borg_installed);
+    let error = tested.error.expect("the failed probe is reported");
+    assert!(error.contains("failed to check borg"), "{error}");
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_empty_folder_path_is_refused_before_connecting() {
+    // Nothing listens on port 1: the request never gets that far.
+    let refused = super::mkdir(&super::MkdirRequest {
+        ssh_host: "127.0.0.1".to_owned(),
+        ssh_user: "borg".to_owned(),
+        ssh_port: Some(1),
+        path: String::new(),
+    })
+    .await
+    .expect("no host is contacted");
+
+    assert!(!refused.success);
+    assert_eq!(refused.error.as_deref(), Some("path must not be empty"));
 }

@@ -18,6 +18,8 @@ pub mod databases;
 pub mod dependency_catch_ups;
 /// Dependency hosts: machines a backup needs besides its agent and repository.
 pub mod dependency_hosts;
+/// A run's report rows as its dispatch and a cancel of it see them.
+pub mod dispatch;
 /// Enrollment tokens: single-use tokens a new host trades for an agent token.
 pub mod enrollment_tokens;
 /// Machines: the wake, shutdown and availability settings agents,
@@ -43,12 +45,15 @@ pub mod restore_runs;
 pub mod run_events;
 /// Server-level quota database queries.
 pub mod server_quota;
+/// The SSH host key pinned for each host and port.
+pub mod ssh_host_keys;
 /// Tag database queries.
 pub mod tags;
 /// Queries for a host's virtual-machine staging settings and its domains.
 pub mod vms;
 
 mod access;
+mod admin_guard;
 mod agents;
 mod api_tokens;
 mod events;

@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "ALTER TABLE users RENAME COLUMN lockout_escalation_level TO hidden_level",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "5149bcaa87f3b28efca1fdf89db3e77c193e9feb96b98b81fb663a72c5aa23b9"
+}

@@ -317,7 +317,8 @@ mod tests {
 
         let response = host
             .scoped(deploy_admin_key(&deploy_request(host.port)))
-            .await;
+            .await
+            .unwrap();
 
         assert!(response.success, "{:?}", response.error);
         assert!(!response.already_deployed);
@@ -340,7 +341,8 @@ mod tests {
 
         let response = host
             .scoped(deploy_admin_key(&deploy_request(host.port)))
-            .await;
+            .await
+            .unwrap();
 
         assert!(response.success, "{:?}", response.error);
         assert!(!response.already_deployed);
@@ -358,7 +360,8 @@ mod tests {
 
         let response = host
             .scoped(deploy_admin_key(&deploy_request(host.port)))
-            .await;
+            .await
+            .unwrap();
 
         assert!(response.success && response.already_deployed);
         assert_eq!(host.authorized_keys(), before);

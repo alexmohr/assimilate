@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ssh_host, ssh_port, host_key FROM ssh_host_keys",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ssh_host",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ssh_host_keys",
+            "name": "ssh_host"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "ssh_port",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "ssh_host_keys",
+            "name": "ssh_port"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "host_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ssh_host_keys",
+            "name": "host_key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "eaa57d598e55851bf543fc76a1d4f84c44c207a527f9d38f2cbe50874d685368"
+}

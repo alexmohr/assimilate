@@ -340,6 +340,7 @@ async fn enable(
     access: Access<'_>,
 ) -> Result<Option<AppendOnlySetupFailure>, ApiError> {
     if let Err(e) = ssh::append_only::enable(ctx.login(), &ctx.repo_paths(), access).await {
+        let e = e.unless_refused()?;
         tracing::warn!(repo_id = ctx.repo_id, error = %e, "append-only setup failed");
         return Ok(Some(setup_failure(&e)));
     }
@@ -388,6 +389,7 @@ async fn disable(
     }
 
     if let Err(e) = ssh::append_only::disable(ctx.login(), access).await {
+        let e = e.unless_refused()?;
         tracing::warn!(repo_id = ctx.repo_id, error = %e, "removing append-only failed");
         return Ok(Some(setup_failure(&e)));
     }
@@ -1048,8 +1050,12 @@ mod tests {
         test_support::build_test_state(pool, b"append-only-api-test-key-material")
     }
 
-    async fn set(state: &AppState, repo_id: i64, enabled: bool) -> AppendOnlyStatusResponse {
-        let Json(status) = Box::pin(set_append_only(
+    async fn try_set(
+        state: &AppState,
+        repo_id: i64,
+        enabled: bool,
+    ) -> Result<Json<AppendOnlyStatusResponse>, ApiError> {
+        Box::pin(set_append_only(
             State(state.clone()),
             admin(),
             Path(repo_id),
@@ -1059,8 +1065,86 @@ mod tests {
             }),
         ))
         .await
-        .unwrap();
+    }
+
+    async fn set(state: &AppState, repo_id: i64, enabled: bool) -> AppendOnlyStatusResponse {
+        let Json(status) = try_set(state, repo_id, enabled).await.unwrap();
         status
+    }
+
+    /// One repository already on an append-only login on the stand-in host.
+    async fn existing_on_append_only_login(
+        pool: sqlx::PgPool,
+        host: &Fixture,
+    ) -> (AppState, db::RepoRow) {
+        let existing = add_repo(
+            &pool,
+            "existing",
+            "/srv/borg/existing",
+            i32::from(host.port),
+        )
+        .await;
+        let state = state(pool);
+        host.scoped(set(&state, existing.id, true)).await;
+        (state, existing)
+    }
+
+    /// Initialises a repository called `name` at `/srv/borg/<name>` on the
+    /// stand-in host's login.
+    async fn init_on(
+        host: &Fixture,
+        state: &AppState,
+        name: &str,
+    ) -> Result<(StatusCode, Json<shared::responses::InitRepoResponse>), ApiError> {
+        host.scoped(Box::pin(crate::api::repos::init_repo(
+            State(state.clone()),
+            admin(),
+            ApiJson(crate::api::repos::InitRepoRequest {
+                name: name.to_owned(),
+                repo_path: format!("/srv/borg/{name}"),
+                ssh_user: LOGIN_USER.to_owned(),
+                ssh_host: "127.0.0.1".to_owned(),
+                ssh_port: Some(i32::from(host.port)),
+                passphrase: "pw".to_owned(),
+                encryption: shared::types::BorgEncryption::Repokey,
+                compression: None,
+                provider: None,
+            }),
+        )))
+        .await
+    }
+
+    /// Moves `repo` to `ssh_user`'s `repo_path` through the API, without the
+    /// stand-in host in scope.
+    async fn try_move(
+        state: &AppState,
+        repo: &db::RepoRow,
+        ssh_user: &str,
+        repo_path: &str,
+    ) -> Result<Json<shared::responses::RepoResponse>, ApiError> {
+        crate::api::repos::update_repo(
+            State(state.clone()),
+            admin(),
+            Path(repo.id),
+            ApiJson(move_to(repo, ssh_user, repo_path)),
+        )
+        .await
+    }
+
+    /// Like [`try_move`], with the stand-in host in scope, for a move that
+    /// goes through.
+    async fn move_repo(
+        host: &Fixture,
+        state: &AppState,
+        repo: &db::RepoRow,
+        ssh_user: &str,
+        repo_path: &str,
+    ) -> shared::responses::RepoResponse {
+        let Json(updated) = host
+            .scoped(Box::pin(try_move(state, repo, ssh_user, repo_path)))
+            .await
+            .unwrap();
+        updated
     }
 
     #[ignore = "requires DATABASE_URL"]
@@ -1144,6 +1228,37 @@ mod tests {
 
         assert!(!status.enabled);
         assert!(status.setup_failure.is_some());
+        assert!(
+            !db::append_only::is_repo_append_only(&state.pool, repo.id)
+                .await
+                .unwrap()
+        );
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_host_whose_key_is_not_pinned_is_refused_with_its_key_and_left_as_it_was(
+        pool: sqlx::PgPool,
+    ) {
+        let host = Fixture::start(HostOptions::default()).await;
+        let repo = add_repo(
+            &pool,
+            "unpinned",
+            "/srv/borg/unpinned",
+            i32::from(host.port),
+        )
+        .await;
+        let state = state(pool);
+        crate::ssh::host_keys::forget("127.0.0.1", host.port);
+        let before = host.authorized_keys();
+
+        let refused = host.scoped(try_set(&state, repo.id, true)).await;
+
+        assert!(matches!(
+            refused,
+            Err(ApiError::HostKeyRefused(scan)) if scan.ssh_port == host.port
+        ));
+        assert_eq!(host.authorized_keys(), before);
         assert!(
             !db::append_only::is_repo_append_only(&state.pool, repo.id)
                 .await
@@ -1297,15 +1412,7 @@ mod tests {
         pool: sqlx::PgPool,
         host: &Fixture,
     ) -> (AppState, db::RepoRow, impl Sized) {
-        let existing = add_repo(
-            &pool,
-            "existing",
-            "/srv/borg/existing",
-            i32::from(host.port),
-        )
-        .await;
-        let state = state(pool);
-        host.scoped(set(&state, existing.id, true)).await;
+        let (state, existing) = existing_on_append_only_login(pool, host).await;
         let borg = crate::api::repos::test_helpers::install_fake_script(
             "#!/bin/sh\nprintf '{\"encryption\":{\"mode\":\"repokey\"}}'\n",
         )
@@ -1322,24 +1429,7 @@ mod tests {
         let host = Fixture::start(HostOptions::default()).await;
         let (state, existing, _borg) = append_only_login(pool, &host).await;
 
-        let (status, Json(created)) = host
-            .scoped(Box::pin(crate::api::repos::init_repo(
-                State(state.clone()),
-                admin(),
-                ApiJson(crate::api::repos::InitRepoRequest {
-                    name: "fresh".to_owned(),
-                    repo_path: "/srv/borg/fresh".to_owned(),
-                    ssh_user: LOGIN_USER.to_owned(),
-                    ssh_host: "127.0.0.1".to_owned(),
-                    ssh_port: Some(i32::from(host.port)),
-                    passphrase: "pw".to_owned(),
-                    encryption: shared::types::BorgEncryption::Repokey,
-                    compression: None,
-                    provider: None,
-                }),
-            )))
-            .await
-            .unwrap();
+        let (status, Json(created)) = init_on(&host, &state, "fresh").await.unwrap();
 
         assert_eq!(status, StatusCode::CREATED);
         let file = host.authorized_keys();
@@ -1403,23 +1493,7 @@ mod tests {
         )
         .await;
 
-        let result = host
-            .scoped(Box::pin(crate::api::repos::init_repo(
-                State(state.clone()),
-                admin(),
-                ApiJson(crate::api::repos::InitRepoRequest {
-                    name: "never".to_owned(),
-                    repo_path: "/srv/borg/never".to_owned(),
-                    ssh_user: LOGIN_USER.to_owned(),
-                    ssh_host: "127.0.0.1".to_owned(),
-                    ssh_port: Some(i32::from(host.port)),
-                    passphrase: "pw".to_owned(),
-                    encryption: shared::types::BorgEncryption::Repokey,
-                    compression: None,
-                    provider: None,
-                }),
-            )))
-            .await;
+        let result = init_on(&host, &state, "never").await;
 
         assert!(result.is_err());
         let file = host.authorized_keys();
@@ -1444,23 +1518,7 @@ mod tests {
         // again, and that write fails.
         host.fault(|f| f.fail_writes_to = Some((".ssh/authorized_keys".to_owned(), 1)));
 
-        let result = host
-            .scoped(Box::pin(crate::api::repos::init_repo(
-                State(state.clone()),
-                admin(),
-                ApiJson(crate::api::repos::InitRepoRequest {
-                    name: "never".to_owned(),
-                    repo_path: "/srv/borg/never".to_owned(),
-                    ssh_user: LOGIN_USER.to_owned(),
-                    ssh_host: "127.0.0.1".to_owned(),
-                    ssh_port: Some(i32::from(host.port)),
-                    passphrase: "pw".to_owned(),
-                    encryption: shared::types::BorgEncryption::Repokey,
-                    compression: None,
-                    provider: None,
-                }),
-            )))
-            .await;
+        let result = init_on(&host, &state, "never").await;
 
         // The caller still hears why the repository was not added, not about
         // the clean-up that went wrong afterwards.
@@ -1731,15 +1789,7 @@ mod tests {
         host.scoped(set(&state, kept.id, true)).await;
         assert!(host.authorized_keys().contains("/srv/borg/old"));
 
-        let Json(updated) = host
-            .scoped(Box::pin(crate::api::repos::update_repo(
-                State(state.clone()),
-                admin(),
-                Path(moved.id),
-                ApiJson(move_to(&moved, LOGIN_USER, "/srv/borg/new")),
-            )))
-            .await
-            .unwrap();
+        let updated = move_repo(&host, &state, &moved, LOGIN_USER, "/srv/borg/new").await;
         assert_eq!(updated.repo_path, "/srv/borg/new");
 
         let keys = host.authorized_keys();
@@ -1826,13 +1876,7 @@ mod tests {
             .await
             .unwrap();
 
-        let refused = crate::api::repos::update_repo(
-            State(state.clone()),
-            admin(),
-            Path(moved.id),
-            ApiJson(move_to(&moved, "somebody-else", "/srv/borg/old")),
-        )
-        .await;
+        let refused = try_move(&state, &moved, "somebody-else", "/srv/borg/old").await;
 
         assert!(matches!(refused, Err(ApiError::Conflict(_))), "{refused:?}");
         assert_eq!(
@@ -1843,15 +1887,7 @@ mod tests {
             "the evidence is still there"
         );
         // Staying on the login is fine: nothing is discarded.
-        let Json(updated) = host
-            .scoped(Box::pin(crate::api::repos::update_repo(
-                State(state.clone()),
-                admin(),
-                Path(moved.id),
-                ApiJson(move_to(&moved, LOGIN_USER, "/srv/borg/new")),
-            )))
-            .await
-            .unwrap();
+        let updated = move_repo(&host, &state, &moved, LOGIN_USER, "/srv/borg/new").await;
         assert_eq!(updated.repo_path, "/srv/borg/new");
     }
 
@@ -1940,15 +1976,7 @@ mod tests {
         let state = state(pool);
         host.scoped(set(&state, kept.id, true)).await;
 
-        let Json(updated) = host
-            .scoped(Box::pin(crate::api::repos::update_repo(
-                State(state.clone()),
-                admin(),
-                Path(moved.id),
-                ApiJson(move_to(&moved, "somebody-else", "/srv/borg/old")),
-            )))
-            .await
-            .unwrap();
+        let updated = move_repo(&host, &state, &moved, "somebody-else", "/srv/borg/old").await;
         assert_eq!(updated.ssh_user, "somebody-else");
 
         let keys = host.authorized_keys();
@@ -1981,13 +2009,7 @@ mod tests {
             .await
             .unwrap();
 
-        let refused = crate::api::repos::update_repo(
-            State(state.clone()),
-            admin(),
-            Path(moved.id),
-            ApiJson(move_to(&moved, "somebody-else", "/srv/borg/old")),
-        )
-        .await;
+        let refused = try_move(&state, &moved, "somebody-else", "/srv/borg/old").await;
         assert!(matches!(refused, Err(ApiError::Conflict(_))), "{refused:?}");
 
         // A host Assimilate has no record of is not an append-only login either.
@@ -2039,13 +2061,7 @@ mod tests {
         // Maintenance could mark archives vanished while the move discards
         // marks, so the move waits for it rather than racing it.
         let run = state.repo_lock.acquire(moved.id).await;
-        let refused = crate::api::repos::update_repo(
-            State(state.clone()),
-            admin(),
-            Path(moved.id),
-            ApiJson(move_to(&moved, "somebody-else", "/srv/borg/busy-move")),
-        )
-        .await;
+        let refused = try_move(&state, &moved, "somebody-else", "/srv/borg/busy-move").await;
         assert!(matches!(refused, Err(ApiError::Conflict(_))), "{refused:?}");
         drop(run);
     }
@@ -2105,15 +2121,7 @@ mod tests {
     #[sqlx::test(migrations = "./migrations")]
     async fn a_new_repository_on_an_append_only_login_is_let_in_and_scheduled(pool: sqlx::PgPool) {
         let host = Fixture::start(HostOptions::default()).await;
-        let existing = add_repo(
-            &pool,
-            "existing",
-            "/srv/borg/existing",
-            i32::from(host.port),
-        )
-        .await;
-        let state = state(pool);
-        host.scoped(set(&state, existing.id, true)).await;
+        let (state, _existing) = existing_on_append_only_login(pool, &host).await;
 
         host.scoped(Box::pin(allow_new_repository(
             &state,
@@ -2166,15 +2174,7 @@ mod tests {
     #[sqlx::test(migrations = "./migrations")]
     async fn a_host_that_cannot_be_updated_refuses_the_new_repository(pool: sqlx::PgPool) {
         let host = Fixture::start(HostOptions::default()).await;
-        let existing = add_repo(
-            &pool,
-            "existing",
-            "/srv/borg/existing",
-            i32::from(host.port),
-        )
-        .await;
-        let state = state(pool);
-        host.scoped(set(&state, existing.id, true)).await;
+        let (state, existing) = existing_on_append_only_login(pool, &host).await;
         // From here on nothing answers on the host's port.
         db::repo_hosts::update_repo_host_address(
             &state.pool,

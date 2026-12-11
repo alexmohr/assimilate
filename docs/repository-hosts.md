@@ -68,11 +68,11 @@ The pinned key is what every repository on the host is verified against. A conne
 
 1. Open the host's **Connection** section. The page scans the key the host presents now. If it differs from the pinned one, a warning with **Review key** appears. A repository's own **Settings → Repository** pane shows the same warning, with a link here.
 2. Select **Review key** (or **Scan key** to check on demand) and compare the key with the one the machine reports locally, for example with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
-3. Select **Accept key**. The key is pinned for every repository on the host, and the agents that write to them receive it with their next config push.
+3. Select **Accept key**. The key is pinned for every repository on the host, and the agents that write to them receive it with their next config push. It is also [pinned for the host's address](ssh-host-keys.md), so the server's own connections to it, such as shutting it down, trust it too.
 
 A failed scan is not treated as a changed key: the host may simply be asleep.
 
-Adding a repository on a host that already has a pinned key requires the host to present that same key. A different key is refused rather than pinned over the old one, because that would silently re-trust every other repository on the machine.
+Adding a repository requires the host's key to be [pinned for its address](ssh-host-keys.md) first; the repository is pinned to that key. Adding a repository on a host that already has a pinned key requires the host to present that same key. A different key is refused rather than pinned over the old one, because that would silently re-trust every other repository on the machine.
 
 ## Power & Dependencies
 

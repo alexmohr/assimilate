@@ -7,7 +7,11 @@
 //! treats it as running - a dispatch task waiting on the completion bus, the
 //! repository's op tracker, the UI's progress card - has to be told here.
 
-use shared::protocol::ServerToUi;
+use shared::{
+    protocol::{ServerToAgent, ServerToUi},
+    types::RepoId,
+};
+use tokio::sync::mpsc::error::SendError;
 
 use crate::{AppState, db, error::ApiError, ws::completion_bus::OperationOutcome};
 
@@ -22,6 +26,58 @@ pub enum Announce {
     /// "nothing running here" answer, which the system reset draws for every
     /// repository at once.
     IfReportCancelled,
+}
+
+/// Asks `agent_id` to cancel its backup of `repo_id`, the way a user's Cancel
+/// does.
+///
+/// A run whose report is still `pending` is cancelled here and now rather
+/// than once the agent answers: its trigger may not have been sent yet, and
+/// the agent cannot cancel a run it has not been given - it would answer that
+/// nothing is running, then run the backup when its trigger arrives. Cancelled
+/// first, the run's trigger is never sent (see
+/// [`crate::run_dispatch::send_trigger`]); if it already was, the agent has it
+/// by the time this `CancelBackup` reaches it, and cancels it.
+///
+/// # Errors
+///
+/// Returns the `CancelBackup` back if the agent is not connected; the caller
+/// settles the run itself then, and nothing has been announced.
+pub async fn request_cancel(
+    state: &AppState,
+    agent_id: i64,
+    repo_id: i64,
+) -> Result<(), Box<SendError<ServerToAgent>>> {
+    let undispatched = db::dispatch::cancel_pending_backup_reports(&state.pool, agent_id, repo_id)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!(
+                agent_id,
+                repo_id,
+                error = %e,
+                "failed to cancel pending backup reports; asking the agent all the same"
+            );
+            Vec::new()
+        });
+    state
+        .registry
+        .send_to(
+            agent_id,
+            ServerToAgent::CancelBackup {
+                repo_id: RepoId(repo_id),
+            },
+        )
+        .await?;
+    if !undispatched.is_empty() {
+        announce_stopped(
+            state,
+            agent_id,
+            repo_id,
+            undispatched.into_iter().flatten().next(),
+        )
+        .await;
+    }
+    Ok(())
 }
 
 /// Cancels `agent_id`'s in-flight backup report for `repo_id` and announces
@@ -306,6 +362,136 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, ServerToUi::BackupStopped { .. }))
         );
+    }
+
+    /// Registers a connection for `agent_id`, returning what is sent to it.
+    async fn connect(
+        state: &AppState,
+        agent_id: i64,
+    ) -> tokio::sync::mpsc::Receiver<ServerToAgent> {
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        state
+            .registry
+            .register(agent_id, tx, false, None, None)
+            .await;
+        rx
+    }
+
+    /// A run still `pending` may not have been sent to the agent yet, which
+    /// then could not cancel it; it is settled here, and its end announced.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn request_cancel_settles_a_run_that_has_not_started(pool: PgPool) {
+        let state = build_test_state(pool.clone());
+        let (agent_id, repo_id) = agent_and_repo(&pool).await;
+        db::insert_backup_pending(
+            &pool,
+            agent_id,
+            repo_id,
+            None,
+            "run-early",
+            Timestamp::now(),
+        )
+        .await
+        .unwrap();
+        let mut agent = connect(&state, agent_id).await;
+        let mut ui = state.ui_broadcast.subscribe();
+        let mut outcomes = state.completion_bus.subscribe();
+
+        request_cancel(&state, agent_id, repo_id).await.unwrap();
+
+        let reports = db::list_reports_for_agent(&pool, agent_id, None, 10, 0, None)
+            .await
+            .unwrap();
+        assert!(matches!(
+            reports.as_slice(),
+            [report] if matches!(report.status, shared::types::ReportStatus::Cancelled)
+        ));
+        assert!(matches!(
+            agent.try_recv(),
+            Ok(ServerToAgent::CancelBackup { repo_id: r }) if r.0 == repo_id
+        ));
+        let woken = outcomes.try_recv().unwrap();
+        assert_eq!(
+            (woken.agent_id, woken.repo_id, woken.success),
+            (agent_id, repo_id, false),
+            "whatever waits on the run must hear it is over"
+        );
+        assert!(
+            std::iter::from_fn(|| ui.try_recv().ok()).any(
+                |event| matches!(event, ServerToUi::BackupStopped { repo_id: r, .. } if r == repo_id)
+            ),
+            "the UI must drop the run"
+        );
+    }
+
+    /// A backup the agent is running is the agent's to cancel: its report
+    /// stays as it is until the agent says the backup stopped.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn request_cancel_leaves_a_running_backup_to_the_agent(pool: PgPool) {
+        let state = build_test_state(pool.clone());
+        let (agent_id, repo_id) = agent_and_repo(&pool).await;
+        db::insert_backup_started(&pool, agent_id, repo_id, None, Timestamp::now(), None, None)
+            .await
+            .unwrap();
+        let mut agent = connect(&state, agent_id).await;
+        let mut ui = state.ui_broadcast.subscribe();
+
+        request_cancel(&state, agent_id, repo_id).await.unwrap();
+
+        let reports = db::list_reports_for_agent(&pool, agent_id, None, 10, 0, None)
+            .await
+            .unwrap();
+        assert!(matches!(
+            reports.as_slice(),
+            [report] if matches!(report.status, shared::types::ReportStatus::Started)
+        ));
+        assert!(matches!(
+            agent.try_recv(),
+            Ok(ServerToAgent::CancelBackup { .. })
+        ));
+        assert!(ui.try_recv().is_err(), "nothing has stopped yet");
+    }
+
+    /// A pending report the database will not update is logged, and the
+    /// agent is still asked to cancel.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn request_cancel_asks_the_agent_even_when_the_report_cannot_be_updated(pool: PgPool) {
+        let state = build_test_state(pool.clone());
+        let (agent_id, repo_id) = agent_and_repo(&pool).await;
+        db::insert_backup_pending(
+            &pool,
+            agent_id,
+            repo_id,
+            None,
+            "run-stuck",
+            Timestamp::now(),
+        )
+        .await
+        .unwrap();
+        sqlx::query!(
+            "ALTER TABLE backup_reports ADD CONSTRAINT test_rejects_writes CHECK (false) NOT VALID"
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut agent = connect(&state, agent_id).await;
+
+        let (result, logs) =
+            crate::test_support::formatted_logs_while(request_cancel(&state, agent_id, repo_id))
+                .await;
+
+        assert!(result.is_ok());
+        assert!(
+            logs.contains("failed to cancel pending backup reports"),
+            "{logs}"
+        );
+        assert!(matches!(
+            agent.try_recv(),
+            Ok(ServerToAgent::CancelBackup { .. })
+        ));
     }
 
     /// A backup whose agent or repository is gone cannot be named for the UI;

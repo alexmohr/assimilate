@@ -439,6 +439,15 @@ pub async fn accept_repo_host_key(
     helpers::validate_non_empty(ssh_host_key, "ssh_host_key")?;
     helpers::validate_max_len(ssh_host_key, "ssh_host_key", helpers::MaxLen::Text)?;
     db::repo_hosts::update_repo_host_key(&state.pool, repo_host_id, ssh_host_key).await?;
+    // The server's own connections to the host (shutting it down, append-only
+    // setup) trust the accepted key too.
+    let host = db::repo_hosts::get_repo_host(&state.pool, repo_host_id).await?;
+    if let (Ok(port), Ok((key, _))) = (
+        validate_port(host.ssh_port),
+        crate::ssh::host_keys::normalize(ssh_host_key),
+    ) {
+        super::ssh_host_keys::store_pin(&state.pool, &host.ssh_host, port, &key).await?;
+    }
     push_config_for_host(&state, repo_host_id).await?;
     info!(repo_host_id, "repository host SSH host key accepted");
     Ok(Json(RepoHostKeyResponse {
@@ -515,6 +524,37 @@ mod tests {
         db::repo_hosts::find_repo_host_by_name(pool, ssh_host)
             .await
             .unwrap()
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_accepted_key_is_pinned_for_the_servers_own_connections_too(pool: sqlx::PgPool) {
+        let host = "accept-pin.example";
+        let repo = add_repo_for_provider(&pool, "pinned", host, 2201, None)
+            .await
+            .unwrap();
+        let state = crate::test_support::build_test_state(pool.clone(), b"repo-host-accept-key");
+        let key = crate::ssh::host_keys::tests::key_line();
+        let scanned = format!(" {key} root@nas\n");
+
+        let Json(accepted) = accept_repo_host_key(
+            State(state),
+            admin(),
+            Path(repo.repo_host_id),
+            ApiJson(AcceptRepoHostKeyRequest {
+                ssh_host_key: scanned.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+
+        // The repository host keeps the line as given; the pin drops its comment.
+        assert_eq!(accepted.ssh_host_key, scanned.trim());
+        assert_eq!(crate::ssh::host_keys::pinned(host, 2201), Some(key.clone()));
+        assert_eq!(
+            db::ssh_host_keys::get_pin(&pool, host, 2201).await.unwrap(),
+            Some(key)
+        );
     }
 
     #[ignore = "requires DATABASE_URL"]

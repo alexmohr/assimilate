@@ -17,7 +17,7 @@ use shared::{
     audit::{AuditEvent, LoginMethod},
     responses::{
         LoginResponse, MeResponse, RefreshSessionResponse, SessionListResponse, SessionResponse,
-        UserPreferences,
+        UserPreferences, UserResponse,
     },
     time::Timestamp,
     types::{ApiTokenPermissions, ApiTokenScope},
@@ -353,89 +353,41 @@ pub async fn login(
     let client_ip = state.client_ip_resolver.resolve(peer.ip(), &headers);
     let ip = client_ip.to_string();
 
-    // Per-(username, IP) rate limit check, before touching the user/password
-    // table at all, so a caller already over the limit is fast-rejected
-    // instead of paying for a DB lookup on every throttled request.
-    let failed_count =
-        db::count_failed_login_attempts(&state.pool, &req.username, &ip, LOGIN_WINDOW_MINUTES)
-            .await?;
-    if failed_count >= MAX_LOGIN_ATTEMPTS {
-        return Err(ApiError::TooManyRequests(
-            "Too many failed login attempts. Try again later.".to_string(),
-        ));
-    }
-
-    // Look up user. If not found, use a dummy hash so that the bcrypt
-    // verification below runs in constant time regardless of whether the
-    // username exists -- preventing a timing side-channel that could be used
-    // to enumerate valid usernames.
-    let (user, hash) = match db::get_user_password_hash(&state.pool, &req.username).await {
-        Ok(result) => result,
-        Err(ApiError::NotFound(_)) => {
-            let dummy_user = db::UserRow {
-                id: 0,
-                username: req.username.clone(),
-                must_change_password: false,
-                created_at: Timestamp::now(),
-                last_login_at: None,
-                locked_until: None,
-            };
-            (dummy_user, DUMMY_BCRYPT_HASH.to_string())
+    // Reserve this attempt before checking the password: the per-(username,
+    // IP) limit, the account's lock state and the stored attempt row are
+    // decided in one serialized step, so concurrent requests cannot all see
+    // a count under the limit and then each get a guess in.
+    let limits = db::LoginLimits {
+        max_per_source: MAX_LOGIN_ATTEMPTS,
+        window_minutes: LOGIN_WINDOW_MINUTES,
+        max_account_failures: MAX_ACCOUNT_FAILURES,
+    };
+    let attempt = match db::begin_login_attempt(&state.pool, &req.username, &ip, limits).await? {
+        db::LoginGate::Throttled => {
+            return Err(ApiError::TooManyRequests(
+                "Too many failed login attempts. Try again later.".to_string(),
+            ));
         }
-        Err(other) => return Err(other),
+        db::LoginGate::Admitted(attempt) => attempt,
     };
 
-    // Run the (real or dummy) bcrypt verification unconditionally, before
-    // branching on lockout state, so that the locked/not-found/wrong-password
-    // outcomes are indistinguishable by response timing. Branching on
-    // `locked_until` before this call would let an attacker detect the exact
-    // moment a candidate username gets locked out by watching responses go
-    // fast again, re-opening the username-enumeration side channel.
-    let password = req.password.clone();
-    let valid = helpers::verify_password(password, hash)
-        .await
-        .map_err(|_| ApiError::Unauthorized("invalid credentials".to_string()))?;
-
-    if let Some(locked_until) = user.locked_until
-        && locked_until > Timestamp::now()
-    {
-        // Record the attempt through the same DB path as the wrong-password
-        // branch below (record_failed_login_and_check_lockout already no-ops
-        // its re-lock/escalation logic while the account is still locked) so
-        // this branch does comparable DB work instead of returning
-        // immediately -- otherwise a locked account responds measurably
-        // faster than a wrong-password one, letting an attacker distinguish
-        // "this account is currently locked" from "wrong password" by
-        // timing alone, even though both return the identical 401 body.
-        db::record_failed_login_and_check_lockout(
-            &state.pool,
-            &req.username,
-            &ip,
-            MAX_ACCOUNT_FAILURES,
-        )
-        .await?;
-
-        return Err(ApiError::Unauthorized("invalid credentials".to_string()));
-    }
-
-    if !valid {
-        // Atomic transaction: insert failed attempt, check threshold, set lockout
-        db::record_failed_login_and_check_lockout(
-            &state.pool,
-            &req.username,
-            &ip,
-            MAX_ACCOUNT_FAILURES,
-        )
-        .await?;
-
-        return Err(ApiError::Unauthorized("invalid credentials".to_string()));
-    }
-
-    let user_resp = users::user_row_to_response(&state.pool, user).await?;
-
-    // Check if TOTP is enabled for this user
-    let totp_fields = db::get_user_totp_fields(&state.pool, user_resp.id).await?;
-    let totp_enabled = totp_fields.is_some_and(|f| f.enabled);
+    // Everything between the reservation above and its outcome runs in
+    // `check_password`, so an error there (a failed query, say) drops the
+    // reservation instead of leaving it behind as a failed attempt that
+    // counts toward the throttle and the account lockout.
+    let (user_resp, totp_enabled) = match check_password(&state, &req, &attempt).await {
+        Err(err) => return Err(db::abandon_login_attempt(&state.pool, attempt, err).await),
+        // A wrong password, or a right one that the lockout refuses, both go
+        // through the same DB path (the lockout logic no-ops its
+        // re-lock/escalation while the account is still locked) and return
+        // the identical 401, so neither the body nor the timing tells an
+        // attacker whether the account is locked.
+        Ok(PasswordVerdict::Rejected) => {
+            db::record_login_failure(&state.pool, attempt, MAX_ACCOUNT_FAILURES).await?;
+            return Err(ApiError::Unauthorized("invalid credentials".to_string()));
+        }
+        Ok(PasswordVerdict::Accepted { user, totp_enabled }) => (user, totp_enabled),
+    };
 
     if totp_enabled {
         // Password check passed, but authentication isn't complete until the
@@ -445,7 +397,10 @@ pub async fn login(
         // reset the password-lockout escalation tier (and mark the audit
         // trail as "successful") before the caller has proven they also
         // hold the TOTP secret. `totp_verify_login` (totp.rs) records the
-        // real success once the TOTP code is verified.
+        // real success once the TOTP code is verified, so the reserved
+        // attempt is dropped rather than left behind as a failure. Dropping
+        // it is best effort: a right password must not turn into an error.
+        db::release_login_attempt(&state.pool, attempt).await;
         let temp_token = Uuid::new_v4().to_string();
         let temp_hashed = hash_token(&temp_token);
         let temp_expires = Timestamp::now()
@@ -474,7 +429,7 @@ pub async fn login(
     }
 
     // No TOTP step required, so this is the actual completion of login.
-    db::record_successful_login(&state.pool, &req.username, &ip).await?;
+    db::record_login_success(&state.pool, attempt).await?;
 
     let response = create_session_response(
         &state,
@@ -487,6 +442,79 @@ pub async fn login(
     )
     .await?;
     Ok(response)
+}
+
+/// What the password step of a login decided.
+enum PasswordVerdict {
+    /// The password is wrong, or the account lockout refuses this attempt.
+    Rejected,
+    /// The password is right and the lockout lets it through.
+    Accepted {
+        /// The user who logged in.
+        user: UserResponse,
+        /// Whether the login still waits for a second factor.
+        totp_enabled: bool,
+    },
+}
+
+/// Checks the password of an admitted login attempt and looks up what the
+/// rest of the login needs.
+///
+/// # Errors
+///
+/// Returns the error of any lookup that fails, or [`ApiError::Unauthorized`]
+/// if the stored hash cannot be checked at all. Either way no outcome was
+/// decided, and the caller drops the reserved attempt.
+async fn check_password(
+    state: &AppState,
+    req: &LoginRequest,
+    attempt: &db::LoginAttempt,
+) -> Result<PasswordVerdict, ApiError> {
+    // Look up user. If not found, use a dummy hash so that the bcrypt
+    // verification below runs in constant time regardless of whether the
+    // username exists -- preventing a timing side-channel that could be used
+    // to enumerate valid usernames.
+    let (user, hash) = match db::get_user_password_hash(&state.pool, &req.username).await {
+        Ok(result) => result,
+        Err(ApiError::NotFound(_)) => {
+            let dummy_user = db::UserRow {
+                id: 0,
+                username: req.username.clone(),
+                must_change_password: false,
+                created_at: Timestamp::now(),
+                last_login_at: None,
+                locked_until: None,
+            };
+            (dummy_user, DUMMY_BCRYPT_HASH.to_string())
+        }
+        Err(other) => return Err(other),
+    };
+
+    // Run the (real or dummy) bcrypt verification unconditionally, before
+    // branching on lockout state, so that the locked/not-found/wrong-password
+    // outcomes are indistinguishable by response timing. Branching on the
+    // lock state before this call would let an attacker detect the exact
+    // moment a candidate username gets locked out by watching responses go
+    // fast again, re-opening the username-enumeration side channel.
+    let password = req.password.clone();
+    let valid = helpers::verify_password(password, hash)
+        .await
+        .map_err(|_| ApiError::Unauthorized("invalid credentials".to_string()))?;
+
+    // The lockout lets a right password through from an IP that has logged
+    // in to the account before; see `LoginAttempt::refused_by_lockout`.
+    if !valid || attempt.refused_by_lockout() {
+        return Ok(PasswordVerdict::Rejected);
+    }
+
+    let user = users::user_row_to_response(&state.pool, user).await?;
+
+    // Check if TOTP is enabled for this user
+    let totp_fields = db::get_user_totp_fields(&state.pool, user.id).await?;
+    Ok(PasswordVerdict::Accepted {
+        user,
+        totp_enabled: totp_fields.is_some_and(|f| f.enabled),
+    })
 }
 
 /// Where a completed login came from, and how the user proved who they are.
@@ -505,7 +533,7 @@ pub(super) struct SessionOrigin {
 /// the TOTP verify-login path, and the recovery-code login path.
 pub(super) async fn create_session_response(
     state: &AppState,
-    user: shared::responses::UserResponse,
+    user: UserResponse,
     remember_me: bool,
     origin: SessionOrigin,
 ) -> Result<Response, ApiError> {
@@ -1116,6 +1144,169 @@ mod tests {
             assert_eq!(entry.event, AuditEvent::Logout {});
             assert_eq!(entry.target_type.as_deref(), Some("user"));
             assert_eq!(entry.ip_address.as_deref(), Some("203.0.113.9"));
+        }
+    }
+
+    mod lockout {
+        use axum::{
+            extract::{ConnectInfo, State},
+            http::HeaderMap,
+        };
+        use sqlx::PgPool;
+
+        use super::super::{LoginRequest, login};
+        use crate::{
+            api::helpers,
+            db,
+            error::{ApiError, ApiJson},
+            test_support::build_test_state,
+        };
+
+        const KEY: &[u8] = b"auth-lockout-test-key";
+        const OWNER_ADDRESS: &str = "192.0.2.44:40000";
+
+        async fn login_from(pool: &PgPool, address: &str, password: &str) -> Result<(), ApiError> {
+            login(
+                State(build_test_state(pool.clone(), KEY)),
+                ConnectInfo(address.parse().unwrap()),
+                HeaderMap::new(),
+                ApiJson(LoginRequest {
+                    username: "lockout-owner".to_owned(),
+                    password: password.to_owned(),
+                    remember_me: false,
+                }),
+            )
+            .await
+            .map(drop)
+        }
+
+        #[ignore = "requires DATABASE_URL"]
+        #[sqlx::test(migrations = "./migrations")]
+        async fn strangers_cannot_lock_the_owner_out_of_their_usual_address(pool: PgPool) {
+            let hash = helpers::hash_password("owner-password".to_owned())
+                .await
+                .unwrap();
+            db::insert_user(&pool, "lockout-owner", &hash)
+                .await
+                .unwrap();
+            login_from(&pool, OWNER_ADDRESS, "owner-password")
+                .await
+                .unwrap();
+
+            for address in ["203.0.113.1:1", "203.0.113.2:1"] {
+                for _ in 0..5 {
+                    let result = login_from(&pool, address, "guess").await;
+                    assert!(matches!(result, Err(ApiError::Unauthorized(_))));
+                }
+            }
+
+            let stranger = login_from(&pool, "203.0.113.3:1", "owner-password").await;
+            assert!(
+                matches!(stranger, Err(ApiError::Unauthorized(_))),
+                "the lock still refuses a right password from an unknown address"
+            );
+            login_from(&pool, OWNER_ADDRESS, "owner-password")
+                .await
+                .expect("the owner's usual address passes the lock");
+            let user = db::get_user_by_username(&pool, "lockout-owner")
+                .await
+                .unwrap();
+            assert!(user.locked_until.is_none());
+        }
+
+        #[ignore = "requires DATABASE_URL"]
+        #[sqlx::test(migrations = "./migrations")]
+        async fn an_attempt_that_errors_before_its_outcome_is_not_counted(pool: PgPool) {
+            // A stored hash bcrypt cannot read makes the password check fail
+            // with an error after the attempt is reserved, standing in for
+            // any lookup that fails between the reservation and its outcome.
+            db::insert_user(&pool, "lockout-owner", "not-a-bcrypt-hash")
+                .await
+                .unwrap();
+
+            for _ in 0..7 {
+                let result = login_from(&pool, OWNER_ADDRESS, "owner-password").await;
+                assert!(
+                    matches!(result, Err(ApiError::Unauthorized(_))),
+                    "an errored attempt must never be throttled: {result:?}"
+                );
+            }
+
+            assert_eq!(
+                db::count_failed_login_attempts(&pool, "lockout-owner", "192.0.2.44", 15)
+                    .await
+                    .unwrap(),
+                0,
+                "no reserved attempt may be left behind as a failure"
+            );
+            let user = db::get_user_by_username(&pool, "lockout-owner")
+                .await
+                .unwrap();
+            assert!(user.locked_until.is_none());
+        }
+
+        #[ignore = "requires DATABASE_URL"]
+        #[sqlx::test(migrations = "./migrations")]
+        async fn a_failed_user_lookup_after_the_reservation_is_not_counted(pool: PgPool) {
+            // Only the password lookup reads this column, so the attempt is
+            // still reserved and its lookup then fails with a database error.
+            db::insert_user(&pool, "lockout-owner", "not-a-bcrypt-hash")
+                .await
+                .unwrap();
+            sqlx::query!("ALTER TABLE users RENAME COLUMN password_hash TO hidden_hash")
+                .execute(&pool)
+                .await
+                .unwrap();
+
+            let result = login_from(&pool, OWNER_ADDRESS, "owner-password").await;
+            assert!(
+                matches!(result, Err(ApiError::Database(_))),
+                "the lookup's own error must reach the caller: {result:?}"
+            );
+
+            assert_eq!(
+                db::count_failed_login_attempts(&pool, "lockout-owner", "192.0.2.44", 15)
+                    .await
+                    .unwrap(),
+                0,
+                "no reserved attempt may be left behind as a failure"
+            );
+        }
+
+        #[ignore = "requires DATABASE_URL"]
+        #[sqlx::test(migrations = "./migrations")]
+        async fn a_right_password_goes_on_to_totp_when_its_attempt_cannot_be_dropped(pool: PgPool) {
+            let hash = helpers::hash_password("owner-password".to_owned())
+                .await
+                .unwrap();
+            let user = db::insert_user(&pool, "lockout-owner", &hash)
+                .await
+                .unwrap();
+            db::set_user_totp_secret(&pool, user.id, b"secret", &[])
+                .await
+                .unwrap();
+            db::enable_user_totp(&pool, user.id, 0).await.unwrap();
+            // Every delete from the table now fails, so the reserved attempt
+            // of the right password below cannot be dropped.
+            sqlx::query!(
+                "CREATE RULE refuse_delete AS ON DELETE TO login_attempts DO INSTEAD SELECT 1 / 0"
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            login_from(&pool, OWNER_ADDRESS, "owner-password")
+                .await
+                .expect("a right password must not fail because its attempt was kept");
+
+            let pending = sqlx::query_scalar!(
+                "SELECT COUNT(*) AS \"count!\" FROM sessions WHERE user_id = $1 AND pending_totp",
+                user.id,
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(pending, 1, "the login must go on to its second factor");
         }
     }
 }

@@ -26,6 +26,8 @@ use crate::{
         (status = 400, description = "Bad request"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden -- admin only"),
+        (status = 409, description = "The host's SSH key is not pinned, or changed; the body's \
+            `host_key` is the key it presents"),
     )
 )]
 /// Test SSH connectivity and check if borg is installed.
@@ -42,8 +44,7 @@ pub async fn test_connection(
     helpers::validate_non_empty(&req.ssh_user, "ssh_user")?;
 
     req.provider = Some(probe_provider(&state.pool, &req.ssh_host, req.provider).await?);
-    let response = ssh::test_connection(&req).await;
-    Ok(Json(response))
+    Ok(Json(ssh::test_connection(&req).await?))
 }
 
 /// The provider whose borg the probe asks for: the one named, else the one
@@ -73,6 +74,8 @@ async fn probe_provider(
         (status = 400, description = "Bad request"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden -- admin only"),
+        (status = 409, description = "The host's SSH key is not pinned, or changed; the body's \
+            `host_key` is the key it presents"),
     )
 )]
 /// Deploy the server's SSH public key, the one the agents borrow, to a
@@ -89,8 +92,7 @@ pub async fn deploy_key(
     helpers::validate_non_empty(&req.ssh_user, "ssh_user")?;
     helpers::validate_non_empty(&req.password, "password")?;
 
-    let response = ssh::deploy_key(&req).await;
-    Ok(Json(response))
+    Ok(Json(ssh::deploy_key(&req).await?))
 }
 
 #[utoipa::path(
@@ -104,6 +106,8 @@ pub async fn deploy_key(
         (status = 400, description = "Bad request"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden -- admin only"),
+        (status = 409, description = "The agent host's SSH key is not pinned, or changed; the \
+            body's `host_key` is the key it presents"),
     )
 )]
 /// Deploy the server's admin SSH key to an agent host. The server logs in to
@@ -122,8 +126,7 @@ pub async fn deploy_admin_key(
     helpers::validate_non_empty(&req.ssh_user, "ssh_user")?;
     helpers::validate_non_empty(&req.password, "password")?;
 
-    let response = ssh::deploy_admin_key(&req).await;
-    Ok(Json(response))
+    Ok(Json(ssh::deploy_admin_key(&req).await?))
 }
 
 #[utoipa::path(
@@ -137,6 +140,8 @@ pub async fn deploy_admin_key(
         (status = 400, description = "Bad request"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden -- admin only"),
+        (status = 409, description = "The host's SSH key is not pinned, or changed; the body's \
+            `host_key` is the key it presents"),
     )
 )]
 /// List directory contents on a remote host via SSH.
@@ -151,8 +156,7 @@ pub async fn list_dir(
     helpers::validate_non_empty(&req.ssh_host, "ssh_host")?;
     helpers::validate_non_empty(&req.ssh_user, "ssh_user")?;
 
-    let response = ssh::list_dir(&req).await;
-    Ok(Json(response))
+    Ok(Json(ssh::list_dir(&req).await?))
 }
 
 #[utoipa::path(
@@ -166,6 +170,8 @@ pub async fn list_dir(
         (status = 400, description = "Bad request"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden -- admin only"),
+        (status = 409, description = "The host's SSH key is not pinned, or changed; the body's \
+            `host_key` is the key it presents"),
     )
 )]
 /// Create a directory on a remote host via SSH.
@@ -181,8 +187,7 @@ pub async fn mkdir(
     helpers::validate_non_empty(&req.ssh_user, "ssh_user")?;
     helpers::validate_non_empty(&req.path, "path")?;
 
-    let response = ssh::mkdir(&req).await;
-    Ok(Json(response))
+    Ok(Json(ssh::mkdir(&req).await?))
 }
 
 #[cfg(test)]
@@ -263,6 +268,68 @@ mod tests {
                 result.err()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn deploying_to_a_host_whose_key_is_not_pinned_is_refused_before_the_password_is_sent() {
+        let host = Fixture::start(HostOptions {
+            server_key_authorized: false,
+            ..HostOptions::default()
+        })
+        .await;
+        crate::ssh::host_keys::forget("127.0.0.1", host.port);
+
+        let result = host
+            .scoped(deploy_key(
+                as_admin(),
+                ApiJson(admin_key_request("127.0.0.1", "borg", host.port, "s3cret")),
+            ))
+            .await;
+
+        assert!(matches!(
+            result,
+            Err(ApiError::HostKeyRefused(scan))
+                if scan.ssh_port == host.port && scan.pinned_fingerprint.is_none()
+        ));
+        assert_eq!(host.authorized_keys(), "");
+    }
+
+    fn mkdir_request(port: u16, path: &str) -> MkdirRequest {
+        MkdirRequest {
+            ssh_host: "127.0.0.1".to_owned(),
+            ssh_user: "borg".to_owned(),
+            ssh_port: Some(port),
+            path: path.to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_folder_is_made_once_and_making_it_again_is_reported() {
+        let host = Fixture::start(HostOptions::default()).await;
+        let make = || {
+            host.scoped(mkdir(
+                as_admin(),
+                ApiJson(mkdir_request(host.port, "/srv/borg/new")),
+            ))
+        };
+
+        let Json(made) = make().await.unwrap();
+        assert!(made.success);
+        assert_eq!(made.path, "/srv/borg/new");
+        assert_eq!(made.error, None);
+
+        let Json(again) = make().await.unwrap();
+        assert!(!again.success);
+        assert_eq!(again.path, "/srv/borg/new");
+        let error = again.error.expect("the second attempt says why it failed");
+        assert!(error.contains("failed to create directory"), "{error}");
+
+        // Nothing is made on a host whose key is not pinned.
+        crate::ssh::host_keys::forget("127.0.0.1", host.port);
+        let refused = make().await;
+        assert!(
+            matches!(refused, Err(ApiError::HostKeyRefused(scan)) if scan.ssh_port == host.port)
+        );
     }
 
     #[ignore = "requires DATABASE_URL"]

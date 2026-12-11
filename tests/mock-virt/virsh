@@ -121,6 +121,11 @@ case "$SUBCOMMAND" in
       dd if=/dev/zero of="$target_file" bs=1024 count="${MOCK_VIRT_BACKUP_KIB:-4}" status=none
     done < <(sed -n 's:.*<target file="\([^"]*\)".*:\1:p' "$2")
     sed -n 's:.*<name>\(.*\)</name>.*:\1:p' "$3" >>"$STATE/checkpoints-$domain"
+    # Stands in for a backup-begin that has created the checkpoint but not yet
+    # returned, the window a cancelled run can be dropped in.
+    if [[ -n "${MOCK_VIRT_HANG_BEGIN:-}" ]]; then
+      sleep "$MOCK_VIRT_HANG_BEGIN"
+    fi
     # Stands in for a job that eats the staging filesystem's free space: the
     # space the agent reads from "$STATE/space" drops once the job is running.
     if [[ -n "${MOCK_VIRT_SPACE_AFTER_BEGIN:-}" ]]; then

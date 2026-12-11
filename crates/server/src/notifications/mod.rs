@@ -7,6 +7,8 @@ pub mod email;
 pub mod net;
 /// The notification editor's live preview, rendered like a real delivery.
 pub(crate) mod preview;
+/// The repository, agent and schedule a notification rule is limited to.
+mod rule_scope;
 /// The encrypted-at-rest shape every stored channel secret shares.
 pub mod secret;
 /// Startup move of legacy plaintext SMTP passwords into the encrypted column.
@@ -127,6 +129,20 @@ struct MatchedChannel {
     smtp_password_encrypted: Option<Vec<u8>>,
     link_target: String,
     link_url: Option<String>,
+    rule_repo_id: Option<i64>,
+    rule_agent_id: Option<i64>,
+    rule_schedule_id: Option<i64>,
+}
+
+impl MatchedChannel {
+    /// The scope of the rule that matched this channel.
+    fn rule_scope(&self) -> rule_scope::RuleScope {
+        rule_scope::RuleScope {
+            repo: self.rule_repo_id,
+            agent: self.rule_agent_id,
+            schedule: self.rule_schedule_id,
+        }
+    }
 }
 
 #[derive(Debug, FromRow)]
@@ -272,11 +288,14 @@ pub async fn dispatch(
         event.activity_url = build_absolute_activity_url(service, &event).await;
     }
 
-    let channels: Vec<MatchedChannel> = sqlx::query_as!(
+    // One row per matching rule; a channel with several rules for the event type is
+    // delivered to once, if any of its rules' scope admits the event.
+    let mut channels: Vec<MatchedChannel> = sqlx::query_as!(
         MatchedChannel,
         r#"
-        SELECT DISTINCT nc.id, nc.channel_type, nc.config, nc.smtp_password_encrypted,
-               nc.link_target, nc.link_url
+        SELECT nc.id, nc.channel_type, nc.config, nc.smtp_password_encrypted,
+               nc.link_target, nc.link_url, nr.repo_id AS rule_repo_id,
+               nr.agent_id AS rule_agent_id, nr.schedule_id AS rule_schedule_id
         FROM notification_channels nc
         INNER JOIN notification_rules nr ON nr.channel_id = nc.id
         WHERE nr.event_type = $1
@@ -295,6 +314,7 @@ pub async fn dispatch(
                      OR NOT nc.scope ? 'schedule_ids'
                      OR nc.scope->'schedule_ids' = '[]'::jsonb
                      OR nc.scope->'schedule_ids' @> to_jsonb($4::bigint))))
+        ORDER BY nc.id
         "#,
         event.event_type.to_string(),
         event.repo_id,
@@ -303,6 +323,8 @@ pub async fn dispatch(
     )
     .fetch_all(&service.pool)
     .await?;
+    channels.retain(|channel| channel.rule_scope().admits(&event));
+    channels.dedup_by_key(|channel| channel.id);
 
     let payload = serde_json::to_value(&event)?;
     let base_url = public_base_url(service).await;
@@ -971,6 +993,135 @@ mod tests {
         );
     }
 
+    /// A successful backup of `test-host`'s `test-repo`, naming no repository,
+    /// agent or schedule by id; struct update syntax fills in what a test varies.
+    pub(super) fn test_event(event_type: EventType) -> NotificationEvent {
+        NotificationEvent {
+            event_type,
+            hostname: "test-host".to_owned(),
+            repo_name: "test-repo".to_owned(),
+            status: "success".to_owned(),
+            error_message: None,
+            timestamp: Timestamp::now(),
+            repo_id: None,
+            agent_id: None,
+            schedule_id: None,
+            schedule_name: None,
+            archive_name: None,
+            run_id: None,
+            duration_secs: None,
+            original_size: None,
+            compressed_size: None,
+            deduplicated_size: None,
+            files_processed: None,
+            warnings: Vec::new(),
+            next_run_at: None,
+            activity_url: None,
+        }
+    }
+
+    /// `myhost`'s backup run `run-123` failing on a locked repository.
+    fn locked_repo_failure() -> NotificationEvent {
+        NotificationEvent {
+            hostname: "myhost".to_owned(),
+            status: "failed".to_owned(),
+            error_message: Some("repository is locked".to_owned()),
+            run_id: Some("run-123".to_owned()),
+            duration_secs: Some(10),
+            ..test_event(EventType::BackupFailed)
+        }
+    }
+
+    /// A webhook channel named `name` pointing at an address nothing listens
+    /// on, so its deliveries are recorded as failed without leaving the host.
+    pub(super) async fn insert_unreachable_webhook(pool: &sqlx::PgPool, name: &str) -> i64 {
+        insert_channel(
+            pool,
+            name,
+            ChannelType::Webhook,
+            serde_json::json!({ "url": "http://127.0.0.1:1/unreachable" }),
+        )
+        .await
+    }
+
+    /// An enabled channel named `name` of `channel_type` with `config`.
+    async fn insert_channel(
+        pool: &sqlx::PgPool,
+        name: &str,
+        channel_type: ChannelType,
+        config: serde_json::Value,
+    ) -> i64 {
+        sqlx::query_scalar!(
+            "INSERT INTO notification_channels (name, channel_type, config, enabled) VALUES ($1, \
+             $2, $3, true) RETURNING id",
+            name,
+            channel_type.to_string(),
+            config,
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    /// An enabled, unscoped rule routing `event_type` to `channel_id`.
+    async fn insert_rule(pool: &sqlx::PgPool, channel_id: i64, event_type: EventType) {
+        sqlx::query!(
+            "INSERT INTO notification_rules (channel_id, event_type, enabled) VALUES ($1, $2, \
+             true)",
+            channel_id,
+            event_type.to_string(),
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// Dispatches `event` and waits for every delivery it started to finish.
+    pub(super) async fn dispatch_and_wait(service: &NotificationService, event: NotificationEvent) {
+        let task_registry = TaskRegistry::default();
+        dispatch(service, event, &task_registry).await.unwrap();
+        task_registry
+            .shutdown(std::time::Duration::from_secs(5))
+            .await;
+    }
+
+    struct RecordedDelivery {
+        status: String,
+        error_message: Option<String>,
+    }
+
+    /// Routes a backup success to `channel_id`, dispatches one and returns the
+    /// delivery attempt it recorded.
+    async fn deliver_a_backup_success(pool: &sqlx::PgPool, channel_id: i64) -> RecordedDelivery {
+        insert_rule(pool, channel_id, EventType::BackupSuccess).await;
+        let service = crate::test_support::test_notification_service(pool.clone());
+        dispatch_and_wait(&service, test_event(EventType::BackupSuccess)).await;
+        recorded_delivery(pool, channel_id).await
+    }
+
+    /// The one delivery attempt recorded for `channel_id`.
+    async fn recorded_delivery(pool: &sqlx::PgPool, channel_id: i64) -> RecordedDelivery {
+        sqlx::query_as!(
+            RecordedDelivery,
+            "SELECT status, error_message FROM notification_deliveries WHERE channel_id = $1",
+            channel_id,
+        )
+        .fetch_one(pool)
+        .await
+        .expect("the delivery attempt must be recorded in notification_deliveries")
+    }
+
+    /// The payload of the one delivery attempt recorded for `channel_id`.
+    async fn recorded_payload(pool: &sqlx::PgPool, channel_id: i64) -> serde_json::Value {
+        sqlx::query_scalar!(
+            "SELECT payload FROM notification_deliveries WHERE channel_id = $1",
+            channel_id,
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
     fn matched_channel(link_target: &str, link_url: Option<&str>) -> MatchedChannel {
         MatchedChannel {
             id: 9,
@@ -979,6 +1130,9 @@ mod tests {
             smtp_password_encrypted: None,
             link_target: link_target.to_owned(),
             link_url: link_url.map(ToOwned::to_owned),
+            rule_repo_id: None,
+            rule_agent_id: None,
+            rule_schedule_id: None,
         }
     }
 
@@ -1016,49 +1170,13 @@ mod tests {
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn dispatch_registers_each_channel_delivery_with_task_registry(pool: sqlx::PgPool) {
-        let channel_id: i64 = sqlx::query_scalar!(
-            "INSERT INTO notification_channels (name, channel_type, config, enabled) VALUES ($1, \
-             'webhook', $2, true) RETURNING id",
-            "test-webhook",
-            serde_json::json!({ "url": "http://127.0.0.1:1/unreachable" }),
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let channel_id = insert_unreachable_webhook(&pool, "test-webhook").await;
 
-        sqlx::query!(
-            "INSERT INTO notification_rules (channel_id, event_type, enabled) VALUES ($1, \
-             'backup_success', true)",
-            channel_id,
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        insert_rule(&pool, channel_id, EventType::BackupSuccess).await;
 
         let service = crate::test_support::test_notification_service(pool);
         let task_registry = TaskRegistry::default();
-        let event = NotificationEvent {
-            event_type: EventType::BackupSuccess,
-            hostname: "test-host".to_owned(),
-            repo_name: "test-repo".to_owned(),
-            status: "success".to_owned(),
-            error_message: None,
-            timestamp: Timestamp::now(),
-            repo_id: None,
-            agent_id: None,
-            schedule_id: None,
-            schedule_name: None,
-            archive_name: None,
-            run_id: None,
-            duration_secs: None,
-            original_size: None,
-            compressed_size: None,
-            deduplicated_size: None,
-            files_processed: None,
-            warnings: Vec::new(),
-            next_run_at: None,
-            activity_url: None,
-        };
+        let event = test_event(EventType::BackupSuccess);
 
         dispatch(&service, event, &task_registry).await.unwrap();
 
@@ -1280,62 +1398,15 @@ mod tests {
             .await
             .unwrap();
 
-        let channel_id: i64 = sqlx::query_scalar!(
-            "INSERT INTO notification_channels (name, channel_type, config, enabled) VALUES ($1, \
-             'web_push', $2, true) RETURNING id",
+        let channel_id = insert_channel(
+            &pool,
             "test-web-push",
+            ChannelType::WebPush,
             serde_json::json!({ "user_id": 1 }),
         )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        .await;
 
-        sqlx::query!(
-            "INSERT INTO notification_rules (channel_id, event_type, enabled) VALUES ($1, \
-             'backup_success', true)",
-            channel_id,
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        let service = crate::test_support::test_notification_service(pool.clone());
-        let task_registry = TaskRegistry::default();
-        let event = NotificationEvent {
-            event_type: EventType::BackupSuccess,
-            hostname: "test-host".to_owned(),
-            repo_name: "test-repo".to_owned(),
-            status: "success".to_owned(),
-            error_message: None,
-            timestamp: Timestamp::now(),
-            repo_id: None,
-            agent_id: None,
-            schedule_id: None,
-            schedule_name: None,
-            archive_name: None,
-            run_id: None,
-            duration_secs: None,
-            original_size: None,
-            compressed_size: None,
-            deduplicated_size: None,
-            files_processed: None,
-            warnings: Vec::new(),
-            next_run_at: None,
-            activity_url: None,
-        };
-
-        dispatch(&service, event, &task_registry).await.unwrap();
-        task_registry
-            .shutdown(std::time::Duration::from_secs(5))
-            .await;
-
-        let delivery = sqlx::query!(
-            "SELECT status, error_message FROM notification_deliveries WHERE channel_id = $1",
-            channel_id,
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("the delivery attempt must be recorded in notification_deliveries");
+        let delivery = deliver_a_backup_success(&pool, channel_id).await;
 
         assert_eq!(
             delivery.status.parse::<DeliveryStatus>(),
@@ -1354,15 +1425,13 @@ mod tests {
         let other_key = shared::crypto::derive_key(b"some-other-server").unwrap();
         let stored = webhook::EncryptedHeaderValue::encrypt("Bearer hunter2", &other_key).unwrap();
 
-        let channel_id: i64 = sqlx::query_scalar!(
-            "INSERT INTO notification_channels (name, channel_type, config, enabled) VALUES ($1, \
-             'webhook', $2, true) RETURNING id",
+        let channel_id = insert_channel(
+            &pool,
             "test-webhook-headers",
+            ChannelType::Webhook,
             serde_json::json!({ "url": "https://hooks.example.com/notify" }),
         )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        .await;
         sqlx::query!(
             "INSERT INTO notification_channel_headers (channel_id, name, value_encrypted) VALUES \
              ($1, 'Authorization', $2)",
@@ -1372,52 +1441,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query!(
-            "INSERT INTO notification_rules (channel_id, event_type, enabled) VALUES ($1, \
-             'backup_success', true)",
-            channel_id,
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        let service = crate::test_support::test_notification_service(pool.clone());
-        let task_registry = TaskRegistry::default();
-        let event = NotificationEvent {
-            event_type: EventType::BackupSuccess,
-            hostname: "test-host".to_owned(),
-            repo_name: "test-repo".to_owned(),
-            status: "success".to_owned(),
-            error_message: None,
-            timestamp: Timestamp::now(),
-            repo_id: None,
-            agent_id: None,
-            schedule_id: None,
-            schedule_name: None,
-            archive_name: None,
-            run_id: None,
-            duration_secs: None,
-            original_size: None,
-            compressed_size: None,
-            deduplicated_size: None,
-            files_processed: None,
-            warnings: Vec::new(),
-            next_run_at: None,
-            activity_url: None,
-        };
-
-        dispatch(&service, event, &task_registry).await.unwrap();
-        task_registry
-            .shutdown(std::time::Duration::from_secs(5))
-            .await;
-
-        let delivery = sqlx::query!(
-            "SELECT status, error_message FROM notification_deliveries WHERE channel_id = $1",
-            channel_id,
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let delivery = deliver_a_backup_success(&pool, channel_id).await;
         assert_eq!(
             delivery.status.parse::<DeliveryStatus>().unwrap(),
             DeliveryStatus::Failed
@@ -1458,44 +1482,10 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        sqlx::query!(
-            "INSERT INTO notification_rules (channel_id, event_type, enabled) VALUES ($1, \
-             'backup_success', true)",
-            channel_id,
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        insert_rule(&pool, channel_id, EventType::BackupSuccess).await;
 
         let service = NotificationService::new(pool.clone(), key);
-        let task_registry = TaskRegistry::default();
-        let event = NotificationEvent {
-            event_type: EventType::BackupSuccess,
-            hostname: "test-host".to_owned(),
-            repo_name: "test-repo".to_owned(),
-            status: "success".to_owned(),
-            error_message: None,
-            timestamp: Timestamp::now(),
-            repo_id: None,
-            agent_id: None,
-            schedule_id: None,
-            schedule_name: None,
-            archive_name: None,
-            run_id: None,
-            duration_secs: None,
-            original_size: None,
-            compressed_size: None,
-            deduplicated_size: None,
-            files_processed: None,
-            warnings: Vec::new(),
-            next_run_at: None,
-            activity_url: None,
-        };
-
-        dispatch(&service, event, &task_registry).await.unwrap();
-        task_registry
-            .shutdown(std::time::Duration::from_secs(5))
-            .await;
+        dispatch_and_wait(&service, test_event(EventType::BackupSuccess)).await;
 
         assert_eq!(
             smtp_server.await.unwrap().as_deref(),
@@ -1527,62 +1517,14 @@ mod tests {
             .await
             .unwrap();
 
-        let channel_id: i64 = sqlx::query_scalar!(
-            "INSERT INTO notification_channels (name, channel_type, config, enabled) VALUES ($1, \
-             'webhook', $2, true) RETURNING id",
-            "test-webhook",
-            serde_json::json!({ "url": "http://127.0.0.1:1/unreachable" }),
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let channel_id = insert_unreachable_webhook(&pool, "test-webhook").await;
 
-        sqlx::query!(
-            "INSERT INTO notification_rules (channel_id, event_type, enabled) VALUES ($1, \
-             'backup_failed', true)",
-            channel_id,
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        insert_rule(&pool, channel_id, EventType::BackupFailed).await;
 
         let service = crate::test_support::test_notification_service(pool.clone());
-        let task_registry = TaskRegistry::default();
-        let event = NotificationEvent {
-            event_type: EventType::BackupFailed,
-            hostname: "myhost".to_owned(),
-            repo_name: "test-repo".to_owned(),
-            status: "failed".to_owned(),
-            error_message: Some("repository is locked".to_owned()),
-            timestamp: Timestamp::now(),
-            repo_id: None,
-            agent_id: None,
-            schedule_id: None,
-            schedule_name: None,
-            archive_name: None,
-            run_id: Some("run-123".to_owned()),
-            duration_secs: Some(10),
-            original_size: None,
-            compressed_size: None,
-            deduplicated_size: None,
-            files_processed: None,
-            warnings: Vec::new(),
-            next_run_at: None,
-            activity_url: None,
-        };
+        dispatch_and_wait(&service, locked_repo_failure()).await;
 
-        dispatch(&service, event, &task_registry).await.unwrap();
-        task_registry
-            .shutdown(std::time::Duration::from_secs(5))
-            .await;
-
-        let payload: serde_json::Value = sqlx::query_scalar!(
-            "SELECT payload FROM notification_deliveries WHERE channel_id = $1",
-            channel_id,
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let payload = recorded_payload(&pool, channel_id).await;
 
         assert_eq!(
             payload
@@ -1600,62 +1542,14 @@ mod tests {
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn dispatch_omits_activity_url_when_public_url_not_configured(pool: sqlx::PgPool) {
-        let channel_id: i64 = sqlx::query_scalar!(
-            "INSERT INTO notification_channels (name, channel_type, config, enabled) VALUES ($1, \
-             'webhook', $2, true) RETURNING id",
-            "test-webhook",
-            serde_json::json!({ "url": "http://127.0.0.1:1/unreachable" }),
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let channel_id = insert_unreachable_webhook(&pool, "test-webhook").await;
 
-        sqlx::query!(
-            "INSERT INTO notification_rules (channel_id, event_type, enabled) VALUES ($1, \
-             'backup_failed', true)",
-            channel_id,
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        insert_rule(&pool, channel_id, EventType::BackupFailed).await;
 
         let service = crate::test_support::test_notification_service(pool.clone());
-        let task_registry = TaskRegistry::default();
-        let event = NotificationEvent {
-            event_type: EventType::BackupFailed,
-            hostname: "myhost".to_owned(),
-            repo_name: "test-repo".to_owned(),
-            status: "failed".to_owned(),
-            error_message: Some("repository is locked".to_owned()),
-            timestamp: Timestamp::now(),
-            repo_id: None,
-            agent_id: None,
-            schedule_id: None,
-            schedule_name: None,
-            archive_name: None,
-            run_id: Some("run-123".to_owned()),
-            duration_secs: Some(10),
-            original_size: None,
-            compressed_size: None,
-            deduplicated_size: None,
-            files_processed: None,
-            warnings: Vec::new(),
-            next_run_at: None,
-            activity_url: None,
-        };
+        dispatch_and_wait(&service, locked_repo_failure()).await;
 
-        dispatch(&service, event, &task_registry).await.unwrap();
-        task_registry
-            .shutdown(std::time::Duration::from_secs(5))
-            .await;
-
-        let payload: serde_json::Value = sqlx::query_scalar!(
-            "SELECT payload FROM notification_deliveries WHERE channel_id = $1",
-            channel_id,
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let payload = recorded_payload(&pool, channel_id).await;
 
         assert!(
             payload

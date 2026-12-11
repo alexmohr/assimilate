@@ -244,7 +244,9 @@ pub fn generate_random_hex(len_bytes: usize) -> String {
 
 /// # Errors
 ///
-/// Returns [`ApiError::BadRequest`] if the request is invalid.
+/// Returns [`ApiError::BadRequest`] if the request is invalid, and
+/// [`ApiError::HostKeyRefused`] when the host's SSH key is not pinned or
+/// changed.
 pub async fn validate_path_exists(
     ssh_host: &str,
     ssh_user: &str,
@@ -257,7 +259,7 @@ pub async fn validate_path_exists(
         ssh_port: Some(ssh_port),
         path: path.to_string(),
     };
-    let res = ssh::list_dir(&req).await;
+    let res = ssh::list_dir(&req).await?;
     if let Some(err) = res.error {
         return Err(ApiError::BadRequest(format!(
             "repo_path '{path}' does not exist or is not accessible: {err}"

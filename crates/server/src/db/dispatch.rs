@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 Alexander Mohr
+
+//! A run's report rows as its dispatch and a cancel of it see them: a cancel
+//! that arrives before the run's trigger went out keeps the trigger from
+//! being sent - see [`crate::run_dispatch::send_trigger`].
+
+use sqlx::PgPool;
+
+use crate::error::ApiError;
+
+/// Marks `agent_id`'s `pending` backup reports for `repo_id` cancelled, the
+/// ones whose run has not reported starting yet. Returns the schedule of each
+/// report it cancelled, like [`super::cancel_backup_report`].
+///
+/// Waits for a dispatch holding one of these rows through
+/// [`lock_report_for_dispatch`], so a cancel lands either before the run's
+/// trigger is sent, which then is not sent at all, or after it, when the
+/// agent already has the run and the cancel sent next reaches it.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn cancel_pending_backup_reports(
+    pool: &PgPool,
+    agent_id: i64,
+    repo_id: i64,
+) -> Result<Vec<Option<i64>>, ApiError> {
+    sqlx::query_scalar!(
+        "UPDATE backup_reports SET status = 'cancelled', finished_at = NOW(), \
+         cancellation_acknowledged = false WHERE agent_id = $1 AND repo_id = $2 AND status = \
+         'pending' RETURNING schedule_id",
+        agent_id,
+        repo_id,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::Database)
+}
+
+/// What [`lock_report_for_dispatch`] found for one target of a run.
+pub enum DispatchLock {
+    /// The run was cancelled before its trigger went out: send nothing.
+    Cancelled,
+    /// Send the trigger, then commit: a cancel of the run waits until then.
+    Locked(sqlx::Transaction<'static, sqlx::Postgres>),
+}
+
+/// Locks run `run_id`'s report rows for `agent_id` and `repo_id` while its
+/// trigger is sent, and tells whether the run was cancelled before that. A run
+/// with no report row, such as a check or verify a catch-up starts, is never
+/// found cancelled.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn lock_report_for_dispatch(
+    pool: &PgPool,
+    run_id: &str,
+    agent_id: i64,
+    repo_id: i64,
+) -> Result<DispatchLock, ApiError> {
+    let mut tx = pool.begin().await.map_err(ApiError::Database)?;
+    let cancelled = sqlx::query_scalar!(
+        "SELECT status = 'cancelled' AS \"cancelled!\" FROM backup_reports WHERE run_id = $1 AND \
+         agent_id = $2 AND repo_id = $3 FOR UPDATE",
+        run_id,
+        agent_id,
+        repo_id,
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
+    if cancelled.contains(&true) {
+        tx.rollback().await.map_err(ApiError::Database)?;
+        return Ok(DispatchLock::Cancelled);
+    }
+    Ok(DispatchLock::Locked(tx))
+}

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM login_attempts WHERE username = $1 AND ip = $2 AND success) AS \"known_good!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "known_good!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "c52c50db6ec0d84c3bd3b483683c51b70a0d7bfddee88db33ec43a1c5c1b4614"
+}

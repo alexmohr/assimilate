@@ -6200,6 +6200,374 @@ async fn record_failed_login_inserts_exactly_one_attempt(pool: PgPool) {
     assert_eq!(count_after, count_before.checked_add(1).unwrap());
 }
 
+const TEST_LOGIN_LIMITS: db::LoginLimits = db::LoginLimits {
+    max_per_source: 5,
+    window_minutes: 15,
+    max_account_failures: 10,
+};
+
+/// Reserves a login attempt that the caller expects to be admitted; `None`
+/// when it was throttled or the query failed.
+async fn try_admit_login(pool: &PgPool, username: &str, ip: &str) -> Option<db::LoginAttempt> {
+    match db::begin_login_attempt(pool, username, ip, TEST_LOGIN_LIMITS)
+        .await
+        .ok()?
+    {
+        db::LoginGate::Admitted(attempt) => Some(attempt),
+        db::LoginGate::Throttled => None,
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn concurrent_login_attempts_from_one_source_cannot_exceed_its_limit(pool: PgPool) {
+    db::insert_user(&pool, "burst-user", "hash").await.unwrap();
+
+    let gates =
+        futures_util::future::join_all((0..20).map(|_| {
+            db::begin_login_attempt(&pool, "burst-user", "203.0.113.5", TEST_LOGIN_LIMITS)
+        }))
+        .await;
+
+    let admitted = gates
+        .into_iter()
+        .map(Result::unwrap)
+        .filter(|gate| matches!(gate, db::LoginGate::Admitted(_)))
+        .count();
+    assert_eq!(
+        admitted, 5,
+        "a burst from one IP must get exactly its 5 attempts past the gate"
+    );
+    let stored = db::count_failed_login_attempts(&pool, "burst-user", "203.0.113.5", 15)
+        .await
+        .unwrap();
+    assert_eq!(stored, 5, "a throttled attempt must not be recorded");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn concurrent_login_attempts_from_many_sources_cannot_exceed_the_account_limit(pool: PgPool) {
+    db::insert_user(&pool, "spread-user", "hash").await.unwrap();
+
+    let ips: Vec<String> = (1..=30).map(|n| format!("198.51.100.{n}")).collect();
+    let gates = futures_util::future::join_all(
+        ips.iter()
+            .map(|ip| db::begin_login_attempt(&pool, "spread-user", ip, TEST_LOGIN_LIMITS)),
+    )
+    .await;
+
+    let attempts: Vec<db::LoginAttempt> = gates
+        .into_iter()
+        .map(|gate| match gate.unwrap() {
+            db::LoginGate::Admitted(attempt) => attempt,
+            db::LoginGate::Throttled => panic!("one attempt per IP is never throttled"),
+        })
+        .collect();
+    let past_the_lockout = attempts
+        .iter()
+        .filter(|attempt| !attempt.refused_by_lockout())
+        .count();
+    assert_eq!(
+        past_the_lockout, 10,
+        "only the first 10 attempts of a burst may be judged on their password"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_locked_account_still_admits_its_owner_from_a_known_good_ip(pool: PgPool) {
+    db::insert_user(&pool, "owner-user", "hash").await.unwrap();
+
+    let first = try_admit_login(&pool, "owner-user", "192.0.2.10")
+        .await
+        .expect("attempt should be admitted");
+    assert_eq!(first.source, db::LoginSource::Unknown);
+    db::record_login_success(&pool, first).await.unwrap();
+
+    // An attacker locks the account from addresses the owner never used.
+    for n in 0..10 {
+        let ip = format!("203.0.113.{}", n / 5);
+        let attempt = try_admit_login(&pool, "owner-user", &ip)
+            .await
+            .expect("attempt should be admitted");
+        db::record_login_failure(&pool, attempt, 10).await.unwrap();
+    }
+    let user = db::get_user_by_username(&pool, "owner-user").await.unwrap();
+    assert!(
+        user.locked_until
+            .is_some_and(|until| until > Timestamp::now())
+    );
+
+    let stranger = try_admit_login(&pool, "owner-user", "203.0.113.200")
+        .await
+        .expect("attempt should be admitted");
+    assert_eq!(stranger.lock, db::AccountLock::Locked);
+    assert!(stranger.refused_by_lockout());
+
+    let owner = try_admit_login(&pool, "owner-user", "192.0.2.10")
+        .await
+        .expect("attempt should be admitted");
+    assert_eq!(owner.lock, db::AccountLock::Locked);
+    assert_eq!(owner.source, db::LoginSource::KnownGood);
+    assert!(!owner.refused_by_lockout());
+
+    db::record_login_success(&pool, owner).await.unwrap();
+    let user = db::get_user_by_username(&pool, "owner-user").await.unwrap();
+    assert!(
+        user.locked_until.is_none(),
+        "the owner's login clears the lock"
+    );
+    assert_eq!(
+        db::count_failed_login_attempts(&pool, "owner-user", "192.0.2.10", 15)
+            .await
+            .unwrap(),
+        0,
+        "the successful attempt's reserved row is no longer a failure"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn record_login_failure_locks_the_account_at_the_threshold(pool: PgPool) {
+    db::insert_user(&pool, "reserved-fail-user", "hash")
+        .await
+        .unwrap();
+
+    for n in 0..9 {
+        let ip = format!("203.0.113.{}", n / 5);
+        let attempt = try_admit_login(&pool, "reserved-fail-user", &ip)
+            .await
+            .expect("attempt should be admitted");
+        db::record_login_failure(&pool, attempt, 10).await.unwrap();
+    }
+    let user = db::get_user_by_username(&pool, "reserved-fail-user")
+        .await
+        .unwrap();
+    assert!(user.locked_until.is_none(), "9 failures must not lock");
+
+    let tenth = try_admit_login(&pool, "reserved-fail-user", "203.0.113.50")
+        .await
+        .expect("attempt should be admitted");
+    assert_eq!(tenth.lock, db::AccountLock::Unlocked);
+    db::record_login_failure(&pool, tenth, 10).await.unwrap();
+    let user = db::get_user_by_username(&pool, "reserved-fail-user")
+        .await
+        .unwrap();
+    assert!(
+        user.locked_until
+            .is_some_and(|until| until > Timestamp::now())
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_discarded_login_attempt_leaves_no_failure_behind(pool: PgPool) {
+    db::insert_user(&pool, "second-factor-user", "hash")
+        .await
+        .unwrap();
+
+    let attempt = try_admit_login(&pool, "second-factor-user", "192.0.2.20")
+        .await
+        .expect("attempt should be admitted");
+    assert_eq!(
+        db::count_failed_login_attempts(&pool, "second-factor-user", "192.0.2.20", 15)
+            .await
+            .unwrap(),
+        1,
+        "a reserved attempt counts as a failure until it is finished"
+    );
+
+    db::discard_login_attempt(&pool, attempt).await.unwrap();
+    assert_eq!(
+        db::count_failed_login_attempts(&pool, "second-factor-user", "192.0.2.20", 15)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn concurrent_totp_attempts_cannot_exceed_the_account_limit(pool: PgPool) {
+    let user = db::insert_user(&pool, "totp-burst-user", "hash")
+        .await
+        .unwrap();
+
+    let ips: Vec<String> = (1..=20).map(|n| format!("198.51.100.{n}")).collect();
+    let gates = futures_util::future::join_all(
+        ips.iter()
+            .map(|ip| db::begin_totp_attempt(&pool, user.id, ip, 5, 15)),
+    )
+    .await;
+
+    let admitted: Vec<db::TotpAttemptId> = gates
+        .into_iter()
+        .filter_map(|gate| match gate.unwrap() {
+            db::TotpGate::Admitted(id) => Some(id),
+            db::TotpGate::Throttled => None,
+        })
+        .collect();
+    assert_eq!(
+        admitted.len(),
+        5,
+        "a burst must get exactly 5 guesses past the gate"
+    );
+
+    // A right guess gives its slot back.
+    let [first, ..] = admitted.as_slice() else {
+        panic!("expected admitted attempts");
+    };
+    db::discard_totp_attempt(&pool, *first).await.unwrap();
+    assert!(matches!(
+        db::begin_totp_attempt(&pool, user.id, "198.51.100.99", 5, 15)
+            .await
+            .unwrap(),
+        db::TotpGate::Admitted(_)
+    ));
+    assert_eq!(
+        db::begin_totp_attempt(&pool, user.id, "198.51.100.99", 5, 15)
+            .await
+            .unwrap(),
+        db::TotpGate::Throttled
+    );
+}
+
+/// An attempt that an error stopped before its outcome was known is dropped,
+/// and the caller gets that error back.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_abandoned_attempt_leaves_no_failure_behind(pool: PgPool) {
+    let user = db::insert_user(&pool, "abandoned-user", "hash")
+        .await
+        .unwrap();
+
+    let attempt = try_admit_login(&pool, "abandoned-user", "192.0.2.21")
+        .await
+        .expect("attempt should be admitted");
+    let err = db::abandon_login_attempt(
+        &pool,
+        attempt,
+        server::error::ApiError::Internal("lookup failed".to_owned()),
+    )
+    .await;
+    assert!(matches!(err, server::error::ApiError::Internal(msg) if msg == "lookup failed"));
+    assert_eq!(
+        db::count_failed_login_attempts(&pool, "abandoned-user", "192.0.2.21", 15)
+            .await
+            .unwrap(),
+        0
+    );
+
+    let db::TotpGate::Admitted(totp_attempt) =
+        db::begin_totp_attempt(&pool, user.id, "192.0.2.21", 1, 15)
+            .await
+            .unwrap()
+    else {
+        panic!("expected the attempt to be admitted");
+    };
+    let err = db::abandon_totp_attempt(
+        &pool,
+        totp_attempt,
+        server::error::ApiError::Internal("decrypt failed".to_owned()),
+    )
+    .await;
+    assert!(matches!(err, server::error::ApiError::Internal(msg) if msg == "decrypt failed"));
+    assert!(
+        matches!(
+            db::begin_totp_attempt(&pool, user.id, "192.0.2.21", 1, 15)
+                .await
+                .unwrap(),
+            db::TotpGate::Admitted(_)
+        ),
+        "with a limit of one, a second attempt is admitted only if the first left nothing behind"
+    );
+}
+
+/// When the attempt cannot be dropped either, the caller still gets the
+/// error that stopped it, not the one from dropping it.
+#[sqlx::test(migrations = "./migrations")]
+async fn abandoning_an_attempt_keeps_the_original_error_when_dropping_fails(pool: PgPool) {
+    let user = db::insert_user(&pool, "abandon-fails-user", "hash")
+        .await
+        .unwrap();
+    let attempt = try_admit_login(&pool, "abandon-fails-user", "192.0.2.22")
+        .await
+        .expect("attempt should be admitted");
+    let db::TotpGate::Admitted(totp_attempt) =
+        db::begin_totp_attempt(&pool, user.id, "192.0.2.22", 5, 15)
+            .await
+            .unwrap()
+    else {
+        panic!("expected the attempt to be admitted");
+    };
+
+    pool.close().await;
+    let err = db::abandon_login_attempt(
+        &pool,
+        attempt,
+        server::error::ApiError::Internal("lookup failed".to_owned()),
+    )
+    .await;
+    assert!(matches!(err, server::error::ApiError::Internal(msg) if msg == "lookup failed"));
+    let err = db::abandon_totp_attempt(
+        &pool,
+        totp_attempt,
+        server::error::ApiError::Internal("decrypt failed".to_owned()),
+    )
+    .await;
+    assert!(matches!(err, server::error::ApiError::Internal(msg) if msg == "decrypt failed"));
+}
+
+/// A right password whose success cannot be recorded must not be left
+/// behind as a failure either: its reserved attempt is dropped and the
+/// caller gets the error.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_login_success_that_cannot_be_recorded_leaves_no_failure_behind(pool: PgPool) {
+    db::insert_user(&pool, "unrecordable-user", "hash")
+        .await
+        .unwrap();
+    let attempt = try_admit_login(&pool, "unrecordable-user", "192.0.2.23")
+        .await
+        .expect("attempt should be admitted");
+    // Clearing the lockout writes this column, so recording the success fails.
+    sqlx::query!("ALTER TABLE users RENAME COLUMN lockout_escalation_level TO hidden_level")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let result = db::record_login_success(&pool, attempt).await;
+
+    assert!(
+        matches!(result, Err(server::error::ApiError::Database(_))),
+        "the failed write must reach the caller: {result:?}"
+    );
+    assert_eq!(
+        db::count_failed_login_attempts(&pool, "unrecordable-user", "192.0.2.23", 15)
+            .await
+            .unwrap(),
+        0,
+        "a right password must not be counted as a failure"
+    );
+}
+
+/// Dropping an attempt never erases one already recorded as a success.
+#[sqlx::test(migrations = "./migrations")]
+async fn discarding_a_successful_attempt_keeps_it(pool: PgPool) {
+    db::insert_user(&pool, "kept-success-user", "hash")
+        .await
+        .unwrap();
+    let attempt = try_admit_login(&pool, "kept-success-user", "192.0.2.24")
+        .await
+        .expect("attempt should be admitted");
+    db::record_login_success(&pool, attempt.clone())
+        .await
+        .unwrap();
+
+    db::discard_login_attempt(&pool, attempt).await.unwrap();
+
+    let next = try_admit_login(&pool, "kept-success-user", "192.0.2.24")
+        .await
+        .expect("attempt should be admitted");
+    assert_eq!(
+        next.source,
+        db::LoginSource::KnownGood,
+        "the recorded success must still mark the address as known-good"
+    );
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn api_token_crud(pool: PgPool) {
     let user = db::insert_user(&pool, "tokenuser", "hash").await.unwrap();
@@ -6795,6 +7163,252 @@ async fn user_roles_and_effective_permissions(pool: PgPool) {
     assert!(!effective.can_delete_agent);
     assert!(!effective.can_manage_tunnels);
     assert!(!effective.can_upgrade_agent);
+}
+
+#[cfg(test)]
+async fn role_id_named(pool: &PgPool, name: &str) -> i64 {
+    db::list_roles(pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|role| role.name == name)
+        .unwrap()
+        .id
+}
+
+#[cfg(test)]
+async fn role_names_of(pool: &PgPool, user_id: i64) -> Vec<String> {
+    db::list_user_roles(pool, user_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|role| role.name)
+        .collect()
+}
+
+#[cfg(test)]
+/// Inserts a user holding only the built-in `admin` role.
+async fn insert_admin(pool: &PgPool, username: &str) -> i64 {
+    let user = db::insert_user(pool, username, "hash").await.unwrap();
+    let admin = role_id_named(pool, "admin").await;
+    db::set_user_roles(pool, user.id, &[admin]).await.unwrap();
+    user.id
+}
+
+#[cfg(test)]
+async fn is_admin(pool: &PgPool, user_id: i64) -> bool {
+    db::get_effective_permissions(pool, user_id)
+        .await
+        .unwrap()
+        .can_delete_repo
+}
+
+#[cfg(test)]
+fn refused_as_last_admin<T>(result: Result<T, server::error::ApiError>) -> bool {
+    matches!(result, Err(server::error::ApiError::Conflict(message)) if message.contains("admin"))
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_role_replacement_naming_a_missing_role_keeps_the_old_roles(pool: PgPool) {
+    let user = db::insert_user(&pool, "keeps-roles", "hash").await.unwrap();
+    let viewer = role_id_named(&pool, "viewer").await;
+    let operator = role_id_named(&pool, "operator").await;
+    db::set_user_roles(&pool, user.id, &[viewer]).await.unwrap();
+
+    let result = db::set_user_roles(&pool, user.id, &[operator, i64::MAX]).await;
+
+    assert!(matches!(
+        result,
+        Err(server::error::ApiError::BadRequest(message)) if message.contains(&i64::MAX.to_string())
+    ));
+    assert_eq!(role_names_of(&pool, user.id).await, ["viewer"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_role_replacement_counts_a_repeated_role_once(pool: PgPool) {
+    let user = db::insert_user(&pool, "repeats-roles", "hash")
+        .await
+        .unwrap();
+    let operator = role_id_named(&pool, "operator").await;
+
+    db::set_user_roles(&pool, user.id, &[operator, operator])
+        .await
+        .unwrap();
+
+    assert_eq!(role_names_of(&pool, user.id).await, ["operator"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn setting_the_roles_of_a_missing_user_is_not_found(pool: PgPool) {
+    assert!(matches!(
+        db::set_user_roles(&pool, i64::MAX, &[]).await,
+        Err(server::error::ApiError::NotFound(_))
+    ));
+}
+
+/// The refused replacement has already deleted the old roles and inserted
+/// the new one when the check runs, so this shows both are rolled back.
+#[sqlx::test(migrations = "./migrations")]
+async fn demoting_the_last_admin_is_refused_and_rolled_back(pool: PgPool) {
+    let admin = insert_admin(&pool, "only-admin").await;
+    let viewer = role_id_named(&pool, "viewer").await;
+
+    assert!(refused_as_last_admin(
+        db::set_user_roles(&pool, admin, &[viewer]).await
+    ));
+    assert!(refused_as_last_admin(
+        db::set_user_roles(&pool, admin, &[]).await
+    ));
+
+    assert_eq!(role_names_of(&pool, admin).await, ["admin"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn demoting_an_admin_is_allowed_while_another_one_remains(pool: PgPool) {
+    let first = insert_admin(&pool, "first-admin").await;
+    let second = insert_admin(&pool, "second-admin").await;
+    let viewer = role_id_named(&pool, "viewer").await;
+
+    db::set_user_roles(&pool, first, &[viewer]).await.unwrap();
+
+    assert!(!is_admin(&pool, first).await);
+    assert!(refused_as_last_admin(
+        db::set_user_roles(&pool, second, &[viewer]).await
+    ));
+    assert!(refused_as_last_admin(db::delete_user(&pool, second).await));
+    assert!(is_admin(&pool, second).await);
+    db::delete_user(&pool, first).await.unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_last_role_granting_admin_rights_cannot_lose_them_or_be_deleted(pool: PgPool) {
+    let user = db::insert_user(&pool, "custom-admin", "hash")
+        .await
+        .unwrap();
+    let mut params = role_params("custom-admins");
+    params.can_delete_repo = true;
+    let role = db::insert_role(&pool, &params).await.unwrap();
+    db::set_user_roles(&pool, user.id, &[role.id])
+        .await
+        .unwrap();
+
+    params.can_delete_repo = false;
+    assert!(refused_as_last_admin(
+        db::update_role(&pool, role.id, &params).await
+    ));
+    assert!(refused_as_last_admin(db::delete_role(&pool, role.id).await));
+
+    let kept = db::get_role(&pool, role.id).await.unwrap().unwrap();
+    assert!(kept.can_delete_repo);
+    assert!(is_admin(&pool, user.id).await);
+}
+
+/// A server with no administrator at all can still be changed, so it can be
+/// repaired by giving someone the rights.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_server_without_an_admin_is_not_locked(pool: PgPool) {
+    let user = db::insert_user(&pool, "no-admin-yet", "hash")
+        .await
+        .unwrap();
+    let viewer = role_id_named(&pool, "viewer").await;
+    db::set_user_roles(&pool, user.id, &[viewer]).await.unwrap();
+    db::set_user_roles(&pool, user.id, &[]).await.unwrap();
+    db::delete_user(&pool, user.id).await.unwrap();
+}
+
+#[cfg(test)]
+/// Demotes `first` and `second` to `viewer` at the same moment: the guard's
+/// lock is held first, so both demotions queue up behind it and then race
+/// once it is released.
+async fn race_two_demotions(
+    pool: &PgPool,
+    first: i64,
+    second: i64,
+    viewer: i64,
+) -> [Result<(), server::error::ApiError>; 2] {
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query!("LOCK TABLE user_roles IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let demote = |user_id: i64| {
+        let pool = pool.clone();
+        tokio::spawn(async move { db::set_user_roles(&pool, user_id, &[viewer]).await })
+    };
+    let [first, second] = [demote(first), demote(second)];
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while sqlx::query_scalar!(
+            "SELECT COUNT(*) AS \"count!\" FROM pg_locks WHERE NOT granted AND relation = \
+             'user_roles'::regclass AND database = (SELECT oid FROM pg_database WHERE datname = \
+             current_database())"
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+            < 2
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    holder.commit().await.unwrap();
+    [first.await.unwrap(), second.await.unwrap()]
+}
+
+/// Each demotion alone would leave the other admin, so only the guard's lock
+/// stops both from going through. Without it they both succeed in some of
+/// the rounds, so the race is run several times.
+#[sqlx::test(migrations = "./migrations")]
+async fn two_concurrent_demotions_cannot_remove_the_last_two_admins(pool: PgPool) {
+    let first = insert_admin(&pool, "racing-admin-1").await;
+    let second = insert_admin(&pool, "racing-admin-2").await;
+    let admin = role_id_named(&pool, "admin").await;
+    let viewer = role_id_named(&pool, "viewer").await;
+
+    for _ in 0..10 {
+        let results = race_two_demotions(&pool, first, second, viewer).await;
+
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        assert!(results.into_iter().any(refused_as_last_admin));
+        assert_ne!(is_admin(&pool, first).await, is_admin(&pool, second).await);
+        for user_id in [first, second] {
+            db::set_user_roles(&pool, user_id, &[admin]).await.unwrap();
+        }
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_member_replacement_naming_a_missing_user_keeps_the_old_members(pool: PgPool) {
+    let alice = db::insert_user(&pool, "grp-alice", "hash").await.unwrap();
+    let bob = db::insert_user(&pool, "grp-bob", "hash").await.unwrap();
+    let group = db::insert_group(&pool, "atomic-team", None).await.unwrap();
+    db::set_group_members(&pool, group.id, &[alice.id])
+        .await
+        .unwrap();
+
+    let result = db::set_group_members(&pool, group.id, &[bob.id, i64::MAX]).await;
+
+    assert!(matches!(
+        result,
+        Err(server::error::ApiError::BadRequest(message)) if message.contains(&i64::MAX.to_string())
+    ));
+    assert_eq!(
+        db::list_group_members(&pool, group.id).await.unwrap(),
+        [alice.id]
+    );
+
+    db::set_group_members(&pool, group.id, &[bob.id, bob.id])
+        .await
+        .unwrap();
+    assert_eq!(
+        db::list_group_members(&pool, group.id).await.unwrap(),
+        [bob.id]
+    );
+    assert!(matches!(
+        db::set_group_members(&pool, i64::MAX, &[]).await,
+        Err(server::error::ApiError::NotFound(_))
+    ));
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -18453,5 +19067,52 @@ async fn changing_a_missing_users_password_is_not_found(pool: PgPool) {
     assert!(
         matches!(result, Err(server::error::ApiError::NotFound(_))),
         "a missing user is reported missing: {result:?}"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn ssh_host_key_pins_are_upserted_per_host_regardless_of_case(pool: PgPool) {
+    assert_eq!(
+        db::ssh_host_keys::get_pin(&pool, "nas.lan", 22)
+            .await
+            .unwrap(),
+        None
+    );
+    let previous = db::ssh_host_keys::pin(&pool, "NAS.lan", 22, "ssh-ed25519 AAAAfirst")
+        .await
+        .unwrap();
+    assert_eq!(previous, None);
+    db::ssh_host_keys::pin(&pool, "nas.lan", 2222, "ssh-ed25519 AAAAother")
+        .await
+        .unwrap();
+
+    let previous = db::ssh_host_keys::pin(&pool, "nas.LAN", 22, "ssh-ed25519 AAAAsecond")
+        .await
+        .unwrap();
+    assert_eq!(previous.as_deref(), Some("ssh-ed25519 AAAAfirst"));
+    assert_eq!(
+        db::ssh_host_keys::get_pin(&pool, "nas.lan", 22)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("ssh-ed25519 AAAAsecond")
+    );
+
+    let mut pins = db::ssh_host_keys::list_pins(&pool).await.unwrap();
+    pins.sort_by_key(|(_, port, _)| *port);
+    assert_eq!(
+        pins,
+        [
+            (
+                "NAS.lan".to_owned(),
+                22,
+                "ssh-ed25519 AAAAsecond".to_owned()
+            ),
+            (
+                "nas.lan".to_owned(),
+                2222,
+                "ssh-ed25519 AAAAother".to_owned()
+            ),
+        ]
     );
 }

@@ -9,7 +9,6 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use shared::{
     hooks::{HookCommand, MAX_HOOK_COMMAND_TIMEOUT_SECONDS},
-    protocol::ServerToAgent,
     responses::{
         CatchUpSourceResponse, CronPreviewResponse, DeleteFailedReportsResponse,
         FailedReportCountResponse, PerAgentBackupSourcesResponse, PerAgentCommandsResponse,
@@ -1349,7 +1348,7 @@ async fn check_ssh_reachability(pool: &PgPool, repo_id: i64) -> Result<(), ApiEr
         ssh_port: Some(ssh_port),
         provider: None,
     })
-    .await;
+    .await?;
     if response.ssh_ok {
         Ok(())
     } else {
@@ -1860,10 +1859,9 @@ pub async fn cancel_running_backup(
 
     for target in &targets {
         for repo_id in &repo_ids {
-            let msg = ServerToAgent::CancelBackup {
-                repo_id: RepoId(*repo_id),
-            };
-            if let Err(e) = state.registry.send_to(target.agent_id, msg).await {
+            if let Err(e) =
+                crate::ws::stopped_backup::request_cancel(&state, target.agent_id, *repo_id).await
+            {
                 tracing::warn!(
                     hostname = %target.hostname,
                     repo_id = *repo_id,
@@ -2895,5 +2893,111 @@ mod tests {
             .await;
             assert!(matches!(clear, Err(ApiError::Forbidden(_))), "{clear:?}");
         }
+    }
+
+    const CANCEL_KEY: &[u8] = b"schedules-cancel-before-dispatch-key";
+
+    /// An administrator, who may run and cancel any schedule.
+    async fn insert_admin(pool: &PgPool, username: &str) -> AuthUser {
+        let auth = crate::test_support::insert_auth_user(pool, username).await;
+        let admin: Vec<i64> = db::list_roles(pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|role| role.name == "admin")
+            .map(|role| role.id)
+            .collect();
+        db::set_user_roles(pool, auth.user_id, &admin)
+            .await
+            .unwrap();
+        auth
+    }
+
+    /// Regression test for a Cancel pressed right after Run now. The run's
+    /// dispatch wakes hosts, waits for the repository and pushes a config
+    /// before it sends `RunBackupNow`, while a cancel sent `CancelBackup` at
+    /// once - so the cancel could reach the agent first. With nothing running,
+    /// the agent answered that it had nothing to cancel, then ran the backup
+    /// when its trigger arrived, and the report of that backup matched no run.
+    ///
+    /// Holding the repository lock keeps the dispatch from sending its trigger
+    /// until the cancel is done, so the cancel lands first every time.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_cancel_before_the_run_is_dispatched_keeps_it_from_ever_starting(pool: PgPool) {
+        let state = crate::test_support::build_test_state(pool.clone(), CANCEL_KEY);
+        let auth = insert_admin(&pool, "cancel-early-admin").await;
+        let repo_id = crate::test_support::insert_test_repo(&state, "cancel-early-repo").await;
+        db::update_repo_ssh_host_key(&pool, repo_id, "ssh-ed25519 AAAACANCELEARLY")
+            .await
+            .unwrap();
+        let agent = db::insert_agent(&pool, "cancel-early-host", None, "hash", None, None)
+            .await
+            .unwrap();
+        let schedule = db::insert_schedule(
+            &pool,
+            repo_id,
+            &db::ScheduleParams {
+                keep_yearly: 0,
+                ..db::ScheduleParams::for_test("cancel-early-schedule", "0 2 * * *")
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        db::insert_schedule_targets(&pool, schedule.id, &[(agent.id, 0)])
+            .await
+            .unwrap();
+        let (tx, mut agent_rx) = tokio::sync::mpsc::channel(32);
+        state
+            .registry
+            .register(agent.id, tx, false, None, None)
+            .await;
+
+        let repo_guard = state.repo_lock.acquire(repo_id).await;
+        run_schedule_now(State(state.clone()), auth.clone(), Path(schedule.id), None)
+            .await
+            .unwrap();
+        cancel_running_backup(State(state.clone()), auth, Path(schedule.id))
+            .await
+            .unwrap();
+        drop(repo_guard);
+        state
+            .background_task_tracker
+            .assert_idle(std::time::Duration::from_secs(30))
+            .await;
+
+        let mut sent = Vec::new();
+        while let Ok(msg) = agent_rx.try_recv() {
+            sent.push(msg);
+        }
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [
+                    shared::protocol::ServerToAgent::CancelBackup { repo_id: cancelled },
+                    shared::protocol::ServerToAgent::ConfigUpdate(_),
+                ] if cancelled.0 == repo_id
+            ),
+            "the agent must be told to cancel, and the dispatch that followed must stop after its \
+             config push without sending the run; got {sent:?}"
+        );
+        let reports = sqlx::query!(
+            "SELECT status = 'cancelled' AS \"cancelled!\", schedule_id, run_id FROM \
+             backup_reports WHERE agent_id = $1",
+            agent.id,
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let [report] = reports.as_slice() else {
+            panic!("the run must leave exactly its own report, got {reports:?}");
+        };
+        assert!(report.cancelled, "the run must be settled as cancelled");
+        assert_eq!(report.schedule_id, Some(schedule.id));
+        assert!(
+            report.run_id.is_some(),
+            "the report must still name its run"
+        );
     }
 }

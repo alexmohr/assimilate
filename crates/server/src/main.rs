@@ -460,6 +460,7 @@ fn build_app_state(args: BuildAppStateArgs) -> AppState {
         repo_op_tracker: server::repo_op_tracker::RepoOpTracker::default(),
         background_task_tracker: server::background_tasks::BackgroundTaskTracker::default(),
         repo_lock: server::RepoLock::default(),
+        in_flight_schedules: server::scheduler::InFlightSchedules::default(),
         import_tasks: server::ImportTaskRegistry::default(),
         pending_dryruns: server::new_pending_map(),
         pending_vm_scans: server::new_pending_map(),
@@ -1111,6 +1112,11 @@ fn system_and_audit_routes() -> Router<AppState> {
         )
         .route("/api/ssh/list-dir", post(api::ssh::list_dir))
         .route("/api/ssh/mkdir", post(api::ssh::mkdir))
+        .route(
+            "/api/ssh/host-keys/scan",
+            post(api::ssh_host_keys::scan_host_key),
+        )
+        .route("/api/ssh/host-keys", post(api::ssh_host_keys::pin_host_key))
 }
 
 fn stats_routes() -> Router<AppState> {
@@ -1172,6 +1178,7 @@ fn stats_routes() -> Router<AppState> {
 /// key (see [`server::ssh::keys::prepare_admin_key`]).
 async fn prepare_ssh(pool: &PgPool) -> Result<(), StartupError> {
     load_append_only_logins(pool).await?;
+    load_pinned_host_keys(pool).await?;
     server::ssh::keys::prepare_admin_key().await;
     Ok(())
 }
@@ -1183,6 +1190,18 @@ async fn load_append_only_logins(pool: &PgPool) -> Result<(), StartupError> {
         .await
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     server::ssh::replace_append_only_logins(logins);
+    Ok(())
+}
+
+/// Loads the SSH host keys pinned per host and port, so that the server logs
+/// in only to hosts that present them, and warns of the hosts a run's power
+/// management will be refused for want of one.
+async fn load_pinned_host_keys(pool: &PgPool) -> Result<(), StartupError> {
+    let pins = server::db::ssh_host_keys::list_pins(pool)
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    server::ssh::host_keys::remember_all(pins);
+    server::power::unpinned::warn_of_unpinned_hosts(pool).await;
     Ok(())
 }
 
@@ -2357,5 +2376,46 @@ mod tests {
             rotate_secret_key(&pool, derive(b"current"), channel_key(b"current"), previous).await;
 
         assert!(matches!(result, Err(StartupError::SecretRotation(_))));
+    }
+
+    /// Startup loads the pins and warns of an agent that is started over SSH
+    /// but has none, in the Activity Log.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn loading_pinned_host_keys_warns_of_an_unpinned_agent_host(pool: sqlx::PgPool) {
+        let agent = server::db::insert_agent(&pool, "startup-unpinned", None, "hash", None, None)
+            .await
+            .unwrap();
+        server::db::update_agent_process(
+            &pool,
+            agent.id,
+            server::db::AgentProcessPatch {
+                start_agent_enabled: true,
+                stop_agent_after_backup: false,
+                ssh_host: Some("startup-unpinned.lan"),
+                ssh_port: 22,
+                agent_service_name: "assimilate-agent",
+            },
+        )
+        .await
+        .unwrap();
+
+        load_pinned_host_keys(&pool).await.unwrap();
+
+        let events = server::db::get_system_events(
+            &pool,
+            10,
+            shared::types::AcknowledgedFilter::All,
+            server::db::SystemEventScope::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(events.len(), 1);
+        let event = events.first().unwrap();
+        assert_eq!(
+            event.event_type,
+            shared::types::SystemEventType::SshHostKeyUnpinned
+        );
+        assert_eq!(event.hostname.as_deref(), Some("startup-unpinned"));
     }
 }

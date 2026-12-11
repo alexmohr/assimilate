@@ -17,7 +17,6 @@ use shared::{
     responses::{
         AgentResponse, CreateAgentResponse, DeleteAgentArchivesResponse, MergeAgentResponse,
     },
-    types::RepoId,
 };
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -1100,10 +1099,7 @@ pub async fn cancel_agent_backup(
     check_repo_permission(&state.pool, &auth, repo_id, |p| p.can_modify_schedules).await?;
     let agent = db::get_agent_by_hostname(&state.pool, &hostname, query.domain.as_deref()).await?;
 
-    let msg = ServerToAgent::CancelBackup {
-        repo_id: RepoId(repo_id),
-    };
-    if let Err(e) = state.registry.send_to(agent.id, msg).await {
+    if let Err(e) = stopped_backup::request_cancel(&state, agent.id, repo_id).await {
         tracing::warn!(
             hostname = %hostname,
             error = %e,

@@ -7,7 +7,7 @@ use serde::Serialize;
 use shared::{time::Timestamp, types::SystemEventType};
 use sqlx::PgPool;
 
-use super::insert_system_event;
+use super::{admin_guard::AdminGuard, insert_system_event};
 use crate::error::ApiError;
 
 /// Exponential backoff durations for account lockout (indexed by escalation level).
@@ -208,15 +208,19 @@ pub async fn list_usernames_by_ids(
 /// Returns an error if:
 /// - [`ApiError::Database`]: the database query fails
 /// - [`ApiError::NotFound`]: the requested resource does not exist
+/// - [`ApiError::Conflict`]: the user is the last administrator
 pub async fn delete_user(pool: &PgPool, user_id: i64) -> Result<(), ApiError> {
+    let mut tx = pool.begin().await?;
+    let guard = AdminGuard::acquire(&mut tx).await?;
     let result = sqlx::query!("DELETE FROM users WHERE id = $1", user_id)
-        .execute(pool)
-        .await
-        .map_err(ApiError::Database)?;
+        .execute(&mut *tx)
+        .await?;
 
     if result.rows_affected() == 0 {
         return Err(ApiError::NotFound(format!("user {user_id} not found")));
     }
+    guard.ensure_an_admin_remains(&mut tx).await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -701,12 +705,15 @@ pub async fn user_count(pool: &PgPool) -> Result<i64, ApiError> {
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
-pub async fn count_failed_login_attempts(
-    pool: &PgPool,
+pub async fn count_failed_login_attempts<'e, E>(
+    executor: E,
     username: &str,
     ip: &str,
     window_minutes: i32,
-) -> Result<i64, ApiError> {
+) -> Result<i64, ApiError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
     #[derive(sqlx::FromRow)]
     struct CountRow {
         count: Option<i64>,
@@ -720,7 +727,7 @@ pub async fn count_failed_login_attempts(
         ip,
         window_minutes.to_string(),
     )
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await
     .map_err(ApiError::Database)?;
     Ok(row.count.unwrap_or(0))
@@ -750,11 +757,14 @@ pub async fn insert_login_attempt(
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
-pub async fn count_failed_totp_attempts(
-    pool: &PgPool,
+async fn count_failed_totp_attempts<'e, E>(
+    executor: E,
     user_id: i64,
     window_minutes: i32,
-) -> Result<i64, ApiError> {
+) -> Result<i64, ApiError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
     #[derive(sqlx::FromRow)]
     struct CountRow {
         count: Option<i64>,
@@ -767,7 +777,7 @@ pub async fn count_failed_totp_attempts(
         user_id,
         window_minutes.to_string(),
     )
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await
     .map_err(ApiError::Database)?;
     Ok(row.count.unwrap_or(0))
@@ -932,6 +942,11 @@ where
 /// cycle (see [`count_failed_attempts_in_current_cycle`]) so a fresh
 /// `max_account_failures` is required every cycle, not just once ever.
 ///
+/// The login handler reserves its attempt row up front with
+/// [`begin_login_attempt`] and finishes a failure with
+/// [`record_login_failure`] instead; this records a brand-new failure row
+/// and applies the same lockout rules.
+///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if a database query fails.
@@ -952,6 +967,58 @@ pub async fn record_failed_login_and_check_lockout(
     .await
     .map_err(ApiError::Database)?;
 
+    commit_and_apply_lockout(pool, tx, username, max_account_failures).await
+}
+
+/// A lockout that [`lock_account_if_over_threshold`] just put in place.
+struct NewLockout {
+    locked_until: Timestamp,
+    failures: i64,
+}
+
+/// Applies the lockout rules inside `tx`, commits it, and audits a lockout
+/// it put in place.
+async fn commit_and_apply_lockout(
+    pool: &PgPool,
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    username: &str,
+    max_account_failures: i64,
+) -> Result<(), ApiError> {
+    let lockout = lock_account_if_over_threshold(&mut tx, username, max_account_failures).await?;
+    tx.commit().await.map_err(ApiError::Database)?;
+
+    let Some(NewLockout {
+        locked_until,
+        failures,
+    }) = lockout
+    else {
+        return Ok(());
+    };
+
+    // Spawned rather than awaited: this insert is pure audit logging,
+    // not part of the login response's correctness, and awaiting it
+    // here would make the threshold-crossing attempt measurably slower
+    // than every attempt before it -- a narrow timing signal an
+    // attacker could use to detect exactly which attempt locked the
+    // account, in the same spirit as the timing-uniformity work
+    // elsewhere in the login handler.
+    let pool = pool.clone();
+    let message = format!(
+        "Account '{username}' locked until {locked_until} after {failures} failed attempts"
+    );
+    tokio::spawn(async move {
+        let _ = insert_system_event(&pool, SystemEventType::AccountLocked, None, &message).await;
+    });
+    Ok(())
+}
+
+/// Locks the account when the current cycle's failures, which must already
+/// include the attempt being recorded, reach `max_account_failures`.
+async fn lock_account_if_over_threshold(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    username: &str,
+    max_account_failures: i64,
+) -> Result<Option<NewLockout>, ApiError> {
     // Lock the user row (a no-op if the username doesn't exist -- the
     // dummy-hash path) so concurrent failed attempts for the same account
     // serialize here: without this, two concurrent transactions could each
@@ -964,7 +1031,7 @@ pub async fn record_failed_login_and_check_lockout(
         "SELECT locked_until FROM users WHERE username = $1 FOR UPDATE",
         username
     )
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(ApiError::Database)?
     .flatten();
@@ -973,100 +1040,451 @@ pub async fn record_failed_login_and_check_lockout(
     // count_failed_attempts_in_current_cycle's doc comment for why this
     // must exclude attempts made before/during the most recent lock rather
     // than counting everything since the last successful login.
-    let count =
-        count_failed_attempts_in_current_cycle(&mut *tx, username, locked_until_before).await?;
-
-    if count >= max_account_failures {
-        // Advance the per-cycle escalation counter only if the account isn't
-        // already locked. `login`'s locked-account branch calls this
-        // function on every attempt (to keep DB work -- and therefore
-        // response timing -- identical to the wrong-password branch), so
-        // this guard is load-bearing: without it, continued brute-forcing
-        // against an already-locked account would keep extending
-        // `locked_until` and advancing the escalation tier further on every
-        // single attempt, rather than only once per lockout cycle.
-        let escalated: Option<i32> = sqlx::query_scalar!(
-            "UPDATE users SET lockout_escalation_level = lockout_escalation_level + 1 WHERE \
-             username = $1 AND (locked_until IS NULL OR locked_until <= NOW()) RETURNING \
-             lockout_escalation_level",
-            username,
-        )
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(ApiError::Database)?;
-
-        // `None` means either the user doesn't exist (the bcrypt dummy-hash
-        // path) or the account is already locked -- nothing further to do.
-        let Some(escalated) = escalated else {
-            tx.commit().await.map_err(ApiError::Database)?;
-            return Ok(());
-        };
-
-        // The counter was just incremented, so this lockout's tier is one
-        // less than the new value -- the first lockout uses index 0, the
-        // shortest duration.
-        let escalation_level = i64::from(escalated).saturating_sub(1);
-        let duration_minutes = LOCKOUT_DURATIONS
-            .get(usize::try_from(escalation_level).unwrap_or(0))
-            .copied()
-            .unwrap_or(*LOCKOUT_DURATIONS.last().unwrap_or(&1));
-        let locked_until = Timestamp::now()
-            .checked_add(shared::time::minutes(duration_minutes))
-            .unwrap_or(Timestamp::now());
-
-        sqlx::query!(
-            "UPDATE users SET locked_until = $1 WHERE username = $2",
-            locked_until,
-            username,
-        )
-        .execute(&mut *tx)
-        .await
-        .map_err(ApiError::Database)?;
-
-        tx.commit().await.map_err(ApiError::Database)?;
-
-        // Spawned rather than awaited: this insert is pure audit logging,
-        // not part of the login response's correctness, and awaiting it
-        // here would make the threshold-crossing attempt measurably slower
-        // than every attempt before it -- a narrow timing signal an
-        // attacker could use to detect exactly which attempt locked the
-        // account, in the same spirit as the timing-uniformity work
-        // elsewhere in this function.
-        let pool = pool.clone();
-        let message = format!(
-            "Account '{username}' locked until {locked_until} after {count} failed attempts"
-        );
-        tokio::spawn(async move {
-            let _ =
-                insert_system_event(&pool, SystemEventType::AccountLocked, None, &message).await;
-        });
-
-        return Ok(());
+    let failures =
+        count_failed_attempts_in_current_cycle(&mut **tx, username, locked_until_before).await?;
+    if failures < max_account_failures {
+        return Ok(None);
     }
+
+    // Advance the per-cycle escalation counter only if the account isn't
+    // already locked. `login`'s locked-account branch records every
+    // attempt (to keep DB work -- and therefore response timing --
+    // identical to the wrong-password branch), so this guard is
+    // load-bearing: without it, continued brute-forcing against an
+    // already-locked account would keep extending `locked_until` and
+    // advancing the escalation tier further on every single attempt,
+    // rather than only once per lockout cycle.
+    let escalated: Option<i32> = sqlx::query_scalar!(
+        "UPDATE users SET lockout_escalation_level = lockout_escalation_level + 1 WHERE username \
+         = $1 AND (locked_until IS NULL OR locked_until <= NOW()) RETURNING \
+         lockout_escalation_level",
+        username,
+    )
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(ApiError::Database)?;
+
+    // `None` means either the user doesn't exist (the bcrypt dummy-hash
+    // path) or the account is already locked -- nothing further to do.
+    let Some(escalated) = escalated else {
+        return Ok(None);
+    };
+
+    // The counter was just incremented, so this lockout's tier is one
+    // less than the new value -- the first lockout uses index 0, the
+    // shortest duration.
+    let escalation_level = i64::from(escalated).saturating_sub(1);
+    let duration_minutes = LOCKOUT_DURATIONS
+        .get(usize::try_from(escalation_level).unwrap_or(0))
+        .copied()
+        .unwrap_or(*LOCKOUT_DURATIONS.last().unwrap_or(&1));
+    let locked_until = Timestamp::now()
+        .checked_add(shared::time::minutes(duration_minutes))
+        .unwrap_or(Timestamp::now());
+
+    sqlx::query!(
+        "UPDATE users SET locked_until = $1 WHERE username = $2",
+        locked_until,
+        username,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(ApiError::Database)?;
+
+    Ok(Some(NewLockout {
+        locked_until,
+        failures,
+    }))
+}
+
+/// Limits a password login is checked against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoginLimits {
+    /// Failed attempts one client IP may make against one username within
+    /// [`Self::window_minutes`] before it is throttled.
+    pub max_per_source: i64,
+    /// Length of the per-source window, in minutes.
+    pub window_minutes: i32,
+    /// Failed attempts in one lockout cycle that lock the account.
+    pub max_account_failures: i64,
+}
+
+/// Whether the account was locked when a login attempt was admitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountLock {
+    /// The account is not locked.
+    Unlocked,
+    /// The account is locked, or its current cycle already holds enough
+    /// failed attempts (some possibly still in flight) to lock it.
+    Locked,
+}
+
+/// What the server knows about the client IP an attempt comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginSource {
+    /// A login to this account has succeeded from this IP before.
+    KnownGood,
+    /// No login to this account has succeeded from this IP.
+    Unknown,
+}
+
+/// Database id of a reserved `login_attempts` row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoginAttemptId(i64);
+
+/// A password login attempt whose `login_attempts` row is already stored,
+/// as a failure, by [`begin_login_attempt`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginAttempt {
+    /// The reserved row.
+    pub id: LoginAttemptId,
+    /// The username the attempt is for.
+    pub username: String,
+    /// The account's lock state when the attempt was admitted.
+    pub lock: AccountLock,
+    /// Whether the attempt comes from a known-good IP.
+    pub source: LoginSource,
+}
+
+impl LoginAttempt {
+    /// Whether the account lockout refuses this attempt even when the
+    /// password is right. A locked account still lets a correct password
+    /// through from an IP that has logged in to it before, so attackers
+    /// elsewhere can lock the account against strangers but cannot keep
+    /// its owner out.
+    #[must_use]
+    pub fn refused_by_lockout(&self) -> bool {
+        matches!(
+            (self.lock, self.source),
+            (AccountLock::Locked, LoginSource::Unknown)
+        )
+    }
+}
+
+/// The outcome of [`begin_login_attempt`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoginGate {
+    /// This client IP has used up its failed attempts against the username.
+    /// Nothing was recorded.
+    Throttled,
+    /// The attempt was recorded and may go on to the password check.
+    Admitted(LoginAttempt),
+}
+
+/// Reserves a password login attempt before the password is checked.
+///
+/// The per-(username, IP) count, the account's lock state and the insert of
+/// the attempt's row happen in one transaction under a per-username
+/// advisory lock. Concurrent attempts for one username therefore take their
+/// turn, each one sees every attempt admitted before it (still in flight or
+/// not), and no burst can get more than `limits.max_per_source` attempts per
+/// IP, or more than `limits.max_account_failures` attempts per lockout cycle
+/// from unknown IPs, past the password check.
+///
+/// The row is stored as a failure. Finish it with exactly one of
+/// [`record_login_failure`], [`record_login_success`],
+/// [`release_login_attempt`] or, when an error stops the attempt before its
+/// outcome is known, [`abandon_login_attempt`]. Only a wrong guess may stay
+/// a failure: every other way out marks the row successful or drops it,
+/// even when a write after the check fails, unless the database refuses the
+/// drop as well, which is then logged.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if a query fails.
+pub async fn begin_login_attempt(
+    pool: &PgPool,
+    username: &str,
+    ip: &str,
+    limits: LoginLimits,
+) -> Result<LoginGate, ApiError> {
+    let mut tx = pool.begin().await.map_err(ApiError::Database)?;
+
+    // Held until commit, so the count below and the insert at the end are
+    // one step for every other attempt on this username.
+    sqlx::query!(
+        "SELECT 1 AS \"locked!\" FROM (SELECT pg_advisory_xact_lock(hashtextextended('login:' || \
+         $1, 0))) AS advisory",
+        username,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
+
+    let failures_from_source =
+        count_failed_login_attempts(&mut *tx, username, ip, limits.window_minutes).await?;
+    if failures_from_source >= limits.max_per_source {
+        tx.commit().await.map_err(ApiError::Database)?;
+        return Ok(LoginGate::Throttled);
+    }
+
+    let locked_until: Option<Timestamp> = sqlx::query_scalar!(
+        "SELECT locked_until FROM users WHERE username = $1",
+        username
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?
+    .flatten();
+    let cycle_failures =
+        count_failed_attempts_in_current_cycle(&mut *tx, username, locked_until).await?;
+    let lock = if locked_until.is_some_and(|until| until > Timestamp::now())
+        || cycle_failures >= limits.max_account_failures
+    {
+        AccountLock::Locked
+    } else {
+        AccountLock::Unlocked
+    };
+
+    let known_good = sqlx::query_scalar!(
+        "SELECT EXISTS (SELECT 1 FROM login_attempts WHERE username = $1 AND ip = $2 AND success) \
+         AS \"known_good!\"",
+        username,
+        ip,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
+    let source = if known_good {
+        LoginSource::KnownGood
+    } else {
+        LoginSource::Unknown
+    };
+
+    let id = sqlx::query_scalar!(
+        "INSERT INTO login_attempts (username, ip, success) VALUES ($1, $2, false) RETURNING id",
+        username,
+        ip,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
+
+    tx.commit().await.map_err(ApiError::Database)?;
+    Ok(LoginGate::Admitted(LoginAttempt {
+        id: LoginAttemptId(id),
+        username: username.to_owned(),
+        lock,
+        source,
+    }))
+}
+
+/// Finishes a reserved attempt as a failure: its row already says so, so
+/// this only applies the account lockout rules of
+/// [`record_failed_login_and_check_lockout`].
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if a query fails.
+pub async fn record_login_failure(
+    pool: &PgPool,
+    attempt: LoginAttempt,
+    max_account_failures: i64,
+) -> Result<(), ApiError> {
+    let tx = pool.begin().await.map_err(ApiError::Database)?;
+    commit_and_apply_lockout(pool, tx, &attempt.username, max_account_failures).await
+}
+
+/// Finishes a reserved attempt as a completed login: marks its row
+/// successful and clears the account lockout, the same as
+/// [`record_successful_login`].
+///
+/// The password was right, so the reserved row must never stay behind as a
+/// failure: if the two writes cannot be committed, the row is dropped (best
+/// effort, see [`release_login_attempt`]) before the error is returned. No
+/// session may be granted then, since the success was not recorded.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if a query fails.
+pub async fn record_login_success(pool: &PgPool, attempt: LoginAttempt) -> Result<(), ApiError> {
+    let id = attempt.id;
+    match mark_login_successful(pool, attempt).await {
+        Ok(()) => Ok(()),
+        Err(err) => Err(abandon_login_attempt_id(pool, id, err).await),
+    }
+}
+
+async fn mark_login_successful(pool: &PgPool, attempt: LoginAttempt) -> Result<(), ApiError> {
+    let mut tx = pool.begin().await.map_err(ApiError::Database)?;
+
+    sqlx::query!(
+        "UPDATE login_attempts SET success = true, attempted_at = NOW() WHERE id = $1",
+        attempt.id.0,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
+
+    clear_account_lockout(&mut *tx, &attempt.username).await?;
 
     tx.commit().await.map_err(ApiError::Database)?;
     Ok(())
 }
 
+/// Drops a reserved attempt without recording an outcome. A row already
+/// marked successful is kept, so an attempt whose success may have been
+/// committed is never erased.
+///
 /// # Errors
 ///
-/// Returns [`ApiError::Database`] if the database query fails.
-pub async fn insert_totp_attempt(
-    pool: &PgPool,
-    user_id: i64,
-    ip: &str,
-    success: bool,
-) -> Result<(), ApiError> {
+/// Returns [`ApiError::Database`] if the query fails.
+pub async fn discard_login_attempt(pool: &PgPool, attempt: LoginAttempt) -> Result<(), ApiError> {
+    delete_login_attempt(pool, attempt.id).await
+}
+
+async fn delete_login_attempt(pool: &PgPool, id: LoginAttemptId) -> Result<(), ApiError> {
     sqlx::query!(
-        "INSERT INTO totp_attempts (user_id, ip, success) VALUES ($1, $2, $3)",
-        user_id,
-        ip,
-        success,
+        "DELETE FROM login_attempts WHERE id = $1 AND NOT success",
+        id.0
     )
     .execute(pool)
     .await
     .map_err(ApiError::Database)?;
     Ok(())
+}
+
+/// Drops a reserved attempt whose password was right but whose login still
+/// waits for its second factor, which records the outcome itself.
+///
+/// Best effort: the password was right, so a failure to drop the row is
+/// logged rather than allowed to turn the accepted attempt into an error.
+/// The row then stays behind as one failure until it ages out of the window.
+pub async fn release_login_attempt(pool: &PgPool, attempt: LoginAttempt) {
+    log_kept_attempt(
+        delete_login_attempt(pool, attempt.id).await,
+        AttemptKind::Login,
+    );
+}
+
+/// Drops a reserved attempt that an error stopped before its outcome was
+/// known, and hands that error back. Nothing was judged, so the attempt must
+/// not count toward the throttle or the account lockout.
+///
+/// Dropping the row is best effort: the caller is already failing with
+/// `err`, so a failure here is logged instead of replacing it.
+pub async fn abandon_login_attempt(
+    pool: &PgPool,
+    attempt: LoginAttempt,
+    err: ApiError,
+) -> ApiError {
+    abandon_login_attempt_id(pool, attempt.id, err).await
+}
+
+async fn abandon_login_attempt_id(pool: &PgPool, id: LoginAttemptId, err: ApiError) -> ApiError {
+    log_kept_attempt(delete_login_attempt(pool, id).await, AttemptKind::Login);
+    err
+}
+
+/// Which kind of reserved attempt could not be dropped, for the log.
+#[derive(Debug, Clone, Copy)]
+enum AttemptKind {
+    Login,
+    SecondFactor,
+}
+
+/// Logs a failure to drop a reserved attempt. Callers drop attempts only
+/// where the outcome must not be replaced by this error, so it is reported
+/// and otherwise ignored. The error carries no secret: it is a database
+/// error about a row id.
+fn log_kept_attempt(result: Result<(), ApiError>, kind: AttemptKind) {
+    if let Err(err) = result {
+        tracing::warn!(error = %err, ?kind, "failed to drop a reserved attempt");
+    }
+}
+
+/// Database id of a reserved `totp_attempts` row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TotpAttemptId(i64);
+
+/// The outcome of [`begin_totp_attempt`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TotpGate {
+    /// The account has used up its failed attempts. Nothing was recorded.
+    Throttled,
+    /// The attempt was recorded as a failure and may go on to the check.
+    Admitted(TotpAttemptId),
+}
+
+/// Reserves a second-factor (or password re-entry) attempt for `user_id`
+/// before the secret is checked.
+///
+/// The failure count and the insert of the attempt's row, stored as a
+/// failure, happen in one transaction under a per-user advisory lock, so
+/// concurrent requests cannot get more than `max_attempts` guesses within
+/// `window_minutes` past the check. A guess that turns out right is undone
+/// with [`release_totp_attempt`]; a wrong one needs nothing more. An attempt
+/// that an error stops before the guess is judged is undone with
+/// [`abandon_totp_attempt`].
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if a query fails.
+pub async fn begin_totp_attempt(
+    pool: &PgPool,
+    user_id: i64,
+    ip: &str,
+    max_attempts: i64,
+    window_minutes: i32,
+) -> Result<TotpGate, ApiError> {
+    let mut tx = pool.begin().await.map_err(ApiError::Database)?;
+
+    sqlx::query!(
+        "SELECT 1 AS \"locked!\" FROM (SELECT pg_advisory_xact_lock(hashtextextended('totp:' || \
+         $1::BIGINT::TEXT, 0))) AS advisory",
+        user_id,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
+
+    if count_failed_totp_attempts(&mut *tx, user_id, window_minutes).await? >= max_attempts {
+        tx.commit().await.map_err(ApiError::Database)?;
+        return Ok(TotpGate::Throttled);
+    }
+
+    let id = sqlx::query_scalar!(
+        "INSERT INTO totp_attempts (user_id, ip, success) VALUES ($1, $2, false) RETURNING id",
+        user_id,
+        ip,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
+
+    tx.commit().await.map_err(ApiError::Database)?;
+    Ok(TotpGate::Admitted(TotpAttemptId(id)))
+}
+
+/// Drops a reserved second-factor attempt whose guess was right.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the query fails.
+pub async fn discard_totp_attempt(pool: &PgPool, id: TotpAttemptId) -> Result<(), ApiError> {
+    sqlx::query!("DELETE FROM totp_attempts WHERE id = $1", id.0)
+        .execute(pool)
+        .await
+        .map_err(ApiError::Database)?;
+    Ok(())
+}
+
+/// Drops a reserved second-factor attempt whose guess was right, as
+/// [`release_login_attempt`] does for password logins: best effort, so a
+/// failure to drop the row never turns a right guess into an error.
+pub async fn release_totp_attempt(pool: &PgPool, id: TotpAttemptId) {
+    log_kept_attempt(
+        discard_totp_attempt(pool, id).await,
+        AttemptKind::SecondFactor,
+    );
+}
+
+/// Drops a reserved second-factor attempt that an error stopped before its
+/// guess was judged, and hands that error back, as
+/// [`abandon_login_attempt`] does for password logins.
+pub async fn abandon_totp_attempt(pool: &PgPool, id: TotpAttemptId, err: ApiError) -> ApiError {
+    release_totp_attempt(pool, id).await;
+    err
 }
 
 /// Prunes old login-attempt history by age. `record_failed_login_and_check_lockout`

@@ -397,6 +397,27 @@ pub enum AuditEvent {
         /// The SSH host the quota applied to.
         ssh_host: String,
     },
+    /// The key an SSH host presents was scanned, for an admin to confirm.
+    ScanSshHostKey {
+        /// The host that was scanned.
+        ssh_host: String,
+        /// Its SSH port.
+        ssh_port: u16,
+        /// The fingerprint of the key it presented.
+        fingerprint: String,
+    },
+    /// An SSH host key was pinned for a host and port: the server logs in
+    /// there only while the host presents it.
+    PinSshHostKey {
+        /// The host the key was pinned for.
+        ssh_host: String,
+        /// Its SSH port.
+        ssh_port: u16,
+        /// The fingerprint of the pinned key.
+        fingerprint: String,
+        /// The fingerprint of the key it replaced, if one was pinned before.
+        previous_fingerprint: Option<String>,
+    },
 }
 
 impl AuditEvent {
@@ -702,6 +723,39 @@ mod tests {
         assert_eq!(
             AuditEvent::from_stored(&action, Some(details)).unwrap(),
             AuditEvent::SetRepoQuota { limits }
+        );
+    }
+
+    #[test]
+    fn scanning_and_pinning_a_host_key_round_trip() {
+        let scanned = AuditEvent::ScanSshHostKey {
+            ssh_host: "nas.local".to_owned(),
+            ssh_port: 2222,
+            fingerprint: "SHA256:abc".to_owned(),
+        };
+        let (action, details) = scanned.to_stored().unwrap();
+        assert_eq!(action, "scan_ssh_host_key");
+        assert_eq!(details.get("ssh_port"), Some(&json!(2222)));
+        assert_eq!(
+            AuditEvent::from_stored(&action, Some(details)).unwrap(),
+            scanned
+        );
+
+        let pinned = AuditEvent::PinSshHostKey {
+            ssh_host: "nas.local".to_owned(),
+            ssh_port: 22,
+            fingerprint: "SHA256:new".to_owned(),
+            previous_fingerprint: Some("SHA256:old".to_owned()),
+        };
+        let (action, details) = pinned.to_stored().unwrap();
+        assert_eq!(action, "pin_ssh_host_key");
+        assert_eq!(
+            details.get("previous_fingerprint"),
+            Some(&json!("SHA256:old"))
+        );
+        assert_eq!(
+            AuditEvent::from_stored(&action, Some(details)).unwrap(),
+            pinned
         );
     }
 

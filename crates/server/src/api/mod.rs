@@ -90,6 +90,8 @@ pub mod search;
 pub mod server_quotas;
 /// SSH connection endpoints.
 pub mod ssh;
+/// Scanning and pinning SSH host keys.
+pub mod ssh_host_keys;
 /// Statistics and dashboard endpoints.
 pub mod stats;
 /// System management endpoints.

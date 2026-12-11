@@ -163,6 +163,7 @@ fn build_test_state(pool: PgPool) -> server::AppState {
         repo_op_tracker: server::repo_op_tracker::RepoOpTracker::default(),
         background_task_tracker: server::background_tasks::BackgroundTaskTracker::default(),
         repo_lock: server::RepoLock::default(),
+        in_flight_schedules: server::scheduler::InFlightSchedules::default(),
         import_tasks: server::ImportTaskRegistry::default(),
         session_idle_timeout_minutes: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(480)),
         shutdown_token: tokio_util::sync::CancellationToken::new(),

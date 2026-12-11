@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "CREATE RULE refuse_delete AS ON DELETE TO login_attempts DO INSTEAD SELECT 1 / 0",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "e33783d226e4b15f120f9fc64d78ed5b78ea8922176151ab52401a4dfd6e450f"
+}

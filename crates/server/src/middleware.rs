@@ -10,16 +10,14 @@ use axum::{
 
 use crate::cookies::CookieSecurity;
 
-const CSP_VALUE: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-                         img-src 'self' data:; connect-src 'self'; font-src 'self'; \
-                         frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
-
-const CSP_VALUE_APIDOCS: &str = "default-src 'self'; \
-     script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; \
-     style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; \
-     img-src 'self' data: blob:; connect-src 'self'; \
-     font-src 'self' https://cdn.jsdelivr.net; \
-     frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+/// The Content-Security-Policy [`security_headers`] sets, on the API and on
+/// `/api/docs` alike.
+/// Scripts, fonts and connections come from this origin only; styles also
+/// allow inline `style` attributes, which the API reference viewer sets.
+pub(crate) const CSP_VALUE: &str = "default-src 'self'; script-src 'self'; style-src 'self' \
+                                    'unsafe-inline'; img-src 'self' data:; connect-src 'self'; \
+                                    font-src 'self'; frame-ancestors 'none'; base-uri 'self'; \
+                                    form-action 'self'";
 
 const X_CONTENT_TYPE_OPTIONS_VALUE: HeaderValue = HeaderValue::from_static("nosniff");
 const REFERRER_POLICY_VALUE: HeaderValue = HeaderValue::from_static("no-referrer");
@@ -39,17 +37,11 @@ pub async fn security_headers(
     request: Request,
     next: Next,
 ) -> Response {
-    let is_apidocs = request.uri().path().starts_with("/api/docs");
     let mut response = next.run(request).await;
-    let csp = if is_apidocs {
-        CSP_VALUE_APIDOCS
-    } else {
-        CSP_VALUE
-    };
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(csp),
+        HeaderValue::from_static(CSP_VALUE),
     );
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, X_CONTENT_TYPE_OPTIONS_VALUE);
     headers.insert(header::REFERRER_POLICY, REFERRER_POLICY_VALUE);
@@ -81,6 +73,7 @@ mod tests {
         Router::new()
             .route("/", get(|| async { "ok" }))
             .route("/api/docs", get(|| async { "ok" }))
+            .route("/api/openapi.json", get(|| async { "{}" }))
             .layer(axum::middleware::from_fn_with_state(
                 CookieSecurity::from_env(),
                 security_headers,
@@ -142,6 +135,54 @@ mod tests {
         assert!(csp.contains("connect-src 'self'"));
         assert!(!csp.contains("ws:"));
         assert!(!csp.contains("wss:"));
+    }
+
+    /// A source that names another host or scheme: anything but a keyword
+    /// (`'self'`, `'none'`, ...) or a `data:`/`blob:` scheme.
+    fn is_external_source(source: &str) -> bool {
+        !source.starts_with('\'') && !matches!(source, "data:" | "blob:")
+    }
+
+    #[tokio::test]
+    async fn api_docs_spec_and_app_get_the_strict_policy_without_inline_script_or_hosts() {
+        for uri in ["/api/docs", "/api/openapi.json", "/"] {
+            let headers = get_headers(uri).await;
+            let csp = headers
+                .get(header::CONTENT_SECURITY_POLICY)
+                .unwrap()
+                .to_str()
+                .unwrap();
+            assert_eq!(csp, CSP_VALUE, "{uri}");
+
+            let directives: Vec<(&str, Vec<&str>)> = csp
+                .split(';')
+                .map(|directive| {
+                    let mut parts = directive.split_whitespace();
+                    (parts.next().unwrap(), parts.collect())
+                })
+                .collect();
+            let script_src = directives
+                .iter()
+                .find(|(name, _)| *name == "script-src")
+                .map(|(_, sources)| sources.clone())
+                .unwrap();
+            assert_eq!(script_src, ["'self'"], "{uri}: {csp}");
+            assert!(!csp.contains("'unsafe-eval'"), "{uri}: {csp}");
+            assert!(
+                !csp.contains("http:") && !csp.contains("https:"),
+                "{uri}: {csp}"
+            );
+            let external: Vec<_> = directives
+                .iter()
+                .flat_map(|(name, sources)| {
+                    sources
+                        .iter()
+                        .filter(|source| is_external_source(source))
+                        .map(move |source| format!("{name} {source}"))
+                })
+                .collect();
+            assert!(external.is_empty(), "{uri}: {external:?}");
+        }
     }
 
     #[tokio::test]

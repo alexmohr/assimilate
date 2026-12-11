@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 import vue from '@vitejs/plugin-vue'
 import tailwindcss from '@tailwindcss/vite'
@@ -24,6 +25,14 @@ export default defineConfig({
   ],
   build: {
     sourcemap: withCoverage ? 'inline' : false,
+    rolldownOptions: {
+      // api-docs.html is the API reference the server answers at /api/docs,
+      // built here so its viewer ships with the app instead of from a CDN.
+      input: {
+        main: fileURLToPath(new URL('index.html', import.meta.url)),
+        'api-docs': fileURLToPath(new URL('api-docs.html', import.meta.url)),
+      },
+    },
   },
   server: {
     proxy: {

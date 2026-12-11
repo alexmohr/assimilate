@@ -5,6 +5,8 @@
 
 /// REST API handlers, grouped by domain.
 pub mod api;
+/// The self-hosted API reference page at `/api/docs`.
+pub mod api_docs;
 /// Where an archive's deduplicated size sits, worked out in the background.
 pub mod archive_growth;
 /// Borg archive content indexing and querying.

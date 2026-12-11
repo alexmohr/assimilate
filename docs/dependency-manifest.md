@@ -8,7 +8,6 @@ This manifest was reviewed and approved before any dependencies were added.
 | Crate | Version | License | Justification |
 |-------|---------|---------|---------------|
 | utoipa | ^6 | MIT/Apache-2.0 | OpenAPI 3.0 spec generation from #[utoipa::path] annotations on axum handlers |
-| utoipa-scalar | ^0.4 | MIT/Apache-2.0 | Serves Scalar interactive API docs UI at /api/docs |
 
 ### Compatibility check
 
@@ -30,6 +29,7 @@ Install: `pip install -r docs/requirements.txt` (venv only, not a cargo/npm depe
 |---------|---------|---------|---------------|
 | @playwright/test | ^1.43 | Apache-2.0 | Automated screenshot capture of all UI pages for embedding in docs |
 | tsx | ^4 | MIT | Execute TypeScript files directly (used by seed-data.ts script) |
+| rapidoc | 15.0.0 (exact) | MIT | The API reference viewer at /api/docs, bundled into the frontend build so the page loads nothing from another host |
 
 ## What Each Replaces
 

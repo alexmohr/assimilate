@@ -1,0 +1,54 @@
+<!--
+SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: 2026 Alexander Mohr
+-->
+
+<!--
+  The API reference the server answers at /api/docs. Everything it needs
+  comes from this origin: the viewer is bundled into the build, it reads the
+  spec from /api/openapi.json, and "Try" can only call this server (the
+  spec names no servers, server selection is off, and the CSP's connect-src
+  is 'self'). It must stay free of inline script: the page is served under
+  the strict Content-Security-Policy.
+-->
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link
+      rel="icon"
+      type="image/png"
+      sizes="32x32"
+      href="/favicon.png"
+    />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="/icon.svg"
+    />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0"
+    />
+    <title>Assimilate API reference</title>
+  </head>
+  <body>
+    <rapi-doc
+      spec-url="/api/openapi.json"
+      heading-text="Assimilate API"
+      theme="#1d4ed8"
+      color-scheme="system"
+      show-header="false"
+      allow-spec-url-load="false"
+      allow-spec-file-load="false"
+      allow-server-selection="false"
+      persist-auth="false"
+      mock-server="false"
+      mcp="false"
+    ></rapi-doc>
+    <script
+      type="module"
+      src="/src/api-docs/main.ts"
+    ></script>
+  </body>
+</html>

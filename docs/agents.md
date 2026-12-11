@@ -519,7 +519,7 @@ Actions are graded by how often and how safely they are used:
 | Primary button | **Deploy agent** / **Upgrade agent**, when a newer build is available. On an imported host, **Adopt** and **Merge into...** instead |
 | Overflow menu (**...**) | **Activity log**, **Clean up failed backups (N)** for admins when there are any, **Edit identity**, **Deploy SSH key**, **Redeploy agent**, **Regenerate token**, **Restart agent**, and for admins **Delete agent** — or **Hide agent** and **Delete archives and remove** on an imported host. A hidden host offers admins **Unhide agent** in place of **Hide agent** |
 
-Edit identity and Deploy SSH key open dialogs rather than expanding inline, so the page below them does not move. **Deploy SSH key** installs the server's admin key, the one it logs in to the agent's host with, using the SSH password once; it is not the repository key the agents borrow.
+Edit identity and Deploy SSH key open dialogs rather than expanding inline, so the page below them does not move. **Deploy SSH key** installs the server's admin key, the one it logs in to the agent's host with, using the SSH password once; it is not the repository key the agents borrow. Over SFTP, the server waits for the host to confirm that `~/.ssh/authorized_keys` was written and closed. If the host refuses, for example because its disk is full, the dialog shows the host's reason, such as *failed to save authorized_keys: writing failed*, instead of reporting that the key was uploaded but could not log in. **Deploy Key** in the repository dialog works the same way.
 
 ### Overview
 

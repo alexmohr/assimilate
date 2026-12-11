@@ -12,7 +12,7 @@ use russh::{
     keys::{PrivateKey, PublicKey, PublicKeyOrCertificate, key::PrivateKeyWithHashAlg},
 };
 use russh_sftp::{
-    client::SftpSession,
+    client::{SftpSession, fs::File},
     protocol::{FileAttributes, OpenFlags},
 };
 use serde::{Deserialize, Serialize};
@@ -925,14 +925,40 @@ async fn deploy_key_sftp(
         format!("{}\n{public_key}\n", existing.trim_end())
     };
 
-    sftp.create(".ssh/authorized_keys")
+    let file = sftp
+        .create(".ssh/authorized_keys")
         .await
-        .map_err(|e| SshError::Sftp(format!("failed to write authorized_keys: {e}")))?
-        .write_all(new_content.as_bytes())
+        .map_err(|e| SshError::Sftp(format!("failed to open authorized_keys: {e}")))?;
+    write_and_close(file, new_content.as_bytes())
         .await
-        .map_err(|e| SshError::Sftp(format!("failed to write authorized_keys: {e}")))?;
+        .map_err(|e| SshError::Sftp(format!("failed to save authorized_keys: {e}")))
+}
 
-    Ok(())
+/// Why [`write_and_close`] could not save a file. Carries the host's answer,
+/// never the bytes that were written.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum FileWriteError {
+    /// The host refused or did not confirm a write, or could not sync the
+    /// file to disk.
+    #[error("writing failed: {0}")]
+    Write(std::io::Error),
+    /// The host could not close the file.
+    #[error("closing failed: {0}")]
+    Close(std::io::Error),
+}
+
+/// Writes `bytes` to `file` and closes it, waiting for the host to confirm
+/// each step.
+///
+/// `write_all` only sends the writes: the host answers them later, so a write
+/// it refuses is not seen until the file is flushed. Flushing waits for every
+/// answer and, where the host offers it, syncs the file to disk; closing then
+/// confirms the host kept it. A file that is merely dropped is closed without
+/// waiting for any of that, and a failed write is lost.
+pub(crate) async fn write_and_close(mut file: File, bytes: &[u8]) -> Result<(), FileWriteError> {
+    file.write_all(bytes).await.map_err(FileWriteError::Write)?;
+    file.flush().await.map_err(FileWriteError::Write)?;
+    file.shutdown().await.map_err(FileWriteError::Close)
 }
 
 async fn deploy_key_shell(
@@ -1309,7 +1335,7 @@ async fn upload_private(
 ) -> Result<String, SshError> {
     let path = format!("/tmp/assimilate-{}-{}", upload.name(), uuid::Uuid::new_v4());
     let failed = |e| SshError::Sftp(format!("failed to upload the {}: {e}", upload.name()));
-    let mut file = sftp
+    let file = sftp
         .open_with_flags_and_attributes(
             path.clone(),
             OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
@@ -1320,10 +1346,9 @@ async fn upload_private(
         )
         .await
         .map_err(|e| failed(e.to_string()))?;
-    file.write_all(content)
+    write_and_close(file, content)
         .await
         .map_err(|e| failed(e.to_string()))?;
-    file.shutdown().await.map_err(|e| failed(e.to_string()))?;
     Ok(path)
 }
 

@@ -133,6 +133,26 @@ where
         let hostname = self.hostname;
         loop {
             tokio::select! {
+                // Polled in order, not at random: an ending signal wins over
+                // traffic, and a message already queued for the agent goes
+                // out before the agent's next frame is read.
+                biased;
+                () = self.signals.revoked.cancelled() => {
+                    tracing::info!(hostname = %hostname, "agent token revoked, closing connection");
+                    send_close(self.ws_sink, REVOKED_REASON).await;
+                    return Step::End(SessionEnd::Revoked);
+                }
+                () = self.signals.shutdown.cancelled() => {
+                    tracing::debug!(hostname = %hostname, "shutdown, closing agent connection");
+                    return Step::End(SessionEnd::Shutdown);
+                }
+                () = self.signals.stalled.cancelled() => {
+                    tracing::warn!(
+                        hostname = %hostname,
+                        "agent stopped taking messages, closing its connection"
+                    );
+                    return Step::End(SessionEnd::Stalled);
+                }
                 msg = self.outbound.recv() => {
                     let Some(msg) = msg else { return Step::End(SessionEnd::Closed) };
                     let Ok(json) = serde_json::to_string(&msg) else { continue };
@@ -169,22 +189,6 @@ where
                         "agent did not answer its pings, closing its connection"
                     );
                     return Step::End(SessionEnd::Silent);
-                }
-                () = self.signals.stalled.cancelled() => {
-                    tracing::warn!(
-                        hostname = %hostname,
-                        "agent stopped taking messages, closing its connection"
-                    );
-                    return Step::End(SessionEnd::Stalled);
-                }
-                () = self.signals.shutdown.cancelled() => {
-                    tracing::debug!(hostname = %hostname, "shutdown, closing agent connection");
-                    return Step::End(SessionEnd::Shutdown);
-                }
-                () = self.signals.revoked.cancelled() => {
-                    tracing::info!(hostname = %hostname, "agent token revoked, closing connection");
-                    send_close(self.ws_sink, REVOKED_REASON).await;
-                    return Step::End(SessionEnd::Revoked);
                 }
             }
         }

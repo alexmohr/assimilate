@@ -1500,7 +1500,7 @@ async fn skip_cancelled_target(
     power: TargetPowerState<'_>,
     target: &DueScheduleRow,
     marked_triggered: &mut bool,
-    triggered_tx: &mut Option<tokio::sync::oneshot::Sender<()>>,
+    triggered_tx: &mut Option<FirstAttempt>,
 ) -> TargetControl {
     tracing::info!(
         hostname = %target.hostname,

@@ -6511,6 +6511,63 @@ async fn abandoning_an_attempt_keeps_the_original_error_when_dropping_fails(pool
     assert!(matches!(err, server::error::ApiError::Internal(msg) if msg == "decrypt failed"));
 }
 
+/// A right password whose success cannot be recorded must not be left
+/// behind as a failure either: its reserved attempt is dropped and the
+/// caller gets the error.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_login_success_that_cannot_be_recorded_leaves_no_failure_behind(pool: PgPool) {
+    db::insert_user(&pool, "unrecordable-user", "hash")
+        .await
+        .unwrap();
+    let attempt = try_admit_login(&pool, "unrecordable-user", "192.0.2.23")
+        .await
+        .expect("attempt should be admitted");
+    // Clearing the lockout writes this column, so recording the success fails.
+    sqlx::query!("ALTER TABLE users RENAME COLUMN lockout_escalation_level TO hidden_level")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let result = db::record_login_success(&pool, attempt).await;
+
+    assert!(
+        matches!(result, Err(server::error::ApiError::Database(_))),
+        "the failed write must reach the caller: {result:?}"
+    );
+    assert_eq!(
+        db::count_failed_login_attempts(&pool, "unrecordable-user", "192.0.2.23", 15)
+            .await
+            .unwrap(),
+        0,
+        "a right password must not be counted as a failure"
+    );
+}
+
+/// Dropping an attempt never erases one already recorded as a success.
+#[sqlx::test(migrations = "./migrations")]
+async fn discarding_a_successful_attempt_keeps_it(pool: PgPool) {
+    db::insert_user(&pool, "kept-success-user", "hash")
+        .await
+        .unwrap();
+    let attempt = try_admit_login(&pool, "kept-success-user", "192.0.2.24")
+        .await
+        .expect("attempt should be admitted");
+    db::record_login_success(&pool, attempt.clone())
+        .await
+        .unwrap();
+
+    db::discard_login_attempt(&pool, attempt).await.unwrap();
+
+    let next = try_admit_login(&pool, "kept-success-user", "192.0.2.24")
+        .await
+        .expect("attempt should be admitted");
+    assert_eq!(
+        next.source,
+        db::LoginSource::KnownGood,
+        "the recorded success must still mark the address as known-good"
+    );
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn api_token_crud(pool: PgPool) {
     let user = db::insert_user(&pool, "tokenuser", "hash").await.unwrap();

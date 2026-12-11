@@ -340,8 +340,9 @@ pub async fn login(
         // trail as "successful") before the caller has proven they also
         // hold the TOTP secret. `totp_verify_login` (totp.rs) records the
         // real success once the TOTP code is verified, so the reserved
-        // attempt is dropped rather than left behind as a failure.
-        db::discard_login_attempt(&state.pool, attempt).await?;
+        // attempt is dropped rather than left behind as a failure. Dropping
+        // it is best effort: a right password must not turn into an error.
+        db::release_login_attempt(&state.pool, attempt).await;
         let temp_token = Uuid::new_v4().to_string();
         let temp_hashed = hash_token(&temp_token);
         let temp_expires = Timestamp::now()
@@ -1173,6 +1174,42 @@ mod tests {
                 0,
                 "no reserved attempt may be left behind as a failure"
             );
+        }
+
+        #[ignore = "requires DATABASE_URL"]
+        #[sqlx::test(migrations = "./migrations")]
+        async fn a_right_password_goes_on_to_totp_when_its_attempt_cannot_be_dropped(pool: PgPool) {
+            let hash = helpers::hash_password("owner-password".to_owned())
+                .await
+                .unwrap();
+            let user = db::insert_user(&pool, "lockout-owner", &hash)
+                .await
+                .unwrap();
+            db::set_user_totp_secret(&pool, user.id, b"secret", &[])
+                .await
+                .unwrap();
+            db::enable_user_totp(&pool, user.id, 0).await.unwrap();
+            // Every delete from the table now fails, so the reserved attempt
+            // of the right password below cannot be dropped.
+            sqlx::query!(
+                "CREATE RULE refuse_delete AS ON DELETE TO login_attempts DO INSTEAD SELECT 1 / 0"
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            login_from(&pool, OWNER_ADDRESS, "owner-password")
+                .await
+                .expect("a right password must not fail because its attempt was kept");
+
+            let pending = sqlx::query_scalar!(
+                "SELECT COUNT(*) AS \"count!\" FROM sessions WHERE user_id = $1 AND pending_totp",
+                user.id,
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(pending, 1, "the login must go on to its second factor");
         }
     }
 }

@@ -527,6 +527,37 @@ mod tests {
 
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
+    async fn an_accepted_key_is_pinned_for_the_servers_own_connections_too(pool: sqlx::PgPool) {
+        let host = "accept-pin.example";
+        let repo = add_repo_for_provider(&pool, "pinned", host, 2201, None)
+            .await
+            .unwrap();
+        let state = crate::test_support::build_test_state(pool.clone(), b"repo-host-accept-key");
+        let key = crate::ssh::host_keys::tests::key_line();
+        let scanned = format!(" {key} root@nas\n");
+
+        let Json(accepted) = accept_repo_host_key(
+            State(state),
+            admin(),
+            Path(repo.repo_host_id),
+            ApiJson(AcceptRepoHostKeyRequest {
+                ssh_host_key: scanned.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+
+        // The repository host keeps the line as given; the pin drops its comment.
+        assert_eq!(accepted.ssh_host_key, scanned.trim());
+        assert_eq!(crate::ssh::host_keys::pinned(host, 2201), Some(key.clone()));
+        assert_eq!(
+            db::ssh_host_keys::get_pin(&pool, host, 2201).await.unwrap(),
+            Some(key)
+        );
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
     async fn a_new_host_takes_the_requested_provider_and_refuses_another_later(pool: sqlx::PgPool) {
         let host = "u1.your-storagebox.de";
         add_repo_for_provider(&pool, "first", host, 23, Some(HostProvider::Hetzner))

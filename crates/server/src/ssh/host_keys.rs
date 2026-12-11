@@ -259,16 +259,16 @@ pub(crate) mod tests {
 
     #[test]
     fn a_host_that_is_not_pinned_or_changed_is_refused_with_its_key() {
-        let SshError::HostKey(unpinned) = refusal_of(scan_with(None)) else {
-            panic!("an unpinned host is refused with its key");
-        };
+        let unpinned = refusal_of(scan_with(None))
+            .unless_refused(drop)
+            .expect_err("an unpinned host is refused with its key");
         let message = refusal_message(&unpinned);
         assert!(message.contains("nas.lan:22 is not pinned"), "{message}");
         assert!(message.contains("SHA256:now"), "{message}");
 
-        let SshError::HostKey(changed) = refusal_of(scan_with(Some("SHA256:before"))) else {
-            panic!("a changed key is refused with the new key");
-        };
+        let changed = refusal_of(scan_with(Some("SHA256:before")))
+            .unless_refused(drop)
+            .expect_err("a changed key is refused with the new key");
         let message = refusal_message(&changed);
         assert!(message.contains("changed"), "{message}");
         assert!(message.contains("SHA256:before"), "{message}");
@@ -283,6 +283,15 @@ pub(crate) mod tests {
     async fn closed_port() -> u16 {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         listener.local_addr().unwrap().port()
+    }
+
+    /// The key `open_session` refuses the test host on `port` for, if it does.
+    async fn refused_at(port: u16) -> Option<Box<SshHostKeyScan>> {
+        super::super::open_session("127.0.0.1", port, None)
+            .await
+            .err()?
+            .unless_refused(drop)
+            .err()
     }
 
     #[tokio::test]
@@ -313,11 +322,9 @@ pub(crate) mod tests {
         let server = crate::test_support::spawn_test_ssh_server().await;
         forget("127.0.0.1", server.port);
 
-        let Err(SshError::HostKey(refused)) =
-            super::super::open_session("127.0.0.1", server.port, None).await
-        else {
-            panic!("an unpinned host is refused");
-        };
+        let refused = refused_at(server.port)
+            .await
+            .expect("an unpinned host is refused");
         assert_eq!(refused.standing(), HostKeyStanding::Unpinned);
         assert_eq!(refused.ssh_port, server.port);
         server.shutdown().await;
@@ -329,11 +336,9 @@ pub(crate) mod tests {
         let other = key_line();
         remember("127.0.0.1", server.port, &other);
 
-        let Err(SshError::HostKey(refused)) =
-            super::super::open_session("127.0.0.1", server.port, None).await
-        else {
-            panic!("a changed key is refused");
-        };
+        let refused = refused_at(server.port)
+            .await
+            .expect("a changed key is refused");
         assert_eq!(refused.standing(), HostKeyStanding::Changed);
         assert_eq!(refused.pinned_fingerprint, fingerprint_of(&other));
         server.shutdown().await;
@@ -348,6 +353,17 @@ pub(crate) mod tests {
                 .is_ok()
         );
         server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_pinned_host_that_does_not_answer_is_a_connection_error_not_a_refusal() {
+        let port = closed_port().await;
+        remember("127.0.0.1", port, &key_line());
+
+        let result = super::super::open_session("127.0.0.1", port, None).await;
+        forget("127.0.0.1", port);
+        let expected = format!("127.0.0.1:{port}: ");
+        assert!(matches!(result, Err(SshError::Connection(m)) if m.starts_with(&expected)));
     }
 
     #[tokio::test]
@@ -376,15 +392,12 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_host_that_never_presents_a_key_does_not_hold_the_request() {
+        // Bound but never accepting: the connection is made, as the system
+        // queues it, but nothing ever answers on it.
         let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = silent.local_addr().unwrap().port();
-        let _held = tokio::spawn(async move {
-            let mut open = Vec::new();
-            while let Ok((stream, _)) = silent.accept().await {
-                open.push(stream);
-            }
-        });
         check_pinned("127.0.0.1", port).await.unwrap();
+        drop(silent);
     }
 
     #[tokio::test]

@@ -269,6 +269,68 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn deploying_to_a_host_whose_key_is_not_pinned_is_refused_before_the_password_is_sent() {
+        let host = Fixture::start(HostOptions {
+            server_key_authorized: false,
+            ..HostOptions::default()
+        })
+        .await;
+        crate::ssh::host_keys::forget("127.0.0.1", host.port);
+
+        let result = host
+            .scoped(deploy_key(
+                as_admin(),
+                ApiJson(admin_key_request("127.0.0.1", "borg", host.port, "s3cret")),
+            ))
+            .await;
+
+        assert!(matches!(
+            result,
+            Err(ApiError::HostKeyRefused(scan))
+                if scan.ssh_port == host.port && scan.pinned_fingerprint.is_none()
+        ));
+        assert_eq!(host.authorized_keys(), "");
+    }
+
+    fn mkdir_request(port: u16, path: &str) -> MkdirRequest {
+        MkdirRequest {
+            ssh_host: "127.0.0.1".to_owned(),
+            ssh_user: "borg".to_owned(),
+            ssh_port: Some(port),
+            path: path.to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_folder_is_made_once_and_making_it_again_is_reported() {
+        let host = Fixture::start(HostOptions::default()).await;
+        let make = || {
+            host.scoped(mkdir(
+                as_admin(),
+                ApiJson(mkdir_request(host.port, "/srv/borg/new")),
+            ))
+        };
+
+        let Json(made) = make().await.unwrap();
+        assert!(made.success);
+        assert_eq!(made.path, "/srv/borg/new");
+        assert_eq!(made.error, None);
+
+        let Json(again) = make().await.unwrap();
+        assert!(!again.success);
+        assert_eq!(again.path, "/srv/borg/new");
+        let error = again.error.expect("the second attempt says why it failed");
+        assert!(error.contains("failed to create directory"), "{error}");
+
+        // Nothing is made on a host whose key is not pinned.
+        crate::ssh::host_keys::forget("127.0.0.1", host.port);
+        let refused = make().await;
+        assert!(
+            matches!(refused, Err(ApiError::HostKeyRefused(scan)) if scan.ssh_port == host.port)
+        );
+    }
+
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn testing_an_unreachable_host_reports_it_without_registering_it(pool: sqlx::PgPool) {

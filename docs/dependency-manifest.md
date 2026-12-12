@@ -29,6 +29,13 @@ Install: `pip install -r docs/requirements.txt` (venv only, not a cargo/npm depe
 |---------|---------|---------|---------------|
 | @playwright/test | ^1.43 | Apache-2.0 | Automated screenshot capture of all UI pages for embedding in docs |
 | tsx | ^4 | MIT | Execute TypeScript files directly (used by seed-data.ts script) |
+
+## Node.js (frontend/package.json dependency)
+
+Shipped to the browser, so a runtime dependency: CI's production `npm audit` gate covers it.
+
+| Package | Version | License | Justification |
+|---------|---------|---------|---------------|
 | rapidoc | 15.0.0 (exact) | MIT | The API reference viewer at /api/docs, bundled into the frontend build so the page loads nothing from another host |
 
 ## What Each Replaces

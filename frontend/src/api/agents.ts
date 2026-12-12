@@ -52,25 +52,12 @@ export interface UpdateAgentProcessRequest {
 
 export type MergeAgentResult = MergeAgentResponse
 
-export interface ServiceUnitPreviewRequest {
-  ssh_host: string
-  ssh_user: string
-  ssh_port: number
-  ssh_password?: string
-}
-
-export interface ServiceUnitPreviewResponse {
-  content: string | null
-}
-
 export interface DeployAgentRequest {
   ssh_host: string
   ssh_user: string
   ssh_port: number
   ssh_password?: string
   server_url: string
-  install_path?: string
-  systemd_service_content?: string
   force?: boolean
 }
 
@@ -266,17 +253,6 @@ export async function mergeAgent(
     `/agents/${targetHostname}/merge-from/${sourceAgentId}`,
     body,
     { params: domainParams(targetDomain) },
-  )
-  return response.data
-}
-
-export async function previewAgentServiceUnit(
-  hostname: string,
-  data: ServiceUnitPreviewRequest,
-): Promise<ServiceUnitPreviewResponse> {
-  const response = await apiClient.post<ServiceUnitPreviewResponse>(
-    `/agents/${hostname}/service-unit`,
-    data,
   )
   return response.data
 }

@@ -212,7 +212,7 @@ test.describe('Hosts management', () => {
     await expect(page.getByText('web-server-01', { exact: true })).not.toBeVisible()
   })
 
-  test('deploy dialog opens and shows Load from remote button', async ({ page }) => {
+  test('deploy dialog opens without the custom unit controls', async ({ page }) => {
     await loginAsAdmin(page)
     await page.goto('/agents')
     await page.waitForLoadState('networkidle')
@@ -235,10 +235,10 @@ test.describe('Hosts management', () => {
 
     await expect(page.getByRole('heading', { name: /Deploy|Upgrade/ }).first()).toBeVisible()
 
-    // The "Load from remote" button must be present - this was added in issue #124.
-    const loadBtn = page.getByRole('button', { name: 'Load from remote' })
-    await expect(loadBtn).toBeVisible()
-    await expect(loadBtn).not.toBeDisabled()
+    // The server reads and keeps the host's own unit file, so the dialog asks
+    // only where to connect: it no longer loads or edits a unit itself.
+    await expect(page.getByPlaceholder('e.g. 192.168.1.10')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Load from remote' })).toHaveCount(0)
   })
 
   test('agent row shows a Failed chip that opens the failed runs in the Activity log', async ({

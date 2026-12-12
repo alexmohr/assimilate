@@ -108,11 +108,6 @@ test.describe('Agent detail', () => {
   test('redeploy agent forces a deploy from the overflow menu', async ({ page }) => {
     await openAgent(page)
 
-    await page.route(
-      (url) => url.pathname === '/api/agents/web-server-01/service-unit',
-      async (route) =>
-        route.fulfill({ status: 200, contentType: 'application/json', body: '{"content":null}' }),
-    )
     // The deploy runs on the server: the request starts it, and the dialog
     // reads its status until it has finished.
     const steps = ['connect', 'upload', 'install', 'restart', 'reconnect'].map((step) => ({

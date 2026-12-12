@@ -108,25 +108,6 @@ describe('AgentDeployDialog', () => {
     expect(sshUserInput?.value).toBe('root')
   })
 
-  // `systemctl show` gives every user on the host a unit's environment, so the
-  // default unit loads the token from a root-only file instead of holding it.
-  it('loads the agent token from the token file in the default unit', async () => {
-    mountDialog({ hostname: 'web-server-01', agentVersion: '1.0.0' })
-    await flushPromises()
-    const unit = document.querySelector<HTMLTextAreaElement>('textarea')?.value
-    expect(unit).toContain('EnvironmentFile=/etc/assimilate-agent.env')
-    expect(unit).not.toContain('BORG_AGENT_TOKEN')
-  })
-
-  // The server sets the hostname the agent logs in under; the default unit
-  // shows that it will.
-  it('shows the registered hostname is set in the default unit', async () => {
-    mountDialog({ hostname: 'web-server-01', agentVersion: '1.0.0' })
-    await flushPromises()
-    const unit = document.querySelector<HTMLTextAreaElement>('textarea')?.value
-    expect(unit).toContain('Environment=BORG_HOSTNAME=<will be set automatically>')
-  })
-
   it('prefills SSH user from the lastSshUser prop', async () => {
     mountDialog({
       hostname: 'web-server-01',
@@ -136,70 +117,6 @@ describe('AgentDeployDialog', () => {
     await flushPromises()
     const sshUserInput = document.querySelector<HTMLInputElement>('input[placeholder="root"]')
     expect(sshUserInput?.value).toBe('deploy-user')
-  })
-
-  it('automatically loads the existing service unit from the remote host on mount', async () => {
-    postMock.mockResolvedValue({
-      data: { content: '[Service]\nEnvironment=BORG_AGENT_TOKEN=[REDACTED]\n' },
-    })
-    mountDialog({ hostname: 'web-server-01', agentVersion: '1.0.0' })
-    await flushPromises()
-    expect(postMock).toHaveBeenCalledWith(
-      '/agents/web-server-01/service-unit',
-      expect.objectContaining({ ssh_host: 'web-server-01' }),
-    )
-    const textarea = document.querySelector<HTMLTextAreaElement>('textarea')
-    expect(textarea?.value).toContain('Environment=BORG_AGENT_TOKEN=[REDACTED]')
-  })
-
-  it('does not surface an error banner when the automatic load finds no remote unit', async () => {
-    postMock.mockResolvedValue({ data: { content: null } })
-    mountDialog({ hostname: 'web-server-01', agentVersion: '1.0.0' })
-    await flushPromises()
-    expect(document.querySelector('.field-hint-error')).toBeNull()
-  })
-
-  it('does not surface an error banner when the automatic load fails to connect', async () => {
-    postMock.mockRejectedValue(new Error('connection refused'))
-    mountDialog({ hostname: 'web-server-01', agentVersion: '1.0.0' })
-    await flushPromises()
-    expect(document.querySelector('.field-hint-error')).toBeNull()
-  })
-
-  it('shows an error banner when a manual "Load from remote" click finds no unit', async () => {
-    postMock.mockResolvedValue({ data: { content: null } })
-    mountDialog({ hostname: 'web-server-01', agentVersion: '1.0.0' })
-    await flushPromises()
-    const loadBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
-      b.textContent?.includes('Load from remote'),
-    )
-    loadBtn?.click()
-    await flushPromises()
-    expect(document.querySelector('.field-hint-error')?.textContent).toContain(
-      'No existing service unit found',
-    )
-  })
-
-  it('does not clobber in-progress edits with the result of the automatic load', async () => {
-    let resolvePost: (value: { data: { content: string | null } }) => void = () => {}
-    postMock.mockReturnValue(
-      new Promise((resolve) => {
-        resolvePost = resolve
-      }),
-    )
-    mountDialog({ hostname: 'web-server-01', agentVersion: '1.0.0' })
-    await flushPromises()
-
-    const textarea = document.querySelector<HTMLTextAreaElement>('textarea')
-    expect(textarea).not.toBeNull()
-    textarea!.value = 'user in-progress edit'
-    textarea!.dispatchEvent(new Event('input'))
-    await flushPromises()
-
-    resolvePost({ data: { content: '[Service]\nEnvironment=BORG_AGENT_TOKEN=[REDACTED]\n' } })
-    await flushPromises()
-
-    expect(textarea?.value).toBe('user in-progress edit')
   })
 
   describe('version summary', () => {
@@ -229,59 +146,6 @@ describe('AgentDeployDialog', () => {
     it('shows no version hero for a first-time deploy', () => {
       mountDialog({ hostname: 'web-server-01', agentVersion: null })
       expect(document.querySelector('.upgrade-hero')).toBeNull()
-    })
-  })
-
-  describe('service unit disclosure', () => {
-    function isOpen(): boolean {
-      const body = document.querySelector<HTMLElement>('.disclosure-body')
-      return body !== null && body.style.display !== 'none'
-    }
-
-    function toggle(): void {
-      document.querySelector<HTMLButtonElement>('.disclosure-head')?.click()
-    }
-
-    it('starts collapsed on an upgrade, where a working unit already exists', async () => {
-      mountDialog({ hostname: 'web-server-01', agentVersion: '1.0.0' })
-      await flushPromises()
-      expect(isOpen()).toBe(false)
-    })
-
-    // A first-time deploy has no established unit yet, so loading or editing
-    // one is part of setting the host up rather than a detail to scroll past.
-    it('starts open on a first-time deploy', async () => {
-      mountDialog({ hostname: 'web-server-01', agentVersion: null })
-      await flushPromises()
-      expect(isOpen()).toBe(true)
-    })
-
-    it('opens and closes on click', async () => {
-      mountDialog({ hostname: 'web-server-01', agentVersion: '1.0.0' })
-      await flushPromises()
-
-      toggle()
-      await flushPromises()
-      expect(isOpen()).toBe(true)
-
-      toggle()
-      await flushPromises()
-      expect(isOpen()).toBe(false)
-    })
-
-    it('badges the unit Default until its content diverges from the generated default', async () => {
-      mountDialog({ hostname: 'web-server-01', agentVersion: '1.0.0' })
-      await flushPromises()
-      const badge = (): string | undefined =>
-        document.querySelector('.disclosure-head .badge')?.textContent?.trim()
-      expect(badge()).toBe('Default')
-
-      const textarea = document.querySelector<HTMLTextAreaElement>('textarea')!
-      textarea.value = '# a hand-edited unit'
-      textarea.dispatchEvent(new Event('input'))
-      await flushPromises()
-
-      expect(badge()).toBe('Customized')
     })
   })
 
@@ -371,7 +235,6 @@ describe('AgentDeployDialog', () => {
       await setField('SSH port', '2222')
       await setField('SSH password', 'hunter2')
       await setField('Server URL', 'https://assimilate.example.com')
-      await setField('Install path', '/opt/assimilate')
 
       await submit()
 
@@ -383,7 +246,6 @@ describe('AgentDeployDialog', () => {
           ssh_port: 2222,
           ssh_password: 'hunter2',
           server_url: 'https://assimilate.example.com',
-          install_path: '/opt/assimilate',
         }),
         { params: {} },
       )
@@ -401,13 +263,31 @@ describe('AgentDeployDialog', () => {
 
       await setField('SSH host', '10.0.0.5')
       await setField('Server URL', 'https://assimilate.example.com')
-      await setField('Install path', '')
 
       await submit()
 
       const body = post.mock.calls[0][1] as Record<string, unknown>
       expect(body.ssh_password).toBeUndefined()
-      expect(body.install_path).toBeUndefined()
+    })
+
+    // The host's own unit and binary path are the server's to read: the
+    // request never carries a unit or an install path.
+    it('sends no service unit or install path, and says the host keeps its own unit', async () => {
+      const post = postMock
+      post.mockResolvedValue({ data: deployStatus({ state: 'succeeded', skipped: true }) })
+
+      mountDialog({ hostname: 'web-server-01', agentVersion: '1.0.0' })
+      await flushPromises()
+      expect(document.querySelector('textarea')).toBeNull()
+      expect(document.querySelector('.deploy-unit-note')?.textContent).toContain('keeps its unit')
+      post.mockClear()
+
+      await setField('Server URL', 'https://assimilate.example.com')
+      await submit()
+
+      const body = post.mock.calls[0][1] as Record<string, unknown>
+      expect(body).not.toHaveProperty('install_path')
+      expect(body).not.toHaveProperty('systemd_service_content')
     })
 
     describe('a deploy that runs on the server', () => {

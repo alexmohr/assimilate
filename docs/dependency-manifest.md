@@ -33,7 +33,7 @@ Install: `pip install -r docs/requirements.txt` (venv only, not a cargo/npm depe
 
 ## What Each Replaces
 
-All dependencies listed above are NEW additions with no existing equivalent in the project.
+All dependencies listed above are NEW additions with no existing equivalent in the project, except `rapidoc`, which replaces `utoipa-scalar` as the API reference viewer. Scalar's page loaded its script from a CDN; RapiDoc is bundled and served by the server itself.
 
 <!--
 SPDX-License-Identifier: Apache-2.0

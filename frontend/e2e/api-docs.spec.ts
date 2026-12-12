@@ -13,11 +13,12 @@ test('the API reference renders from this origin alone, under the strict CSP', a
   await loginAsAdmin(page)
   const origin = new URL(page.url()).origin
 
-  // A page of its own, so nothing the app logged before counts against it.
+  // A page of its own, listened to on its own: the dashboard tab keeps
+  // polling in the same context, and its requests must not count here.
   const docs = await page.context().newPage()
   const requests: string[] = []
   const errors: string[] = []
-  docs.context().on('request', (request) => requests.push(request.url()))
+  docs.on('request', (request) => requests.push(request.url()))
   docs.on('console', (message) => {
     if (message.type() === 'error') errors.push(message.text())
   })

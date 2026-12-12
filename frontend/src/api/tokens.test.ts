@@ -58,6 +58,26 @@ describe('tokens api', () => {
     })
   })
 
+  it('sends a restricted token its permissions and expiry, and no other token any', async () => {
+    vi.mocked(apiClient.post).mockResolvedValue({ data: { plaintext: 'p' } })
+    const permissions = {
+      role_permissions: [],
+      repo_permissions: ['view' as const],
+      repo_ids: [3],
+    }
+
+    await createToken('ci', 'restricted', '2027-01-01T00:00:00.000Z', permissions)
+    expect(apiClient.post).toHaveBeenLastCalledWith('/tokens', {
+      name: 'ci',
+      scope: 'restricted',
+      expires_at: '2027-01-01T00:00:00.000Z',
+      permissions,
+    })
+
+    await createToken('ci', 'full', null, permissions)
+    expect(apiClient.post).toHaveBeenLastCalledWith('/tokens', { name: 'ci' })
+  })
+
   // Never expiring is the default, and the server reads a missing field as
   // that, so no expiry is sent rather than an explicit null.
   it('sends no expiry for a token that never expires', async () => {

@@ -35,7 +35,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::auth::AuthUser;
+use super::{
+    auth::AuthUser,
+    principal::{self, Principal},
+};
 use crate::{
     db::{self, dependency_hosts::DependencyLink},
     error::ApiError,
@@ -90,42 +93,45 @@ impl ReadScope {
     }
 }
 
-/// The repositories `user_id` may read.
+/// The repositories `principal` may read.
 ///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if a query fails.
-pub async fn readable_repos(pool: &sqlx::PgPool, user_id: i64) -> Result<ReadScope, ApiError> {
-    repos_with(pool, user_id, RepoAccess::View).await
+pub async fn readable_repos(
+    pool: &sqlx::PgPool,
+    principal: Principal<'_>,
+) -> Result<ReadScope, ApiError> {
+    repos_with(pool, principal, RepoAccess::View).await
 }
 
-/// The repositories `access` opens to `user_id`.
+/// The repositories `access` opens to `principal`.
 ///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if a query fails.
 pub async fn repos_with(
     pool: &sqlx::PgPool,
-    user_id: i64,
+    principal: Principal<'_>,
     access: RepoAccess,
 ) -> Result<ReadScope, ApiError> {
-    let effective = db::get_effective_permissions(pool, user_id).await?;
+    let effective = principal::effective_permissions(pool, principal).await?;
     if effective.can_delete_repo || effective.can_view_all_repos {
         return Ok(ReadScope::All);
     }
     Ok(ReadScope::Only(
-        grants(pool, user_id, access).await?.into_iter().collect(),
+        grants(pool, principal, access).await?.into_iter().collect(),
     ))
 }
 
-/// The repositories `user_id`'s own grants or their groups' grants open to
+/// The repositories `principal`'s own grants or their groups' grants open to
 /// them under `access`.
 async fn grants(
     pool: &sqlx::PgPool,
-    user_id: i64,
+    principal: Principal<'_>,
     access: RepoAccess,
 ) -> Result<Vec<i64>, ApiError> {
-    Ok(db::list_effective_repo_permissions_for_user(pool, user_id)
+    Ok(principal::effective_repo_permissions(pool, principal)
         .await?
         .into_iter()
         .filter(|grant| access.granted_by(grant))
@@ -133,17 +139,20 @@ async fn grants(
         .collect())
 }
 
-/// The agents `user_id` may see. Only an admin sees a hidden agent: hiding an
+/// The agents `principal` may see. Only an admin sees a hidden agent: hiding an
 /// agent takes it out of every other user's view, View All Agents included.
 ///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if a query fails.
-pub async fn visible_agents(pool: &sqlx::PgPool, user_id: i64) -> Result<ReadScope, ApiError> {
-    agents_with(pool, user_id, RepoAccess::View).await
+pub async fn visible_agents(
+    pool: &sqlx::PgPool,
+    principal: Principal<'_>,
+) -> Result<ReadScope, ApiError> {
+    agents_with(pool, principal, RepoAccess::View).await
 }
 
-/// The agents `user_id` sees, with the repositories `access` opens to them
+/// The agents `principal` sees, with the repositories `access` opens to them
 /// standing in for those they read. A hidden agent stays admin-only.
 ///
 /// # Errors
@@ -151,10 +160,10 @@ pub async fn visible_agents(pool: &sqlx::PgPool, user_id: i64) -> Result<ReadSco
 /// Returns [`ApiError::Database`] if a query fails.
 pub async fn agents_with(
     pool: &sqlx::PgPool,
-    user_id: i64,
+    principal: Principal<'_>,
     access: RepoAccess,
 ) -> Result<ReadScope, ApiError> {
-    let effective = db::get_effective_permissions(pool, user_id).await?;
+    let effective = principal::effective_permissions(pool, principal).await?;
     if effective.can_delete_repo {
         return Ok(ReadScope::All);
     }
@@ -169,7 +178,7 @@ pub async fn agents_with(
     }
     // Whoever reads every repository also sees every agent, so only the
     // user's own grants are left to decide.
-    let granted = grants(pool, user_id, access).await?;
+    let granted = grants(pool, principal, access).await?;
     Ok(ReadScope::Only(
         db::list_agent_ids_backing_up_to(pool, &granted)
             .await?
@@ -178,7 +187,7 @@ pub async fn agents_with(
     ))
 }
 
-/// The hostnames of the agents `user_id` may see, as a query bind: `None`
+/// The hostnames of the agents `principal` may see, as a query bind: `None`
 /// for every agent.
 ///
 /// # Errors
@@ -186,9 +195,9 @@ pub async fn agents_with(
 /// Returns [`ApiError::Database`] if a query fails.
 pub async fn visible_agent_hostnames(
     pool: &sqlx::PgPool,
-    user_id: i64,
+    principal: Principal<'_>,
 ) -> Result<Option<Vec<String>>, ApiError> {
-    let ReadScope::Only(ids) = visible_agents(pool, user_id).await? else {
+    let ReadScope::Only(ids) = visible_agents(pool, principal).await? else {
         return Ok(None);
     };
     Ok(Some(
@@ -201,23 +210,26 @@ pub async fn visible_agent_hostnames(
     ))
 }
 
-/// The schedules `user_id` may see: those that write into a repository they
+/// The schedules `principal` may see: those that write into a repository they
 /// may read, as their primary target or as one of their further copies.
 ///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if a query fails.
-pub async fn visible_schedules(pool: &sqlx::PgPool, user_id: i64) -> Result<ReadScope, ApiError> {
-    schedules_with(pool, user_id, RepoAccess::View).await
+pub async fn visible_schedules(
+    pool: &sqlx::PgPool,
+    principal: Principal<'_>,
+) -> Result<ReadScope, ApiError> {
+    schedules_with(pool, principal, RepoAccess::View).await
 }
 
-/// The schedules that write into a repository `access` opens to `user_id`.
+/// The schedules that write into a repository `access` opens to `principal`.
 async fn schedules_with(
     pool: &sqlx::PgPool,
-    user_id: i64,
+    principal: Principal<'_>,
     access: RepoAccess,
 ) -> Result<ReadScope, ApiError> {
-    let ReadScope::Only(repos) = repos_with(pool, user_id, access).await? else {
+    let ReadScope::Only(repos) = repos_with(pool, principal, access).await? else {
         return Ok(ReadScope::All);
     };
     let repos: Vec<i64> = repos.into_iter().collect();
@@ -240,7 +252,7 @@ pub async fn require_visible_schedule(
     auth: &AuthUser,
     schedule: &db::ScheduleRow,
 ) -> Result<(), ApiError> {
-    if visible_schedules(pool, auth.user_id)
+    if visible_schedules(pool, auth.principal())
         .await?
         .allows(schedule.id)
     {
@@ -264,7 +276,10 @@ pub async fn require_readable_repo(
     auth: &AuthUser,
     repo_id: i64,
 ) -> Result<(), ApiError> {
-    if readable_repos(pool, auth.user_id).await?.allows(repo_id) {
+    if readable_repos(pool, auth.principal())
+        .await?
+        .allows(repo_id)
+    {
         Ok(())
     } else {
         Err(ApiError::NotFound(format!("repo {repo_id} not found")))
@@ -282,7 +297,10 @@ pub async fn require_visible_agent(
     auth: &AuthUser,
     agent: &db::AgentRow,
 ) -> Result<(), ApiError> {
-    if visible_agents(pool, auth.user_id).await?.allows(agent.id) {
+    if visible_agents(pool, auth.principal())
+        .await?
+        .allows(agent.id)
+    {
         Ok(())
     } else {
         Err(ApiError::NotFound(format!(
@@ -311,20 +329,23 @@ pub async fn get_visible_agent(
     Ok(agent)
 }
 
-/// The repository hosts `user_id` may see named: an admin every one, anyone
+/// The repository hosts `principal` may see named: an admin every one, anyone
 /// else those holding a repository they may read.
 ///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if a query fails.
-pub async fn visible_repo_hosts(pool: &sqlx::PgPool, user_id: i64) -> Result<ReadScope, ApiError> {
-    if db::get_effective_permissions(pool, user_id)
+pub async fn visible_repo_hosts(
+    pool: &sqlx::PgPool,
+    principal: Principal<'_>,
+) -> Result<ReadScope, ApiError> {
+    if principal::effective_permissions(pool, principal)
         .await?
         .can_delete_repo
     {
         return Ok(ReadScope::All);
     }
-    let repos = readable_repos(pool, user_id).await?;
+    let repos = readable_repos(pool, principal).await?;
     Ok(ReadScope::Only(
         db::list_all_repos(pool)
             .await?
@@ -424,37 +445,37 @@ impl DependencyHostScope {
     }
 }
 
-/// The dependency hosts `user_id` may see.
+/// The dependency hosts `principal` may see.
 ///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if a query fails.
 pub async fn dependency_host_scope(
     pool: &sqlx::PgPool,
-    user_id: i64,
+    principal: Principal<'_>,
 ) -> Result<DependencyHostScope, ApiError> {
-    dependency_scope_with(pool, user_id, RepoAccess::View).await
+    dependency_scope_with(pool, principal, RepoAccess::View).await
 }
 
 /// The dependency hosts the schedules and agents [`schedules_with`] and
-/// [`agents_with`] give `user_id` under `access` need.
+/// [`agents_with`] give `principal` under `access` need.
 ///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if a query fails.
 pub async fn dependency_scope_with(
     pool: &sqlx::PgPool,
-    user_id: i64,
+    principal: Principal<'_>,
     access: RepoAccess,
 ) -> Result<DependencyHostScope, ApiError> {
-    if db::get_effective_permissions(pool, user_id)
+    if principal::effective_permissions(pool, principal)
         .await?
         .can_delete_repo
     {
         return Ok(DependencyHostScope::All);
     }
-    let schedules = schedules_with(pool, user_id, access).await?;
-    let agents = agents_with(pool, user_id, access).await?;
+    let schedules = schedules_with(pool, principal, access).await?;
+    let agents = agents_with(pool, principal, access).await?;
     Ok(DependencyHostScope::Only(VisibleDependencies::new(
         &db::dependency_hosts::list_all_dependency_links(pool).await?,
         &db::dependency_hosts::list_all_agent_default_dependencies(pool).await?,

@@ -214,4 +214,27 @@ describe('ApiTokenTable', () => {
       expect(cell.classes()).toContain('token-expiry--expired')
     })
   })
+
+  it('marks a restricted token and says what it holds', () => {
+    const wrapper = mount(ApiTokenTable, {
+      props: {
+        tokens: [
+          {
+            ...mockTokens[0],
+            scope: 'restricted' as const,
+            permissions: {
+              role_permissions: [],
+              repo_permissions: ['view' as const, 'backup' as const],
+              repo_ids: [4, 5],
+            },
+          },
+          { ...mockTokens[1], scope: 'full' as const, permissions: null },
+        ],
+      },
+    })
+    const rows = wrapper.findAll('tbody tr')
+    expect(rows[0].find('.badge').text()).toBe('Restricted')
+    expect(rows[0].text()).toContain('View, Backup on 2 repositories')
+    expect(rows[1].find('.badge').exists()).toBe(false)
+  })
 })

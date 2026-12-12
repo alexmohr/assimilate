@@ -8,7 +8,11 @@ use serde_json::Value;
 use ts_rs::TS;
 use utoipa::ToSchema;
 
-use crate::{hooks::HookCommand, time::Timestamp};
+use crate::{
+    audit::{RepoPermission, RolePermission},
+    hooks::HookCommand,
+    time::Timestamp,
+};
 
 fn default_keep_hourly() -> u32 {
     24
@@ -756,7 +760,8 @@ pub enum RunEventType {
 /// A full token acts as the user who created it on every API endpoint. A
 /// monitoring token can only read the Prometheus `/metrics` endpoint and is
 /// refused by every other one, so a scraper's credential can never be used to
-/// change anything.
+/// change anything. A restricted token acts as the user who created it, but
+/// only with the permissions it was given.
 #[derive(
     Debug,
     Clone,
@@ -780,6 +785,58 @@ pub enum ApiTokenScope {
     Full,
     /// Read-only: can scrape `/metrics` and nothing else.
     Monitoring,
+    /// Acts as the owning user, but only with the permissions in its
+    /// [`ApiTokenPermissions`] and only on the repositories they name.
+    Restricted,
+}
+
+/// What a restricted API token may do. The token never does more than the
+/// user who owns it: on every request it holds only what both the user and
+/// this grant allow.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[ts(export)]
+pub struct ApiTokenPermissions {
+    /// The role permissions the token keeps.
+    pub role_permissions: Vec<RolePermission>,
+    /// The repository permissions the token keeps.
+    pub repo_permissions: Vec<RepoPermission>,
+    /// The only repositories the token reaches, or `None` for every
+    /// repository its owner can reach.
+    #[ts(type = "Array<number> | null")]
+    #[serde(default)]
+    pub repo_ids: Option<Vec<i64>>,
+}
+
+impl ApiTokenPermissions {
+    /// Whether the token holds `permission`.
+    #[must_use]
+    pub fn has_role(&self, permission: RolePermission) -> bool {
+        self.role_permissions.contains(&permission)
+    }
+
+    /// Whether the token holds `permission` on repositories.
+    #[must_use]
+    pub fn has_repo(&self, permission: RepoPermission) -> bool {
+        self.repo_permissions.contains(&permission)
+    }
+
+    /// Whether the token may reach repository `repo_id` at all.
+    #[must_use]
+    pub fn reaches_repo(&self, repo_id: i64) -> bool {
+        self.repo_ids
+            .as_ref()
+            .is_none_or(|ids| ids.contains(&repo_id))
+    }
+
+    /// The role permissions that open every repository, every agent or the
+    /// admin endpoints, which no repository list could bound. A token limited
+    /// to some repositories may not hold them.
+    pub const SPANNING_ROLE_PERMISSIONS: [RolePermission; 4] = [
+        RolePermission::DeleteRepo,
+        RolePermission::ViewAllRepos,
+        RolePermission::ViewAllAgents,
+        RolePermission::UpgradeAgent,
+    ];
 }
 
 /// Action taken when a repo or server quota threshold (warn/critical) is breached.

@@ -73,7 +73,8 @@ impl From<InvalidQuotaLimits> for ApiError {
 /// Reading a quota's configuration is for those who read every repository: an
 /// admin and a holder of **View All Repos**.
 async fn require_operator_or_admin(state: &AppState, auth: &AuthUser) -> Result<(), ApiError> {
-    let effective = db::get_effective_permissions(&state.pool, auth.user_id).await?;
+    let effective =
+        crate::api::principal::effective_permissions(&state.pool, auth.principal()).await?;
     if effective.can_delete_repo || effective.can_view_all_repos {
         return Ok(());
     }

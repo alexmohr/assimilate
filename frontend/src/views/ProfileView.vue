@@ -24,6 +24,7 @@ import { extractError } from '../utils/error'
 import { Trash2, Monitor, Sun, Moon, MoonStar, Coffee, KeyRound } from '@lucide/vue'
 import ApiTokenTable from '../components/ApiTokenTable.vue'
 import TokenExpiryField from '../components/TokenExpiryField.vue'
+import TokenAccessField from '../components/TokenAccessField.vue'
 import BaseSpinner from '../components/BaseSpinner.vue'
 import EmptyState from '../components/EmptyState.vue'
 import type { SessionResponse, TotpSetupResponse } from '../types/generated'
@@ -67,6 +68,8 @@ const {
   loadError: tokensLoadError,
   showCreateModal,
   createName,
+  createScope,
+  createPermissions,
   createExpiry,
   createExpiryDate,
   createReady,
@@ -694,6 +697,12 @@ onMounted(async () => {
             @keydown.enter.prevent="submitCreateToken"
           />
         </div>
+        <TokenAccessField
+          v-model="createScope"
+          v-model:permissions="createPermissions"
+          id-prefix="profile-token"
+          :allow-monitoring="false"
+        />
         <TokenExpiryField
           v-model="createExpiry"
           v-model:date="createExpiryDate"

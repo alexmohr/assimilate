@@ -77,7 +77,7 @@ A login is recorded only once it completes, so an account with two-factor authen
 
 | Action | Resource | Details |
 |--------|----------|---------|
-| `create_api_token` | `api_token` | the token's `name` |
+| `create_api_token` | `api_token` | the token's `name`, and for a restricted token the `permissions` it was given (never the token itself) |
 | `delete_api_token` | `api_token` | the token's `name` and its `owner` |
 | `regenerate_agent_token` | `agent` | the agent's `hostname` and `domain` |
 | `create_enrollment_token` | `enrollment_token` | the `hostname` the token is restricted to, if any, and when it expires `expires_at`. Never the token |

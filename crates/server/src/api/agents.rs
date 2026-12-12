@@ -331,12 +331,13 @@ pub async fn list_agents(
     auth: AuthUser,
     Query(query): Query<ListAgentsQuery>,
 ) -> Result<Json<Vec<AgentResponse>>, ApiError> {
-    let effective = db::get_effective_permissions(&state.pool, auth.user_id).await?;
+    let effective =
+        crate::api::principal::effective_permissions(&state.pool, auth.principal()).await?;
     let is_admin = effective.can_delete_repo;
     let can_view_wake_secrets = effective.can_view_wake_secrets();
     let include_hidden = query.include_hidden && is_admin;
     let agents = db::list_agents(&state.pool, include_hidden).await?;
-    let visible = visible_agents(&state.pool, auth.user_id).await?;
+    let visible = visible_agents(&state.pool, auth.principal()).await?;
     let mut responses = Vec::with_capacity(agents.len());
     for a in agents {
         if !visible.allows(a.id) {
@@ -380,7 +381,8 @@ pub async fn get_agent(
 ) -> Result<Json<AgentResponse>, ApiError> {
     let agent = get_visible_agent(&state.pool, &auth, &hostname, query.domain.as_deref()).await?;
     let mut response = build_agent_response(&state, agent).await;
-    let effective = db::get_effective_permissions(&state.pool, auth.user_id).await?;
+    let effective =
+        crate::api::principal::effective_permissions(&state.pool, auth.principal()).await?;
     if !(effective.can_delete_repo || effective.can_view_all_repos) {
         redact_wake_secrets(&mut response);
     }

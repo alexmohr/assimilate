@@ -1722,8 +1722,11 @@ pub struct ApiTokenResponse {
     pub user_id: i64,
     /// Display name.
     pub name: String,
-    /// What the token may be used for: every endpoint, or only `/metrics`.
+    /// What the token may be used for: every endpoint, only `/metrics`, or
+    /// only what its `permissions` allow.
     pub scope: crate::types::ApiTokenScope,
+    /// What a restricted token may do; `None` for any other token.
+    pub permissions: Option<crate::types::ApiTokenPermissions>,
     /// Timestamp of when the last used occurred.
     pub last_used_at: Option<Timestamp>,
     /// When the token stops working; `None` for one that never expires.

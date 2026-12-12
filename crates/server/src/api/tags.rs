@@ -111,7 +111,8 @@ fn normalize_tag(tag: &str) -> Result<String, ApiError> {
 }
 
 async fn ensure_manage_tags(state: &AppState, auth: &AuthUser) -> Result<(), ApiError> {
-    let effective = db::get_effective_permissions(&state.pool, auth.user_id).await?;
+    let effective =
+        crate::api::principal::effective_permissions(&state.pool, auth.principal()).await?;
     if effective.can_delete_repo || effective.can_manage_tags {
         return Ok(());
     }

@@ -18,7 +18,10 @@ use std::collections::HashSet;
 use shared::protocol::ServerToUi;
 
 use crate::{
-    api::read_scope::{readable_repos, visible_agents},
+    api::{
+        principal::Principal,
+        read_scope::{readable_repos, visible_agents},
+    },
     db,
     error::ApiError,
 };
@@ -128,8 +131,11 @@ impl UiAudience {
             return Ok(Self::Everything);
         }
 
-        let agents = visible_agents(pool, user_id).await?;
-        let repos = readable_repos(pool, user_id).await?;
+        // The UI socket only ever authenticates a session, which acts with
+        // everything its user holds.
+        let principal = Principal::user(user_id);
+        let agents = visible_agents(pool, principal).await?;
+        let repos = readable_repos(pool, principal).await?;
         // A hidden agent stays out of every audience but an admin's.
         let agent_ids = db::list_agents(pool, false)
             .await?

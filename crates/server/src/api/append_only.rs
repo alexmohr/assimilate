@@ -1009,6 +1009,7 @@ mod tests {
             user_id: 1,
             username: "admin".to_owned(),
             session_id: None,
+            token: None,
         })
     }
 

@@ -29,7 +29,22 @@ Include an API token in the `Authorization` header:
 Authorization: Bearer <token>
 ```
 
-Tokens are created and managed via the `/api/tokens` endpoints or the web UI. Create a token with `"scope": "monitoring"` in the request body for a read-only token that can only scrape `/metrics`; without a scope the token has full access.
+Tokens are created and managed via the `/api/tokens` endpoints or the web UI. Create a token with `"scope": "monitoring"` in the request body for a read-only token that can only scrape `/metrics`; without a scope the token has full access. A token with `"scope": "restricted"` holds only the `permissions` it is given:
+
+```json
+{
+  "name": "ci-web",
+  "scope": "restricted",
+  "expires_at": "2027-01-01T00:00:00Z",
+  "permissions": {
+    "repo_permissions": ["view", "backup"],
+    "role_permissions": ["create_schedule"],
+    "repo_ids": [4]
+  }
+}
+```
+
+`repo_permissions` takes `view`, `backup`, `modify_schedules`, `extract` and `delete`; `role_permissions` takes the permissions a role grants, in snake case (`create_agent`, `manage_tags`, ...), and only those the caller holds (`403` otherwise). `repo_ids` limits the token to those repositories; leave it out or `null` for every repository the caller can reach. A token limited to repositories cannot hold `delete_repo`, `view_all_repos`, `view_all_agents` or `upgrade_agent` (`400`), and a repository the caller cannot reach answers `404`. A restricted token cannot use the `/api/tokens`, session or two-factor endpoints (`403`). See [Security](security.md#restricted-tokens).
 
 ### Session Cookie
 
@@ -108,7 +123,7 @@ For full request/response schemas, use the [interactive explorer](#interactive-a
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/tokens` | List all API tokens |
+| `GET` | `/api/tokens` | List API tokens (every user's for an admin), with each restricted token's `permissions` |
 | `POST` | `/api/tokens` | Create a new API token (plaintext returned once) |
 | `DELETE` | `/api/tokens/{id}` | Revoke a token |
 

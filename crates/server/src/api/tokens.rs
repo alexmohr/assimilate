@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
+use std::collections::BTreeSet;
+
 use axum::{
     Json,
     extract::{Path, State},
@@ -8,17 +10,18 @@ use axum::{
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use shared::{
-    audit::AuditEvent,
+    audit::{AuditEvent, RepoPermission, RolePermission},
     responses::{
         ApiTokenResponse, CreateApiTokenResponse, DeleteApiTokenResponse, ListApiTokensResponse,
+        RoleResponse,
     },
     time::Timestamp,
-    types::ApiTokenScope,
+    types::{ApiTokenPermissions, ApiTokenScope},
 };
 
 use super::{
     audit_trail::{self, Actor, AuditTarget, ClientIp},
-    helpers,
+    helpers, principal,
 };
 use crate::{
     AppState,
@@ -35,13 +38,21 @@ pub struct CreateTokenRequest {
     /// What the token may be used for. Defaults to a full token; a
     /// monitoring token can only read `/metrics` and only an admin may
     /// create one, since it reads metrics about every host and repository.
+    /// A restricted token needs `permissions`.
     #[serde(default)]
     pub scope: ApiTokenScope,
+    /// What a restricted token may do. Required for one, refused for any
+    /// other scope.
+    #[serde(default)]
+    pub permissions: Option<ApiTokenPermissions>,
     /// When the token stops working. It must lie in the future; without it
     /// the token works until it is deleted.
     #[serde(default)]
     pub expires_at: Option<Timestamp>,
 }
+
+/// The most repositories one token may name.
+const MAX_TOKEN_REPOS: usize = 1000;
 
 impl From<db::ApiTokenRow> for ApiTokenResponse {
     fn from(row: db::ApiTokenRow) -> Self {
@@ -50,11 +61,109 @@ impl From<db::ApiTokenRow> for ApiTokenResponse {
             user_id: row.user_id,
             name: row.name,
             scope: row.scope,
+            permissions: row.permissions,
             last_used_at: row.last_used_at,
             expires_at: row.expires_at,
             created_at: row.created_at,
         }
     }
+}
+
+/// Checks what a restricted token asks for against what its owner, `auth`,
+/// holds, and returns it in a canonical form: sorted and without repeats.
+///
+/// # Errors
+///
+/// Returns [`ApiError::BadRequest`] for a token that grants nothing, names
+/// no or too many repositories, or names repositories while holding a
+/// permission that spans every repository; [`ApiError::Forbidden`] for a role
+/// permission its owner does not hold; and [`ApiError::NotFound`] for a
+/// repository its owner may not read.
+async fn validate_permissions(
+    state: &AppState,
+    auth: &AuthUser,
+    requested: ApiTokenPermissions,
+) -> Result<ApiTokenPermissions, ApiError> {
+    let role_permissions: Vec<RolePermission> = requested
+        .role_permissions
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let repo_permissions: Vec<RepoPermission> = requested
+        .repo_permissions
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let repo_ids: Option<Vec<i64>> = requested.repo_ids.map(|ids| {
+        ids.into_iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    });
+    if role_permissions.is_empty() && repo_permissions.is_empty() {
+        return Err(ApiError::BadRequest(
+            "a restricted token needs at least one permission".to_string(),
+        ));
+    }
+    if let Some(ids) = &repo_ids {
+        if ids.is_empty() {
+            return Err(ApiError::BadRequest(
+                "a token limited to repositories needs at least one".to_string(),
+            ));
+        }
+        if ids.len() > MAX_TOKEN_REPOS {
+            return Err(ApiError::BadRequest(format!(
+                "a token may name at most {MAX_TOKEN_REPOS} repositories"
+            )));
+        }
+        if let Some(spanning) = role_permissions
+            .iter()
+            .find(|permission| ApiTokenPermissions::SPANNING_ROLE_PERMISSIONS.contains(permission))
+        {
+            return Err(ApiError::BadRequest(format!(
+                "a token limited to repositories cannot hold {spanning}, which reaches beyond them"
+            )));
+        }
+    }
+
+    let role = principal::effective_permissions(&state.pool, auth.principal()).await?;
+    let held = RolePermission::granted_by(&RoleResponse::from(role.clone()));
+    if let Some(missing) = role_permissions
+        .iter()
+        .find(|permission| !held.contains(permission))
+    {
+        return Err(ApiError::Forbidden(format!(
+            "you do not hold {missing}, so a token of yours cannot either"
+        )));
+    }
+    if let Some(ids) = &repo_ids {
+        let existing: BTreeSet<i64> = db::list_all_repos(&state.pool)
+            .await?
+            .into_iter()
+            .map(|repo| repo.id)
+            .collect();
+        let granted: BTreeSet<i64> =
+            principal::effective_repo_permissions(&state.pool, auth.principal())
+                .await?
+                .into_iter()
+                .map(|grant| grant.repo_id)
+                .collect();
+        let reaches_every_repo = role.can_delete_repo || role.can_view_all_repos;
+        if let Some(unknown) = ids
+            .iter()
+            .find(|id| !existing.contains(id) || !(reaches_every_repo || granted.contains(id)))
+        {
+            return Err(ApiError::NotFound(format!("repo {unknown} not found")));
+        }
+    }
+
+    Ok(ApiTokenPermissions {
+        role_permissions,
+        repo_permissions,
+        repo_ids,
+    })
 }
 
 fn generate_token() -> String {
@@ -83,9 +192,12 @@ pub fn hash_token(plaintext: &str) -> String {
     request_body = CreateTokenRequest,
     responses(
         (status = 200, description = "Token created", body = CreateApiTokenResponse),
-        (status = 400, description = "Invalid token name"),
+        (status = 400, description = "Invalid token name, expiry or permissions"),
         (status = 401, description = "Not authenticated"),
-        (status = 403, description = "Only an admin can create a monitoring token"),
+        (status = 403, description = "Only an admin can create a monitoring token, a token \
+            cannot hold a permission its owner lacks, and a restricted token cannot create \
+            tokens"),
+        (status = 404, description = "A named repository does not exist or is not readable"),
         (status = 500, description = "Internal server error"),
     )
 )]
@@ -100,19 +212,34 @@ pub async fn create_token(
     ip: ClientIp,
     ApiJson(req): ApiJson<CreateTokenRequest>,
 ) -> Result<Json<CreateApiTokenResponse>, ApiError> {
+    auth.require_account_access()?;
     helpers::validate_non_empty(req.name.trim(), "token name")?;
     helpers::validate_max_len(req.name.trim(), "token name", helpers::MaxLen::Name)?;
-    match req.scope {
-        ApiTokenScope::Full => {}
-        ApiTokenScope::Monitoring => {
-            let effective = db::get_effective_permissions(&state.pool, auth.user_id).await?;
+    let permissions = match (req.scope, req.permissions) {
+        (ApiTokenScope::Full, None) => None,
+        (ApiTokenScope::Monitoring, None) => {
+            let effective = principal::effective_permissions(&state.pool, auth.principal()).await?;
             if !effective.can_delete_repo {
                 return Err(ApiError::Forbidden(
                     "only an admin can create a monitoring token".to_string(),
                 ));
             }
+            None
         }
-    }
+        (ApiTokenScope::Restricted, Some(requested)) => {
+            Some(validate_permissions(&state, &auth, requested).await?)
+        }
+        (ApiTokenScope::Restricted, None) => {
+            return Err(ApiError::BadRequest(
+                "a restricted token needs permissions".to_string(),
+            ));
+        }
+        (ApiTokenScope::Full | ApiTokenScope::Monitoring, Some(_)) => {
+            return Err(ApiError::BadRequest(
+                "only a restricted token takes permissions".to_string(),
+            ));
+        }
+    };
 
     if let Some(expires_at) = req.expires_at
         && expires_at <= Timestamp::now()
@@ -125,13 +252,16 @@ pub async fn create_token(
     let plaintext = generate_token();
     let token_hash = hash_token(&plaintext);
 
-    let token: ApiTokenResponse = db::insert_api_token_expiring(
+    let token: ApiTokenResponse = db::insert_new_api_token(
         &state.pool,
-        auth.user_id,
-        req.name.trim(),
-        &token_hash,
-        req.scope,
-        req.expires_at,
+        &db::NewApiToken {
+            user_id: auth.user_id,
+            name: req.name.trim(),
+            token_hash: &token_hash,
+            scope: req.scope,
+            permissions: permissions.as_ref(),
+            expires_at: req.expires_at,
+        },
     )
     .await?
     .into();
@@ -141,6 +271,7 @@ pub async fn create_token(
         Some(AuditTarget::ApiToken(token.id)),
         AuditEvent::CreateApiToken {
             name: token.name.clone(),
+            permissions,
         },
     )
     .await;
@@ -168,7 +299,8 @@ pub async fn list_tokens(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<ListApiTokensResponse>, ApiError> {
-    let effective = db::get_effective_permissions(&state.pool, auth.user_id).await?;
+    auth.require_account_access()?;
+    let effective = principal::effective_permissions(&state.pool, auth.principal()).await?;
     let token_rows = if effective.can_delete_repo {
         db::list_all_api_tokens(&state.pool).await?
     } else {
@@ -206,7 +338,8 @@ pub async fn delete_token(
     ip: ClientIp,
     Path(id): Path<i64>,
 ) -> Result<Json<DeleteApiTokenResponse>, ApiError> {
-    let effective = db::get_effective_permissions(&state.pool, auth.user_id).await?;
+    auth.require_account_access()?;
+    let effective = principal::effective_permissions(&state.pool, auth.principal()).await?;
     let owner_id = db::get_api_token_owner(&state.pool, id).await?;
     if !effective.can_delete_repo && owner_id != auth.user_id {
         return Err(ApiError::Forbidden(
@@ -236,7 +369,9 @@ mod tests {
     use sqlx::PgPool;
 
     use super::*;
-    use crate::test_support::{audit_entries, audit_events, build_test_state, insert_auth_user};
+    use crate::test_support::{
+        audit_entries, audit_events, build_test_state, insert_auth_user, insert_test_repo,
+    };
 
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
@@ -251,6 +386,7 @@ mod tests {
             ApiJson(CreateTokenRequest {
                 name: " ci-pipeline ".to_owned(),
                 scope: ApiTokenScope::Full,
+                permissions: None,
                 expires_at: None,
             }),
         )
@@ -273,7 +409,8 @@ mod tests {
                     owner: "token-owner".to_owned(),
                 },
                 AuditEvent::CreateApiToken {
-                    name: "ci-pipeline".to_owned()
+                    name: "ci-pipeline".to_owned(),
+                    permissions: None,
                 },
             ]
         );
@@ -293,6 +430,7 @@ mod tests {
             ApiJson(CreateTokenRequest {
                 name: "nightly".to_owned(),
                 scope: ApiTokenScope::Full,
+                permissions: None,
                 expires_at,
             })
         };
@@ -339,6 +477,7 @@ mod tests {
             ApiJson(CreateTokenRequest {
                 name: "prometheus".to_owned(),
                 scope: ApiTokenScope::Monitoring,
+                permissions: None,
                 expires_at: None,
             }),
         )
@@ -365,6 +504,174 @@ mod tests {
             .unwrap();
 
         assert_eq!(created.token.scope, ApiTokenScope::Full);
+    }
+
+    fn restricted(
+        role_permissions: &[RolePermission],
+        repo_permissions: &[RepoPermission],
+        repo_ids: Option<Vec<i64>>,
+    ) -> ApiJson<CreateTokenRequest> {
+        ApiJson(CreateTokenRequest {
+            name: "scoped".to_owned(),
+            scope: ApiTokenScope::Restricted,
+            permissions: Some(ApiTokenPermissions {
+                role_permissions: role_permissions.to_vec(),
+                repo_permissions: repo_permissions.to_vec(),
+                repo_ids,
+            }),
+            expires_at: None,
+        })
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_token_never_holds_more_than_its_owner(pool: PgPool) {
+        let state = build_test_state(pool.clone(), b"tokens-restricted-test-key");
+        let user = insert_auth_user(&pool, "viewer-of-one").await;
+        let granted = insert_test_repo(&state, "granted-repo").await;
+        let foreign = insert_test_repo(&state, "foreign-repo").await;
+        db::upsert_repo_permission(
+            &pool,
+            &db::UpsertRepoPermissionParams {
+                user_id: user.user_id,
+                repo_id: granted,
+                can_view: true,
+                can_backup: false,
+                can_modify_schedules: false,
+                can_extract: false,
+                can_delete: false,
+            },
+        )
+        .await
+        .unwrap();
+        let create = |request| {
+            create_token(
+                State(state.clone()),
+                user.clone(),
+                ClientIp::default(),
+                request,
+            )
+        };
+
+        let refused = create(restricted(
+            &[RolePermission::CreateSchedule],
+            &[RepoPermission::View],
+            None,
+        ))
+        .await;
+        assert!(
+            matches!(refused, Err(ApiError::Forbidden(_))),
+            "the user holds no role permission at all"
+        );
+        let refused = create(restricted(
+            &[],
+            &[RepoPermission::View],
+            Some(vec![foreign]),
+        ))
+        .await;
+        assert!(
+            matches!(refused, Err(ApiError::NotFound(_))),
+            "the user cannot reach that repository"
+        );
+
+        let Json(created) = create(restricted(
+            &[],
+            &[RepoPermission::View, RepoPermission::Extract],
+            Some(vec![granted]),
+        ))
+        .await
+        .unwrap();
+        let permissions = created.token.permissions.clone().unwrap();
+        let token_user = crate::api::auth::AuthUser {
+            token: Some(std::sync::Arc::new(permissions.clone())),
+            ..user.clone()
+        };
+        let grants = principal::effective_repo_permissions(&pool, token_user.principal())
+            .await
+            .unwrap();
+        assert_eq!(grants.len(), 1);
+        let grant = grants.first().unwrap();
+        assert_eq!(grant.repo_id, granted);
+        assert!(grant.can_view);
+        assert!(
+            !grant.can_extract,
+            "the token asked for extract, but its owner may only view"
+        );
+        assert_eq!(
+            audit_events(&pool).await,
+            [AuditEvent::CreateApiToken {
+                name: "scoped".to_owned(),
+                permissions: Some(permissions),
+            }]
+        );
+
+        let refused = create_token(
+            State(state.clone()),
+            token_user.clone(),
+            ClientIp::default(),
+            ApiJson(serde_json::from_str("{\"name\":\"escalate\"}").unwrap()),
+        )
+        .await;
+        assert!(
+            matches!(refused, Err(ApiError::Forbidden(_))),
+            "a restricted token cannot mint another token"
+        );
+        assert!(matches!(
+            list_tokens(State(state), token_user).await,
+            Err(ApiError::Forbidden(_))
+        ));
+    }
+
+    // An empty list would read as "every repository" to anyone skimming the
+    // token, while it reaches none: it is refused, and nothing is stored.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_token_limited_to_no_repository_is_refused(pool: PgPool) {
+        let state = build_test_state(pool.clone(), b"tokens-no-repos-test-key");
+        let user = insert_auth_user(&pool, "limited-to-nothing").await;
+
+        let refused = create_token(
+            State(state),
+            user.clone(),
+            ClientIp::default(),
+            restricted(&[], &[RepoPermission::View], Some(Vec::new())),
+        )
+        .await;
+
+        assert!(
+            matches!(refused, Err(ApiError::BadRequest(_))),
+            "{refused:?}"
+        );
+        assert!(
+            db::list_api_tokens_for_user(&pool, user.user_id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(audit_events(&pool).await, Vec::<AuditEvent>::new());
+    }
+
+    // The cap bounds what each request on the token has to check against.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_token_naming_too_many_repositories_is_refused(pool: PgPool) {
+        let state = build_test_state(pool.clone(), b"tokens-many-repos-test-key");
+        let user = insert_auth_user(&pool, "limited-to-too-many").await;
+        let too_many = (0..=i64::try_from(MAX_TOKEN_REPOS).unwrap()).collect();
+
+        let refused = create_token(
+            State(state),
+            user,
+            ClientIp::default(),
+            restricted(&[], &[RepoPermission::View], Some(too_many)),
+        )
+        .await;
+
+        assert!(
+            matches!(refused, Err(ApiError::BadRequest(_))),
+            "{refused:?}"
+        );
+        assert_eq!(audit_events(&pool).await, Vec::<AuditEvent>::new());
     }
 
     #[ignore = "requires DATABASE_URL"]

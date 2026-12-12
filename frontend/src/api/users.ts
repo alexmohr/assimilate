@@ -4,7 +4,7 @@
 import { apiClient } from './client'
 import type { Role } from './roles'
 import type { Group } from './groups'
-import type { UserResponse } from '../types/generated'
+import type { RoleResponse, UserResponse } from '../types/generated'
 
 export type User = UserResponse
 
@@ -62,6 +62,12 @@ export async function getUserRoles(id: number): Promise<Role[]> {
 
 export async function getUserGroups(id: number): Promise<Group[]> {
   const response = await apiClient.get<Group[]>(`/users/${id}/groups`)
+  return response.data
+}
+
+/** Every role permission `id` holds, through any of their roles. */
+export async function getEffectivePermissions(id: number): Promise<RoleResponse> {
+  const response = await apiClient.get<RoleResponse>(`/users/${id}/effective-permissions`)
   return response.data
 }
 

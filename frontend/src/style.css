@@ -3623,6 +3623,37 @@
     background: var(--accent-subtle);
   }
 
+  /* A grid of permission checkboxes: a role's permissions, or what an API
+     token is given. */
+  .permissions-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: var(--space-4);
+    padding: var(--space-5);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-input);
+  }
+
+  .perm-checkbox {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    font-size: var(--fs-sm);
+    cursor: pointer;
+    color: var(--text-primary);
+  }
+
+  .perm-checkbox input[type='checkbox'] {
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+
+  .perm-checkbox--disabled {
+    cursor: not-allowed;
+    color: var(--text-muted);
+  }
+
   .tag-dropdown-item input[type='checkbox'] {
     width: 14px;
     height: 14px;

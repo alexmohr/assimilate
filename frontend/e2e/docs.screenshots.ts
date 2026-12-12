@@ -659,6 +659,21 @@ test.describe('signed in', () => {
     await expect(page.locator('.detail-name')).toBeVisible()
     await shot(page, 'user-detail')
 
+    // A restricted API token being created: the permissions it is given, and
+    // the one repository it is limited to. Cancelled, so nothing is created.
+    await visit(page, '/tokens')
+    await page.getByRole('button', { name: 'New' }).first().click()
+    await page.locator('#token-name').fill('ci-web')
+    await page.locator('#token-scope').selectOption('restricted')
+    const repoPermissions = page.getByTestId('admin-token-repo-permissions')
+    await expect(repoPermissions).toBeVisible()
+    await repoPermissions.getByLabel('View').check()
+    await repoPermissions.getByLabel('Backup').check()
+    await page.locator('#admin-token-limit-repos').check()
+    await page.getByTestId('admin-token-repos').getByLabel('server-daily').check()
+    await shotOf(page.locator('.modal-dialog'), 'token-restricted')
+    await page.getByRole('button', { name: 'Cancel' }).click()
+
     // The seeded loopback tunnel's own page: its status, route, settings and
     // Delete, which the tunnels list's rows used to keep in a menu.
     const tunnelsRes = await page.request.get('/api/tunnels')

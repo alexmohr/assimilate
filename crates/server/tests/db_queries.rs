@@ -12126,6 +12126,7 @@ async fn check_repo_permission_view_all_is_view_only(pool: PgPool) {
         user_id: user.id,
         username: "view-all-user".to_string(),
         session_id: None,
+        token: None,
     };
 
     check_repo_permission(&pool, &auth, repo.id, |p| p.can_view)
@@ -13255,6 +13256,14 @@ async fn update_repo_power_persists_all_fields(pool: PgPool) {
     // update_repo_power must not touch fields it doesn't own.
     assert_eq!(updated.name, repo.name);
     assert_eq!(updated.ssh_host, repo.ssh_host);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn repo_exists_answers_for_present_and_missing_repositories(pool: PgPool) {
+    let repo = create_test_repo(&pool).await;
+
+    assert!(repo_exists(&pool, repo.id).await.unwrap());
+    assert!(!repo_exists(&pool, i64::MAX).await.unwrap());
 }
 
 #[sqlx::test(migrations = "./migrations")]

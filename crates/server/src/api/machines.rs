@@ -208,13 +208,14 @@ struct VisibleRoles {
 
 impl RoleScope {
     async fn load(state: &AppState, viewer: &AuthUser) -> Result<Self, ApiError> {
-        let dependencies = read_scope::dependency_host_scope(&state.pool, viewer.user_id).await?;
+        let dependencies =
+            read_scope::dependency_host_scope(&state.pool, viewer.principal()).await?;
         if matches!(dependencies, read_scope::DependencyHostScope::All) {
             return Ok(Self::All);
         }
         Ok(Self::Only(Box::new(VisibleRoles {
-            agents: read_scope::visible_agents(&state.pool, viewer.user_id).await?,
-            repo_hosts: read_scope::visible_repo_hosts(&state.pool, viewer.user_id).await?,
+            agents: read_scope::visible_agents(&state.pool, viewer.principal()).await?,
+            repo_hosts: read_scope::visible_repo_hosts(&state.pool, viewer.principal()).await?,
             dependencies,
         })))
     }
@@ -251,9 +252,9 @@ async fn visible_roles(
     viewer: &AuthUser,
 ) -> Result<(MachineRoles, WaitScope), ApiError> {
     let scope = WaitScope {
-        schedules: read_scope::visible_schedules(&state.pool, viewer.user_id).await?,
-        agents: read_scope::visible_agents(&state.pool, viewer.user_id).await?,
-        repos: read_scope::readable_repos(&state.pool, viewer.user_id).await?,
+        schedules: read_scope::visible_schedules(&state.pool, viewer.principal()).await?,
+        agents: read_scope::visible_agents(&state.pool, viewer.principal()).await?,
+        repos: read_scope::readable_repos(&state.pool, viewer.principal()).await?,
     };
     let roles = role_scope.visible(roles.clone());
     if matches!(role_scope, RoleScope::Only(_))
@@ -281,7 +282,8 @@ async fn machine_response(
     let role_scope = RoleScope::load(state, viewer).await?;
     let (roles, wait_scope) =
         visible_roles(state, machine_id, &all_roles, &role_scope, viewer).await?;
-    let permissions = db::get_effective_permissions(&state.pool, viewer.user_id).await?;
+    let permissions =
+        crate::api::principal::effective_permissions(&state.pool, viewer.principal()).await?;
     let mut power = wake_settings_response(&machine, permissions.can_view_wake_secrets());
     power.shutdown_after_backup =
         role_scope.shutdown_after_backup(&all_roles, machine.shutdown_after_backup);
@@ -598,8 +600,8 @@ impl ScheduleMachineScope {
         access: RepoAccess,
     ) -> Result<Self, ApiError> {
         Ok(Self {
-            agents: read_scope::agents_with(&state.pool, viewer.user_id, access).await?,
-            repos: read_scope::repos_with(&state.pool, viewer.user_id, access).await?,
+            agents: read_scope::agents_with(&state.pool, viewer.principal(), access).await?,
+            repos: read_scope::repos_with(&state.pool, viewer.principal(), access).await?,
         })
     }
 }
@@ -665,9 +667,10 @@ async fn schedule_machines_response(
     schedule_id: i64,
     viewer: &AuthUser,
 ) -> Result<ScheduleMachinesResponse, ApiError> {
-    let show_secrets = db::get_effective_permissions(&state.pool, viewer.user_id)
-        .await?
-        .can_view_wake_secrets();
+    let show_secrets =
+        crate::api::principal::effective_permissions(&state.pool, viewer.principal())
+            .await?
+            .can_view_wake_secrets();
     let choices = db::machines::list_schedule_machine_wake(&state.pool, schedule_id).await?;
     let mut out = Vec::new();
     let scope = ScheduleMachineScope::load(state, viewer, RepoAccess::View).await?;

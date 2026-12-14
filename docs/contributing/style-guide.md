@@ -142,6 +142,13 @@ flowchart LR
 - Keep diagrams under 20 nodes.
 - Follow every diagram with a plain-text description of what it shows.
 
+## Nothing From Other Hosts
+
+The server serves these pages under the same Content-Security-Policy as the web UI ([Response Security Headers](../security.md#response-security-headers)): scripts, styles, images and fonts come from the docs site itself, and inline script is blocked.
+
+- Never add inline `<script>` to a page or a template. The theme's own inline scripts are replaced by files in `docs-theme/` (the theme's `custom_dir`).
+- Never link a stylesheet, script, font or image from another host. The theme uses the system fonts (`theme.font: false`), and the `privacy` plugin downloads Mermaid.js at build time and serves it from the site, so `mkdocs build` needs network access while a reader's browser never leaves the server.
+
 ---
 
 ## Example Page

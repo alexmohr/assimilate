@@ -7,6 +7,12 @@ use_directory_urls: true
 docs_dir: docs
 theme:
   name: material
+  # The server serves these pages under a Content-Security-Policy that allows
+  # scripts, styles and fonts from its own origin only (docs/security.md).
+  # The overrides move the theme's inline scripts into files, and the theme
+  # uses the system fonts instead of loading them from Google Fonts.
+  custom_dir: docs-theme
+  font: false
   logo: assets/icon.png
   favicon: assets/icon.png
   palette:
@@ -39,6 +45,14 @@ markdown_extensions:
       permalink: true
 plugins:
   - search
+  # Downloads the theme's external scripts (Mermaid.js) at build time and
+  # serves them from the docs site, so a reader's browser never fetches
+  # anything from another host.
+  - privacy:
+      assets_expr_map:
+        # The theme's default pattern only catches URLs that end in .js or
+        # .css; its ResizeObserver polyfill URL has no extension.
+        .js: '["''](?P<url>(?:https?:)?//(?:[^"'']+\.(?:css|js(?:on)?)|unpkg\.com/resize-observer-polyfill))["'']'
 nav:
   - Home:
       - Overview: index.md

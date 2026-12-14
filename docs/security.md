@@ -308,11 +308,11 @@ Agents are not affected: borg on a backup machine runs with the agent's environm
 
 ## Response Security Headers
 
-Every HTTP response from the server carries a standard set of hardening headers, applied by a single middleware layer ahead of all routes:
+Every HTTP response from the server carries a standard set of hardening headers: the API, the web UI's page and every one of its static files, a deep link into the web UI, the API explorer at `/api/docs` and this documentation at `/docs`. A single middleware layer applies them once every route and the web UI's fallback are in place, so nothing the server answers is left out, not even a `404`.
 
 | Header | Value | Purpose |
 |--------|-------|---------|
-| `Content-Security-Policy` | `default-src 'self'; ...; connect-src 'self'; ...` | Restricts script/style/image/font/connect sources to the app's own origin. No directive names another host, and scripts must be files from this origin: inline script is never allowed. Styles also allow inline `style` attributes. The API explorer (`/api/docs`) gets the same policy: its viewer is self-hosted and bundled into the web UI build, so it loads nothing from a CDN and works air-gapped. `connect-src` is same-origin only — it does not allow WebSocket connections to arbitrary hosts. |
+| `Content-Security-Policy` | `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'` | Restricts script/style/image/font/connect sources to the app's own origin. No directive names another host, and scripts must be files from this origin: inline script is never allowed. Styles also allow inline `style` attributes. Images may also be `data:` and `blob:` URLs; only the page's own scripts can make a `blob:` URL, which the image diff uses to show a file from an archive. The web UI, the API explorer (`/api/docs`) and the documentation (`/docs`) all get the same policy and load nothing from another host, so they work air-gapped: the API explorer's viewer is bundled into the web UI build, and the documentation uses the system fonts rather than Google Fonts and serves its diagram renderer itself. `connect-src` is same-origin only — it does not allow WebSocket connections to arbitrary hosts. |
 | `X-Content-Type-Options` | `nosniff` | Stops browsers from MIME-sniffing responses (e.g. archive/file content served via export) into an executable type. |
 | `Referrer-Policy` | `no-referrer` | Prevents the app's URL/path from leaking to webhook or other external targets via the `Referer` header. |
 | `Permissions-Policy` | `geolocation=(), camera=(), microphone=()` | Disables browser features the app never uses. |

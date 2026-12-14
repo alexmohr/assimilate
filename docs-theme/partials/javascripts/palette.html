@@ -1,0 +1,8 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  SPDX-FileCopyrightText: 2026 Alexander Mohr
+
+  Replaces the theme's inline script with a same-origin file, so the docs
+  run under the server's Content-Security-Policy (script-src 'self').
+-#}
+<script src="{{ 'assets/javascripts/csp/palette.js' | url }}"></script>

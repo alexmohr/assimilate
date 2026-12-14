@@ -175,6 +175,7 @@ fn build_test_state(pool: PgPool) -> server::AppState {
             60,
             std::time::Duration::from_mins(1),
         ),
+        agent_auth_failures: server::ws::pre_auth::agent_auth_failure_limiter(),
         power_sessions: server::power::PowerSessionTracker::default(),
         deployment_mode: shared::types::DeploymentMode::default(),
         cookie_security: server::cookies::CookieSecurity::default(),

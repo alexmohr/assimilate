@@ -22,9 +22,12 @@ use super::{
     session::{Session, SessionSignals, Step, write_frame},
 };
 use crate::{
-    AppState, catch_up, config_assembler, db,
+    AppState,
+    api::audit_trail::ClientIp,
+    catch_up, config_assembler, db,
     restore_runs::{self},
     ws::{
+        pre_auth::{self, AgentAuth, AgentHostname, HELLO_TIMEOUT},
         registry::{Registration, RevocationEpoch, Revoked},
         stopped_backup,
     },
@@ -33,6 +36,12 @@ use crate::{
 pub(super) const PING_INTERVAL: Duration = Duration::from_secs(30);
 
 const CHANNEL_BUFFER: usize = 32;
+
+/// Why a connection that sent no `Hello` within [`HELLO_TIMEOUT`] is closed.
+pub(super) const HELLO_TIMEOUT_REASON: &str = "timed out waiting for Hello";
+
+/// Why a `Hello` naming an unusable hostname is refused.
+pub(super) const INVALID_HOSTNAME_REASON: &str = "invalid hostname";
 
 /// The close reason an agent's connection ends with once its token is
 /// regenerated or the agent deleted.
@@ -123,13 +132,50 @@ where
     }
 }
 
+/// The close codes an agent connection ends with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloseCode {
+    /// Agents treat it as fatal and stop: retrying cannot help.
+    Refused,
+    /// RFC 6455's "Try Again Later": agents reconnect as after any other
+    /// lost connection.
+    TryAgainLater,
+}
+
+impl CloseCode {
+    const fn code(self) -> u16 {
+        match self {
+            Self::Refused => 4001,
+            Self::TryAgainLater => 1013,
+        }
+    }
+}
+
+/// Ends the connection with a reason the agent stops on.
 pub(super) async fn send_close<Si>(ws_sink: &mut Si, reason: &'static str)
 where
     Si: Sink<Message> + Unpin,
     Si::Error: std::fmt::Display,
 {
+    close_with(ws_sink, CloseCode::Refused, reason).await;
+}
+
+/// Ends the connection with a reason the agent retries after.
+async fn send_retry_later<Si>(ws_sink: &mut Si, reason: &'static str)
+where
+    Si: Sink<Message> + Unpin,
+    Si::Error: std::fmt::Display,
+{
+    close_with(ws_sink, CloseCode::TryAgainLater, reason).await;
+}
+
+async fn close_with<Si>(ws_sink: &mut Si, code: CloseCode, reason: &'static str)
+where
+    Si: Sink<Message> + Unpin,
+    Si::Error: std::fmt::Display,
+{
     let close = Message::Close(Some(CloseFrame {
-        code: 4001,
+        code: code.code(),
         reason: reason.into(),
     }));
     if let Err(e) = write_frame(ws_sink, close).await {
@@ -193,36 +239,49 @@ async fn token_matches(token: &str, hash: String) -> bool {
         .unwrap_or(false)
 }
 
-/// Looks up the agent's token hash and verifies the presented token.
-/// Sends a close frame and logs a system event on any failure. Returns the
-/// agent on success.
-pub(super) async fn authenticate_agent<Si>(
-    pool: &PgPool,
+/// Why too many failed authentications from one address end a connection.
+pub(super) const THROTTLED_REASON: &str = "too many failed authentications, try again later";
+
+/// Looks up the agent's token hash and verifies the presented token, unless
+/// the connection's address failed too often lately. Sends a close frame on
+/// any failure, and logs a system event for a wrong token. Returns the agent
+/// on success.
+async fn authenticate_agent<Si>(
+    state: &AppState,
+    client: ClientIp,
     ws_sink: &mut Si,
-    hostname: &str,
+    hostname: AgentHostname<'_>,
     token: &str,
 ) -> Option<AuthenticatedAgent>
 where
     Si: Sink<Message> + Unpin,
     Si::Error: std::fmt::Display,
 {
-    let Some(agent) = verify_agent_token(pool, hostname, token).await else {
-        tracing::warn!(hostname = %hostname, "invalid agent token or unknown agent");
-        if let Err(e) = db::insert_system_event(
-            pool,
-            SystemEventType::AuthFailed,
-            Some(hostname),
-            &format!("Invalid token for agent '{hostname}'"),
-        )
-        .await
-        {
-            tracing::error!(error = %e, "failed to insert system event");
+    match pre_auth::authenticate(state, client, hostname, token).await {
+        AgentAuth::Authenticated(agent) => Some(agent),
+        AgentAuth::Refused => {
+            tracing::warn!(hostname = %hostname, "invalid agent token or unknown agent");
+            if let Err(e) = db::insert_system_event(
+                &state.pool,
+                SystemEventType::AuthFailed,
+                Some(hostname.as_str()),
+                &format!("Invalid token for agent '{hostname}'"),
+            )
+            .await
+            {
+                tracing::error!(error = %e, "failed to insert system event");
+            }
+            send_close(ws_sink, "authentication failed").await;
+            None
         }
-        send_close(ws_sink, "authentication failed").await;
-        return None;
-    };
-
-    Some(agent)
+        AgentAuth::Throttled => {
+            // Neither logged per attempt nor recorded: that is the flood
+            // this guards against.
+            tracing::debug!("agent authentication throttled for its address");
+            send_retry_later(ws_sink, THROTTLED_REASON).await;
+            None
+        }
+    }
 }
 
 /// Records that the agent just connected, and the build it runs.
@@ -243,42 +302,59 @@ pub(super) async fn record_agent_seen(pool: &PgPool, agent_id: i64, hello: &Hell
     }
 }
 
-pub(super) async fn handle_socket(socket: WebSocket, state: AppState) {
+pub(super) async fn handle_socket(socket: WebSocket, client: ClientIp, state: AppState) {
     let (ws_sink, ws_stream) = socket.split();
     let Some((ws_sink, ws_stream)) =
         crate::ws::channel::establish(ws_sink, ws_stream, &state.channel_keys, "agent").await
     else {
         return;
     };
-    Box::pin(serve_agent(ws_sink, ws_stream, state)).await;
+    Box::pin(serve_agent(client, ws_sink, ws_stream, state)).await;
 }
 
 /// The agent connection behind [`handle_socket`]: the Hello handshake, then
 /// the message loop until either side ends it. Generic over the socket's two
 /// halves so tests can drive it without a network.
-pub(super) async fn serve_agent<Si, St, E>(mut ws_sink: Si, mut ws_stream: St, state: AppState)
-where
+pub(super) async fn serve_agent<Si, St, E>(
+    client: ClientIp,
+    mut ws_sink: Si,
+    mut ws_stream: St,
+    state: AppState,
+) where
     Si: Sink<Message> + Unpin,
     Si::Error: std::fmt::Display,
     St: Stream<Item = Result<Message, E>> + Unpin,
     E: std::fmt::Display,
 {
-    let hello = match read_first_message(&mut ws_stream).await {
-        Some(FirstMessage::Hello(hello)) => hello,
-        Some(FirstMessage::Enroll(request)) => {
+    let first = tokio::time::timeout(HELLO_TIMEOUT, read_first_message(&mut ws_stream)).await;
+    let hello = match first {
+        Ok(Some(FirstMessage::Hello(hello))) => hello,
+        Ok(Some(FirstMessage::Enroll(request))) => {
             super::enroll::handle_enroll(&mut ws_sink, &state, request).await;
             return;
         }
-        None => {
+        Ok(None) => {
             send_close(&mut ws_sink, "expected Hello message").await;
             return;
         }
+        Err(_elapsed) => {
+            tracing::warn!("agent did not send its Hello in time");
+            send_retry_later(&mut ws_sink, HELLO_TIMEOUT_REASON).await;
+            return;
+        }
     };
-    tracing::info!(
-        hostname = %hello.hostname,
-        agent_version = %hello.agent_version,
-        "agent attempting connection"
-    );
+    let reported = match AgentHostname::parse(&hello.hostname) {
+        Ok(reported) => reported,
+        Err(e) => {
+            // The hostname itself is what is wrong, so it is left out.
+            tracing::warn!(error = %e, "agent reported an invalid hostname");
+            send_close(&mut ws_sink, INVALID_HOSTNAME_REASON).await;
+            return;
+        }
+    };
+    // The version waits for the "agent connected" line: until the token
+    // checks out it is just more text from anyone.
+    tracing::info!(hostname = %reported, "agent attempting connection");
 
     // Taken before the token is checked: a token rotated while it is being
     // checked must not open a session.
@@ -286,13 +362,14 @@ where
     let Some(AuthenticatedAgent {
         id: agent_id,
         hostname,
-    }) = authenticate_agent(&state.pool, &mut ws_sink, &hello.hostname, &hello.token).await
+    }) = authenticate_agent(&state, client, &mut ws_sink, reported, &hello.token).await
     else {
         return;
     };
 
     record_agent_seen(&state.pool, agent_id, &hello).await;
     let instance_id = hello.instance_id.clone();
+    let agent_version = hello.agent_version.clone();
 
     let (outbound_tx, mut outbound_rx) = mpsc::channel::<ServerToAgent>(CHANNEL_BUFFER);
     let ping_tx = outbound_tx.clone();
@@ -308,7 +385,7 @@ where
         return;
     };
 
-    tracing::info!(hostname = %hostname, "agent connected");
+    tracing::info!(hostname = %hostname, agent_version = %agent_version, "agent connected");
 
     reenable_system_disabled_schedules_on_reconnect(&state, agent_id, &hostname).await;
 

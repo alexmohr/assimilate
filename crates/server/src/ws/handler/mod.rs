@@ -39,7 +39,7 @@ use self::{
     },
     run_event::{AgentRunEvent, record_agent_run_event},
 };
-use crate::{AppState, db};
+use crate::{AppState, api::audit_trail::ClientIp, db};
 
 mod backup;
 mod completion;
@@ -53,7 +53,7 @@ mod replies;
 mod run_event;
 mod session;
 
-pub(crate) use connection::verify_agent_token;
+pub(crate) use connection::{AuthenticatedAgent, verify_agent_token};
 
 /// WebSocket upgrade handler for agent connections.
 ///
@@ -62,9 +62,10 @@ pub(crate) use connection::verify_agent_token;
 /// registers it in the agent registry, and starts the bidirectional message loop.
 pub fn ws_handler(
     ws: WebSocketUpgrade,
+    client: ClientIp,
     State(state): State<AppState>,
 ) -> impl std::future::Future<Output = impl IntoResponse> {
-    std::future::ready(ws.on_upgrade(|socket| handle_socket(socket, state)))
+    std::future::ready(ws.on_upgrade(move |socket| handle_socket(socket, client, state)))
 }
 
 pub(crate) async fn validate_agent_repo(
@@ -499,6 +500,7 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
+        ClientIp,
         backup::spawn_post_backup_indexing,
         connection::{
             HelloFields, ping_loop, record_agent_seen,
@@ -518,7 +520,11 @@ mod tests {
         run_event::MAX_AGENT_RUN_EVENT_MESSAGE,
         *,
     };
-    use crate::{catch_up, notifications::EventType, ws::post_backup_sync};
+    use crate::{
+        catch_up,
+        notifications::EventType,
+        ws::{post_backup_sync, pre_auth::AUTH_FAILURES_PER_WINDOW},
+    };
 
     #[tokio::test]
     async fn ping_loop_exits_promptly_when_shutdown_token_cancelled() {
@@ -4237,6 +4243,7 @@ exit 0
     async fn enroll_answer(state: &AppState, hostname: &str, token: &str) -> ServerToAgent {
         let (sink, sent) = recording_sink();
         Box::pin(serve_agent(
+            ClientIp::default(),
             sink,
             frames(vec![enroll_frame(hostname, token)]),
             state.clone(),
@@ -4346,7 +4353,13 @@ exit 0
             })
             .into(),
         );
-        Box::pin(serve_agent(sink, frames(vec![long_domain]), state.clone())).await;
+        Box::pin(serve_agent(
+            ClientIp::default(),
+            sink,
+            frames(vec![long_domain]),
+            state.clone(),
+        ))
+        .await;
 
         for answer in [blank, long_name] {
             assert!(matches!(answer, ServerToAgent::EnrollRefused { .. }));
@@ -4397,6 +4410,7 @@ exit 0
         let (sink, sent) = recording_sink();
 
         let ((), logs) = crate::test_support::formatted_logs_while(Box::pin(serve_agent(
+            ClientIp::default(),
             sink,
             frames(vec![
                 hello_frame("enrolled-twice", SOCKET_TOKEN),
@@ -4614,12 +4628,159 @@ exit 0
             Vec::new(),
         ] {
             let (sink, sent) = recording_sink();
-            Box::pin(serve_agent(sink, frames(first), state.clone())).await;
+            Box::pin(serve_agent(
+                ClientIp::default(),
+                sink,
+                frames(first),
+                state.clone(),
+            ))
+            .await;
             assert_eq!(
                 close_reason(&sent).as_deref(),
                 Some("expected Hello message")
             );
         }
+    }
+
+    /// The code of the close frame among `sent`, if any.
+    fn close_code(sent: &SentFrames) -> Option<u16> {
+        sent.lock().unwrap().iter().find_map(|frame| match frame {
+            Message::Close(Some(close)) => Some(close.code),
+            _ => None,
+        })
+    }
+
+    /// RFC 6455's "Try Again Later", which agents reconnect after.
+    const TRY_AGAIN_LATER: u16 = 1013;
+
+    /// A connection that opens the channel and then says nothing is closed
+    /// once [`HELLO_TIMEOUT`] has passed, with a code the agent retries
+    /// after, instead of being held open.
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_that_sends_no_hello_in_time_is_closed() {
+        let pool = PgPool::connect_lazy("postgres://localhost/never-connected").unwrap();
+        let state = build_test_state(pool);
+        let (sink, sent) = recording_sink();
+        let started = tokio::time::Instant::now();
+
+        Box::pin(serve_agent(
+            ClientIp::default(),
+            sink,
+            futures_util::stream::pending::<Result<Message, std::io::Error>>(),
+            state,
+        ))
+        .await;
+
+        assert_eq!(started.elapsed(), crate::ws::pre_auth::HELLO_TIMEOUT);
+        assert_eq!(
+            close_reason(&sent).as_deref(),
+            Some(connection::HELLO_TIMEOUT_REASON)
+        );
+        assert_eq!(close_code(&sent), Some(TRY_AGAIN_LATER));
+    }
+
+    /// A Hello naming a hostname that is too long, or that holds a line
+    /// break or control sequence, is refused before the hostname is looked
+    /// up, logged or stored.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_hello_with_an_unusable_hostname_is_refused_unlogged(pool: PgPool) {
+        let state = build_test_state(pool.clone());
+        let forged = "forged-host\n2026-01-01T00:00:00Z INFO admin logged in";
+        let ansi = "ansi-host\u{1b}[2J";
+        let long = "long-host".repeat(100);
+
+        for hostname in [forged, ansi, long.as_str()] {
+            let (sink, sent) = recording_sink();
+            let ((), logs) = crate::test_support::formatted_logs_while(Box::pin(serve_agent(
+                ClientIp::default(),
+                sink,
+                frames(vec![hello_frame(hostname, SOCKET_TOKEN)]),
+                state.clone(),
+            )))
+            .await;
+            assert_eq!(
+                close_reason(&sent).as_deref(),
+                Some(connection::INVALID_HOSTNAME_REASON)
+            );
+            assert!(
+                logs.contains("agent reported an invalid hostname"),
+                "{logs}"
+            );
+            for part in ["forged-host", "admin logged in", "ansi-host", "long-host"] {
+                assert!(!logs.contains(part), "{logs}");
+            }
+        }
+
+        let events: i64 = sqlx::query_scalar!("SELECT COUNT(*) AS \"count!\" FROM system_events")
+            .fetch_one(&pool)
+            .await
+            .expect("count events");
+        assert_eq!(events, 0);
+    }
+
+    /// Once one address has failed to authenticate too often, its next Hello
+    /// is turned away with a code the agent retries after - even with the
+    /// right token, which is not checked - and the refusal is not recorded
+    /// again. Another address still gets in.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn repeated_failed_hellos_from_one_address_are_throttled(pool: PgPool) {
+        let agent = socket_agent(&pool, "throttled-host").await;
+        let state = build_test_state(pool.clone());
+        let attacker = ClientIp(Some(std::net::IpAddr::from([198, 51, 100, 7])));
+        let hello_from = |client: ClientIp, token: &'static str| {
+            let (sink, sent) = recording_sink();
+            let session = serve_agent(
+                client,
+                sink,
+                frames(vec![hello_frame("throttled-host", token)]),
+                state.clone(),
+            );
+            async move {
+                Box::pin(session).await;
+                sent
+            }
+        };
+
+        for _ in 0..AUTH_FAILURES_PER_WINDOW {
+            let sent = hello_from(attacker, "wrong-token").await;
+            assert_eq!(
+                close_reason(&sent).as_deref(),
+                Some("authentication failed")
+            );
+        }
+        let failures = hello_from(attacker, "wrong-token").await;
+        let throttled = hello_from(attacker, SOCKET_TOKEN).await;
+        let other = hello_from(
+            ClientIp(Some(std::net::IpAddr::from([198, 51, 100, 8]))),
+            SOCKET_TOKEN,
+        )
+        .await;
+
+        for sent in [&failures, &throttled] {
+            assert_eq!(
+                close_reason(sent).as_deref(),
+                Some(connection::THROTTLED_REASON)
+            );
+            assert_eq!(close_code(sent), Some(TRY_AGAIN_LATER));
+        }
+        assert_eq!(close_reason(&other), None);
+        let recorded: i64 = sqlx::query_scalar!(
+            "SELECT COUNT(*) AS \"count!\" FROM system_events WHERE event_type = 'auth_failed'"
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("count failures");
+        assert_eq!(
+            recorded,
+            i64::from(AUTH_FAILURES_PER_WINDOW),
+            "only the failures that were checked are recorded"
+        );
+        let seen = crate::db::get_agent_by_id(&pool, agent.id)
+            .await
+            .expect("agent");
+        assert!(seen.last_seen_at.is_some(), "the other address connected");
     }
 
     /// A close frame the peer can no longer take is only logged.
@@ -4649,6 +4810,7 @@ exit 0
         ] {
             let (sink, sent) = recording_sink();
             Box::pin(serve_agent(
+                ClientIp::default(),
                 sink,
                 frames(vec![hello_frame(hostname, token)]),
                 state.clone(),
@@ -4683,6 +4845,7 @@ exit 0
 
         let (sink, sent) = recording_sink();
         Box::pin(serve_agent(
+            ClientIp::default(),
             sink,
             frames(vec![hello_frame("mixed-case-host", SOCKET_TOKEN)]),
             state.clone(),
@@ -4712,6 +4875,7 @@ exit 0
 
         let (sink, sent) = recording_sink();
         let ((), logs) = crate::test_support::formatted_logs_while(Box::pin(serve_agent(
+            ClientIp::default(),
             sink,
             frames(vec![hello_frame("db-down-host", SOCKET_TOKEN)]),
             state,
@@ -4746,6 +4910,7 @@ exit 0
 
         let (sink, _sent) = recording_sink();
         Box::pin(serve_agent(
+            ClientIp::default(),
             sink,
             frames(vec![
                 hello_frame("session-host", SOCKET_TOKEN),
@@ -4786,6 +4951,7 @@ exit 0
         let state = build_test_state(pool);
         let (sink, _sent) = recording_sink();
         let session = tokio::spawn(serve_agent(
+            ClientIp::default(),
             sink,
             frames_then_open(vec![hello_frame("shutdown-host", SOCKET_TOKEN)]),
             state.clone(),
@@ -4818,6 +4984,7 @@ exit 0
         let mut ui = state.ui_broadcast.subscribe();
         let (sink, sent) = recording_sink();
         let session = tokio::spawn(serve_agent(
+            ClientIp::default(),
             sink,
             frames_then_open(vec![hello_frame("revoked-host", SOCKET_TOKEN)]),
             state.clone(),
@@ -4854,6 +5021,7 @@ exit 0
         let lock = crate::test_support::lock_agents(&pool).await;
         let (sink, sent) = recording_sink();
         let session = tokio::spawn(serve_agent(
+            ClientIp::default(),
             sink,
             frames_then_open(vec![hello_frame("racing-host", SOCKET_TOKEN)]),
             state.clone(),
@@ -4906,7 +5074,12 @@ exit 0
             ),
         );
         let (stale_sink, _stale_sent) = recording_sink();
-        let stale = tokio::spawn(serve_agent(stale_sink, stale_frames, state.clone()));
+        let stale = tokio::spawn(serve_agent(
+            ClientIp::default(),
+            stale_sink,
+            stale_frames,
+            state.clone(),
+        ));
         // The live session must register after the stale one, or the stale
         // one would be the current connection when it closes.
         wait_for_agent_connected(&mut ui)
@@ -4914,6 +5087,7 @@ exit 0
             .expect("the stale session connects");
         let (live_sink, _live_sent) = recording_sink();
         let live = tokio::spawn(serve_agent(
+            ClientIp::default(),
             live_sink,
             frames_then_open(vec![hello_frame("rebooted-host", SOCKET_TOKEN)]),
             state.clone(),
@@ -4945,6 +5119,7 @@ exit 0
         let agent = socket_agent(&pool, "gone-host").await;
         let state = build_test_state(pool);
         let session = tokio::spawn(serve_agent(
+            ClientIp::default(),
             failing_sink(),
             frames_then_open(vec![hello_frame("gone-host", SOCKET_TOKEN)]),
             state.clone(),
@@ -4987,6 +5162,7 @@ exit 0
 
         let (sink, _sent) = recording_sink();
         Box::pin(serve_agent(
+            ClientIp::default(),
             sink,
             frames(vec![hello_frame("replaced-host", SOCKET_TOKEN)]),
             state,
@@ -5037,6 +5213,7 @@ exit 0
 
         let (sink, sent) = recording_sink();
         Box::pin(serve_agent(
+            ClientIp::default(),
             sink,
             frames(vec![hello_frame("restarted-host", SOCKET_TOKEN)]),
             state,
@@ -5090,6 +5267,7 @@ exit 0
 
         let (sink, _sent) = recording_sink();
         Box::pin(serve_agent(
+            ClientIp::default(),
             sink,
             frames(vec![hello_frame("blip-host", SOCKET_TOKEN)]),
             state,
@@ -5188,6 +5366,7 @@ exit 0
 
         let (sink, _sent) = recording_sink();
         let ((), logs) = crate::test_support::formatted_logs_while(Box::pin(serve_agent(
+            ClientIp::default(),
             sink,
             frames(vec![hello_frame("restarted-db-host", SOCKET_TOKEN)]),
             state,
@@ -5249,6 +5428,7 @@ exit 0
 
         let (sink, _sent) = recording_sink();
         let ((), logs) = crate::test_support::formatted_logs_while(Box::pin(serve_agent(
+            ClientIp::default(),
             sink,
             frames(vec![hello_frame("replaced-db-host", SOCKET_TOKEN)]),
             state,

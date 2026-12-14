@@ -47,6 +47,15 @@ impl<K: Hash + Eq + Clone> SlidingWindowRateLimiter<K> {
     }
 
     async fn check(&self, key: K) -> bool {
+        self.admit(key, Admission::Record).await
+    }
+
+    /// Whether `key` has room left in its window, without using any of it.
+    async fn has_room(&self, key: K) -> bool {
+        self.admit(key, Admission::Peek).await
+    }
+
+    async fn admit(&self, key: K, admission: Admission) -> bool {
         let now = Instant::now();
         let mut state = self.state.lock().await;
 
@@ -66,9 +75,20 @@ impl<K: Hash + Eq + Clone> SlidingWindowRateLimiter<K> {
             return false;
         }
 
-        timestamps.push(now);
+        if admission == Admission::Record {
+            timestamps.push(now);
+        }
         true
     }
+}
+
+/// Whether an admitted request uses up room in its window.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Admission {
+    /// Counts the request.
+    Record,
+    /// Only asks whether there is room.
+    Peek,
 }
 
 /// IP-based rate limiter with a sliding window per IP address.
@@ -89,6 +109,36 @@ impl IpRateLimiter {
     /// Check whether a request from `ip` is allowed.
     pub(crate) async fn check(&self, ip: IpAddr) -> bool {
         self.inner.check(ip).await
+    }
+}
+
+/// Counts failures per IP address in a sliding window, and refuses an
+/// address further attempts once it has failed too often - unlike
+/// [`IpRateLimiter`], attempts that succeed cost nothing.
+#[derive(Clone)]
+pub struct IpFailureLimiter {
+    inner: SlidingWindowRateLimiter<IpAddr>,
+}
+
+impl IpFailureLimiter {
+    /// Allows `max_failures` failures per IP address in each `window`.
+    #[must_use]
+    pub fn new(max_failures: u32, window: Duration) -> Self {
+        Self {
+            inner: SlidingWindowRateLimiter::new(max_failures, window),
+        }
+    }
+
+    /// Whether `ip` may make another attempt.
+    pub(crate) async fn allows(&self, ip: IpAddr) -> bool {
+        self.inner.has_room(ip).await
+    }
+
+    /// Counts a failed attempt from `ip`.
+    pub(crate) async fn record_failure(&self, ip: IpAddr) {
+        // A full window refuses the next attempt either way, so whether this
+        // one still fitted does not matter.
+        let _counted = self.inner.check(ip).await;
     }
 }
 
@@ -225,6 +275,23 @@ mod tests {
         assert!(limiter.check(ip1).await);
         assert!(limiter.check(ip2).await);
         assert!(!limiter.check(ip1).await);
+    }
+
+    #[tokio::test]
+    async fn a_failure_limiter_refuses_an_ip_only_after_its_failures() {
+        let limiter = IpFailureLimiter::new(2, Duration::from_mins(1));
+        let ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+        let other = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4));
+        // Asking does not count as a failure.
+        assert!(limiter.allows(ip).await);
+        assert!(limiter.allows(ip).await);
+        limiter.record_failure(ip).await;
+        assert!(limiter.allows(ip).await);
+        limiter.record_failure(ip).await;
+        assert!(!limiter.allows(ip).await);
+        limiter.record_failure(ip).await;
+        assert!(!limiter.allows(ip).await);
+        assert!(limiter.allows(other).await);
     }
 
     #[tokio::test]

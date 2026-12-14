@@ -49,7 +49,7 @@ pub async fn read_maintenance_key() -> Result<Option<PrivateKey>, SshError> {
     read_key_at(&maintenance_key_path()).await
 }
 
-async fn read_key_at(path: &Path) -> Result<Option<PrivateKey>, SshError> {
+pub(super) async fn read_key_at(path: &Path) -> Result<Option<PrivateKey>, SshError> {
     let text = match tokio::fs::read_to_string(path).await {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -108,8 +108,13 @@ pub async fn regenerate_admin_key() -> Result<PrivateKey, SshError> {
 ///
 /// Returns [`SshError::Auth`] if the key cannot be encoded.
 pub fn admin_authorized_line(key: &PrivateKey) -> Result<String, SshError> {
+    authorized_line(key, ADMIN_COMMENT)
+}
+
+/// `key`'s public half as an `authorized_keys` line with `comment`.
+pub(super) fn authorized_line(key: &PrivateKey, comment: &str) -> Result<String, SshError> {
     let mut public = key.public_key().clone();
-    public.set_comment(ADMIN_COMMENT);
+    public.set_comment(comment);
     public
         .to_openssh()
         .map_err(|e| key_error("failed to encode the admin key", e))
@@ -142,7 +147,7 @@ pub async fn prepare_admin_key() {
     }
 }
 
-fn generate() -> Result<(PrivateKey, impl std::ops::Deref<Target = String>), SshError> {
+pub(super) fn generate() -> Result<(PrivateKey, impl std::ops::Deref<Target = String>), SshError> {
     let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
         .map_err(|e| key_error("failed to generate a key", e))?;
     let pem = key
@@ -170,6 +175,21 @@ static REPLACING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 async fn replace_key_at(path: &Path) -> Result<PrivateKey, SshError> {
     let _replacing = REPLACING.lock().await;
     let (key, pem) = generate()?;
+    let staged = stage_next_to(path, &pem).await?;
+    tokio::fs::rename(&staged, path).await?;
+    Ok(key)
+}
+
+/// Writes `contents` to a new file next to `path` (its name with `.new`
+/// added), private from the start, and returns where. A leftover from an
+/// interrupted replacement is removed first. Renaming the staged file over
+/// `path` then replaces it in one step.
+///
+/// # Errors
+///
+/// Returns [`SshError::Io`] if the file cannot be written, and
+/// [`SshError::Auth`] if another file appeared there while it was.
+pub(super) async fn stage_next_to(path: &Path, contents: &str) -> Result<PathBuf, SshError> {
     let mut staged = path.as_os_str().to_owned();
     staged.push(".new");
     let staged = PathBuf::from(staged);
@@ -178,9 +198,8 @@ async fn replace_key_at(path: &Path) -> Result<PrivateKey, SshError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(SshError::Io(e)),
     }
-    staged_as_written(&store_new(&staged, &pem).await?, &staged)?;
-    tokio::fs::rename(&staged, path).await?;
-    Ok(key)
+    staged_as_written(&store_new(&staged, contents).await?, &staged)?;
+    Ok(staged)
 }
 
 /// Fails unless `stored` says the key staged at `staged` is the one just

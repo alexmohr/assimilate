@@ -129,6 +129,24 @@ pub async fn list_append_only_repo_ids(pool: &PgPool) -> Result<Vec<i64>, ApiErr
     .map_err(ApiError::Database)
 }
 
+/// Every append-only repository, as (ID, name), sorted by name.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the query fails.
+pub async fn list_append_only_repos(pool: &PgPool) -> Result<Vec<(i64, String)>, ApiError> {
+    let rows = sqlx::query!(
+        "SELECT r.id, r.name FROM repos r
+         JOIN append_only_logins l
+           ON l.repo_host_id = r.repo_host_id AND l.ssh_user = r.ssh_user
+         ORDER BY r.name, r.id"
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::Database)?;
+    Ok(rows.into_iter().map(|r| (r.id, r.name)).collect())
+}
+
 /// The append-only login row for a login, if there is one.
 ///
 /// # Errors

@@ -28,10 +28,12 @@ import BorgbaseAccountPanel from '../components/BorgbaseAccountPanel.vue'
 import MetricsSettingsPanel from '../components/MetricsSettingsPanel.vue'
 import SettingsRail, { type SettingsSections } from '../components/SettingsRail.vue'
 import SshHostKeyScanPanel from '../components/SshHostKeyScanPanel.vue'
+import SshKeyRotationNotice from '../components/SshKeyRotationNotice.vue'
 import TimezoneSelect from '../components/TimezoneSelect.vue'
 import type {
   ImportResultResponse,
   SettingsResponse,
+  SshKeyRegeneratedResponse,
   SystemResetResponse,
 } from '../types/generated'
 import BaseModal from '../components/BaseModal.vue'
@@ -47,6 +49,8 @@ const { setTimezone } = useTimezone()
 const regenerating = ref(false)
 const showRegenConfirm = ref(false)
 const regenError = ref('')
+/** What the last regeneration left to do, shown under the new key. */
+const regenResult = ref<SshKeyRegeneratedResponse | null>(null)
 const regeneratingAdmin = ref(false)
 const showAdminRegenConfirm = ref(false)
 const adminRegenError = ref('')
@@ -171,6 +175,7 @@ async function regenerateKey(): Promise<void> {
   try {
     const res = await regenerateSshKey()
     publicKey.value = res.public_key
+    regenResult.value = res
     showRegenConfirm.value = false
   } catch (e: unknown) {
     regenError.value = extractError(e, 'Failed to regenerate key')
@@ -434,6 +439,10 @@ const section = ref<SystemSection>('version')
                 {{ copied ? 'Copied!' : 'Copy' }}
               </button>
             </div>
+            <SshKeyRotationNotice
+              v-if="regenResult"
+              :result="regenResult"
+            />
           </section>
 
           <section
@@ -858,7 +867,8 @@ const section = ref<SystemSection>('version')
     >
       <p class="warning-text">
         This will generate a new SSH keypair and invalidate the current key. All borg repository
-        hosts will need to be updated with the new public key.
+        hosts will need to be updated with the new public key. The server's SSH agent switches to
+        the new key at once, so agents sign with it from their next connection.
       </p>
       <p class="warning-text warning-bold">
         Existing SSH connections using the old key will stop working immediately.

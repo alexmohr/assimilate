@@ -17145,6 +17145,90 @@ async fn test_a_repository_key_regeneration_that_cannot_answer_keeps_the_old_key
     assert!(!tokio::fs::try_exists(dir.join("id_ed25519")).await.unwrap());
 }
 
+/// A regeneration that cannot store the new key fails and leaves the old key
+/// in place, never no key at all.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_a_repository_key_regeneration_that_cannot_store_the_key_keeps_the_old_one() {
+    let _borg_lock = borg_binary_lock().await;
+    let keys = append_only::KeyDir::new().await;
+    let public_path = keys.dir.path().join("id_ed25519.pub");
+    let before = tokio::fs::read_to_string(&public_path).await.unwrap();
+    // The new key cannot be staged where a directory with something in it is.
+    let blocker = keys.dir.path().join("id_ed25519.new");
+    tokio::fs::create_dir(&blocker).await.unwrap();
+    tokio::fs::write(blocker.join("x"), b"x").await.unwrap();
+    let (_pool, mut app) = authed_test_app().await;
+
+    let request = post_request_without_body("/api/system/ssh-regenerate-key");
+    let status = oneshot(&mut app, request).await.status();
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let after = tokio::fs::read_to_string(&public_path).await.unwrap();
+    assert_eq!(after, before);
+}
+
+/// Regenerating the repository key swaps it in the server's SSH agent, so
+/// agents sign with the new key without a restart, and names the append-only
+/// repositories whose hosts still restrict only the old key.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_regenerating_the_repository_key_reloads_the_ssh_agent() {
+    use russh::keys::agent::{client::AgentClient, server as agent_server};
+
+    let _borg_lock = borg_binary_lock().await;
+    let keys = append_only::KeyDir::new().await;
+    let socket = keys.dir.path().join("agent.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let connections = Box::pin(futures_util::stream::unfold(
+        listener,
+        |listener| async move {
+            let accepted = listener.accept().await.map(|(stream, _)| stream);
+            Some((accepted, listener))
+        },
+    ));
+    tokio::spawn(agent_server::serve(connections, ()));
+    let (pool, mut app) = authed_test_app().await;
+    let repo_id = insert_test_repo(&pool, "append-only-rotation").await;
+    let repo = server::db::get_repo_by_id(&pool, repo_id).await.unwrap();
+    server::db::append_only::upsert_login(&pool, repo.repo_host_id, &repo.ssh_user)
+        .await
+        .unwrap();
+
+    // SAFETY: these tests run one at a time, under the borg binary lock.
+    unsafe { std::env::set_var("SSH_AUTH_SOCK", &socket) };
+    let resp = oneshot(
+        &mut app,
+        post_request_without_body("/api/system/ssh-regenerate-key"),
+    )
+    .await;
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("SSH_AUTH_SOCK") };
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = body_json(resp).await;
+    assert_eq!(
+        body.get("ssh_agent"),
+        Some(&json!({ "status": "reloaded" }))
+    );
+    assert_eq!(
+        body.get("append_only_repos"),
+        Some(&json!([{ "id": repo_id, "name": "append-only-rotation" }]))
+    );
+    let returned =
+        ssh_key::PublicKey::from_openssh(body.get("public_key").and_then(Value::as_str).unwrap())
+            .unwrap();
+    let held = AgentClient::connect(tokio::net::UnixStream::connect(&socket).await.unwrap())
+        .request_identities()
+        .await
+        .unwrap();
+    let held: Vec<_> = held
+        .iter()
+        .map(|identity| identity.public_key().key_data().clone())
+        .collect();
+    assert_eq!(held, vec![returned.key_data().clone()]);
+}
+
 /// Regenerating the admin key reads the repository key it answers with first,
 /// so a request that cannot answer fails before the old admin key is
 /// replaced, never after.

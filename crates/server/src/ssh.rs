@@ -1799,6 +1799,8 @@ pub(crate) mod admin;
 pub mod append_only;
 /// Editing a host's `authorized_keys` for append-only access.
 pub mod authorized_keys;
+/// Regenerating the server's backup key and reloading the SSH agent with it.
+pub mod backup_key;
 /// The SSH host key pinned for each host and port the server logs in to.
 pub mod host_keys;
 /// The server's maintenance and admin keys.

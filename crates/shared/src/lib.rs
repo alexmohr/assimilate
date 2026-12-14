@@ -65,6 +65,8 @@ pub mod protocol;
 pub mod provider;
 /// The retention arguments of `borg prune`.
 pub mod prune;
+/// The checked SSH user, host and path that locate a borg repository.
+pub mod repo_address;
 /// API response DTOs returned by the server's REST endpoints.
 pub mod responses;
 /// Where on a host a restore writes its files.

@@ -237,6 +237,36 @@ async fn a_repository_is_created_for_the_servers_key() {
 }
 
 #[tokio::test]
+async fn a_repository_id_that_is_no_ssh_user_is_refused() {
+    let (url, _) = start_graphql_stand_in(|body| {
+        let data = if query_of(body).contains("repoAdd") {
+            json!({"repoAdd": {"repoAdded": {"id": "-oProxyCommand=x", "name": "offsite"}}})
+        } else {
+            account_with_one_repo(body).1.get("data").cloned().unwrap()
+        };
+        (StatusCode::OK, json!({ "data": data }))
+    })
+    .await;
+    let client = BorgbaseClient::new(url, ApiToken::parse("secret-token").unwrap()).unwrap();
+
+    let error = create_repository(
+        &client,
+        PUBLIC_KEY,
+        &CreateBorgbaseRepoRequest {
+            name: "offsite".to_owned(),
+            region: BorgbaseRegion::Eu,
+            access: BorgbaseKeyAccess::Full,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&error, ApiError::BadGateway(m) if m.contains("ssh_user")),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_repository_needs_a_clean_name() {
     let client = BorgbaseClient::new(
         "http://127.0.0.1:1/graphql".to_owned(),

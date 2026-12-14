@@ -22,6 +22,7 @@ use serde::Deserialize;
 use shared::{
     dependency_hosts::RepoHostDependenciesBody,
     provider::{HostProvider, ProviderPreset},
+    repo_address::SshHost,
     responses::{RepoHostKeyResponse, RepoHostResponse, RepoOnHostResponse},
 };
 use tracing::info;
@@ -211,7 +212,8 @@ pub struct UpdateRepoHostRequest {
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::BadRequest`] for an empty hostname or an invalid port,
+/// Returns [`ApiError::BadRequest`] for an empty hostname, one that is not a
+/// host name or IP address, or an invalid port,
 /// [`ApiError::Conflict`] if another host already has the hostname, or
 /// [`ApiError::NotFound`] if the host does not exist.
 pub async fn update_repo_host(
@@ -223,6 +225,7 @@ pub async fn update_repo_host(
     let ssh_host = req.ssh_host.trim();
     helpers::validate_non_empty(ssh_host, "ssh_host")?;
     helpers::validate_max_len(ssh_host, "ssh_host", helpers::MaxLen::Hostname)?;
+    ssh_host.parse::<SshHost>()?;
     validate_port(req.ssh_port)?;
 
     let host =
@@ -427,7 +430,8 @@ pub async fn scan_repo_host_key(
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::BadRequest`] for an empty key, or
+/// Returns [`ApiError::BadRequest`] for an empty key or one that spans more
+/// than one line, or
 /// [`ApiError::NotFound`] if the host does not exist.
 pub async fn accept_repo_host_key(
     State(state): State<AppState>,
@@ -438,6 +442,7 @@ pub async fn accept_repo_host_key(
     let ssh_host_key = req.ssh_host_key.trim();
     helpers::validate_non_empty(ssh_host_key, "ssh_host_key")?;
     helpers::validate_max_len(ssh_host_key, "ssh_host_key", helpers::MaxLen::Text)?;
+    helpers::validate_single_line(ssh_host_key, "ssh_host_key")?;
     db::repo_hosts::update_repo_host_key(&state.pool, repo_host_id, ssh_host_key).await?;
     // The server's own connections to the host (shutting it down, append-only
     // setup) trust the accepted key too.
@@ -474,6 +479,53 @@ mod tests {
             username: "admin".to_owned(),
             session_id: None,
         })
+    }
+
+    /// State whose database is never reached: the requests below are refused
+    /// before they touch it.
+    fn unreachable_state() -> AppState {
+        let pool = sqlx::PgPool::connect_lazy("postgres://localhost/nonexistent_test_db").unwrap();
+        crate::test_support::build_test_state(pool, b"repo-host-validation")
+    }
+
+    #[tokio::test]
+    async fn a_host_is_not_renamed_to_anything_but_a_host_name_or_ip_address() {
+        for ssh_host in ["-oProxyCommand=touch /tmp/pwned", "user@host", "a b"] {
+            let result = update_repo_host(
+                State(unreachable_state()),
+                admin(),
+                Path(1),
+                ApiJson(UpdateRepoHostRequest {
+                    ssh_host: ssh_host.to_owned(),
+                    ssh_port: 22,
+                }),
+            )
+            .await;
+            assert!(
+                matches!(&result, Err(ApiError::BadRequest(m)) if m.starts_with("ssh_host ")),
+                "{ssh_host:?}: {:?}",
+                result.err()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_accepted_host_key_cannot_add_a_second_known_hosts_line() {
+        let key = crate::ssh::host_keys::tests::key_line();
+        let result = accept_repo_host_key(
+            State(unreachable_state()),
+            admin(),
+            Path(1),
+            ApiJson(AcceptRepoHostKeyRequest {
+                ssh_host_key: format!("{key}\n@cert-authority * {key}"),
+            }),
+        )
+        .await;
+        assert!(
+            matches!(&result, Err(ApiError::BadRequest(m)) if m.starts_with("ssh_host_key ")),
+            "{:?}",
+            result.err()
+        );
     }
 
     #[tokio::test]

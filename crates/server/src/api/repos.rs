@@ -13,6 +13,7 @@ use shared::{
     audit::AuditEvent,
     crypto::encrypt_passphrase,
     provider::HostProvider,
+    repo_address::RepoLocation,
     responses::{
         BreakLockResponse, ConfirmRelocationResponse, ExecBorgResponse, InitRepoResponse,
         MigrateEncryptionResponse, PassphraseResponse, RepoQuotaSummaryResponse, RepoResponse,
@@ -25,6 +26,8 @@ use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
+#[cfg(test)]
+mod address_tests;
 mod archive_metadata;
 mod archive_stats;
 mod borg_console;
@@ -357,19 +360,19 @@ async fn new_repo_address(
 }
 
 /// Stores the repository `$req` asks for - a [`CreateRepoRequest`] or an
-/// [`InitRepoRequest`] - with `$encryption` and its host pinned to
-/// `$host_key`, and evaluates to the stored repository.
+/// [`InitRepoRequest`] - at its checked `$location` with `$encryption` and its
+/// host pinned to `$host_key`, and evaluates to the stored repository.
 macro_rules! insert_new_repo {
-    ($state:expr, $req:expr, $ssh_port:expr, $encryption:expr, $host_key:expr) => {{
+    ($state:expr, $req:expr, $location:expr, $ssh_port:expr, $encryption:expr, $host_key:expr) => {{
         let (passphrase_encrypted, compression) =
             stored_secrets($state, &$req.passphrase, $req.compression.as_deref())?;
         db::insert_repo_pinning_host_key_for_provider(
             &$state.pool,
             &InsertRepoParams {
                 name: &$req.name,
-                repo_path: &$req.repo_path,
-                ssh_user: &$req.ssh_user,
-                ssh_host: &$req.ssh_host,
+                repo_path: $location.repo_path.as_str(),
+                ssh_user: $location.ssh_user.as_str(),
+                ssh_host: $location.ssh_host.as_str(),
                 ssh_port: $ssh_port,
                 passphrase_encrypted: &passphrase_encrypted,
                 compression: &compression,
@@ -426,6 +429,7 @@ pub async fn create_repo(
     helpers::validate_non_empty(&req.repo_path, "repo_path")?;
     helpers::validate_non_empty(&req.ssh_host, "ssh_host")?;
     RepoTextFields::from(&req).validate()?;
+    let location = RepoLocation::parse(&req.ssh_user, &req.ssh_host, &req.repo_path)?;
     let (ssh_port, ssh_port_u16, provider) =
         new_repo_address(&state.pool, &req.ssh_host, req.ssh_port, req.provider).await?;
     helpers::validate_path_exists(&req.ssh_host, &req.ssh_user, ssh_port_u16, &req.repo_path)
@@ -434,7 +438,7 @@ pub async fn create_repo(
         .await
         .map_err(|e| ApiError::from_ssh(e, ApiError::BadGateway))?;
     check_known_repo_host(&state.pool, &req.ssh_host, ssh_port, &ssh_host_key).await?;
-    let repo_url = build_repo_url(&req.ssh_user, &req.ssh_host, ssh_port_u16, &req.repo_path);
+    let repo_url = location.url(ssh_port_u16);
 
     let (repo, info_result) = super::append_only::with_new_repository_allowed(
         &state,
@@ -454,7 +458,8 @@ pub async fn create_repo(
                 .as_ref()
                 .map_or("unknown".to_string(), |info| info.encryption.to_string());
 
-            let repo = insert_new_repo!(&state, req, ssh_port, &encryption, &ssh_host_key);
+            let repo =
+                insert_new_repo!(&state, req, location, ssh_port, &encryption, &ssh_host_key);
             Ok((repo, info_result))
         },
     )
@@ -745,6 +750,7 @@ pub async fn update_repo(
         helpers::validate_non_empty(n, "name")?;
     }
     RepoTextFields::from(&req).validate()?;
+    let location = RepoLocation::parse(&req.ssh_user, &req.ssh_host, &req.repo_path)?;
 
     let compression = helpers::validate_compression(req.compression.as_deref())?;
 
@@ -773,9 +779,9 @@ pub async fn update_repo(
     let update_params = UpdateRepoParams {
         repo_id,
         name: &name,
-        repo_path: &req.repo_path,
-        ssh_user: &req.ssh_user,
-        ssh_host: &req.ssh_host,
+        repo_path: location.repo_path.as_str(),
+        ssh_user: location.ssh_user.as_str(),
+        ssh_host: location.ssh_host.as_str(),
         ssh_port,
         compression: &compression,
         encryption: &encryption,
@@ -1114,13 +1120,14 @@ pub async fn init_repo(
     helpers::validate_non_empty(&req.repo_path, "repo_path")?;
     helpers::validate_non_empty(&req.ssh_host, "ssh_host")?;
     RepoTextFields::from(&req).validate()?;
+    let location = RepoLocation::parse(&req.ssh_user, &req.ssh_host, &req.repo_path)?;
     let (ssh_port, ssh_port_u16, provider) =
         new_repo_address(&state.pool, &req.ssh_host, req.ssh_port, req.provider).await?;
     let ssh_host_key = crate::ssh::host_keys::confirmed(&req.ssh_host, ssh_port_u16)
         .await
         .map_err(|e| ApiError::from_ssh(e, ApiError::BadGateway))?;
     check_known_repo_host(&state.pool, &req.ssh_host, ssh_port, &ssh_host_key).await?;
-    let repo_url = build_repo_url(&req.ssh_user, &req.ssh_host, ssh_port_u16, &req.repo_path);
+    let repo_url = location.url(ssh_port_u16);
 
     let (borg_output, repo) = super::append_only::with_new_repository_allowed(
         &state,
@@ -1134,7 +1141,8 @@ pub async fn init_repo(
 
             let encryption = req.encryption.to_string();
 
-            let repo = insert_new_repo!(&state, req, ssh_port, &encryption, &ssh_host_key);
+            let repo =
+                insert_new_repo!(&state, req, location, ssh_port, &encryption, &ssh_host_key);
             Ok((borg_output, repo))
         },
     )

@@ -371,9 +371,11 @@ async fn handle_agent_message_impl(text: &str, hostname: &str, agent_id: i64, st
             success,
             error_message,
         } => {
+            // The agent reports the path; Debug escapes any control
+            // characters in it so it cannot forge log lines.
             tracing::info!(
                 hostname = %hostname,
-                repo_path = %repo_path,
+                repo_path = ?repo_path,
                 success,
                 error_message = ?error_message,
                 "init repo completed"

@@ -65,6 +65,12 @@ impl From<Box<SshHostKeyScan>> for ApiError {
     }
 }
 
+impl From<shared::repo_address::RepoAddressError> for ApiError {
+    fn from(error: shared::repo_address::RepoAddressError) -> Self {
+        Self::BadRequest(error.to_string())
+    }
+}
+
 impl ApiError {
     /// The error for a failed SSH operation: [`Self::HostKeyRefused`] when
     /// the host key is why it failed, otherwise `other`'s error for it.
@@ -468,6 +474,15 @@ mod tests {
         assert!(
             message.starts_with("name: invalid type: integer `1`"),
             "{message}"
+        );
+    }
+
+    #[test]
+    fn an_invalid_repository_address_is_a_bad_request_naming_the_field() {
+        let error = ApiError::from(shared::repo_address::RepoAddressError::InvalidUser);
+        assert!(
+            matches!(&error, ApiError::BadRequest(message) if message.starts_with("ssh_user ")),
+            "{error:?}"
         );
     }
 

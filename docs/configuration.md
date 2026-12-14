@@ -190,6 +190,12 @@ The import is additive:
 * No entities are **deleted** (the import never removes existing hosts,
   schedules, or repositories not present in the payload).
 
+Before anything is written, each repository's SSH user, SSH host and path are
+checked against the [same rules](repositories.md#allowed-ssh-user-host-and-path)
+as a repository added in the UI, and its SSH host key must be a single line. The
+first one that breaks a rule fails the whole import with a message naming its
+position, for example `repos[2].ssh_user may only contain ...`.
+
 ## Schedule Configuration
 
 Each schedule is associated with a repository and controls when and how backups run. Managed via the [Scheduling](scheduling.md) UI or the `/api/schedules` endpoint.

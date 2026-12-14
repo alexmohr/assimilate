@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 Alexander Mohr
+
+//! Each repository action an admin takes from the server is recorded in the
+//! audit log on its repository, with the address the request came from.
+
+use sqlx::PgPool;
+
+use super::*;
+use crate::{
+    api::audit_trail::AuditTarget,
+    test_support::{TEST_CLIENT_IP, assert_audited, build_test_state, insert_test_repo},
+};
+
+fn admin() -> RequireAdmin {
+    RequireAdmin(AuthUser {
+        user_id: 1,
+        username: "admin".to_owned(),
+        session_id: None,
+    })
+}
+
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn revealing_a_passphrase_is_audited_without_the_passphrase(pool: PgPool) {
+    let state = build_test_state(pool.clone(), b"audit-reveal-passphrase");
+    let repo_id = insert_test_repo(&state, "audit-reveal").await;
+
+    let Json(revealed) = get_passphrase(State(state), admin(), TEST_CLIENT_IP, Path(repo_id))
+        .await
+        .unwrap();
+
+    assert_eq!(revealed.passphrase, "secret");
+    let entry = assert_audited(
+        &pool,
+        "reveal_repo_passphrase",
+        Some(AuditTarget::Repo(repo_id)),
+    )
+    .await;
+    assert_eq!(entry.event, AuditEvent::RevealRepoPassphrase {});
+}
+
+/// A passphrase is not shown unless showing it is on record.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_passphrase_is_not_revealed_when_the_reveal_cannot_be_audited(pool: PgPool) {
+    let state = build_test_state(pool.clone(), b"audit-reveal-refused");
+    let repo_id = insert_test_repo(&state, "audit-reveal-refused").await;
+    sqlx::query!("ALTER TABLE audit_log ADD CONSTRAINT reject_every_entry CHECK (false)")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let result = get_passphrase(State(state), admin(), TEST_CLIENT_IP, Path(repo_id)).await;
+
+    assert!(matches!(result, Err(ApiError::Database(_))), "{result:?}");
+}
+
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_borg_console_command_is_audited_with_the_callers_address(pool: PgPool) {
+    let state = build_test_state(pool.clone(), b"audit-exec-borg");
+    let repo_id = insert_test_repo(&state, "audit-exec").await;
+    let (_dir, _guard) = test_helpers::install_fake_script("#!/bin/sh\nexit 0\n").await;
+
+    test_helpers::run_console_list(state, repo_id, TEST_CLIENT_IP).await;
+
+    assert_audited(&pool, "exec_borg", Some(AuditTarget::Repo(repo_id))).await;
+}
+
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn breaking_a_lock_is_audited(pool: PgPool) {
+    let _gate = crate::borg::acquire_test_binary_gate().await;
+    let state = build_test_state(pool.clone(), b"audit-break-lock");
+    let repo_id = insert_test_repo(&state, "audit-break-lock").await;
+    let (_dir, _guard) = test_helpers::install_fake_script("#!/bin/sh\nexit 0\n").await;
+
+    let Json(_) = break_lock(State(state), admin(), TEST_CLIENT_IP, Path(repo_id))
+        .await
+        .unwrap();
+
+    let entry = assert_audited(&pool, "break_lock", Some(AuditTarget::Repo(repo_id))).await;
+    assert_eq!(entry.event, AuditEvent::BreakLock {});
+}
+
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn resetting_the_import_state_is_audited(pool: PgPool) {
+    let state = build_test_state(pool.clone(), b"audit-reset-import");
+    let repo_id = insert_test_repo(&state, "audit-reset-import").await;
+
+    reset_import(State(state), admin(), TEST_CLIENT_IP, Path(repo_id))
+        .await
+        .unwrap();
+
+    let entry = assert_audited(&pool, "reset_import", Some(AuditTarget::Repo(repo_id))).await;
+    assert_eq!(entry.event, AuditEvent::ResetImport {});
+}

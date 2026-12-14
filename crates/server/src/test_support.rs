@@ -65,6 +65,44 @@ pub(crate) async fn audit_events(pool: &sqlx::PgPool) -> Vec<shared::audit::Audi
         .collect()
 }
 
+/// The client address handlers are called from in tests that check it is
+/// recorded in the audit log.
+pub(crate) const TEST_CLIENT_IP: crate::api::audit_trail::ClientIp =
+    crate::api::audit_trail::ClientIp(Some(std::net::IpAddr::V4(std::net::Ipv4Addr::new(
+        203, 0, 113, 7,
+    ))));
+
+/// The newest audit entry in `pool`, after checking it records `action`, on
+/// `target`, from [`TEST_CLIENT_IP`].
+pub(crate) async fn assert_audited(
+    pool: &sqlx::PgPool,
+    action: &str,
+    target: Option<crate::api::audit_trail::AuditTarget>,
+) -> shared::responses::AuditEntryResponse {
+    let entries = audit_entries(pool).await;
+    let Some(entry) = entries.into_iter().next() else {
+        panic!("expected an audit entry for {action}, found none");
+    };
+    let (stored_action, _) = entry.event.to_stored().expect("store audit event");
+    assert_eq!(stored_action, action, "{entry:?}");
+    assert_eq!(
+        entry.target_type.as_deref(),
+        target.map(crate::api::audit_trail::AuditTarget::kind),
+        "{entry:?}"
+    );
+    assert_eq!(
+        entry.target_id,
+        target.map(crate::api::audit_trail::AuditTarget::id),
+        "{entry:?}"
+    );
+    assert_eq!(
+        entry.ip_address.as_deref(),
+        Some("203.0.113.7"),
+        "{entry:?}"
+    );
+    entry
+}
+
 /// An [`AuthUser`](crate::api::auth::AuthUser) for a freshly inserted user named `username`.
 pub(crate) async fn insert_auth_user(
     pool: &sqlx::PgPool,
@@ -103,6 +141,31 @@ pub(crate) async fn insert_test_repo(state: &crate::AppState, name: &str) -> i64
     .await
     .expect("insert test repo")
     .id
+}
+
+/// A fresh user named `username` who may extract from a fresh repository of
+/// the same name, as made by [`insert_test_repo`], and that repository's id.
+pub(crate) async fn insert_extractor(
+    state: &crate::AppState,
+    username: &str,
+) -> (crate::api::auth::AuthUser, i64) {
+    let user = insert_auth_user(&state.pool, username).await;
+    let repo_id = insert_test_repo(state, username).await;
+    crate::db::upsert_repo_permission(
+        &state.pool,
+        &crate::db::UpsertRepoPermissionParams {
+            user_id: user.user_id,
+            repo_id,
+            can_view: true,
+            can_backup: false,
+            can_modify_schedules: false,
+            can_extract: true,
+            can_delete: false,
+        },
+    )
+    .await
+    .expect("grant extract");
+    (user, repo_id)
 }
 
 /// Gives `user_id` a `can_view`-only grant on `repo_id`.

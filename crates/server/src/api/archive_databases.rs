@@ -32,6 +32,7 @@ use utoipa::ToSchema;
 
 use super::{
     archives::{borg_list_raw_entries, get_repo_env, stream_extract, validate_path},
+    audit_trail::{Actor, ClientIp},
     auth::{AuthUser, RequireAdmin},
     permissions::check_repo_permission,
 };
@@ -329,6 +330,7 @@ fn validate_target_for(
 pub async fn restore_database(
     State(state): State<AppState>,
     RequireAdmin(admin): RequireAdmin,
+    ip: ClientIp,
     AxumPath((repo_id, archive_name)): AxumPath<(i64, String)>,
     Json(body): Json<RestoreDatabaseRequest>,
 ) -> Result<(StatusCode, Json<RestoreRun>), ApiError> {
@@ -389,7 +391,8 @@ pub async fn restore_database(
         target: restore.target.clone(),
         hostname: body.hostname.clone(),
     };
-    super::restore::audit_and_dispatch(&state, &admin, event, repo_id, id, agent.id).await
+    let actor = Actor::new(&admin, ip);
+    super::restore::audit_and_dispatch(&state, actor, event, repo_id, id, agent.id).await
 }
 
 #[cfg(test)]

@@ -7,11 +7,13 @@ use axum::{
     http::StatusCode,
 };
 use serde::Deserialize;
-use shared::responses::{
-    AgentTagEntryResponse, ArchiveTagResponse, RepoTagEntryResponse, TagResponse,
+use shared::{
+    audit::AuditEvent,
+    responses::{AgentTagEntryResponse, ArchiveTagResponse, RepoTagEntryResponse, TagResponse},
 };
 
 use super::{
+    audit_trail::{self, Actor, AuditTarget, ClientIp},
     auth::{AuthUser, RequireAdmin},
     helpers::{self, DomainQuery, MaxLen},
     read_scope::require_readable_repo,
@@ -95,6 +97,11 @@ pub struct SetTagsRequest {
 pub struct ArchiveTagRequest {
     /// Tag string to add.
     pub tag: String,
+}
+
+/// The names of `tags`, for the audit log.
+fn tag_names(tags: Vec<db::TagRow>) -> Vec<String> {
+    tags.into_iter().map(|tag| tag.name).collect()
 }
 
 fn normalize_tag(tag: &str) -> Result<String, ApiError> {
@@ -184,7 +191,8 @@ pub async fn list_tags(
 /// Returns an error if the underlying operation fails.
 pub async fn create_tag(
     State(state): State<AppState>,
-    RequireAdmin(_admin): RequireAdmin,
+    RequireAdmin(admin): RequireAdmin,
+    ip: ClientIp,
     ApiJson(req): ApiJson<CreateTagRequest>,
 ) -> Result<(StatusCode, Json<TagResponse>), ApiError> {
     helpers::validate_max_len(&req.name, "name", MaxLen::Name)?;
@@ -194,6 +202,16 @@ pub async fn create_tag(
     let tag: TagResponse = db::insert_tag(&state.pool, &req.name, color, &req.scope)
         .await?
         .into();
+    audit_trail::record(
+        &state.pool,
+        Actor::new(&admin, ip),
+        Some(AuditTarget::Tag(tag.id)),
+        AuditEvent::CreateTag {
+            name: tag.name.clone(),
+            scope: tag.scope.clone(),
+        },
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(tag)))
 }
 
@@ -217,10 +235,18 @@ pub async fn create_tag(
 /// Returns an error if the underlying operation fails.
 pub async fn delete_tag(
     State(state): State<AppState>,
-    RequireAdmin(_admin): RequireAdmin,
+    RequireAdmin(admin): RequireAdmin,
+    ip: ClientIp,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
-    db::delete_tag(&state.pool, id).await?;
+    let name = db::delete_tag(&state.pool, id).await?;
+    audit_trail::record(
+        &state.pool,
+        Actor::new(&admin, ip),
+        Some(AuditTarget::Tag(id)),
+        AuditEvent::DeleteTag { name },
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -244,11 +270,20 @@ pub async fn delete_tag(
 /// Returns an error if the underlying operation fails.
 pub async fn set_repo_tags(
     State(state): State<AppState>,
-    RequireAdmin(_admin): RequireAdmin,
+    RequireAdmin(admin): RequireAdmin,
+    ip: ClientIp,
     Path(repo_id): Path<i64>,
     ApiJson(req): ApiJson<SetTagsRequest>,
 ) -> Result<StatusCode, ApiError> {
     db::set_repo_tags(&state.pool, repo_id, &req.tag_ids).await?;
+    let tags = tag_names(db::list_tags_for_repo(&state.pool, repo_id).await?);
+    audit_trail::record(
+        &state.pool,
+        Actor::new(&admin, ip),
+        Some(AuditTarget::Repo(repo_id)),
+        AuditEvent::SetRepoTags { tags },
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -306,13 +341,26 @@ pub async fn get_repo_tags(
 /// Returns an error if the underlying operation fails.
 pub async fn set_agent_tags(
     State(state): State<AppState>,
-    RequireAdmin(_admin): RequireAdmin,
+    RequireAdmin(admin): RequireAdmin,
+    ip: ClientIp,
     Path(hostname): Path<String>,
     Query(query): Query<DomainQuery>,
     ApiJson(req): ApiJson<SetTagsRequest>,
 ) -> Result<StatusCode, ApiError> {
     let agent = db::get_agent_by_hostname(&state.pool, &hostname, query.domain.as_deref()).await?;
     db::set_agent_tags(&state.pool, agent.id, &req.tag_ids).await?;
+    let tags = tag_names(db::list_tags_for_agent(&state.pool, agent.id).await?);
+    audit_trail::record(
+        &state.pool,
+        Actor::new(&admin, ip),
+        Some(AuditTarget::Agent(agent.id)),
+        AuditEvent::SetAgentTags {
+            hostname: agent.hostname,
+            domain: agent.domain,
+            tags,
+        },
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -479,6 +527,7 @@ pub async fn list_archive_tags(
 pub async fn add_archive_tag(
     State(state): State<AppState>,
     auth: AuthUser,
+    ip: ClientIp,
     Path((repo_id, archive_name)): Path<(i64, String)>,
     ApiJson(req): ApiJson<ArchiveTagRequest>,
 ) -> Result<(StatusCode, Json<ArchiveTagResponse>), ApiError> {
@@ -503,6 +552,16 @@ pub async fn add_archive_tag(
         other => ApiError::Database(other),
     })?
     .into();
+    audit_trail::record(
+        &state.pool,
+        Actor::new(&auth, ip),
+        Some(AuditTarget::Repo(repo_id)),
+        AuditEvent::AddArchiveTag {
+            archive: archive_name,
+            tag,
+        },
+    )
+    .await;
 
     Ok((StatusCode::CREATED, Json(created)))
 }
@@ -533,6 +592,7 @@ pub async fn add_archive_tag(
 pub async fn remove_archive_tag(
     State(state): State<AppState>,
     auth: AuthUser,
+    ip: ClientIp,
     Path((repo_id, archive_name, tag)): Path<(i64, String, String)>,
 ) -> Result<StatusCode, ApiError> {
     ensure_archive_tag_access(&state, &auth, repo_id).await?;
@@ -542,6 +602,19 @@ pub async fn remove_archive_tag(
     if !removed {
         return Err(ApiError::NotFound("archive tag not found".to_string()));
     }
+    audit_trail::record(
+        &state.pool,
+        Actor::new(&auth, ip),
+        Some(AuditTarget::Repo(repo_id)),
+        AuditEvent::RemoveArchiveTag {
+            archive: archive_name,
+            tag,
+        },
+    )
+    .await;
 
     Ok(StatusCode::NO_CONTENT)
 }
+
+#[cfg(test)]
+mod tests;

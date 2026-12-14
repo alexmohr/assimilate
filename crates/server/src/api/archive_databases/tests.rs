@@ -425,6 +425,7 @@ impl Fixture {
         restore_database(
             State(self.state.clone()),
             RequireAdmin(self.admin.clone()),
+            crate::api::audit_trail::ClientIp::default(),
             AxumPath((repo_id, "nightly".to_owned())),
             Json(RestoreDatabaseRequest {
                 archive_path: archive_path.to_owned(),

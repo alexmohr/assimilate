@@ -5,7 +5,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 # Audit Log
 
-The audit log records every state-changing action performed through the Assimilate web UI or REST API. Use it to trace who made a change, when, and from which IP address.
+The audit log records the security-relevant actions performed through the Assimilate web UI or REST API: every action listed under [Recorded Actions](#recorded-actions), including each way of reading data out of an archive and each time a repository passphrase is shown. Use it to trace who made a change or read data, when, and from which IP address.
 
 ![Audit Log](assets/screenshots/audit-log.png)
 
@@ -23,28 +23,50 @@ Each entry is one row: a status dot, the user and the action, under them the res
 | **User** | Username that performed the action (or `system` for scheduler-triggered actions) |
 | **IP Address** | Source IP of the request |
 | **Action** | What was done (see [Recorded Actions](#recorded-actions)) |
-| **Resource** | Type and identifier of the affected resource (e.g. `archive:3`, `repo:7`) |
+| **Resource** | Type and identifier of the affected resource (e.g. `repo #7`, `tag #3`). An action on an archive names the archive's repository as its resource and the archive in its details |
 | **Details** | The action's own details, when it records any; open a row to see them |
 
 ## Recorded Actions
 
-Each action records a fixed set of details. Sign-ins, agent deploys, and the user, role, permission, token and notification changes below also record the IP address the request came from.
+Each action records a fixed set of details. Every entry made for a signed-in user also records the IP address the request came from; entries recorded for `system` have none.
 
-### Archives and repository keys
+### Archives
 
-| Action | Details |
-|--------|---------|
-| `delete_archive` | `archive`: the deleted archive |
-| `download_files` | `archive`, the downloaded `paths` inside it and their `path_count` |
-| `read_live_file` | The `hostname` a file was read from as it is now, for a [file history](archives.md#file-history), and its `path`. Never the file's contents |
-| `restore_files` | `archive`, the restored `paths` and their `path_count`, the `target_path` on the agent (`/` for the original locations) and its `hostname` |
-| `restore_database` | `archive`, the dump's `archive_path`, its `source`, the dumped `database`, the `target` (a new database's name, or the original) and the agent's `hostname` |
-| `key_export` | none |
-| `key_import` | none |
-| `key_change_passphrase` | none |
-| `set_repo_passphrase` | none |
-| `migrate_encryption` | the encryption mode it had (`from`), the one it has now (`to`), and where the original repository was preserved (`migrated_path`) |
-| `exec_borg` | the `subcommand` run from the repository's [Borg console](repositories.md#borg-console) and its `args` as passed to borg. Recorded before borg starts, so a run that fails or is cut short is recorded too |
+| Action | Resource | Details |
+|--------|----------|---------|
+| `delete_archive` | `repo` | `archive`: the deleted archive |
+| `download_files` | `repo` | `archive`, the downloaded `paths` inside it and their `path_count` |
+| `export_archive` | `repo` | the exported `archive`, and the directory `path` inside it the export was limited to, if any |
+| `read_live_file` | `agent` | The `hostname` a file was read from as it is now, for a [file history](archives.md#file-history), and its `path`. Never the file's contents |
+| `restore_files` | `repo` | `archive`, the restored `paths` and their `path_count`, the `target_path` on the agent (`/` for the original locations) and its `hostname` |
+| `restore_database` | `repo` | `archive`, the dump's `archive_path`, its `source`, the dumped `database`, the `target` (a new database's name, or the original) and the agent's `hostname` |
+| `add_archive_tag` | `repo` | the tagged `archive` and the `tag` |
+| `remove_archive_tag` | `repo` | the `archive` and the removed `tag` |
+
+Every way of reading files out of an archive is recorded, before borg is waited on, so an attempt that fails is recorded too:
+
+- **Download** of selected files, and opening one file from the archive browser, record `download_files`.
+- **Export** of a whole archive or one directory records `export_archive`.
+- A [file comparison](archives.md#comparing-a-file-between-archives) that shows the whole file, not only its changes, records `download_files` for each archive version it reads. A comparison with the file on its host now records `read_live_file` as well.
+
+### Repositories and their keys
+
+| Action | Resource | Details |
+|--------|----------|---------|
+| `create_repo` | `repo` | the `name` of the existing repository that was added, its `ssh_host` and its `repo_path` |
+| `init_repo` | `repo` | the `name` of the repository that was initialised and added, its `ssh_host`, its `repo_path` and its `encryption` |
+| `update_repo` | `repo` | the repository's `name`, `ssh_host` and `repo_path` after the change |
+| `delete_repo` | `repo` | the `name` of the repository removed from Assimilate. Its data stays on disk |
+| `destroy_repo` | `repo` | the `name` of the repository whose data was deleted, its `ssh_host` and the deleted `repo_path`. Recorded before anything is deleted, and a repository whose destroy cannot be recorded is not destroyed |
+| `reveal_repo_passphrase` | `repo` | none. Recorded before the passphrase is shown, and a passphrase whose showing cannot be recorded is not shown |
+| `break_lock` | `repo` | none |
+| `reset_import` | `repo` | none |
+| `key_export` | `repo` | none |
+| `key_import` | `repo` | none |
+| `key_change_passphrase` | `repo` | none |
+| `set_repo_passphrase` | `repo` | none |
+| `migrate_encryption` | `repo` | the encryption mode it had (`from`), the one it has now (`to`), and where the original repository was preserved (`migrated_path`) |
+| `exec_borg` | `repo` | the `subcommand` run from the repository's [Borg console](repositories.md#borg-console) and its `args` as passed to borg. Recorded before borg starts, so a run that fails or is cut short is recorded too |
 
 ### Sign-ins
 
@@ -109,6 +131,18 @@ Every deploy, upgrade and redeploy records both entries, a skipped one included,
 | Action | Resource | Details |
 |--------|----------|---------|
 | `set_global_excludes` | none | the global exclude pattern text `before` and `after` the change |
+| `import_config` | none | how many hosts, schedules and repositories a [configuration import](configuration.md#config-export-import) created and updated: `hosts_created`, `hosts_updated`, `schedules_created`, `repos_created` and `repos_updated`. An import that fails part way is recorded with what it changed before it failed |
+
+### Tags
+
+| Action | Resource | Details |
+|--------|----------|---------|
+| `create_tag` | `tag` | the tag's `name` and its `scope` (`repo` or `agent`) |
+| `delete_tag` | `tag` | the deleted tag's `name` |
+| `set_repo_tags` | `repo` | the names of the `tags` the repository has after the change |
+| `set_agent_tags` | `agent` | the host's `hostname` and `domain`, and the names of the `tags` it has after the change |
+
+Archive tags are listed under [Archives](#archives).
 
 ### Storage quotas
 
@@ -136,7 +170,7 @@ A quota change refused for its [thresholds](quotas.md#quota-options), such as a 
 | `create_borgbase_repo` | none | the repository's `name` on BorgBase |
 
 !!! note
-    No entry ever records a secret: not a password, an API or agent token, a VAPID key, or a notification channel's configuration, which can hold a webhook header or an SMTP password. An entry records that the change happened, who made it and what it applied to.
+    No entry ever records a secret: not a password, a repository passphrase, an API or agent token, a VAPID key, or a notification channel's configuration, which can hold a webhook header or an SMTP password. An entry records that the change happened, who made it and what it applied to.
 
 ## Filtering
 

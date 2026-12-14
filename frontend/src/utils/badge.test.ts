@@ -229,6 +229,22 @@ describe('auditActionTone', () => {
     ['delete_api_token', 'danger'],
     ['delete_notification_channel', 'danger'],
     ['delete_notification_rule', 'danger'],
+    ['delete_repo', 'danger'],
+    ['destroy_repo', 'danger'],
+    ['delete_tag', 'danger'],
+    ['reveal_repo_passphrase', 'warning'],
+    ['update_repo', 'warning'],
+    ['break_lock', 'warning'],
+    ['reset_import', 'warning'],
+    ['import_config', 'warning'],
+    ['set_repo_tags', 'warning'],
+    ['set_agent_tags', 'warning'],
+    ['remove_archive_tag', 'warning'],
+    ['create_repo', 'accent'],
+    ['init_repo', 'accent'],
+    ['create_tag', 'accent'],
+    ['add_archive_tag', 'accent'],
+    ['export_archive', 'info'],
   ])('maps %s to %s', (action, tone) => {
     expect(auditActionTone(action)).toBe(tone)
   })

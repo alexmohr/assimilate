@@ -484,7 +484,7 @@ mod tests {
         time::Duration,
     };
 
-    use axum::extract::ws::Message;
+    use axum::extract::ws::{CloseFrame, Message};
     use futures_util::{Sink, SinkExt, Stream, StreamExt};
     use shared::{
         crypto::{derive_key, encrypt_passphrase},
@@ -4165,8 +4165,13 @@ exit 0
 
     /// The reason of the close frame among `sent`, if any.
     fn close_reason(sent: &SentFrames) -> Option<String> {
+        close_frame(sent).map(|close| close.reason.to_string())
+    }
+
+    /// The close frame among `sent`, if any.
+    fn close_frame(sent: &SentFrames) -> Option<CloseFrame> {
         sent.lock().unwrap().iter().find_map(|frame| match frame {
-            Message::Close(Some(close)) => Some(close.reason.to_string()),
+            Message::Close(Some(close)) => Some(close.clone()),
             _ => None,
         })
     }
@@ -4644,10 +4649,7 @@ exit 0
 
     /// The code of the close frame among `sent`, if any.
     fn close_code(sent: &SentFrames) -> Option<u16> {
-        sent.lock().unwrap().iter().find_map(|frame| match frame {
-            Message::Close(Some(close)) => Some(close.code),
-            _ => None,
-        })
+        close_frame(sent).map(|close| close.code)
     }
 
     /// RFC 6455's "Try Again Later", which agents reconnect after.

@@ -39,6 +39,31 @@ impl MessageKind {
     }
 }
 
+/// The most bytes one received message may hold once its chunks are joined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MessageLimit(usize);
+
+impl MessageLimit {
+    /// The limit every message is held to: [`MAX_MESSAGE_LEN`].
+    pub const MAX: Self = Self(MAX_MESSAGE_LEN);
+
+    /// A limit of `bytes`, never more than [`MessageLimit::MAX`].
+    #[must_use]
+    pub const fn bytes(bytes: usize) -> Self {
+        if bytes < MAX_MESSAGE_LEN {
+            Self(bytes)
+        } else {
+            Self::MAX
+        }
+    }
+
+    /// The limit in bytes.
+    #[must_use]
+    pub const fn get(self) -> usize {
+        self.0
+    }
+}
+
 /// The sending half of an established channel: turns messages into frames.
 pub struct Sealer {
     transport: Arc<StatelessTransportState>,
@@ -113,6 +138,7 @@ pub struct Opener {
     transport: Arc<StatelessTransportState>,
     nonce: u64,
     pending: Vec<u8>,
+    limit: MessageLimit,
 }
 
 impl Opener {
@@ -121,7 +147,17 @@ impl Opener {
             transport,
             nonce: 0,
             pending: Vec::new(),
+            limit: MessageLimit::MAX,
         }
+    }
+
+    /// Holds the next message to `limit` instead of [`MAX_MESSAGE_LEN`];
+    /// the ones after it are back to [`MessageLimit::MAX`]. A server sets
+    /// this before an unauthenticated peer's first message, so the peer
+    /// cannot make it buffer more than a small message before proving who
+    /// it is.
+    pub fn limit_next_message(&mut self, limit: MessageLimit) {
+        self.limit = limit;
     }
 
     /// Decrypts the next received frame. Returns the whole message and its
@@ -132,8 +168,8 @@ impl Opener {
     ///
     /// Returns [`ChannelError::Decrypt`] for a frame that fails
     /// authentication (altered, replayed, reordered or foreign),
-    /// [`ChannelError::MessageTooLarge`] once a message grows past
-    /// [`MAX_MESSAGE_LEN`], and [`ChannelError::Malformed`] for a chunk
+    /// [`ChannelError::MessageTooLarge`] once a message grows past its
+    /// [`MessageLimit`], and [`ChannelError::Malformed`] for a chunk
     /// without a valid flag; the channel cannot be used after an error.
     pub fn open(&mut self, frame: &[u8]) -> Result<Option<(MessageKind, Vec<u8>)>, ChannelError> {
         if frame.len() > MAX_FRAME_LEN {
@@ -150,7 +186,7 @@ impl Opener {
             .ok_or(ChannelError::NonceExhausted)?;
         let plain = plain.get(..len).ok_or(ChannelError::Malformed)?;
         let (&flag, chunk) = plain.split_first().ok_or(ChannelError::Malformed)?;
-        if self.pending.len().saturating_add(chunk.len()) > MAX_MESSAGE_LEN {
+        if self.pending.len().saturating_add(chunk.len()) > self.limit.get() {
             return Err(ChannelError::MessageTooLarge);
         }
         self.pending.extend_from_slice(chunk);
@@ -160,6 +196,7 @@ impl Opener {
             FLAG_LAST_BINARY => MessageKind::Binary,
             _ => return Err(ChannelError::Malformed),
         };
+        self.limit = MessageLimit::MAX;
         Ok(Some((kind, std::mem::take(&mut self.pending))))
     }
 }

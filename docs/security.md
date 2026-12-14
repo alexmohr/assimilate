@@ -95,6 +95,15 @@ Every connection between an agent and the server, the agent's main connection an
 
 The server derives its static key from `ASSIMILATE_SECRET_KEY` with HKDF-SHA256 under a label of its own, separate from the passphrase encryption key, so nothing new is stored. Its public key and fingerprint are on the **System** page. See [Encrypted connection](agents.md#encrypted-connection) for setting it up on an agent.
 
+### Before an agent authenticates
+
+The server's public key is not secret, so anyone can complete the handshake. Until the agent's token checks out, the server bounds what such a connection can cost it:
+
+- **Time.** The agent must send its `Hello` within **30 seconds** of the handshake, and an SSH relay its token within **5 seconds**. Otherwise the connection is closed; the main connection's close carries code `1013` (try again later), so an agent that was only slow reconnects.
+- **Size.** The first message, the one that carries the token, may be at most **16 KiB**. A larger one closes the connection before it is buffered. Once authenticated, a message may be up to 64 MiB.
+- **Hostname.** The hostname in the `Hello`, or in the relay's path, must be 1 to 253 characters with no control characters and no whitespace other than a plain space. Anything else is refused before the hostname is looked up, logged or stored; the log line says only that a hostname was invalid.
+- **Failures.** Failed authentications are limited per client IP address; see [Brute-Force Protection](#brute-force-protection).
+
 ## Reading Files Live
 
 A [file history](archives.md#file-history) can compare an archived file with the file as it is on its host now. The server asks the host's agent for the file over the encrypted agent channel.
@@ -211,7 +220,8 @@ Users can view and manage their active sessions from the **Sessions** section of
 - **TOTP code and recovery-code verification** (`/api/auth/totp/verify-login`, `/api/auth/totp/recovery`, and `/api/auth/totp/disable`) track failed attempts per **user account** the same way: **5 failed attempts** within a **15-minute window** lock out further attempts for that account with `429 Too Many Requests`, regardless of source IP. Each guess is counted before it is checked, under a per-account database lock, so parallel requests (with one temp token or many) get no more than 5 guesses between them; a right guess gives its slot back, and so does a guess that a server error stops before it is judged. This closes the gap an IP-only cap leaves open — an attacker who already has a valid password (or a hijacked authenticated session, for the disable endpoint) could otherwise distribute code/recovery-code/password guesses across many source IPs.
 - **`/api/auth/login`** and **`/api/auth/totp/verify-login` + `/api/auth/totp/recovery`** (which share a bucket with each other, separate from plain login) are each capped at **30 requests per minute per IP**, as a coarser backstop on top of the per-account lockouts above. When `ASSIMILATE_TRUSTED_PROXIES` is configured, this per-IP resolution honors `X-Forwarded-For` only from those trusted proxies; otherwise the direct peer address is used.
 - **Per-user API rate limiting**: once authenticated, mutating requests (`POST`/`PUT`/`PATCH`/`DELETE`) to any authenticated route are capped at **60 requests per minute per user**, independent of the login-specific limits above. Read requests (`GET`/`HEAD`/`OPTIONS`) are not throttled, so UI polling and automated test suites aren't affected. Instead, every `days` window and row `limit` a read endpoint takes is bounded (see [Query Parameter Limits](api-reference.md#query-parameter-limits)), so a single read cannot make the server build or return an unbounded result; an out-of-range value is refused with `400`.
-- API token and agent token authentication is not subject to either of the above; invalid tokens are rejected immediately.
+- **Agent token authentication** on `/ws/agent` and `/ws/ssh-agent/{hostname}` is limited per client IP address: after **10 failed authentications** within a **minute**, further connections from that address are closed without their token being checked, logged or recorded, until the oldest failure is a minute old. A successful authentication never counts. On the main connection the close carries code `1013` (try again later), so an agent sharing the address reconnects later instead of stopping. The client IP is resolved as for the login limit above. See [Before an agent authenticates](#before-an-agent-authenticates).
+- API token authentication is not subject to any of the above; invalid tokens are rejected immediately.
 
 ## Passphrase Encryption
 

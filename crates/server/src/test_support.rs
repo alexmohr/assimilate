@@ -247,6 +247,7 @@ pub(crate) fn build_test_state(pool: sqlx::PgPool, key_material: &[u8]) -> crate
             60,
             std::time::Duration::from_mins(1),
         ),
+        agent_auth_failures: crate::ws::pre_auth::agent_auth_failure_limiter(),
     }
 }
 

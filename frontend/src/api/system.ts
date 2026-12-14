@@ -7,6 +7,7 @@ import type {
   ImportResultResponse,
   MetricsSettingsResponse,
   SettingsResponse,
+  SshKeyRegeneratedResponse,
   SshPublicKeysResponse,
   SystemModeResponse,
   SystemResetResponse,
@@ -54,8 +55,8 @@ export async function getAgentChannelKey(): Promise<AgentChannelKeyResponse> {
   return response.data
 }
 
-export async function regenerateSshKey(): Promise<SshPublicKeysResponse> {
-  const response = await apiClient.post<SshPublicKeysResponse>('/system/ssh-regenerate-key')
+export async function regenerateSshKey(): Promise<SshKeyRegeneratedResponse> {
+  const response = await apiClient.post<SshKeyRegeneratedResponse>('/system/ssh-regenerate-key')
   return response.data
 }
 

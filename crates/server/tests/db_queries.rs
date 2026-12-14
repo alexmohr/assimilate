@@ -18337,6 +18337,28 @@ mod append_only_queries {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn the_append_only_repositories_are_listed_by_name(pool: PgPool) {
+        let repo = create_test_repo(&pool).await;
+        assert_eq!(
+            db::append_only::list_append_only_repos(&pool)
+                .await
+                .unwrap(),
+            Vec::new()
+        );
+
+        db::append_only::upsert_login(&pool, repo.repo_host_id, &repo.ssh_user)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            db::append_only::list_append_only_repos(&pool)
+                .await
+                .unwrap(),
+            vec![(repo.id, repo.name)]
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn another_user_on_the_same_host_is_a_different_login(pool: PgPool) {
         let repo = create_test_repo(&pool).await;
         db::append_only::upsert_login(&pool, repo.repo_host_id, "someone-else")

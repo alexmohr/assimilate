@@ -299,14 +299,7 @@ impl AgentRegistry {
         agent_id: i64,
         sender: &mpsc::Sender<ServerToAgent>,
     ) -> bool {
-        let mut connections = self.connections.write().await;
-        let is_current = connections
-            .get(&agent_id)
-            .is_some_and(|conn| conn.sender.same_channel(sender));
-        if is_current {
-            connections.remove(&agent_id);
-        }
-        is_current
+        remove_if_current(&mut *self.connections.write().await, agent_id, sender)
     }
 
     /// Sends `msg` to `agent_id`. The message waits at most
@@ -381,15 +374,15 @@ impl AgentRegistry {
     /// Unregisters the connection `route` leads to, if it is still the
     /// agent's, and tells it to close. Both happen under the registry's lock,
     /// so a session that ends meanwhile sees either its entry still there or
-    /// the connection already marked stalled.
+    /// the connection already marked stalled. Cancelling after the lock is
+    /// released would open a gap in which it sees neither, takes itself for a
+    /// replaced stale connection and skips the disconnect cleanup, which is
+    /// why this does not just call [`unregister_if_current`].
+    ///
+    /// [`unregister_if_current`]: Self::unregister_if_current
     async fn give_up(&self, agent_id: i64, route: &Route) {
         let mut connections = self.connections.write().await;
-        if connections
-            .get(&agent_id)
-            .is_some_and(|conn| conn.sender.same_channel(&route.sender))
-        {
-            connections.remove(&agent_id);
-        }
+        remove_if_current(&mut connections, agent_id, &route.sender);
         route.stalled.cancel();
     }
 
@@ -461,6 +454,24 @@ impl AgentRegistry {
             },
         )
     }
+}
+
+/// Removes `agent_id`'s entry from `connections` only if it still belongs to
+/// the connection that owns `sender`, and returns whether it did. The caller
+/// holds the registry's write lock, so it can pair the removal with other
+/// steps that must happen under the same lock.
+fn remove_if_current(
+    connections: &mut HashMap<i64, AgentConnection>,
+    agent_id: i64,
+    sender: &mpsc::Sender<ServerToAgent>,
+) -> bool {
+    let is_current = connections
+        .get(&agent_id)
+        .is_some_and(|conn| conn.sender.same_channel(sender));
+    if is_current {
+        connections.remove(&agent_id);
+    }
+    is_current
 }
 
 #[cfg(test)]

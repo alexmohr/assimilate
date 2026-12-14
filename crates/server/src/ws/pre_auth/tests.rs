@@ -14,7 +14,7 @@ fn an_ordinary_hostname_is_accepted_as_it_is() {
         "web-01.example.com",
         "Mixed_Case",
         "with space",
-        "ünïcode",
+        "\u{fc}n\u{ef}code",
         longest.as_str(),
     ] {
         let hostname = AgentHostname::parse(raw).expect("accepted");

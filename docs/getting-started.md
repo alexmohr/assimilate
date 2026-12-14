@@ -41,9 +41,8 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
     volumes:
       - pgdata:/var/lib/postgresql
-    # Reachable from this machine only; the server uses the compose network.
-    ports:
-      - "127.0.0.1:5432:5432"
+    # No published port: the server reaches PostgreSQL over the compose
+    # network. Use `docker compose exec postgres psql -U borg borg` for a shell.
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U borg -d borg"]
       interval: 5s
@@ -141,6 +140,20 @@ a named volume. The only values you need to supply are `POSTGRES_PASSWORD` and
 `ASSIMILATE_SECRET_KEY` from the table above — put them in a `.env` file beside
 the compose file and see [First run](#first-run) below. The server listens on `8080`; to move it,
 override `ASSIMILATE_BIND_ADDR` and the published port.
+
+PostgreSQL is not published on any host port: only the server reaches it, over
+the compose network. Open a database shell with
+`docker compose exec postgres psql -U borg borg`. If a tool on the host needs
+the database, publish it on the loopback interface only, in a
+`docker-compose.override.yml` beside the compose file, which `docker compose`
+picks up on its own:
+
+```yaml
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:5432:5432"
+```
 
 ### Agent: `docker-compose.yml`
 

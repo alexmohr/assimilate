@@ -436,20 +436,17 @@ mod tests {
             crate::test_support::formatted_logs_while(reload_agent(socket.to_str(), &regenerated))
                 .await;
 
-        let SshAgentReload::Failed { message } = reload else {
-            panic!("{reload:?}");
-        };
-        assert!(
-            message.starts_with("could not reach the SSH agent"),
-            "{message}"
-        );
+        assert_failed_with(&reload, "could not reach the SSH agent");
         assert!(logs.contains("still holds the old backup key"), "{logs}");
         let pem = tokio::fs::read_to_string(dir.path().join("keys").join(KEY_FILE))
             .await
             .unwrap();
         let secret = pem.lines().nth(1).unwrap();
         assert!(!logs.contains(secret), "{logs}");
-        assert!(!message.contains(secret), "{message}");
+        assert!(
+            matches!(&reload, SshAgentReload::Failed { message } if !message.contains(secret)),
+            "{reload:?}"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -510,40 +507,39 @@ mod tests {
         .concat()
     }
 
-    async fn failure_of(replies: impl FnOnce(&Regenerated) -> Vec<Vec<u8>>) -> String {
+    /// Asserts that `reload` failed with a message starting with `prefix`.
+    fn assert_failed_with(reload: &SshAgentReload, prefix: &str) {
+        assert!(
+            matches!(reload, SshAgentReload::Failed { message } if message.starts_with(prefix)),
+            "{reload:?} does not start with {prefix:?}"
+        );
+    }
+
+    async fn reload_against(replies: impl FnOnce(&Regenerated) -> Vec<Vec<u8>>) -> SshAgentReload {
         let dir = tempfile::tempdir().unwrap();
         let keys_dir = dir.path().join("keys");
         regenerate_at(&keys_dir).await.unwrap();
         let regenerated = regenerate_at(&keys_dir).await.unwrap();
         let socket = scripted_agent(dir.path(), replies(&regenerated));
 
-        match reload_agent(Some(&socket), &regenerated).await {
-            SshAgentReload::Failed { message } => message,
-            other => panic!("{other:?}"),
-        }
+        reload_agent(Some(&socket), &regenerated).await
     }
 
     #[tokio::test]
     async fn an_agent_that_refuses_the_new_key_is_reported() {
-        let message = failure_of(|_| vec![vec![FAILURE]]).await;
-        assert!(
-            message.starts_with("the SSH agent did not take the new key"),
-            "{message}"
-        );
+        let reload = reload_against(|_| vec![vec![FAILURE]]).await;
+        assert_failed_with(&reload, "the SSH agent did not take the new key");
     }
 
     #[tokio::test]
     async fn an_agent_that_hangs_up_before_listing_its_keys_is_reported() {
-        let message = failure_of(|_| vec![vec![SUCCESS]]).await;
-        assert!(
-            message.starts_with("the SSH agent did not list its keys"),
-            "{message}"
-        );
+        let reload = reload_against(|_| vec![vec![SUCCESS]]).await;
+        assert_failed_with(&reload, "the SSH agent did not list its keys");
     }
 
     #[tokio::test]
     async fn an_agent_that_keeps_the_old_key_is_reported() {
-        let message = failure_of(|regenerated| {
+        let reload = reload_against(|regenerated| {
             vec![
                 vec![SUCCESS],
                 identities_answer(regenerated.previous().unwrap()),
@@ -551,9 +547,9 @@ mod tests {
             ]
         })
         .await;
-        assert!(
-            message.starts_with("the SSH agent took the new key but kept the old one"),
-            "{message}"
+        assert_failed_with(
+            &reload,
+            "the SSH agent took the new key but kept the old one",
         );
     }
 }

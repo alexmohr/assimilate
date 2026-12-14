@@ -472,16 +472,19 @@ mod tests {
         )
         .await;
 
-        let BorgStatus::Broken { reason, .. } = probe_binary(&binary, PROBE_TIMEOUT).await else {
-            panic!("a failing borg is broken");
-        };
+        let status = probe_binary(&binary, PROBE_TIMEOUT).await;
 
-        assert_eq!(
-            reason.chars().count(),
-            shared::protocol::MAX_HELLO_DETAIL_CHARS.saturating_add("...".len())
+        assert!(
+            matches!(
+                &status,
+                BorgStatus::Broken { reason, .. }
+                    if reason.chars().count()
+                        == shared::protocol::MAX_HELLO_DETAIL_CHARS.saturating_add("...".len())
+                        && reason.starts_with("`--version` exited with")
+                        && reason.ends_with("xxx...")
+            ),
+            "{status:?}"
         );
-        assert!(reason.starts_with("`--version` exited with"), "{reason}");
-        assert!(reason.ends_with("xxx..."), "{reason}");
     }
 
     #[tokio::test]

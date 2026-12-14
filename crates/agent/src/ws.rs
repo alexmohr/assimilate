@@ -781,14 +781,17 @@ pub(crate) mod tests {
             Vec::new(),
             BorgStatus::missing("borg".to_owned()),
         );
-        let AgentToServer::Hello {
-            restart_unavailable_reason: Some(reason),
-            ..
-        } = hello
-        else {
-            panic!("a Hello with the reason: {hello:?}");
-        };
-        assert_eq!(reason, format!("{}...", "r".repeat(MAX_HELLO_DETAIL_CHARS)));
+        let expected = format!("{}...", "r".repeat(MAX_HELLO_DETAIL_CHARS));
+        assert!(
+            matches!(
+                &hello,
+                AgentToServer::Hello {
+                    restart_unavailable_reason: Some(reason),
+                    ..
+                } if *reason == expected
+            ),
+            "{hello:?}"
+        );
     }
 
     #[test]

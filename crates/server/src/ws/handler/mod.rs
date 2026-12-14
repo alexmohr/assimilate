@@ -4679,6 +4679,29 @@ exit 0
         assert_eq!(close_code(&sent), Some(TRY_AGAIN_LATER));
     }
 
+    /// A first message the channel cannot read, such as one over the
+    /// pre-auth size limit, closes the connection with a code the agent
+    /// retries after, not the refusal it stops on.
+    #[tokio::test]
+    async fn an_unreadable_first_message_is_closed_for_a_retry() {
+        let pool = PgPool::connect_lazy("postgres://localhost/never-connected").unwrap();
+        let (sink, sent) = recording_sink();
+
+        Box::pin(serve_agent(
+            ClientIp::default(),
+            sink,
+            futures_util::stream::iter([Err(std::io::Error::other("message too large"))]),
+            build_test_state(pool),
+        ))
+        .await;
+
+        assert_eq!(
+            close_reason(&sent).as_deref(),
+            Some(connection::UNREADABLE_HELLO_REASON)
+        );
+        assert_eq!(close_code(&sent), Some(TRY_AGAIN_LATER));
+    }
+
     /// A Hello naming a hostname that is too long, or that holds a line
     /// break or control sequence, is refused before the hostname is looked
     /// up, logged or stored.

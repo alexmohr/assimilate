@@ -8,8 +8,8 @@ use shared::{
     agent_channel::ws::{
         DecryptedStream, EncryptedSink, TungsteniteCodec, WsChannelError, initiate,
     },
-    borg::BorgStatus,
-    protocol::{AgentToServer, ServerToAgent},
+    borg::{BorgStatus, log_json::truncate_chars},
+    protocol::{AgentToServer, MAX_HELLO_DETAIL_CHARS, ServerToAgent},
     snapshot::FsSnapshotKind,
 };
 use tokio::sync::mpsc;
@@ -226,7 +226,10 @@ fn hello_message(
         agent_build_time: non_empty(build.build_timestamp),
         agent_commit_count: build.commit_count.parse::<u32>().ok().filter(|&n| n > 0),
         supports_restart: restart_capability.supported,
-        restart_unavailable_reason: restart_capability.unavailable_reason.clone(),
+        restart_unavailable_reason: restart_capability
+            .unavailable_reason
+            .clone()
+            .map(|reason| truncate_chars(reason, MAX_HELLO_DETAIL_CHARS)),
         instance_id: Some(instance_id.to_owned()),
         snapshot_tools,
         borg: Some(borg),
@@ -753,6 +756,32 @@ pub(crate) mod tests {
                 version: "1.4.1".to_owned(),
             },
         )
+    }
+
+    /// However long the reason the agent cannot restart itself, its
+    /// `Hello` carries only the start of it.
+    #[test]
+    fn a_long_restart_reason_is_cut_in_the_hello() {
+        let capability = RestartCapability {
+            supported: false,
+            unavailable_reason: Some("r".repeat(MAX_HELLO_DETAIL_CHARS.saturating_mul(50))),
+        };
+        let hello = hello_message(
+            "token",
+            &BuildInfo::CURRENT,
+            &capability,
+            "instance-1",
+            Vec::new(),
+            BorgStatus::missing("borg".to_owned()),
+        );
+        let AgentToServer::Hello {
+            restart_unavailable_reason: Some(reason),
+            ..
+        } = hello
+        else {
+            panic!("a Hello with the reason: {hello:?}");
+        };
+        assert_eq!(reason, format!("{}...", "r".repeat(MAX_HELLO_DETAIL_CHARS)));
     }
 
     #[test]

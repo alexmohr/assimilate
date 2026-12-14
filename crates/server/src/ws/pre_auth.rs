@@ -33,9 +33,14 @@ pub const HELLO_TIMEOUT: Duration = Duration::from_secs(30);
 pub const RELAY_TOKEN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The largest first message, the one an agent authenticates with, either
-/// connection accepts. A `Hello` is a few hundred bytes; the 64 MiB a
-/// message may hold after authentication is only for an authenticated agent.
-pub const PRE_AUTH_MESSAGE_LIMIT: MessageLimit = MessageLimit::bytes(16 * 1024);
+/// connection accepts. A `Hello` is usually a few hundred bytes, and one with
+/// every free-text field at [`MAX_HELLO_DETAIL_CHARS`] stays well under
+/// 32 KiB; the margin is for agents from before that cut, which send a
+/// broken borg's output whole. The 64 MiB a message may hold after
+/// authentication is only for an authenticated agent.
+///
+/// [`MAX_HELLO_DETAIL_CHARS`]: shared::protocol::MAX_HELLO_DETAIL_CHARS
+pub const PRE_AUTH_MESSAGE_LIMIT: MessageLimit = MessageLimit::bytes(64 * 1024);
 
 /// How many failed agent authentications one address may have in
 /// [`AUTH_FAILURE_WINDOW`] before it is refused without being checked.

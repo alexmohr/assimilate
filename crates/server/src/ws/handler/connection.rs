@@ -40,6 +40,10 @@ const CHANNEL_BUFFER: usize = 32;
 /// Why a connection that sent no `Hello` within [`HELLO_TIMEOUT`] is closed.
 pub(super) const HELLO_TIMEOUT_REASON: &str = "timed out waiting for Hello";
 
+/// Why a connection whose first message the channel could not read, such as
+/// one over the pre-auth size limit, is closed.
+pub(super) const UNREADABLE_HELLO_REASON: &str = "could not read the Hello message";
+
 /// Why a `Hello` naming an unusable hostname is refused.
 pub(super) const INVALID_HOSTNAME_REASON: &str = "invalid hostname";
 
@@ -81,7 +85,20 @@ pub(super) enum FirstMessage {
     Enroll(super::enroll::EnrollRequest),
 }
 
-pub(super) async fn read_first_message<St, E>(ws_stream: &mut St) -> Option<FirstMessage>
+/// Why a connection did not open with a usable first message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NoFirstMessage {
+    /// It sent something else, or closed: a client that does not speak the
+    /// protocol, which retrying will not change.
+    Unexpected,
+    /// The channel failed reading it, a message over the pre-auth limit
+    /// included. An agent may only have been unlucky, so it may retry.
+    Unreadable,
+}
+
+pub(super) async fn read_first_message<St, E>(
+    ws_stream: &mut St,
+) -> Result<FirstMessage, NoFirstMessage>
 where
     St: Stream<Item = Result<Message, E>> + Unpin,
 {
@@ -100,7 +117,7 @@ where
                 instance_id,
                 snapshot_tools,
                 borg,
-            }) => Some(FirstMessage::Hello(HelloFields {
+            }) => Ok(FirstMessage::Hello(HelloFields {
                 hostname,
                 token,
                 agent_version,
@@ -117,18 +134,16 @@ where
                 hostname,
                 domain,
                 enrollment_token,
-            }) => Some(FirstMessage::Enroll(super::enroll::EnrollRequest {
+            }) => Ok(FirstMessage::Enroll(super::enroll::EnrollRequest {
                 hostname,
                 domain,
                 enrollment_token,
             })),
-            Ok(_) | Err(_) => None,
+            Ok(_) | Err(_) => Err(NoFirstMessage::Unexpected),
         },
-        Some(
-            Ok(Message::Close(_) | Message::Binary(_) | Message::Ping(_) | Message::Pong(_))
-            | Err(_),
-        )
-        | None => None,
+        Some(Ok(Message::Close(_) | Message::Binary(_) | Message::Ping(_) | Message::Pong(_)))
+        | None => Err(NoFirstMessage::Unexpected),
+        Some(Err(_)) => Err(NoFirstMessage::Unreadable),
     }
 }
 
@@ -302,6 +317,43 @@ pub(super) async fn record_agent_seen(pool: &PgPool, agent_id: i64, hello: &Hell
     }
 }
 
+/// Waits up to [`HELLO_TIMEOUT`] for the connection's first message and
+/// returns its `Hello`. Serves an enrollment instead, or closes the
+/// connection with the reason, and returns `None`.
+async fn receive_hello<Si, St, E>(
+    ws_sink: &mut Si,
+    ws_stream: &mut St,
+    state: &AppState,
+) -> Option<HelloFields>
+where
+    Si: Sink<Message> + Unpin,
+    Si::Error: std::fmt::Display,
+    St: Stream<Item = Result<Message, E>> + Unpin,
+{
+    let first = tokio::time::timeout(HELLO_TIMEOUT, read_first_message(ws_stream)).await;
+    match first {
+        Ok(Ok(FirstMessage::Hello(hello))) => Some(hello),
+        Ok(Ok(FirstMessage::Enroll(request))) => {
+            super::enroll::handle_enroll(ws_sink, state, request).await;
+            None
+        }
+        Ok(Err(NoFirstMessage::Unexpected)) => {
+            send_close(ws_sink, "expected Hello message").await;
+            None
+        }
+        Ok(Err(NoFirstMessage::Unreadable)) => {
+            tracing::warn!("agent's first message could not be read");
+            send_retry_later(ws_sink, UNREADABLE_HELLO_REASON).await;
+            None
+        }
+        Err(_elapsed) => {
+            tracing::warn!("agent did not send its Hello in time");
+            send_retry_later(ws_sink, HELLO_TIMEOUT_REASON).await;
+            None
+        }
+    }
+}
+
 pub(super) async fn handle_socket(socket: WebSocket, client: ClientIp, state: AppState) {
     let (ws_sink, ws_stream) = socket.split();
     let Some((ws_sink, ws_stream)) =
@@ -326,22 +378,8 @@ pub(super) async fn serve_agent<Si, St, E>(
     St: Stream<Item = Result<Message, E>> + Unpin,
     E: std::fmt::Display,
 {
-    let first = tokio::time::timeout(HELLO_TIMEOUT, read_first_message(&mut ws_stream)).await;
-    let hello = match first {
-        Ok(Some(FirstMessage::Hello(hello))) => hello,
-        Ok(Some(FirstMessage::Enroll(request))) => {
-            super::enroll::handle_enroll(&mut ws_sink, &state, request).await;
-            return;
-        }
-        Ok(None) => {
-            send_close(&mut ws_sink, "expected Hello message").await;
-            return;
-        }
-        Err(_elapsed) => {
-            tracing::warn!("agent did not send its Hello in time");
-            send_retry_later(&mut ws_sink, HELLO_TIMEOUT_REASON).await;
-            return;
-        }
+    let Some(hello) = receive_hello(&mut ws_sink, &mut ws_stream, &state).await else {
+        return;
     };
     let reported = match AgentHostname::parse(&hello.hostname) {
         Ok(reported) => reported,

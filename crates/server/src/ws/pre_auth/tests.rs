@@ -3,6 +3,11 @@
 
 use std::net::Ipv4Addr;
 
+use shared::{
+    borg::BorgStatus,
+    protocol::{AgentToServer, MAX_HELLO_DETAIL_CHARS},
+    snapshot::FsSnapshotKind,
+};
 use sqlx::PgPool;
 
 use super::*;
@@ -134,5 +139,40 @@ async fn failures_without_an_address_are_counted_together(pool: PgPool) {
     assert_eq!(
         authenticate(&state, ClientIp::default(), hostname, TOKEN).await,
         AgentAuth::Throttled
+    );
+}
+
+/// The largest `Hello` an agent can send without being refused for its
+/// hostname fits the pre-auth limit with room to spare: every free-text field
+/// at [`MAX_HELLO_DETAIL_CHARS`] of the character that grows most in JSON,
+/// the longest hostname in four-byte characters, and generous build details
+/// (the agent's own are compiled in, and a few dozen characters each).
+#[test]
+fn the_largest_hello_an_agent_builds_fits_the_pre_auth_limit() {
+    let detail = || "\u{1}".repeat(MAX_HELLO_DETAIL_CHARS);
+    let build = || "b".repeat(256);
+    let hello = AgentToServer::Hello {
+        hostname: "\u{1f600}".repeat(MaxLen::Hostname.chars()),
+        token: "f".repeat(MAX_HELLO_DETAIL_CHARS),
+        agent_version: build(),
+        agent_git_sha: Some(build()),
+        agent_build_time: Some(build()),
+        agent_commit_count: Some(u32::MAX),
+        supports_restart: false,
+        restart_unavailable_reason: Some(detail()),
+        instance_id: Some(build()),
+        snapshot_tools: vec![
+            FsSnapshotKind::Zfs,
+            FsSnapshotKind::Btrfs,
+            FsSnapshotKind::Lvm,
+        ],
+        borg: Some(BorgStatus::broken(detail(), detail())),
+    };
+
+    let size = serde_json::to_string(&hello).expect("serialize").len();
+
+    assert!(
+        size.saturating_mul(2) <= PRE_AUTH_MESSAGE_LIMIT.get(),
+        "a {size} byte Hello leaves too little room under the limit"
     );
 }

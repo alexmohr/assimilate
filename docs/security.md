@@ -100,7 +100,7 @@ The server derives its static key from `ASSIMILATE_SECRET_KEY` with HKDF-SHA256 
 The server's public key is not secret, so anyone can complete the handshake. Until the agent's token checks out, the server bounds what such a connection can cost it:
 
 - **Time.** The agent must send its `Hello` within **30 seconds** of the handshake, and an SSH relay its token within **5 seconds**. Otherwise the connection is closed; the main connection's close carries code `1013` (try again later), so an agent that was only slow reconnects.
-- **Size.** The first message, the one that carries the token, may be at most **16 KiB**. A larger one closes the connection before it is buffered. Once authenticated, a message may be up to 64 MiB.
+- **Size.** The first message, the one that carries the token, may be at most **64 KiB**. A larger one closes the connection before it is buffered, with code `1013` so the agent tries again later. An agent cuts every free-text detail in its `Hello`, such as the output of a broken borg, to 1024 characters, which keeps its `Hello` far below the limit. Once authenticated, a message may be up to 64 MiB.
 - **Hostname.** The hostname in the `Hello`, or in the relay's path, must be 1 to 253 characters with no control characters and no whitespace other than a plain space. Anything else is refused before the hostname is looked up, logged or stored; the log line says only that a hostname was invalid.
 - **Failures.** Failed authentications are limited per client IP address; see [Brute-Force Protection](#brute-force-protection).
 

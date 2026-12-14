@@ -14,6 +14,7 @@ FROM python:3.15-alpine AS docs-builder
 WORKDIR /app
 COPY docs/ docs/
 COPY mkdocs.yml .
+COPY docs-theme/ docs-theme/
 COPY frontend/public/icon.png frontend/public/icon.png
 # A page may show an image the capture job on main has not taken yet (it is
 # committed after the merge); stand-ins keep the strict build passing, as in

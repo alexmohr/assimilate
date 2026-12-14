@@ -70,6 +70,7 @@ FROM python:3.15-slim AS docs
 WORKDIR /docs-build
 COPY docs/ docs/
 COPY mkdocs.yml .
+COPY docs-theme/ docs-theme/
 COPY docs/requirements.txt .
 COPY frontend/public/icon.png frontend/public/icon.png
 RUN pip install --no-cache-dir -r requirements.txt && mkdocs build

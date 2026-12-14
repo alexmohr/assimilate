@@ -1,0 +1,11 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  SPDX-FileCopyrightText: 2026 Alexander Mohr
+
+  Replaces the theme's inline scripts with same-origin files, so the docs
+  run under the server's Content-Security-Policy (script-src 'self').
+-#}
+{% if "content.tabs.link" in features %}
+  <script src="{{ 'assets/javascripts/csp/tabs-link.js' | url }}"></script>
+{% endif %}
+<script src="{{ 'assets/javascripts/csp/content.js' | url }}"></script>

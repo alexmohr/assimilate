@@ -10,14 +10,17 @@ use axum::{
 
 use crate::cookies::CookieSecurity;
 
-/// The Content-Security-Policy [`security_headers`] sets, on the API and on
-/// `/api/docs` alike.
-/// Scripts, fonts and connections come from this origin only; styles also
-/// allow inline `style` attributes, which the API reference viewer sets.
+/// The Content-Security-Policy [`security_headers`] sets on every response:
+/// the API, the app with its static files, `/api/docs` and the `/docs` site.
+/// Scripts, fonts and connections come from this origin only, with no inline
+/// script. Styles also allow inline `style` attributes, which the app, the API
+/// reference viewer and the docs' diagrams set. Images may also be `data:`
+/// URLs and `blob:` URLs; a `blob:` URL can only be made by this origin's own
+/// scripts, which the image diff uses to show a file it downloaded.
 pub(crate) const CSP_VALUE: &str = "default-src 'self'; script-src 'self'; style-src 'self' \
-                                    'unsafe-inline'; img-src 'self' data:; connect-src 'self'; \
-                                    font-src 'self'; frame-ancestors 'none'; base-uri 'self'; \
-                                    form-action 'self'";
+                                    'unsafe-inline'; img-src 'self' data: blob:; connect-src \
+                                    'self'; font-src 'self'; frame-ancestors 'none'; base-uri \
+                                    'self'; form-action 'self'";
 
 const X_CONTENT_TYPE_OPTIONS_VALUE: HeaderValue = HeaderValue::from_static("nosniff");
 const REFERRER_POLICY_VALUE: HeaderValue = HeaderValue::from_static("no-referrer");

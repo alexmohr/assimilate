@@ -53,3 +53,6 @@ __pycache__/
 # Staged for the desktop installers by scripts/desktop_bundle.py.
 desktop/binaries/
 desktop/resources/
+
+# MkDocs privacy plugin download cache
+.cache/

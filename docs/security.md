@@ -312,11 +312,18 @@ Every HTTP response from the server carries a standard set of hardening headers:
 
 | Header | Value | Purpose |
 |--------|-------|---------|
-| `Content-Security-Policy` | `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'` | Restricts script/style/image/font/connect sources to the app's own origin. No directive names another host, and scripts must be files from this origin: inline script is never allowed. Styles also allow inline `style` attributes. Images may also be `data:` and `blob:` URLs; only the page's own scripts can make a `blob:` URL, which the image diff uses to show a file from an archive. The web UI, the API explorer (`/api/docs`) and the documentation (`/docs`) all get the same policy and load nothing from another host, so they work air-gapped: the API explorer's viewer is bundled into the web UI build, and the documentation uses the system fonts rather than Google Fonts and serves its diagram renderer itself. `connect-src` is same-origin only — it does not allow WebSocket connections to arbitrary hosts. |
+| `Content-Security-Policy` | `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'` | Restricts script/style/image/font/connect sources to the app's own origin. See [the policy in detail](#the-content-security-policy-in-detail) below. |
 | `X-Content-Type-Options` | `nosniff` | Stops browsers from MIME-sniffing responses (e.g. archive/file content served via export) into an executable type. |
 | `Referrer-Policy` | `no-referrer` | Prevents the app's URL/path from leaking to webhook or other external targets via the `Referer` header. |
 | `Permissions-Policy` | `geolocation=(), camera=(), microphone=()` | Disables browser features the app never uses. |
 | `Strict-Transport-Security` | `max-age=63072000; includeSubDomains` | Sent only when `ASSIMILATE_SECURE_COOKIES` is enabled (the default), since that setting already signals a TLS deployment. See [Configuration](configuration.md). |
+
+### The Content-Security-Policy in detail
+
+- No directive names another host, and scripts must be files from this origin: inline script is never allowed. Styles also allow inline `style` attributes.
+- Images may also be `data:` and `blob:` URLs. Only the page's own scripts can make a `blob:` URL, which the image diff uses to show a file from an archive.
+- The web UI, the API explorer (`/api/docs`) and the documentation (`/docs`) all get the same policy and load nothing from another host, so they work air-gapped. The API explorer's viewer is bundled into the web UI build, and the documentation uses the system fonts rather than Google Fonts and serves its diagram renderer itself.
+- `connect-src` is same-origin only: it does not allow WebSocket connections to arbitrary hosts.
 
 ## Outbound Notification Requests
 

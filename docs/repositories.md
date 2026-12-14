@@ -37,6 +37,18 @@ There are two paths for adding a repository:
 
 Both are buttons in the Repositories page header, for admins: **New** opens the **Create Repository** dialog and **Import** the **Import Repository** dialog.
 
+### Allowed SSH user, host and path
+
+Borg reaches a repository at `ssh://user@host:port/path` and passes `user@host` to `ssh` as an argument, so the server checks each part before it stores the repository or connects to the host:
+
+| Field | Allowed |
+|-------|---------|
+| **SSH user** | Letters, digits, `.`, `_` and `-`, not starting with `-` |
+| **SSH host** | A host name (labels of letters, digits, `-` and `_`, separated by dots) or an IPv4 or IPv6 address |
+| **Repo path** | Any text without control characters such as line breaks or tabs |
+
+A value outside these rules is refused with a message naming the field, for example `ssh_user may only contain letters, digits, '.', '_' and '-', and must not start with '-'`. The same rules apply when a repository is created, initialized or edited, when a [configuration import](configuration.md#config-export-import) brings one in, and when a host is renamed on its [host page](repository-hosts.md#connection).
+
 ![Repositories](assets/screenshots/repositories.png)
 
 The Repositories list page shows all registered repositories with:

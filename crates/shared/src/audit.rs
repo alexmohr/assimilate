@@ -71,6 +71,14 @@ pub enum AuditEvent {
         #[ts(optional)]
         path_count: Option<usize>,
     },
+    /// An archive, or one directory in it, was exported as a tar download.
+    ExportArchive {
+        /// The exported archive.
+        archive: String,
+        /// The directory inside the archive the export was limited to; absent
+        /// for the whole archive.
+        path: Option<String>,
+    },
     /// A file was read from a host as it is now, to compare it with a backup.
     ReadLiveFile {
         /// The host it was read from.
@@ -120,6 +128,112 @@ pub enum AuditEvent {
     /// The passphrase Assimilate uses for a repository was set, after borg
     /// accepted it. The repository's key itself is unchanged.
     SetRepoPassphrase {},
+    /// The passphrase Assimilate holds for a repository was shown to an
+    /// admin. The passphrase itself is never recorded.
+    RevealRepoPassphrase {},
+    /// An existing borg repository was added. Its passphrase is never recorded.
+    CreateRepo {
+        /// The repository's name.
+        name: String,
+        /// The host it lives on.
+        ssh_host: String,
+        /// Its path on that host.
+        repo_path: String,
+    },
+    /// A new borg repository was initialised and added. Its passphrase is
+    /// never recorded.
+    InitRepo {
+        /// The repository's name.
+        name: String,
+        /// The host it lives on.
+        ssh_host: String,
+        /// Its path on that host.
+        repo_path: String,
+        /// The encryption mode it was initialised with.
+        encryption: BorgEncryption,
+    },
+    /// A repository's settings or location were changed.
+    UpdateRepo {
+        /// The repository's name now.
+        name: String,
+        /// The host it lives on now.
+        ssh_host: String,
+        /// Its path on that host now.
+        repo_path: String,
+    },
+    /// A repository was removed from Assimilate; its data stays on disk.
+    DeleteRepo {
+        /// The removed repository's name.
+        name: String,
+    },
+    /// A repository's data was deleted from its host and the repository
+    /// removed from Assimilate.
+    DestroyRepo {
+        /// The destroyed repository's name.
+        name: String,
+        /// The host it lived on.
+        ssh_host: String,
+        /// The path that was deleted on that host.
+        repo_path: String,
+    },
+    /// A stale lock on a repository was broken.
+    BreakLock {},
+    /// A repository's import state was reset, cancelling a sync that was running.
+    ResetImport {},
+    /// A configuration export was imported. Imported repositories get no
+    /// passphrase, so none is recorded.
+    ImportConfig {
+        /// Hosts it created.
+        hosts_created: u32,
+        /// Hosts it updated.
+        hosts_updated: u32,
+        /// Schedules it created.
+        schedules_created: u32,
+        /// Repositories it created.
+        repos_created: u32,
+        /// Repositories it updated.
+        repos_updated: u32,
+    },
+    /// A tag was created.
+    CreateTag {
+        /// The tag's name.
+        name: String,
+        /// What it tags: repositories or hosts.
+        scope: String,
+    },
+    /// A tag was deleted, along with its assignments.
+    DeleteTag {
+        /// The deleted tag's name.
+        name: String,
+    },
+    /// The tags of a repository were replaced.
+    SetRepoTags {
+        /// The names of the tags it has now.
+        tags: Vec<String>,
+    },
+    /// The tags of a host were replaced.
+    SetAgentTags {
+        /// The host's hostname.
+        hostname: String,
+        /// The host's domain, if it has one.
+        domain: Option<String>,
+        /// The names of the tags it has now.
+        tags: Vec<String>,
+    },
+    /// A tag was added to an archive.
+    AddArchiveTag {
+        /// The tagged archive.
+        archive: String,
+        /// The tag.
+        tag: String,
+    },
+    /// A tag was removed from an archive.
+    RemoveArchiveTag {
+        /// The archive.
+        archive: String,
+        /// The removed tag.
+        tag: String,
+    },
     /// A repository was re-created with a different encryption mode.
     MigrateEncryption {
         /// The encryption mode it had.

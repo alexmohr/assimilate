@@ -224,7 +224,7 @@ A host with no configured host quota, or when viewing as a non-admin user, still
 
 The passphrase is required by borg to encrypt and decrypt archives. Assimilate stores it encrypted at rest using AES-256-GCM, derived from the `ASSIMILATE_SECRET_KEY` environment variable.
 
-**Viewing the passphrase** is restricted to admins. Navigate to the repository detail page and choose **Show passphrase** from the header’s overflow menu. The decrypted passphrase is fetched from the server and displayed once.
+**Viewing the passphrase** is restricted to admins. Navigate to the repository detail page and choose **Show passphrase** from the header’s overflow menu. The decrypted passphrase is fetched from the server and displayed once. Each time it is shown is recorded in the [audit log](audit-log.md) as `reveal_repo_passphrase`; the passphrase itself is never recorded.
 
 ### Setting the passphrase
 

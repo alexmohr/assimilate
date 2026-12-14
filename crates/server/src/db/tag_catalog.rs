@@ -63,15 +63,14 @@ pub async fn insert_tag(
 /// Returns an error if:
 /// - [`ApiError::Database`]: the database query fails
 /// - [`ApiError::NotFound`]: the requested resource does not exist
-pub async fn delete_tag(pool: &PgPool, id: i64) -> Result<(), ApiError> {
-    let result = sqlx::query!("DELETE FROM tags WHERE id = $1", id)
-        .execute(pool)
+///
+/// Returns the deleted tag's name.
+pub async fn delete_tag(pool: &PgPool, id: i64) -> Result<String, ApiError> {
+    sqlx::query_scalar!("DELETE FROM tags WHERE id = $1 RETURNING name", id)
+        .fetch_optional(pool)
         .await
-        .map_err(ApiError::Database)?;
-    if result.rows_affected() == 0 {
-        return Err(ApiError::NotFound(format!("tag {id} not found")));
-    }
-    Ok(())
+        .map_err(ApiError::Database)?
+        .ok_or_else(|| ApiError::NotFound(format!("tag {id} not found")))
 }
 
 /// # Errors

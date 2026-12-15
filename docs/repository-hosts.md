@@ -72,10 +72,10 @@ The pinned key is what every repository on the host is verified against. A conne
 
 An accepted key must be one OpenSSH public key on a single line, such as `ssh-ed25519 AAAA... root@nas`. The server stores it normalised, as the algorithm and the base64 key separated by one space: surrounding whitespace, extra spaces and the trailing comment are dropped, so the stored key is exactly what the `known_hosts` files and the server's own connections compare against. A key is refused, with a message naming `ssh_host_key`, when:
 
-* it is not an OpenSSH public key, for example it is empty, truncated or not valid base64;
-* its algorithm is not one SSH host keys use (Ed25519, ECDSA, RSA and the other OpenSSH key types are accepted);
-* it holds a line break or another control character, because a second line would add its own entry, such as an `@cert-authority` line, to the `known_hosts` files the key is written to;
-* it holds a second key after the first.
+- it is not an OpenSSH public key, for example it is empty, truncated or not valid base64;
+- its algorithm is not one SSH host keys use (Ed25519, ECDSA, RSA and the other OpenSSH key types are accepted);
+- it holds a line break or another control character, because a second line would add its own entry, such as an `@cert-authority` line, to the `known_hosts` files the key is written to;
+- it holds a second key after the first.
 
 A failed scan is not treated as a changed key: the host may simply be asleep.
 

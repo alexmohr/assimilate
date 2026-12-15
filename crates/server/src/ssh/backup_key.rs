@@ -395,9 +395,8 @@ mod tests {
     async fn leftovers(dir: &Path) -> Vec<String> {
         let mut left = Vec::new();
         for name in ["new", "pub.new", "old"].map(|suffix| format!("{KEY_FILE}.{suffix}")) {
-            if tokio::fs::try_exists(dir.join(&name)).await.unwrap() {
-                left.push(name);
-            }
+            let exists = tokio::fs::try_exists(dir.join(&name)).await.unwrap();
+            left.extend(exists.then_some(name));
         }
         left
     }

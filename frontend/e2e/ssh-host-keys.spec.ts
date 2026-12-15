@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import { expect, loginAsAdmin, openSettingsSection, test } from './fixtures'
+import type { Locator, Page } from '@playwright/test'
 
 // docs/ssh-host-keys.md: the server logs in over SSH only to a host whose key
 // an admin pinned. The seed pins the demo container's own sshd as demo,
@@ -12,6 +13,72 @@ function unpinnedLoopback(): string {
   const octet = (): number => 1 + Math.floor(Math.random() * 250)
   return `127.${octet()}.${octet()}.${octet()}`
 }
+
+/**
+ * The Power & dependencies section labelled `label` of the seeded agent
+ * `hostname`, whose machine shuts down over SSH after a backup.
+ */
+async function powerSection(page: Page, hostname: string, label: string): Promise<Locator> {
+  await page.goto(`/agents/${hostname}?tab=settings&section=power`)
+  await page.waitForLoadState('networkidle')
+  return page.locator('section.edit-block').filter({ has: page.getByText(label, { exact: true }) })
+}
+
+/** Confirms the key `host` presents in the dialog a refused save opened. */
+async function pinPresentedKey(page: Page, host: string): Promise<void> {
+  const confirm = page.getByRole('dialog', { name: 'Confirm SSH host key' })
+  await expect(confirm).toContainText(`${host}:22`)
+  await confirm.getByRole('button', { name: 'Pin key' }).click()
+  await expect(confirm).toBeHidden()
+}
+
+/** Waits for the retried save to show `saved`, and for it to survive a reload. */
+async function expectSavedAcrossReload(
+  page: Page,
+  section: Locator,
+  saved: string | RegExp,
+): Promise<void> {
+  await expect(section).toContainText(saved, { timeout: 30_000 })
+  await page.reload()
+  await page.waitForLoadState('networkidle')
+  await expect(section).toContainText(saved)
+}
+
+/**
+ * Points `hostname`'s SSH destination at `host` with its machine's shutdown
+ * switched off, so that turning it on is what logs in there: a destination
+ * nothing logs in to saves unchecked. Returns how to put the seeded
+ * destination back once shutdown is on again.
+ */
+async function shutDownThrough(
+  page: Page,
+  hostname: string,
+  host: string,
+): Promise<() => Promise<void>> {
+  const agent = await (await page.request.get(`/api/agents/${hostname}`)).json()
+  const machine = `/api/machines/${agent.machine_id}/power`
+  const power = (await (await page.request.get(`/api/machines/${agent.machine_id}`)).json()).power
+  const destination = async (ssh_host: string): Promise<void> => {
+    const saved = await page.request.put(`/api/agents/${hostname}/process`, {
+      data: {
+        start_agent_enabled: agent.power.start_agent_enabled,
+        stop_agent_after_backup: agent.power.stop_agent_after_backup,
+        ssh_host,
+        ssh_port: agent.power.ssh_port,
+        agent_service_name: agent.power.agent_service_name,
+      },
+    })
+    expect(saved.ok()).toBe(true)
+  }
+  expect(
+    (await page.request.put(machine, { data: { ...power, shutdown_after_backup: false } })).ok(),
+  ).toBe(true)
+  await destination(host)
+  return () => destination(agent.power.ssh_host)
+}
+
+/** The seeded agent whose machine's shutdown the test turns on. */
+const AGENT = 'web-server-01'
 
 test.describe('SSH host keys', () => {
   test('a request to an unpinned host asks for its key and goes through once it is pinned', async ({
@@ -51,11 +118,7 @@ test.describe('SSH host keys', () => {
   }) => {
     const host = unpinnedLoopback()
     await loginAsAdmin(page)
-    await page.goto('/agents/media-store-01?tab=settings&section=power')
-    await page.waitForLoadState('networkidle')
-    const section = page
-      .locator('section.edit-block')
-      .filter({ has: page.getByText('Agent process', { exact: true }) })
+    const section = await powerSection(page, 'media-store-01', 'Agent process')
 
     const setSshHost = async (value: string): Promise<void> => {
       await section.getByRole('button', { name: 'Edit' }).click()
@@ -64,21 +127,33 @@ test.describe('SSH host keys', () => {
     }
 
     await setSshHost(host)
-    const confirm = page.getByRole('dialog', { name: 'Confirm SSH host key' })
-    await expect(confirm).toContainText(`${host}:22`)
-    await confirm.getByRole('button', { name: 'Pin key' }).click()
-
-    await expect(confirm).toBeHidden()
-    await expect(section).toContainText(`${host}:22`, { timeout: 30_000 })
-    await page.reload()
-    await page.waitForLoadState('networkidle')
-    await expect(section).toContainText(`${host}:22`)
+    await pinPresentedKey(page, host)
+    await expectSavedAcrossReload(page, section, `${host}:22`)
 
     // Back to the seeded destination, which runs no sshd: a host that does
     // not answer is left to the power step itself and saves at once.
     await setSshHost('media-store-01')
     await expect(section).toContainText('media-store-01:22', { timeout: 30_000 })
-    await expect(confirm).toBeHidden()
+    await expect(page.getByRole('dialog', { name: 'Confirm SSH host key' })).toBeHidden()
+  })
+
+  // web-server-01, not media-store-01, so that the two never edit one agent
+  // at once.
+  test('turning shutdown on through an unpinned host asks for its key and saves once it is pinned', async ({
+    page,
+  }) => {
+    const host = unpinnedLoopback()
+    await loginAsAdmin(page)
+    const restore = await shutDownThrough(page, AGENT, host)
+
+    const section = await powerSection(page, AGENT, 'Wake and shut down')
+    await section.getByRole('button', { name: 'Edit' }).click()
+    await section.getByRole('switch', { name: 'Shut down after backup' }).click()
+    await section.getByRole('button', { name: 'Save' }).click()
+    await pinPresentedKey(page, host)
+    await expectSavedAcrossReload(page, section, /Shut down after backup\s*Enabled/)
+
+    await restore()
   })
 
   test('cancelling the confirmation keeps the host unpinned', async ({ page }) => {

@@ -126,7 +126,7 @@ pub(crate) async fn make_admin(pool: &sqlx::PgPool, user_id: i64) {
         .await
         .expect("list roles")
         .into_iter()
-        .find(|role| role.name == "admin")
+        .find(|role| role.can_delete_repo)
         .expect("the admin role is seeded");
     crate::db::set_user_roles(pool, user_id, &[admin.id])
         .await

@@ -63,6 +63,37 @@ pub async fn effective_permissions(
         .map_or_else(|| role.clone(), |token| narrow_role(&role, token)))
 }
 
+/// Whether `role`, as [`effective_permissions`] narrowed it for `principal`,
+/// makes `principal` an admin over repository content: past every
+/// per-repository grant, and into what only an admin sees, such as hidden
+/// agents and system events.
+///
+/// A session or a full token is one whenever its role holds **Delete Repo**.
+/// A restricted token holding **Delete Repo** is one only when it also holds
+/// every repository permission, so that skipping the per-repository check
+/// never gives it more than its own repository permissions do. Any other
+/// token reaches repositories through [`effective_repo_permissions`] alone.
+#[must_use]
+pub fn administers_repos(principal: Principal<'_>, role: &db::RoleRow) -> bool {
+    role.can_delete_repo
+        && principal.token.is_none_or(|token| {
+            RepoPermission::from_flags([true; 5])
+                .into_iter()
+                .all(|permission| token.has_repo(permission))
+        })
+}
+
+/// Whether `role`'s **View All Repos** lets `principal` read every
+/// repository without a per-repository grant: always for a session or a
+/// full token, and for a restricted token only when it holds **View**.
+#[must_use]
+pub fn views_all_repos(principal: Principal<'_>, role: &db::RoleRow) -> bool {
+    role.can_view_all_repos
+        && principal
+            .token
+            .is_none_or(|token| token.has_repo(RepoPermission::View))
+}
+
 /// `role` with only what `token` keeps of it.
 #[must_use]
 pub fn narrow_role(role: &db::RoleRow, token: &ApiTokenPermissions) -> db::RoleRow {
@@ -475,5 +506,122 @@ mod tests {
             Some((named, [true, false, false, false, false])),
             "without a token the user acts with their own grant"
         );
+    }
+
+    #[test]
+    fn a_tokens_admin_shortcut_never_reaches_past_its_repository_permissions() {
+        fn as_token(token: &ApiTokenPermissions) -> Principal<'_> {
+            Principal {
+                user_id: 1,
+                token: Some(token),
+            }
+        }
+
+        let every = [
+            RepoPermission::View,
+            RepoPermission::Backup,
+            RepoPermission::ModifySchedules,
+            RepoPermission::Extract,
+            RepoPermission::Delete,
+        ];
+        let admin_role = role(true, false);
+        let view_all_role = role(false, true);
+
+        assert!(administers_repos(Principal::user(1), &admin_role));
+        assert!(!administers_repos(Principal::user(1), &view_all_role));
+        let full = token(&[RolePermission::DeleteRepo], &every, None);
+        assert!(administers_repos(as_token(&full), &admin_role));
+        let view_only = token(&[RolePermission::DeleteRepo], &[RepoPermission::View], None);
+        assert!(
+            !administers_repos(as_token(&view_only), &admin_role),
+            "an admin's token that may only view is no admin over repositories"
+        );
+        let no_repo = token(&[RolePermission::DeleteRepo], &[], None);
+        assert!(!administers_repos(as_token(&no_repo), &admin_role));
+
+        assert!(views_all_repos(Principal::user(1), &view_all_role));
+        assert!(!views_all_repos(Principal::user(1), &admin_role));
+        assert!(views_all_repos(as_token(&view_only), &view_all_role));
+        let backup_only = token(
+            &[RolePermission::ViewAllRepos],
+            &[RepoPermission::Backup],
+            None,
+        );
+        assert!(
+            !views_all_repos(as_token(&backup_only), &view_all_role),
+            "a token without view reads no repository through View All Repos"
+        );
+    }
+
+    // An admin's token reaches a repository's content only through the
+    // repository permissions it holds, in every check that guards it.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_admins_token_touches_repositories_only_as_far_as_its_repository_permissions(
+        pool: sqlx::PgPool,
+    ) {
+        use crate::api::{permissions::check_repo_permission, read_scope};
+
+        let state = crate::test_support::build_test_state(pool.clone(), b"principal-test-key");
+        let mut admin = crate::test_support::insert_auth_user(&pool, "admin-owner").await;
+        let repo = crate::test_support::insert_test_repo(&state, "guarded").await;
+        crate::test_support::make_admin(&pool, admin.user_id).await;
+
+        admin.token = Some(std::sync::Arc::new(token(
+            &[RolePermission::DeleteRepo],
+            &[RepoPermission::View],
+            None,
+        )));
+        check_repo_permission(&pool, &admin, repo, |p| p.can_view)
+            .await
+            .expect("the token may view");
+        for (what, check) in [
+            (
+                "back up",
+                (|p: &db::RepoPermissionRow| p.can_backup) as fn(&_) -> bool,
+            ),
+            ("edit schedules", |p| p.can_modify_schedules),
+            ("extract", |p| p.can_extract),
+            ("delete archives", |p| p.can_delete),
+        ] {
+            assert!(
+                matches!(
+                    check_repo_permission(&pool, &admin, repo, check).await,
+                    Err(ApiError::Forbidden(_))
+                ),
+                "an admin's view-only token may not {what}"
+            );
+        }
+        assert_eq!(
+            read_scope::readable_repos(&pool, admin.principal())
+                .await
+                .unwrap()
+                .sql_ids(),
+            Some(vec![repo]),
+            "it reads every repository one by one, not as an admin"
+        );
+
+        admin.token = Some(std::sync::Arc::new(token(
+            &[RolePermission::DeleteRepo],
+            &[],
+            None,
+        )));
+        assert!(matches!(
+            check_repo_permission(&pool, &admin, repo, |p| p.can_view).await,
+            Err(ApiError::Forbidden(_))
+        ));
+        assert_eq!(
+            read_scope::readable_repos(&pool, admin.principal())
+                .await
+                .unwrap()
+                .sql_ids(),
+            Some(Vec::new()),
+            "without repository permissions it reads no repository"
+        );
+
+        admin.token = None;
+        check_repo_permission(&pool, &admin, repo, |p| p.can_delete)
+            .await
+            .expect("the admin themself may delete");
     }
 }

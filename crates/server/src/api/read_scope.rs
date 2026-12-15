@@ -7,7 +7,8 @@
 //! resource is shared by the list endpoints, the single-item endpoints, the
 //! statistics and the UI socket, so that none of them shows what another
 //! hides. An admin (`can_delete_repo`) and a holder of **View All Repos** read
-//! everything. Anyone else:
+//! everything; a restricted API token only as far as its repository
+//! permissions go (see [`principal::administers_repos`]). Anyone else:
 //!
 //! - reads a repository they, or a group they belong to, were granted
 //!   `can_view` on;
@@ -116,7 +117,9 @@ pub async fn repos_with(
     access: RepoAccess,
 ) -> Result<ReadScope, ApiError> {
     let effective = principal::effective_permissions(pool, principal).await?;
-    if effective.can_delete_repo || effective.can_view_all_repos {
+    if principal::administers_repos(principal, &effective)
+        || principal::views_all_repos(principal, &effective)
+    {
         return Ok(ReadScope::All);
     }
     Ok(ReadScope::Only(
@@ -164,7 +167,7 @@ pub async fn agents_with(
     access: RepoAccess,
 ) -> Result<ReadScope, ApiError> {
     let effective = principal::effective_permissions(pool, principal).await?;
-    if effective.can_delete_repo {
+    if principal::administers_repos(principal, &effective) {
         return Ok(ReadScope::All);
     }
     if effective.sees_all_agents() {
@@ -339,10 +342,10 @@ pub async fn visible_repo_hosts(
     pool: &sqlx::PgPool,
     principal: Principal<'_>,
 ) -> Result<ReadScope, ApiError> {
-    if principal::effective_permissions(pool, principal)
-        .await?
-        .can_delete_repo
-    {
+    if principal::administers_repos(
+        principal,
+        &principal::effective_permissions(pool, principal).await?,
+    ) {
         return Ok(ReadScope::All);
     }
     let repos = readable_repos(pool, principal).await?;
@@ -468,10 +471,10 @@ pub async fn dependency_scope_with(
     principal: Principal<'_>,
     access: RepoAccess,
 ) -> Result<DependencyHostScope, ApiError> {
-    if principal::effective_permissions(pool, principal)
-        .await?
-        .can_delete_repo
-    {
+    if principal::administers_repos(
+        principal,
+        &principal::effective_permissions(pool, principal).await?,
+    ) {
         return Ok(DependencyHostScope::All);
     }
     let schedules = schedules_with(pool, principal, access).await?;

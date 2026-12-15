@@ -1044,8 +1044,10 @@ struct AcknowledgeScope {
 /// touch.
 ///
 /// Mirrors `check_repo_permission(.., |p| p.can_modify_schedules)` exactly:
-/// `can_delete_repo` (what `RequireAdmin` checks) clears everything, otherwise
-/// a repo needs a `can_modify_schedules` grant, the user's own or a group's.
+/// `can_delete_repo` (what `RequireAdmin` checks; for a restricted token only
+/// with every repository permission, see `principal::administers_repos`)
+/// clears everything, otherwise a repo needs a `can_modify_schedules` grant,
+/// the user's own or a group's.
 /// `can_view_all_repos` deliberately does not widen this - it only ever
 /// synthesises a view-only permission, which fails that check.
 ///
@@ -1064,7 +1066,7 @@ async fn acknowledge_scope(
         db::repos_with_unacknowledged_reports(pool),
     )?;
 
-    if effective.can_delete_repo {
+    if crate::api::principal::administers_repos(auth.principal(), &effective) {
         return Ok(AcknowledgeScope {
             repos: candidates,
             system_events: true,

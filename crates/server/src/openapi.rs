@@ -389,7 +389,7 @@ use crate::{
         shared::ssh::SshPublicKeysResponse,
         shared::ssh::SshKeyRegeneratedResponse,
         shared::ssh::SshAgentReload,
-        shared::ssh::AppendOnlyRepoRef,
+        shared::responses::RepoRef,
         shared::responses::AgentChannelKeyResponse,
         SettingsResponse,
         UpdateSettingsRequest,

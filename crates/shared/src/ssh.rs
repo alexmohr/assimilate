@@ -8,6 +8,8 @@ use serde::Serialize;
 use tokio::io::{AsyncWrite, AsyncWriteExt as _};
 use ts_rs::TS;
 
+use crate::responses::RepoRef;
+
 /// The server's SSH public keys, as the endpoints that return them serve
 /// them.
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
@@ -41,17 +43,6 @@ pub enum SshAgentReload {
     },
 }
 
-/// An append-only repository, named in the answer to a key regeneration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, utoipa::ToSchema)]
-#[ts(export)]
-pub struct AppendOnlyRepoRef {
-    #[ts(type = "number")]
-    /// Repository ID.
-    pub id: i64,
-    /// Its name.
-    pub name: String,
-}
-
 /// The answer to regenerating the repository key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, utoipa::ToSchema)]
 #[ts(export)]
@@ -64,7 +55,7 @@ pub struct SshKeyRegeneratedResponse {
     pub ssh_agent: SshAgentReload,
     /// Append-only repositories, whose hosts restrict only the old key.
     /// Each needs **Reapply** before its backups work again.
-    pub append_only_repos: Vec<AppendOnlyRepoRef>,
+    pub append_only_repos: Vec<RepoRef>,
 }
 
 /// Outcome of classifying a single inbound WebSocket frame in an

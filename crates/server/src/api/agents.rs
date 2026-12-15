@@ -32,6 +32,7 @@ use crate::{
     AppState, config_assembler,
     db::{self, AgentRow, IMPORTED_TOKEN_HASH, patterns::HostnamePatternRow},
     error::{ApiError, ApiJson},
+    ssh,
     ws::stopped_backup,
 };
 
@@ -457,17 +458,27 @@ pub async fn update_agent(
         (status = 400, description = "Validation error"),
         (status = 401, description = "Unauthorized"),
         (status = 404, description = "Not found"),
-        (status = 409, description = "Hostname is ambiguous; specify a domain"),
+        (status = 409, description = "Hostname is ambiguous; specify a domain, or the SSH host \
+            the settings log in to is not pinned or presents another key than the pinned one \
+            (the body's `host_key` is the key it presents)"),
     )
 )]
 /// Update how an agent's process is started and stopped around a backup, and
 /// the SSH destination its machine is shut down through.
+///
+/// When the settings have the server log in to the SSH destination (starting
+/// the agent, or shutting its machine down), the destination's host key is
+/// checked first, since those steps run in the background where nobody can
+/// confirm it: a host that answers with an unpinned or changed key refuses
+/// the save, and nothing is written.
 ///
 /// # Errors
 ///
 /// Returns an error if:
 /// - [`ApiError::BadRequest`]: the request is invalid
 /// - [`ApiError::NotFound`]: the agent does not exist
+/// - [`ApiError::HostKeyRefused`]: the SSH destination's key is not pinned,
+///   or it presents another one
 pub async fn update_agent_process(
     State(state): State<AppState>,
     RequireAdmin(_admin): RequireAdmin,
@@ -511,7 +522,14 @@ pub async fn update_agent_process(
     }
 
     let ssh_port = req.ssh_port.unwrap_or(22);
-    u16::try_from(ssh_port).map_err(|_| ApiError::BadRequest("ssh_port out of range".into()))?;
+    let port = u16::try_from(ssh_port)
+        .map_err(|_| ApiError::BadRequest("ssh_port out of range".into()))?;
+
+    // The power steps log in to this host in the background, where nobody can
+    // confirm its key, so the admin saving them is asked for it now.
+    if let Some(ssh_host) = req.ssh_host.as_deref().filter(|_| needs_ssh) {
+        ssh::host_keys::check_presents_pinned(ssh_host, port).await?;
+    }
 
     let agent = db::update_agent_process(
         &state.pool,

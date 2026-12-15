@@ -154,6 +154,23 @@ pub async fn check_pinned(host: &str, port: u16) -> Result<(), Box<SshHostKeySca
     if pinned(host, port).is_some() {
         return Ok(());
     }
+    check_presents_pinned(host, port).await
+}
+
+/// Checks before settings that have the server log in to `host` in the
+/// background, where nobody can confirm a key, are saved, that `host` is
+/// pinned and still presents the pinned key: unlike [`check_pinned`], a
+/// pinned host is asked for its key too, so that a changed one is confirmed
+/// while an admin is at the request. A host that does not answer, or not
+/// within [`PIN_CHECK_TIMEOUT`], is let through: a machine that is shut down
+/// until a backup wakes it is often asleep when its settings are saved, and
+/// the background step refuses it later if its key is not pinned by then.
+///
+/// # Errors
+///
+/// Returns the host's scan when it is reachable and not pinned, or presents
+/// another key than the pinned one.
+pub async fn check_presents_pinned(host: &str, port: u16) -> Result<(), Box<SshHostKeyScan>> {
     let Ok(refused) = tokio::time::timeout(PIN_CHECK_TIMEOUT, refusal(host, port)).await else {
         return Ok(());
     };

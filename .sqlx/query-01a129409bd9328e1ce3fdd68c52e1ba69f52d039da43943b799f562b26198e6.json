@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, ssh_host FROM repo_hosts WHERE machine_id = $1",
+  "query": "SELECT id, ssh_host, ssh_port FROM repo_hosts WHERE machine_id = $1",
   "describe": {
     "columns": [
       {
@@ -24,6 +24,17 @@
             "name": "ssh_host"
           }
         }
+      },
+      {
+        "ordinal": 2,
+        "name": "ssh_port",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "repo_hosts",
+            "name": "ssh_port"
+          }
+        }
       }
     ],
     "parameters": {
@@ -33,8 +44,9 @@
     },
     "nullable": [
       false,
+      false,
       false
     ]
   },
-  "hash": "1682cb99d27746b59487369ed5943e9dd9fbef1424820fae0ab395332b3988d5"
+  "hash": "01a129409bd9328e1ce3fdd68c52e1ba69f52d039da43943b799f562b26198e6"
 }

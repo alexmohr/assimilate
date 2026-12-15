@@ -179,6 +179,8 @@ pub struct MachineAgentRole {
     pub domain: Option<String>,
     /// SSH host used to shut the machine down, if set.
     pub ssh_host: Option<String>,
+    /// SSH port for `ssh_host`.
+    pub ssh_port: i32,
     /// SSH user the server's key was deployed for, if it ever was.
     pub last_ssh_user: Option<String>,
 }
@@ -190,6 +192,8 @@ pub struct MachineRepoHostRole {
     pub id: i64,
     /// Its hostname.
     pub ssh_host: String,
+    /// The SSH port it is logged in to on.
+    pub ssh_port: i32,
 }
 
 /// A dependency host on a machine.
@@ -241,7 +245,8 @@ impl MachineRoles {
 pub async fn get_machine_roles(pool: &PgPool, id: i64) -> Result<MachineRoles, ApiError> {
     let agent = sqlx::query_as!(
         MachineAgentRole,
-        "SELECT id, hostname, domain, ssh_host, last_ssh_user FROM agents WHERE machine_id = $1",
+        "SELECT id, hostname, domain, ssh_host, ssh_port, last_ssh_user FROM agents WHERE \
+         machine_id = $1",
         id,
     )
     .fetch_optional(pool)
@@ -249,7 +254,7 @@ pub async fn get_machine_roles(pool: &PgPool, id: i64) -> Result<MachineRoles, A
     .map_err(ApiError::Database)?;
     let repo_host = sqlx::query_as!(
         MachineRepoHostRole,
-        "SELECT id, ssh_host FROM repo_hosts WHERE machine_id = $1",
+        "SELECT id, ssh_host, ssh_port FROM repo_hosts WHERE machine_id = $1",
         id,
     )
     .fetch_optional(pool)

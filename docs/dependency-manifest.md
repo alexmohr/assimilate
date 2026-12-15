@@ -37,17 +37,17 @@ Shipped to the browser, so a runtime dependency: CI's production `npm audit` gat
 | Package | Version | License | Justification |
 |---------|---------|---------|---------------|
 | rapidoc | 15.0.0 (exact) | MIT | The API reference viewer at /api/docs, bundled into the frontend build so the page loads nothing from another host |
-| mermaid | 12.4.1 (exact) | MIT | Draws the diagrams in the documentation at /docs. Not imported by the web UI: the docs build copies `dist/mermaid.min.js` into the site, so neither the build nor a reader's browser fetches it from unpkg.com |
+| mermaid | 12.4.1 (exact) | MIT | Draws the diagrams in the documentation at /docs. Not imported by the web UI: the docs build copies `dist/mermaid.min.js` into the site, with its third-party notices in `mermaid.min.js.LICENSE.txt`, so neither the build nor a reader's browser fetches it from unpkg.com |
 
 ### Licenses accepted for the docs' Mermaid bundle
 
-`mermaid.min.js` bundles some of Mermaid's own dependencies. The license gate (`deny.toml`'s `[licenses] allow` list, which `.github/scripts/check-npm-licenses.js` applies to the npm lockfiles) accepts them as follows:
+`mermaid.min.js` bundles code of Mermaid's own dependencies, but not all of their license notices. The docs build therefore writes [`mermaid.min.js.LICENSE.txt`](assets/javascripts/mermaid.min.js.LICENSE.txt) next to the bundle: the name, version, license and full license text of every package in Mermaid's production dependency tree (`@types/*` packages, which hold no code, excepted). The build fails if one of them ships no license file. The license gate (`deny.toml`'s `[licenses] allow` list, which `.github/scripts/check-npm-licenses.js` applies to the npm lockfiles) accepts them as follows:
 
 | Package | Version | License used | Note |
 |---------|---------|--------------|------|
-| elkjs | 0.12.2 | EPL-2.0 | Dual-licensed "EPL-2.0 OR GPL-3.0-or-later"; used under EPL-2.0, the non-GPL side. Unmodified, as compiled into Mermaid's release bundle; its source is at github.com/kieler/elkjs |
+| elkjs | 0.12.2 | EPL-2.0 | Dual-licensed "EPL-2.0 OR GPL-3.0-or-later"; used under EPL-2.0, the non-GPL side. Unmodified, as compiled into Mermaid's release bundle; its source is at github.com/kieler/elkjs. Its license text ships in `mermaid.min.js.LICENSE.txt` |
 | robust-predicates | 3.0.3 | Unlicense | |
-| khroma | 2.1.0 | MIT | Its lockfile entry declares no license; the package's `license` file is MIT, recorded in the script's `LICENSE_CORRECTIONS` table for this version only |
+| khroma | 2.1.0 | MIT | Its lockfile entry declares no license; the package's `license` file is MIT, recorded for this version only in `scripts/license-corrections.json`, which the license gate and the docs build both read |
 
 ## What Each Replaces
 

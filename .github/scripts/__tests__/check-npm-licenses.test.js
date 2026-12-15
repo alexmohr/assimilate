@@ -6,7 +6,7 @@ const { test } = require("node:test");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { LICENSE_CORRECTIONS, evaluate, parseAllowList, satisfies } = require("../check-npm-licenses.js");
+const { LICENSE_CORRECTIONS, evaluate, loadCorrections, parseAllowList, satisfies } = require("../check-npm-licenses.js");
 
 const ROOT = path.join(__dirname, "..", "..", "..");
 const allowed = new Set(["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "ISC"]);
@@ -158,6 +158,14 @@ test("a correction never overrides a declared license", () => {
 test("a corrected license must still be on the allow list", () => {
   const r = evaluate(lock({ "node_modules/z": { version: "1.0.0" } }), allowed, { "z@1.0.0": "GPL-3.0-only" });
   assert.deepEqual(r.errors, ['z@1.0.0: license "GPL-3.0-only" is not on deny.toml\'s allow list']);
+});
+
+test("a correction that does not cite the package's license file is rejected", () => {
+  const cited = { license: "MIT", file: "license", evidence: "The MIT License (MIT)" };
+  assert.deepEqual(loadCorrections({ "a@1.0.0": cited }), { "a@1.0.0": "MIT" });
+  assert.throws(() => loadCorrections({ "a@1.0.0": { license: "MIT" } }), /a@1\.0\.0 has no "file"/);
+  assert.throws(() => loadCorrections({ "a@1.0.0": { ...cited, evidence: " " } }), /has no "evidence"/);
+  assert.throws(() => loadCorrections({ "a@1.0.0": "MIT" }), /has no "license"/);
 });
 
 test("the committed lockfiles pass the committed deny.toml policy", () => {

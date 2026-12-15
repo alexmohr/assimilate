@@ -12,8 +12,9 @@
 // fails the check. There is no exception list: a package is never let through
 // with a license outside the allow list.
 //
-// The one escape hatch is LICENSE_CORRECTIONS, for a package whose lockfile
-// entry declares no license at all although the package ships a license file.
+// The one escape hatch is LICENSE_CORRECTIONS, read from
+// scripts/license-corrections.json, for a package whose lockfile entry
+// declares no license at all although the package ships a license file.
 // It maps an exact "name@version" to the SPDX id of that file. A correction is
 // used only when the lockfile entry declares no license, never to replace a
 // declared one; it is still checked against the allow list like any declared
@@ -23,6 +24,7 @@
 // Usage: node check-npm-licenses.js <deny.toml> <package-lock.json>...
 
 const fs = require("node:fs");
+const path = require("node:path");
 
 /** Read the `allow` array of the `[licenses]` table from deny.toml text. */
 function parseAllowList(denyToml) {
@@ -37,13 +39,32 @@ function parseAllowList(denyToml) {
 
 /**
  * SPDX ids for exact package versions whose lockfile entry has no license
- * field. Every entry MUST cite the license file the package ships, so a
- * reviewer can check it against that version's tarball.
+ * field, read from scripts/license-corrections.json, which the docs build
+ * (scripts/mkdocs_hooks.py) also reads for Mermaid's third-party notices.
+ * Every entry there MUST cite the license file the package ships: "file" is
+ * its name inside the package and "evidence" a line of it that states the
+ * license, so a reviewer can check it against that version's tarball (and the
+ * docs build checks it against the installed package).
  */
-const LICENSE_CORRECTIONS = Object.freeze({
-  // node_modules/khroma/license (khroma 2.1.0): "The MIT License (MIT)".
-  "khroma@2.1.0": "MIT",
-});
+const CORRECTIONS_PATH = path.join(__dirname, "..", "..", "scripts", "license-corrections.json");
+
+/** Map "name@version" to its SPDX id, rejecting entries that cite no license file. */
+function loadCorrections(entries) {
+  return Object.freeze(
+    Object.fromEntries(
+      Object.entries(entries).map(([key, entry]) => {
+        for (const field of ["license", "file", "evidence"]) {
+          if (!entry || typeof entry[field] !== "string" || entry[field].trim() === "") {
+            throw new Error(`license correction ${key} has no "${field}"`);
+          }
+        }
+        return [key, entry.license];
+      }),
+    ),
+  );
+}
+
+const LICENSE_CORRECTIONS = loadCorrections(JSON.parse(fs.readFileSync(CORRECTIONS_PATH, "utf-8")));
 
 /** Whether a lockfile entry declares a license (any value, valid or not). */
 function declaresLicense(license) {
@@ -178,6 +199,6 @@ function main(argv) {
   return ok ? 0 : 1;
 }
 
-module.exports = { LICENSE_CORRECTIONS, evaluate, parseAllowList, satisfies };
+module.exports = { LICENSE_CORRECTIONS, evaluate, loadCorrections, parseAllowList, satisfies };
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));

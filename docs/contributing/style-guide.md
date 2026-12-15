@@ -147,7 +147,7 @@ flowchart LR
 The server serves these pages under the same Content-Security-Policy as the web UI ([Response Security Headers](../security.md#response-security-headers)): scripts, styles, images and fonts come from the docs site itself, and inline script is blocked.
 
 - Never add inline `<script>` to a page or a template. The theme's own inline scripts are replaced by files in `docs-theme/` (the theme's `custom_dir`).
-- Never link a stylesheet, script, font or image from another host. The theme uses the system fonts (`theme.font: false`), and Mermaid.js is an exact-pinned dependency in `frontend/package.json` that the build copies into the site, so neither `mkdocs build` nor a reader's browser fetches anything from another host. Run `npm ci` in `frontend/` before building the docs. `scripts/mkdocs_hooks.py` adds the file and fails the build if any page loads a script, stylesheet, image or other file from another host.
+- Never link a stylesheet, script, font or image from another host. The theme uses the system fonts (`theme.font: false`), and Mermaid.js is an exact-pinned dependency in `frontend/package.json` that the build copies into the site, so neither `mkdocs build` nor a reader's browser fetches anything from another host. Run `npm ci` in `frontend/` before building the docs. `scripts/mkdocs_hooks.py` adds the file, writes the license notices of Mermaid's dependency tree next to it (`assets/javascripts/mermaid.min.js.LICENSE.txt`; the build fails if a package in that tree ships no license file), and fails the build if any page loads a script, stylesheet, image or other file from another host.
 
 ---
 

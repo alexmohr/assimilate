@@ -130,3 +130,27 @@ async fn an_empty_ssh_user_is_refused() {
     .await;
     assert_rejected(result, "ssh_user");
 }
+
+#[tokio::test]
+async fn creating_a_repository_refuses_an_empty_ssh_user() {
+    let result = create_repo(
+        State(state().await),
+        admin(),
+        ClientIp(None),
+        body("ssh_user", ""),
+    )
+    .await;
+    assert_rejected(result.map(|(_, Json(repo))| repo), "ssh_user");
+}
+
+#[tokio::test]
+async fn initializing_a_repository_refuses_an_empty_ssh_user() {
+    let result = init_repo(
+        State(state().await),
+        admin(),
+        ClientIp(None),
+        body("ssh_user", ""),
+    )
+    .await;
+    assert_rejected(result.map(|(_, Json(repo))| repo), "ssh_user");
+}

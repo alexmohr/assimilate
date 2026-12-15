@@ -4,7 +4,7 @@ name: Deploy website and docs to GitHub Pages
 on:
   push:
     branches: [main]
-    paths: [docs/**, docs-theme/**, website/**, mkdocs.yml, scripts/render_website.py, scripts/build-website.sh, scripts/mkdocs_hooks.py, frontend/package.json, frontend/package-lock.json, .github/workflows/pages.yml, .github/actions/setup-docs-build/**]
+    paths: [docs/**, docs-theme/**, website/**, mkdocs.yml, scripts/render_website.py, scripts/build-website.sh, scripts/mkdocs_hooks.py, scripts/license-corrections.json, frontend/package.json, frontend/package-lock.json, .github/workflows/pages.yml, .github/actions/setup-docs-build/**]
   workflow_dispatch:
 permissions:
   contents: read

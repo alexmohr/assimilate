@@ -17,10 +17,11 @@ COPY mkdocs.yml .
 COPY docs-theme/ docs-theme/
 COPY frontend/public/icon.png frontend/public/icon.png
 # Mermaid.js, pinned in frontend/package.json, served by the docs site itself
-# (scripts/mkdocs_hooks.py adds it); the build downloads nothing.
-COPY scripts/mkdocs_hooks.py scripts/mkdocs_hooks.py
-COPY --from=frontend-builder /app/frontend/node_modules/mermaid/dist/mermaid.min.js \
-     frontend/node_modules/mermaid/dist/mermaid.min.js
+# (scripts/mkdocs_hooks.py adds it); the build downloads nothing. The hook
+# also writes the license notices of Mermaid's whole dependency tree, so it
+# needs the installed packages, not only the bundle.
+COPY scripts/mkdocs_hooks.py scripts/license-corrections.json scripts/
+COPY --from=frontend-builder /app/frontend/node_modules frontend/node_modules
 # A page may show an image the capture job on main has not taken yet (it is
 # committed after the merge); stand-ins keep the strict build passing, as in
 # scripts/build-website.sh.

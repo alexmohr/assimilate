@@ -60,6 +60,21 @@ describe('apiClient host key refusals', () => {
     })
   })
 
+  // docs/ssh-host-keys.md: saving power settings that log in over SSH in the
+  // background asks for the key; the save is sent again unchanged.
+  it('sends a refused power settings save again with the same settings', async () => {
+    confirmHostKey.mockResolvedValue(true)
+    instanceRequest.mockResolvedValue('saved')
+    const save = {
+      url: '/machines/3/power',
+      method: 'put',
+      data: '{"shutdown_after_backup":true}',
+    }
+
+    await expect(errorHandler(refused(save))).resolves.toBe('saved')
+    expect(instanceRequest).toHaveBeenCalledWith({ ...save, hostKeyPinned: true })
+  })
+
   it('keeps the error when the key is not pinned', async () => {
     confirmHostKey.mockResolvedValue(false)
     const error = refused()

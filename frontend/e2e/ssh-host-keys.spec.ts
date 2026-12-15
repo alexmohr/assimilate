@@ -43,6 +43,44 @@ test.describe('SSH host keys', () => {
     })
   })
 
+  // Power steps log in over SSH in the background, where nobody can confirm a
+  // key, so saving them asks for it. media-store-01's machine is seeded to
+  // shut down after a backup, over its agent's SSH destination.
+  test('saving power settings for an unpinned host asks for its key and saves once it is pinned', async ({
+    page,
+  }) => {
+    const host = unpinnedLoopback()
+    await loginAsAdmin(page)
+    await page.goto('/agents/media-store-01?tab=settings&section=power')
+    await page.waitForLoadState('networkidle')
+    const section = page
+      .locator('section.edit-block')
+      .filter({ has: page.getByText('Agent process', { exact: true }) })
+
+    const setSshHost = async (value: string): Promise<void> => {
+      await section.getByRole('button', { name: 'Edit' }).click()
+      await section.locator('#power-ssh-host').fill(value)
+      await section.getByRole('button', { name: 'Save' }).click()
+    }
+
+    await setSshHost(host)
+    const confirm = page.getByRole('dialog', { name: 'Confirm SSH host key' })
+    await expect(confirm).toContainText(`${host}:22`)
+    await confirm.getByRole('button', { name: 'Pin key' }).click()
+
+    await expect(confirm).toBeHidden()
+    await expect(section).toContainText(`${host}:22`, { timeout: 30_000 })
+    await page.reload()
+    await page.waitForLoadState('networkidle')
+    await expect(section).toContainText(`${host}:22`)
+
+    // Back to the seeded destination, which runs no sshd: a host that does
+    // not answer is left to the power step itself and saves at once.
+    await setSshHost('media-store-01')
+    await expect(section).toContainText('media-store-01:22', { timeout: 30_000 })
+    await expect(confirm).toBeHidden()
+  })
+
   test('cancelling the confirmation keeps the host unpinned', async ({ page }) => {
     const host = unpinnedLoopback()
     await loginAsAdmin(page)

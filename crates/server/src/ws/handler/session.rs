@@ -17,7 +17,7 @@ use shared::protocol::ServerToAgent;
 use tokio::{sync::mpsc, time::Sleep};
 use tokio_util::sync::CancellationToken;
 
-use super::connection::{REVOKED_REASON, send_close};
+use super::{close::send_close, connection::REVOKED_REASON};
 
 /// How long one frame may take to reach the agent before its connection is
 /// given up as stalled.

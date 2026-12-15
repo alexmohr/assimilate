@@ -7,8 +7,8 @@ use axum::{Json, extract::State};
 use serde::{Deserialize, Serialize};
 use shared::{
     protocol::{ServerToAgent, ServerToUi},
-    responses::AgentChannelKeyResponse,
-    ssh::{AppendOnlyRepoRef, SshKeyRegeneratedResponse, SshPublicKeysResponse},
+    responses::{AgentChannelKeyResponse, RepoRef},
+    ssh::{SshKeyRegeneratedResponse, SshPublicKeysResponse},
     types::RepoId,
 };
 use sqlx::PgPool;
@@ -137,7 +137,7 @@ pub async fn ssh_regenerate_key(
     let append_only_repos = db::append_only::list_append_only_repos(&state.pool)
         .await?
         .into_iter()
-        .map(|(id, name)| AppendOnlyRepoRef { id, name })
+        .map(|(id, name)| RepoRef { id, name })
         .collect();
 
     let agent_socket = shared::ssh::agent_socket(std::env::var("SSH_AUTH_SOCK").ok());

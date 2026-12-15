@@ -12,7 +12,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::time::Timestamp;
+use crate::{responses::RepoRef, time::Timestamp};
 
 /// How a maintenance run ended.
 #[derive(
@@ -89,18 +89,7 @@ pub struct AppendOnlyLoginResponse {
     pub ssh_user: String,
     /// The other repositories that log in the same way, which switch together
     /// with this one.
-    pub sibling_repos: Vec<AppendOnlySiblingResponse>,
-}
-
-/// Another repository on the same SSH login.
-#[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
-#[ts(export)]
-pub struct AppendOnlySiblingResponse {
-    #[ts(type = "number")]
-    /// Repository ID.
-    pub id: i64,
-    /// Repository name.
-    pub name: String,
+    pub sibling_repos: Vec<RepoRef>,
 }
 
 /// The result of connecting to the repository host with each key.

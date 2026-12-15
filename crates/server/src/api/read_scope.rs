@@ -170,7 +170,7 @@ pub async fn agents_with(
     if principal::administers_repos(principal, &effective) {
         return Ok(ReadScope::All);
     }
-    if effective.sees_all_agents() {
+    if principal::sees_all_agents(principal, &effective) {
         return Ok(ReadScope::Only(
             db::list_agents(pool, false)
                 .await?

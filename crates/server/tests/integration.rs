@@ -16713,6 +16713,56 @@ async fn test_a_restricted_tokens_repository_permissions_decide_what_it_reads() 
     );
 }
 
+/// A restricted token with **View All Repos** but no repository permission
+/// reads no repository, and with it no quota configuration, no wake-on-LAN
+/// secret and no agent.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_a_restricted_tokens_role_alone_opens_no_repository_settings() {
+    let (pool, mut app) = authed_test_app().await;
+    let repo = insert_test_repo(&pool, "restricted-settings").await;
+
+    let (status, created) = create_token_as_admin(
+        &mut app,
+        json!({
+            "name": "view-all-without-view",
+            "scope": "restricted",
+            "permissions": { "role_permissions": ["view_all_repos"], "repo_permissions": [] },
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let token = plaintext_of(&created);
+
+    let resp = oneshot(
+        &mut app,
+        bearer_get_request(&format!("/api/repos/{repo}/quota"), Some(&token), PEER),
+    )
+    .await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::FORBIDDEN,
+        "a token that reads no repository reads no quota"
+    );
+    let resp = oneshot(
+        &mut app,
+        bearer_get_request("/api/auth/me", Some(&token), PEER),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        body_json(resp).await.get("can_view_wake_secrets"),
+        Some(&json!(false))
+    );
+    let resp = oneshot(
+        &mut app,
+        bearer_get_request("/api/agents", Some(&token), PEER),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(body_json(resp).await, json!([]), "it sees no agent");
+}
+
 /// Every way of asking for a restricted token that cannot be honoured is
 /// refused, and nothing is stored for it.
 #[tokio::test]

@@ -287,23 +287,27 @@ async fn machine_response(
         visible_roles(state, machine_id, &all_roles, &role_scope, viewer).await?;
     let permissions =
         crate::api::principal::effective_permissions(&state.pool, viewer.principal()).await?;
-    let mut power = wake_settings_response(&machine, permissions.can_view_wake_secrets());
+    let mut power = wake_settings_response(
+        &machine,
+        crate::api::principal::reads_every_repo(viewer.principal(), &permissions),
+    );
     power.shutdown_after_backup =
         role_scope.shutdown_after_backup(&all_roles, machine.shutdown_after_backup);
-    let schedule_overrides = if permissions.can_delete_repo {
-        db::machines::list_machine_schedule_overrides(&state.pool, machine_id)
-            .await?
-            .into_iter()
-            .map(|o| MachineScheduleOverrideResponse {
-                schedule_id: o.schedule_id,
-                schedule_name: o.schedule_name,
-                wake_override: o.wake_override,
-                mode: o.mode,
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let schedule_overrides =
+        if crate::api::principal::administers_repos(viewer.principal(), &permissions) {
+            db::machines::list_machine_schedule_overrides(&state.pool, machine_id)
+                .await?
+                .into_iter()
+                .map(|o| MachineScheduleOverrideResponse {
+                    schedule_id: o.schedule_id,
+                    schedule_name: o.schedule_name,
+                    wake_override: o.wake_override,
+                    mode: o.mode,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
     Ok(MachineResponse {
         id: machine.id,
         label: roles.label(),
@@ -718,10 +722,10 @@ async fn schedule_machines_response(
     schedule_id: i64,
     viewer: &AuthUser,
 ) -> Result<ScheduleMachinesResponse, ApiError> {
-    let show_secrets =
-        crate::api::principal::effective_permissions(&state.pool, viewer.principal())
-            .await?
-            .can_view_wake_secrets();
+    let show_secrets = crate::api::principal::reads_every_repo(
+        viewer.principal(),
+        &crate::api::principal::effective_permissions(&state.pool, viewer.principal()).await?,
+    );
     let choices = db::machines::list_schedule_machine_wake(&state.pool, schedule_id).await?;
     let mut out = Vec::new();
     let scope = ScheduleMachineScope::load(state, viewer, RepoAccess::View).await?;

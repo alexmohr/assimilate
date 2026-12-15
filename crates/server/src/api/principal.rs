@@ -94,6 +94,22 @@ pub fn views_all_repos(principal: Principal<'_>, role: &db::RoleRow) -> bool {
             .is_none_or(|token| token.has_repo(RepoPermission::View))
 }
 
+/// Whether `principal` reads every repository past per-repository grants,
+/// and with that every repository's quota configuration and every host's
+/// wake-on-LAN secrets: by [`administers_repos`] or [`views_all_repos`].
+#[must_use]
+pub fn reads_every_repo(principal: Principal<'_>, role: &db::RoleRow) -> bool {
+    administers_repos(principal, role) || views_all_repos(principal, role)
+}
+
+/// Whether `principal` sees every agent: one who reads every repository by
+/// [`reads_every_repo`], or holds **View All Agents** or **Upgrade Agent** -
+/// deploying to a host means being able to see it.
+#[must_use]
+pub fn sees_all_agents(principal: Principal<'_>, role: &db::RoleRow) -> bool {
+    reads_every_repo(principal, role) || role.can_view_all_agents || role.can_upgrade_agent
+}
+
 /// `role` with only what `token` keeps of it.
 #[must_use]
 pub fn narrow_role(role: &db::RoleRow, token: &ApiTokenPermissions) -> db::RoleRow {
@@ -550,6 +566,23 @@ mod tests {
         assert!(
             !views_all_repos(as_token(&backup_only), &view_all_role),
             "a token without view reads no repository through View All Repos"
+        );
+
+        assert!(reads_every_repo(Principal::user(1), &view_all_role));
+        assert!(reads_every_repo(as_token(&full), &admin_role));
+        assert!(!reads_every_repo(as_token(&backup_only), &view_all_role));
+        assert!(!reads_every_repo(as_token(&no_repo), &admin_role));
+        let mut admin_without_agents = role(true, false);
+        admin_without_agents.can_view_all_agents = false;
+        admin_without_agents.can_upgrade_agent = false;
+        assert!(sees_all_agents(Principal::user(1), &admin_without_agents));
+        assert!(
+            !sees_all_agents(as_token(&no_repo), &admin_without_agents),
+            "an admin's token that reads no repository sees agents only by their own permissions"
+        );
+        assert!(
+            sees_all_agents(as_token(&no_repo), &role(false, false)),
+            "View All Agents opens every agent by itself"
         );
     }
 

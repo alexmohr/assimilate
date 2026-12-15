@@ -249,7 +249,8 @@ pub async fn list_repos(
     let repos = db::list_all_repos(&state.pool).await?;
     let effective =
         crate::api::principal::effective_permissions(&state.pool, auth.principal()).await?;
-    let can_view_wake_secrets = effective.can_view_wake_secrets();
+    let can_view_wake_secrets =
+        crate::api::principal::reads_every_repo(auth.principal(), &effective);
     let readable = readable_repos(&state.pool, auth.principal()).await?;
     let visible = repos
         .into_iter()
@@ -1054,7 +1055,7 @@ pub async fn list_repos_with_stats(
     // Quota configuration is otherwise gated to operators/admins (see
     // `require_operator_or_admin` in api/quota.rs) - strip it here too, so embedding it on the
     // list response doesn't leak it to a viewer who can see the repo but not its quota.
-    let can_view_quota = effective.can_delete_repo || effective.can_view_all_repos;
+    let can_view_quota = crate::api::principal::reads_every_repo(auth.principal(), &effective);
     let visible = repos
         .into_iter()
         .filter(|repo| readable.allows(repo.id))
@@ -1108,7 +1109,7 @@ pub async fn get_repo(
     // response doesn't leak it to a viewer who can see the repo but not its quota.
     let effective =
         crate::api::principal::effective_permissions(&state.pool, auth.principal()).await?;
-    if !(effective.can_delete_repo || effective.can_view_all_repos) {
+    if !crate::api::principal::reads_every_repo(auth.principal(), &effective) {
         res.quota = None;
         res.power.wake_mac_address = None;
         res.power.wake_broadcast_address = None;

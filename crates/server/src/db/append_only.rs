@@ -112,21 +112,15 @@ pub async fn is_repo_append_only(pool: &PgPool, repo_id: i64) -> Result<bool, Ap
     .map_err(ApiError::Database)
 }
 
-/// The IDs of every append-only repository.
+/// The IDs of every append-only repository, in the order of
+/// [`list_append_only_repos`].
 ///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the query fails.
 pub async fn list_append_only_repo_ids(pool: &PgPool) -> Result<Vec<i64>, ApiError> {
-    sqlx::query_scalar!(
-        r#"SELECT r.id AS "id!"
-           FROM repos r
-           JOIN append_only_logins l
-             ON l.repo_host_id = r.repo_host_id AND l.ssh_user = r.ssh_user"#
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(ApiError::Database)
+    let repos = list_append_only_repos(pool).await?;
+    Ok(repos.into_iter().map(|(id, _)| id).collect())
 }
 
 /// Every append-only repository, as (ID, name), sorted by name.

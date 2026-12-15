@@ -70,15 +70,17 @@ pub enum InvalidHostname {
     #[error("the hostname is longer than {} characters", MaxLen::Hostname.chars())]
     TooLong,
     /// The hostname holds a control character or a line break, which could
-    /// forge or split log lines.
+    /// forge or split log lines, or an invisible format character, which
+    /// could disguise it.
     #[error("the hostname holds a control character or line break")]
     ForbiddenCharacter,
 }
 
 impl<'a> AgentHostname<'a> {
     /// Accepts `raw` if it is not empty, no longer than a registered
-    /// hostname may be, and holds no control character and no whitespace
-    /// other than a plain space.
+    /// hostname may be, and holds no control character, no whitespace
+    /// other than a plain space, and no invisible format character such as a
+    /// zero-width space or a right-to-left override.
     ///
     /// # Errors
     ///
@@ -111,8 +113,25 @@ impl fmt::Display for AgentHostname<'_> {
     }
 }
 
+/// Invisible Unicode format characters that can make a logged or displayed
+/// hostname read as something else: zero-width characters, the
+/// left-to-right and right-to-left marks, the bidirectional embeddings,
+/// overrides and isolates, the word joiner and invisible operators, and the
+/// byte order mark.
+const INVISIBLE_FORMAT_CHARACTERS: [std::ops::RangeInclusive<char>; 5] = [
+    '\u{200b}'..='\u{200f}',
+    '\u{202a}'..='\u{202e}',
+    '\u{2060}'..='\u{2064}',
+    '\u{2066}'..='\u{2069}',
+    '\u{feff}'..='\u{feff}',
+];
+
 fn is_forbidden(c: char) -> bool {
-    c.is_control() || (c.is_whitespace() && c != ' ')
+    c.is_control()
+        || (c.is_whitespace() && c != ' ')
+        || INVISIBLE_FORMAT_CHARACTERS
+            .iter()
+            .any(|range| range.contains(&c))
 }
 
 /// How checking an agent's token turned out.
@@ -126,8 +145,9 @@ pub(crate) enum AgentAuth {
     Throttled,
 }
 
-/// Checks `token` for `hostname`, unless `client` failed too often lately,
-/// and counts a failure against `client`.
+/// Checks `token` for `hostname`, unless `client` failed too often lately
+/// or already has as many attempts in progress, and counts a failure against
+/// `client`.
 pub(crate) async fn authenticate(
     state: &AppState,
     client: ClientIp,
@@ -137,13 +157,17 @@ pub(crate) async fn authenticate(
     // Only a connection not served from a socket (in tests) has no address;
     // like the IP rate-limit middleware, count those under one key.
     let ip = client.0.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
-    if !state.agent_auth_failures.allows(ip).await {
+    // The attempt counts as a failure from before the slow bcrypt check, so
+    // attempts made at once from one address cannot all slip past the limit;
+    // one that is cancelled mid-check stays counted.
+    let Some(attempt) = state.agent_auth_failures.reserve(ip).await else {
         return AgentAuth::Throttled;
-    }
+    };
     if let Some(agent) = verify_agent_token(&state.pool, hostname.as_str(), token).await {
+        attempt.succeeded().await;
         return AgentAuth::Authenticated(agent);
     }
-    state.agent_auth_failures.record_failure(ip).await;
+    attempt.failed();
     AgentAuth::Refused
 }
 

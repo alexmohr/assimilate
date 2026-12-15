@@ -112,17 +112,6 @@ pub async fn is_repo_append_only(pool: &PgPool, repo_id: i64) -> Result<bool, Ap
     .map_err(ApiError::Database)
 }
 
-/// The IDs of every append-only repository, in the order of
-/// [`list_append_only_repos`].
-///
-/// # Errors
-///
-/// Returns [`ApiError::Database`] if the query fails.
-pub async fn list_append_only_repo_ids(pool: &PgPool) -> Result<Vec<i64>, ApiError> {
-    let repos = list_append_only_repos(pool).await?;
-    Ok(repos.into_iter().map(|(id, _)| id).collect())
-}
-
 /// Every append-only repository, as (ID, name), sorted by name.
 ///
 /// # Errors

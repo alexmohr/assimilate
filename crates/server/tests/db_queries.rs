@@ -18359,12 +18359,6 @@ mod append_only_queries {
                 .await
                 .unwrap()
         );
-        assert_eq!(
-            db::append_only::list_append_only_repo_ids(&pool)
-                .await
-                .unwrap(),
-            vec![repo.id]
-        );
 
         db::append_only::delete_login(&pool, repo.repo_host_id, &repo.ssh_user)
             .await

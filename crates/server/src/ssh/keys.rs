@@ -117,7 +117,7 @@ pub(super) fn authorized_line(key: &PrivateKey, comment: &str) -> Result<String,
     public.set_comment(comment);
     public
         .to_openssh()
-        .map_err(|e| key_error("failed to encode the admin key", e))
+        .map_err(|e| key_error("failed to encode the key", e))
 }
 
 /// The admin key's `authorized_keys` line, generating the key first if the

@@ -689,6 +689,46 @@ mod tests {
         assert_eq!(audit_events(&pool).await, Vec::<AuditEvent>::new());
     }
 
+    // The admin permission needs every repository permission, and no
+    // permission that spans every repository fits a token limited to some.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_token_cannot_hold_what_its_repository_permissions_or_list_cannot_bound(
+        pool: PgPool,
+    ) {
+        let state = build_test_state(pool.clone(), b"tokens-spanning-test-key");
+        let user = insert_auth_user(&pool, "spanning").await;
+        let repo = insert_test_repo(&state, "spanned").await;
+        let refused = |request| {
+            let state = state.clone();
+            let user = user.clone();
+            async move {
+                let result = create_token(State(state), user, ClientIp::default(), request).await;
+                matches!(result, Err(ApiError::BadRequest(_)))
+            }
+        };
+
+        assert!(
+            refused(restricted(
+                &[RolePermission::DeleteRepo],
+                &[RepoPermission::View, RepoPermission::Backup],
+                None,
+            ))
+            .await,
+            "the admin permission without every repository permission"
+        );
+        assert!(
+            refused(restricted(
+                &[RolePermission::ViewAllRepos],
+                &[RepoPermission::View],
+                Some(vec![repo]),
+            ))
+            .await,
+            "View All Repos on a token limited to one repository"
+        );
+        assert_eq!(audit_events(&pool).await, Vec::<AuditEvent>::new());
+    }
+
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn a_forbidden_revocation_is_not_audited(pool: PgPool) {

@@ -42,10 +42,12 @@ use self::{
 use crate::{AppState, api::audit_trail::ClientIp, db};
 
 mod backup;
+mod close;
 mod completion;
 mod connection;
 mod enroll;
 mod failure;
+mod first_message;
 mod maintenance;
 mod notify;
 mod quota;
@@ -502,15 +504,16 @@ mod tests {
     use super::{
         ClientIp,
         backup::spawn_post_backup_indexing,
+        close::send_close,
         connection::{
-            HelloFields, ping_loop, record_agent_seen,
-            reenable_system_disabled_schedules_on_reconnect, send_close, send_reconnect_catchup,
-            send_ws_message, serve_agent, spawn_restore_catchup,
+            ping_loop, record_agent_seen, reenable_system_disabled_schedules_on_reconnect,
+            send_reconnect_catchup, send_ws_message, serve_agent, spawn_restore_catchup,
         },
         failure::{
             classify_failed_backup, clear_repo_catch_up_on_success, mark_repo_catch_up_pending,
             settle_dependency_catch_up,
         },
+        first_message::HelloFields,
         notify::warning_event_type,
         quota::{
             check_repo_quota_after_backup, check_server_quota_after_backup, quota_event_type,
@@ -605,7 +608,7 @@ mod tests {
 
     static TEST_BORG_BINARY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-    fn build_test_state(pool: PgPool) -> AppState {
+    pub(super) fn build_test_state(pool: PgPool) -> AppState {
         crate::test_support::build_test_state(pool, b"handler-test-secret-key")
     }
 
@@ -4108,10 +4111,10 @@ exit 0
     }
 
     /// Frames a fake agent socket has been sent, in order.
-    type SentFrames = std::sync::Arc<std::sync::Mutex<Vec<Message>>>;
+    pub(super) type SentFrames = std::sync::Arc<std::sync::Mutex<Vec<Message>>>;
 
     /// The sending half of a fake agent socket that records every frame.
-    fn recording_sink() -> (
+    pub(super) fn recording_sink() -> (
         impl Sink<Message, Error = std::io::Error> + Unpin,
         SentFrames,
     ) {
@@ -4164,7 +4167,7 @@ exit 0
     }
 
     /// The reason of the close frame among `sent`, if any.
-    fn close_reason(sent: &SentFrames) -> Option<String> {
+    pub(super) fn close_reason(sent: &SentFrames) -> Option<String> {
         close_frame(sent).map(|close| close.reason.to_string())
     }
 
@@ -4429,6 +4432,68 @@ exit 0
             enroll_answer(&state, "fine-host", ENROLLMENT_TOKEN).await,
             ServerToAgent::Enrolled { .. }
         ));
+    }
+
+    /// An enrollment whose domain holds a line break, a control sequence or a
+    /// direction override is refused without the domain being logged or
+    /// stored, and its token is not spent.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_enrollment_with_an_unusable_domain_is_refused_unlogged(pool: PgPool) {
+        enrollment_token(
+            &pool,
+            ENROLLMENT_TOKEN,
+            shared::time::SignedDuration::from_secs(3600),
+            None,
+        )
+        .await;
+        let state = build_test_state(pool.clone());
+        let request = enroll_frame("domain-host", ENROLLMENT_TOKEN);
+
+        for domain in [
+            "forged.example\n2026-01-01T00:00:00Z INFO admin logged in",
+            "ansi.example\u{1b}[2J",
+            "reversed.example\u{202e}",
+        ] {
+            let (sink, sent) = recording_sink();
+            let ((), logs) = crate::test_support::formatted_logs_while(Box::pin(serve_agent(
+                ClientIp::default(),
+                sink,
+                frames(vec![with_payload_field(&request, "domain", domain)]),
+                state.clone(),
+            )))
+            .await;
+            let answers = sent_messages(&sent);
+            assert!(
+                matches!(answers.as_slice(), [ServerToAgent::EnrollRefused { reason }] if !reason.contains(".example")),
+                "{answers:?}"
+            );
+            assert!(
+                logs.contains("enrollment refused for its hostname or domain"),
+                "{logs}"
+            );
+            for part in [
+                "forged.example",
+                "admin logged in",
+                "ansi.example",
+                "reversed.example",
+            ] {
+                assert!(!logs.contains(part), "{logs}");
+            }
+        }
+
+        assert_eq!(
+            crate::db::list_agents(&pool, true)
+                .await
+                .map(|agents| agents.len())
+                .ok(),
+            Some(0)
+        );
+        let unspent = enroll_answer(&state, "domain-host", ENROLLMENT_TOKEN).await;
+        assert!(
+            matches!(unspent, ServerToAgent::Enrolled { .. }),
+            "{unspent:?}"
+        );
     }
 
     /// A database that rejects the write refuses the enrollment without telling
@@ -4700,61 +4765,12 @@ exit 0
     }
 
     /// The code of the close frame among `sent`, if any.
-    fn close_code(sent: &SentFrames) -> Option<u16> {
+    pub(super) fn close_code(sent: &SentFrames) -> Option<u16> {
         close_frame(sent).map(|close| close.code)
     }
 
     /// RFC 6455's "Try Again Later", which agents reconnect after.
-    const TRY_AGAIN_LATER: u16 = 1013;
-
-    /// A connection that opens the channel and then says nothing is closed
-    /// once [`HELLO_TIMEOUT`] has passed, with a code the agent retries
-    /// after, instead of being held open.
-    #[tokio::test(start_paused = true)]
-    async fn a_connection_that_sends_no_hello_in_time_is_closed() {
-        let pool = PgPool::connect_lazy("postgres://localhost/never-connected").unwrap();
-        let state = build_test_state(pool);
-        let (sink, sent) = recording_sink();
-        let started = tokio::time::Instant::now();
-
-        Box::pin(serve_agent(
-            ClientIp::default(),
-            sink,
-            futures_util::stream::pending::<Result<Message, std::io::Error>>(),
-            state,
-        ))
-        .await;
-
-        assert_eq!(started.elapsed(), crate::ws::pre_auth::HELLO_TIMEOUT);
-        assert_eq!(
-            close_reason(&sent).as_deref(),
-            Some(connection::HELLO_TIMEOUT_REASON)
-        );
-        assert_eq!(close_code(&sent), Some(TRY_AGAIN_LATER));
-    }
-
-    /// A first message the channel cannot read, such as one over the
-    /// pre-auth size limit, closes the connection with a code the agent
-    /// retries after, not the refusal it stops on.
-    #[tokio::test]
-    async fn an_unreadable_first_message_is_closed_for_a_retry() {
-        let pool = PgPool::connect_lazy("postgres://localhost/never-connected").unwrap();
-        let (sink, sent) = recording_sink();
-
-        Box::pin(serve_agent(
-            ClientIp::default(),
-            sink,
-            futures_util::stream::iter([Err(std::io::Error::other("message too large"))]),
-            build_test_state(pool),
-        ))
-        .await;
-
-        assert_eq!(
-            close_reason(&sent).as_deref(),
-            Some(connection::UNREADABLE_HELLO_REASON)
-        );
-        assert_eq!(close_code(&sent), Some(TRY_AGAIN_LATER));
-    }
+    pub(super) const TRY_AGAIN_LATER: u16 = 1013;
 
     /// A Hello naming a hostname that is too long, or that holds a line
     /// break or control sequence, is refused before the hostname is looked
@@ -4794,6 +4810,79 @@ exit 0
             .await
             .expect("count events");
         assert_eq!(events, 0);
+    }
+
+    /// A first frame built from `frame`, its payload's `field` set to `value`.
+    fn with_payload_field(frame: &Message, field: &str, value: &str) -> Message {
+        let mut message: serde_json::Value =
+            serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        message
+            .get_mut("payload")
+            .and_then(serde_json::Value::as_object_mut)
+            .unwrap()
+            .insert(field.to_owned(), value.into());
+        Message::Text(message.to_string().into())
+    }
+
+    /// A Hello whose version, commit or build time holds a line break, a
+    /// control sequence or a direction override, or is too long, is refused
+    /// with the code agents stop on, even with the right token. None of it
+    /// is logged, and nothing of the Hello is stored.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_hello_with_unusable_build_details_is_refused_unlogged(pool: PgPool) {
+        let agent = socket_agent(&pool, "build-host").await;
+        let state = build_test_state(pool.clone());
+        let hello = hello_frame("build-host", SOCKET_TOKEN);
+        let long = "long-build".repeat(30);
+        let values = [
+            "1.0\n2026-01-01T00:00:00Z INFO admin logged in",
+            "ansi-build\u{1b}[2J",
+            "reversed-build\u{202e}",
+            long.as_str(),
+        ];
+
+        for field in ["agent_version", "agent_git_sha", "agent_build_time"] {
+            for value in values {
+                let (sink, sent) = recording_sink();
+                let ((), logs) = crate::test_support::formatted_logs_while(Box::pin(serve_agent(
+                    ClientIp::default(),
+                    sink,
+                    frames(vec![with_payload_field(&hello, field, value)]),
+                    state.clone(),
+                )))
+                .await;
+                assert_eq!(
+                    (close_reason(&sent).as_deref(), close_code(&sent)),
+                    (Some(connection::INVALID_BUILD_REASON), Some(4001)),
+                    "{field}"
+                );
+                assert!(
+                    logs.contains("agent reported invalid build details"),
+                    "{logs}"
+                );
+                for part in [
+                    "admin logged in",
+                    "ansi-build",
+                    "reversed-build",
+                    "long-build",
+                ] {
+                    assert!(!logs.contains(part), "{logs}");
+                }
+            }
+        }
+
+        let stored = crate::db::get_agent_by_id(&pool, agent.id)
+            .await
+            .expect("agent");
+        assert_eq!(
+            (
+                stored.last_seen_at,
+                stored.agent_version,
+                stored.agent_git_sha
+            ),
+            (None, None, None)
+        );
     }
 
     /// Once one address has failed to authenticate too often, its next Hello

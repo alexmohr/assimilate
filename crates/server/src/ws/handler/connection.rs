@@ -6,10 +6,10 @@
 
 use std::time::Duration;
 
-use axum::extract::ws::{CloseFrame, Message, WebSocket};
+use axum::extract::ws::{Message, WebSocket};
 use futures_util::{Sink, Stream, StreamExt};
 use shared::{
-    protocol::{AgentToServer, ServerToAgent, ServerToUi},
+    protocol::{ServerToAgent, ServerToUi},
     time::Timestamp,
     types::SystemEventType,
 };
@@ -18,6 +18,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::{
+    close::{send_close, send_retry_later},
+    first_message::{FirstReadError, HelloFields, receive_hello},
     handle_agent_message,
     session::{Session, SessionSignals, Step, write_frame},
 };
@@ -27,7 +29,7 @@ use crate::{
     catch_up, config_assembler, db,
     restore_runs::{self},
     ws::{
-        pre_auth::{self, AgentAuth, AgentHostname, HELLO_TIMEOUT},
+        pre_auth::{self, AgentAuth, AgentHostname},
         registry::{Registration, RevocationEpoch, Revoked},
         stopped_backup,
     },
@@ -37,15 +39,12 @@ pub(super) const PING_INTERVAL: Duration = Duration::from_secs(30);
 
 const CHANNEL_BUFFER: usize = 32;
 
-/// Why a connection that sent no `Hello` within [`HELLO_TIMEOUT`] is closed.
-pub(super) const HELLO_TIMEOUT_REASON: &str = "timed out waiting for Hello";
-
-/// Why a connection whose first message the channel could not read, such as
-/// one over the pre-auth size limit, is closed.
-pub(super) const UNREADABLE_HELLO_REASON: &str = "could not read the Hello message";
-
 /// Why a `Hello` naming an unusable hostname is refused.
 pub(super) const INVALID_HOSTNAME_REASON: &str = "invalid hostname";
+
+/// Why a `Hello` whose version, commit or build time could forge a log line
+/// is refused.
+pub(super) const INVALID_BUILD_REASON: &str = "invalid build details";
 
 /// The close reason an agent's connection ends with once its token is
 /// regenerated or the agent deleted.
@@ -61,141 +60,6 @@ struct PendingBackupRow {
     repo_id: i64,
     schedule_id: Option<i64>,
     run_id: Option<String>,
-}
-
-pub(super) struct HelloFields {
-    pub(super) hostname: String,
-    pub(super) token: String,
-    pub(super) agent_version: String,
-    pub(super) agent_git_sha: Option<String>,
-    pub(super) agent_build_time: Option<String>,
-    pub(super) agent_commit_count: Option<u32>,
-    pub(super) supports_restart: bool,
-    pub(super) restart_unavailable_reason: Option<String>,
-    pub(super) instance_id: Option<String>,
-    pub(super) snapshot_tools: Vec<shared::snapshot::FsSnapshotKind>,
-    pub(super) borg: Option<shared::borg::BorgStatus>,
-}
-
-/// What an agent opens a connection with.
-pub(super) enum FirstMessage {
-    /// An agent with a token.
-    Hello(HelloFields),
-    /// A host trading an enrollment token for one.
-    Enroll(super::enroll::EnrollRequest),
-}
-
-/// Why a connection did not open with a usable first message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum NoFirstMessage {
-    /// It sent something else, or closed: a client that does not speak the
-    /// protocol, which retrying will not change.
-    Unexpected,
-    /// The channel failed reading it, a message over the pre-auth limit
-    /// included. An agent may only have been unlucky, so it may retry.
-    Unreadable,
-}
-
-pub(super) async fn read_first_message<St, E>(
-    ws_stream: &mut St,
-) -> Result<FirstMessage, NoFirstMessage>
-where
-    St: Stream<Item = Result<Message, E>> + Unpin,
-{
-    match ws_stream.next().await {
-        Some(Ok(Message::Text(text))) => match serde_json::from_str::<AgentToServer>(text.as_str())
-        {
-            Ok(AgentToServer::Hello {
-                hostname,
-                token,
-                agent_version,
-                agent_git_sha,
-                agent_build_time,
-                agent_commit_count,
-                supports_restart,
-                restart_unavailable_reason,
-                instance_id,
-                snapshot_tools,
-                borg,
-            }) => Ok(FirstMessage::Hello(HelloFields {
-                hostname,
-                token,
-                agent_version,
-                agent_git_sha,
-                agent_build_time,
-                agent_commit_count,
-                supports_restart,
-                restart_unavailable_reason,
-                instance_id,
-                snapshot_tools,
-                borg,
-            })),
-            Ok(AgentToServer::Enroll {
-                hostname,
-                domain,
-                enrollment_token,
-            }) => Ok(FirstMessage::Enroll(super::enroll::EnrollRequest {
-                hostname,
-                domain,
-                enrollment_token,
-            })),
-            Ok(_) | Err(_) => Err(NoFirstMessage::Unexpected),
-        },
-        Some(Ok(Message::Close(_) | Message::Binary(_) | Message::Ping(_) | Message::Pong(_)))
-        | None => Err(NoFirstMessage::Unexpected),
-        Some(Err(_)) => Err(NoFirstMessage::Unreadable),
-    }
-}
-
-/// The close codes an agent connection ends with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CloseCode {
-    /// Agents treat it as fatal and stop: retrying cannot help.
-    Refused,
-    /// RFC 6455's "Try Again Later": agents reconnect as after any other
-    /// lost connection.
-    TryAgainLater,
-}
-
-impl CloseCode {
-    const fn code(self) -> u16 {
-        match self {
-            Self::Refused => 4001,
-            Self::TryAgainLater => 1013,
-        }
-    }
-}
-
-/// Ends the connection with a reason the agent stops on.
-pub(super) async fn send_close<Si>(ws_sink: &mut Si, reason: &'static str)
-where
-    Si: Sink<Message> + Unpin,
-    Si::Error: std::fmt::Display,
-{
-    close_with(ws_sink, CloseCode::Refused, reason).await;
-}
-
-/// Ends the connection with a reason the agent retries after.
-async fn send_retry_later<Si>(ws_sink: &mut Si, reason: &'static str)
-where
-    Si: Sink<Message> + Unpin,
-    Si::Error: std::fmt::Display,
-{
-    close_with(ws_sink, CloseCode::TryAgainLater, reason).await;
-}
-
-async fn close_with<Si>(ws_sink: &mut Si, code: CloseCode, reason: &'static str)
-where
-    Si: Sink<Message> + Unpin,
-    Si::Error: std::fmt::Display,
-{
-    let close = Message::Close(Some(CloseFrame {
-        code: code.code(),
-        reason: reason.into(),
-    }));
-    if let Err(e) = write_frame(ws_sink, close).await {
-        tracing::debug!(error = %e, "ws send failed");
-    }
 }
 
 /// The agent a presented token belongs to.
@@ -317,43 +181,6 @@ pub(super) async fn record_agent_seen(pool: &PgPool, agent_id: i64, hello: &Hell
     }
 }
 
-/// Waits up to [`HELLO_TIMEOUT`] for the connection's first message and
-/// returns its `Hello`. Serves an enrollment instead, or closes the
-/// connection with the reason, and returns `None`.
-async fn receive_hello<Si, St, E>(
-    ws_sink: &mut Si,
-    ws_stream: &mut St,
-    state: &AppState,
-) -> Option<HelloFields>
-where
-    Si: Sink<Message> + Unpin,
-    Si::Error: std::fmt::Display,
-    St: Stream<Item = Result<Message, E>> + Unpin,
-{
-    let first = tokio::time::timeout(HELLO_TIMEOUT, read_first_message(ws_stream)).await;
-    match first {
-        Ok(Ok(FirstMessage::Hello(hello))) => Some(hello),
-        Ok(Ok(FirstMessage::Enroll(request))) => {
-            super::enroll::handle_enroll(ws_sink, state, request).await;
-            None
-        }
-        Ok(Err(NoFirstMessage::Unexpected)) => {
-            send_close(ws_sink, "expected Hello message").await;
-            None
-        }
-        Ok(Err(NoFirstMessage::Unreadable)) => {
-            tracing::warn!("agent's first message could not be read");
-            send_retry_later(ws_sink, UNREADABLE_HELLO_REASON).await;
-            None
-        }
-        Err(_elapsed) => {
-            tracing::warn!("agent did not send its Hello in time");
-            send_retry_later(ws_sink, HELLO_TIMEOUT_REASON).await;
-            None
-        }
-    }
-}
-
 pub(super) async fn handle_socket(socket: WebSocket, client: ClientIp, state: AppState) {
     let (ws_sink, ws_stream) = socket.split();
     let Some((ws_sink, ws_stream)) =
@@ -376,7 +203,7 @@ pub(super) async fn serve_agent<Si, St, E>(
     Si: Sink<Message> + Unpin,
     Si::Error: std::fmt::Display,
     St: Stream<Item = Result<Message, E>> + Unpin,
-    E: std::fmt::Display,
+    E: std::fmt::Display + FirstReadError,
 {
     let Some(hello) = receive_hello(&mut ws_sink, &mut ws_stream, &state).await else {
         return;
@@ -387,6 +214,15 @@ pub(super) async fn serve_agent<Si, St, E>(
             // The hostname itself is what is wrong, so it is left out.
             tracing::warn!(error = %e, "agent reported an invalid hostname");
             send_close(&mut ws_sink, INVALID_HOSTNAME_REASON).await;
+            return;
+        }
+    };
+    let agent_version = match hello.build_version() {
+        Ok(version) => version.to_string(),
+        Err(e) => {
+            // What the agent sent is what is wrong, so it is left out.
+            tracing::warn!(hostname = %reported, error = %e, "agent reported invalid build details");
+            send_close(&mut ws_sink, INVALID_BUILD_REASON).await;
             return;
         }
     };
@@ -407,7 +243,6 @@ pub(super) async fn serve_agent<Si, St, E>(
 
     record_agent_seen(&state.pool, agent_id, &hello).await;
     let instance_id = hello.instance_id.clone();
-    let agent_version = hello.agent_version.clone();
 
     let (outbound_tx, mut outbound_rx) = mpsc::channel::<ServerToAgent>(CHANNEL_BUFFER);
     let ping_tx = outbound_tx.clone();

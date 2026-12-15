@@ -17,7 +17,7 @@ use crate::{
         tokens::hash_token,
     },
     db::enrollment_tokens::{EnrollError, enroll_agent, enrollment_token_is_usable},
-    ws::pre_auth::AgentHostname,
+    ws::pre_auth::{AgentHostname, has_forbidden_character},
 };
 
 /// What an agent sends to enroll.
@@ -47,14 +47,25 @@ impl Refusal {
     }
 }
 
-/// Checks the request's hostname the way a `Hello`'s is checked, so that no
-/// line break or control sequence reaches a log line or the database, and its
-/// domain's length. Neither refusal repeats what was sent.
+/// Why a domain that could forge a log line is turned down.
+const FORBIDDEN_DOMAIN_REASON: &str = "the domain holds a control character or line break";
+
+/// Checks the request's hostname the way a `Hello`'s is checked, and its
+/// domain's length and characters by the same rules, so that no line break
+/// or control sequence in either reaches a log line or the database. Neither
+/// refusal repeats what was sent.
 fn validate(request: &EnrollRequest) -> Result<AgentHostname<'_>, Refusal> {
     let hostname =
         AgentHostname::parse(&request.hostname).map_err(|e| Refusal::Invalid(e.to_string()))?;
     helpers::validate_opt_max_len(request.domain.as_deref(), "domain", MaxLen::Hostname)
         .map_err(|e| Refusal::Invalid(e.to_string()))?;
+    if request
+        .domain
+        .as_deref()
+        .is_some_and(has_forbidden_character)
+    {
+        return Err(Refusal::Invalid(FORBIDDEN_DOMAIN_REASON.to_owned()));
+    }
     Ok(hostname)
 }
 
@@ -202,6 +213,19 @@ mod tests {
                 "{reason:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_domain_that_could_forge_log_lines_is_turned_down() {
+        let refused = ["lab\nfake line", "lab\u{1b}[2J", "lab\u{202e}"].map(|domain| {
+            validate(&request("web-01", Some(domain)))
+                .err()
+                .map(Refusal::reason)
+        });
+        assert_eq!(
+            refused,
+            [(); 3].map(|()| Some(FORBIDDEN_DOMAIN_REASON.to_owned()))
+        );
     }
 
     #[test]

@@ -73,6 +73,46 @@ fn a_refusal_says_what_is_wrong_without_the_hostname() {
     );
 }
 
+/// What real agents report about their build is accepted, an empty detail
+/// included; a detail that could forge a log line, or is longer than any
+/// build reports, is not, and the refusal does not repeat it.
+#[test]
+fn build_details_are_held_to_what_a_log_line_can_take() {
+    let longest = "1".repeat(MaxLen::Name.chars());
+    let accepted = [
+        "1.4.0+abc1234",
+        "abc1234",
+        "2026-01-01T00:00:00Z",
+        "",
+        &longest,
+    ]
+    .map(|raw| AgentBuildText::parse(raw).map(|text| text.to_string()));
+    assert_eq!(
+        accepted,
+        [
+            "1.4.0+abc1234",
+            "abc1234",
+            "2026-01-01T00:00:00Z",
+            "",
+            &longest
+        ]
+        .map(|raw| Ok(raw.to_owned()))
+    );
+
+    let too_long = "1".repeat(MaxLen::Name.chars().saturating_add(1));
+    let refused = ["1.0\nforged", "1.0\u{1b}[2J", "1.0\u{202e}", &too_long]
+        .map(|raw| AgentBuildText::parse(raw).map_err(|e| e.to_string()));
+    assert_eq!(
+        refused,
+        [
+            Err(InvalidBuildText::ForbiddenCharacter.to_string()),
+            Err(InvalidBuildText::ForbiddenCharacter.to_string()),
+            Err(InvalidBuildText::ForbiddenCharacter.to_string()),
+            Err("the agent's build details are longer than 255 characters".to_owned()),
+        ]
+    );
+}
+
 const TOKEN: &str = "pre-auth-test-token";
 
 async fn agent(pool: &PgPool, hostname: &str) -> AuthenticatedAgent {

@@ -94,7 +94,7 @@ impl<'a> AgentHostname<'a> {
         if raw.chars().nth(MaxLen::Hostname.chars()).is_some() {
             return Err(InvalidHostname::TooLong);
         }
-        if raw.chars().any(is_forbidden) {
+        if has_forbidden_character(raw) {
             return Err(InvalidHostname::ForbiddenCharacter);
         }
         Ok(Self(raw))
@@ -111,6 +111,56 @@ impl fmt::Display for AgentHostname<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.0)
     }
+}
+
+/// What an agent's `Hello` says about the build it runs - its version, its
+/// commit, or when it was built - checked to be text the server can log and
+/// store as it is. A real agent reports a version such as `1.4.0+abc1234`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentBuildText<'a>(&'a str);
+
+/// Why a `Hello`'s build detail was not accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidBuildText {
+    /// It is longer than any real build reports.
+    #[error("the agent's build details are longer than {} characters", MaxLen::Name.chars())]
+    TooLong,
+    /// It holds a control character or a line break, which could forge or
+    /// split log lines, or an invisible format character, which could
+    /// disguise it.
+    #[error("the agent's build details hold a control character or line break")]
+    ForbiddenCharacter,
+}
+
+impl<'a> AgentBuildText<'a> {
+    /// Accepts `raw` under the rules for a hostname, except that it may be
+    /// empty and be as long as a name.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`InvalidBuildText`] `raw` breaks.
+    pub fn parse(raw: &'a str) -> Result<Self, InvalidBuildText> {
+        if raw.chars().nth(MaxLen::Name.chars()).is_some() {
+            return Err(InvalidBuildText::TooLong);
+        }
+        if has_forbidden_character(raw) {
+            return Err(InvalidBuildText::ForbiddenCharacter);
+        }
+        Ok(Self(raw))
+    }
+}
+
+impl fmt::Display for AgentBuildText<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+/// Whether `raw` holds a character that may not reach a log line or the
+/// database from an agent: a control character,
+/// whitespace other than a plain space, or an invisible format character.
+pub(crate) fn has_forbidden_character(raw: &str) -> bool {
+    raw.chars().any(is_forbidden)
 }
 
 /// Invisible Unicode format characters that can make a logged or displayed

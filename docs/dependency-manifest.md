@@ -37,10 +37,11 @@ Shipped to the browser, so a runtime dependency: CI's production `npm audit` gat
 | Package | Version | License | Justification |
 |---------|---------|---------|---------------|
 | rapidoc | 15.0.0 (exact) | MIT | The API reference viewer at /api/docs, bundled into the frontend build so the page loads nothing from another host |
+| mermaid | 12.4.1 (exact) | MIT | Draws the diagrams in the documentation at /docs. Not imported by the web UI: the docs build copies `dist/mermaid.min.js` into the site, so neither the build nor a reader's browser fetches it from unpkg.com |
 
 ## What Each Replaces
 
-All dependencies listed above are NEW additions with no existing equivalent in the project, except `rapidoc`, which replaces `utoipa-scalar` as the API reference viewer. Scalar's page loaded its script from a CDN; RapiDoc is bundled and served by the server itself.
+All dependencies listed above are NEW additions with no existing equivalent in the project, except `rapidoc`, which replaces `utoipa-scalar` as the API reference viewer. Scalar's page loaded its script from a CDN; RapiDoc is bundled and served by the server itself. `mermaid` replaces the copy the documentation theme would otherwise load from unpkg.com.
 
 <!--
 SPDX-License-Identifier: Apache-2.0

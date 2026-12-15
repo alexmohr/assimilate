@@ -26,6 +26,7 @@ Use when:
 
    ```bash
    pip install -r docs/requirements.txt
+   (cd frontend && npm ci)   # the docs serve Mermaid.js from frontend/node_modules
    mkdocs serve
    ```
 

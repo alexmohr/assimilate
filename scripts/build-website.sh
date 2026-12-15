@@ -13,7 +13,8 @@
 # capture job; missing ones get untracked placeholders (never commit them).
 #
 # Uses mkdocs from PATH when it is already installed (as in CI), otherwise uv,
-# otherwise a throwaway virtualenv.
+# otherwise a throwaway virtualenv. The docs serve Mermaid.js from
+# frontend/node_modules, so run `npm ci` in frontend/ first.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."

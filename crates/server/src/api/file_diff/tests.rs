@@ -91,6 +91,19 @@ impl Fixture {
         against: &str,
         against_repo_id: Option<i64>,
     ) -> Result<FileDiffResponse, ApiError> {
+        self.diff_scoped(user, archive, against, against_repo_id, false)
+            .await
+    }
+
+    /// Like [`Self::diff`], returning every line when `whole_file` is set.
+    async fn diff_scoped(
+        &self,
+        user: &AuthUser,
+        archive: &str,
+        against: &str,
+        against_repo_id: Option<i64>,
+        whole_file: bool,
+    ) -> Result<FileDiffResponse, ApiError> {
         diff_file(
             State(self.state.clone()),
             user.clone(),
@@ -100,7 +113,7 @@ impl Fixture {
                 path: "etc/nginx/nginx.conf".to_owned(),
                 against: against.to_owned(),
                 against_repo_id,
-                whole_file: false,
+                whole_file,
             }),
         )
         .await
@@ -406,6 +419,29 @@ async fn a_whole_file_comparison_is_audited_as_a_download_of_both_versions(pool:
     );
 }
 
+/// A whole-file comparison that cannot read a version returns nothing, so
+/// neither version is recorded as downloaded.
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires DATABASE_URL"]
+async fn a_whole_file_comparison_that_cannot_read_a_version_is_not_audited(pool: PgPool) {
+    let fixture = fixture(pool).await;
+    let _gate = crate::borg::acquire_test_binary_gate().await;
+    let (_borg_dir, _guard) = install_fake_borg(FAKE_BORG).await;
+
+    let result = fixture
+        .diff_scoped(&fixture.reader, "new", "gone", None, true)
+        .await;
+
+    assert!(
+        matches!(result, Err(ApiError::NotFound(_))),
+        "got {result:?}"
+    );
+    assert_eq!(
+        crate::test_support::audit_events(&fixture.state.pool).await,
+        Vec::new()
+    );
+}
+
 mod live {
     use shared::live_file::{LiveFile, LiveReadRefusal, LiveText};
     use tokio::sync::mpsc;
@@ -479,6 +515,15 @@ mod live {
     }
 
     async fn diff_live(fixture: &Fixture, user: &AuthUser) -> Result<FileDiffResponse, ApiError> {
+        diff_live_scoped(fixture, user, false).await
+    }
+
+    /// Like [`diff_live`], returning every line when `whole_file` is set.
+    async fn diff_live_scoped(
+        fixture: &Fixture,
+        user: &AuthUser,
+        whole_file: bool,
+    ) -> Result<FileDiffResponse, ApiError> {
         diff_file_live(
             State(fixture.state.clone()),
             user.clone(),
@@ -486,11 +531,65 @@ mod live {
             AxumPath((fixture.repo_id, "old".to_owned())),
             Query(LiveFileDiffQuery {
                 path: "etc/nginx/nginx.conf".to_owned(),
-                whole_file: false,
+                whole_file,
             }),
         )
         .await
         .map(|Json(response)| response)
+    }
+
+    /// Only the live read is on record when a whole-file comparison
+    /// returns neither version.
+    async fn assert_only_the_live_read_is_audited(fixture: &Fixture) {
+        let events = crate::test_support::audit_events(&fixture.state.pool).await;
+        assert!(
+            matches!(events.as_slice(), [AuditEvent::ReadLiveFile { .. }]),
+            "{events:?}"
+        );
+    }
+
+    /// The archived version is not recorded as downloaded when borg cannot
+    /// read it.
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_whole_file_live_comparison_without_the_archived_version_is_no_download(
+        pool: PgPool,
+    ) {
+        let fixture = fixture(pool).await;
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let missing = tempfile::tempdir().expect("create temp dir");
+        let _guard = crate::borg::override_binary_for_tests(missing.path().join("borg"));
+        web_agent(&fixture).await;
+
+        let result = diff_live_scoped(&fixture, &fixture.reader, true).await;
+
+        assert!(
+            matches!(&result, Err(ApiError::Internal(message)) if message.contains("spawn")),
+            "got {result:?}"
+        );
+        assert_only_the_live_read_is_audited(&fixture).await;
+    }
+
+    /// Nor is it when the host cannot be read, since nothing is compared.
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_whole_file_live_comparison_of_an_offline_host_is_no_download(pool: PgPool) {
+        let fixture = fixture(pool).await;
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let (_borg_dir, _guard) = install_fake_borg(FAKE_BORG).await;
+        web_agent(&fixture).await;
+
+        let response = diff_live_scoped(&fixture, &fixture.reader, true)
+            .await
+            .expect("an offline host is a response, not an error");
+
+        assert_eq!(
+            response,
+            FileDiffResponse::LiveUnavailable {
+                reason: LiveReadRefusal::AgentOffline
+            }
+        );
+        assert_only_the_live_read_is_audited(&fixture).await;
     }
 
     #[sqlx::test(migrations = "./migrations")]

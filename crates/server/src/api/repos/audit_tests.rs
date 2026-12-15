@@ -56,6 +56,26 @@ async fn a_passphrase_is_not_revealed_when_the_reveal_cannot_be_audited(pool: Pg
     assert!(matches!(result, Err(ApiError::Database(_))), "{result:?}");
 }
 
+/// A repository is not removed unless removing it is on record.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_repository_is_not_removed_when_the_removal_cannot_be_audited(pool: PgPool) {
+    let state = build_test_state(pool.clone(), b"audit-delete-refused");
+    let repo_id = insert_test_repo(&state, "audit-delete-refused").await;
+    sqlx::query!("ALTER TABLE audit_log ADD CONSTRAINT reject_every_entry CHECK (false)")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let result = delete_repo(State(state), admin(), TEST_CLIENT_IP, Path(repo_id)).await;
+
+    assert!(matches!(result, Err(ApiError::Database(_))), "{result:?}");
+    assert_eq!(
+        db::get_repo_name(&pool, repo_id).await.unwrap(),
+        "audit-delete-refused"
+    );
+}
+
 #[ignore = "requires DATABASE_URL"]
 #[sqlx::test(migrations = "./migrations")]
 async fn a_borg_console_command_is_audited_with_the_callers_address(pool: PgPool) {

@@ -1134,6 +1134,15 @@ mod tests {
         state: &AppState,
         name: &str,
     ) -> (StatusCode, Json<shared::responses::RepoResponse>) {
+        try_add_on(host, state, name).await.unwrap()
+    }
+
+    /// Like [`add_on`], for an add that may fail.
+    async fn try_add_on(
+        host: &Fixture,
+        state: &AppState,
+        name: &str,
+    ) -> Result<(StatusCode, Json<shared::responses::RepoResponse>), ApiError> {
         host.scoped(Box::pin(crate::api::repos::create_repo(
             State(state.clone()),
             admin(),
@@ -1150,7 +1159,6 @@ mod tests {
             }),
         )))
         .await
-        .unwrap()
     }
 
     /// Moves `repo` to `ssh_user`'s `repo_path` through the API, without the
@@ -2321,6 +2329,77 @@ mod tests {
             assert!(matches!(
                 entry.event,
                 AuditEvent::DestroyRepo { repo_path, .. } if repo_path == "/srv/borg/razed"
+            ));
+        }
+
+        /// Makes every new maintenance schedule fail to store, so that
+        /// adopting a repository added to the append-only login fails after
+        /// the repository itself is stored.
+        async fn reject_new_maintenance_schedules(pool: &sqlx::PgPool) {
+            sqlx::query!(
+                "ALTER TABLE repo_maintenance ADD CONSTRAINT reject_new_schedules CHECK (false) \
+                 NOT VALID"
+            )
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+
+        /// The newest audit entry, after checking it records `action` on the
+        /// stored repository called `name`.
+        async fn assert_audited_on_stored_repo(
+            pool: &sqlx::PgPool,
+            action: &str,
+            name: &str,
+        ) -> shared::responses::AuditEntryResponse {
+            let entries = crate::test_support::audit_entries(pool).await;
+            let repo_id = entries
+                .first()
+                .and_then(|entry| entry.target_id)
+                .expect("the newest entry names a repository");
+            assert_eq!(db::get_repo_name(pool, repo_id).await.unwrap(), name);
+            assert_audited(pool, action, Some(AuditTarget::Repo(repo_id))).await
+        }
+
+        /// A repository that is stored is on record even if scheduling its
+        /// maintenance then fails.
+        #[ignore = "requires DATABASE_URL"]
+        #[sqlx::test(migrations = "./migrations")]
+        async fn an_added_repository_is_audited_even_if_it_cannot_be_scheduled(pool: sqlx::PgPool) {
+            let _gate = crate::borg::acquire_test_binary_gate().await;
+            let host = Fixture::start(HostOptions::default()).await;
+            let (state, _existing, _borg) = append_only_login(pool, &host).await;
+            reject_new_maintenance_schedules(&state.pool).await;
+
+            let result = try_add_on(&host, &state, "unscheduled-add").await;
+
+            assert!(matches!(result, Err(ApiError::Database(_))), "{result:?}");
+            let entry =
+                assert_audited_on_stored_repo(&state.pool, "create_repo", "unscheduled-add").await;
+            assert!(matches!(
+                entry.event,
+                AuditEvent::CreateRepo { name, .. } if name == "unscheduled-add"
+            ));
+        }
+
+        #[ignore = "requires DATABASE_URL"]
+        #[sqlx::test(migrations = "./migrations")]
+        async fn an_initialised_repository_is_audited_even_if_it_cannot_be_scheduled(
+            pool: sqlx::PgPool,
+        ) {
+            let _gate = crate::borg::acquire_test_binary_gate().await;
+            let host = Fixture::start(HostOptions::default()).await;
+            let (state, _existing, _borg) = append_only_login(pool, &host).await;
+            reject_new_maintenance_schedules(&state.pool).await;
+
+            let result = init_on(&host, &state, "unscheduled-init").await;
+
+            assert!(matches!(result, Err(ApiError::Database(_))), "{result:?}");
+            let entry =
+                assert_audited_on_stored_repo(&state.pool, "init_repo", "unscheduled-init").await;
+            assert!(matches!(
+                entry.event,
+                AuditEvent::InitRepo { name, .. } if name == "unscheduled-init"
             ));
         }
     }

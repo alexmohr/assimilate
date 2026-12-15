@@ -275,8 +275,7 @@ pub async fn set_repo_tags(
     Path(repo_id): Path<i64>,
     ApiJson(req): ApiJson<SetTagsRequest>,
 ) -> Result<StatusCode, ApiError> {
-    db::set_repo_tags(&state.pool, repo_id, &req.tag_ids).await?;
-    let tags = tag_names(db::list_tags_for_repo(&state.pool, repo_id).await?);
+    let tags = tag_names(db::set_repo_tags(&state.pool, repo_id, &req.tag_ids).await?);
     audit_trail::record(
         &state.pool,
         Actor::new(&admin, ip),
@@ -348,8 +347,7 @@ pub async fn set_agent_tags(
     ApiJson(req): ApiJson<SetTagsRequest>,
 ) -> Result<StatusCode, ApiError> {
     let agent = db::get_agent_by_hostname(&state.pool, &hostname, query.domain.as_deref()).await?;
-    db::set_agent_tags(&state.pool, agent.id, &req.tag_ids).await?;
-    let tags = tag_names(db::list_tags_for_agent(&state.pool, agent.id).await?);
+    let tags = tag_names(db::set_agent_tags(&state.pool, agent.id, &req.tag_ids).await?);
     audit_trail::record(
         &state.pool,
         Actor::new(&admin, ip),

@@ -47,6 +47,8 @@ Borg reaches a repository at `ssh://user@host:port/path` and passes `user@host` 
 | **SSH host** | A host name (labels of letters, digits, `-` and `_`, separated by dots) or an IPv4 or IPv6 address |
 | **Repo path** | Any text without control characters such as line breaks or tabs |
 
+An IPv6 host is written without brackets, for example `2001:db8::1`; the server puts it in brackets in the repository URL, giving `ssh://borg@[2001:db8::1]:22/path`, so that its colons are not read as the port.
+
 A value outside these rules is refused with a message naming the field, for example `ssh_user may only contain letters, digits, '.', '_' and '-', and must not start with '-'`. The same rules apply when a repository is created, initialized or edited, when a [configuration import](configuration.md#config-export-import) brings one in, and when a host is renamed on its [host page](repository-hosts.md#connection).
 
 ![Repositories](assets/screenshots/repositories.png)

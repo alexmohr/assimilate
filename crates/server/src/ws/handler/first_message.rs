@@ -18,7 +18,8 @@ use crate::{
     ws::pre_auth::{AgentBuildText, HELLO_TIMEOUT, InvalidBuildText},
 };
 
-/// Why a connection that sent no `Hello` within [`HELLO_TIMEOUT`] is closed.
+/// Why a connection that sent neither a `Hello` nor an `Enroll` within
+/// [`HELLO_TIMEOUT`] is closed.
 pub(super) const HELLO_TIMEOUT_REASON: &str = "timed out waiting for Hello";
 
 /// Why a connection whose first message the channel could not read, such as

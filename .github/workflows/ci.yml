@@ -213,24 +213,8 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
-      - name: Setup Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.15"
-      - name: Install dependencies
-        run: pip install -r docs/requirements.txt
-      # The docs serve Mermaid.js from frontend/node_modules (pinned in
-      # frontend/package.json; see scripts/mkdocs_hooks.py). It is a runtime
-      # dependency, so the dev dependencies are not needed.
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: "26"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - name: Install Mermaid.js for the docs
-        run: npm ci --omit=dev
-        working-directory: frontend
+      - name: Set up the docs build
+        uses: ./.github/actions/setup-docs-build
       # Same build as pages.yml (website at the root, a strict mkdocs build
       # under docs/), so a broken page fails the PR rather than the deploy.
       - name: Test website renderer

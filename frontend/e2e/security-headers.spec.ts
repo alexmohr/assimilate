@@ -94,9 +94,7 @@ test('the docs, with a diagram, load from this origin alone, under the strict CS
 
   // The diagram renderer and the theme's scripts are served by the docs
   // site itself; the theme uses system fonts, so no font host is asked.
-  expect(seen.requests).toContain(
-    `${origin}/docs/assets/external/unpkg.com/mermaid@11/dist/mermaid.min.js`,
-  )
+  expect(seen.requests).toContain(`${origin}/docs/assets/javascripts/mermaid.min.js`)
   expect(seen.requests).toContain(`${origin}/docs/assets/javascripts/csp/base.js`)
   await expectCleanLoad(page, seen, origin)
 })

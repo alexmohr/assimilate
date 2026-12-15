@@ -116,7 +116,8 @@ jobs:
         run: npm ci && npm run build
       # A page may show an image the capture job on main has not taken yet
       # (it is committed after the merge); stand-ins keep the strict build
-      # passing, as in scripts/build-website.sh.
+      # passing, as in scripts/build-website.sh. Mermaid.js comes from the
+      # web UI's node_modules, installed by the step above.
       - name: Build the docs
         run: |
           pip install -r docs/requirements.txt

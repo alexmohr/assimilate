@@ -45,14 +45,15 @@ markdown_extensions:
       permalink: true
 plugins:
   - search
-  # Downloads the theme's external scripts (Mermaid.js) at build time and
-  # serves them from the docs site, so a reader's browser never fetches
-  # anything from another host.
-  - privacy:
-      assets_expr_map:
-        # The theme's default pattern only catches URLs that end in .js or
-        # .css; its ResizeObserver polyfill URL has no extension.
-        .js: '["''](?P<url>(?:https?:)?//(?:[^"'']+\.(?:css|js(?:on)?)|unpkg\.com/resize-observer-polyfill))["'']'
+hooks:
+  # Adds Mermaid.js (pinned in frontend/package.json; run `npm ci` in
+  # frontend/ first) to the site, and fails the build if a page loads anything
+  # from another host. Nothing is downloaded at build time either.
+  - scripts/mkdocs_hooks.py
+# The theme loads Mermaid.js from unpkg.com unless a global `mermaid` already
+# exists; this same-origin copy defines it, so no diagram asks another host.
+extra_javascript:
+  - assets/javascripts/mermaid.min.js
 nav:
   - Home:
       - Overview: index.md

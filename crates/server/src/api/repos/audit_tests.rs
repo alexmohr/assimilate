@@ -97,3 +97,71 @@ async fn resetting_the_import_state_is_audited(pool: PgPool) {
     let entry = assert_audited(&pool, "reset_import", Some(AuditTarget::Repo(repo_id))).await;
     assert_eq!(entry.event, AuditEvent::ResetImport {});
 }
+
+/// A migration is recorded with both encryption modes and where the original
+/// repository was kept, once the host renamed it and borg made the new one.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn migrating_the_encryption_is_audited_with_where_the_old_repository_went(pool: PgPool) {
+    use crate::ssh::append_only_tests::{Fixture, HostOptions};
+
+    let _gate = crate::borg::acquire_test_binary_gate().await;
+    let state = build_test_state(pool.clone(), b"audit-migrate-encryption");
+    let host = Fixture::start(HostOptions::default()).await;
+    let passphrase = shared::crypto::encrypt_passphrase("secret", &state.encryption_key).unwrap();
+    let repo = db::insert_repo(
+        &pool,
+        &db::InsertRepoParams {
+            name: "audit-migrate",
+            repo_path: "/backups/audit-migrate",
+            ssh_user: "audit-migrate",
+            ssh_host: "127.0.0.1",
+            ssh_port: i32::from(host.port),
+            passphrase_encrypted: &passphrase,
+            compression: "lz4",
+            encryption: "repokey",
+            owner_id: None,
+            sync_schedule: None,
+        },
+    )
+    .await
+    .unwrap();
+    let (_dir, _guard) = test_helpers::install_fake_script("#!/bin/sh\nexit 0\n").await;
+
+    let Json(migrated) = host
+        .scoped(migrate_encryption(
+            State(state),
+            admin(),
+            TEST_CLIENT_IP,
+            Path(repo.id),
+            ApiJson(MigrateEncryptionRequest {
+                target_encryption: BorgEncryption::RepokeyBlake2,
+            }),
+        ))
+        .await
+        .unwrap();
+
+    assert!(migrated.success, "{migrated:?}");
+    let entry = assert_audited(
+        &pool,
+        "migrate_encryption",
+        Some(AuditTarget::Repo(repo.id)),
+    )
+    .await;
+    let commands = host.commands();
+    assert!(
+        matches!(
+            &entry.event,
+            AuditEvent::MigrateEncryption {
+                from: BorgEncryption::Repokey,
+                to: BorgEncryption::RepokeyBlake2,
+                migrated_path,
+            } if commands == [format!(
+                "mv {} {}",
+                shell_escape("/backups/audit-migrate"),
+                shell_escape(migrated_path),
+            )]
+        ),
+        "{entry:?} {commands:?}"
+    );
+}

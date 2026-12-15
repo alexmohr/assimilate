@@ -79,10 +79,11 @@ pub(crate) async fn assert_audited(
     action: &str,
     target: Option<crate::api::audit_trail::AuditTarget>,
 ) -> shared::responses::AuditEntryResponse {
-    let entries = audit_entries(pool).await;
-    let Some(entry) = entries.into_iter().next() else {
-        panic!("expected an audit entry for {action}, found none");
-    };
+    let entry = audit_entries(pool)
+        .await
+        .into_iter()
+        .next()
+        .expect("an audit entry, found none");
     let (stored_action, _) = entry.event.to_stored().expect("store audit event");
     assert_eq!(stored_action, action, "{entry:?}");
     assert_eq!(

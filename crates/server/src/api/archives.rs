@@ -2726,4 +2726,29 @@ mod tests {
             }
         );
     }
+
+    /// A borg that cannot be started streams nothing, so nothing was
+    /// downloaded and nothing is recorded.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_file_borg_cannot_start_to_extract_is_not_audited(pool: sqlx::PgPool) {
+        let state = crate::test_support::build_test_state(pool.clone(), b"audit-extract-no-borg");
+        let (user, repo_id) = crate::test_support::insert_extractor(&state, "extractor").await;
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let _guard = crate::borg::override_binary_for_tests("/nonexistent/borg".into());
+
+        let result = extract_file(
+            State(state),
+            user,
+            crate::test_support::TEST_CLIENT_IP,
+            AxumPath((repo_id, "nightly".to_owned())),
+            Query(ExtractQuery {
+                path: "etc/hosts".to_owned(),
+            }),
+        )
+        .await;
+
+        assert!(matches!(result, Err(ApiError::Internal(_))));
+        assert_eq!(crate::test_support::audit_events(&pool).await, Vec::new());
+    }
 }

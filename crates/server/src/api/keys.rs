@@ -694,6 +694,45 @@ mod tests {
         assert_eq!(seen, "db=unset pass=secret key=BORG_KEY abc\n");
     }
 
+    /// A passphrase borg changed is stored, and the change is recorded on the
+    /// repository with the caller's address, without the passphrase.
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_passphrase_change_is_stored_and_audited(pool: PgPool) {
+        let state = build_test_state(pool.clone(), KEY_MATERIAL);
+        let repo_id = crate::test_support::insert_test_repo(&state, "rekeyed").await;
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let (_borg_dir, _guard) = install_fake_borg(
+            "#!/bin/sh
+exit 0
+",
+        )
+        .await;
+
+        let changed = change_passphrase(
+            State(state.clone()),
+            RequireAdmin(insert_auth_user(&state.pool, "rekeyer").await),
+            crate::test_support::TEST_CLIENT_IP,
+            AxumPath(repo_id),
+            Json(ChangePassphraseRequest {
+                new_passphrase: "hunter2".to_owned(),
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(changed, StatusCode::NO_CONTENT);
+        assert_eq!(stored_passphrase(&state, repo_id).await, "hunter2");
+        let entry = crate::test_support::assert_audited(
+            &pool,
+            "key_change_passphrase",
+            Some(AuditTarget::Repo(repo_id)),
+        )
+        .await;
+        assert_eq!(entry.event, AuditEvent::KeyChangePassphrase {});
+        assert!(!format!("{entry:?}").contains("hunter2"), "{entry:?}");
+    }
+
     #[test]
     fn the_request_never_debug_prints_the_passphrase() {
         let req = SetPassphraseRequest {

@@ -662,6 +662,8 @@ pub async fn me(
     let effective =
         crate::api::principal::effective_permissions(&state.pool, auth.principal()).await?;
 
+    let can_view_wake_secrets =
+        crate::api::principal::reads_every_repo(auth.principal(), &effective);
     let totp_fields = db::get_user_totp_fields(&state.pool, auth.user_id).await?;
     let totp_enabled = totp_fields.is_some_and(|f| f.enabled);
 
@@ -673,7 +675,7 @@ pub async fn me(
         session_expires_at,
         remember_me,
         can_upgrade_agent: effective.can_upgrade_agent || effective.can_delete_repo,
-        can_view_wake_secrets: effective.can_view_wake_secrets(),
+        can_view_wake_secrets,
         totp_enabled,
     }))
 }

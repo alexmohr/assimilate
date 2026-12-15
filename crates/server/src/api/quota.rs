@@ -75,7 +75,7 @@ impl From<InvalidQuotaLimits> for ApiError {
 async fn require_operator_or_admin(state: &AppState, auth: &AuthUser) -> Result<(), ApiError> {
     let effective =
         crate::api::principal::effective_permissions(&state.pool, auth.principal()).await?;
-    if effective.can_delete_repo || effective.can_view_all_repos {
+    if crate::api::principal::reads_every_repo(auth.principal(), &effective) {
         return Ok(());
     }
 

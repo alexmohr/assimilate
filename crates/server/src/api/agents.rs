@@ -334,8 +334,9 @@ pub async fn list_agents(
 ) -> Result<Json<Vec<AgentResponse>>, ApiError> {
     let effective =
         crate::api::principal::effective_permissions(&state.pool, auth.principal()).await?;
-    let is_admin = effective.can_delete_repo;
-    let can_view_wake_secrets = effective.can_view_wake_secrets();
+    let is_admin = crate::api::principal::administers_repos(auth.principal(), &effective);
+    let can_view_wake_secrets =
+        crate::api::principal::reads_every_repo(auth.principal(), &effective);
     let include_hidden = query.include_hidden && is_admin;
     let agents = db::list_agents(&state.pool, include_hidden).await?;
     let visible = visible_agents(&state.pool, auth.principal()).await?;
@@ -384,7 +385,7 @@ pub async fn get_agent(
     let mut response = build_agent_response(&state, agent).await;
     let effective =
         crate::api::principal::effective_permissions(&state.pool, auth.principal()).await?;
-    if !(effective.can_delete_repo || effective.can_view_all_repos) {
+    if !crate::api::principal::reads_every_repo(auth.principal(), &effective) {
         redact_wake_secrets(&mut response);
     }
     Ok(Json(response))

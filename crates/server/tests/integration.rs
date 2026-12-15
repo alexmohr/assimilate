@@ -3486,12 +3486,14 @@ async fn test_repo_accept_ssh_host_key() {
 
     let repo_id = insert_test_repo(&pool, "accept-host-key-repo").await;
     let repo_host_id = repo_host_id_of(&pool, repo_id).await;
-    let ssh_host_key = "ssh-ed25519 AAAAACCEPTED";
+    // Stored as `algorithm base64`, without the comment it was accepted with.
+    let ssh_host_key =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFBNcbprxcCBe2J4jOg+0kVX/zutBM1qj+LlLjN1dY+B";
 
     let req = json_request(
         "POST",
         &format!("/api/repo-hosts/{repo_host_id}/ssh-host-key"),
-        Some(json!({ "ssh_host_key": ssh_host_key })),
+        Some(json!({ "ssh_host_key": format!("{ssh_host_key} root@nas") })),
     );
     let resp = oneshot(&mut app, req).await;
     assert_eq!(resp.status(), StatusCode::OK);

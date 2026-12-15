@@ -19,12 +19,14 @@
 
 use std::{
     collections::HashMap,
+    fmt,
+    str::FromStr,
     sync::{LazyLock, PoisonError, RwLock},
     time::Duration,
 };
 
-use russh::keys::PublicKey;
 use shared::ssh_host_keys::{HostKeyStanding, SshHostKeyScan};
+use ssh_key::{Algorithm, PublicKey};
 
 use super::{SshError, keys::fingerprint, scan_host_key};
 
@@ -74,25 +76,106 @@ pub fn pinned(host: &str, port: u16) -> Option<String> {
         .cloned()
 }
 
-/// An OpenSSH public key line that cannot be pinned.
+/// Why a host key cannot be pinned.
 #[derive(Debug, thiserror::Error)]
-#[error("not an OpenSSH public key: {0}")]
-pub struct InvalidHostKey(String);
+pub enum InvalidHostKey {
+    /// The text spans more than one line or holds another control character,
+    /// so it could add a second entry to a `known_hosts` file.
+    #[error("must be a single line without control characters")]
+    NotOneLine,
+    /// The text is not an OpenSSH public key.
+    #[error("must be an OpenSSH public key such as 'ssh-ed25519 AAAA...': {0}")]
+    NotAKey(String),
+    /// The key's algorithm is not one SSH host keys are known to use.
+    #[error("uses an SSH key algorithm that is not supported")]
+    UnknownAlgorithm,
+    /// The line holds a second key after the first.
+    #[error("must hold exactly one key")]
+    MoreThanOneKey,
+}
+
+/// An SSH host key in the form it is stored, pinned and compared in: the
+/// OpenSSH `algorithm base64` text, without a comment and with a single
+/// space between the two.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostKey {
+    line: String,
+    fingerprint: String,
+}
+
+impl HostKey {
+    /// The normalised `algorithm base64` text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.line
+    }
+
+    /// The key's `SHA256:` fingerprint.
+    #[must_use]
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    /// The key two space separated fields hold, if they are one.
+    fn key_of(algorithm: &str, data: &str) -> Result<PublicKey, InvalidHostKey> {
+        PublicKey::from_openssh(&format!("{algorithm} {data}"))
+            .map_err(|e| InvalidHostKey::NotAKey(e.to_string()))
+    }
+}
+
+impl FromStr for HostKey {
+    type Err = InvalidHostKey;
+
+    /// Parses an OpenSSH public key line, as `ssh-keyscan` or a `.pub` file
+    /// gives it: surrounding whitespace, runs of spaces between the fields and
+    /// a trailing comment are dropped, the comment unless it is itself a key.
+    fn from_str(line: &str) -> Result<Self, Self::Err> {
+        let line = line.trim();
+        if line.chars().any(char::is_control) {
+            return Err(InvalidHostKey::NotOneLine);
+        }
+        let fields: Vec<&str> = line.split(' ').filter(|field| !field.is_empty()).collect();
+        let [algorithm, data, comment @ ..] = fields.as_slice() else {
+            return Err(InvalidHostKey::NotAKey(
+                "expected an algorithm and a base64 key".to_owned(),
+            ));
+        };
+        let mut key = Self::key_of(algorithm, data)?;
+        if matches!(key.algorithm(), Algorithm::Other(_)) {
+            return Err(InvalidHostKey::UnknownAlgorithm);
+        }
+        if comment
+            .windows(2)
+            .any(|pair| matches!(pair, [a, d] if Self::key_of(a, d).is_ok()))
+        {
+            return Err(InvalidHostKey::MoreThanOneKey);
+        }
+        key.set_comment("");
+        let line = key
+            .to_openssh()
+            .map_err(|e| InvalidHostKey::NotAKey(e.to_string()))?;
+        Ok(Self {
+            line,
+            fingerprint: fingerprint(&key),
+        })
+    }
+}
+
+impl fmt::Display for HostKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.line)
+    }
+}
 
 /// The key `line` holds, as it is pinned: an OpenSSH public key line without
 /// its comment, and its `SHA256:` fingerprint.
 ///
 /// # Errors
 ///
-/// Returns [`InvalidHostKey`] when `line` is not an OpenSSH public key.
+/// Returns [`InvalidHostKey`] when `line` is not a single OpenSSH public key.
 pub fn normalize(line: &str) -> Result<(String, String), InvalidHostKey> {
-    let mut key =
-        PublicKey::from_openssh(line.trim()).map_err(|e| InvalidHostKey(e.to_string()))?;
-    key.set_comment("");
-    let text = key
-        .to_openssh()
-        .map_err(|e| InvalidHostKey(e.to_string()))?;
-    Ok((text, fingerprint(&key)))
+    let key: HostKey = line.parse()?;
+    Ok((key.line, key.fingerprint))
 }
 
 /// The fingerprint of a stored key line, if it is one.
@@ -245,6 +328,95 @@ pub(crate) mod tests {
         assert!(fingerprint.starts_with("SHA256:"), "{fingerprint}");
         assert!(normalize("ssh-ed25519 not-base64").is_err());
         assert!(normalize("").is_err());
+    }
+
+    #[test]
+    fn a_host_key_is_stored_without_its_comment_and_extra_whitespace() {
+        let key = key_line();
+        let (algorithm, data) = key.split_once(' ').unwrap();
+        for line in [
+            key.clone(),
+            format!("{key} root@nas"),
+            format!("  {algorithm}   {data}   root@nas  more words \n"),
+            format!("{key} @cert-authority * {algorithm}"),
+        ] {
+            let parsed: HostKey = line.parse().unwrap();
+            assert_eq!(parsed.as_str(), key, "{line:?}");
+            assert_eq!(parsed.to_string(), key, "{line:?}");
+            assert!(parsed.fingerprint().starts_with("SHA256:"), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn garbage_an_empty_value_and_an_unknown_algorithm_are_refused() {
+        // A well-formed key under a vendor algorithm name no SSH host key uses.
+        let unknown =
+            "foo@example.com \
+             AAAAD2Zvb0BleGFtcGxlLmNvbQAAACB4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eA==";
+        let (_, ed25519_data) = key_line()
+            .split_once(' ')
+            .map(|(a, d)| (a.to_owned(), d.to_owned()))
+            .unwrap();
+        for line in [
+            "",
+            "   ",
+            "not a key",
+            "ssh-ed25519",
+            "ssh-ed25519 not-base64",
+            &format!("ssh-rsa {ed25519_data}"),
+        ] {
+            assert!(
+                matches!(line.parse::<HostKey>(), Err(InvalidHostKey::NotAKey(_))),
+                "{line:?}"
+            );
+        }
+        assert!(matches!(
+            unknown.parse::<HostKey>(),
+            Err(InvalidHostKey::UnknownAlgorithm)
+        ));
+    }
+
+    #[test]
+    fn a_line_break_or_a_second_key_is_refused() {
+        let key = key_line();
+        let other = key_line();
+        for line in [
+            format!("{key}\n{other}"),
+            format!("{key}\n@cert-authority * {other}"),
+            format!("{key}\r{other}"),
+            format!("{key}\t{other}"),
+            format!("{key}\0"),
+        ] {
+            assert!(
+                matches!(line.parse::<HostKey>(), Err(InvalidHostKey::NotOneLine)),
+                "{line:?}"
+            );
+        }
+        for line in [
+            format!("{key} {other}"),
+            format!("{key} root@nas {other} x"),
+        ] {
+            assert!(
+                matches!(line.parse::<HostKey>(), Err(InvalidHostKey::MoreThanOneKey)),
+                "{line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_refusal_says_what_the_key_must_be() {
+        for error in [
+            InvalidHostKey::NotOneLine,
+            InvalidHostKey::NotAKey("bad".to_owned()),
+            InvalidHostKey::UnknownAlgorithm,
+            InvalidHostKey::MoreThanOneKey,
+        ] {
+            let message = error.to_string();
+            assert!(
+                message.starts_with("must ") || message.starts_with("uses "),
+                "{message}"
+            );
+        }
     }
 
     fn scan_with(pinned_fingerprint: Option<&str>) -> SshHostKeyScan {

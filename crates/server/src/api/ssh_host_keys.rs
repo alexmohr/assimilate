@@ -18,20 +18,19 @@ use super::{
 use crate::{
     AppState, db,
     error::{ApiError, ApiJson},
-    ssh::host_keys,
+    ssh::host_keys::{self, HostKey},
 };
 
-/// Pins `host_key`, already normalized, for `ssh_host` and `ssh_port`, in the
-/// database and for the connections made from now on, and returns the key
-/// pinned there before.
+/// Pins `host_key` for `ssh_host` and `ssh_port`, in the database and for the
+/// connections made from now on, and returns the key pinned there before.
 pub(crate) async fn store_pin(
     pool: &sqlx::PgPool,
     ssh_host: &str,
     ssh_port: u16,
-    host_key: &str,
+    host_key: &HostKey,
 ) -> Result<Option<String>, ApiError> {
-    let previous = db::ssh_host_keys::pin(pool, ssh_host, ssh_port, host_key).await?;
-    host_keys::remember(ssh_host, ssh_port, host_key);
+    let previous = db::ssh_host_keys::pin(pool, ssh_host, ssh_port, host_key.as_str()).await?;
+    host_keys::remember(ssh_host, ssh_port, host_key.as_str());
     Ok(previous)
 }
 
@@ -117,7 +116,7 @@ pub async fn scan_host_key(
 /// # Errors
 ///
 /// Returns [`ApiError::BadRequest`] for an invalid host or port, or a key that
-/// is not an OpenSSH public key.
+/// is not a single OpenSSH public key of a known algorithm.
 pub async fn pin_host_key(
     State(state): State<AppState>,
     RequireAdmin(admin): RequireAdmin,
@@ -126,8 +125,8 @@ pub async fn pin_host_key(
 ) -> Result<Json<SshHostKeyScan>, ApiError> {
     let (ssh_host, ssh_port) = address(&req.ssh_host, req.ssh_port)?;
     helpers::validate_max_len(&req.host_key, "host_key", MaxLen::Text)?;
-    let (host_key, fingerprint) =
-        host_keys::normalize(&req.host_key).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let host_key = helpers::parse_host_key(&req.host_key, "host_key")?;
+    let fingerprint = host_key.fingerprint().to_owned();
 
     let previous = store_pin(&state.pool, ssh_host, ssh_port, &host_key).await?;
     tracing::info!(host = %ssh_host, port = ssh_port, %fingerprint, "SSH host key pinned");
@@ -151,7 +150,7 @@ pub async fn pin_host_key(
     Ok(Json(SshHostKeyScan {
         ssh_host: ssh_host.to_owned(),
         ssh_port,
-        host_key,
+        host_key: host_key.to_string(),
         pinned_fingerprint: Some(fingerprint.clone()),
         fingerprint,
     }))

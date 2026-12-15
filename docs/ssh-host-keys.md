@@ -33,6 +33,8 @@ The first request that reaches a new host, such as **Test Connection**, **Browse
 
 **Cancel** pins nothing, and the request fails with the refusal.
 
+A key pinned on **System > SSH public key > Host keys** or through `POST /api/ssh/host-keys` must be a single OpenSSH public key line, such as `ssh-ed25519 AAAA... root@nas`. It is stored without its comment and with one space between the algorithm and the key, and a value that is not one key of a known algorithm on one line is refused.
+
 Pinned keys belong to a host and port. The host name is compared without regard to case, so `NAS.lan` and `nas.lan` share a pin, but `nas.lan` and its IP address each need their own.
 
 ## Pinning a host ahead of time

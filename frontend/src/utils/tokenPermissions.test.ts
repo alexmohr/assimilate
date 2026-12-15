@@ -108,6 +108,19 @@ describe('draftProblem', () => {
     ).toBe('Pick at least one permission.')
   })
 
+  it('needs every repository permission with the admin permission', () => {
+    const admin = { ...emptyPermissionDraft(), rolePermissions: ['delete_repo' as const] }
+    expect(draftProblem({ ...admin, repoPermissions: ['view', 'backup'] })).toBe(
+      'Delete repo (admin) needs every repository permission.',
+    )
+    expect(
+      draftProblem({
+        ...admin,
+        repoPermissions: ['view', 'backup', 'modify_schedules', 'extract', 'delete'],
+      }),
+    ).toBeNull()
+  })
+
   it('needs a repository when limited to some', () => {
     const draft = { ...emptyPermissionDraft(), repoPermissions: ['view' as const] }
     expect(draftProblem({ ...draft, limitRepos: true })).toBe('Pick at least one repository.')

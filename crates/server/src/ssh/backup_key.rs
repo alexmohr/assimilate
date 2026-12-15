@@ -85,8 +85,10 @@ async fn discard(staged: &Path) {
 ///
 /// Both halves are written next to the old ones first, the private one
 /// readable only by its owner from the start, and are then renamed over them.
-/// The old key stays in place until the new one is complete, so a failure
-/// leaves the server with its old key, never with none.
+/// The old key stays in place until the new one is complete, and if the
+/// public half cannot follow the private one the old private half is put
+/// back (see [`install`]). A failure therefore leaves the server with its
+/// old key, never with none and never with halves of two different keys.
 ///
 /// # Errors
 ///
@@ -110,14 +112,46 @@ pub async fn regenerate_at(dir: &Path) -> Result<Regenerated, SshError> {
             return Err(e);
         }
     };
-    tokio::fs::rename(&staged_private, &private_path).await?;
-    tokio::fs::rename(&staged_public, &public_path).await?;
+    if let Err(e) = install(dir, &staged_private, &staged_public).await {
+        discard(&staged_private).await;
+        discard(&staged_public).await;
+        return Err(e);
+    }
 
     Ok(Regenerated {
         key,
         previous,
         line,
     })
+}
+
+/// Renames the staged halves over the key in `dir`, the private one first.
+///
+/// The old private half is hard-linked to `id_ed25519.old` beforehand, so it
+/// keeps its permissions and is never copied. If the public half cannot be
+/// renamed into place, that link is renamed back over the new private half
+/// (or, with no old private half, the new one is removed), so the two halves
+/// on disk always belong to the same key.
+async fn install(dir: &Path, staged_private: &Path, staged_public: &Path) -> Result<(), SshError> {
+    let private_path = dir.join(KEY_FILE);
+    let kept = dir.join(format!("{KEY_FILE}.old"));
+    discard(&kept).await;
+    let had_private = match tokio::fs::hard_link(&private_path, &kept).await {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e.into()),
+    };
+    tokio::fs::rename(staged_private, &private_path).await?;
+    if let Err(e) = tokio::fs::rename(staged_public, public_path(dir)).await {
+        if had_private {
+            tokio::fs::rename(&kept, &private_path).await?;
+        } else {
+            tokio::fs::remove_file(&private_path).await?;
+        }
+        return Err(e.into());
+    }
+    discard(&kept).await;
+    Ok(())
 }
 
 /// Stages the public half. It is written private like any key file, then
@@ -315,9 +349,7 @@ mod tests {
         regenerate_at(dir.path()).await.unwrap();
         let old_private = tokio::fs::read(dir.path().join(KEY_FILE)).await.unwrap();
         let old_public = tokio::fs::read(public_path(dir.path())).await.unwrap();
-        let blocker = dir.path().join(blocked);
-        tokio::fs::create_dir(&blocker).await.unwrap();
-        tokio::fs::write(blocker.join("x"), b"x").await.unwrap();
+        block(&dir.path().join(blocked)).await;
 
         let result = regenerate_at(dir.path()).await;
 
@@ -344,6 +376,78 @@ mod tests {
     #[tokio::test]
     async fn a_private_half_that_cannot_be_staged_leaves_the_old_key_in_place() {
         regenerating_with_a_blocked_stage_keeps_the_old_key("id_ed25519.new").await;
+    }
+
+    #[tokio::test]
+    async fn an_old_private_half_that_cannot_be_kept_aside_leaves_the_old_key_in_place() {
+        regenerating_with_a_blocked_stage_keeps_the_old_key("id_ed25519.old").await;
+    }
+
+    /// Puts a directory with something in it at `path`, so no file can be
+    /// renamed over it.
+    async fn block(path: &Path) {
+        tokio::fs::create_dir(path).await.unwrap();
+        tokio::fs::write(path.join("x"), b"x").await.unwrap();
+    }
+
+    /// The staged halves and the kept-aside old private half in `dir`
+    /// that are still there.
+    async fn leftovers(dir: &Path) -> Vec<String> {
+        let mut left = Vec::new();
+        for name in ["new", "pub.new", "old"].map(|suffix| format!("{KEY_FILE}.{suffix}")) {
+            if tokio::fs::try_exists(dir.join(&name)).await.unwrap() {
+                left.push(name);
+            }
+        }
+        left
+    }
+
+    #[tokio::test]
+    async fn a_public_half_that_cannot_be_renamed_puts_the_old_private_half_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = regenerate_at(dir.path()).await.unwrap();
+        let old_private = tokio::fs::read(dir.path().join(KEY_FILE)).await.unwrap();
+        tokio::fs::remove_file(public_path(dir.path()))
+            .await
+            .unwrap();
+        block(&public_path(dir.path())).await;
+
+        let result = regenerate_at(dir.path()).await;
+
+        assert!(matches!(result, Err(SshError::Io(_))), "{:?}", result.err());
+        let private_path = dir.path().join(KEY_FILE);
+        assert_eq!(mode_of(&private_path).await, 0o600);
+        assert_eq!(tokio::fs::read(&private_path).await.unwrap(), old_private);
+        assert_eq!(
+            current_public_key(dir.path()).await.unwrap().key_data(),
+            first.public_key().key_data()
+        );
+        assert_eq!(leftovers(dir.path()).await, Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_first_key_whose_public_half_cannot_be_renamed_leaves_no_private_half() {
+        let dir = tempfile::tempdir().unwrap();
+        block(&public_path(dir.path())).await;
+
+        let result = regenerate_at(dir.path()).await;
+
+        assert!(matches!(result, Err(SshError::Io(_))), "{:?}", result.err());
+        assert!(
+            !tokio::fs::try_exists(dir.path().join(KEY_FILE))
+                .await
+                .unwrap()
+        );
+        assert_eq!(leftovers(dir.path()).await, Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_successful_regeneration_leaves_no_old_private_half_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        regenerate_at(dir.path()).await.unwrap();
+        regenerate_at(dir.path()).await.unwrap();
+
+        assert_eq!(leftovers(dir.path()).await, Vec::<String>::new());
     }
 
     #[tokio::test]

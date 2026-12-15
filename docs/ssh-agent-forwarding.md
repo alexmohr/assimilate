@@ -203,7 +203,7 @@ Every agent borrows this key, so whatever it may do on the host, a compromised a
 
 ### Regenerating the repository key
 
-**Regenerate** next to **Repository key** on the **System** page replaces the key, for example after it may have leaked. The server writes the new key next to the old one, readable only by its own user from the start, and renames it over the old one only once both halves are complete. A regeneration that fails leaves the old key in place.
+**Regenerate** next to **Repository key** on the **System** page replaces the key, for example after it may have leaked. The server writes the new key next to the old one, readable only by its own user from the start, and renames it over the old one only once both halves are complete. If the public half cannot be put in place after the private one, the server puts the old private half back. A regeneration that fails leaves the old key in place, with both halves from the same key.
 
 The server then loads the new key into its SSH agent (the one `SSH_AUTH_SOCK` names, which the Docker image's entrypoint starts) and removes the old key from it, so borg on the agents signs with the new key from its next login, without a restart. The server talks to the agent over its socket, as `ssh-add` would. Other keys in the agent are left alone. What follows the new key on the page says what is left to do:
 

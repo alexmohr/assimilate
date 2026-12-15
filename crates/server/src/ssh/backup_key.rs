@@ -152,7 +152,8 @@ async fn regenerate_at(dir: &Path) -> Result<Regenerated, SshError> {
 /// Renames the staged halves over the key in `dir`, the private one first.
 ///
 /// The old private half is hard-linked to `id_ed25519.old` beforehand, so it
-/// keeps its permissions and is never copied. If the public half cannot be
+/// keeps its permissions and is never copied. If the private half cannot be
+/// renamed into place, that link is removed again. If the public half cannot be
 /// renamed into place, that link is renamed back over the new private half
 /// (or, with no old private half, the new one is removed), so the two halves
 /// on disk always belong to the same key.
@@ -165,7 +166,10 @@ async fn install(dir: &Path, staged_private: &Path, staged_public: &Path) -> Res
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
         Err(e) => return Err(e.into()),
     };
-    tokio::fs::rename(staged_private, &private_path).await?;
+    if let Err(e) = tokio::fs::rename(staged_private, &private_path).await {
+        discard(&kept).await;
+        return Err(e.into());
+    }
     if let Err(e) = tokio::fs::rename(staged_public, public_path(dir)).await {
         if had_private {
             tokio::fs::rename(&kept, &private_path).await?;
@@ -462,6 +466,30 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(leftovers(dir.path()).await, Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_private_half_that_cannot_be_renamed_leaves_no_old_private_half_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        regenerate_at(dir.path()).await.unwrap();
+        let old_key = key_halves(dir.path()).await;
+        // Neither staged half exists, so the hard link is made and then the
+        // private rename fails.
+        let missing_private = dir.path().join(format!("{KEY_FILE}.new"));
+        let missing_public = dir.path().join(format!("{KEY_FILE}.pub.new"));
+
+        let result = install(dir.path(), &missing_private, &missing_public).await;
+
+        assert!(matches!(result, Err(SshError::Io(_))), "{:?}", result.err());
+        assert_eq!(key_halves(dir.path()).await, old_key);
+        assert_eq!(leftovers(dir.path()).await, Vec::<String>::new());
+    }
+
+    /// The private and public half of the key in `dir`, as stored.
+    async fn key_halves(dir: &Path) -> (Vec<u8>, Vec<u8>) {
+        let private = tokio::fs::read(dir.join(KEY_FILE)).await.unwrap();
+        let public = tokio::fs::read(public_path(dir)).await.unwrap();
+        (private, public)
     }
 
     #[tokio::test]

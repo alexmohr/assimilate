@@ -10,9 +10,9 @@
 //! host to a host name or an IP address, and the path to text without
 //! control characters.
 
-use std::{fmt, net::IpAddr, str::FromStr};
+use std::{borrow::Cow, fmt, net::IpAddr, str::FromStr};
 
-use crate::types::build_repo_url;
+use crate::types::repo_url;
 
 /// The longest host name DNS allows, in bytes.
 const MAX_HOSTNAME_LEN: usize = 253;
@@ -87,9 +87,29 @@ impl FromStr for SshUser {
 /// Compose service names use it and it cannot change how `ssh` reads its
 /// arguments.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct SshHost(String);
+pub struct SshHost {
+    text: String,
+    ip: Option<IpAddr>,
+}
 
 impl SshHost {
+    /// The checked text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    /// The host as it goes into a URL's authority: an IPv6 address in
+    /// brackets, so that its colons are not read as the port separator, and
+    /// anything else as it is.
+    #[must_use]
+    pub fn url_host(&self) -> Cow<'_, str> {
+        match self.ip {
+            Some(IpAddr::V6(_)) => Cow::Owned(format!("[{}]", self.text)),
+            Some(IpAddr::V4(_)) | None => Cow::Borrowed(&self.text),
+        }
+    }
+
     fn is_label(label: &str) -> bool {
         let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
         (1..=MAX_LABEL_LEN).contains(&label.len())
@@ -107,9 +127,19 @@ impl FromStr for SshHost {
     type Err = RepoAddressError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        (value.parse::<IpAddr>().is_ok() || Self::is_hostname(value))
-            .then(|| Self(value.to_owned()))
+        let ip = value.parse::<IpAddr>().ok();
+        (ip.is_some() || Self::is_hostname(value))
+            .then(|| Self {
+                text: value.to_owned(),
+                ip,
+            })
             .ok_or(RepoAddressError::InvalidHost)
+    }
+}
+
+impl fmt::Display for SshHost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
     }
 }
 
@@ -146,7 +176,7 @@ macro_rules! text_access {
     )+};
 }
 
-text_access!(SshUser, SshHost, RepoPath);
+text_access!(SshUser, RepoPath);
 
 /// Where a repository lives, every part checked: who to log in as, which
 /// host, and the path on it.
@@ -179,12 +209,13 @@ impl RepoLocation {
         })
     }
 
-    /// The `ssh://` URL borg reaches the repository at on `ssh_port`.
+    /// The `ssh://` URL borg reaches the repository at on `ssh_port`, with an
+    /// IPv6 host in brackets.
     #[must_use]
     pub fn url(&self, ssh_port: u16) -> String {
-        build_repo_url(
+        repo_url(
             self.ssh_user.as_str(),
-            self.ssh_host.as_str(),
+            &self.ssh_host.url_host(),
             ssh_port,
             self.repo_path.as_str(),
         )
@@ -194,6 +225,7 @@ impl RepoLocation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::build_repo_url;
 
     #[test]
     fn a_login_name_is_a_user() {
@@ -325,6 +357,31 @@ mod tests {
             location.url(2222),
             "ssh://borg@backup.example.com:2222/srv/borg"
         );
+    }
+
+    #[test]
+    fn an_ipv6_host_is_bracketed_in_the_repository_url() {
+        for (host, port, url) in [
+            ("2001:db8::1", 22, "ssh://borg@[2001:db8::1]:22/srv/borg"),
+            (
+                "2001:db8::1",
+                2222,
+                "ssh://borg@[2001:db8::1]:2222/srv/borg",
+            ),
+            ("::1", 22, "ssh://borg@[::1]:22/srv/borg"),
+            ("10.0.0.9", 22, "ssh://borg@10.0.0.9:22/srv/borg"),
+            ("10.0.0.9", 2222, "ssh://borg@10.0.0.9:2222/srv/borg"),
+            ("nas.lan", 2222, "ssh://borg@nas.lan:2222/srv/borg"),
+        ] {
+            let location = RepoLocation::parse("borg", host, "/srv/borg").unwrap();
+            assert_eq!(location.url(port), url, "{host}");
+            assert_eq!(
+                build_repo_url("borg", host, port, "/srv/borg"),
+                url,
+                "{host}"
+            );
+            assert_eq!(location.ssh_host.as_str(), host);
+        }
     }
 
     #[test]

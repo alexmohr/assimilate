@@ -8,7 +8,7 @@ use serde_json::Value;
 use ts_rs::TS;
 use utoipa::ToSchema;
 
-use crate::{hooks::HookCommand, time::Timestamp};
+use crate::{hooks::HookCommand, repo_address::SshHost, time::Timestamp};
 
 fn default_keep_hourly() -> u32 {
     24
@@ -31,11 +31,20 @@ pub const BORG_REMOTE_PATH_ENV_KEY: &str = "BORG_REMOTE_PATH";
 
 /// Builds the `borg://`-style SSH repository URL (`ssh://user@host:port/path`)
 /// passed to `borg` via [`BORG_REPO_ENV_KEY`], stripping any leading slash
-/// from `repo_path` so it is not duplicated after the port.
+/// from `repo_path` so it is not duplicated after the port. An IPv6 host is
+/// put in brackets (`ssh://user@[2001:db8::1]:22/path`).
 #[must_use]
 pub fn build_repo_url(ssh_user: &str, ssh_host: &str, ssh_port: u16, repo_path: &str) -> String {
+    match ssh_host.parse::<SshHost>() {
+        Ok(host) => repo_url(ssh_user, &host.url_host(), ssh_port, repo_path),
+        Err(_) => repo_url(ssh_user, ssh_host, ssh_port, repo_path),
+    }
+}
+
+/// The repository URL for a host already in its URL form.
+pub(crate) fn repo_url(ssh_user: &str, url_host: &str, ssh_port: u16, repo_path: &str) -> String {
     format!(
-        "ssh://{ssh_user}@{ssh_host}:{ssh_port}/{}",
+        "ssh://{ssh_user}@{url_host}:{ssh_port}/{}",
         repo_path.trim_start_matches('/')
     )
 }
@@ -2282,6 +2291,27 @@ mod tests {
         assert_eq!(
             build_repo_url("borg", "host.example.com", 2222, "mnt/backup/borg"),
             "ssh://borg@host.example.com:2222/mnt/backup/borg"
+        );
+    }
+
+    #[test]
+    fn build_repo_url_brackets_only_an_ipv6_host() {
+        assert_eq!(
+            build_repo_url("borg", "fd00::5", 22, "/srv/borg"),
+            "ssh://borg@[fd00::5]:22/srv/borg"
+        );
+        assert_eq!(
+            build_repo_url("borg", "fd00::5", 2222, "/srv/borg"),
+            "ssh://borg@[fd00::5]:2222/srv/borg"
+        );
+        assert_eq!(
+            build_repo_url("borg", "192.168.1.5", 2222, "/srv/borg"),
+            "ssh://borg@192.168.1.5:2222/srv/borg"
+        );
+        // A host that is not checked (an older stored value) is left as it is.
+        assert_eq!(
+            build_repo_url("borg", "not a host", 22, "/srv/borg"),
+            "ssh://borg@not a host:22/srv/borg"
         );
     }
 

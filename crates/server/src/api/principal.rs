@@ -377,7 +377,7 @@ mod tests {
         assert!(!narrowed.can_view_all_repos);
         assert!(!narrowed.can_view_all_agents);
         assert!(!narrowed.can_upgrade_agent);
-        assert!(!narrowed.sees_all_agents());
+        assert!(!sees_all_agents(Principal::user(1), &narrowed));
     }
 
     #[test]
@@ -656,5 +656,77 @@ mod tests {
         check_repo_permission(&pool, &admin, repo, |p| p.can_delete)
             .await
             .expect("the admin themself may delete");
+    }
+
+    fn no_permission() -> db::RoleRow {
+        db::RoleRow {
+            can_create_agent: false,
+            can_delete_agent: false,
+            can_delete_own_agent: false,
+            can_create_repo: false,
+            can_delete_own_repo: false,
+            can_create_schedule: false,
+            can_delete_schedule: false,
+            can_delete_own_schedule: false,
+            can_manage_tags: false,
+            can_manage_tunnels: false,
+            can_upgrade_agent: false,
+            can_view_all_agents: false,
+            ..role(false, false)
+        }
+    }
+
+    #[test]
+    fn only_the_agent_capabilities_and_the_admin_see_every_agent() {
+        let session = Principal::user(1);
+        assert!(!sees_all_agents(session, &no_permission()));
+        for role in [
+            db::RoleRow {
+                can_delete_repo: true,
+                ..no_permission()
+            },
+            db::RoleRow {
+                can_view_all_repos: true,
+                ..no_permission()
+            },
+            db::RoleRow {
+                can_view_all_agents: true,
+                ..no_permission()
+            },
+            db::RoleRow {
+                can_upgrade_agent: true,
+                ..no_permission()
+            },
+        ] {
+            assert!(sees_all_agents(session, &role));
+        }
+        let can_only_create = db::RoleRow {
+            can_create_schedule: true,
+            ..no_permission()
+        };
+        assert!(!sees_all_agents(session, &can_only_create));
+    }
+
+    // The wake-on-LAN addresses let anyone holding them power a host on, so
+    // only an admin and an operator, who reads every repository, see them.
+    // The frontend must not gate the read-out on the admin role alone.
+    #[test]
+    fn only_an_admin_or_an_operator_sees_wake_secrets() {
+        let session = Principal::user(1);
+        assert!(!reads_every_repo(session, &no_permission()));
+        assert!(reads_every_repo(
+            session,
+            &db::RoleRow {
+                can_delete_repo: true,
+                ..no_permission()
+            }
+        ));
+        assert!(reads_every_repo(
+            session,
+            &db::RoleRow {
+                can_view_all_repos: true,
+                ..no_permission()
+            }
+        ));
     }
 }

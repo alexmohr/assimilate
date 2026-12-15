@@ -22,7 +22,7 @@ pub use self::{
     },
     query_bounds::{Bounded, Days, MAX_DAYS, OutOfRange, PageLimit},
 };
-use crate::{error::ApiError, ssh};
+use crate::{error::ApiError, ssh, ssh::host_keys::HostKey};
 
 /// Query parameter for disambiguating a hostname shared by agents in
 /// different domains. An agent never reports its own domain (it has no
@@ -198,6 +198,19 @@ pub fn validate_single_line(value: &str, field_name: &str) -> Result<(), ApiErro
         )));
     }
     Ok(())
+}
+
+/// Parses `value` as a single SSH host key, in the normalised form it is
+/// stored, pinned and compared in.
+///
+/// # Errors
+///
+/// Returns [`ApiError::BadRequest`] naming the field when `value` is not a
+/// single OpenSSH public key of a known algorithm.
+pub fn parse_host_key(value: &str, field_name: &str) -> Result<HostKey, ApiError> {
+    value
+        .parse()
+        .map_err(|e| ApiError::BadRequest(format!("{field_name} {e}")))
 }
 
 /// Validates and normalizes the compression string from API requests.

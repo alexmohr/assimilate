@@ -341,10 +341,10 @@ fn a_machine_is_shut_down_through_its_agent_and_its_repository_host() {
         agent: Some(agent(Some(""))),
         ..MachineRoles::default()
     };
-    assert!(super::shutdown_addresses(&roles).is_empty());
+    assert_eq!(super::shutdown_addresses(&roles), Vec::<(&str, u16)>::new());
     let roles = MachineRoles {
         agent: Some(agent(None)),
         ..MachineRoles::default()
     };
-    assert!(super::shutdown_addresses(&roles).is_empty());
+    assert_eq!(super::shutdown_addresses(&roles), Vec::<(&str, u16)>::new());
 }

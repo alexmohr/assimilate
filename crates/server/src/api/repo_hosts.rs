@@ -448,9 +448,9 @@ pub async fn accept_repo_host_key(
     // The server's own connections to the host (shutting it down, append-only
     // setup) trust the accepted key too.
     let host = db::repo_hosts::get_repo_host(&state.pool, repo_host_id).await?;
-    if let Ok(port) = validate_port(host.ssh_port) {
-        super::ssh_host_keys::store_pin(&state.pool, &host.ssh_host, port, &host_key).await?;
-    }
+    // The database keeps every port in range, so this never refuses a host.
+    let port = validate_port(host.ssh_port)?;
+    super::ssh_host_keys::store_pin(&state.pool, &host.ssh_host, port, &host_key).await?;
     push_config_for_host(&state, repo_host_id).await?;
     info!(repo_host_id, "repository host SSH host key accepted");
     Ok(Json(RepoHostKeyResponse {

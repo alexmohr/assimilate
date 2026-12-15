@@ -4379,6 +4379,58 @@ exit 0
         ));
     }
 
+    /// An enrollment naming a hostname that holds a line break, a control
+    /// sequence or a right-to-left override is refused like such a `Hello`:
+    /// before the hostname is logged or stored, and without spending the
+    /// token.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_enrollment_with_an_unusable_hostname_is_refused_unlogged(pool: PgPool) {
+        enrollment_token(
+            &pool,
+            ENROLLMENT_TOKEN,
+            shared::time::SignedDuration::from_secs(3600),
+            None,
+        )
+        .await;
+        let state = build_test_state(pool.clone());
+        let forged = "forged-host\n2026-01-01T00:00:00Z INFO admin logged in";
+        let ansi = "ansi-host\u{1b}[2J";
+        let reversed = "reversed-host\u{202e}";
+
+        for hostname in [forged, ansi, reversed] {
+            let (answer, logs) = crate::test_support::formatted_logs_while(Box::pin(
+                enroll_answer(&state, hostname, ENROLLMENT_TOKEN),
+            ))
+            .await;
+            assert!(
+                matches!(&answer, ServerToAgent::EnrollRefused { reason } if !reason.contains("-host")),
+                "{answer:?}"
+            );
+            assert!(
+                logs.contains("enrollment refused for its hostname or domain"),
+                "{logs}"
+            );
+            for part in [
+                "forged-host",
+                "admin logged in",
+                "ansi-host",
+                "reversed-host",
+            ] {
+                assert!(!logs.contains(part), "{logs}");
+            }
+        }
+
+        let agents = crate::db::list_agents(&pool, true)
+            .await
+            .expect("list agents");
+        assert!(agents.is_empty(), "{} stored", agents.len());
+        assert!(matches!(
+            enroll_answer(&state, "fine-host", ENROLLMENT_TOKEN).await,
+            ServerToAgent::Enrolled { .. }
+        ));
+    }
+
     /// A database that rejects the write refuses the enrollment without telling
     /// the host why, and does not spend the token.
     #[ignore = "requires DATABASE_URL"]

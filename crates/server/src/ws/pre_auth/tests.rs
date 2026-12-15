@@ -47,6 +47,10 @@ fn a_hostname_that_could_forge_log_lines_is_refused() {
         "nul\0",
         "line\u{2028}separator",
         "no\u{a0}break",
+        "host\u{202e}moc.elpmaxe",
+        "zero\u{200b}width",
+        "isolate\u{2066}d",
+        "\u{feff}bom",
     ] {
         assert_eq!(
             AgentHostname::parse(raw),
@@ -117,6 +121,76 @@ async fn repeated_failures_from_one_address_are_throttled(pool: PgPool) {
     assert_eq!(
         authenticate(&state, client(2), hostname, TOKEN).await,
         AgentAuth::Authenticated(known)
+    );
+}
+
+/// Attempts made at once from one address are bounded like attempts made one
+/// after the other: only as many as may fail reach the token check, however
+/// many overlap while it runs, and the rest are throttled unchecked.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn simultaneous_failures_from_one_address_are_bounded(pool: PgPool) {
+    agent(&pool, "flooded-host").await;
+    let state = crate::test_support::build_test_state(pool, b"pre-auth-test-key");
+    let hostname = AgentHostname::parse("flooded-host").expect("valid");
+    let flood = AUTH_FAILURES_PER_WINDOW.saturating_mul(3);
+
+    // `join_all` starts every attempt before any finishes: each one waits on
+    // the database for its token hash after passing the limiter.
+    let outcomes = futures_util::future::join_all(
+        (0..flood).map(|_| authenticate(&state, client(3), hostname, "wrong-token")),
+    )
+    .await;
+
+    let refused = outcomes
+        .iter()
+        .filter(|o| **o == AgentAuth::Refused)
+        .count();
+    let throttled = outcomes
+        .iter()
+        .filter(|o| **o == AgentAuth::Throttled)
+        .count();
+    assert_eq!(
+        refused,
+        usize::try_from(AUTH_FAILURES_PER_WINDOW).expect("fits")
+    );
+    assert_eq!(
+        refused.saturating_add(throttled),
+        outcomes.len(),
+        "{outcomes:?}"
+    );
+}
+
+/// Successes in progress at once hold their room only while they are
+/// checked: once they are through, the address may still fail as often as
+/// ever.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn simultaneous_successes_cost_nothing_once_through(pool: PgPool) {
+    let known = agent(&pool, "busy-host").await;
+    let state = crate::test_support::build_test_state(pool, b"pre-auth-test-key");
+    let hostname = AgentHostname::parse("busy-host").expect("valid");
+
+    let logins = futures_util::future::join_all(
+        (0..AUTH_FAILURES_PER_WINDOW).map(|_| authenticate(&state, client(4), hostname, TOKEN)),
+    )
+    .await;
+    assert!(
+        logins
+            .iter()
+            .all(|o| *o == AgentAuth::Authenticated(known.clone())),
+        "{logins:?}"
+    );
+
+    for _ in 0..AUTH_FAILURES_PER_WINDOW {
+        assert_eq!(
+            authenticate(&state, client(4), hostname, "wrong-token").await,
+            AgentAuth::Refused
+        );
+    }
+    assert_eq!(
+        authenticate(&state, client(4), hostname, TOKEN).await,
+        AgentAuth::Throttled
     );
 }
 

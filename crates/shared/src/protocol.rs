@@ -5,6 +5,12 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use utoipa::ToSchema;
 
+/// The most characters of free text, such as why borg is broken or why the
+/// agent cannot restart itself, an agent puts in one field of its `Hello`.
+/// It keeps an honest `Hello` far below the size the server accepts from a
+/// connection that has not authenticated yet.
+pub const MAX_HELLO_DETAIL_CHARS: usize = 1024;
+
 use crate::{
     time::Timestamp,
     types::{

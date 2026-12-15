@@ -11,6 +11,8 @@ pub mod completion_bus;
 pub mod handler;
 /// Archive sync that follows every finished backup run.
 pub mod post_backup_sync;
+/// What an agent connection may cost before it has authenticated.
+pub mod pre_auth;
 /// Agent connection registry and message dispatch.
 pub mod registry;
 /// SSH agent forwarding relay over WebSocket.

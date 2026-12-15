@@ -373,19 +373,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
-            let (tcp, _) = listener.accept().await.unwrap();
-            let ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
-            let (mut sink, mut stream) = ws.split();
-            let key = crate::endpoint::test_support::server_key();
-            let (sealer, opener) = shared::agent_channel::ws::accept::<TungsteniteCodec, _, _, _>(
-                &mut sink,
-                &mut stream,
-                &key,
-            )
-            .await
-            .unwrap();
-            let mut sink = EncryptedSink::<TungsteniteCodec, _>::new(sink, sealer);
-            let mut stream = DecryptedStream::<TungsteniteCodec, _>::new(stream, opener);
+            let (mut sink, mut stream) = crate::ws::tests::accept_encrypted(&listener).await;
             let token = stream.next().await.unwrap().unwrap();
             let frame = stream.next().await.unwrap().unwrap();
             sink.send(Message::Text("ignored".into())).await.unwrap();

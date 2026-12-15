@@ -47,6 +47,34 @@ impl<K: Hash + Eq + Clone> SlidingWindowRateLimiter<K> {
     }
 
     async fn check(&self, key: K) -> bool {
+        self.admit(key, Admission::Record).await.is_some()
+    }
+
+    /// Whether `key` has room left in its window, without using any of it.
+    #[cfg(test)]
+    async fn has_room(&self, key: K) -> bool {
+        self.admit(key, Admission::Peek).await.is_some()
+    }
+
+    /// Takes room for `key` in its window, if there is any, and returns when
+    /// the room was taken, which [`Self::release`] gives it back by.
+    async fn take(&self, key: K) -> Option<Instant> {
+        self.admit(key, Admission::Record).await
+    }
+
+    /// Gives back the room [`Self::take`] took for `key` at `at`. Room the
+    /// window has already let go of is not given back twice.
+    async fn release(&self, key: &K, at: Instant) {
+        let mut state = self.state.lock().await;
+        if let Some(timestamps) = state.requests.get_mut(key)
+            && let Some(slot) = timestamps.iter().position(|t| *t == at)
+        {
+            timestamps.swap_remove(slot);
+        }
+    }
+
+    /// Admits a request from `key` if its window has room, and returns when.
+    async fn admit(&self, key: K, admission: Admission) -> Option<Instant> {
         let now = Instant::now();
         let mut state = self.state.lock().await;
 
@@ -63,12 +91,24 @@ impl<K: Hash + Eq + Clone> SlidingWindowRateLimiter<K> {
         timestamps.retain(|t| now.duration_since(*t) < self.window);
 
         if u32::try_from(timestamps.len()).unwrap_or(u32::MAX) >= self.max_requests {
-            return false;
+            return None;
         }
 
-        timestamps.push(now);
-        true
+        if admission == Admission::Record {
+            timestamps.push(now);
+        }
+        Some(now)
     }
+}
+
+/// Whether an admitted request uses up room in its window.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Admission {
+    /// Counts the request.
+    Record,
+    /// Only asks whether there is room.
+    #[cfg(test)]
+    Peek,
 }
 
 /// IP-based rate limiter with a sliding window per IP address.
@@ -89,6 +129,76 @@ impl IpRateLimiter {
     /// Check whether a request from `ip` is allowed.
     pub(crate) async fn check(&self, ip: IpAddr) -> bool {
         self.inner.check(ip).await
+    }
+}
+
+/// Counts failures per IP address in a sliding window, and refuses an
+/// address further attempts once it has failed too often - unlike
+/// [`IpRateLimiter`], attempts that succeed cost nothing.
+#[derive(Clone)]
+pub struct IpFailureLimiter {
+    inner: SlidingWindowRateLimiter<IpAddr>,
+}
+
+impl IpFailureLimiter {
+    /// Allows `max_failures` failures per IP address in each `window`.
+    #[must_use]
+    pub fn new(max_failures: u32, window: Duration) -> Self {
+        Self {
+            inner: SlidingWindowRateLimiter::new(max_failures, window),
+        }
+    }
+
+    /// Lets `ip` make an attempt if it has not failed too often lately, and
+    /// counts the attempt as a failure until it is resolved. Taking the room
+    /// up front, under the same lock that checks it, bounds how many attempts
+    /// from one address can be in progress at once, not only how many may
+    /// fail one after the other.
+    pub(crate) async fn reserve(&self, ip: IpAddr) -> Option<FailureReservation> {
+        let at = self.inner.take(ip).await?;
+        Some(FailureReservation {
+            limiter: self.inner.clone(),
+            ip,
+            at,
+        })
+    }
+
+    /// Whether `ip` may make another attempt.
+    #[cfg(test)]
+    pub(crate) async fn allows(&self, ip: IpAddr) -> bool {
+        self.inner.has_room(ip).await
+    }
+
+    /// Counts a failed attempt from `ip`.
+    #[cfg(test)]
+    pub(crate) async fn record_failure(&self, ip: IpAddr) {
+        // A full window refuses the next attempt either way, so whether this
+        // one still fitted does not matter.
+        let _counted = self.inner.check(ip).await;
+    }
+}
+
+/// An attempt [`IpFailureLimiter::reserve`] let through, counted as a failure
+/// of its address until it turns out otherwise. Only [`Self::succeeded`]
+/// gives the room back: an attempt resolved with [`Self::failed`], or dropped
+/// unresolved (say, because its connection went away mid-check), stays
+/// counted until it leaves the window like any other failure.
+#[must_use = "an attempt is resolved with `succeeded` or `failed`"]
+pub struct FailureReservation {
+    limiter: SlidingWindowRateLimiter<IpAddr>,
+    ip: IpAddr,
+    at: Instant,
+}
+
+impl FailureReservation {
+    /// The attempt succeeded, so it costs its address nothing.
+    pub(crate) async fn succeeded(self) {
+        self.limiter.release(&self.ip, self.at).await;
+    }
+
+    /// The attempt failed, so it stays counted against its address.
+    pub(crate) fn failed(self) {
+        drop(self);
     }
 }
 
@@ -225,6 +335,66 @@ mod tests {
         assert!(limiter.check(ip1).await);
         assert!(limiter.check(ip2).await);
         assert!(!limiter.check(ip1).await);
+    }
+
+    #[tokio::test]
+    async fn a_failure_limiter_refuses_an_ip_only_after_its_failures() {
+        let limiter = IpFailureLimiter::new(2, Duration::from_mins(1));
+        let ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+        let other = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4));
+        // Asking does not count as a failure.
+        assert!(limiter.allows(ip).await);
+        assert!(limiter.allows(ip).await);
+        limiter.record_failure(ip).await;
+        assert!(limiter.allows(ip).await);
+        limiter.record_failure(ip).await;
+        assert!(!limiter.allows(ip).await);
+        limiter.record_failure(ip).await;
+        assert!(!limiter.allows(ip).await);
+        assert!(limiter.allows(other).await);
+    }
+
+    /// Attempts in progress hold their room: no more than the limit are let
+    /// through at once, and only a success gives its room back.
+    #[tokio::test]
+    async fn a_failure_limiter_reserves_room_until_an_attempt_succeeds() {
+        let limiter = IpFailureLimiter::new(3, Duration::from_mins(1));
+        let ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+
+        let succeeding = limiter.reserve(ip).await.expect("room for the first");
+        let failing = limiter.reserve(ip).await.expect("room for the second");
+        let abandoned = limiter.reserve(ip).await.expect("room for the third");
+        assert!(limiter.reserve(ip).await.is_none(), "three are in progress");
+
+        succeeding.succeeded().await;
+        failing.failed();
+        drop(abandoned);
+
+        let last = limiter.reserve(ip).await.expect("the success's room");
+        assert!(
+            limiter.reserve(ip).await.is_none(),
+            "a failure and an abandoned attempt stay counted"
+        );
+        last.succeeded().await;
+        assert!(limiter.allows(ip).await);
+    }
+
+    /// Room the window has let go of is not given back a second time.
+    #[tokio::test]
+    async fn a_success_after_its_window_gives_nothing_back() {
+        let limiter = IpFailureLimiter::new(1, Duration::from_millis(20));
+        let ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 6));
+
+        let late = limiter.reserve(ip).await.expect("room");
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let next = limiter.reserve(ip).await.expect("the window moved on");
+        late.succeeded().await;
+
+        assert!(
+            limiter.reserve(ip).await.is_none(),
+            "the newer attempt still holds the only room"
+        );
+        next.failed();
     }
 
     #[tokio::test]

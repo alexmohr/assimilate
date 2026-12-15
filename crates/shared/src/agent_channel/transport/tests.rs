@@ -41,3 +41,39 @@ fn chunks_adding_up_past_the_limit_are_refused() {
         Err(ChannelError::MessageTooLarge)
     ));
 }
+
+#[test]
+fn a_limited_message_is_refused_once_its_chunks_pass_the_limit() {
+    let (mut sealer, mut opener) = channel();
+    opener.limit_next_message(MessageLimit::bytes(4));
+    let first = sealer.seal_chunk(FLAG_MORE, b"abc").unwrap();
+    let second = sealer.seal_chunk(FLAG_LAST_TEXT, b"de").unwrap();
+    assert!(matches!(opener.open(&first), Ok(None)));
+    assert!(matches!(
+        opener.open(&second),
+        Err(ChannelError::MessageTooLarge)
+    ));
+}
+
+#[test]
+fn only_the_next_message_is_limited() {
+    let (mut sealer, mut opener) = channel();
+    opener.limit_next_message(MessageLimit::bytes(4));
+    let small = sealer.seal(MessageKind::Text, b"tiny").unwrap();
+    let large = sealer.seal(MessageKind::Binary, &[7u8; 64]).unwrap();
+    assert_eq!(
+        opener.open(small.first().unwrap()).unwrap(),
+        Some((MessageKind::Text, b"tiny".to_vec()))
+    );
+    assert_eq!(
+        opener.open(large.first().unwrap()).unwrap(),
+        Some((MessageKind::Binary, vec![7u8; 64]))
+    );
+}
+
+#[test]
+fn a_limit_is_never_more_than_the_largest_message() {
+    assert_eq!(MessageLimit::bytes(usize::MAX), MessageLimit::MAX);
+    assert_eq!(MessageLimit::MAX.get(), MAX_MESSAGE_LEN);
+    assert_eq!(MessageLimit::bytes(16).get(), 16);
+}

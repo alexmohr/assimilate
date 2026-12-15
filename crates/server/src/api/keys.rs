@@ -13,6 +13,7 @@ use tokio::io::AsyncWriteExt;
 
 use super::{
     archives::{ensure_borg_success, get_repo_env},
+    audit_trail::{self, Actor, AuditTarget, ClientIp},
     auth::RequireAdmin,
     helpers,
     repos::verify_repo_access,
@@ -20,10 +21,7 @@ use super::{
 use crate::{
     AppState,
     borg::Borg,
-    db::{
-        self,
-        audit::{NewAuditEntry, insert_audit_entry},
-    },
+    db,
     error::{ApiError, ApiJson},
 };
 
@@ -91,6 +89,7 @@ fn redacted(f: &mut std::fmt::Formatter<'_>, name: &str, field: &str) -> std::fm
 pub async fn export_key(
     State(state): State<AppState>,
     RequireAdmin(auth): RequireAdmin,
+    ip: ClientIp,
     AxumPath(repo_id): AxumPath<i64>,
 ) -> Result<Response, ApiError> {
     let (borg_repo, env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
@@ -102,16 +101,11 @@ pub async fn export_key(
         .map_err(|e| ApiError::Internal(format!("failed to execute borg: {e}")))?;
     let stdout = ensure_borg_success(output)?;
 
-    insert_audit_entry(
+    audit_trail::try_record(
         &state.pool,
-        &NewAuditEntry {
-            user_id: Some(auth.user_id),
-            username: &auth.username,
-            event: AuditEvent::KeyExport {},
-            target_type: Some("repo"),
-            target_id: Some(repo_id),
-            ip_address: None,
-        },
+        Actor::new(&auth, ip),
+        Some(AuditTarget::Repo(repo_id)),
+        AuditEvent::KeyExport {},
     )
     .await?;
 
@@ -152,6 +146,7 @@ pub async fn export_key(
 pub async fn import_key(
     State(state): State<AppState>,
     RequireAdmin(auth): RequireAdmin,
+    ip: ClientIp,
     AxumPath(repo_id): AxumPath<i64>,
     Json(req): Json<ImportKeyRequest>,
 ) -> Result<StatusCode, ApiError> {
@@ -179,16 +174,11 @@ pub async fn import_key(
         .map_err(|e| ApiError::Internal(format!("failed to wait for borg: {e}")))?;
     ensure_borg_success(output)?;
 
-    insert_audit_entry(
+    audit_trail::try_record(
         &state.pool,
-        &NewAuditEntry {
-            user_id: Some(auth.user_id),
-            username: &auth.username,
-            event: AuditEvent::KeyImport {},
-            target_type: Some("repo"),
-            target_id: Some(repo_id),
-            ip_address: None,
-        },
+        Actor::new(&auth, ip),
+        Some(AuditTarget::Repo(repo_id)),
+        AuditEvent::KeyImport {},
     )
     .await?;
 
@@ -222,6 +212,7 @@ pub async fn import_key(
 pub async fn change_passphrase(
     State(state): State<AppState>,
     RequireAdmin(auth): RequireAdmin,
+    ip: ClientIp,
     AxumPath(repo_id): AxumPath<i64>,
     Json(req): Json<ChangePassphraseRequest>,
 ) -> Result<StatusCode, ApiError> {
@@ -251,16 +242,11 @@ pub async fn change_passphrase(
         tracing::error!(repo_id, error = %e, "failed to clear importing flag after passphrase change");
     }
 
-    insert_audit_entry(
+    audit_trail::try_record(
         &state.pool,
-        &NewAuditEntry {
-            user_id: Some(auth.user_id),
-            username: &auth.username,
-            event: AuditEvent::KeyChangePassphrase {},
-            target_type: Some("repo"),
-            target_id: Some(repo_id),
-            ip_address: None,
-        },
+        Actor::new(&auth, ip),
+        Some(AuditTarget::Repo(repo_id)),
+        AuditEvent::KeyChangePassphrase {},
     )
     .await?;
 
@@ -307,6 +293,7 @@ pub async fn change_passphrase(
 pub async fn set_passphrase(
     State(state): State<AppState>,
     RequireAdmin(auth): RequireAdmin,
+    ip: ClientIp,
     AxumPath(repo_id): AxumPath<i64>,
     ApiJson(req): ApiJson<SetPassphraseRequest>,
 ) -> Result<StatusCode, ApiError> {
@@ -333,16 +320,11 @@ pub async fn set_passphrase(
     db::set_repo_import_error(&mut *tx, repo_id, None).await?;
     tx.commit().await.map_err(ApiError::Database)?;
 
-    insert_audit_entry(
+    audit_trail::try_record(
         &state.pool,
-        &NewAuditEntry {
-            user_id: Some(auth.user_id),
-            username: &auth.username,
-            event: AuditEvent::SetRepoPassphrase {},
-            target_type: Some("repo"),
-            target_id: Some(repo_id),
-            ip_address: None,
-        },
+        Actor::new(&auth, ip),
+        Some(AuditTarget::Repo(repo_id)),
+        AuditEvent::SetRepoPassphrase {},
     )
     .await?;
 
@@ -418,6 +400,7 @@ mod tests {
         set_passphrase(
             State(state.clone()),
             RequireAdmin(insert_auth_user(&state.pool, &format!("admin-{passphrase}")).await),
+            crate::api::audit_trail::ClientIp::default(),
             AxumPath(repo_id),
             ApiJson(SetPassphraseRequest {
                 passphrase: passphrase.to_string(),
@@ -605,6 +588,7 @@ mod tests {
         crate::api::repos::reset_import(
             State(state.clone()),
             RequireAdmin(insert_auth_user(&state.pool, "admin-reset").await),
+            crate::api::audit_trail::ClientIp::default(),
             AxumPath(repo_id),
         )
         .await
@@ -682,6 +666,7 @@ mod tests {
         let exported = export_key(
             State(state.clone()),
             RequireAdmin(insert_auth_user(&state.pool, "key-exporter").await),
+            crate::api::audit_trail::ClientIp::default(),
             AxumPath(repo_id),
         )
         .await
@@ -694,6 +679,7 @@ mod tests {
         let imported = import_key(
             State(state.clone()),
             RequireAdmin(insert_auth_user(&state.pool, "key-importer").await),
+            crate::api::audit_trail::ClientIp::default(),
             AxumPath(repo_id),
             Json(ImportKeyRequest {
                 key_data: "BORG_KEY abc".to_owned(),
@@ -706,6 +692,45 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(seen, "db=unset pass=secret key=BORG_KEY abc\n");
+    }
+
+    /// A passphrase borg changed is stored, and the change is recorded on the
+    /// repository with the caller's address, without the passphrase.
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_passphrase_change_is_stored_and_audited(pool: PgPool) {
+        let state = build_test_state(pool.clone(), KEY_MATERIAL);
+        let repo_id = crate::test_support::insert_test_repo(&state, "rekeyed").await;
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let (_borg_dir, _guard) = install_fake_borg(
+            "#!/bin/sh
+exit 0
+",
+        )
+        .await;
+
+        let changed = change_passphrase(
+            State(state.clone()),
+            RequireAdmin(insert_auth_user(&state.pool, "rekeyer").await),
+            crate::test_support::TEST_CLIENT_IP,
+            AxumPath(repo_id),
+            Json(ChangePassphraseRequest {
+                new_passphrase: "hunter2".to_owned(),
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(changed, StatusCode::NO_CONTENT);
+        assert_eq!(stored_passphrase(&state, repo_id).await, "hunter2");
+        let entry = crate::test_support::assert_audited(
+            &pool,
+            "key_change_passphrase",
+            Some(AuditTarget::Repo(repo_id)),
+        )
+        .await;
+        assert_eq!(entry.event, AuditEvent::KeyChangePassphrase {});
+        assert!(!format!("{entry:?}").contains("hunter2"), "{entry:?}");
     }
 
     #[test]

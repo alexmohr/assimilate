@@ -17,6 +17,7 @@ use crate::{
         tokens::hash_token,
     },
     db::enrollment_tokens::{EnrollError, enroll_agent, enrollment_token_is_usable},
+    ws::pre_auth::{AgentHostname, has_forbidden_character},
 };
 
 /// What an agent sends to enroll.
@@ -46,13 +47,26 @@ impl Refusal {
     }
 }
 
-fn validate(request: &EnrollRequest) -> Result<(), Refusal> {
-    helpers::validate_non_empty(&request.hostname, "hostname")
-        .and_then(|()| helpers::validate_max_len(&request.hostname, "hostname", MaxLen::Hostname))
-        .and_then(|()| {
-            helpers::validate_opt_max_len(request.domain.as_deref(), "domain", MaxLen::Hostname)
-        })
-        .map_err(|e| Refusal::Invalid(e.to_string()))
+/// Why a domain that could forge a log line is turned down.
+const FORBIDDEN_DOMAIN_REASON: &str = "the domain holds a control character or line break";
+
+/// Checks the request's hostname the way a `Hello`'s is checked, and its
+/// domain's length and characters by the same rules, so that no line break
+/// or control sequence in either reaches a log line or the database. Neither
+/// refusal repeats what was sent.
+fn validate(request: &EnrollRequest) -> Result<AgentHostname<'_>, Refusal> {
+    let hostname =
+        AgentHostname::parse(&request.hostname).map_err(|e| Refusal::Invalid(e.to_string()))?;
+    helpers::validate_opt_max_len(request.domain.as_deref(), "domain", MaxLen::Hostname)
+        .map_err(|e| Refusal::Invalid(e.to_string()))?;
+    if request
+        .domain
+        .as_deref()
+        .is_some_and(has_forbidden_character)
+    {
+        return Err(Refusal::Invalid(FORBIDDEN_DOMAIN_REASON.to_owned()));
+    }
+    Ok(hostname)
 }
 
 async fn send<Si>(ws_sink: &mut Si, message: &ServerToAgent)
@@ -67,14 +81,17 @@ where
     }
 }
 
-/// Spends the token on a new agent and returns the agent's own token.
-async fn enroll(state: &AppState, request: &EnrollRequest) -> Result<String, Refusal> {
-    validate(request)?;
-
+/// Spends the token on a new agent named `hostname` and returns the agent's
+/// own token.
+async fn enroll(
+    state: &AppState,
+    hostname: AgentHostname<'_>,
+    request: &EnrollRequest,
+) -> Result<String, Refusal> {
     // Before the bcrypt hash below, which costs real CPU: this endpoint answers
     // anyone who can reach the server, so a token that does not exist must not.
     let token_hash = hash_token(&request.enrollment_token);
-    let usable = enrollment_token_is_usable(&state.pool, &token_hash, &request.hostname).await;
+    let usable = enrollment_token_is_usable(&state.pool, &token_hash, hostname.as_str()).await;
     if !usable.map_err(|_| Refusal::Other("enrollment failed"))? {
         return Err(Refusal::Token);
     }
@@ -91,7 +108,7 @@ async fn enroll(state: &AppState, request: &EnrollRequest) -> Result<String, Ref
     let enrolled = enroll_agent(
         &state.pool,
         &token_hash,
-        &request.hostname,
+        hostname.as_str(),
         request.domain.as_deref(),
         &agent_token_hash,
     )
@@ -111,12 +128,12 @@ async fn enroll(state: &AppState, request: &EnrollRequest) -> Result<String, Ref
         &state.pool,
         Some(AuditTarget::EnrollmentToken(enrolled.token_id)),
         AuditEvent::UseEnrollmentToken {
-            hostname: request.hostname.clone(),
+            hostname: hostname.as_str().to_owned(),
             domain: request.domain.clone(),
         },
     )
     .await;
-    tracing::info!(hostname = %request.hostname, "agent enrolled");
+    tracing::info!(hostname = %hostname, "agent enrolled");
     Ok(agent_token)
 }
 
@@ -127,13 +144,21 @@ where
     Si: Sink<Message> + Unpin,
     Si::Error: std::fmt::Display,
 {
-    let answer = match enroll(state, &request).await {
-        Ok(token) => ServerToAgent::Enrolled { token },
-        Err(refusal) => {
-            tracing::warn!(hostname = %request.hostname, "enrollment refused");
-            ServerToAgent::EnrollRefused {
-                reason: refusal.reason(),
+    let answer = match validate(&request) {
+        Ok(hostname) => match enroll(state, hostname, &request).await {
+            Ok(token) => ServerToAgent::Enrolled { token },
+            Err(refusal) => {
+                tracing::warn!(hostname = %hostname, "enrollment refused");
+                ServerToAgent::EnrollRefused {
+                    reason: refusal.reason(),
+                }
             }
+        },
+        Err(refusal) => {
+            // The hostname may be what is wrong, so it is left out.
+            let reason = refusal.reason();
+            tracing::warn!(reason = %reason, "enrollment refused for its hostname or domain");
+            ServerToAgent::EnrollRefused { reason }
         }
     };
     send(ws_sink, &answer).await;
@@ -171,6 +196,36 @@ mod tests {
             let reason = validate(&bad).err().map(Refusal::reason);
             assert!(reason.is_some_and(|reason| !reason.is_empty()));
         }
+    }
+
+    #[test]
+    fn a_hostname_that_could_forge_log_lines_is_turned_down_without_repeating_it() {
+        for bad in [
+            "forged-host\nfake line",
+            "ansi-host\u{1b}[2J",
+            "rtl-host\u{202e}",
+        ] {
+            let reason = validate(&request(bad, None)).err().map(Refusal::reason);
+            assert!(
+                reason
+                    .as_deref()
+                    .is_some_and(|reason| !reason.contains("-host")),
+                "{reason:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_domain_that_could_forge_log_lines_is_turned_down() {
+        let refused = ["lab\nfake line", "lab\u{1b}[2J", "lab\u{202e}"].map(|domain| {
+            validate(&request("web-01", Some(domain)))
+                .err()
+                .map(Refusal::reason)
+        });
+        assert_eq!(
+            refused,
+            [(); 3].map(|()| Some(FORBIDDEN_DOMAIN_REASON.to_owned()))
+        );
     }
 
     #[test]

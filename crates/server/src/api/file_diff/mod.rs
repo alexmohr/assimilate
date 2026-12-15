@@ -26,7 +26,7 @@ use self::{
     sources::ArchivePath,
 };
 use super::{
-    audit_trail::{self, Actor, AuditTarget},
+    audit_trail::{self, Actor, AuditTarget, ClientIp},
     auth::AuthUser,
     permissions::check_repo_permission,
 };
@@ -188,6 +188,7 @@ async fn read_version(
 pub async fn diff_file(
     State(state): State<AppState>,
     auth: AuthUser,
+    ip: ClientIp,
     AxumPath((repo_id, archive_name)): AxumPath<(i64, String)>,
     Query(query): Query<FileDiffQuery>,
 ) -> Result<Json<FileDiffResponse>, ApiError> {
@@ -207,8 +208,37 @@ pub async fn diff_file(
         read_version(&state, against_repo_id, &query.against, &query.path),
         read_version(&state, repo_id, &archive_name, &query.path),
     )?;
+    // Recorded once both versions are read: a read that failed returns
+    // nothing, so it downloaded nothing.
+    if query.whole_file {
+        let actor = Actor::new(&auth, ip);
+        audit_whole_file(&state, actor, against_repo_id, &query.against, &query.path).await;
+        audit_whole_file(&state, actor, repo_id, &archive_name, &query.path).await;
+    }
 
     compare(base, target, query.whole_file).await.map(Json)
+}
+
+/// Records that every line of `path` in `archive_name` is returned: the
+/// same data a download of the file gives, so it is recorded as one.
+async fn audit_whole_file(
+    state: &AppState,
+    actor: Actor<'_>,
+    repo_id: i64,
+    archive_name: &str,
+    path: &str,
+) {
+    audit_trail::record(
+        &state.pool,
+        actor,
+        Some(AuditTarget::Repo(repo_id)),
+        AuditEvent::DownloadFiles {
+            archive: archive_name.to_owned(),
+            paths: vec![path.to_owned()],
+            path_count: Some(1),
+        },
+    )
+    .await;
 }
 
 /// Reads `path` on `agent_id`'s host through its agent, or says why it
@@ -290,6 +320,7 @@ async fn read_live(
 pub async fn diff_file_live(
     State(state): State<AppState>,
     auth: AuthUser,
+    ip: ClientIp,
     AxumPath((repo_id, archive_name)): AxumPath<(i64, String)>,
     Query(query): Query<LiveFileDiffQuery>,
 ) -> Result<Json<FileDiffResponse>, ApiError> {
@@ -301,13 +332,10 @@ pub async fn diff_file_live(
         .map_err(|e: sources::NotASourcePath| ApiError::BadRequest(e.to_string()))?;
     let owner = archive_owner(&state.pool, repo_id, &archive_name).await?;
 
+    let actor = Actor::new(&auth, ip);
     audit_trail::record(
         &state.pool,
-        Actor {
-            user_id: auth.user_id,
-            username: &auth.username,
-            ip: None,
-        },
+        actor,
         Some(AuditTarget::Agent(owner.agent_id)),
         AuditEvent::ReadLiveFile {
             hostname: owner.hostname.clone(),
@@ -334,6 +362,10 @@ pub async fn diff_file_live(
         Ok(live) => live,
         Err(reason) => return Ok(Json(FileDiffResponse::LiveUnavailable { reason })),
     };
+    // Only a comparison that is returned hands out the archived version.
+    if query.whole_file {
+        audit_whole_file(&state, actor, repo_id, &archive_name, &query.path).await;
+    }
 
     compare(base, live, query.whole_file).await.map(Json)
 }

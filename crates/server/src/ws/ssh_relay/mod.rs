@@ -23,7 +23,11 @@ use self::{
     scope::{RelayScope, Session},
     session_bind::{Extension, ExtensionName},
 };
-use crate::{AppState, ws::handler::verify_agent_token};
+use crate::{
+    AppState,
+    api::audit_trail::ClientIp,
+    ws::pre_auth::{self, AgentAuth, AgentHostname, RELAY_TOKEN_TIMEOUT},
+};
 
 mod agent_protocol;
 mod scope;
@@ -42,48 +46,74 @@ mod wire;
 pub fn ssh_relay_handler(
     ws: WebSocketUpgrade,
     Path(hostname): Path<String>,
+    client: ClientIp,
     State(state): State<AppState>,
 ) -> impl std::future::Future<Output = impl IntoResponse> {
     let agent = agent_socket(std::env::var("SSH_AUTH_SOCK").ok());
-    std::future::ready(ws.on_upgrade(|socket| handle_ssh_relay(socket, hostname, state, agent)))
+    let relay = RelayRequest { hostname, client };
+    std::future::ready(ws.on_upgrade(|socket| handle_ssh_relay(socket, relay, state, agent)))
+}
+
+/// Who a relay connection says it is: the hostname in its path, and the
+/// address it came from.
+struct RelayRequest {
+    hostname: String,
+    client: ClientIp,
 }
 
 /// Relays `socket` to the SSH agent at `agent`, once the connection has
-/// authenticated as `hostname`'s agent.
+/// authenticated as the agent of the request's hostname.
 async fn handle_ssh_relay(
-    socket: WebSocket,
-    hostname: String,
+    mut socket: WebSocket,
+    request: RelayRequest,
     state: AppState,
     agent: Option<String>,
 ) {
+    let hostname = match AgentHostname::parse(&request.hostname) {
+        Ok(hostname) => hostname,
+        Err(e) => {
+            // The hostname itself is what is wrong, so it is left out.
+            tracing::warn!(error = %e, "ssh relay: invalid hostname");
+            let _ = socket.send(Message::Close(None)).await;
+            return;
+        }
+    };
     let (sink, stream) = socket.split();
     let Some((mut sink, mut stream)) =
-        crate::ws::channel::establish(sink, stream, &state.channel_keys, &hostname).await
+        crate::ws::channel::establish(sink, stream, &state.channel_keys, hostname.as_str()).await
     else {
         return;
     };
-    let token =
-        match time::timeout(time::Duration::from_secs(5), read_auth_token(&mut stream)).await {
-            Ok(Some(t)) => t,
-            Ok(None) => {
-                tracing::warn!(hostname = %hostname, "ssh relay: no auth token received");
-                let _ = sink.send(Message::Close(None)).await;
-                return;
-            }
-            Err(_elapsed) => {
-                tracing::warn!(hostname = %hostname, "ssh relay: auth token timeout");
-                let _ = sink.send(Message::Close(None)).await;
-                return;
-            }
-        };
+    let token = match time::timeout(RELAY_TOKEN_TIMEOUT, read_auth_token(&mut stream)).await {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            tracing::warn!(hostname = %hostname, "ssh relay: no auth token received");
+            let _ = sink.send(Message::Close(None)).await;
+            return;
+        }
+        Err(_elapsed) => {
+            tracing::warn!(hostname = %hostname, "ssh relay: auth token timeout");
+            let _ = sink.send(Message::Close(None)).await;
+            return;
+        }
+    };
 
     // Taken before the token is checked: a token rotated while it is being
     // checked must not open a relay.
     let since = state.registry.revocation_epoch().await;
-    let Some(authenticated) = verify_agent_token(&state.pool, &hostname, &token).await else {
-        tracing::warn!(hostname = %hostname, "ssh relay: authentication failed");
-        let _ = sink.send(Message::Close(None)).await;
-        return;
+    let authenticated = match pre_auth::authenticate(&state, request.client, hostname, &token).await
+    {
+        AgentAuth::Authenticated(authenticated) => authenticated,
+        AgentAuth::Refused => {
+            tracing::warn!(hostname = %hostname, "ssh relay: authentication failed");
+            let _ = sink.send(Message::Close(None)).await;
+            return;
+        }
+        AgentAuth::Throttled => {
+            tracing::debug!("ssh relay: authentication throttled for its address");
+            let _ = sink.send(Message::Close(None)).await;
+            return;
+        }
     };
     let Ok(revoked) = state.registry.session_token(authenticated.id, since).await else {
         tracing::warn!(hostname = %hostname, "ssh relay: agent token revoked while being checked");
@@ -93,7 +123,7 @@ async fn handle_ssh_relay(
 
     let scope =
         match crate::db::list_relay_destinations_for_agent(&state.pool, authenticated.id).await {
-            Ok(destinations) => RelayScope::new(destinations, &hostname),
+            Ok(destinations) => RelayScope::new(destinations, hostname.as_str()),
             Err(e) => {
                 tracing::error!(
                     hostname = %hostname,
@@ -121,7 +151,15 @@ async fn handle_ssh_relay(
         shutdown: &state.shutdown_token,
         revoked: &revoked,
     };
-    relay(sink, stream, agent, Session::new(scope), &hostname, ends).await;
+    relay(
+        sink,
+        stream,
+        agent,
+        Session::new(scope),
+        hostname.as_str(),
+        ends,
+    )
+    .await;
 }
 
 /// What, besides either side closing it, ends a relay.
@@ -510,8 +548,12 @@ mod tests {
                           Path(hostname): Path<String>,
                           State(state): State<AppState>| {
                         let agent = agent.clone();
+                        let request = RelayRequest {
+                            hostname,
+                            client: ClientIp::default(),
+                        };
                         std::future::ready(ws.on_upgrade(move |socket| {
-                            handle_ssh_relay(socket, hostname, state, agent)
+                            handle_ssh_relay(socket, request, state, agent)
                         }))
                     },
                 ),
@@ -825,6 +867,56 @@ mod tests {
         let refused = |frame: &WsMessage| matches!(frame, WsMessage::Close(Some(close)) if close.reason.as_str() == UNENCRYPTED_REASON);
         assert!(frames.iter().any(refused));
         assert!(!frames.iter().any(WsMessage::is_binary));
+        let accepted = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+        assert!(accepted.is_err(), "nothing connects to the SSH agent");
+    }
+
+    /// A hostname in the path that holds a line break is refused before the
+    /// channel is even set up, and never reaches the log.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_unusable_hostname_in_the_path_is_refused_unlogged(pool: PgPool) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (listener, path) = fake_agent(&dir);
+
+        let (frames, logs) = crate::test_support::formatted_logs_while(async {
+            let (ws, _state) = open(pool, "forged%0Ahost", Some(path)).await;
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                ws.filter_map(|m| async { m.ok() })
+                    .collect::<Vec<WsMessage>>(),
+            )
+            .await
+            .expect("the relay ends")
+        })
+        .await;
+
+        assert!(frames.iter().any(WsMessage::is_close));
+        assert!(!frames.iter().any(WsMessage::is_binary));
+        assert!(logs.contains("ssh relay: invalid hostname"), "{logs}");
+        assert!(!logs.contains("forged\nhost"), "{logs}");
+        let accepted = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+        assert!(accepted.is_err(), "nothing connects to the SSH agent");
+    }
+
+    /// An address that failed to authenticate too often is not relayed even
+    /// with the right token.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_throttled_address_is_never_relayed(pool: PgPool) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (listener, path) = fake_agent(&dir);
+        let (ws, state) = open(pool, "relay-throttled-host", Some(path)).await;
+        for _ in 0..crate::ws::pre_auth::AUTH_FAILURES_PER_WINDOW {
+            state
+                .agent_auth_failures
+                .record_failure(std::net::Ipv4Addr::UNSPECIFIED.into())
+                .await;
+        }
+
+        let (mut client, _state) = authenticate((ws, state)).await;
+
+        assert!(closes_without_data(&mut client).await);
         let accepted = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
         assert!(accepted.is_err(), "nothing connects to the SSH agent");
     }

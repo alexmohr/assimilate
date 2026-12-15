@@ -61,3 +61,38 @@ test("an agent's Deploy SSH key deploys the admin key", async ({ page }) => {
     body: { ssh_host: 'web-server-01', password: 'secret' },
   })
 })
+
+test('regenerating the repository key says what is left to do', async ({ page }) => {
+  // Answered here, so the demo server keeps the key its repositories trust.
+  await page.route('**/api/system/ssh-regenerate-key', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIRotated assimilate-server',
+        admin_public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAdmin assimilate-admin',
+        ssh_agent: { status: 'failed', message: 'could not reach the SSH agent: refused' },
+        append_only_repos: [{ id: 1, name: 'server-daily' }],
+      }),
+    })
+  })
+  await loginAsAdmin(page)
+  await page.goto('/system')
+  const pane = await openSettingsSection(page, 'SSH public key')
+  const repository = pane.getByTestId('ssh-key-repository')
+
+  await repository.getByRole('button', { name: 'Regenerate' }).click()
+  await page
+    .getByRole('dialog', { name: 'Regenerate SSH key' })
+    .getByRole('button', { name: 'Regenerate Key' })
+    .click()
+
+  await expect(repository.locator('pre')).toContainText('Rotated assimilate-server')
+  await expect(repository.getByRole('alert')).toContainText('still offers the old key')
+  const appendOnly = repository.getByTestId('ssh-key-append-only-repos')
+  await expect(appendOnly).toContainText('Reapply')
+  await expect(appendOnly.getByRole('link', { name: 'server-daily' })).toHaveAttribute(
+    'href',
+    '/repos/1?tab=settings&section=append-only',
+  )
+})

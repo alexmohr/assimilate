@@ -234,3 +234,66 @@ async fn an_agent_on_the_current_key_is_not_warned_about_during_a_rotation() {
     assert!(channel.is_some());
     assert!(!logs.contains("ASSIMILATE_PREVIOUS_SECRET_KEY"), "{logs}");
 }
+
+/// Both ends of a channel `establish` set up: the agent's sending half and
+/// the server's receiving half.
+async fn established() -> (
+    EncryptedSink<AxumCodec, impl Sink<Message, Error = std::io::Error> + Unpin>,
+    DecryptedStream<AxumCodec, impl Stream<Item = Result<Message, std::io::Error>> + Unpin>,
+) {
+    let ((server_sink, server_stream), (mut agent_sink, mut agent_stream)) = socket_pair();
+    let key = test_channel_key();
+    let public = key.public_key().unwrap();
+    let keys = key.into();
+    let (agent, server) = tokio::join!(
+        initiate::<AxumCodec, _, _, _>(&mut agent_sink, &mut agent_stream, &public),
+        establish(server_sink, server_stream, &keys, "test"),
+    );
+    let (sealer, _) = agent.unwrap();
+    let (_, server_stream) = server.unwrap();
+    (EncryptedSink::new(agent_sink, sealer), server_stream)
+}
+
+/// An unauthenticated peer's first message cannot be larger than a small
+/// one: the channel ends instead of buffering it.
+#[tokio::test]
+async fn a_first_message_over_the_pre_auth_limit_ends_the_channel() {
+    let (mut agent, mut server) = established().await;
+    let oversized = "x".repeat(PRE_AUTH_MESSAGE_LIMIT.get().saturating_add(1));
+
+    agent.send(Message::Text(oversized.into())).await.unwrap();
+
+    assert!(matches!(
+        server.next().await,
+        Some(Err(WsChannelError::Channel(
+            shared::agent_channel::ChannelError::MessageTooLarge
+        )))
+    ));
+    assert!(server.next().await.is_none());
+}
+
+/// Only the first message is held to the pre-auth limit.
+#[tokio::test]
+async fn messages_after_the_first_may_be_larger() {
+    let (mut agent, mut server) = established().await;
+    let small = "x".repeat(PRE_AUTH_MESSAGE_LIMIT.get());
+    let large = "y".repeat(PRE_AUTH_MESSAGE_LIMIT.get().saturating_mul(4));
+
+    agent
+        .send(Message::Text(small.clone().into()))
+        .await
+        .unwrap();
+    agent
+        .send(Message::Text(large.clone().into()))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        server.next().await.unwrap().unwrap(),
+        Message::Text(small.into())
+    );
+    assert_eq!(
+        server.next().await.unwrap().unwrap(),
+        Message::Text(large.into())
+    );
+}

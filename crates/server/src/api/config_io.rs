@@ -12,6 +12,7 @@ pub use shared::responses::{
     ScheduleTargetExportResponse as ScheduleTargetExport,
 };
 use shared::{
+    audit::AuditEvent,
     crypto::encrypt_passphrase,
     hooks::{HookCommand, MAX_HOOK_COMMAND_TIMEOUT_SECONDS},
     provider::HostProvider,
@@ -22,7 +23,10 @@ use shared::{
 
 mod text_limits;
 
-use super::auth::RequireAdmin;
+use super::{
+    audit_trail::{self, Actor, ClientIp},
+    auth::RequireAdmin,
+};
 use crate::{
     AppState,
     db::{self, IMPORTED_TOKEN_HASH, ScheduleParams},
@@ -329,7 +333,8 @@ async fn build_schedule_targets_export(
 /// Returns [`ApiError::BadRequest`] if the request is invalid.
 pub async fn import_config(
     State(state): State<AppState>,
-    _admin: RequireAdmin,
+    RequireAdmin(admin): RequireAdmin,
+    ip: ClientIp,
     ApiJson(payload): ApiJson<ConfigExport>,
 ) -> Result<Json<ImportResult>, ApiError> {
     if payload.version != EXPORT_VERSION {
@@ -348,15 +353,36 @@ pub async fn import_config(
         repos_updated: 0,
         warnings: Vec::new(),
     };
-
-    // Phase 1: Import repositories (before schedules, which reference them by name)
-    let repo_name_to_id_owned: HashMap<String, i64> = import_repos(
+    // Each phase commits as it goes, so an import that fails part way has
+    // still changed what it got to; it is recorded either way.
+    let imported = import_phases(&state, &payload, &mut result).await;
+    audit_trail::record(
         &state.pool,
-        &payload.repos,
-        &state.encryption_key,
-        &mut result,
+        Actor::new(&admin, ip),
+        None,
+        AuditEvent::ImportConfig {
+            hosts_created: result.hosts_created,
+            hosts_updated: result.hosts_updated,
+            schedules_created: result.schedules_created,
+            repos_created: result.repos_created,
+            repos_updated: result.repos_updated,
+        },
     )
-    .await?;
+    .await;
+    imported?;
+    Ok(Json(result))
+}
+
+/// Imports `payload`'s repositories, then its hosts, then its schedules,
+/// counting what changed in `result`.
+async fn import_phases(
+    state: &AppState,
+    payload: &ConfigExport,
+    result: &mut ImportResult,
+) -> Result<(), ApiError> {
+    // Phase 1: Import repositories (before schedules, which reference them by name)
+    let repo_name_to_id_owned: HashMap<String, i64> =
+        import_repos(&state.pool, &payload.repos, &state.encryption_key, result).await?;
 
     // Phase 2: Import hosts
     let existing_agents = db::list_agents(&state.pool, true).await?;
@@ -366,7 +392,7 @@ pub async fn import_config(
         .collect();
 
     for host in &payload.hosts {
-        import_host(&state.pool, host, &mut hostname_to_id, &mut result).await?;
+        import_host(&state.pool, host, &mut hostname_to_id, result).await?;
     }
 
     // Phase 3: Import schedules (repo_name_to_id now includes newly created repos)
@@ -381,12 +407,12 @@ pub async fn import_config(
             sched,
             &mut hostname_to_id,
             &repo_name_to_id,
-            &mut result,
+            result,
         )
         .await?;
     }
 
-    Ok(Json(result))
+    Ok(())
 }
 
 /// Import all repos from the export payload, creating or updating as needed.
@@ -1020,7 +1046,8 @@ async fn sync_repo_tags(
         let tag = get_or_create_tag(pool, name, "repo").await?;
         tag_ids.push(tag.id);
     }
-    db::set_repo_tags(pool, repo_id, &tag_ids).await
+    db::set_repo_tags(pool, repo_id, &tag_ids).await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1180,5 +1207,49 @@ mod tests {
         );
         assert!(targets.is_none());
         assert_eq!(warnings.len(), 2);
+    }
+
+    /// An import is recorded with what it changed, from the caller's address.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_import_is_audited_with_what_it_changed(pool: sqlx::PgPool) {
+        let state = crate::test_support::build_test_state(pool.clone(), b"audit-config-import");
+        let admin = crate::test_support::insert_auth_user(&pool, "importer").await;
+        let payload: ConfigExport = serde_json::from_value(serde_json::json!({
+            "version": EXPORT_VERSION,
+            "exported_at": Timestamp::now(),
+            "hosts": [{
+                "hostname": "imported-host",
+                "display_name": null,
+                "default_backup_paths": [],
+                "default_exclude_patterns": [],
+                "default_pre_backup_commands": [],
+                "default_post_backup_commands": [],
+                "hostname_patterns": [],
+            }],
+            "schedules": [],
+        }))
+        .unwrap();
+
+        let Json(_) = import_config(
+            State(state),
+            RequireAdmin(admin),
+            crate::test_support::TEST_CLIENT_IP,
+            ApiJson(payload),
+        )
+        .await
+        .unwrap();
+
+        let entry = crate::test_support::assert_audited(&pool, "import_config", None).await;
+        assert_eq!(
+            entry.event,
+            AuditEvent::ImportConfig {
+                hosts_created: 1,
+                hosts_updated: 0,
+                schedules_created: 0,
+                repos_created: 0,
+                repos_updated: 0,
+            }
+        );
     }
 }

@@ -104,7 +104,7 @@ use crate::{
     log_buffer::LogBuffer,
     notifications::NotificationService,
     pending::PendingRequests,
-    rate_limit::UserRateLimiter,
+    rate_limit::{IpFailureLimiter, UserRateLimiter},
     repo_op_tracker::RepoOpTracker,
     tunnel::TunnelManager,
     ws::{completion_bus::CompletionBus, registry::AgentRegistry, ui_broadcast::UiBroadcast},
@@ -285,6 +285,9 @@ pub struct AppState {
 
     /// Per-user rate limiter state.
     pub user_rate_limiter: UserRateLimiter,
+    /// Failed agent authentications per client address, on both agent
+    /// endpoints.
+    pub agent_auth_failures: IpFailureLimiter,
     /// Cached session idle timeout in minutes (default 480/8h).
     /// Read from `system_settings` on startup and refreshed when the admin updates it.
     pub session_idle_timeout_minutes: Arc<AtomicI64>,

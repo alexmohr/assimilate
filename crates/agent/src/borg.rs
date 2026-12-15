@@ -76,40 +76,39 @@ async fn probe_binary(binary: &Path, timeout: Duration) -> BorgStatus {
     )
     .await;
     let Ok(output) = output else {
-        return BorgStatus::Broken {
-            binary: binary_name,
-            reason: format!(
+        return BorgStatus::broken(
+            binary_name,
+            format!(
                 "`--version` did not answer within {} seconds",
                 timeout.as_secs()
             ),
-        };
+        );
     };
     match output {
         Ok(output) if output.status.success() => {
             let stdout = String::from_utf8_lossy(&output.stdout);
             BorgStatus::version_from_output(&stdout).map_or_else(
-                || BorgStatus::Broken {
-                    binary: binary_name,
-                    reason: format!("unexpected version output: {}", stdout.trim()),
+                || {
+                    BorgStatus::broken(
+                        binary_name,
+                        format!("unexpected version output: {}", stdout.trim()),
+                    )
                 },
-                |version| BorgStatus::Available { version },
+                BorgStatus::available,
             )
         }
-        Ok(output) => BorgStatus::Broken {
-            binary: binary_name,
-            reason: format!(
+        Ok(output) => BorgStatus::broken(
+            binary_name,
+            format!(
                 "`--version` exited with {}: {}",
                 output.status,
                 String::from_utf8_lossy(&output.stderr).trim()
             ),
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => BorgStatus::Missing {
-            binary: binary_name,
-        },
-        Err(error) => BorgStatus::Broken {
-            binary: binary_name,
-            reason: error.to_string(),
-        },
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            BorgStatus::missing(binary_name)
+        }
+        Err(error) => BorgStatus::broken(binary_name, error.to_string()),
     }
 }
 
@@ -459,6 +458,33 @@ mod tests {
             probe_binary(&nonsense, PROBE_TIMEOUT).await,
             BorgStatus::Broken { .. }
         ));
+    }
+
+    /// A broken borg that prints a whole traceback is reported with only
+    /// the start of it, so the agent's `Hello` stays small.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_borg_that_prints_a_huge_error_is_reported_cut_short() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = script(
+            dir.path(),
+            "head -c 1000000 /dev/zero | tr '\\0' x >&2; exit 1",
+        )
+        .await;
+
+        let status = probe_binary(&binary, PROBE_TIMEOUT).await;
+
+        assert!(
+            matches!(
+                &status,
+                BorgStatus::Broken { reason, .. }
+                    if reason.chars().count()
+                        == shared::protocol::MAX_HELLO_DETAIL_CHARS.saturating_add("...".len())
+                        && reason.starts_with("`--version` exited with")
+                        && reason.ends_with("xxx...")
+            ),
+            "{status:?}"
+        );
     }
 
     #[tokio::test]

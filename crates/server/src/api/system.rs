@@ -4,16 +4,14 @@
 use std::path::PathBuf;
 
 use axum::{Json, extract::State};
-use rand::{rand_core::UnwrapErr, rngs::SysRng};
 use serde::{Deserialize, Serialize};
 use shared::{
     protocol::{ServerToAgent, ServerToUi},
     responses::AgentChannelKeyResponse,
-    ssh::SshPublicKeysResponse,
+    ssh::{AppendOnlyRepoRef, SshKeyRegeneratedResponse, SshPublicKeysResponse},
     types::RepoId,
 };
 use sqlx::PgPool;
-use ssh_key::{Algorithm, LineEnding};
 
 use super::{
     deploy::{agent_binary_dir, query_available_agent_version},
@@ -112,7 +110,7 @@ pub fn agent_channel_key(
     tag = "System",
     operation_id = "regenerateSshKey",
     responses(
-        (status = 200, description = "New SSH public key", body = SshPublicKeysResponse),
+        (status = 200, description = "New SSH public key", body = SshKeyRegeneratedResponse),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden -- admin only"),
         (status = 500, description = "Key generation failed"),
@@ -120,83 +118,41 @@ pub fn agent_channel_key(
 )]
 /// Regenerate the server's repository SSH key pair, the one the agents borrow.
 ///
+/// The new key replaces the old one in the server's SSH agent too, so borg on
+/// the agents signs with it at once. The answer says whether that worked, and
+/// names the append-only repositories, whose hosts restrict only the old key
+/// until append-only is reapplied.
+///
 /// # Errors
 ///
-/// Returns [`ApiError::Internal`] if an internal error occurs.
+/// Returns [`ApiError::Internal`] if an internal error occurs. The old key is
+/// then left in place.
 pub async fn ssh_regenerate_key(
+    State(state): State<AppState>,
     _admin: RequireAdmin,
-) -> Result<Json<SshPublicKeysResponse>, ApiError> {
+) -> Result<Json<SshKeyRegeneratedResponse>, ApiError> {
     // Everything the response needs besides the new key is read before the
     // old key is touched: once it is replaced, the request must not fail.
     let admin_public_key = admin_public_key().await?;
-    let key_dir = ssh_key_dir();
+    let append_only_repos = db::append_only::list_append_only_repos(&state.pool)
+        .await?
+        .into_iter()
+        .map(|(id, name)| AppendOnlyRepoRef { id, name })
+        .collect();
 
-    tokio::fs::create_dir_all(&key_dir)
-        .await
-        .map_err(|e| ApiError::Internal(format!("failed to create key directory: {e}")))?;
-
-    let key_path = key_dir.join("id_ed25519");
-
-    if tokio::fs::try_exists(&key_path).await.unwrap_or(false) {
-        tokio::fs::remove_file(&key_path)
+    let agent_socket = shared::ssh::agent_socket(std::env::var("SSH_AUTH_SOCK").ok());
+    let (regenerated, ssh_agent) =
+        crate::ssh::backup_key::regenerate_and_reload(&ssh_key_dir(), agent_socket.as_deref())
             .await
-            .map_err(|e| ApiError::Internal(format!("failed to remove old private key: {e}")))?;
-    }
+            .map_err(|e| ApiError::Internal(format!("failed to regenerate the SSH key: {e}")))?;
+    let fingerprint = crate::ssh::keys::fingerprint(regenerated.public_key());
+    tracing::info!(%fingerprint, "SSH keypair regenerated");
 
-    let pub_path = key_dir.join("id_ed25519.pub");
-    if tokio::fs::try_exists(&pub_path).await.unwrap_or(false) {
-        tokio::fs::remove_file(&pub_path)
-            .await
-            .map_err(|e| ApiError::Internal(format!("failed to remove old public key: {e}")))?;
-    }
-
-    let key_path_clone = key_path.clone();
-    let pub_path_clone = pub_path.clone();
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "runs inside spawn_blocking alongside CPU-bound key generation, off the async \
-                  executor"
-    )]
-    let public_key = tokio::task::spawn_blocking(move || -> Result<String, ApiError> {
-        let private_key =
-            ssh_key::PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
-                .map_err(|e| ApiError::Internal(format!("failed to generate key: {e}")))?;
-
-        let private_pem = private_key
-            .to_openssh(LineEnding::LF)
-            .map_err(|e| ApiError::Internal(format!("failed to encode private key: {e}")))?;
-
-        std::fs::write(&key_path_clone, private_pem.as_bytes())
-            .map_err(|e| ApiError::Internal(format!("failed to write private key: {e}")))?;
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&key_path_clone, std::fs::Permissions::from_mode(0o600))
-                .map_err(|e| {
-                    ApiError::Internal(format!("failed to set private key permissions: {e}"))
-                })?;
-        }
-
-        let public_key = private_key.public_key();
-        let pub_str = public_key
-            .to_openssh()
-            .map_err(|e| ApiError::Internal(format!("failed to encode public key: {e}")))?;
-
-        let pub_with_comment = format!("{pub_str} assimilate-server");
-        std::fs::write(&pub_path_clone, format!("{pub_with_comment}\n"))
-            .map_err(|e| ApiError::Internal(format!("failed to write public key: {e}")))?;
-
-        Ok(pub_with_comment)
-    })
-    .await
-    .map_err(|e| ApiError::Internal(format!("key generation task failed: {e}")))??;
-
-    tracing::info!("SSH keypair regenerated");
-
-    Ok(Json(SshPublicKeysResponse {
-        public_key,
+    Ok(Json(SshKeyRegeneratedResponse {
+        public_key: regenerated.authorized_line().to_owned(),
         admin_public_key,
+        ssh_agent,
+        append_only_repos,
     }))
 }
 

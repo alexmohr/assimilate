@@ -32,7 +32,11 @@ use tokio::{
 };
 use tokio_util::io::{ReaderStream, SyncIoBridge};
 
-use super::{auth::AuthUser, permissions::check_repo_permission};
+use super::{
+    audit_trail::{self, Actor, AuditTarget, ClientIp},
+    auth::AuthUser,
+    permissions::check_repo_permission,
+};
 use crate::{AppState, borg::Borg, db, error::ApiError};
 
 /// Number of seconds to wait for a lock before timing out.
@@ -925,11 +929,12 @@ pub async fn archive_info(
 pub async fn delete_archive(
     State(state): State<AppState>,
     auth: AuthUser,
+    ip: ClientIp,
     AxumPath((repo_id, archive_name)): AxumPath<(i64, String)>,
 ) -> Result<(StatusCode, Json<SharedDeleteArchiveResponse>), ApiError> {
     check_repo_permission(&state.pool, &auth, repo_id, |p| p.can_delete).await?;
     if db::append_only::is_repo_append_only(&state.pool, repo_id).await? {
-        return queue_archive_deletion(&state, &auth, repo_id, archive_name).await;
+        return queue_archive_deletion(&state, Actor::new(&auth, ip), repo_id, archive_name).await;
     }
     // Resolve credentials up front so authorisation/borg-config errors surface
     // synchronously; the slow `borg delete` itself runs in the background so the
@@ -976,8 +981,8 @@ pub async fn delete_archive(
         archive_name.clone(),
         borg_repo,
         env,
-        auth.user_id,
-        auth.username,
+        auth,
+        ip,
     );
     background_task_tracker.spawn_tracked(deletion);
 
@@ -995,7 +1000,7 @@ pub async fn delete_archive(
 /// waits for the next maintenance run, which has the key that can.
 async fn queue_archive_deletion(
     state: &AppState,
-    auth: &AuthUser,
+    actor: Actor<'_>,
     repo_id: i64,
     archive_name: String,
 ) -> Result<(StatusCode, Json<SharedDeleteArchiveResponse>), ApiError> {
@@ -1016,16 +1021,9 @@ async fn queue_archive_deletion(
                 .to_owned(),
         ));
     }
-    db::append_only::queue_deletion(&state.pool, repo_id, &archive_name, &auth.username).await?;
+    db::append_only::queue_deletion(&state.pool, repo_id, &archive_name, actor.username).await?;
 
-    audit_archive_deletion(
-        &state.pool,
-        auth.user_id,
-        &auth.username,
-        &archive_name,
-        repo_id,
-    )
-    .await;
+    audit_archive_deletion(&state.pool, actor, &archive_name, repo_id).await;
     state
         .ui_broadcast
         .send(shared::protocol::ServerToUi::DataChanged);
@@ -1046,8 +1044,7 @@ async fn queue_if_now_append_only(
     state: &AppState,
     repo_id: i64,
     archive_name: &str,
-    user_id: i64,
-    username: &str,
+    actor: Actor<'_>,
 ) -> bool {
     let Ok(_login) = super::append_only::lock_repo_login(state, repo_id).await else {
         return false;
@@ -1059,12 +1056,12 @@ async fn queue_if_now_append_only(
         return false;
     }
     if let Err(e) =
-        db::append_only::queue_deletion(&state.pool, repo_id, archive_name, username).await
+        db::append_only::queue_deletion(&state.pool, repo_id, archive_name, actor.username).await
     {
         tracing::warn!(repo_id, error = %e, "could not queue a deletion for an append-only repository");
         return false;
     }
-    audit_archive_deletion(&state.pool, user_id, username, archive_name, repo_id).await;
+    audit_archive_deletion(&state.pool, actor, archive_name, repo_id).await;
     true
 }
 
@@ -1074,9 +1071,11 @@ async fn run_archive_deletion(
     archive_name: String,
     borg_repo: String,
     env: HashMap<String, String>,
-    user_id: i64,
-    username: String,
+    requester: AuthUser,
+    ip: ClientIp,
 ) {
+    let actor = Actor::new(&requester, ip);
+    let username = &requester.username;
     // Serialise with every other borg operation on this repository. While we
     // wait here the deletion stays counted as queued in the op tracker.
     let _repo_guard = state.repo_lock.acquire(repo_id).await;
@@ -1099,8 +1098,7 @@ async fn run_archive_deletion(
     // Append-only may have been turned on while this waited for the lock: the
     // agents' key can no longer delete, so ask for it at the next maintenance
     // run instead of failing.
-    let rerouted =
-        queue_if_now_append_only(&state, repo_id, &archive_name, user_id, &username).await;
+    let rerouted = queue_if_now_append_only(&state, repo_id, &archive_name, actor).await;
     let deleted =
         !rerouted && execute_borg_delete(&state, repo_id, &borg_repo, &archive_name, &env).await;
 
@@ -1118,7 +1116,7 @@ async fn run_archive_deletion(
         return;
     }
 
-    finalize_archive_deletion(&state, repo_id, &archive_name, user_id, &username).await;
+    finalize_archive_deletion(&state, repo_id, &archive_name, actor).await;
 
     // Compacting reclaims the space this deletion just freed. Still holding
     // `_repo_guard` here means nothing else can start on this repo between
@@ -1211,28 +1209,19 @@ async fn execute_borg_delete(
 /// log. A failure is logged, not returned: the deletion itself has happened.
 async fn audit_archive_deletion(
     pool: &sqlx::PgPool,
-    user_id: i64,
-    username: &str,
+    actor: Actor<'_>,
     archive_name: &str,
     repo_id: i64,
 ) {
-    if let Err(e) = db::audit::insert_audit_entry(
+    audit_trail::record(
         pool,
-        &db::audit::NewAuditEntry {
-            user_id: Some(user_id),
-            username,
-            event: AuditEvent::DeleteArchive {
-                archive: archive_name.to_owned(),
-            },
-            target_type: Some("archive"),
-            target_id: Some(repo_id),
-            ip_address: None,
+        actor,
+        Some(AuditTarget::Repo(repo_id)),
+        AuditEvent::DeleteArchive {
+            archive: archive_name.to_owned(),
         },
     )
-    .await
-    {
-        tracing::warn!("failed to write audit log: {e}");
-    }
+    .await;
 }
 
 /// Deletes the local archive records, writes an audit log entry, and (once
@@ -1243,16 +1232,20 @@ async fn finalize_archive_deletion(
     state: &AppState,
     repo_id: i64,
     archive_name: &str,
-    user_id: i64,
-    username: &str,
+    actor: Actor<'_>,
 ) {
     if let Err(e) =
         db::delete_archive_records_by_names(&state.pool, repo_id, &[archive_name.to_owned()]).await
     {
-        tracing::error!(repo_id, archive = %archive_name, error = %e, "failed to delete archive record");
+        tracing::error!(
+            repo_id,
+            archive = %archive_name,
+            error = %e,
+            "failed to delete archive record"
+        );
     }
 
-    audit_archive_deletion(&state.pool, user_id, username, archive_name, repo_id).await;
+    audit_archive_deletion(&state.pool, actor, archive_name, repo_id).await;
 
     if state.repo_op_tracker.queued_count(repo_id).await == 0 {
         if let Err(e) = crate::api::repos::sync_existing_archives(
@@ -1734,6 +1727,7 @@ pub async fn get_archive_index_status(
 pub async fn extract_file(
     State(state): State<AppState>,
     auth: AuthUser,
+    ip: ClientIp,
     AxumPath((repo_id, archive_name)): AxumPath<(i64, String)>,
     Query(query): Query<ExtractQuery>,
 ) -> Result<Response, ApiError> {
@@ -1744,15 +1738,27 @@ pub async fn extract_file(
 
     let repo_archive = format!("{borg_repo}::{archive_name}");
 
-    let body = stream_extract(
+    let extract = stream_extract(
         &Borg::new().with_registry(state.task_registry.clone()),
         &repo_archive,
         &query.path,
         &env,
         &state.task_registry,
-    )?
-    .into_body()
-    .await?;
+    )?;
+    // Recorded before waiting on borg, as a download is: the file is the
+    // same data a download of its path returns.
+    audit_trail::record(
+        &state.pool,
+        Actor::new(&auth, ip),
+        Some(AuditTarget::Repo(repo_id)),
+        AuditEvent::DownloadFiles {
+            archive: archive_name,
+            paths: vec![query.path.clone()],
+            path_count: Some(1),
+        },
+    )
+    .await;
+    let body = extract.into_body().await?;
 
     let basename = Path::new(&query.path)
         .file_name()
@@ -1777,6 +1783,13 @@ mod tests {
     use shared::provider::HostProvider;
 
     use super::*;
+
+    /// The requester of the deletions these tests run.
+    const ADMIN: Actor<'static> = Actor {
+        user_id: 1,
+        username: "admin",
+        ip: None,
+    };
 
     async fn repo_on(
         pool: &sqlx::PgPool,
@@ -1852,7 +1865,7 @@ mod tests {
             crate::test_support::build_test_state(pool.clone(), b"archives-test-key-material");
 
         // Not append-only yet: the deletion is left for borg to carry out.
-        assert!(!queue_if_now_append_only(&state, repo.id, "a-1", 1, "admin").await);
+        assert!(!queue_if_now_append_only(&state, repo.id, "a-1", ADMIN).await);
         assert_eq!(
             db::append_only::list_pending_deletions(&pool, repo.id)
                 .await
@@ -1865,7 +1878,7 @@ mod tests {
         db::append_only::upsert_login(&pool, repo.repo_host_id, "late-user")
             .await
             .unwrap();
-        assert!(queue_if_now_append_only(&state, repo.id, "a-1", 1, "admin").await);
+        assert!(queue_if_now_append_only(&state, repo.id, "a-1", ADMIN).await);
         let queued = db::append_only::list_pending_deletions(&pool, repo.id)
             .await
             .unwrap();
@@ -1878,10 +1891,9 @@ mod tests {
         // A repository that is gone, or a name the database refuses, leaves the
         // deletion to borg instead of queueing it.
         assert!(
-            !queue_if_now_append_only(&state, repo.id.saturating_add(10_000), "a-3", 1, "admin")
-                .await
+            !queue_if_now_append_only(&state, repo.id.saturating_add(10_000), "a-3", ADMIN).await
         );
-        assert!(!queue_if_now_append_only(&state, repo.id, "bad\0name", 1, "admin").await);
+        assert!(!queue_if_now_append_only(&state, repo.id, "bad\0name", ADMIN).await);
         let after: Vec<String> = db::append_only::list_pending_deletions(&pool, repo.id)
             .await
             .unwrap()
@@ -1897,8 +1909,12 @@ mod tests {
             "a-2".to_owned(),
             "ssh://unused".to_owned(),
             HashMap::new(),
-            1,
-            "admin".to_owned(),
+            AuthUser {
+                user_id: 1,
+                username: "admin".to_owned(),
+                session_id: None,
+            },
+            ClientIp::default(),
         )
         .await;
         let names: Vec<String> = db::append_only::list_pending_deletions(&pool, repo.id)
@@ -1919,7 +1935,7 @@ mod tests {
 
         // The deletion has happened on the host; none of the bookkeeping
         // after it may stop the rest, or panic.
-        finalize_archive_deletion(&state, 1, "a-1", 1, "admin").await;
+        finalize_archive_deletion(&state, 1, "a-1", ADMIN).await;
     }
 
     #[test]
@@ -2073,7 +2089,10 @@ mod tests {
         .await;
 
         assert!(
-            matches!(result, Err(ApiError::NotFound(ref message)) if message.contains("does not exist")),
+            matches!(
+                result,
+                Err(ApiError::NotFound(ref message)) if message.contains("does not exist")
+            ),
             "{result:?}"
         );
     }
@@ -2665,5 +2684,71 @@ mod tests {
         ] {
             assert_eq!(content_type_for_extension(filename), expected);
         }
+    }
+
+    /// A file streamed from an archive is the same data a download of its
+    /// path gives, so it is recorded as one, before borg is waited on.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn extracting_a_file_is_audited_as_a_download(pool: sqlx::PgPool) {
+        let state = crate::test_support::build_test_state(pool.clone(), b"audit-extract-file");
+        let (user, repo_id) = crate::test_support::insert_extractor(&state, "extractor").await;
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let (_borg_dir, _guard) = crate::test_support::install_fake_borg(
+            "#!/bin/sh\necho 'Archive repo::nightly does not exist' >&2\nexit 2\n",
+        )
+        .await;
+
+        let result = extract_file(
+            State(state),
+            user,
+            crate::test_support::TEST_CLIENT_IP,
+            AxumPath((repo_id, "nightly".to_owned())),
+            Query(ExtractQuery {
+                path: "etc/hosts".to_owned(),
+            }),
+        )
+        .await;
+
+        assert!(matches!(result, Err(ApiError::NotFound(_))));
+        let entry = crate::test_support::assert_audited(
+            &pool,
+            "download_files",
+            Some(AuditTarget::Repo(repo_id)),
+        )
+        .await;
+        assert_eq!(
+            entry.event,
+            AuditEvent::DownloadFiles {
+                archive: "nightly".to_owned(),
+                paths: vec!["etc/hosts".to_owned()],
+                path_count: Some(1),
+            }
+        );
+    }
+
+    /// A borg that cannot be started streams nothing, so nothing was
+    /// downloaded and nothing is recorded.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_file_borg_cannot_start_to_extract_is_not_audited(pool: sqlx::PgPool) {
+        let state = crate::test_support::build_test_state(pool.clone(), b"audit-extract-no-borg");
+        let (user, repo_id) = crate::test_support::insert_extractor(&state, "extractor").await;
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let _guard = crate::borg::override_binary_for_tests("/nonexistent/borg".into());
+
+        let result = extract_file(
+            State(state),
+            user,
+            crate::test_support::TEST_CLIENT_IP,
+            AxumPath((repo_id, "nightly".to_owned())),
+            Query(ExtractQuery {
+                path: "etc/hosts".to_owned(),
+            }),
+        )
+        .await;
+
+        assert!(matches!(result, Err(ApiError::Internal(_))));
+        assert_eq!(crate::test_support::audit_events(&pool).await, Vec::new());
     }
 }

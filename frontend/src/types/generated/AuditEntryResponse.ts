@@ -74,6 +74,20 @@ export type AuditEntryResponse =
       };
     }
     | {
+      "action": "export_archive";
+      "details": {
+        /**
+         * The exported archive.
+         */
+        archive: string;
+        /**
+         * The directory inside the archive the export was limited to; absent
+         * for the whole archive.
+         */
+        path: string | null;
+      };
+    }
+    | {
       "action": "read_live_file";
       "details": {
         /**
@@ -146,6 +160,189 @@ export type AuditEntryResponse =
     | { "action": "key_import"; "details": Record<symbol, never> }
     | { "action": "key_change_passphrase"; "details": Record<symbol, never> }
     | { "action": "set_repo_passphrase"; "details": Record<symbol, never> }
+    | { "action": "reveal_repo_passphrase"; "details": Record<symbol, never> }
+    | {
+      "action": "create_repo";
+      "details": {
+        /**
+         * The repository's name.
+         */
+        name: string;
+        /**
+         * The host it lives on.
+         */
+        ssh_host: string;
+        /**
+         * Its path on that host.
+         */
+        repo_path: string;
+      };
+    }
+    | {
+      "action": "init_repo";
+      "details": {
+        /**
+         * The repository's name.
+         */
+        name: string;
+        /**
+         * The host it lives on.
+         */
+        ssh_host: string;
+        /**
+         * Its path on that host.
+         */
+        repo_path: string;
+        /**
+         * The encryption mode it was initialised with.
+         */
+        encryption: BorgEncryption;
+      };
+    }
+    | {
+      "action": "update_repo";
+      "details": {
+        /**
+         * The repository's name now.
+         */
+        name: string;
+        /**
+         * The host it lives on now.
+         */
+        ssh_host: string;
+        /**
+         * Its path on that host now.
+         */
+        repo_path: string;
+      };
+    }
+    | {
+      "action": "delete_repo";
+      "details": {
+        /**
+         * The removed repository's name.
+         */
+        name: string;
+      };
+    }
+    | {
+      "action": "destroy_repo";
+      "details": {
+        /**
+         * The destroyed repository's name.
+         */
+        name: string;
+        /**
+         * The host it lived on.
+         */
+        ssh_host: string;
+        /**
+         * The path that was deleted on that host.
+         */
+        repo_path: string;
+      };
+    }
+    | { "action": "break_lock"; "details": Record<symbol, never> }
+    | { "action": "reset_import"; "details": Record<symbol, never> }
+    | {
+      "action": "import_config";
+      "details": {
+        /**
+         * Hosts it created.
+         */
+        hosts_created: number;
+        /**
+         * Hosts it updated.
+         */
+        hosts_updated: number;
+        /**
+         * Schedules it created.
+         */
+        schedules_created: number;
+        /**
+         * Repositories it created.
+         */
+        repos_created: number;
+        /**
+         * Repositories it updated.
+         */
+        repos_updated: number;
+      };
+    }
+    | {
+      "action": "create_tag";
+      "details": {
+        /**
+         * The tag's name.
+         */
+        name: string;
+        /**
+         * What it tags: repositories or hosts.
+         */
+        scope: string;
+      };
+    }
+    | {
+      "action": "delete_tag";
+      "details": {
+        /**
+         * The deleted tag's name.
+         */
+        name: string;
+      };
+    }
+    | {
+      "action": "set_repo_tags";
+      "details": {
+        /**
+         * The names of the tags it has now.
+         */
+        tags: Array<string>;
+      };
+    }
+    | {
+      "action": "set_agent_tags";
+      "details": {
+        /**
+         * The host's hostname.
+         */
+        hostname: string;
+        /**
+         * The host's domain, if it has one.
+         */
+        domain: string | null;
+        /**
+         * The names of the tags it has now.
+         */
+        tags: Array<string>;
+      };
+    }
+    | {
+      "action": "add_archive_tag";
+      "details": {
+        /**
+         * The tagged archive.
+         */
+        archive: string;
+        /**
+         * The tag.
+         */
+        tag: string;
+      };
+    }
+    | {
+      "action": "remove_archive_tag";
+      "details": {
+        /**
+         * The archive.
+         */
+        archive: string;
+        /**
+         * The removed tag.
+         */
+        tag: string;
+      };
+    }
     | {
       "action": "migrate_encryption";
       "details": {

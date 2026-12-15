@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "ALTER TABLE repo_maintenance ADD CONSTRAINT reject_new_schedules CHECK (false) NOT VALID",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "e50f47bc553bb643ba3e37d1f164a1c9a390ecd2fa7ce02cb9ce481146a833ed"
+}

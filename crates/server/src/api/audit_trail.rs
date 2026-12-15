@@ -16,7 +16,7 @@ use sqlx::PgPool;
 use super::auth::AuthUser;
 use crate::{
     AppState,
-    db::audit::{NewAuditEntry, insert_audit_entry},
+    db::audit::{AuditError, NewAuditEntry, insert_audit_entry},
 };
 
 /// The caller's IP address, resolved through the trusted-proxy configuration.
@@ -67,6 +67,8 @@ pub enum AuditTarget {
     NotificationChannel(i64),
     /// A notification rule, by ID.
     NotificationRule(i64),
+    /// A tag, by ID.
+    Tag(i64),
 }
 
 impl AuditTarget {
@@ -83,6 +85,7 @@ impl AuditTarget {
             Self::EnrollmentToken(_) => "enrollment_token",
             Self::NotificationChannel(_) => "notification_channel",
             Self::NotificationRule(_) => "notification_rule",
+            Self::Tag(_) => "tag",
         }
     }
 
@@ -98,7 +101,8 @@ impl AuditTarget {
             | Self::Agent(id)
             | Self::EnrollmentToken(id)
             | Self::NotificationChannel(id)
-            | Self::NotificationRule(id) => id,
+            | Self::NotificationRule(id)
+            | Self::Tag(id) => id,
         }
     }
 }
@@ -136,6 +140,24 @@ pub async fn record(
     target: Option<AuditTarget>,
     event: AuditEvent,
 ) {
+    if let Err(e) = try_record(pool, actor, target, event).await {
+        tracing::warn!(user_id = actor.user_id, error = %e, "failed to write audit log entry");
+    }
+}
+
+/// Records `event`, performed by `actor` on `target`, for an action that must
+/// not happen unrecorded: the caller records it first and gives up if this
+/// fails.
+///
+/// # Errors
+///
+/// Returns an error if the entry cannot be written.
+pub async fn try_record(
+    pool: &PgPool,
+    actor: Actor<'_>,
+    target: Option<AuditTarget>,
+    event: AuditEvent,
+) -> Result<(), AuditError> {
     let ip = actor.ip.map(|ip| ip.to_string());
     let entry = NewAuditEntry {
         user_id: Some(actor.user_id),
@@ -145,9 +167,7 @@ pub async fn record(
         target_id: target.map(AuditTarget::id),
         ip_address: ip.as_deref(),
     };
-    if let Err(e) = insert_audit_entry(pool, &entry).await {
-        tracing::warn!(user_id = actor.user_id, error = %e, "failed to write audit log entry");
-    }
+    insert_audit_entry(pool, &entry).await
 }
 
 /// Records `event` for an action no signed-in user took, such as a host
@@ -180,6 +200,12 @@ mod tests {
         );
         assert_eq!(AuditTarget::NotificationRule(9).id(), 9);
         assert_eq!(AuditTarget::Repo(11).id(), 11);
+    }
+
+    #[test]
+    fn a_tag_is_stored_as_a_tag_target() {
+        assert_eq!(AuditTarget::Tag(5).kind(), "tag");
+        assert_eq!(AuditTarget::Tag(5).id(), 5);
     }
 
     #[ignore = "requires DATABASE_URL"]

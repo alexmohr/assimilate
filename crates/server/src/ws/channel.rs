@@ -12,6 +12,8 @@ use shared::agent_channel::{
     ws::{DecryptedStream, EncryptedSink, Frame, WsChannelError, WsCodec, accept_any},
 };
 
+use crate::ws::pre_auth::PRE_AUTH_MESSAGE_LIMIT;
+
 /// How long an agent has to send its handshake after the upgrade.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -50,7 +52,8 @@ impl WsCodec for AxumCodec {
 /// An established channel's two halves.
 pub type Encrypted<Si, St> = (EncryptedSink<AxumCodec, Si>, DecryptedStream<AxumCodec, St>);
 
-/// Runs the handshake on a fresh agent connection and wraps its halves.
+/// Runs the handshake on a fresh agent connection and wraps its halves, its
+/// first message held to [`PRE_AUTH_MESSAGE_LIMIT`].
 /// Returns `None`, after closing the connection where the agent can still
 /// hear it, if the agent does not complete a handshake for one of `keys` in
 /// time; `peer` names the connection in the log.
@@ -79,10 +82,11 @@ where
                      it the current BORG_SERVER_KEY"
                 );
             }
-            Some((
-                EncryptedSink::new(sink, sealer),
-                DecryptedStream::new(stream, opener),
-            ))
+            let mut stream = DecryptedStream::new(stream, opener);
+            // The first message is the one the agent authenticates with, and
+            // nothing else is read before that succeeds.
+            stream.limit_next_message(PRE_AUTH_MESSAGE_LIMIT);
+            Some((EncryptedSink::new(sink, sealer), stream))
         }
         Ok(Err(WsChannelError::Unencrypted)) => {
             tracing::warn!(

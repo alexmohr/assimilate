@@ -63,59 +63,82 @@ pub async fn insert_tag(
 /// Returns an error if:
 /// - [`ApiError::Database`]: the database query fails
 /// - [`ApiError::NotFound`]: the requested resource does not exist
-pub async fn delete_tag(pool: &PgPool, id: i64) -> Result<(), ApiError> {
-    let result = sqlx::query!("DELETE FROM tags WHERE id = $1", id)
-        .execute(pool)
+///
+/// Returns the deleted tag's name.
+pub async fn delete_tag(pool: &PgPool, id: i64) -> Result<String, ApiError> {
+    sqlx::query_scalar!("DELETE FROM tags WHERE id = $1 RETURNING name", id)
+        .fetch_optional(pool)
         .await
-        .map_err(ApiError::Database)?;
-    if result.rows_affected() == 0 {
-        return Err(ApiError::NotFound(format!("tag {id} not found")));
-    }
-    Ok(())
+        .map_err(ApiError::Database)?
+        .ok_or_else(|| ApiError::NotFound(format!("tag {id} not found")))
 }
 
+/// Replaces the repository's tags with `tag_ids` in one transaction, and
+/// returns the tags this call assigned, by name.
+///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
-pub async fn set_repo_tags(pool: &PgPool, repo_id: i64, tag_ids: &[i64]) -> Result<(), ApiError> {
+pub async fn set_repo_tags(
+    pool: &PgPool,
+    repo_id: i64,
+    tag_ids: &[i64],
+) -> Result<Vec<TagRow>, ApiError> {
+    let mut tx = pool.begin().await.map_err(ApiError::Database)?;
     sqlx::query!("DELETE FROM repo_tags WHERE repo_id = $1", repo_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(ApiError::Database)?;
-
-    for tag_id in tag_ids {
-        sqlx::query!(
-            "INSERT INTO repo_tags (repo_id, tag_id) VALUES ($1, $2)",
-            repo_id,
-            tag_id
-        )
-        .execute(pool)
-        .await
-        .map_err(ApiError::Database)?;
-    }
-    Ok(())
+    let tags = sqlx::query_as!(
+        TagRow,
+        r#"WITH assigned AS (
+             INSERT INTO repo_tags (repo_id, tag_id) SELECT $1, UNNEST($2::BIGINT[])
+             RETURNING tag_id
+           )
+           SELECT t.id AS "id!", t.name AS "name!", t.color AS "color!", t.scope AS "scope!"
+           FROM tags t JOIN assigned a ON a.tag_id = t.id ORDER BY t.name"#,
+        repo_id,
+        tag_ids,
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
+    tx.commit().await.map_err(ApiError::Database)?;
+    Ok(tags)
 }
 
+/// Replaces the agent's tags with `tag_ids` in one transaction, and returns
+/// the tags this call assigned, by name.
+///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
-pub async fn set_agent_tags(pool: &PgPool, agent_id: i64, tag_ids: &[i64]) -> Result<(), ApiError> {
+pub async fn set_agent_tags(
+    pool: &PgPool,
+    agent_id: i64,
+    tag_ids: &[i64],
+) -> Result<Vec<TagRow>, ApiError> {
+    let mut tx = pool.begin().await.map_err(ApiError::Database)?;
     sqlx::query!("DELETE FROM agent_tags WHERE agent_id = $1", agent_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(ApiError::Database)?;
-
-    for tag_id in tag_ids {
-        sqlx::query!(
-            "INSERT INTO agent_tags (agent_id, tag_id) VALUES ($1, $2)",
-            agent_id,
-            tag_id
-        )
-        .execute(pool)
-        .await
-        .map_err(ApiError::Database)?;
-    }
-    Ok(())
+    let tags = sqlx::query_as!(
+        TagRow,
+        r#"WITH assigned AS (
+             INSERT INTO agent_tags (agent_id, tag_id) SELECT $1, UNNEST($2::BIGINT[])
+             RETURNING tag_id
+           )
+           SELECT t.id AS "id!", t.name AS "name!", t.color AS "color!", t.scope AS "scope!"
+           FROM tags t JOIN assigned a ON a.tag_id = t.id ORDER BY t.name"#,
+        agent_id,
+        tag_ids,
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
+    tx.commit().await.map_err(ApiError::Database)?;
+    Ok(tags)
 }
 
 /// A tag associated with a repository (joined from `repo_tags` + `tags`).

@@ -3,7 +3,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
-import { dismissModal, openModals, renderWithPlugins } from '../test-utils'
+import { dismissModal, openModal, openModals, renderWithPlugins } from '../test-utils'
 import SystemView from './SystemView.vue'
 import TimezoneSelect from '../components/TimezoneSelect.vue'
 
@@ -752,6 +752,32 @@ describe('SystemView', () => {
     expect(mockPost).toHaveBeenCalledWith('/system/ssh-regenerate-key')
     expect(wrapper.text()).toContain('ssh-ed25519 AAAA-new')
     expect(document.body.textContent).not.toContain('Regenerate SSH Key')
+  })
+
+  it('shows what the regeneration left to do under the new key', async () => {
+    setupSuccessMocks()
+    mockPost.mockResolvedValue({
+      data: {
+        public_key: 'ssh-ed25519 AAAA-new',
+        admin_public_key: 'ssh-ed25519 BBBB',
+        ssh_agent: { status: 'failed', message: 'the SSH agent did not take the new key' },
+        append_only_repos: [{ id: 3, name: 'offsite' }],
+      },
+    })
+    const wrapper = await mountAll()
+    const repositoryKey = wrapper.find('[data-testid="ssh-key-repository"]')
+
+    await repositoryKey.get('.pane-head button').trigger('click')
+    await flushPromises()
+    await openModal(wrapper).get('.btn-danger').trigger('click')
+    await flushPromises()
+
+    expect(repositoryKey.find('[data-testid="ssh-agent-reload-failed"]').text()).toContain(
+      'the SSH agent did not take the new key',
+    )
+    expect(repositoryKey.find('[data-testid="ssh-key-append-only-repos"]').text()).toContain(
+      'offsite',
+    )
   })
 
   it('exports the config as a downloadable JSON file', async () => {

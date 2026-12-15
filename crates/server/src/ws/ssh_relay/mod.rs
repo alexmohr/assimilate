@@ -879,7 +879,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let (listener, path) = fake_agent(&dir);
 
-        let (frames, logs) = crate::test_support::formatted_logs_while(async {
+        let (frames, logs) = crate::test_support::formatted_logs_while(Box::pin(async {
             let (ws, _state) = open(pool, "forged%0Ahost", Some(path)).await;
             tokio::time::timeout(
                 Duration::from_secs(10),
@@ -888,7 +888,7 @@ mod tests {
             )
             .await
             .expect("the relay ends")
-        })
+        }))
         .await;
 
         assert!(frames.iter().any(WsMessage::is_close));

@@ -176,4 +176,26 @@ mod tests {
             }
         );
     }
+
+    /// A borg that cannot be started exports nothing, so nothing is recorded.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_export_borg_cannot_start_is_not_audited(pool: sqlx::PgPool) {
+        let state = crate::test_support::build_test_state(pool.clone(), b"audit-export-no-borg");
+        let (user, repo_id) = crate::test_support::insert_extractor(&state, "exporter").await;
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let _guard = crate::borg::override_binary_for_tests("/nonexistent/borg".into());
+
+        let result = export_archive(
+            State(state),
+            user,
+            crate::test_support::TEST_CLIENT_IP,
+            AxumPath((repo_id, "nightly".to_owned())),
+            Query(ExportQuery { path: None }),
+        )
+        .await;
+
+        assert!(matches!(result, Err(ApiError::Internal(_))));
+        assert_eq!(crate::test_support::audit_events(&pool).await, Vec::new());
+    }
 }

@@ -69,6 +69,8 @@ Some role permissions reach past any list of repositories: **Delete Repo** (the 
 !!! warning
     **Delete Repo** makes a token an admin: it reaches every admin endpoint, including user and role management. Give it to a token only when the integration really needs to administer the server.
 
+Even with **Delete Repo**, a token touches a repository's archives, schedules and files only through the repository permissions it holds: an admin's token with only **View** may read every repository but not back up, extract or delete. Only a token that holds all five repository permissions besides **Delete Repo** also sees what only an admin sees past repository grants, such as hidden agents and the server's own events.
+
 A restricted token cannot manage its owner's account: it cannot create, list or delete API tokens, change the password, set up or turn off two-factor authentication, or list and revoke sessions. Each of those answers `403`, so a leaked restricted token can never mint itself a broader one. The token list marks restricted tokens with a **Restricted** badge and says what each holds.
 
 Every token can be given an expiry, restricted ones included; see [Profile](profile.md#creating-a-token). The [audit log](audit-log.md) records the permissions a restricted token was created with.

@@ -186,18 +186,20 @@ pub async fn check_repo_permission(
     repo_id: i64,
     check: impl Fn(&db::RepoPermissionRow) -> bool,
 ) -> Result<(), ApiError> {
-    let effective = crate::api::principal::effective_permissions(pool, auth.principal()).await?;
-    if effective.can_delete_repo {
+    let principal = auth.principal();
+    let effective = crate::api::principal::effective_permissions(pool, principal).await?;
+    if crate::api::principal::administers_repos(principal, &effective) {
         return Ok(());
     }
 
-    let perm =
-        crate::api::principal::effective_repo_permission(pool, auth.principal(), repo_id).await?;
+    // A restricted token's role permissions that open every repository are
+    // folded into this grant, as far as its own repository permissions go.
+    let perm = crate::api::principal::effective_repo_permission(pool, principal, repo_id).await?;
     if perm.is_some_and(|p| check(&p)) {
         return Ok(());
     }
 
-    if effective.can_view_all_repos {
+    if crate::api::principal::views_all_repos(principal, &effective) {
         let view_only = db::RepoPermissionRow {
             user_id: auth.user_id,
             repo_id,

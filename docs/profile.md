@@ -48,7 +48,7 @@ A restricted token holds only the permissions you pick, and never more than you 
 
 - **Repository permissions**: **View**, **Backup**, **Schedules**, **Extract** and **Delete archives**, on every repository you can reach.
 - **Only on some repositories**: limits the token to the repositories you tick. It then reaches those and nothing else.
-- **Role permissions**: only the ones your roles grant are offered. **Delete repo (admin)** makes the token an admin. With **Only on some repositories** on, it and the other permissions that reach every repository or agent (**View all repos**, **View all agents**, **Upgrade agent**) cannot be picked.
+- **Role permissions**: only the ones your roles grant are offered. **Delete repo (admin)** makes the token an admin, and needs every repository permission ticked too. With **Only on some repositories** on, it and the other permissions that reach every repository or agent (**View all repos**, **View all agents**, **Upgrade agent**) cannot be picked.
 
 **Create** waits until at least one permission, and with **Only on some repositories** at least one repository, is picked. A restricted token can never manage your account: it cannot create or delete tokens, change your password, or touch two-factor authentication or your sessions. See [Security](security.md#restricted-tokens) for exactly what it may do.
 

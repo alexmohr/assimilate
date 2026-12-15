@@ -101,8 +101,10 @@ export function draftToPermissions(draft: TokenPermissionDraft): ApiTokenPermiss
 
 /**
  * Why a draft cannot be submitted yet, or null when it can: a restricted
- * token needs at least one permission, and a limited one at least one
- * repository.
+ * token needs at least one permission, a limited one at least one
+ * repository, and one holding the admin permission every repository
+ * permission - the admin endpoints reach repository content without a
+ * per-repository check, and the server refuses it too.
  */
 export function draftProblem(draft: TokenPermissionDraft): string | null {
   const permissions = draftToPermissions(draft)
@@ -111,6 +113,12 @@ export function draftProblem(draft: TokenPermissionDraft): string | null {
   }
   if (draft.limitRepos && draft.repoIds.length === 0) {
     return 'Pick at least one repository.'
+  }
+  if (
+    permissions.role_permissions.includes('delete_repo') &&
+    REPO_PERMISSIONS.some((p) => !permissions.repo_permissions.includes(p.value))
+  ) {
+    return 'Delete repo (admin) needs every repository permission.'
   }
   return null
 }

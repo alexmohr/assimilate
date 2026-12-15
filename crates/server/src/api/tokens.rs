@@ -107,6 +107,21 @@ async fn validate_permissions(
             "a restricted token needs at least one permission".to_string(),
         ));
     }
+    // The admin permission reaches every admin endpoint, several of which read
+    // or change repository content - keys, restores, the configuration export
+    // - without a per-repository check. A token holding it must therefore hold
+    // every repository permission too, so it never touches more than those
+    // say.
+    if role_permissions.contains(&RolePermission::DeleteRepo)
+        && RepoPermission::from_flags([true; 5])
+            .iter()
+            .any(|permission| !repo_permissions.contains(permission))
+    {
+        return Err(ApiError::BadRequest(format!(
+            "a token holding {} must hold every repository permission",
+            RolePermission::DeleteRepo
+        )));
+    }
     if let Some(ids) = &repo_ids {
         if ids.is_empty() {
             return Err(ApiError::BadRequest(

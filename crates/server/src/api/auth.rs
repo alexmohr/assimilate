@@ -296,7 +296,7 @@ impl FromRequestParts<AppState> for RequireAdmin {
         let effective =
             crate::api::principal::effective_permissions(&state.pool, auth_user.principal())
                 .await?;
-        if !effective.can_delete_repo {
+        if !crate::api::principal::administers_repos(auth_user.principal(), &effective) {
             return Err(ApiError::Forbidden("admin access required".to_string()));
         }
         Ok(Self(auth_user))

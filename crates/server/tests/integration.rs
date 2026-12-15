@@ -16809,6 +16809,17 @@ async fn test_a_restricted_token_that_cannot_be_honoured_is_refused() {
         ),
         (
             json!({
+                "name": "admin-without-every-repository-permission",
+                "scope": "restricted",
+                "permissions": {
+                    "role_permissions": ["delete_repo"],
+                    "repo_permissions": ["view", "backup", "modify_schedules", "extract"],
+                },
+            }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({
                 "name": "no-repos",
                 "scope": "restricted",
                 "permissions": {

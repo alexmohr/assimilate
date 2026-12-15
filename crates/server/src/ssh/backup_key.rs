@@ -30,8 +30,9 @@ pub const BACKUP_COMMENT: &str = "assimilate-server";
 /// How long the SSH agent gets to answer before the reload is given up.
 const AGENT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Held while the key is regenerated, so two regenerations do not stage
-/// their halves over each other's.
+/// Held while the key is regenerated and swapped in the SSH agent, so two
+/// regenerations neither stage their halves over each other's nor reach the
+/// agent out of order, which would leave it holding a superseded key.
 static REGENERATING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A freshly regenerated backup key and the one it replaced.
@@ -81,7 +82,31 @@ async fn discard(staged: &Path) {
     tokio::fs::remove_file(staged).await.ok();
 }
 
-/// Replaces the backup key in `dir` with a newly generated one.
+/// Replaces the backup key in `dir` with a newly generated one and swaps it in
+/// the SSH agent at `socket` (the server's `SSH_AUTH_SOCK`).
+///
+/// Both steps run under one lock, so a regeneration that overlaps another
+/// waits for it to finish with the agent too: the agent ends up holding the
+/// key on disk, never one a later regeneration has already replaced.
+///
+/// # Errors
+///
+/// Returns [`SshError::Io`] if the new key cannot be stored, and
+/// [`SshError::Auth`] if it cannot be generated or encoded; the old key is
+/// then left in place. The agent's reload does not fail the call: its outcome
+/// is returned with the new key.
+pub async fn regenerate_and_reload(
+    dir: &Path,
+    socket: Option<&str>,
+) -> Result<(Regenerated, SshAgentReload), SshError> {
+    let _regenerating = REGENERATING.lock().await;
+    let regenerated = regenerate_at(dir).await?;
+    let reload = reload_agent(socket, &regenerated).await;
+    Ok((regenerated, reload))
+}
+
+/// Replaces the backup key in `dir` with a newly generated one. Callers hold
+/// `REGENERATING` (see [`regenerate_and_reload`]).
 ///
 /// Both halves are written next to the old ones first, the private one
 /// readable only by its owner from the start, and are then renamed over them.
@@ -94,8 +119,7 @@ async fn discard(staged: &Path) {
 ///
 /// Returns [`SshError::Io`] if the new key cannot be stored, and
 /// [`SshError::Auth`] if it cannot be generated or encoded.
-pub async fn regenerate_at(dir: &Path) -> Result<Regenerated, SshError> {
-    let _regenerating = REGENERATING.lock().await;
+async fn regenerate_at(dir: &Path) -> Result<Regenerated, SshError> {
     tokio::fs::create_dir_all(dir).await?;
     let previous = current_public_key(dir).await;
 
@@ -185,7 +209,7 @@ enum ReloadError {
 /// Loads the new key into the SSH agent at `socket` (the server's
 /// `SSH_AUTH_SOCK`) and takes the old one out of it. The new key goes in
 /// first, so the agent is never left without a key.
-pub async fn reload_agent(socket: Option<&str>, regenerated: &Regenerated) -> SshAgentReload {
+async fn reload_agent(socket: Option<&str>, regenerated: &Regenerated) -> SshAgentReload {
     let Some(socket) = socket else {
         return SshAgentReload::NoAgent;
     };
@@ -482,6 +506,80 @@ mod tests {
         assert!(held.contains(second.public_key().key_data()), "{held:?}");
         assert!(!held.contains(first.public_key().key_data()), "{held:?}");
         assert!(held.contains(unrelated.public_key().key_data()), "{held:?}");
+    }
+
+    /// How long [`agent_holding_back_the_first_client`] holds its first
+    /// client back while no other client has been served.
+    const HOLD_BACK: Duration = Duration::from_secs(1);
+
+    /// Passes clients through to the agent at `agent`, but holds the first
+    /// one back until another has been served, or [`HOLD_BACK`] has passed.
+    /// The receiver hears when the first client has connected.
+    fn agent_holding_back_the_first_client(
+        dir: &Path,
+        agent: String,
+    ) -> (String, tokio::sync::oneshot::Receiver<()>) {
+        async fn forward(mut client: UnixStream, agent: &str) {
+            let mut upstream = UnixStream::connect(agent).await.unwrap();
+            tokio::io::copy_bidirectional(&mut client, &mut upstream)
+                .await
+                .ok();
+        }
+
+        let path = dir.join("held.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let (connected, first_connected) = tokio::sync::oneshot::channel();
+        let served = std::sync::Arc::new(tokio::sync::Notify::new());
+        tokio::spawn(async move {
+            let (first, _) = listener.accept().await.unwrap();
+            connected.send(()).unwrap();
+            let released = std::sync::Arc::clone(&served);
+            let first_agent = agent.clone();
+            tokio::spawn(async move {
+                tokio::time::timeout(HOLD_BACK, released.notified())
+                    .await
+                    .ok();
+                forward(first, &first_agent).await;
+            });
+            loop {
+                let (client, _) = listener.accept().await.unwrap();
+                forward(client, &agent).await;
+                served.notify_one();
+            }
+        });
+        (path.to_str().unwrap().to_owned(), first_connected)
+    }
+
+    #[tokio::test]
+    async fn overlapping_regenerations_leave_the_agent_with_the_key_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = stand_in_agent(dir.path());
+        let keys_dir = dir.path().join("keys");
+        regenerate_and_reload(&keys_dir, Some(&socket))
+            .await
+            .unwrap();
+        let (held, first_connected) =
+            agent_holding_back_the_first_client(dir.path(), socket.clone());
+
+        // The first regeneration reaches the agent, and is held there while
+        // the second one starts.
+        let first = tokio::spawn({
+            let keys_dir = keys_dir.clone();
+            let held = held.clone();
+            async move {
+                regenerate_and_reload(&keys_dir, Some(&held))
+                    .await
+                    .unwrap()
+                    .1
+            }
+        });
+        first_connected.await.unwrap();
+        let (_, second) = regenerate_and_reload(&keys_dir, Some(&held)).await.unwrap();
+
+        assert_eq!(first.await.unwrap(), SshAgentReload::Reloaded);
+        assert_eq!(second, SshAgentReload::Reloaded);
+        let on_disk = current_public_key(&keys_dir).await.unwrap();
+        assert_eq!(agent_keys(&socket).await, vec![on_disk.key_data().clone()]);
     }
 
     #[tokio::test]

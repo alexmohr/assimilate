@@ -6964,6 +6964,46 @@ async fn repo_tags_assignment(pool: PgPool) {
     assert_eq!(tags.len(), 1);
 }
 
+/// Setting tags returns the tags that call assigned, by name, and a set that
+/// fails part way leaves the earlier tags in place.
+#[sqlx::test(migrations = "./migrations")]
+async fn setting_tags_returns_what_was_assigned_and_fails_as_a_whole(pool: PgPool) {
+    let repo = create_test_repo(&pool).await;
+    let agent = db::insert_agent(&pool, "retagged-host", None, "hash", None, None)
+        .await
+        .unwrap();
+    let zulu = db::insert_tag(&pool, "zulu", "#f00", "repo").await.unwrap();
+    let alpha = db::insert_tag(&pool, "alpha", "#0f0", "agent")
+        .await
+        .unwrap();
+
+    let names = |tags: Vec<db::TagRow>| tags.into_iter().map(|t| t.name).collect::<Vec<_>>();
+    let repo_tags = db::set_repo_tags(&pool, repo.id, &[zulu.id, alpha.id])
+        .await
+        .unwrap();
+    let agent_tags = db::set_agent_tags(&pool, agent.id, &[alpha.id])
+        .await
+        .unwrap();
+    assert_eq!(names(repo_tags), ["alpha", "zulu"]);
+    assert_eq!(names(agent_tags), ["alpha"]);
+
+    let missing_tag = i64::MAX;
+    assert!(
+        db::set_repo_tags(&pool, repo.id, &[zulu.id, missing_tag])
+            .await
+            .is_err()
+    );
+    assert!(
+        db::set_agent_tags(&pool, agent.id, &[missing_tag])
+            .await
+            .is_err()
+    );
+    let kept = db::list_tags_for_repo(&pool, repo.id).await.unwrap();
+    assert_eq!(names(kept), ["alpha", "zulu"]);
+    let kept = db::list_tags_for_agent(&pool, agent.id).await.unwrap();
+    assert_eq!(names(kept), ["alpha"]);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn agent_tags_assignment(pool: PgPool) {
     let agent = db::insert_agent(&pool, "tagged-host", None, "hash", None, None)

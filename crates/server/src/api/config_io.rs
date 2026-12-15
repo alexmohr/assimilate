@@ -1046,7 +1046,8 @@ async fn sync_repo_tags(
         let tag = get_or_create_tag(pool, name, "repo").await?;
         tag_ids.push(tag.id);
     }
-    db::set_repo_tags(pool, repo_id, &tag_ids).await
+    db::set_repo_tags(pool, repo_id, &tag_ids).await?;
+    Ok(())
 }
 
 #[cfg(test)]

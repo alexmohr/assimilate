@@ -464,7 +464,8 @@ pub async fn create_repo(
     )
     .await?;
 
-    super::append_only::adopt_new_repository(&state, repo.id).await?;
+    // Recorded as soon as the repository is stored, so it is on record
+    // even if scheduling its maintenance fails.
     audit_trail::record(
         &state.pool,
         Actor::new(&admin, ip),
@@ -476,6 +477,7 @@ pub async fn create_repo(
         },
     )
     .await;
+    super::append_only::adopt_new_repository(&state, repo.id).await?;
 
     let repo_id = repo.id;
     let pool = state.pool.clone();
@@ -886,14 +888,17 @@ pub async fn delete_repo(
     let name = db::get_repo_name(&state.pool, repo_id).await?;
     // A maintenance run in progress would be left writing to rows that are gone.
     let _maintenance = super::append_only::lock_if_append_only(&state, repo_id).await?;
-    db::delete_repo(&state.pool, repo_id).await?;
-    audit_trail::record(
+    // Recorded before anything is deleted, so a removal that fails part way
+    // is on record; one that cannot be recorded removes nothing.
+    audit_trail::try_record(
         &state.pool,
         Actor::new(&admin, ip),
         Some(AuditTarget::Repo(repo_id)),
         AuditEvent::DeleteRepo { name },
     )
-    .await;
+    .await?;
+
+    db::delete_repo(&state.pool, repo_id).await?;
     crate::ssh::remove_pinned_known_hosts(repo_id).await;
     super::append_only::forget_repository_path(&state, &conn.ssh_host, &conn.ssh_user).await;
     Ok(StatusCode::NO_CONTENT)
@@ -1200,7 +1205,8 @@ pub async fn init_repo(
     )
     .await?;
 
-    super::append_only::adopt_new_repository(&state, repo.id).await?;
+    // Recorded as soon as the repository is stored, so it is on record
+    // even if scheduling its maintenance fails.
     audit_trail::record(
         &state.pool,
         Actor::new(&admin, ip),
@@ -1213,6 +1219,7 @@ pub async fn init_repo(
         },
     )
     .await;
+    super::append_only::adopt_new_repository(&state, repo.id).await?;
 
     info!(repo_id = repo.id, name = %req.name, "repository initialized");
 

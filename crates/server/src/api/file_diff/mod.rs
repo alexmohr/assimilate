@@ -204,15 +204,17 @@ pub async fn diff_file(
         ));
     }
 
+    let (base, target) = tokio::try_join!(
+        read_version(&state, against_repo_id, &query.against, &query.path),
+        read_version(&state, repo_id, &archive_name, &query.path),
+    )?;
+    // Recorded once both versions are read: a read that failed returns
+    // nothing, so it downloaded nothing.
     if query.whole_file {
         let actor = Actor::new(&auth, ip);
         audit_whole_file(&state, actor, against_repo_id, &query.against, &query.path).await;
         audit_whole_file(&state, actor, repo_id, &archive_name, &query.path).await;
     }
-    let (base, target) = tokio::try_join!(
-        read_version(&state, against_repo_id, &query.against, &query.path),
-        read_version(&state, repo_id, &archive_name, &query.path),
-    )?;
 
     compare(base, target, query.whole_file).await.map(Json)
 }
@@ -351,9 +353,6 @@ pub async fn diff_file_live(
         }));
     }
 
-    if query.whole_file {
-        audit_whole_file(&state, actor, repo_id, &archive_name, &query.path).await;
-    }
     let (base, live) = tokio::join!(
         read_version(&state, repo_id, &archive_name, &query.path),
         read_live(&state, owner.agent_id, &query.path),
@@ -363,6 +362,10 @@ pub async fn diff_file_live(
         Ok(live) => live,
         Err(reason) => return Ok(Json(FileDiffResponse::LiveUnavailable { reason })),
     };
+    // Only a comparison that is returned hands out the archived version.
+    if query.whole_file {
+        audit_whole_file(&state, actor, repo_id, &archive_name, &query.path).await;
+    }
 
     compare(base, live, query.whole_file).await.map(Json)
 }

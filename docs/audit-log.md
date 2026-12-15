@@ -43,11 +43,11 @@ Each action records a fixed set of details. Every entry made for a signed-in use
 | `add_archive_tag` | `repo` | the tagged `archive` and the `tag` |
 | `remove_archive_tag` | `repo` | the `archive` and the removed `tag` |
 
-Every way of reading files out of an archive is recorded, before borg is waited on, so an attempt that fails is recorded too:
+Every way of reading files out of an archive is recorded. Downloads and exports are recorded before borg is waited on, so an attempt that fails is recorded too:
 
 - **Download** of selected files, and opening one file from the archive browser, record `download_files`.
 - **Export** of a whole archive or one directory records `export_archive`.
-- A [file comparison](archives.md#comparing-a-file-between-archives) that shows the whole file, not only its changes, records `download_files` for each archive version it reads. A comparison with the file on its host now records `read_live_file` as well.
+- A [file comparison](archives.md#comparing-a-file-between-archives) that shows the whole file, not only its changes, records `download_files` for each archive version it shows, once every version is read; a comparison that cannot read a version shows nothing and records no download. A comparison with the file on its host now records `read_live_file` as well, before the file is asked for.
 
 ### Repositories and their keys
 
@@ -56,7 +56,7 @@ Every way of reading files out of an archive is recorded, before borg is waited 
 | `create_repo` | `repo` | the `name` of the existing repository that was added, its `ssh_host` and its `repo_path` |
 | `init_repo` | `repo` | the `name` of the repository that was initialised and added, its `ssh_host`, its `repo_path` and its `encryption` |
 | `update_repo` | `repo` | the repository's `name`, `ssh_host` and `repo_path` after the change |
-| `delete_repo` | `repo` | the `name` of the repository removed from Assimilate. Its data stays on disk |
+| `delete_repo` | `repo` | the `name` of the repository removed from Assimilate. Its data stays on disk. Recorded before anything is removed, and a repository whose removal cannot be recorded is not removed |
 | `destroy_repo` | `repo` | the `name` of the repository whose data was deleted, its `ssh_host` and the deleted `repo_path`. Recorded before anything is deleted, and a repository whose destroy cannot be recorded is not destroyed |
 | `reveal_repo_passphrase` | `repo` | none. Recorded before the passphrase is shown, and a passphrase whose showing cannot be recorded is not shown |
 | `break_lock` | `repo` | none |

@@ -140,15 +140,13 @@ pub async fn ssh_regenerate_key(
         .map(|(id, name)| AppendOnlyRepoRef { id, name })
         .collect();
 
-    let regenerated = crate::ssh::backup_key::regenerate_at(&ssh_key_dir())
-        .await
-        .map_err(|e| ApiError::Internal(format!("failed to regenerate the SSH key: {e}")))?;
+    let agent_socket = shared::ssh::agent_socket(std::env::var("SSH_AUTH_SOCK").ok());
+    let (regenerated, ssh_agent) =
+        crate::ssh::backup_key::regenerate_and_reload(&ssh_key_dir(), agent_socket.as_deref())
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to regenerate the SSH key: {e}")))?;
     let fingerprint = crate::ssh::keys::fingerprint(regenerated.public_key());
     tracing::info!(%fingerprint, "SSH keypair regenerated");
-
-    let agent_socket = shared::ssh::agent_socket(std::env::var("SSH_AUTH_SOCK").ok());
-    let ssh_agent =
-        crate::ssh::backup_key::reload_agent(agent_socket.as_deref(), &regenerated).await;
 
     Ok(Json(SshKeyRegeneratedResponse {
         public_key: regenerated.authorized_line().to_owned(),

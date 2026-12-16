@@ -192,9 +192,21 @@ The import is additive:
 
 Before anything is written, each repository's SSH user, SSH host and path are
 checked against the [same rules](repositories.md#allowed-ssh-user-host-and-path)
-as a repository added in the UI, and its SSH host key must be a single line. The
-first one that breaks a rule fails the whole import with a message naming its
-position, for example `repos[2].ssh_user may only contain ...`.
+as a repository added in the UI, and its SSH host key must be one OpenSSH public
+key of a known algorithm, under the [same rules](repository-hosts.md#ssh-host-key)
+as a key accepted on the host's page. The first one that breaks a rule fails the
+whole import with a message naming its position, for example
+`repos[2].ssh_user may only contain ...` or `repos[0].ssh_host_key uses an SSH
+key algorithm that is not supported`.
+
+An imported host key is stored normalised, as the algorithm and the base64 key
+without a comment, and is [pinned for the host's address and
+port](ssh-host-keys.md), as accepting it on the host's page does. An export from
+an older version whose key still carries a comment, such as `ssh-ed25519 AAAA...
+root@nas`, imports unchanged apart from the dropped comment. Earlier versions
+stored any single-line key as given; a key that is not a valid OpenSSH key now
+fails the import, so fix or remove it (set `ssh_host_key` to `null`) in the
+export first.
 
 ## Schedule Configuration
 

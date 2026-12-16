@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-//! Length caps on the strings an imported configuration carries, and the
-//! character rules of a repository's address and host key, applied before
-//! anything is written so an upload cannot store what the REST create/update
-//! paths would refuse.
+//! Length caps on the strings an imported configuration carries, the
+//! character rules of a repository's address, and the rule that its host key
+//! is one OpenSSH public key of a known algorithm, applied before anything is
+//! written so an upload cannot store what the REST paths would refuse.
 
 use shared::repo_address::RepoLocation;
 
@@ -16,8 +16,9 @@ use crate::{
     error::ApiError,
 };
 
-/// Rejects the first string in `config` that exceeds its [`MaxLen`] cap, or
-/// a repository whose address or host key breaks its character rules, naming
+/// Rejects the first string in `config` that exceeds its [`MaxLen`] cap, a
+/// repository whose address breaks its character rules, or one whose host key
+/// is not a single OpenSSH public key of a known algorithm, naming
 /// it by its position in the upload (e.g. `repos[2].ssh_host`).
 ///
 /// # Errors
@@ -60,7 +61,7 @@ fn validate_repo(repo: &RepoExport, at: &str) -> Result<(), ApiError> {
     RepoLocation::parse(&repo.ssh_user, &repo.ssh_host, &repo.repo_path)
         .map_err(|e| ApiError::BadRequest(format!("{at}.{} {}", e.field(), e.rule())))?;
     repo.ssh_host_key.as_deref().map_or(Ok(()), |key| {
-        helpers::validate_single_line(key, &format!("{at}.ssh_host_key"))
+        helpers::parse_host_key(key, &format!("{at}.ssh_host_key")).map(drop)
     })
 }
 
@@ -526,14 +527,38 @@ mod tests {
         }
     }
 
+    /// A real ed25519 host key, as `algorithm base64`.
+    const HOST_KEY: &str =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFBNcbprxcCBe2J4jOg+0kVX/zutBM1qj+LlLjN1dY+B";
+
     #[test]
     fn a_single_line_host_key_is_accepted() {
         let repo = with(
             repo(),
             &["ssh_host_key"],
-            json!("ssh-ed25519 AAAA root@nas"),
+            json!(format!("{HOST_KEY} root@nas")),
         );
         assert!(validate(&config(&repo, &host(), &schedule())).is_ok());
+    }
+
+    #[test]
+    fn a_host_key_that_is_not_one_known_openssh_key_is_rejected_by_its_position() {
+        let unknown_algorithm =
+            "foo@example.com \
+             AAAAD2Zvb0BleGFtcGxlLmNvbQAAACB4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eA==";
+        for key in [
+            "not a key",
+            "ssh-ed25519 AAAA root@nas",
+            unknown_algorithm,
+            &format!("{HOST_KEY} {HOST_KEY}"),
+        ] {
+            let repo = with(repo(), &["ssh_host_key"], json!(key));
+            let message = rejection_message(validate(&config(&repo, &host(), &schedule())));
+            assert!(
+                message.starts_with("repos[0].ssh_host_key "),
+                "{key}: {message}"
+            );
+        }
     }
 
     #[test]

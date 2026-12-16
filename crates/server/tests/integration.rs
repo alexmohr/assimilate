@@ -7811,6 +7811,10 @@ async fn test_import_config_rejects_wrong_version(pool: sqlx::PgPool) {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
+/// A real ed25519 host key, in the `algorithm base64` form keys are stored in.
+const IMPORT_HOST_KEY: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFBNcbprxcCBe2J4jOg+0kVX/zutBM1qj+LlLjN1dY+B";
+
 fn repo_import_payload(name: &str, host: &str, port: i64, provider: Option<&str>) -> Value {
     let mut repo = json!({
         "name": name,
@@ -7897,6 +7901,84 @@ async fn test_import_config_refuses_a_provider_on_the_wrong_port(pool: sqlx::PgP
     .await;
 
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+/// A repository import payload whose repository carries `ssh_host_key`.
+#[cfg(test)]
+fn repo_import_payload_with_host_key(ssh_host_key: &str) -> Value {
+    let mut payload = repo_import_payload("keyed", "nas.lan", 2222, None);
+    *payload.pointer_mut("/repos/0/ssh_host_key").unwrap() = json!(ssh_host_key);
+    payload
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_import_config_normalises_and_pins_a_host_key(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+
+    let payload = repo_import_payload_with_host_key(&format!("  {IMPORT_HOST_KEY}  root@nas "));
+    let body = import_config(&mut app, payload).await;
+    assert_eq!(body.get("repos_created").unwrap(), 1);
+
+    let stored: Option<String> = sqlx::query_scalar(
+        "SELECT h.ssh_host_key FROM repos r JOIN repo_hosts h ON h.id = r.repo_host_id WHERE \
+         r.name = 'keyed'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored.as_deref(), Some(IMPORT_HOST_KEY));
+    let pinned = server::db::ssh_host_keys::get_pin(&pool, "nas.lan", 2222)
+        .await
+        .unwrap();
+    assert_eq!(pinned.as_deref(), Some(IMPORT_HOST_KEY));
+
+    // Importing it again updates the repository and keeps the same pin.
+    let payload = repo_import_payload_with_host_key(&format!("{IMPORT_HOST_KEY} again"));
+    let body = import_config(&mut app, payload).await;
+    assert_eq!(body.get("repos_updated").unwrap(), 1);
+    let pinned = server::db::ssh_host_keys::get_pin(&pool, "nas.lan", 2222)
+        .await
+        .unwrap();
+    assert_eq!(pinned.as_deref(), Some(IMPORT_HOST_KEY));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_import_config_refuses_a_host_key_that_is_not_one_and_writes_nothing(
+    pool: sqlx::PgPool,
+) {
+    let mut app = authed_app_on(&pool).await;
+    let unknown_algorithm =
+        "foo@example.com \
+         AAAAD2Zvb0BleGFtcGxlLmNvbQAAACB4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eA==";
+
+    for key in ["ssh-ed25519 AAAA root@nas", "garbage", unknown_algorithm] {
+        let resp = oneshot(
+            &mut app,
+            json_request(
+                "POST",
+                "/api/config/import",
+                Some(repo_import_payload_with_host_key(key)),
+            ),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{key}");
+        let message = body_json(resp).await.to_string();
+        assert!(
+            message.contains("repos[0].ssh_host_key "),
+            "{key}: {message}"
+        );
+    }
+
+    let repos: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM repos")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(repos, 0);
+    let pins: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ssh_host_keys")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(pins, 0);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -8601,7 +8683,7 @@ async fn test_export_then_import_repo_roundtrip(pool: sqlx::PgPool) {
          name = $1)",
     )
     .bind("roundtrip-repo")
-    .bind("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI...")
+    .bind(IMPORT_HOST_KEY)
     .execute(&pool)
     .await
     .unwrap();
@@ -8656,10 +8738,7 @@ async fn test_export_then_import_repo_roundtrip(pool: sqlx::PgPool) {
     assert_eq!(repos.len(), 1);
     let repo = repos.first().unwrap();
     assert_eq!(repo["name"], "roundtrip-repo");
-    assert_eq!(
-        repo["ssh_host_key"],
-        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI..."
-    );
+    assert_eq!(repo["ssh_host_key"], IMPORT_HOST_KEY);
     assert_eq!(repo["quota_warn_bytes"], 1_000_000_000);
     assert_eq!(repo["quota_critical_bytes"], 2_000_000_000);
     assert_eq!(repo["quota_warn_action"], "notify_only");
@@ -8731,7 +8810,7 @@ async fn test_export_then_import_repo_roundtrip(pool: sqlx::PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(host_key, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI...");
+    assert_eq!(host_key, IMPORT_HOST_KEY);
 
     // Check quota
     let (warn_bytes, critical_bytes, warn_action, critical_action): (

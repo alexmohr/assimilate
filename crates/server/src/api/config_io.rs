@@ -26,6 +26,7 @@ mod text_limits;
 use super::{
     audit_trail::{self, Actor, ClientIp},
     auth::RequireAdmin,
+    helpers,
 };
 use crate::{
     AppState,
@@ -434,7 +435,7 @@ async fn import_repos(
         if let Some(&existing_id) = repo_name_to_id.get(&repo_export.name) {
             // Update existing repo -- skip passphrase change. sync_schedule
             // from the export is always applied (null or a value).
-            db::update_repo(
+            let repo = db::update_repo(
                 pool,
                 &db::UpdateRepoParams {
                     repo_id: existing_id,
@@ -451,10 +452,7 @@ async fn import_repos(
             )
             .await?;
 
-            // Update SSH host key if provided
-            if let Some(host_key) = &repo_export.ssh_host_key {
-                db::update_repo_ssh_host_key(pool, existing_id, host_key).await?;
-            }
+            import_host_key(pool, &repo, repo_export).await?;
 
             // Upsert quota
             upsert_repo_quota(pool, existing_id, repo_export, result).await;
@@ -495,10 +493,7 @@ async fn import_repos(
             )
             .await?;
 
-            // Set SSH host key if provided
-            if let Some(host_key) = &repo_export.ssh_host_key {
-                db::update_repo_ssh_host_key(pool, new_repo.id, host_key).await?;
-            }
+            import_host_key(pool, &new_repo, repo_export).await?;
 
             // Upsert quota
             upsert_repo_quota(pool, new_repo.id, repo_export, result).await;
@@ -516,6 +511,25 @@ async fn import_repos(
     }
 
     Ok(repo_name_to_id)
+}
+
+/// Stores the SSH host key `repo_export` carries, if any, for the host `repo`
+/// now lives on, in its normalised `algorithm base64` form, and pins it for
+/// that host's address and port, as accepting the key over the API does.
+/// [`text_limits::validate`] has already refused a key that does not parse.
+async fn import_host_key(
+    pool: &sqlx::PgPool,
+    repo: &db::RepoRow,
+    repo_export: &RepoExport,
+) -> Result<(), ApiError> {
+    let Some(key) = repo_export.ssh_host_key.as_deref() else {
+        return Ok(());
+    };
+    let host_key = helpers::parse_host_key(key, "ssh_host_key")?;
+    db::update_repo_ssh_host_key(pool, repo.id, host_key.as_str()).await?;
+    let port = super::repo_hosts::validate_port(repo.ssh_port)?;
+    super::ssh_host_keys::store_pin(pool, &repo.ssh_host, port, &host_key).await?;
+    Ok(())
 }
 
 async fn upsert_repo_quota(

@@ -7,9 +7,11 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
+use shared::audit::AuditEvent;
 
 use super::{
-    archives::{get_repo_env, stream_export_tar_lz4},
+    archives::{get_repo_env, stream_export_tar_lz4, validate_path},
+    audit_trail::{self, Actor, AuditTarget, ClientIp},
     auth::AuthUser,
     permissions::check_repo_permission,
 };
@@ -22,39 +24,13 @@ pub struct ExportQuery {
     pub path: Option<String>,
 }
 
+/// An export path is checked like any other archive path, except that an
+/// empty one selects the whole archive.
 fn validate_export_path(path: &str) -> Result<(), ApiError> {
-    if path.starts_with('-') {
-        return Err(ApiError::BadRequest(
-            "paths must not start with '-'".to_string(),
-        ));
+    if path.is_empty() {
+        return Ok(());
     }
-    if path.starts_with('/') {
-        return Err(ApiError::BadRequest(
-            "absolute paths not allowed".to_string(),
-        ));
-    }
-    if path.contains("..") {
-        return Err(ApiError::BadRequest(
-            "path traversal not allowed".to_string(),
-        ));
-    }
-    if path.contains('\0') {
-        return Err(ApiError::BadRequest(
-            "null bytes not allowed in path".to_string(),
-        ));
-    }
-    let has_invalid_component = std::path::Path::new(path).components().any(|c| {
-        matches!(
-            c,
-            std::path::Component::ParentDir | std::path::Component::RootDir
-        )
-    });
-    if has_invalid_component {
-        return Err(ApiError::BadRequest(
-            "path traversal not allowed".to_string(),
-        ));
-    }
-    Ok(())
+    validate_path(path)
 }
 
 #[utoipa::path(
@@ -86,6 +62,7 @@ fn validate_export_path(path: &str) -> Result<(), ApiError> {
 pub async fn export_archive(
     State(state): State<AppState>,
     auth: AuthUser,
+    ip: ClientIp,
     AxumPath((repo_id, archive_name)): AxumPath<(i64, String)>,
     Query(query): Query<ExportQuery>,
 ) -> Result<Response, ApiError> {
@@ -104,15 +81,25 @@ pub async fn export_archive(
         None => &[],
     };
 
-    let body = stream_export_tar_lz4(
+    let export = stream_export_tar_lz4(
         &Borg::new().with_registry(state.task_registry.clone()),
         &repo_archive,
         positional,
         &env,
         &state.task_registry,
-    )?
-    .into_body()
-    .await?;
+    )?;
+    // Recorded before waiting on borg, as a download is.
+    audit_trail::record(
+        &state.pool,
+        Actor::new(&auth, ip),
+        Some(AuditTarget::Repo(repo_id)),
+        AuditEvent::ExportArchive {
+            archive: archive_name.clone(),
+            path: export_path.clone(),
+        },
+    )
+    .await;
+    let body = export.into_body().await?;
     let filename = format!("{archive_name}.tar.lz4");
 
     let disposition = format!("attachment; filename=\"{filename}\"");
@@ -149,5 +136,66 @@ mod tests {
         assert!(validate_export_path("../etc/passwd").is_err());
         assert!(validate_export_path("etc/../passwd").is_err());
         assert!(validate_export_path("etc\0passwd").is_err());
+    }
+
+    /// An export is recorded on its repository, before borg is waited on.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn exporting_an_archive_is_audited(pool: sqlx::PgPool) {
+        let state = crate::test_support::build_test_state(pool.clone(), b"audit-export-archive");
+        let (user, repo_id) = crate::test_support::insert_extractor(&state, "exporter").await;
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let (_borg_dir, _guard) = crate::test_support::install_fake_borg(
+            "#!/bin/sh\necho 'Archive repo::nightly does not exist' >&2\nexit 2\n",
+        )
+        .await;
+
+        let result = export_archive(
+            State(state),
+            user,
+            crate::test_support::TEST_CLIENT_IP,
+            AxumPath((repo_id, "nightly".to_owned())),
+            Query(ExportQuery {
+                path: Some("etc".to_owned()),
+            }),
+        )
+        .await;
+
+        assert!(result.is_err());
+        let entry = crate::test_support::assert_audited(
+            &pool,
+            "export_archive",
+            Some(AuditTarget::Repo(repo_id)),
+        )
+        .await;
+        assert_eq!(
+            entry.event,
+            AuditEvent::ExportArchive {
+                archive: "nightly".to_owned(),
+                path: Some("etc".to_owned()),
+            }
+        );
+    }
+
+    /// A borg that cannot be started exports nothing, so nothing is recorded.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_export_borg_cannot_start_is_not_audited(pool: sqlx::PgPool) {
+        let state = crate::test_support::build_test_state(pool.clone(), b"audit-export-no-borg");
+        let (user, repo_id) = crate::test_support::insert_extractor(&state, "exporter").await;
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let _guard = crate::borg::override_binary_for_tests("/nonexistent/borg".into());
+
+        let result = export_archive(
+            State(state),
+            user,
+            crate::test_support::TEST_CLIENT_IP,
+            AxumPath((repo_id, "nightly".to_owned())),
+            Query(ExportQuery { path: None }),
+        )
+        .await;
+
+        assert!(matches!(result, Err(ApiError::Internal(_))));
+        assert_eq!(crate::test_support::audit_events(&pool).await, Vec::new());
     }
 }

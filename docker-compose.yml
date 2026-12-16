@@ -6,12 +6,11 @@ services:
     environment:
       POSTGRES_DB: borg
       POSTGRES_USER: borg
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set (e.g. in .env); see docs/getting-started.md}
     volumes:
       - pgdata:/var/lib/postgresql
-    # Reachable from this machine only; the server uses the compose network.
-    ports:
-      - "127.0.0.1:5432:5432"
+    # No published port: the server reaches PostgreSQL over the compose
+    # network. Use `docker compose exec postgres psql -U borg borg` for a shell.
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U borg -d borg"]
       interval: 5s
@@ -24,7 +23,7 @@ services:
     ports:
       - "8080:8080"
     environment:
-      DATABASE_URL: postgres://borg:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/borg
+      DATABASE_URL: postgres://borg:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set (e.g. in .env); see docs/getting-started.md}@postgres:5432/borg
       ASSIMILATE_SECRET_KEY: ${ASSIMILATE_SECRET_KEY:?ASSIMILATE_SECRET_KEY must be set}
       # Set only while rotating ASSIMILATE_SECRET_KEY; see docs/configuration.md.
       ASSIMILATE_PREVIOUS_SECRET_KEY: ${ASSIMILATE_PREVIOUS_SECRET_KEY:-}

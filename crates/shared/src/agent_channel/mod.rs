@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 pub use key::{ChannelKeyMatch, ChannelKeys, ChannelPrivateKey, ChannelPublicKey};
 use snow::{Builder, HandshakeState};
-pub use transport::{MessageKind, Opener, Sealer};
+pub use transport::{MessageKind, MessageLimit, Opener, Sealer};
 
 /// The Noise protocol name. Changing it, or [`PROLOGUE`], makes every
 /// handshake with a peer on the old value fail.
@@ -62,8 +62,9 @@ pub enum ChannelError {
     #[error("failed to encrypt a frame")]
     Encrypt,
     /// A message, or the chunks received of one so far, exceeds
-    /// [`MAX_MESSAGE_LEN`].
-    #[error("a message exceeds the {MAX_MESSAGE_LEN} byte limit")]
+    /// [`MAX_MESSAGE_LEN`], or the smaller [`MessageLimit`] the receiver set
+    /// for it.
+    #[error("a message exceeds its size limit")]
     MessageTooLarge,
     /// A decrypted chunk did not start with a valid flag.
     #[error("an encrypted frame is malformed")]

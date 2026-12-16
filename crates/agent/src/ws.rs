@@ -8,8 +8,8 @@ use shared::{
     agent_channel::ws::{
         DecryptedStream, EncryptedSink, TungsteniteCodec, WsChannelError, initiate,
     },
-    borg::BorgStatus,
-    protocol::{AgentToServer, ServerToAgent},
+    borg::{BorgStatus, log_json::truncate_chars},
+    protocol::{AgentToServer, MAX_HELLO_DETAIL_CHARS, ServerToAgent},
     snapshot::FsSnapshotKind,
 };
 use tokio::sync::mpsc;
@@ -226,7 +226,10 @@ fn hello_message(
         agent_build_time: non_empty(build.build_timestamp),
         agent_commit_count: build.commit_count.parse::<u32>().ok().filter(|&n| n > 0),
         supports_restart: restart_capability.supported,
-        restart_unavailable_reason: restart_capability.unavailable_reason.clone(),
+        restart_unavailable_reason: restart_capability
+            .unavailable_reason
+            .clone()
+            .map(|reason| truncate_chars(reason, MAX_HELLO_DETAIL_CHARS)),
         instance_id: Some(instance_id.to_owned()),
         snapshot_tools,
         borg: Some(borg),
@@ -615,13 +618,30 @@ pub(crate) mod tests {
             Ok(())
         }
 
-        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-            Poll::Ready(Ok(()))
+        // Nothing is ever buffered, so flushing and closing are always as
+        // ready as sending.
+        fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            self.poll_ready(cx)
         }
 
-        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-            Poll::Ready(Ok(()))
+        fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            self.poll_ready(cx)
         }
+    }
+
+    /// Hands `request` to `handle_text_message` once the executor has gone,
+    /// and checks the loop carries on and says why the request went nowhere.
+    async fn assert_a_closed_executor_is_logged(
+        request: &str,
+        exec_cmd_tx: mpsc::Sender<ExecutorCommand>,
+        exec_cmd_rx: mpsc::Receiver<ExecutorCommand>,
+        sink: &mut RecordingSink,
+    ) {
+        drop(exec_cmd_rx);
+        let (result, logs) =
+            crate::tests::logs::logs_while(handle_text_message(request, &exec_cmd_tx, sink)).await;
+        assert!(result.is_ok());
+        assert!(logs.contains("Executor command channel closed"), "{logs}");
     }
 
     /// Feeds `text` to `handle_text_message` and returns its result together
@@ -702,12 +722,7 @@ pub(crate) mod tests {
         ));
         assert_eq!(sink.0.len(), 0, "the executor answers, not the socket loop");
 
-        drop(exec_cmd_rx);
-        let (result, logs) =
-            crate::tests::logs::logs_while(handle_text_message(&request, &exec_cmd_tx, &mut sink))
-                .await;
-        assert!(result.is_ok());
-        assert!(logs.contains("Executor command channel closed"), "{logs}");
+        assert_a_closed_executor_is_logged(&request, exec_cmd_tx, exec_cmd_rx, &mut sink).await;
     }
 
     #[tokio::test]
@@ -730,12 +745,7 @@ pub(crate) mod tests {
         ));
         assert_eq!(sink.0.len(), 0, "the executor answers, not the socket loop");
 
-        drop(exec_cmd_rx);
-        let (result, logs) =
-            crate::tests::logs::logs_while(handle_text_message(&request, &exec_cmd_tx, &mut sink))
-                .await;
-        assert!(result.is_ok());
-        assert!(logs.contains("Executor command channel closed"), "{logs}");
+        assert_a_closed_executor_is_logged(&request, exec_cmd_tx, exec_cmd_rx, &mut sink).await;
     }
 
     fn hello_with(build: &BuildInfo) -> AgentToServer {
@@ -753,6 +763,35 @@ pub(crate) mod tests {
                 version: "1.4.1".to_owned(),
             },
         )
+    }
+
+    /// However long the reason the agent cannot restart itself, its
+    /// `Hello` carries only the start of it.
+    #[test]
+    fn a_long_restart_reason_is_cut_in_the_hello() {
+        let capability = RestartCapability {
+            supported: false,
+            unavailable_reason: Some("r".repeat(MAX_HELLO_DETAIL_CHARS.saturating_mul(50))),
+        };
+        let hello = hello_message(
+            "token",
+            &BuildInfo::CURRENT,
+            &capability,
+            "instance-1",
+            Vec::new(),
+            BorgStatus::missing("borg".to_owned()),
+        );
+        let expected = format!("{}...", "r".repeat(MAX_HELLO_DETAIL_CHARS));
+        assert!(
+            matches!(
+                &hello,
+                AgentToServer::Hello {
+                    restart_unavailable_reason: Some(reason),
+                    ..
+                } if *reason == expected
+            ),
+            "{hello:?}"
+        );
     }
 
     #[test]
@@ -1011,22 +1050,67 @@ pub(crate) mod tests {
         )
     }
 
-    /// The server tells a reconnect from a restart by the instance id in the
-    /// agent's Hello, so it must stay the same for as long as the process
-    /// runs.
-    #[tokio::test]
-    async fn a_reconnect_names_the_same_instance_in_its_hello() {
+    /// A server socket for one agent's client, and what the client is run
+    /// with: its endpoint, its channels and a capability without restarts.
+    struct Client {
+        listener: tokio::net::TcpListener,
+        args: ServerEndpoint,
+        exec_cmd_tx: mpsc::Sender<ExecutorCommand>,
+        exec_cmd_rx: mpsc::Receiver<ExecutorCommand>,
+        outbound_tx: mpsc::Sender<AgentToServer>,
+        outbound_rx: mpsc::Receiver<AgentToServer>,
+        capability: RestartCapability,
+    }
+
+    async fn client() -> Client {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let args = crate::endpoint::test_support::endpoint(&format!(
             "ws://{}",
             listener.local_addr().unwrap()
         ));
-        let (exec_cmd_tx, _exec_cmd_rx) = mpsc::channel(1);
-        let (_outbound_tx, outbound_rx) = mpsc::channel(1);
-        let capability = RestartCapability {
-            supported: false,
-            unavailable_reason: None,
-        };
+        let (exec_cmd_tx, exec_cmd_rx) = mpsc::channel(1);
+        let (outbound_tx, outbound_rx) = mpsc::channel(1);
+        Client {
+            listener,
+            args,
+            exec_cmd_tx,
+            exec_cmd_rx,
+            outbound_tx,
+            outbound_rx,
+            capability: RestartCapability {
+                supported: false,
+                unavailable_reason: None,
+            },
+        }
+    }
+
+    /// Accepts one plain WebSocket on `listener` and reads its first frame.
+    async fn accept_first_frame(
+        listener: &tokio::net::TcpListener,
+    ) -> (
+        tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+        Message,
+    ) {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let first = ws.next().await.unwrap().unwrap();
+        (ws, first)
+    }
+
+    /// The server tells a reconnect from a restart by the instance id in the
+    /// agent's Hello, so it must stay the same for as long as the process
+    /// runs.
+    #[tokio::test]
+    async fn a_reconnect_names_the_same_instance_in_its_hello() {
+        let Client {
+            listener,
+            args,
+            exec_cmd_tx,
+            exec_cmd_rx: _exec_cmd_rx,
+            outbound_tx: _outbound_tx,
+            outbound_rx,
+            capability,
+        } = client().await;
 
         // Takes each connection's Hello, then drops the connection, so the
         // agent reconnects.
@@ -1067,17 +1151,15 @@ pub(crate) mod tests {
     /// server's Ping arrives and the agent's Pong comes back.
     #[tokio::test]
     async fn the_agent_answers_over_the_encrypted_channel() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let args = crate::endpoint::test_support::endpoint(&format!(
-            "ws://{}",
-            listener.local_addr().unwrap()
-        ));
-        let (exec_cmd_tx, _exec_cmd_rx) = mpsc::channel(1);
-        let (_outbound_tx, outbound_rx) = mpsc::channel(1);
-        let capability = RestartCapability {
-            supported: false,
-            unavailable_reason: None,
-        };
+        let Client {
+            listener,
+            args,
+            exec_cmd_tx,
+            exec_cmd_rx: _exec_cmd_rx,
+            outbound_tx: _outbound_tx,
+            outbound_rx,
+            capability,
+        } = client().await;
 
         let server = async {
             let (mut sink, mut stream) = accept_encrypted(&listener).await;
@@ -1097,26 +1179,22 @@ pub(crate) mod tests {
     /// cannot prove it holds that key.
     #[tokio::test]
     async fn a_server_with_another_key_never_sees_the_hello() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut args = crate::endpoint::test_support::endpoint(&format!(
-            "ws://{}",
-            listener.local_addr().unwrap()
-        ));
+        let Client {
+            listener,
+            mut args,
+            exec_cmd_tx,
+            exec_cmd_rx: _exec_cmd_rx,
+            outbound_tx: _outbound_tx,
+            mut outbound_rx,
+            capability,
+        } = client().await;
         args.key = shared::agent_channel::ChannelPrivateKey::derive(b"some other server")
             .unwrap()
             .public_key()
             .unwrap();
-        let (exec_cmd_tx, _exec_cmd_rx) = mpsc::channel(1);
-        let (_outbound_tx, mut outbound_rx) = mpsc::channel(1);
-        let capability = RestartCapability {
-            supported: false,
-            unavailable_reason: None,
-        };
 
         let server = async {
-            let (tcp, _) = listener.accept().await.unwrap();
-            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
-            let first = ws.next().await.unwrap().unwrap();
+            let (mut ws, first) = accept_first_frame(&listener).await;
             let key = crate::endpoint::test_support::server_key();
             let refused = shared::agent_channel::respond(&key, &first.into_data()).is_err();
             // It answers with a handshake of its own making instead.
@@ -1153,22 +1231,18 @@ pub(crate) mod tests {
     /// handshake and sends nothing more.
     #[tokio::test]
     async fn a_server_without_the_encrypted_channel_fails_the_handshake() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let args = crate::endpoint::test_support::endpoint(&format!(
-            "ws://{}",
-            listener.local_addr().unwrap()
-        ));
-        let (exec_cmd_tx, _exec_cmd_rx) = mpsc::channel(1);
-        let (_outbound_tx, mut outbound_rx) = mpsc::channel(1);
-        let capability = RestartCapability {
-            supported: false,
-            unavailable_reason: None,
-        };
+        let Client {
+            listener,
+            args,
+            exec_cmd_tx,
+            exec_cmd_rx: _exec_cmd_rx,
+            outbound_tx: _outbound_tx,
+            mut outbound_rx,
+            capability,
+        } = client().await;
 
         let server = async {
-            let (tcp, _) = listener.accept().await.unwrap();
-            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
-            let first = ws.next().await.unwrap().unwrap();
+            let (mut ws, first) = accept_first_frame(&listener).await;
             ws.close(Some(tungstenite::protocol::CloseFrame {
                 code: CloseCode::Policy,
                 reason: "expected Hello message".into(),

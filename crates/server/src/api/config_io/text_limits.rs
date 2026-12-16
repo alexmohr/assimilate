@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-//! Length caps on the strings an imported configuration carries, applied
-//! before anything is written so an upload cannot store what the REST
-//! create/update paths would refuse.
+//! Length caps on the strings an imported configuration carries, and the
+//! character rules of a repository's address and host key, applied before
+//! anything is written so an upload cannot store what the REST create/update
+//! paths would refuse.
+
+use shared::repo_address::RepoLocation;
 
 use super::{
     ConfigExport, HostExport, RepoExport, ScheduleExport, ScheduleRepoExport, ScheduleTargetExport,
@@ -13,8 +16,9 @@ use crate::{
     error::ApiError,
 };
 
-/// Rejects the first string in `config` that exceeds its [`MaxLen`] cap,
-/// naming it by its position in the upload (e.g. `repos[2].ssh_host`).
+/// Rejects the first string in `config` that exceeds its [`MaxLen`] cap, or
+/// a repository whose address or host key breaks its character rules, naming
+/// it by its position in the upload (e.g. `repos[2].ssh_host`).
 ///
 /// # Errors
 ///
@@ -52,7 +56,12 @@ fn validate_repo(repo: &RepoExport, at: &str) -> Result<(), ApiError> {
         &format!("{at}.ssh_host_key"),
         MaxLen::Text,
     )?;
-    helpers::validate_each_max_len(&repo.tags, &format!("{at}.tags"), MaxLen::Name)
+    helpers::validate_each_max_len(&repo.tags, &format!("{at}.tags"), MaxLen::Name)?;
+    RepoLocation::parse(&repo.ssh_user, &repo.ssh_host, &repo.repo_path)
+        .map_err(|e| ApiError::BadRequest(format!("{at}.{} {}", e.field(), e.rule())))?;
+    repo.ssh_host_key.as_deref().map_or(Ok(()), |key| {
+        helpers::validate_single_line(key, &format!("{at}.ssh_host_key"))
+    })
 }
 
 fn validate_host(host: &HostExport, at: &str) -> Result<(), ApiError> {
@@ -495,6 +504,37 @@ mod tests {
             "schedules[0].targets[0].file_change_patterns ",
         ),
     ];
+
+    #[test]
+    fn a_repository_address_or_host_key_that_breaks_its_rules_is_rejected_by_its_position() {
+        let cases = [
+            ("ssh_user", json!("-oProxyCommand=touch /tmp/pwned;#")),
+            ("ssh_host", json!("-oProxyCommand=x")),
+            ("repo_path", json!("/srv/borg\n@cert-authority *")),
+            (
+                "ssh_host_key",
+                json!("ssh-ed25519 AAAA\n@cert-authority * ssh-ed25519 BBBB"),
+            ),
+        ];
+        for (field, value) in cases {
+            let repo = with(repo(), &[field], value);
+            let message = rejection_message(validate(&config(&repo, &host(), &schedule())));
+            assert!(
+                message.starts_with(&format!("repos[0].{field} ")),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_single_line_host_key_is_accepted() {
+        let repo = with(
+            repo(),
+            &["ssh_host_key"],
+            json!("ssh-ed25519 AAAA root@nas"),
+        );
+        assert!(validate(&config(&repo, &host(), &schedule())).is_ok());
+    }
 
     #[test]
     fn each_over_limit_field_is_rejected_by_its_position() {

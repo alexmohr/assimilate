@@ -21,6 +21,52 @@ pub struct SshPublicKeysResponse {
     pub admin_public_key: String,
 }
 
+/// What became of the SSH agent's keys when the repository key was
+/// regenerated. Agents borrow the key through that agent, so until it holds
+/// the new key, borg on them still signs with the old one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, utoipa::ToSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+#[ts(export)]
+pub enum SshAgentReload {
+    /// The agent holds the new key, and no longer the old one.
+    Reloaded,
+    /// The server has no SSH agent (`SSH_AUTH_SOCK` is not set), so there
+    /// was nothing to reload.
+    NoAgent,
+    /// The agent could not be updated. Borg keeps offering it whatever it
+    /// held before until the server restarts.
+    Failed {
+        /// What went wrong.
+        message: String,
+    },
+}
+
+/// An append-only repository, named in the answer to a key regeneration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+pub struct AppendOnlyRepoRef {
+    #[ts(type = "number")]
+    /// Repository ID.
+    pub id: i64,
+    /// Its name.
+    pub name: String,
+}
+
+/// The answer to regenerating the repository key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+pub struct SshKeyRegeneratedResponse {
+    /// The new repository key, as an `authorized_keys` line.
+    pub public_key: String,
+    /// The admin key, which is unchanged.
+    pub admin_public_key: String,
+    /// What became of the server's SSH agent.
+    pub ssh_agent: SshAgentReload,
+    /// Append-only repositories, whose hosts restrict only the old key.
+    /// Each needs **Reapply** before its backups work again.
+    pub append_only_repos: Vec<AppendOnlyRepoRef>,
+}
+
 /// Outcome of classifying a single inbound WebSocket frame in an
 /// SSH-forwarding relay loop: forward a binary payload, ignore an unrelated
 /// frame type, or stop relaying (close frame, read error, or anything else

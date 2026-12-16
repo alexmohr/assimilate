@@ -22,7 +22,7 @@ pub use self::{
     },
     query_bounds::{Bounded, Days, MAX_DAYS, OutOfRange, PageLimit},
 };
-use crate::{error::ApiError, ssh};
+use crate::{error::ApiError, ssh, ssh::host_keys::HostKey};
 
 /// Query parameter for disambiguating a hostname shared by agents in
 /// different domains. An agent never reports its own domain (it has no
@@ -184,6 +184,35 @@ pub fn validate_non_empty(value: &str, field_name: &str) -> Result<(), ApiError>
     Ok(())
 }
 
+/// Rejects a value that spans more than one line or holds another control
+/// character, such as a host key that would add a second entry (an
+/// `@cert-authority *` line, say) to the `known_hosts` file it is written to.
+///
+/// # Errors
+///
+/// Returns [`ApiError::BadRequest`] naming the field.
+pub fn validate_single_line(value: &str, field_name: &str) -> Result<(), ApiError> {
+    if value.chars().any(char::is_control) {
+        return Err(ApiError::BadRequest(format!(
+            "{field_name} must be a single line without control characters"
+        )));
+    }
+    Ok(())
+}
+
+/// Parses `value` as a single SSH host key, in the normalised form it is
+/// stored, pinned and compared in.
+///
+/// # Errors
+///
+/// Returns [`ApiError::BadRequest`] naming the field when `value` is not a
+/// single OpenSSH public key of a known algorithm.
+pub fn parse_host_key(value: &str, field_name: &str) -> Result<HostKey, ApiError> {
+    value
+        .parse()
+        .map_err(|e| ApiError::BadRequest(format!("{field_name} {e}")))
+}
+
 /// Validates and normalizes the compression string from API requests.
 /// Accepts: "none", "lz4", "zstd", "zstd,3", "zlib", "zlib,6", or None (defaults to "lz4").
 ///
@@ -285,8 +314,27 @@ mod tests {
 
     use super::{
         borg_base_env_for_provider, borg_env_for_repo, validate_compression, validate_pagination,
+        validate_single_line,
     };
     use crate::error::ApiError;
+
+    #[test]
+    fn a_single_line_passes_and_a_second_line_is_refused_by_name() {
+        assert!(validate_single_line("ssh-ed25519 AAAA root@nas", "ssh_host_key").is_ok());
+        for value in [
+            "ssh-ed25519 AAAA\n@cert-authority * ssh-ed25519 BBBB",
+            "a\rb",
+            "a\tb",
+        ] {
+            assert!(
+                matches!(
+                    validate_single_line(value, "ssh_host_key"),
+                    Err(ApiError::BadRequest(m)) if m.starts_with("ssh_host_key ")
+                ),
+                "{value:?}"
+            );
+        }
+    }
 
     // borg_env_for_repo_pins_known_hosts_when_host_key_present lives in
     // ssh.rs's ssh_key_dir_scoped_helpers instead of here: it writes a real

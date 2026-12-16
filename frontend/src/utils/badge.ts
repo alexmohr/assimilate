@@ -84,6 +84,9 @@ export function auditActionTone(action: AuditEvent['action']): BadgeTone {
     case 'delete_notification_rule':
     case 'delete_borgbase_token':
     case 'delete_server_quota':
+    case 'delete_repo':
+    case 'destroy_repo':
+    case 'delete_tag':
       return 'danger'
     case 'restore_files':
     case 'restore_database':
@@ -110,6 +113,14 @@ export function auditActionTone(action: AuditEvent['action']): BadgeTone {
     case 'set_repo_quota':
     case 'set_server_quota':
     case 'pin_ssh_host_key':
+    case 'reveal_repo_passphrase':
+    case 'update_repo':
+    case 'break_lock':
+    case 'reset_import':
+    case 'import_config':
+    case 'set_repo_tags':
+    case 'set_agent_tags':
+    case 'remove_archive_tag':
       return 'warning'
     case 'create_user':
     case 'create_group':
@@ -120,8 +131,13 @@ export function auditActionTone(action: AuditEvent['action']): BadgeTone {
     case 'create_notification_channel':
     case 'create_notification_rule':
     case 'create_borgbase_repo':
+    case 'create_repo':
+    case 'init_repo':
+    case 'create_tag':
+    case 'add_archive_tag':
       return 'accent'
     case 'download_files':
+    case 'export_archive':
     case 'read_live_file':
     case 'scan_ssh_host_key':
     case 'key_export':

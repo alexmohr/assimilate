@@ -6,10 +6,10 @@
 
 use std::time::Duration;
 
-use axum::extract::ws::{CloseFrame, Message, WebSocket};
+use axum::extract::ws::{Message, WebSocket};
 use futures_util::{Sink, Stream, StreamExt};
 use shared::{
-    protocol::{AgentToServer, ServerToAgent, ServerToUi},
+    protocol::{ServerToAgent, ServerToUi},
     time::Timestamp,
     types::SystemEventType,
 };
@@ -18,13 +18,18 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::{
+    close::{send_close, send_retry_later},
+    first_message::{FirstReadError, HelloFields, receive_hello},
     handle_agent_message,
     session::{Session, SessionSignals, Step, write_frame},
 };
 use crate::{
-    AppState, catch_up, config_assembler, db,
+    AppState,
+    api::audit_trail::ClientIp,
+    catch_up, config_assembler, db,
     restore_runs::{self},
     ws::{
+        pre_auth::{self, AgentAuth, AgentHostname},
         registry::{Registration, RevocationEpoch, Revoked},
         stopped_backup,
     },
@@ -33,6 +38,13 @@ use crate::{
 pub(super) const PING_INTERVAL: Duration = Duration::from_secs(30);
 
 const CHANNEL_BUFFER: usize = 32;
+
+/// Why a `Hello` naming an unusable hostname is refused.
+pub(super) const INVALID_HOSTNAME_REASON: &str = "invalid hostname";
+
+/// Why a `Hello` whose version, commit or build time could forge a log line
+/// is refused.
+pub(super) const INVALID_BUILD_REASON: &str = "invalid build details";
 
 /// The close reason an agent's connection ends with once its token is
 /// regenerated or the agent deleted.
@@ -48,93 +60,6 @@ struct PendingBackupRow {
     repo_id: i64,
     schedule_id: Option<i64>,
     run_id: Option<String>,
-}
-
-pub(super) struct HelloFields {
-    pub(super) hostname: String,
-    pub(super) token: String,
-    pub(super) agent_version: String,
-    pub(super) agent_git_sha: Option<String>,
-    pub(super) agent_build_time: Option<String>,
-    pub(super) agent_commit_count: Option<u32>,
-    pub(super) supports_restart: bool,
-    pub(super) restart_unavailable_reason: Option<String>,
-    pub(super) instance_id: Option<String>,
-    pub(super) snapshot_tools: Vec<shared::snapshot::FsSnapshotKind>,
-    pub(super) borg: Option<shared::borg::BorgStatus>,
-}
-
-/// What an agent opens a connection with.
-pub(super) enum FirstMessage {
-    /// An agent with a token.
-    Hello(HelloFields),
-    /// A host trading an enrollment token for one.
-    Enroll(super::enroll::EnrollRequest),
-}
-
-pub(super) async fn read_first_message<St, E>(ws_stream: &mut St) -> Option<FirstMessage>
-where
-    St: Stream<Item = Result<Message, E>> + Unpin,
-{
-    match ws_stream.next().await {
-        Some(Ok(Message::Text(text))) => match serde_json::from_str::<AgentToServer>(text.as_str())
-        {
-            Ok(AgentToServer::Hello {
-                hostname,
-                token,
-                agent_version,
-                agent_git_sha,
-                agent_build_time,
-                agent_commit_count,
-                supports_restart,
-                restart_unavailable_reason,
-                instance_id,
-                snapshot_tools,
-                borg,
-            }) => Some(FirstMessage::Hello(HelloFields {
-                hostname,
-                token,
-                agent_version,
-                agent_git_sha,
-                agent_build_time,
-                agent_commit_count,
-                supports_restart,
-                restart_unavailable_reason,
-                instance_id,
-                snapshot_tools,
-                borg,
-            })),
-            Ok(AgentToServer::Enroll {
-                hostname,
-                domain,
-                enrollment_token,
-            }) => Some(FirstMessage::Enroll(super::enroll::EnrollRequest {
-                hostname,
-                domain,
-                enrollment_token,
-            })),
-            Ok(_) | Err(_) => None,
-        },
-        Some(
-            Ok(Message::Close(_) | Message::Binary(_) | Message::Ping(_) | Message::Pong(_))
-            | Err(_),
-        )
-        | None => None,
-    }
-}
-
-pub(super) async fn send_close<Si>(ws_sink: &mut Si, reason: &'static str)
-where
-    Si: Sink<Message> + Unpin,
-    Si::Error: std::fmt::Display,
-{
-    let close = Message::Close(Some(CloseFrame {
-        code: 4001,
-        reason: reason.into(),
-    }));
-    if let Err(e) = write_frame(ws_sink, close).await {
-        tracing::debug!(error = %e, "ws send failed");
-    }
 }
 
 /// The agent a presented token belongs to.
@@ -193,36 +118,49 @@ async fn token_matches(token: &str, hash: String) -> bool {
         .unwrap_or(false)
 }
 
-/// Looks up the agent's token hash and verifies the presented token.
-/// Sends a close frame and logs a system event on any failure. Returns the
-/// agent on success.
-pub(super) async fn authenticate_agent<Si>(
-    pool: &PgPool,
+/// Why too many failed authentications from one address end a connection.
+pub(super) const THROTTLED_REASON: &str = "too many failed authentications, try again later";
+
+/// Looks up the agent's token hash and verifies the presented token, unless
+/// the connection's address failed too often lately. Sends a close frame on
+/// any failure, and logs a system event for a wrong token. Returns the agent
+/// on success.
+async fn authenticate_agent<Si>(
+    state: &AppState,
+    client: ClientIp,
     ws_sink: &mut Si,
-    hostname: &str,
+    hostname: AgentHostname<'_>,
     token: &str,
 ) -> Option<AuthenticatedAgent>
 where
     Si: Sink<Message> + Unpin,
     Si::Error: std::fmt::Display,
 {
-    let Some(agent) = verify_agent_token(pool, hostname, token).await else {
-        tracing::warn!(hostname = %hostname, "invalid agent token or unknown agent");
-        if let Err(e) = db::insert_system_event(
-            pool,
-            SystemEventType::AuthFailed,
-            Some(hostname),
-            &format!("Invalid token for agent '{hostname}'"),
-        )
-        .await
-        {
-            tracing::error!(error = %e, "failed to insert system event");
+    match pre_auth::authenticate(state, client, hostname, token).await {
+        AgentAuth::Authenticated(agent) => Some(agent),
+        AgentAuth::Refused => {
+            tracing::warn!(hostname = %hostname, "invalid agent token or unknown agent");
+            if let Err(e) = db::insert_system_event(
+                &state.pool,
+                SystemEventType::AuthFailed,
+                Some(hostname.as_str()),
+                &format!("Invalid token for agent '{hostname}'"),
+            )
+            .await
+            {
+                tracing::error!(error = %e, "failed to insert system event");
+            }
+            send_close(ws_sink, "authentication failed").await;
+            None
         }
-        send_close(ws_sink, "authentication failed").await;
-        return None;
-    };
-
-    Some(agent)
+        AgentAuth::Throttled => {
+            // Neither logged per attempt nor recorded: that is the flood
+            // this guards against.
+            tracing::debug!("agent authentication throttled for its address");
+            send_retry_later(ws_sink, THROTTLED_REASON).await;
+            None
+        }
+    }
 }
 
 /// Records that the agent just connected, and the build it runs.
@@ -243,42 +181,54 @@ pub(super) async fn record_agent_seen(pool: &PgPool, agent_id: i64, hello: &Hell
     }
 }
 
-pub(super) async fn handle_socket(socket: WebSocket, state: AppState) {
+pub(super) async fn handle_socket(socket: WebSocket, client: ClientIp, state: AppState) {
     let (ws_sink, ws_stream) = socket.split();
     let Some((ws_sink, ws_stream)) =
         crate::ws::channel::establish(ws_sink, ws_stream, &state.channel_keys, "agent").await
     else {
         return;
     };
-    Box::pin(serve_agent(ws_sink, ws_stream, state)).await;
+    Box::pin(serve_agent(client, ws_sink, ws_stream, state)).await;
 }
 
 /// The agent connection behind [`handle_socket`]: the Hello handshake, then
 /// the message loop until either side ends it. Generic over the socket's two
 /// halves so tests can drive it without a network.
-pub(super) async fn serve_agent<Si, St, E>(mut ws_sink: Si, mut ws_stream: St, state: AppState)
-where
+pub(super) async fn serve_agent<Si, St, E>(
+    client: ClientIp,
+    mut ws_sink: Si,
+    mut ws_stream: St,
+    state: AppState,
+) where
     Si: Sink<Message> + Unpin,
     Si::Error: std::fmt::Display,
     St: Stream<Item = Result<Message, E>> + Unpin,
-    E: std::fmt::Display,
+    E: std::fmt::Display + FirstReadError,
 {
-    let hello = match read_first_message(&mut ws_stream).await {
-        Some(FirstMessage::Hello(hello)) => hello,
-        Some(FirstMessage::Enroll(request)) => {
-            super::enroll::handle_enroll(&mut ws_sink, &state, request).await;
-            return;
-        }
-        None => {
-            send_close(&mut ws_sink, "expected Hello message").await;
+    let Some(hello) = receive_hello(&mut ws_sink, &mut ws_stream, &state).await else {
+        return;
+    };
+    let reported = match AgentHostname::parse(&hello.hostname) {
+        Ok(reported) => reported,
+        Err(e) => {
+            // The hostname itself is what is wrong, so it is left out.
+            tracing::warn!(error = %e, "agent reported an invalid hostname");
+            send_close(&mut ws_sink, INVALID_HOSTNAME_REASON).await;
             return;
         }
     };
-    tracing::info!(
-        hostname = %hello.hostname,
-        agent_version = %hello.agent_version,
-        "agent attempting connection"
-    );
+    let agent_version = match hello.build_version() {
+        Ok(version) => version.to_string(),
+        Err(e) => {
+            // What the agent sent is what is wrong, so it is left out.
+            tracing::warn!(hostname = %reported, error = %e, "agent reported invalid build details");
+            send_close(&mut ws_sink, INVALID_BUILD_REASON).await;
+            return;
+        }
+    };
+    // The version waits for the "agent connected" line: until the token
+    // checks out it is just more text from anyone.
+    tracing::info!(hostname = %reported, "agent attempting connection");
 
     // Taken before the token is checked: a token rotated while it is being
     // checked must not open a session.
@@ -286,7 +236,7 @@ where
     let Some(AuthenticatedAgent {
         id: agent_id,
         hostname,
-    }) = authenticate_agent(&state.pool, &mut ws_sink, &hello.hostname, &hello.token).await
+    }) = authenticate_agent(&state, client, &mut ws_sink, reported, &hello.token).await
     else {
         return;
     };
@@ -308,7 +258,7 @@ where
         return;
     };
 
-    tracing::info!(hostname = %hostname, "agent connected");
+    tracing::info!(hostname = %hostname, agent_version = %agent_version, "agent connected");
 
     reenable_system_disabled_schedules_on_reconnect(&state, agent_id, &hostname).await;
 

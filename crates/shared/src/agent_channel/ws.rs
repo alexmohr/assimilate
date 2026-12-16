@@ -18,7 +18,7 @@ use futures_util::{Sink, SinkExt as _, Stream, StreamExt as _};
 
 use super::{
     ChannelError, ChannelKeyMatch, ChannelKeys, ChannelPrivateKey, ChannelPublicKey, Initiator,
-    MessageKind, Opener, Sealer, respond, respond_any,
+    MessageKind, MessageLimit, Opener, Sealer, respond, respond_any,
 };
 
 /// What a WebSocket message is, as far as the channel cares.
@@ -292,6 +292,11 @@ impl<C: WsCodec, St> DecryptedStream<C, St> {
             failed: false,
             codec: PhantomData,
         }
+    }
+
+    /// Holds the next message to `limit`; see [`Opener::limit_next_message`].
+    pub fn limit_next_message(&mut self, limit: MessageLimit) {
+        self.opener.limit_next_message(limit);
     }
 
     fn decrypt<E>(&mut self, frame: &[u8]) -> Result<Option<C::Message>, WsChannelError<E>> {

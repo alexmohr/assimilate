@@ -62,6 +62,10 @@ Select **Check now** afterwards. Backups fail with a permission error until the 
 
 Adding a repository on a login that is append-only rewrites the restriction with the new path before borg runs against it, so the new repository works at once. **Reapply** does the same on demand, and also drops the paths of repositories that were removed.
 
+### After regenerating the repository key
+
+The restriction names the repository key, so [regenerating it](ssh-agent-forwarding.md#regenerating-the-repository-key) leaves the host letting in only the old one, and backups fail. The **System** page lists every append-only repository after a regeneration; choose **Reapply** on each to write the restriction for the new key. The old key's line stays on the host until you remove it.
+
 ## Connection check
 
 **Check now** tries both keys against the host and reads its `authorized_keys`:

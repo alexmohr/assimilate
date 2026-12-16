@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use super::{
     archives::{get_repo_env, stream_export_tar_lz4, validate_path},
+    audit_trail::{self, Actor, AuditTarget, ClientIp},
     auth::{AuthUser, RequireAdmin},
     permissions::check_repo_permission,
 };
@@ -80,6 +81,7 @@ fn dedup_paths(paths: Vec<String>) -> Vec<String> {
 pub async fn download_files(
     State(state): State<AppState>,
     auth: AuthUser,
+    ip: ClientIp,
     AxumPath((repo_id, archive_name)): AxumPath<(i64, String)>,
     Json(body): Json<DownloadFilesRequest>,
 ) -> Result<Response, ApiError> {
@@ -111,25 +113,17 @@ pub async fn download_files(
 
     // Record the attempt before waiting on borg, so a download that fails early (wrong
     // passphrase, missing archive or path) is still audited.
-    if let Err(e) = db::audit::insert_audit_entry(
+    audit_trail::record(
         &state.pool,
-        &db::audit::NewAuditEntry {
-            user_id: Some(auth.user_id),
-            username: &auth.username,
-            event: AuditEvent::DownloadFiles {
-                archive: archive_name.clone(),
-                path_count: Some(paths.len()),
-                paths,
-            },
-            target_type: Some("archive"),
-            target_id: Some(repo_id),
-            ip_address: None,
+        Actor::new(&auth, ip),
+        Some(AuditTarget::Repo(repo_id)),
+        AuditEvent::DownloadFiles {
+            archive: archive_name.clone(),
+            path_count: Some(paths.len()),
+            paths,
         },
     )
-    .await
-    {
-        tracing::warn!("failed to write audit log: {e}");
-    }
+    .await;
 
     let body_stream = export.into_body().await?;
     let disposition = format!("attachment; filename=\"{filename}\"");
@@ -216,6 +210,7 @@ fn archive_paths(paths: &[String]) -> Result<Vec<String>, ApiError> {
 pub async fn restore_files(
     State(state): State<AppState>,
     RequireAdmin(admin): RequireAdmin,
+    ip: ClientIp,
     AxumPath((repo_id, archive_name)): AxumPath<(i64, String)>,
     Json(body): Json<RestoreFilesRequest>,
 ) -> Result<(StatusCode, Json<RestoreRun>), ApiError> {
@@ -247,7 +242,7 @@ pub async fn restore_files(
         target_path: destination.to_string(),
         hostname: body.hostname.clone(),
     };
-    audit_and_dispatch(&state, &admin, event, repo_id, id, agent.id).await
+    audit_and_dispatch(&state, Actor::new(&admin, ip), event, repo_id, id, agent.id).await
 }
 
 /// Audits restore `id`, just recorded for archive in `repo_id`, then hands
@@ -255,27 +250,13 @@ pub async fn restore_files(
 /// logged: the restore was asked for and recorded either way.
 pub(super) async fn audit_and_dispatch(
     state: &AppState,
-    admin: &AuthUser,
+    actor: Actor<'_>,
     event: AuditEvent,
     repo_id: i64,
     id: Uuid,
     agent_id: i64,
 ) -> Result<(StatusCode, Json<RestoreRun>), ApiError> {
-    if let Err(e) = db::audit::insert_audit_entry(
-        &state.pool,
-        &db::audit::NewAuditEntry {
-            user_id: Some(admin.user_id),
-            username: &admin.username,
-            event,
-            target_type: Some("archive"),
-            target_id: Some(repo_id),
-            ip_address: None,
-        },
-    )
-    .await
-    {
-        tracing::warn!("failed to write audit log: {e}");
-    }
+    audit_trail::record(&state.pool, actor, Some(AuditTarget::Repo(repo_id)), event).await;
 
     let run = restore_runs::dispatch(state, id, agent_id)
         .await?
@@ -470,6 +451,7 @@ mod tests {
                 username: "downloader".to_string(),
                 session_id: None,
             },
+            crate::test_support::TEST_CLIENT_IP,
             AxumPath((repo.id, "nightly".to_string())),
             Json(DownloadFilesRequest {
                 paths: vec!["etc/hosts".to_string()],
@@ -590,6 +572,7 @@ mod tests {
             restore_files(
                 State(self.state.clone()),
                 RequireAdmin(self.admin.clone()),
+                crate::test_support::TEST_CLIENT_IP,
                 AxumPath((repo_id, "nightly".to_string())),
                 Json(RestoreFilesRequest {
                     paths: paths.iter().map(|p| (*p).to_owned()).collect(),
@@ -822,6 +805,7 @@ mod tests {
                 username: "bulk-downloader".to_string(),
                 session_id: None,
             },
+            crate::test_support::TEST_CLIENT_IP,
             AxumPath((repo.id, "nightly".to_string())),
             Json(DownloadFilesRequest {
                 paths: (0..=MAX_REQUEST_PATHS).map(|i| format!("f{i}")).collect(),
@@ -852,6 +836,7 @@ mod tests {
                 username: "basket-downloader".to_string(),
                 session_id: None,
             },
+            crate::test_support::TEST_CLIENT_IP,
             AxumPath((repo.id, "nightly".to_string())),
             Json(DownloadFilesRequest {
                 paths: ["etc/hosts", "var/www", "etc/hosts"]
@@ -867,5 +852,55 @@ mod tests {
             [AuditEvent::DownloadFiles { archive, paths, path_count: Some(2) }]
                 if archive == "nightly" && paths == &["etc/hosts", "var/www"]
         ));
+    }
+
+    /// A download is recorded against its repository, with the address the
+    /// request came from.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_download_is_audited_on_its_repository_with_the_callers_address(pool: PgPool) {
+        let (state, user, repo) = extractor_on_a_repo(&pool, "addressed-downloader").await;
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let (_borg_dir, _guard) = crate::test_support::install_fake_borg(
+            "#!/bin/sh\necho 'Archive repo::nightly does not exist' >&2\nexit 2\n",
+        )
+        .await;
+
+        let _refused = download_files(
+            State(state),
+            AuthUser {
+                user_id: user.id,
+                username: "addressed-downloader".to_string(),
+                session_id: None,
+            },
+            crate::test_support::TEST_CLIENT_IP,
+            AxumPath((repo.id, "nightly".to_string())),
+            Json(DownloadFilesRequest {
+                paths: vec!["etc/hosts".to_string()],
+            }),
+        )
+        .await;
+
+        crate::test_support::assert_audited(
+            &pool,
+            "download_files",
+            Some(AuditTarget::Repo(repo.id)),
+        )
+        .await;
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_restore_is_audited_on_its_repository_with_the_callers_address(pool: PgPool) {
+        let fx = restore_fixture(&pool).await;
+
+        let (_, Json(_)) = fx.restore(fx.repo_id, "/restore").await.unwrap();
+
+        crate::test_support::assert_audited(
+            &pool,
+            "restore_files",
+            Some(AuditTarget::Repo(fx.repo_id)),
+        )
+        .await;
     }
 }

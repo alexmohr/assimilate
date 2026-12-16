@@ -22,6 +22,7 @@ use serde::Deserialize;
 use shared::{
     dependency_hosts::RepoHostDependenciesBody,
     provider::{HostProvider, ProviderPreset},
+    repo_address::SshHost,
     responses::{RepoHostKeyResponse, RepoHostResponse, RepoOnHostResponse},
 };
 use tracing::info;
@@ -211,7 +212,8 @@ pub struct UpdateRepoHostRequest {
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::BadRequest`] for an empty hostname or an invalid port,
+/// Returns [`ApiError::BadRequest`] for an empty hostname, one that is not a
+/// host name or IP address, or an invalid port,
 /// [`ApiError::Conflict`] if another host already has the hostname, or
 /// [`ApiError::NotFound`] if the host does not exist.
 pub async fn update_repo_host(
@@ -223,6 +225,7 @@ pub async fn update_repo_host(
     let ssh_host = req.ssh_host.trim();
     helpers::validate_non_empty(ssh_host, "ssh_host")?;
     helpers::validate_max_len(ssh_host, "ssh_host", helpers::MaxLen::Hostname)?;
+    ssh_host.parse::<SshHost>()?;
     validate_port(req.ssh_port)?;
 
     let host =
@@ -423,11 +426,13 @@ pub async fn scan_repo_host_key(
     )
 )]
 /// Pin a scanned SSH host key for every repository on the host, and push the
-/// new key to the agents that write to them (admin only).
+/// new key to the agents that write to them (admin only). The key is stored
+/// as `algorithm base64`, without its comment.
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::BadRequest`] for an empty key, or
+/// Returns [`ApiError::BadRequest`] for an empty key, or one that is not a
+/// single OpenSSH public key of a known algorithm, or
 /// [`ApiError::NotFound`] if the host does not exist.
 pub async fn accept_repo_host_key(
     State(state): State<AppState>,
@@ -438,20 +443,18 @@ pub async fn accept_repo_host_key(
     let ssh_host_key = req.ssh_host_key.trim();
     helpers::validate_non_empty(ssh_host_key, "ssh_host_key")?;
     helpers::validate_max_len(ssh_host_key, "ssh_host_key", helpers::MaxLen::Text)?;
-    db::repo_hosts::update_repo_host_key(&state.pool, repo_host_id, ssh_host_key).await?;
+    let host_key = helpers::parse_host_key(ssh_host_key, "ssh_host_key")?;
+    db::repo_hosts::update_repo_host_key(&state.pool, repo_host_id, host_key.as_str()).await?;
     // The server's own connections to the host (shutting it down, append-only
     // setup) trust the accepted key too.
     let host = db::repo_hosts::get_repo_host(&state.pool, repo_host_id).await?;
-    if let (Ok(port), Ok((key, _))) = (
-        validate_port(host.ssh_port),
-        crate::ssh::host_keys::normalize(ssh_host_key),
-    ) {
-        super::ssh_host_keys::store_pin(&state.pool, &host.ssh_host, port, &key).await?;
-    }
+    // The database keeps every port in range, so this never refuses a host.
+    let port = validate_port(host.ssh_port)?;
+    super::ssh_host_keys::store_pin(&state.pool, &host.ssh_host, port, &host_key).await?;
     push_config_for_host(&state, repo_host_id).await?;
     info!(repo_host_id, "repository host SSH host key accepted");
     Ok(Json(RepoHostKeyResponse {
-        ssh_host_key: ssh_host_key.to_owned(),
+        ssh_host_key: host_key.to_string(),
     }))
 }
 
@@ -474,6 +477,82 @@ mod tests {
             username: "admin".to_owned(),
             session_id: None,
         })
+    }
+
+    /// State whose database is never reached: the requests below are refused
+    /// before they touch it.
+    fn unreachable_state() -> AppState {
+        let pool = sqlx::PgPool::connect_lazy("postgres://localhost/nonexistent_test_db").unwrap();
+        crate::test_support::build_test_state(pool, b"repo-host-validation")
+    }
+
+    #[tokio::test]
+    async fn a_host_is_not_renamed_to_anything_but_a_host_name_or_ip_address() {
+        for ssh_host in ["-oProxyCommand=touch /tmp/pwned", "user@host", "a b"] {
+            let result = update_repo_host(
+                State(unreachable_state()),
+                admin(),
+                Path(1),
+                ApiJson(UpdateRepoHostRequest {
+                    ssh_host: ssh_host.to_owned(),
+                    ssh_port: 22,
+                }),
+            )
+            .await;
+            assert!(
+                matches!(&result, Err(ApiError::BadRequest(m)) if m.starts_with("ssh_host ")),
+                "{ssh_host:?}: {:?}",
+                result.err()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_accepted_host_key_cannot_add_a_second_known_hosts_line() {
+        let key = crate::ssh::host_keys::tests::key_line();
+        let result = accept_repo_host_key(
+            State(unreachable_state()),
+            admin(),
+            Path(1),
+            ApiJson(AcceptRepoHostKeyRequest {
+                ssh_host_key: format!("{key}\n@cert-authority * {key}"),
+            }),
+        )
+        .await;
+        assert!(
+            matches!(&result, Err(ApiError::BadRequest(m)) if m.starts_with("ssh_host_key ")),
+            "{:?}",
+            result.err()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_accepted_host_key_must_be_an_openssh_public_key() {
+        let unknown =
+            "foo@example.com \
+             AAAAD2Zvb0BleGFtcGxlLmNvbQAAACB4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eA==";
+        for (ssh_host_key, rule) in [
+            (
+                "ssh-ed25519 AAAAACCEPTED",
+                "ssh_host_key must be an OpenSSH public key",
+            ),
+            (unknown, "ssh_host_key uses an SSH key algorithm"),
+        ] {
+            let result = accept_repo_host_key(
+                State(unreachable_state()),
+                admin(),
+                Path(1),
+                ApiJson(AcceptRepoHostKeyRequest {
+                    ssh_host_key: ssh_host_key.to_owned(),
+                }),
+            )
+            .await;
+            assert!(
+                matches!(&result, Err(ApiError::BadRequest(m)) if m.starts_with(rule)),
+                "{ssh_host_key:?}: {:?}",
+                result.err()
+            );
+        }
     }
 
     #[tokio::test]
@@ -547,13 +626,40 @@ mod tests {
         .await
         .unwrap();
 
-        // The repository host keeps the line as given; the pin drops its comment.
-        assert_eq!(accepted.ssh_host_key, scanned.trim());
+        // The repository host and the pin both keep the key without its comment.
+        assert_eq!(accepted.ssh_host_key, key);
         assert_eq!(crate::ssh::host_keys::pinned(host, 2201), Some(key.clone()));
         assert_eq!(
             db::ssh_host_keys::get_pin(&pool, host, 2201).await.unwrap(),
             Some(key)
         );
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_accepted_key_is_stored_for_the_host_without_its_comment(pool: sqlx::PgPool) {
+        let host = "accept-normalised.example";
+        let repo = add_repo_for_provider(&pool, "normalised", host, 22, None)
+            .await
+            .unwrap();
+        let state = crate::test_support::build_test_state(pool.clone(), b"repo-host-normalise");
+        let key = crate::ssh::host_keys::tests::key_line();
+        let (algorithm, data) = key.split_once(' ').unwrap();
+
+        let Json(accepted) = accept_repo_host_key(
+            State(state),
+            admin(),
+            Path(repo.repo_host_id),
+            ApiJson(AcceptRepoHostKeyRequest {
+                ssh_host_key: format!("\t{algorithm}  {data}   backup@nas  \n"),
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(accepted.ssh_host_key, key);
+        let stored = host_named(&pool, host).await.unwrap().ssh_host_key;
+        assert_eq!(stored, Some(key));
     }
 
     #[ignore = "requires DATABASE_URL"]

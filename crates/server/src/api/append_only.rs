@@ -1098,6 +1098,7 @@ mod tests {
         host.scoped(Box::pin(crate::api::repos::init_repo(
             State(state.clone()),
             admin(),
+            crate::test_support::TEST_CLIENT_IP,
             ApiJson(crate::api::repos::InitRepoRequest {
                 name: name.to_owned(),
                 repo_path: format!("/srv/borg/{name}"),
@@ -1106,6 +1107,53 @@ mod tests {
                 ssh_port: Some(i32::from(host.port)),
                 passphrase: "pw".to_owned(),
                 encryption: shared::types::BorgEncryption::Repokey,
+                compression: None,
+                provider: None,
+            }),
+        )))
+        .await
+    }
+
+    /// Removes repository `repo_id` through the API, with the stand-in host
+    /// in scope.
+    async fn delete_on(host: &Fixture, state: &AppState, repo_id: i64) -> StatusCode {
+        host.scoped(Box::pin(crate::api::repos::delete_repo(
+            State(state.clone()),
+            admin(),
+            crate::test_support::TEST_CLIENT_IP,
+            Path(repo_id),
+        )))
+        .await
+        .unwrap()
+    }
+
+    /// Adds the existing repository at `/srv/borg/<name>` on the stand-in
+    /// host's login.
+    async fn add_on(
+        host: &Fixture,
+        state: &AppState,
+        name: &str,
+    ) -> (StatusCode, Json<shared::responses::RepoResponse>) {
+        try_add_on(host, state, name).await.unwrap()
+    }
+
+    /// Like [`add_on`], for an add that may fail.
+    async fn try_add_on(
+        host: &Fixture,
+        state: &AppState,
+        name: &str,
+    ) -> Result<(StatusCode, Json<shared::responses::RepoResponse>), ApiError> {
+        host.scoped(Box::pin(crate::api::repos::create_repo(
+            State(state.clone()),
+            admin(),
+            crate::test_support::TEST_CLIENT_IP,
+            ApiJson(crate::api::repos::CreateRepoRequest {
+                name: name.to_owned(),
+                repo_path: format!("/srv/borg/{name}"),
+                ssh_user: LOGIN_USER.to_owned(),
+                ssh_host: "127.0.0.1".to_owned(),
+                ssh_port: Some(i32::from(host.port)),
+                passphrase: "pw".to_owned(),
                 compression: None,
                 provider: None,
             }),
@@ -1124,6 +1172,7 @@ mod tests {
         crate::api::repos::update_repo(
             State(state.clone()),
             admin(),
+            crate::test_support::TEST_CLIENT_IP,
             Path(repo.id),
             ApiJson(move_to(repo, ssh_user, repo_path)),
         )
@@ -1452,23 +1501,7 @@ mod tests {
         let host = Fixture::start(HostOptions::default()).await;
         let (state, _existing, _borg) = append_only_login(pool, &host).await;
 
-        let (status, Json(created)) = host
-            .scoped(Box::pin(crate::api::repos::create_repo(
-                State(state.clone()),
-                admin(),
-                ApiJson(crate::api::repos::CreateRepoRequest {
-                    name: "adopted".to_owned(),
-                    repo_path: "/srv/borg/adopted".to_owned(),
-                    ssh_user: LOGIN_USER.to_owned(),
-                    ssh_host: "127.0.0.1".to_owned(),
-                    ssh_port: Some(i32::from(host.port)),
-                    passphrase: "pw".to_owned(),
-                    compression: None,
-                    provider: None,
-                }),
-            )))
-            .await
-            .unwrap();
+        let (status, Json(created)) = add_on(&host, &state, "adopted").await;
 
         assert_eq!(status, StatusCode::CREATED);
         assert!(host.authorized_keys().contains("/srv/borg/adopted"));
@@ -1613,14 +1646,7 @@ mod tests {
         host.scoped(set(&state, kept.id, true)).await;
         assert!(host.authorized_keys().contains("/srv/borg/gone"));
 
-        let status = host
-            .scoped(Box::pin(crate::api::repos::delete_repo(
-                State(state.clone()),
-                admin(),
-                Path(gone.id),
-            )))
-            .await
-            .unwrap();
+        let status = delete_on(&host, &state, gone.id).await;
 
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert!(!host.authorized_keys().contains("/srv/borg/gone"));
@@ -1643,13 +1669,7 @@ mod tests {
         host.scoped(set(&state, only.id, true)).await;
         assert!(host.authorized_keys().contains("--append-only"));
 
-        host.scoped(Box::pin(crate::api::repos::delete_repo(
-            State(state.clone()),
-            admin(),
-            Path(only.id),
-        )))
-        .await
-        .unwrap();
+        delete_on(&host, &state, only.id).await;
 
         let keys = host.authorized_keys();
         assert!(!keys.contains("--append-only"), "{keys}");
@@ -1688,14 +1708,7 @@ mod tests {
             .await
             .unwrap();
 
-        let status = host
-            .scoped(Box::pin(crate::api::repos::delete_repo(
-                State(state.clone()),
-                admin(),
-                Path(only.id),
-            )))
-            .await
-            .unwrap();
+        let status = delete_on(&host, &state, only.id).await;
 
         // The repository is gone either way; the login is left as it was, to
         // be put right by the next repository added on it.
@@ -1720,6 +1733,7 @@ mod tests {
             .scoped(Box::pin(crate::api::repos::destroy_repo(
                 State(state.clone()),
                 admin(),
+                crate::test_support::TEST_CLIENT_IP,
                 Path(gone.id),
             )))
             .await
@@ -1744,14 +1758,7 @@ mod tests {
             .await
             .unwrap();
 
-        let status = host
-            .scoped(Box::pin(crate::api::repos::delete_repo(
-                State(state.clone()),
-                admin(),
-                Path(gone.id),
-            )))
-            .await
-            .unwrap();
+        let status = delete_on(&host, &state, gone.id).await;
 
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert!(
@@ -1950,6 +1957,7 @@ mod tests {
             .scoped(Box::pin(crate::api::repos::update_repo(
                 State(state.clone()),
                 admin(),
+                crate::test_support::TEST_CLIENT_IP,
                 Path(repo.id),
                 ApiJson(request),
             )))
@@ -2076,11 +2084,21 @@ mod tests {
         host.scoped(set(&state, busy.id, true)).await;
 
         let run = state.repo_lock.acquire(busy.id).await;
-        let deleted =
-            crate::api::repos::delete_repo(State(state.clone()), admin(), Path(busy.id)).await;
+        let deleted = crate::api::repos::delete_repo(
+            State(state.clone()),
+            admin(),
+            crate::test_support::TEST_CLIENT_IP,
+            Path(busy.id),
+        )
+        .await;
         assert!(matches!(deleted, Err(ApiError::Conflict(_))), "{deleted:?}");
-        let destroyed =
-            crate::api::repos::destroy_repo(State(state.clone()), admin(), Path(busy.id)).await;
+        let destroyed = crate::api::repos::destroy_repo(
+            State(state.clone()),
+            admin(),
+            crate::test_support::TEST_CLIENT_IP,
+            Path(busy.id),
+        )
+        .await;
         assert!(
             matches!(destroyed, Err(ApiError::Conflict(_))),
             "{destroyed:?}"
@@ -2194,5 +2212,195 @@ mod tests {
             .await;
 
         assert!(matches!(result, Err(ApiError::BadGateway(_))), "{result:?}");
+    }
+
+    /// Adding, initialising, changing, removing and destroying a
+    /// repository are each recorded on it, from the caller's address.
+    mod audited {
+        use shared::audit::AuditEvent;
+
+        use super::*;
+        use crate::{api::audit_trail::AuditTarget, test_support::assert_audited};
+
+        #[ignore = "requires DATABASE_URL"]
+        #[sqlx::test(migrations = "./migrations")]
+        async fn adding_a_repository_is_audited(pool: sqlx::PgPool) {
+            let _gate = crate::borg::acquire_test_binary_gate().await;
+            let host = Fixture::start(HostOptions::default()).await;
+            let (state, _existing, _borg) = append_only_login(pool, &host).await;
+
+            let (_, Json(created)) = add_on(&host, &state, "audited-add").await;
+
+            let entry = assert_audited(
+                &state.pool,
+                "create_repo",
+                Some(AuditTarget::Repo(created.id)),
+            )
+            .await;
+            assert!(
+                matches!(entry.event, AuditEvent::CreateRepo { name, .. } if name == "audited-add")
+            );
+        }
+
+        #[ignore = "requires DATABASE_URL"]
+        #[sqlx::test(migrations = "./migrations")]
+        async fn initialising_a_repository_is_audited(pool: sqlx::PgPool) {
+            let _gate = crate::borg::acquire_test_binary_gate().await;
+            let host = Fixture::start(HostOptions::default()).await;
+            let (state, _existing, _borg) = append_only_login(pool, &host).await;
+
+            let (_, Json(created)) = init_on(&host, &state, "audited-init").await.unwrap();
+
+            let target = Some(AuditTarget::Repo(created.repo.id));
+            let entry = assert_audited(&state.pool, "init_repo", target).await;
+            assert!(matches!(
+                entry.event,
+                AuditEvent::InitRepo {
+                    encryption: shared::types::BorgEncryption::Repokey,
+                    ..
+                }
+            ));
+        }
+
+        #[ignore = "requires DATABASE_URL"]
+        #[sqlx::test(migrations = "./migrations")]
+        async fn changing_a_repository_is_audited(pool: sqlx::PgPool) {
+            let host = Fixture::start(HostOptions::default()).await;
+            let repo = add_repo(&pool, "moved", "/srv/borg/moved", i32::from(host.port)).await;
+            let state = state(pool);
+
+            move_repo(&host, &state, &repo, LOGIN_USER, "/srv/borg/elsewhere").await;
+
+            let entry =
+                assert_audited(&state.pool, "update_repo", Some(AuditTarget::Repo(repo.id))).await;
+            assert!(matches!(
+                entry.event,
+                AuditEvent::UpdateRepo { repo_path, .. } if repo_path == "/srv/borg/elsewhere"
+            ));
+        }
+
+        #[ignore = "requires DATABASE_URL"]
+        #[sqlx::test(migrations = "./migrations")]
+        async fn removing_a_repository_is_audited(pool: sqlx::PgPool) {
+            let host = Fixture::start(HostOptions::default()).await;
+            let gone = add_repo(&pool, "removed", "/srv/borg/removed", i32::from(host.port)).await;
+            let state = state(pool);
+
+            delete_on(&host, &state, gone.id).await;
+
+            let entry =
+                assert_audited(&state.pool, "delete_repo", Some(AuditTarget::Repo(gone.id))).await;
+            assert_eq!(
+                entry.event,
+                AuditEvent::DeleteRepo {
+                    name: "removed".to_owned()
+                }
+            );
+        }
+
+        #[ignore = "requires DATABASE_URL"]
+        #[sqlx::test(migrations = "./migrations")]
+        async fn destroying_a_repository_is_audited(pool: sqlx::PgPool) {
+            let host = Fixture::start(HostOptions::default()).await;
+            let (state, _existing) = existing_on_append_only_login(pool, &host).await;
+            let gone = add_repo(
+                &state.pool,
+                "razed",
+                "/srv/borg/razed",
+                i32::from(host.port),
+            )
+            .await;
+
+            host.scoped(Box::pin(crate::api::repos::destroy_repo(
+                State(state.clone()),
+                admin(),
+                crate::test_support::TEST_CLIENT_IP,
+                Path(gone.id),
+            )))
+            .await
+            .unwrap();
+
+            let entry = assert_audited(
+                &state.pool,
+                "destroy_repo",
+                Some(AuditTarget::Repo(gone.id)),
+            )
+            .await;
+            assert!(matches!(
+                entry.event,
+                AuditEvent::DestroyRepo { repo_path, .. } if repo_path == "/srv/borg/razed"
+            ));
+        }
+
+        /// Makes every new maintenance schedule fail to store, so that
+        /// adopting a repository added to the append-only login fails after
+        /// the repository itself is stored.
+        async fn reject_new_maintenance_schedules(pool: &sqlx::PgPool) {
+            sqlx::query!(
+                "ALTER TABLE repo_maintenance ADD CONSTRAINT reject_new_schedules CHECK (false) \
+                 NOT VALID"
+            )
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+
+        /// The newest audit entry, after checking it records `action` on the
+        /// stored repository called `name`.
+        async fn assert_audited_on_stored_repo(
+            pool: &sqlx::PgPool,
+            action: &str,
+            name: &str,
+        ) -> shared::responses::AuditEntryResponse {
+            let entries = crate::test_support::audit_entries(pool).await;
+            let repo_id = entries
+                .first()
+                .and_then(|entry| entry.target_id)
+                .expect("the newest entry names a repository");
+            assert_eq!(db::get_repo_name(pool, repo_id).await.unwrap(), name);
+            assert_audited(pool, action, Some(AuditTarget::Repo(repo_id))).await
+        }
+
+        /// A repository that is stored is on record even if scheduling its
+        /// maintenance then fails.
+        #[ignore = "requires DATABASE_URL"]
+        #[sqlx::test(migrations = "./migrations")]
+        async fn an_added_repository_is_audited_even_if_it_cannot_be_scheduled(pool: sqlx::PgPool) {
+            let _gate = crate::borg::acquire_test_binary_gate().await;
+            let host = Fixture::start(HostOptions::default()).await;
+            let (state, _existing, _borg) = append_only_login(pool, &host).await;
+            reject_new_maintenance_schedules(&state.pool).await;
+
+            let result = try_add_on(&host, &state, "unscheduled-add").await;
+
+            assert!(matches!(result, Err(ApiError::Database(_))), "{result:?}");
+            let entry =
+                assert_audited_on_stored_repo(&state.pool, "create_repo", "unscheduled-add").await;
+            assert!(matches!(
+                entry.event,
+                AuditEvent::CreateRepo { name, .. } if name == "unscheduled-add"
+            ));
+        }
+
+        #[ignore = "requires DATABASE_URL"]
+        #[sqlx::test(migrations = "./migrations")]
+        async fn an_initialised_repository_is_audited_even_if_it_cannot_be_scheduled(
+            pool: sqlx::PgPool,
+        ) {
+            let _gate = crate::borg::acquire_test_binary_gate().await;
+            let host = Fixture::start(HostOptions::default()).await;
+            let (state, _existing, _borg) = append_only_login(pool, &host).await;
+            reject_new_maintenance_schedules(&state.pool).await;
+
+            let result = init_on(&host, &state, "unscheduled-init").await;
+
+            assert!(matches!(result, Err(ApiError::Database(_))), "{result:?}");
+            let entry =
+                assert_audited_on_stored_repo(&state.pool, "init_repo", "unscheduled-init").await;
+            assert!(matches!(
+                entry.event,
+                AuditEvent::InitRepo { name, .. } if name == "unscheduled-init"
+            ));
+        }
     }
 }

@@ -13,6 +13,7 @@ use shared::{
     audit::AuditEvent,
     crypto::encrypt_passphrase,
     provider::HostProvider,
+    repo_address::RepoLocation,
     responses::{
         BreakLockResponse, ConfirmRelocationResponse, ExecBorgResponse, InitRepoResponse,
         MigrateEncryptionResponse, PassphraseResponse, RepoQuotaSummaryResponse, RepoResponse,
@@ -25,8 +26,12 @@ use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
+#[cfg(test)]
+mod address_tests;
 mod archive_metadata;
 mod archive_stats;
+#[cfg(test)]
+mod audit_tests;
 mod borg_console;
 mod borg_ops;
 mod indexing;
@@ -51,6 +56,7 @@ use self::{
     text_limits::RepoTextFields,
 };
 use super::{
+    audit_trail::{self, Actor, AuditTarget, ClientIp},
     auth::{AuthUser, RequireAdmin},
     helpers::{self, DomainQuery},
     read_scope::{readable_repos, require_readable_repo, visible_schedules},
@@ -357,19 +363,19 @@ async fn new_repo_address(
 }
 
 /// Stores the repository `$req` asks for - a [`CreateRepoRequest`] or an
-/// [`InitRepoRequest`] - with `$encryption` and its host pinned to
-/// `$host_key`, and evaluates to the stored repository.
+/// [`InitRepoRequest`] - at its checked `$location` with `$encryption` and its
+/// host pinned to `$host_key`, and evaluates to the stored repository.
 macro_rules! insert_new_repo {
-    ($state:expr, $req:expr, $ssh_port:expr, $encryption:expr, $host_key:expr) => {{
+    ($state:expr, $req:expr, $location:expr, $ssh_port:expr, $encryption:expr, $host_key:expr) => {{
         let (passphrase_encrypted, compression) =
             stored_secrets($state, &$req.passphrase, $req.compression.as_deref())?;
         db::insert_repo_pinning_host_key_for_provider(
             &$state.pool,
             &InsertRepoParams {
                 name: &$req.name,
-                repo_path: &$req.repo_path,
-                ssh_user: &$req.ssh_user,
-                ssh_host: &$req.ssh_host,
+                repo_path: $location.repo_path.as_str(),
+                ssh_user: $location.ssh_user.as_str(),
+                ssh_host: $location.ssh_host.as_str(),
                 ssh_port: $ssh_port,
                 passphrase_encrypted: &passphrase_encrypted,
                 compression: &compression,
@@ -419,13 +425,15 @@ fn stored_secrets(
 /// - [`ApiError::BadGateway`]: the upstream operation (e.g. SSH or borg) fails
 pub async fn create_repo(
     State(state): State<AppState>,
-    RequireAdmin(_admin): RequireAdmin,
+    RequireAdmin(admin): RequireAdmin,
+    ip: ClientIp,
     ApiJson(req): ApiJson<CreateRepoRequest>,
 ) -> Result<(StatusCode, Json<RepoResponse>), ApiError> {
     helpers::validate_non_empty(&req.name, "name")?;
     helpers::validate_non_empty(&req.repo_path, "repo_path")?;
     helpers::validate_non_empty(&req.ssh_host, "ssh_host")?;
     RepoTextFields::from(&req).validate()?;
+    let location = RepoLocation::parse(&req.ssh_user, &req.ssh_host, &req.repo_path)?;
     let (ssh_port, ssh_port_u16, provider) =
         new_repo_address(&state.pool, &req.ssh_host, req.ssh_port, req.provider).await?;
     helpers::validate_path_exists(&req.ssh_host, &req.ssh_user, ssh_port_u16, &req.repo_path)
@@ -434,7 +442,7 @@ pub async fn create_repo(
         .await
         .map_err(|e| ApiError::from_ssh(e, ApiError::BadGateway))?;
     check_known_repo_host(&state.pool, &req.ssh_host, ssh_port, &ssh_host_key).await?;
-    let repo_url = build_repo_url(&req.ssh_user, &req.ssh_host, ssh_port_u16, &req.repo_path);
+    let repo_url = location.url(ssh_port_u16);
 
     let (repo, info_result) = super::append_only::with_new_repository_allowed(
         &state,
@@ -454,12 +462,26 @@ pub async fn create_repo(
                 .as_ref()
                 .map_or("unknown".to_string(), |info| info.encryption.to_string());
 
-            let repo = insert_new_repo!(&state, req, ssh_port, &encryption, &ssh_host_key);
+            let repo =
+                insert_new_repo!(&state, req, location, ssh_port, &encryption, &ssh_host_key);
             Ok((repo, info_result))
         },
     )
     .await?;
 
+    // Recorded as soon as the repository is stored, so it is on record
+    // even if scheduling its maintenance fails.
+    audit_trail::record(
+        &state.pool,
+        Actor::new(&admin, ip),
+        Some(AuditTarget::Repo(repo.id)),
+        AuditEvent::CreateRepo {
+            name: req.name.clone(),
+            ssh_host: req.ssh_host.clone(),
+            repo_path: req.repo_path.clone(),
+        },
+    )
+    .await;
     super::append_only::adopt_new_repository(&state, repo.id).await?;
 
     let repo_id = repo.id;
@@ -736,7 +758,8 @@ async fn run_initial_import_task(task: InitialImportTask) {
 /// Returns an error if the underlying operation fails.
 pub async fn update_repo(
     State(state): State<AppState>,
-    RequireAdmin(_admin): RequireAdmin,
+    RequireAdmin(admin): RequireAdmin,
+    ip: ClientIp,
     Path(repo_id): Path<i64>,
     ApiJson(req): ApiJson<UpdateRepoRequest>,
 ) -> Result<Json<RepoResponse>, ApiError> {
@@ -745,6 +768,7 @@ pub async fn update_repo(
         helpers::validate_non_empty(n, "name")?;
     }
     RepoTextFields::from(&req).validate()?;
+    let location = RepoLocation::parse(&req.ssh_user, &req.ssh_host, &req.repo_path)?;
 
     let compression = helpers::validate_compression(req.compression.as_deref())?;
 
@@ -773,9 +797,9 @@ pub async fn update_repo(
     let update_params = UpdateRepoParams {
         repo_id,
         name: &name,
-        repo_path: &req.repo_path,
-        ssh_user: &req.ssh_user,
-        ssh_host: &req.ssh_host,
+        repo_path: location.repo_path.as_str(),
+        ssh_user: location.ssh_user.as_str(),
+        ssh_host: location.ssh_host.as_str(),
         ssh_port,
         compression: &compression,
         encryption: &encryption,
@@ -822,6 +846,17 @@ pub async fn update_repo(
         )
         .await?;
     }
+    audit_trail::record(
+        &state.pool,
+        Actor::new(&admin, ip),
+        Some(AuditTarget::Repo(repo_id)),
+        AuditEvent::UpdateRepo {
+            name: repo.name.clone(),
+            ssh_host: repo.ssh_host.clone(),
+            repo_path: repo.repo_path.clone(),
+        },
+    )
+    .await;
 
     Ok(Json(RepoResponse::from(repo)))
 }
@@ -851,12 +886,24 @@ pub async fn update_repo(
 /// Returns an error if the underlying operation fails.
 pub async fn delete_repo(
     State(state): State<AppState>,
-    RequireAdmin(_admin): RequireAdmin,
+    RequireAdmin(admin): RequireAdmin,
+    ip: ClientIp,
     Path(repo_id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let conn = db::get_repo_connection(&state.pool, repo_id).await?;
+    let name = db::get_repo_name(&state.pool, repo_id).await?;
     // A maintenance run in progress would be left writing to rows that are gone.
     let _maintenance = super::append_only::lock_if_append_only(&state, repo_id).await?;
+    // Recorded before anything is deleted, so a removal that fails part way
+    // is on record; one that cannot be recorded removes nothing.
+    audit_trail::try_record(
+        &state.pool,
+        Actor::new(&admin, ip),
+        Some(AuditTarget::Repo(repo_id)),
+        AuditEvent::DeleteRepo { name },
+    )
+    .await?;
+
     db::delete_repo(&state.pool, repo_id).await?;
     crate::ssh::remove_pinned_known_hosts(repo_id).await;
     super::append_only::forget_repository_path(&state, &conn.ssh_host, &conn.ssh_user).await;
@@ -889,7 +936,8 @@ pub async fn delete_repo(
 /// Returns [`ApiError::Internal`] if an internal error occurs.
 pub async fn destroy_repo(
     State(state): State<AppState>,
-    RequireAdmin(_admin): RequireAdmin,
+    RequireAdmin(admin): RequireAdmin,
+    ip: ClientIp,
     Path(repo_id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let conn = db::get_repo_connection(&state.pool, repo_id).await?;
@@ -905,6 +953,19 @@ pub async fn destroy_repo(
         path = %repo.repo_path,
         "destroying repository from disk"
     );
+    // Recorded before anything is deleted, so a destroy that fails part way
+    // is on record; one that cannot be recorded deletes nothing.
+    audit_trail::try_record(
+        &state.pool,
+        Actor::new(&admin, ip),
+        Some(AuditTarget::Repo(repo_id)),
+        AuditEvent::DestroyRepo {
+            name: repo.name.clone(),
+            ssh_host: conn.ssh_host.clone(),
+            repo_path: repo.repo_path.clone(),
+        },
+    )
+    .await?;
 
     run_ssh_command(
         &conn.ssh_user,
@@ -949,10 +1010,19 @@ pub async fn destroy_repo(
 /// Returns an error if the underlying operation fails.
 pub async fn get_passphrase(
     State(state): State<AppState>,
-    RequireAdmin(_admin): RequireAdmin,
+    RequireAdmin(admin): RequireAdmin,
+    ip: ClientIp,
     Path(repo_id): Path<i64>,
 ) -> Result<Json<PassphraseResponse>, ApiError> {
     let encrypted = db::get_repo_passphrase(&state.pool, repo_id).await?;
+    // A passphrase that cannot be recorded as shown is not shown.
+    audit_trail::try_record(
+        &state.pool,
+        Actor::new(&admin, ip),
+        Some(AuditTarget::Repo(repo_id)),
+        AuditEvent::RevealRepoPassphrase {},
+    )
+    .await?;
     let passphrase = shared::crypto::decrypt_passphrase(&encrypted, &state.encryption_key)?;
     Ok(Json(PassphraseResponse { passphrase }))
 }
@@ -1107,20 +1177,22 @@ async fn resolve_provider(
 /// - [`ApiError::BadGateway`]: the upstream operation (e.g. SSH or borg) fails
 pub async fn init_repo(
     State(state): State<AppState>,
-    RequireAdmin(_admin): RequireAdmin,
+    RequireAdmin(admin): RequireAdmin,
+    ip: ClientIp,
     ApiJson(req): ApiJson<InitRepoRequest>,
 ) -> Result<(StatusCode, Json<InitRepoResponse>), ApiError> {
     helpers::validate_non_empty(&req.name, "name")?;
     helpers::validate_non_empty(&req.repo_path, "repo_path")?;
     helpers::validate_non_empty(&req.ssh_host, "ssh_host")?;
     RepoTextFields::from(&req).validate()?;
+    let location = RepoLocation::parse(&req.ssh_user, &req.ssh_host, &req.repo_path)?;
     let (ssh_port, ssh_port_u16, provider) =
         new_repo_address(&state.pool, &req.ssh_host, req.ssh_port, req.provider).await?;
     let ssh_host_key = crate::ssh::host_keys::confirmed(&req.ssh_host, ssh_port_u16)
         .await
         .map_err(|e| ApiError::from_ssh(e, ApiError::BadGateway))?;
     check_known_repo_host(&state.pool, &req.ssh_host, ssh_port, &ssh_host_key).await?;
-    let repo_url = build_repo_url(&req.ssh_user, &req.ssh_host, ssh_port_u16, &req.repo_path);
+    let repo_url = location.url(ssh_port_u16);
 
     let (borg_output, repo) = super::append_only::with_new_repository_allowed(
         &state,
@@ -1134,12 +1206,27 @@ pub async fn init_repo(
 
             let encryption = req.encryption.to_string();
 
-            let repo = insert_new_repo!(&state, req, ssh_port, &encryption, &ssh_host_key);
+            let repo =
+                insert_new_repo!(&state, req, location, ssh_port, &encryption, &ssh_host_key);
             Ok((borg_output, repo))
         },
     )
     .await?;
 
+    // Recorded as soon as the repository is stored, so it is on record
+    // even if scheduling its maintenance fails.
+    audit_trail::record(
+        &state.pool,
+        Actor::new(&admin, ip),
+        Some(AuditTarget::Repo(repo.id)),
+        AuditEvent::InitRepo {
+            name: req.name.clone(),
+            ssh_host: req.ssh_host.clone(),
+            repo_path: req.repo_path.clone(),
+            encryption: req.encryption,
+        },
+    )
+    .await;
     super::append_only::adopt_new_repository(&state, repo.id).await?;
 
     info!(repo_id = repo.id, name = %req.name, "repository initialized");
@@ -1271,7 +1358,8 @@ async fn repo_for_borg(
 /// Returns an error if the underlying operation fails.
 pub async fn break_lock(
     State(state): State<AppState>,
-    RequireAdmin(_admin): RequireAdmin,
+    RequireAdmin(admin): RequireAdmin,
+    ip: ClientIp,
     Path(repo_id): Path<i64>,
 ) -> Result<Json<BreakLockResponse>, ApiError> {
     let (repo, passphrase, repo_url) = repo_for_borg(&state, repo_id).await?;
@@ -1308,6 +1396,13 @@ pub async fn break_lock(
         .send(shared::protocol::ServerToUi::RepoOpChanged { repo_id, op: None });
 
     let borg_output = result?;
+    audit_trail::record(
+        &state.pool,
+        Actor::new(&admin, ip),
+        Some(AuditTarget::Repo(repo_id)),
+        AuditEvent::BreakLock {},
+    )
+    .await;
 
     let now = Timestamp::now();
     if let Err(e) = db::update_repo_last_op(
@@ -1370,6 +1465,7 @@ pub struct ExecBorgRequest {
 pub async fn exec_borg(
     State(state): State<AppState>,
     RequireAdmin(admin): RequireAdmin,
+    ip: ClientIp,
     Path(repo_id): Path<i64>,
     ApiJson(req): ApiJson<ExecBorgRequest>,
 ) -> Result<Json<ExecBorgResponse>, ApiError> {
@@ -1392,18 +1488,13 @@ pub async fn exec_borg(
 
     // Recorded before borg runs, so a command that hangs or is cut short is
     // still on record; a command that cannot be recorded does not run.
-    db::audit::insert_audit_entry(
+    audit_trail::try_record(
         &state.pool,
-        &db::audit::NewAuditEntry {
-            user_id: Some(admin.user_id),
-            username: &admin.username,
-            event: AuditEvent::ExecBorg {
-                subcommand,
-                args: command.args(),
-            },
-            target_type: Some("repo"),
-            target_id: Some(repo_id),
-            ip_address: None,
+        Actor::new(&admin, ip),
+        Some(AuditTarget::Repo(repo_id)),
+        AuditEvent::ExecBorg {
+            subcommand,
+            args: command.args(),
         },
     )
     .await?;
@@ -1474,6 +1565,7 @@ pub struct MigrateEncryptionRequest {
 pub async fn migrate_encryption(
     State(state): State<AppState>,
     RequireAdmin(admin): RequireAdmin,
+    ip: ClientIp,
     Path(repo_id): Path<i64>,
     ApiJson(req): ApiJson<MigrateEncryptionRequest>,
 ) -> Result<Json<MigrateEncryptionResponse>, ApiError> {
@@ -1514,25 +1606,17 @@ pub async fn migrate_encryption(
 
     db::update_repo_encryption(&state.pool, repo_id, req.target_encryption.as_borg_arg()).await?;
 
-    if let Err(e) = db::audit::insert_audit_entry(
+    audit_trail::record(
         &state.pool,
-        &db::audit::NewAuditEntry {
-            user_id: Some(admin.user_id),
-            username: &admin.username,
-            event: AuditEvent::MigrateEncryption {
-                from: current_encryption,
-                to: req.target_encryption,
-                migrated_path: migrated_path.clone(),
-            },
-            target_type: Some("repo"),
-            target_id: Some(repo_id),
-            ip_address: None,
+        Actor::new(&admin, ip),
+        Some(AuditTarget::Repo(repo_id)),
+        AuditEvent::MigrateEncryption {
+            from: current_encryption,
+            to: req.target_encryption,
+            migrated_path: migrated_path.clone(),
         },
     )
-    .await
-    {
-        tracing::warn!("failed to write audit log: {e}");
-    }
+    .await;
 
     info!(
         repo_id,
@@ -2133,7 +2217,8 @@ async fn log_repo_sync_completion(
 /// Returns an error if the underlying operation fails.
 pub async fn reset_import(
     State(state): State<AppState>,
-    _admin: RequireAdmin,
+    RequireAdmin(admin): RequireAdmin,
+    ip: ClientIp,
     Path(repo_id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let repo = db::get_repo_with_stats(&state.pool, repo_id).await?;
@@ -2161,6 +2246,13 @@ pub async fn reset_import(
     db::set_repo_import_error(&state.pool, repo_id, None).await?;
     clear_import_progress_state(&state.pool, &state.ui_broadcast, repo_id).await;
     clear_server_sync_op(&state, repo_id).await;
+    audit_trail::record(
+        &state.pool,
+        Actor::new(&admin, ip),
+        Some(AuditTarget::Repo(repo_id)),
+        AuditEvent::ResetImport {},
+    )
+    .await;
     state
         .ui_broadcast
         .send(shared::protocol::ServerToUi::DataChanged);
@@ -2628,16 +2720,9 @@ mod tests {
             provider_repo(&pool, &state, "ab1.rsync.net", 22, HostProvider::RsyncNet).await;
         let (_dir, _guard) = test_helpers::install_fake_script(REMOTE_PATH_BORG).await;
 
-        let Json(out) = exec_borg(
-            State(state),
-            admin(),
-            Path(repo_id),
-            ApiJson(ExecBorgRequest {
-                args: vec!["list".to_owned()],
-            }),
-        )
-        .await
-        .unwrap();
+        let out =
+            test_helpers::run_console_list(state, repo_id, crate::test_support::TEST_CLIENT_IP)
+                .await;
 
         assert_eq!(out.stdout.trim(), "remote=borg14");
     }
@@ -2664,16 +2749,9 @@ mod tests {
         )
         .await;
 
-        let Json(out) = exec_borg(
-            State(state),
-            admin(),
-            Path(repo_id),
-            ApiJson(ExecBorgRequest {
-                args: vec!["list".to_owned()],
-            }),
-        )
-        .await
-        .unwrap();
+        let out =
+            test_helpers::run_console_list(state, repo_id, crate::test_support::TEST_CLIENT_IP)
+                .await;
 
         assert_eq!(out.stdout.trim(), "db=unset repo=set pass=pw path=set");
     }

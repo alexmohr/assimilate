@@ -47,3 +47,28 @@ pub(super) const REPO_URL: &str = "ssh://user@host/repo";
 
 pub(super) const LOCKED: &str = "#!/bin/sh\necho 'Failed to create/acquire the lock \
                                  /repo/lock.exclusive (timeout).' >&2\nexit 2\n";
+
+/// Runs `borg list` on repository `repo_id` from its Borg console as an
+/// admin, from `ip`, and returns what borg printed.
+pub(crate) async fn run_console_list(
+    state: crate::AppState,
+    repo_id: i64,
+    ip: crate::api::audit_trail::ClientIp,
+) -> shared::responses::ExecBorgResponse {
+    let axum::Json(out) = super::exec_borg(
+        axum::extract::State(state),
+        crate::api::auth::RequireAdmin(crate::api::auth::AuthUser {
+            user_id: 1,
+            username: "admin".to_owned(),
+            session_id: None,
+        }),
+        ip,
+        axum::extract::Path(repo_id),
+        crate::error::ApiJson(super::ExecBorgRequest {
+            args: vec!["list".to_owned()],
+        }),
+    )
+    .await
+    .unwrap();
+    out
+}

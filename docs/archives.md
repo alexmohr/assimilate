@@ -224,7 +224,7 @@ The download uses the correct `Content-Type` for common file types (text, images
 !!! note "Large file extractions"
     Extraction streams data live from the borg repository over SSH and is not time-limited by the server. Downloading very large files (multi-GB) will hold an SSH connection open for the duration of the transfer. For large restores, consider running `borg extract` directly on the agent machine or repository host.
 
-Only users with the **extract** permission on the repository can download files. Users with view-only access can browse archive contents but cannot download.
+Only users with the **extract** permission on the repository can download files. Users with view-only access can browse archive contents but cannot download. Every download, export and whole-file comparison is recorded in the [audit log](audit-log.md#archives), with who asked and from which IP address.
 
 ## Archive Naming
 

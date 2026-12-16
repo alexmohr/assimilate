@@ -15,6 +15,7 @@ use shared::{
         SetBorgbaseTokenRequest,
     },
     crypto::{decrypt_passphrase, encrypt_passphrase},
+    repo_address::RepoLocation,
 };
 use sqlx::PgPool;
 
@@ -101,10 +102,18 @@ async fn create_repository(
     let created = client
         .create_repo(name, req.region, &key.id, req.access)
         .await?;
+    // The id comes from BorgBase and becomes the SSH user borg logs in as, so
+    // it is checked like one an admin typed.
+    let location = RepoLocation::parse(
+        &created.id,
+        &shared::borgbase::ssh_host(&created.id),
+        shared::borgbase::REPO_PATH,
+    )
+    .map_err(|e| ApiError::BadGateway(format!("BorgBase returned an unusable repository: {e}")))?;
     Ok(CreatedBorgbaseRepo {
-        ssh_host: shared::borgbase::ssh_host(&created.id),
-        ssh_user: created.id.clone(),
-        repo_path: shared::borgbase::REPO_PATH.to_owned(),
+        ssh_host: location.ssh_host.to_string(),
+        ssh_user: location.ssh_user.to_string(),
+        repo_path: location.repo_path.to_string(),
         id: created.id,
         name: created.name,
     })

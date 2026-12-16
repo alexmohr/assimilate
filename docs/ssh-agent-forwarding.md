@@ -58,6 +58,8 @@ sequenceDiagram
 
 Before each backup the agent creates a temporary Unix domain socket in a private directory under `$TMPDIR`. For every connection borg makes to that socket the agent opens a new WebSocket to the server's relay endpoint at `/ws/ssh-agent/{hostname}`, completes the encrypted channel handshake against the server key it pins, and sends its token as the first encrypted message. The server authenticates the request by verifying the token against the bcrypt hash stored in the database, then connects to its own `SSH_AUTH_SOCK` and relays SSH agent requests between the encrypted WebSocket and the local agent socket, one request and its reply at a time.
 
+Before that, the server refuses a hostname in the path that is longer than 253 characters or holds a control or invisible format character, a token that is not sent within 5 seconds or is larger than 64 KiB, and a client IP address that failed to authenticate 10 times within the last minute, as [Before an agent authenticates](security.md#before-an-agent-authenticates) describes. These refusals close the relay without a close code, unlike the agent's main connection: the agent opens a new relay connection for every connection borg makes to its socket and never retries a refused one, whatever the code, so borg's `ssh` falls back to the agent machine's own keys and its next connection tries the relay again.
+
 The relay reads each request's message type and forwards only the two a backup needs: listing the keys (`SSH_AGENTC_REQUEST_IDENTITIES`) and signing an SSH login with one of them (`SSH_AGENTC_SIGN_REQUEST`). A signature is forwarded only for a login to one of the agent's own repository hosts, as described in [Which logins the relay signs](#which-logins-the-relay-signs). Every other request, such as adding, removing or locking keys or a protocol extension other than `session-bind@openssh.com`, would change the SSH agent that every agent machine and the server itself share, so the server answers it with `SSH_AGENT_FAILURE` without passing it on and logs a warning naming the host. A message larger than 256 KiB, the limit OpenSSH's own agent applies, ends the relay. As soon as either side closes, the server closes the other, so no connection to the SSH agent outlives its WebSocket. When the backup finishes the temporary socket directory is removed automatically.
 
 ### Which logins the relay signs
@@ -200,6 +202,17 @@ command="borg serve --restrict-to-path /backup/repos",restrict ssh-ed25519 AAAA.
 With the key restricted, the repository folder browser and **Test Connection** cannot open a shell or SFTP on that login any more; enter the repository path by hand instead.
 
 Every agent borrows this key, so whatever it may do on the host, a compromised agent may do too. To stop agents from deleting from a repository, make it [append-only](append-only.md): Assimilate restricts this key to `borg serve --append-only` and keeps a second key, which the relay never offers to agents, for the server's own pruning and compacting.
+
+### Regenerating the repository key
+
+**Regenerate** next to **Repository key** on the **System** page replaces the key, for example after it may have leaked. The server writes the new key next to the old one, readable only by its own user from the start, and renames it over the old one only once both halves are complete. If the public half cannot be put in place after the private one, the server puts the old private half back. A regeneration that fails leaves the old key in place, with both halves from the same key.
+
+The server then loads the new key into its SSH agent (the one `SSH_AUTH_SOCK` names, which the Docker image's entrypoint starts) and removes the old key from it, so borg on the agents signs with the new key from its next login, without a restart. The server talks to the agent over its socket, as `ssh-add` would. Other keys in the agent are left alone. What follows the new key on the page says what is left to do:
+
+- **The server's SSH agent still offers the old key**, with the reason: the agent could not be reached or refused the change. Backups keep signing with the old key until the server restarts, when the entrypoint loads the new one. Without the Docker image, load the new key with `ssh-add` and remove the old one with `ssh-add -d`.
+- **N append-only repositories**: each host restricts only the old key to `borg serve --append-only`, so the new key is not let in. Open each listed repository and choose **Reapply** under **Settings → Append-only**; the server rewrites the host's `authorized_keys` through the maintenance key, which the regeneration does not change. **Reapply** adds a line for the new key and leaves the old key's line; remove that line from the host by hand.
+
+Every other repository host needs the new public key in its `authorized_keys`, in place of the old one.
 
 ## Failure Modes
 

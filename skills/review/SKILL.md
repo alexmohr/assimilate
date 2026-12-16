@@ -450,6 +450,12 @@ every deterministic gate the pipeline computes *and* carries a genuine,
 provenance-checked approval, so it is squash-merged without waiting for a
 human to click the button.
 
+**Not through the merge queue.** It merges with the REST merge endpoint,
+which GitHub refuses once the `main` ruleset requires the merge queue. That
+refusal is logged as a skipped attempt, so the PR stays `ready to merge` until
+a maintainer adds it to the queue. See "Merge queue" in
+`docs/contributing/development.md`.
+
 **The approval must cover the commit being merged.** A native `APPROVED`
 review is provenance-safe — GitHub guarantees a real, distinct reviewer and
 rejects self-approval — but it says nothing about *what* was approved. GitHub

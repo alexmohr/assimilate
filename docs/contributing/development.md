@@ -228,6 +228,105 @@ reaches, so bumping the stable pin leaves this one alone. Move it in a pull
 request of its own, and expect that one pull request's Coverage Diff Check to
 report the lines the new compiler attributes differently.
 
+## Merge queue
+
+`main` merges through GitHub's merge queue. Before `main` moves, the queue
+tests each pull request once more on top of the current `main` plus every pull
+request queued ahead of it. A pull request whose CI passed against an older
+`main` can still break `main` in combination with one that merged in the
+meantime, for example when one changes a function's signature and the other
+adds a caller of the old one. The queue catches that before the merge.
+
+The workflows that gate a merge (`ci.yml`, `pre-commit.yaml` and
+`no-ai-check.yml`) run on the `merge_group` event as well as on pull requests.
+On a queue run:
+
+- the nightly and publish jobs, the screenshot commit, the demo image's build
+  cache export and the Coveralls upload are skipped, as on pull requests;
+- `No AI Banners` checks the messages of the commits between the queue's base
+  and head. The author and PR description steps only run on the pull request;
+- the coverage artifact records no `coverage-base.sha`, because no pull request
+  is compared against a queue run. The queue moves `main` to the commit it
+  tested, so the Coverage Diff Check uses a queue run as `main`'s baseline for
+  that commit when `main`'s own push run has no coverage for it yet (see
+  `.github/scripts/lib/coverage-baseline.js`).
+
+The workflows that only make sense on a pull request (`pr-event.yml`,
+`pr-status-labels.yml`, `claude-review.yml`, `coverage-diff-check.yml` and
+`duplicate-code-check.yml`) do not run in the queue. Their checks
+(`PR Merge Gate`, `Coverage Diff Check`, `Duplicate Code Check`, `Review PR`
+and the label sync) never report on a queue commit, so none of them may be a
+required status check. A required check that never reports holds the queue
+until it times out.
+
+The auto-merge in `.github/scripts/sync-pr-labels.js` merges through the REST
+merge endpoint, which GitHub refuses once the merge queue is required. That
+refusal is logged and ignored, so a `ready to merge` pull request then needs a
+maintainer to add it to the queue ("Merge when ready").
+
+### Ruleset settings
+
+These are the settings for the `main` branch ruleset (Settings → Rules →
+Rulesets → `main`). The existing rules stay as they are, and so does the deploy
+key bypass, which the Screenshot capture job uses to push recaptured images to
+`main`.
+
+**Require merge queue:**
+
+| Setting | Value |
+|---|---|
+| Merge method | Rebase (the ruleset requires linear history, so Squash also works; Merge does not) |
+| Build concurrency (`max_entries_to_build`) | 5 |
+| Minimum group size (`min_entries_to_merge`) | 1 |
+| Maximum group size (`max_entries_to_merge`) | 5 |
+| Wait time to meet minimum group size (`min_entries_to_merge_wait_minutes`) | 5 |
+| Require all queue entries to pass required checks (`grouping_strategy`) | On (`ALLGREEN`) |
+| Status check timeout (`check_response_timeout_minutes`) | 120 |
+
+A full CI run takes about 50 minutes, and every queued entry runs it, so the
+timeout leaves room for a busy runner pool.
+
+**Require status checks to pass**, with "Require branches to be up to date
+before merging" off (the queue does that), each check from the GitHub Actions
+app:
+
+- `Rust (fmt + clippy + test)`
+- `Frontend (fmt + lint + test + build)`
+- `CI tooling audit (jscpd)`
+- `Database Integration Tests`
+- `Nightly Tests (no coverage)`
+- `Documentation (mkdocs build)`
+- `Screenshot coverage`
+- `Demo image`
+- `Codespaces demo`
+- `Screenshot capture`
+- `CI Scripts (node --test)`
+- `Desktop app (fmt + clippy + test + deny)`
+- `Windows (clippy + test)`
+- `macOS (clippy + agent service tests)`
+- `Desktop installers / Desktop installer (x86_64-unknown-linux-gnu)`
+- `Desktop installers / Desktop installer (aarch64-unknown-linux-gnu)`
+- `Desktop installers / Desktop installer (x86_64-pc-windows-msvc)`
+- `Desktop installers / Desktop installer (x86_64-apple-darwin)`
+- `Desktop installers / Desktop installer (aarch64-apple-darwin)`
+- `Rust Dependency Audit (cargo-deny)`
+- `Code Coverage`
+- `Playwright E2E`
+- `Coveralls Finish`
+- `Build Agent / Build Agent (x86_64)`
+- `Build Agent / Build Agent (aarch64)`
+- `Build Agent / Build Agent (x86_64 Windows)`
+- `Build Agent / Build Agent (x86_64 macOS)`
+- `Build Agent / Build Agent (aarch64 macOS)`
+- `Docker Compose (build + start)`
+- `Install script (Debian 13)`
+- `pre-commit`
+- `No AI Banners`
+
+A new job in one of these three workflows needs adding to this list, and a
+renamed job needs renaming here and in the ruleset. Until then the old name
+is never reported and holds every merge.
+
 ## Pre-commit hooks
 
 ```bash

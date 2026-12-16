@@ -66,28 +66,63 @@ async function hasCoverageArtifact(github, owner, repo, runId) {
   return data.artifacts.some((artifact) => artifact.name === COVERAGE_ARTIFACT && !artifact.expired);
 }
 
+// The events whose CI runs measure a commit of the default branch itself.
+const RunEvent = Object.freeze({
+  // `main`'s own run after the commit landed.
+  PUSH: "push",
+  // GitHub's merge queue: it tests the very commit it then moves `main` to,
+  // on a temporary gh-readonly-queue/<branch>/... branch, and usually
+  // finishes before the push run of that commit does.
+  MERGE_GROUP: "merge_group",
+});
+
+async function finishedRunWithCoverage(github, owner, repo, baseSha, filters, belongs) {
+  const { data } = await github.rest.actions.listWorkflowRuns({
+    owner,
+    repo,
+    workflow_id: "ci.yml",
+    head_sha: baseSha,
+    ...filters,
+  });
+  const finished = newestFirst(data.workflow_runs).filter(
+    (run) => run.head_sha === baseSha && run.status === "completed" && belongs(run),
+  );
+  for (const run of finished) {
+    if (await hasCoverageArtifact(github, owner, repo, run.id)) return run;
+  }
+  return null;
+}
+
 // A run for the exact base commit is usable once it has finished and produced
 // the coverage artifact - whether or not some other job in it failed. The
 // artifact only exists if the coverage and e2e jobs themselves succeeded
 // (coveralls-finish needs both), so its presence is the real criterion;
 // requiring a green run overall would throw away a valid measurement over,
 // say, a clippy failure.
+//
+// `main`'s push run is asked first. Failing that, the merge queue's run for
+// the same commit is just as exact: the queue moves `main` to the commit it
+// tested. Only a run whose event and branch say so counts - a PR's run never
+// does, whatever its head.
 async function exactBaseRun(github, owner, repo, defaultBranch, baseSha) {
-  const { data } = await github.rest.actions.listWorkflowRuns({
+  const pushed = await finishedRunWithCoverage(
+    github,
     owner,
     repo,
-    workflow_id: "ci.yml",
-    branch: defaultBranch,
-    event: "push",
-    head_sha: baseSha,
-  });
-  const finished = newestFirst(data.workflow_runs).filter(
-    (run) => run.head_sha === baseSha && run.status === "completed",
+    baseSha,
+    { branch: defaultBranch, event: RunEvent.PUSH },
+    () => true,
   );
-  for (const run of finished) {
-    if (await hasCoverageArtifact(github, owner, repo, run.id)) return run;
-  }
-  return null;
+  if (pushed) return pushed;
+  const queuePrefix = `gh-readonly-queue/${defaultBranch}/`;
+  return finishedRunWithCoverage(
+    github,
+    owner,
+    repo,
+    baseSha,
+    { event: RunEvent.MERGE_GROUP },
+    (run) => run.event === RunEvent.MERGE_GROUP && (run.head_branch || "").startsWith(queuePrefix),
+  );
 }
 
 // The parent of a `[skip ci]` commit, or null for any other commit: only a
@@ -108,7 +143,7 @@ async function latestSuccessfulMainRun(github, owner, repo, defaultBranch) {
     repo,
     workflow_id: "ci.yml",
     branch: defaultBranch,
-    event: "push",
+    event: RunEvent.PUSH,
   });
   const green = data.workflow_runs.filter(
     (run) => run.status === "completed" && run.conclusion === "success",
@@ -158,4 +193,4 @@ async function selectBaselineRun({ github, owner, repo, defaultBranch, baseSha }
   };
 }
 
-module.exports = { BaselineKind, COVERAGE_ARTIFACT, MAX_SKIP_CI_HOPS, readBaseSha, selectBaselineRun };
+module.exports = { BaselineKind, COVERAGE_ARTIFACT, MAX_SKIP_CI_HOPS, RunEvent, readBaseSha, selectBaselineRun };

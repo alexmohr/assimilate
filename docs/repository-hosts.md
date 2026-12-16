@@ -79,6 +79,8 @@ An accepted key must be one OpenSSH public key on a single line, such as `ssh-ed
 
 A failed scan is not treated as a changed key: the host may simply be asleep.
 
+A [configuration import](configuration.md#config-export-import) applies the same rules to a repository's `ssh_host_key`, and stores and pins the key the same way.
+
 Adding a repository requires the host's key to be [pinned for its address](ssh-host-keys.md) first; the repository is pinned to that key. Adding a repository on a host that already has a pinned key requires the host to present that same key. A different key is refused rather than pinned over the old one, because that would silently re-trust every other repository on the machine.
 
 ## Power & Dependencies

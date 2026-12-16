@@ -8943,7 +8943,7 @@ async fn test_import_repo_updates_existing(pool: sqlx::PgPool) {
                 "encryption": "repokey",
                 "enabled": true,
                 "sync_schedule": "0 */6 * * *",
-                "ssh_host_key": "new-host-key-ssh-ed25519",
+                "ssh_host_key": IMPORT_HOST_KEY,
                 "quota_warn_bytes": 2_000_000_000,
                 "quota_critical_bytes": 2_000_000_000,
                 "quota_warn_action": "notify_only",
@@ -8996,7 +8996,7 @@ async fn test_import_repo_updates_existing(pool: sqlx::PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(host_key, "new-host-key-ssh-ed25519");
+    assert_eq!(host_key, IMPORT_HOST_KEY);
 
     // Verify quota was upserted
     let (warn_bytes, critical_bytes, warn_action, critical_action): (

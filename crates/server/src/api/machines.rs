@@ -22,6 +22,7 @@ use axum::{
     Json,
     extract::{Path, State},
 };
+use futures_util::future::try_join_all;
 use shared::{
     machines::{
         MachineAgentRef, MachineAvailabilityResponse, MachineCheckResponse, MachineDependencyRef,
@@ -52,6 +53,8 @@ use crate::{
         },
     },
     error::{ApiError, ApiJson},
+    power::port_u16,
+    ssh::host_keys,
 };
 
 /// A machine's wake settings as a response, with the addresses left out for a
@@ -373,6 +376,41 @@ fn validate_shutdown(roles: &MachineRoles, shutdown_after_backup: bool) -> Resul
     Ok(())
 }
 
+/// The SSH addresses a machine set to shut down after a backup is shut down
+/// through, as the power steps log in to them: its agent's SSH destination,
+/// and the repository host it is.
+fn shutdown_addresses(roles: &MachineRoles) -> Vec<(&str, u16)> {
+    let agent = roles.agent.as_ref().and_then(|agent| {
+        agent
+            .ssh_host
+            .as_deref()
+            .filter(|host| !host.is_empty())
+            .map(|host| (host, agent.ssh_port))
+    });
+    let repo_host = roles
+        .repo_host
+        .as_ref()
+        .map(|host| (host.ssh_host.as_str(), host.ssh_port));
+    agent
+        .into_iter()
+        .chain(repo_host)
+        .map(|(host, port)| (host, port_u16(port)))
+        .collect()
+}
+
+/// Refuses a shutdown whose SSH hosts are not pinned or present another key:
+/// it runs in the background, where nobody can confirm a key, so the admin
+/// saving it is asked for it now (see [`crate::ssh::host_keys`]).
+async fn check_shutdown_hosts_pinned(roles: &MachineRoles) -> Result<(), ApiError> {
+    try_join_all(
+        shutdown_addresses(roles)
+            .into_iter()
+            .map(|(host, port)| host_keys::check_presents_pinned(host, port)),
+    )
+    .await?;
+    Ok(())
+}
+
 #[utoipa::path(
     put,
     path = "/api/machines/{machine_id}/power",
@@ -386,15 +424,25 @@ fn validate_shutdown(roles: &MachineRoles, shutdown_after_backup: bool) -> Resul
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Not found"),
+        (status = 409, description = "The machine is to be shut down over SSH, but a host it is \
+            shut down through is not pinned or presents another key than the pinned one (the \
+            body's `host_key` is the key it presents)"),
     )
 )]
 /// Change how a machine is woken and shut down (admin only). It applies to
 /// every role the machine plays.
 ///
+/// Shutting it down after a backup logs in over SSH in the background, where
+/// nobody can confirm a host key, so the host key of every address it is
+/// shut down through is checked first: one that answers with an unpinned or
+/// changed key refuses the save, and nothing is written.
+///
 /// # Errors
 ///
 /// Returns [`ApiError::BadRequest`] for invalid wake settings or a shutdown
-/// the machine's roles do not allow, or [`ApiError::NotFound`].
+/// the machine's roles do not allow, [`ApiError::HostKeyRefused`] for a
+/// shutdown through a host whose key is not pinned or changed, or
+/// [`ApiError::NotFound`].
 pub async fn update_machine_power(
     State(state): State<AppState>,
     RequireAdmin(admin): RequireAdmin,
@@ -405,6 +453,9 @@ pub async fn update_machine_power(
     db::machines::get_machine(&state.pool, machine_id).await?;
     let roles = db::machines::get_machine_roles(&state.pool, machine_id).await?;
     validate_shutdown(&roles, req.shutdown_after_backup)?;
+    if req.shutdown_after_backup {
+        check_shutdown_hosts_pinned(&roles).await?;
+    }
     db::machines::update_machine_power(
         &state.pool,
         machine_id,
@@ -810,6 +861,9 @@ pub async fn update_schedule_machines(
 }
 
 #[cfg(test)]
+mod power_host_key_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::machines::{MachineAgentRole, MachineDependencyRole, MachineRepoHostRole};
@@ -820,6 +874,7 @@ mod tests {
             hostname: "web-01".to_owned(),
             domain: None,
             ssh_host: ssh_host.map(str::to_owned),
+            ssh_port: 22,
             last_ssh_user: last_ssh_user.map(str::to_owned),
         }
     }
@@ -843,6 +898,7 @@ mod tests {
             repo_host: Some(MachineRepoHostRole {
                 id: 1,
                 ssh_host: "nas".to_owned(),
+                ssh_port: 22,
             }),
             ..MachineRoles::default()
         };
@@ -901,6 +957,7 @@ mod tests {
             repo_host: Some(MachineRepoHostRole {
                 id: 7,
                 ssh_host: "store.lan".to_owned(),
+                ssh_port: 22,
             }),
             dependencies: Vec::new(),
         };

@@ -573,7 +573,7 @@ pub(crate) enum WolError {
 /// constraint (indirectly, via the port actually being reachable) keeps this
 /// in range in practice, but the DB's `i32` doesn't prove it to the type
 /// system.
-fn port_u16(port: i32) -> u16 {
+pub(crate) fn port_u16(port: i32) -> u16 {
     u16::try_from(port).unwrap_or(22)
 }
 

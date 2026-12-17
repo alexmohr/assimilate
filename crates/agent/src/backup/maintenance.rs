@@ -199,16 +199,26 @@ impl BackupEngine {
         Ok(1)
     }
 
+    #[cfg(all(test, unix))]
     pub async fn verify_canary(
         &self,
         target: &BackupTarget,
         canary: &CanaryToken,
         archive_name: &str,
     ) -> CanaryResult {
-        match self
+        let checked = self
             .extract_and_verify_canary(target, canary, archive_name)
-            .await
-        {
+            .await;
+        Self::canary_result(checked, archive_name)
+    }
+
+    /// What the canary check of `archive_name` that ended with `checked`
+    /// reports.
+    pub(super) fn canary_result(
+        checked: Result<(), BackupError>,
+        archive_name: &str,
+    ) -> CanaryResult {
+        match checked {
             Ok(()) => {
                 info!(archive = %archive_name, "canary verification passed");
                 CanaryResult {
@@ -228,7 +238,7 @@ impl BackupEngine {
         }
     }
 
-    async fn extract_and_verify_canary(
+    pub(super) async fn extract_and_verify_canary(
         &self,
         target: &BackupTarget,
         canary: &CanaryToken,

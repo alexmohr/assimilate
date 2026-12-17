@@ -5655,6 +5655,53 @@ exit 0
         )));
     }
 
+    /// Only the runs a person queued with Run now are handed to a
+    /// reconnecting agent. The ones the scheduler queued for occurrences the
+    /// agent missed are not: one backup each would stack up back to back,
+    /// with no repository lock, ordering or dependency check, where the
+    /// catch-up decides on at most one run.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_reconnecting_agent_is_handed_only_the_runs_a_person_queued(pool: PgPool) {
+        let (agent, repo, schedule) = create_agent_repo_schedule(&pool).await;
+        let now = shared::time::Timestamp::now();
+        for (hours_ago, run_id) in [(3, "run-missed-1"), (2, "run-missed-2")] {
+            crate::db::insert_automatic_backup_pending(
+                &pool,
+                agent.id,
+                repo.id,
+                schedule.id,
+                run_id,
+                now.checked_sub(shared::time::hours(hours_ago)).unwrap(),
+            )
+            .await
+            .expect("insert scheduled run");
+        }
+        crate::db::insert_backup_pending(
+            &pool,
+            agent.id,
+            repo.id,
+            Some(schedule.id),
+            "run-manual",
+            now,
+        )
+        .await
+        .expect("insert manual run");
+        let state = build_test_state(pool);
+
+        let (mut sink, sent) = recording_sink();
+        send_reconnect_catchup(&state, &mut sink, &agent.hostname, agent.id, None).await;
+
+        let handed_over: Vec<Option<String>> = sent_messages(&sent)
+            .into_iter()
+            .filter_map(|m| match m {
+                ServerToAgent::RunBackupNow { run_id, .. } => Some(run_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(handed_over, vec![Some("run-manual".to_owned())]);
+    }
+
     /// Catching up an agent that cannot be written to, or whose config cannot
     /// be assembled, logs each message it could not hand over.
     #[ignore = "requires DATABASE_URL"]

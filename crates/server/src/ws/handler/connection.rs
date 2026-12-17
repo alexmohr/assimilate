@@ -603,8 +603,8 @@ where
 
 /// Catches the agent up on state it may have missed while offline: pushes a
 /// fresh config, notifies it of any backups the user cancelled while it was
-/// disconnected, re-triggers any backup runs that were queued (e.g. via
-/// "Run Now") but never dispatched, and settles and hands over its restores.
+/// disconnected, re-triggers any backup runs a person queued (via "Run
+/// now") that were never dispatched, and settles and hands over its restores.
 pub(super) async fn send_reconnect_catchup<Si>(
     state: &AppState,
     ws_sink: &mut Si,
@@ -653,13 +653,16 @@ pub(super) async fn send_reconnect_catchup<Si>(
         }
     }
 
-    // Execute any pending backup runs that were triggered (e.g. "Run Now") while
+    // Execute any pending backup runs a person asked for ("Run now") while
     // this agent was offline. The backup_report is already in the DB as 'pending'
     // and will be updated to 'started' when the agent reports BackupStarted.
+    // Runs the server started itself (scheduled runs and catch-ups) are left
+    // out: one per missed occurrence would stack up here, and what a missed
+    // occurrence runs is the catch-up's to decide - see `crate::catch_up`.
     if let Ok(rows) = sqlx::query_as!(
         PendingBackupRow,
         "SELECT repo_id, schedule_id, run_id FROM backup_reports WHERE agent_id = $1 AND status = \
-         'pending' ORDER BY started_at ASC",
+         'pending' AND NOT automatic ORDER BY started_at ASC",
         agent_id,
     )
     .fetch_all(&state.pool)

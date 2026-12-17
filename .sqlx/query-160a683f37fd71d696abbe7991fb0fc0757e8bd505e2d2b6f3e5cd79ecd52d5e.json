@@ -1,38 +1,38 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT repo_id, schedule_id, run_id FROM backup_reports WHERE agent_id = $1 AND status = 'pending' ORDER BY started_at ASC",
+  "query": "SELECT agent_id, status AS \"status: ReportStatus\", error_message FROM backup_reports WHERE repo_id = $1 ORDER BY agent_id",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "repo_id",
+        "name": "agent_id",
         "type_info": "Int8",
         "origin": {
           "Table": {
             "table": "backup_reports",
-            "name": "repo_id"
+            "name": "agent_id"
           }
         }
       },
       {
         "ordinal": 1,
-        "name": "schedule_id",
-        "type_info": "Int8",
+        "name": "status: ReportStatus",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "backup_reports",
-            "name": "schedule_id"
+            "name": "status"
           }
         }
       },
       {
         "ordinal": 2,
-        "name": "run_id",
+        "name": "error_message",
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "backup_reports",
-            "name": "run_id"
+            "name": "error_message"
           }
         }
       }
@@ -44,9 +44,9 @@
     },
     "nullable": [
       false,
-      true,
+      false,
       true
     ]
   },
-  "hash": "423a5330e995fd3bee763ce4870f78aa675c471f7f5423c119cdd124423ea4ca"
+  "hash": "160a683f37fd71d696abbe7991fb0fc0757e8bd505e2d2b6f3e5cd79ecd52d5e"
 }

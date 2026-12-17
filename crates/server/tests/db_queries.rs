@@ -15335,6 +15335,78 @@ async fn a_skipped_run_settles_its_pending_reports_and_is_not_a_backup(pool: PgP
     assert_eq!(row.last_status, Some(shared::types::ReportStatus::Skipped));
 }
 
+/// A run the server started on its own is recorded apart from one a person
+/// asked for, so a reconnect can hand over only the person's; both are
+/// settled the same way when they never reach their agent.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_scheduled_runs_pending_report_is_marked_automatic(pool: PgPool) {
+    let (agent, repo, schedule) = create_test_schedule(&pool).await;
+    let now = Timestamp::now();
+    let earlier = now.checked_sub(shared::time::hours(1)).unwrap();
+    db::insert_backup_pending(
+        &pool,
+        agent.id,
+        repo.id,
+        Some(schedule.id),
+        "run-manual",
+        earlier,
+    )
+    .await
+    .unwrap();
+    db::insert_automatic_backup_pending(&pool, agent.id, repo.id, schedule.id, "run-auto", now)
+        .await
+        .unwrap();
+    db::settle_pending_report_for_target(
+        &pool,
+        "run-auto",
+        agent.id,
+        repo.id,
+        shared::types::ReportStatus::Failed,
+        "not run: agent 'host' was not connected when the run was due",
+    )
+    .await
+    .unwrap();
+
+    let rows = sqlx::query!(
+        "SELECT run_id, schedule_id, status, automatic, error_message FROM backup_reports ORDER \
+         BY started_at"
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let rows: Vec<_> = rows
+        .into_iter()
+        .map(|r| {
+            (
+                r.run_id,
+                r.schedule_id,
+                r.status,
+                r.automatic,
+                r.error_message,
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                Some("run-manual".to_owned()),
+                Some(schedule.id),
+                "pending".to_owned(),
+                false,
+                None
+            ),
+            (
+                Some("run-auto".to_owned()),
+                Some(schedule.id),
+                "failed".to_owned(),
+                true,
+                Some("not run: agent 'host' was not connected when the run was due".to_owned())
+            ),
+        ]
+    );
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn deleting_a_dependency_frees_its_schedules_and_waits(pool: PgPool) {
     let (agent, _, schedule) = create_test_schedule(&pool).await;

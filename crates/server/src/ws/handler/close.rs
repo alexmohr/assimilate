@@ -17,6 +17,9 @@ enum CloseCode {
     /// RFC 6455's "Try Again Later": agents reconnect as after any other
     /// lost connection.
     TryAgainLater,
+    /// RFC 6455's "Service Restart": the server is going down to come back,
+    /// so agents reconnect at once instead of backing off.
+    ServiceRestart,
 }
 
 impl CloseCode {
@@ -24,6 +27,7 @@ impl CloseCode {
         match self {
             Self::Refused => 4001,
             Self::TryAgainLater => 1013,
+            Self::ServiceRestart => 1012,
         }
     }
 }
@@ -44,6 +48,17 @@ where
     Si::Error: std::fmt::Display,
 {
     close_with(ws_sink, CloseCode::TryAgainLater, reason).await;
+}
+
+/// Ends the connection because the server is shutting down: the agent
+/// reconnects as soon as the server is back, rather than finding out from a
+/// connection that just stops.
+pub(super) async fn send_restarting<Si>(ws_sink: &mut Si)
+where
+    Si: Sink<Message> + Unpin,
+    Si::Error: std::fmt::Display,
+{
+    close_with(ws_sink, CloseCode::ServiceRestart, "server restarting").await;
 }
 
 async fn close_with<Si>(ws_sink: &mut Si, code: CloseCode, reason: &'static str)

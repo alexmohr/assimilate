@@ -267,11 +267,16 @@ pub(super) async fn serve_agent<Si, St, E>(
     // again.
     catch_up::run_catch_ups_on_reconnect(&state, agent_id, &hostname).await;
 
+    let previous_instance = state.registry.last_instance(agent_id).await;
     let restarted = state
         .registry
         .record_instance(agent_id, instance_id.as_deref())
         .await;
-    if replaced_connection {
+    // The same process replacing a connection the server had not seen close
+    // yet (its socket was cut by a proxy restart) is still running its
+    // backups, and its reports arrive on this connection.
+    let same_process = instance_id.is_some() && previous_instance == instance_id;
+    if replaced_connection && !same_process {
         abandon_stale_operations_on_reconnect(&state, agent_id, &hostname).await;
     } else if restarted {
         abandon_backups_of_previous_instance(&state, agent_id, &hostname).await;

@@ -227,11 +227,28 @@ Every other repository host needs the new public key in its `authorized_keys`, i
 | Sign request without an accepted `session-bind` (OpenSSH older than 8.9), or for another session, host or user | Server answers `SSH_AGENT_FAILURE` and logs `ssh relay: refused a sign request` with the reason; `ssh` falls back to the agent machine's own keys |
 | Repository host has no pinned host key | Logins to it are never signed through the relay |
 | The agent's repository hosts cannot be read from the database | Relay closes; backup falls back to local keys |
-| Network interruption during relay | Active borg SSH connection drops; borg retries according to its own retry logic |
+| The agent's connection to the server drops while borg logs in (the server or its reverse proxy restarts) | The login finds no key. The agent reports the relay, not `Permission denied (publickey)`, waits for its connection to come back and runs that borg step again; see [When the connection drops during a backup](#when-the-connection-drops-during-a-backup) |
+| The connection drops after borg has logged in | Nothing happens: ssh needs the relay only to log in |
 | Key not authorised on repo host | SSH authentication fails; borg exits with an error; backup is marked failed |
 | Temp socket directory creation fails | Agent logs an error; backup proceeds without forwarding |
 
 In all cases except the last two the backup can still succeed if the agent machine has its own SSH key authorised on the repository host.
+
+### When the connection drops during a backup
+
+ssh borrows the server's key through the relay only while it logs in. Once borg is logged in, its connection to the repository host does not need the relay any more. A drop of the agent's connection while borg logs in, though, takes the relay with it: ssh finds no key, and borg exits with `Permission denied (publickey)`. A restart of the server, or of a reverse proxy in front of it, cuts every agent's connection at once, so it can land in the middle of a login.
+
+The agent notices that a relay connection went away while borg was logging in, and handles the failed step instead of failing the run:
+
+1. It names the real cause in the run's report: *borg create could not log in to the repository host: the agent's connection to the server dropped, taking the SSH relay that lends it the login key with it*. ssh's `Permission denied` goes only to the agent's log.
+2. It waits for its connection to the server to come back, for up to 10 minutes, then runs the same borg step again, up to three more times.
+3. Only the step that failed runs again:
+    - **`borg create`** runs under a new archive name, after deleting the `.checkpoint` archive the failed try may have left behind.
+    - **The canary check, `borg prune` and `borg compact`** run after the archive was written. If they still cannot log in after the retries, the run ends with a **Warning** that says the archive was written and what was not done; the next run prunes and compacts. A canary check that could not run is left unchecked rather than reported as a mismatch.
+
+A borg failure with no relay connection lost during it is not retried, and its own error is reported as before.
+
+On the server side, a run whose agent drops its connection is not given up on at once: the same agent process has 5 minutes to reconnect, and its report then closes the run. An agent that reconnects as a new process lost its backup with the old one, and the run is marked failed as described in [Scheduling](scheduling.md#manual-trigger). A server that shuts down closes each agent's connection with close code `1012` (service restart), and agents reconnect at once rather than backing off.
 
 ## Troubleshooting
 

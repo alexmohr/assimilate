@@ -491,7 +491,7 @@ Authentication is performed via the `Hello` message immediately after connection
 | `KeyExport` / `KeyImport` / `ChangePassphrase` | Key-management operations |
 | `DeleteArchives` | Delete named archives |
 | `RestartAgent` | Instruct the agent process to restart |
-| `ShuttingDown` | Sent when the server is shutting down |
+| `ShuttingDown` | Sent when the server is shutting down; the agent reconnects as soon as the server is back |
 
 ### Connection Lifecycle
 
@@ -500,7 +500,7 @@ Authentication is performed via the `Hello` message immediately after connection
 3. Agent responds to each `Ping` with `Pong`. The server pings every 30 seconds and closes the connection of an agent it has heard nothing from for 90 seconds (three missed pings).
 4. Server sends `RunBackupNow` (or `RunCheckNow` / `RunVerifyNow`) when a scheduled or manual operation is due.
 5. Agent streams `BackupLog` messages during the run, then sends `BackupCompleted`.
-6. Either side may close the connection; the agent reconnects automatically.
+6. Either side may close the connection; the agent reconnects automatically, backing off from 1 second up to 1 minute while attempts fail in a row. A server that shuts down closes each connection with close code `1012` (service restart), and the agent reconnects at once.
 
 An agent that stops reading its connection is disconnected rather than left to hold up the server: a frame that cannot be written to it within 30 seconds, or a message for it that waits more than 10 seconds for room in its outbound queue, closes the connection. Other agents are not affected, and the agent shows as disconnected until it reconnects.
 

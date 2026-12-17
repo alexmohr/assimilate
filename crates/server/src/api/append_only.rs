@@ -13,12 +13,14 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
-use shared::append_only::{
-    AppendOnlyCheckResponse, AppendOnlyKeyResponse, AppendOnlyLoginResponse,
-    AppendOnlySetupFailure, AppendOnlySiblingResponse, AppendOnlyStatusResponse,
-    MaintenanceRunResponse, MaintenanceSettingsResponse, MaintenanceStoppedResponse,
-    PendingDeletionResponse, ReapplyAppendOnlyRequest, SetAppendOnlyRequest,
-    UpdateMaintenanceRequest,
+use shared::{
+    append_only::{
+        AppendOnlyCheckResponse, AppendOnlyKeyResponse, AppendOnlyLoginResponse,
+        AppendOnlySetupFailure, AppendOnlyStatusResponse, MaintenanceRunResponse,
+        MaintenanceSettingsResponse, MaintenanceStoppedResponse, PendingDeletionResponse,
+        ReapplyAppendOnlyRequest, SetAppendOnlyRequest, UpdateMaintenanceRequest,
+    },
+    responses::RepoRef,
 };
 
 use super::{auth::RequireAdmin, helpers};
@@ -175,7 +177,7 @@ async fn status(
                 .repos
                 .iter()
                 .filter(|r| r.id != ctx.repo_id)
-                .map(|r| AppendOnlySiblingResponse {
+                .map(|r| RepoRef {
                     id: r.id,
                     name: r.name.clone(),
                 })

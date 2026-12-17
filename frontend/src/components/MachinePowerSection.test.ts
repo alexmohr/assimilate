@@ -10,6 +10,7 @@ import {
   startEditingSection,
 } from '../test-utils'
 import { machine } from '../test-utils/machineFixtures'
+import { expectSaveWaitsForHostKey } from '../test-utils/hostKeySave'
 import { apiClient } from '../api/client'
 import MachinePowerSection from './MachinePowerSection.vue'
 
@@ -170,6 +171,12 @@ describe('MachinePowerSection', () => {
   it('stays in edit mode and shows the error when the save fails', async () => {
     vi.mocked(apiClient.put).mockRejectedValue(new Error('machine offline'))
     await expectSaveErrorKeepsEditing(mount(), 'machine offline', '#machine-wake-mac')
+  })
+
+  // docs/ssh-host-keys.md: shutting down logs in over SSH in the background,
+  // so the save asks for the host key first.
+  it('waits while the host key is confirmed, and shows the refusal when it is not', async () => {
+    await expectSaveWaitsForHostKey(mount(), vi.mocked(apiClient.put), MACHINE, '#machine-wake-mac')
   })
 
   it('leaves without saving on Cancel', async () => {

@@ -6,6 +6,13 @@ on:
     branches: ["main"]
   pull_request:
     branches: ["main"]
+  # GitHub's merge queue: every PR is tested once more on top of `main` plus
+  # whatever is queued ahead of it, before `main` moves. Without this, two PRs
+  # that each pass against an older `main` can break it together. Every job
+  # below that is a required status check must run here, or the queue waits
+  # for it until it times out; see docs/contributing/development.md.
+  merge_group:
+    types: [checks_requested]
 env:
   CARGO_TERM_COLOR: always
   # Pinned stable compiler for release builds and coverage. Every job in this
@@ -367,10 +374,17 @@ jobs:
       contents: write
       actions: write
     # A newer commit's capture supersedes this one, which would otherwise push
-    # images of an older tree over the newer ones.
+    # images of an older tree over the newer ones. On main a running capture is
+    # left to finish rather than cancelled: cancelling it marked the whole CI
+    # run of that commit as cancelled. (A capture still waiting to start is
+    # replaced by a newer one either way; GitHub keeps one pending job per
+    # group.) The commit step below already refuses
+    # to push once main has moved past the commit, so finishing is safe. A
+    # merge queue run has a ref of its own (gh-readonly-queue/...), so nothing
+    # else cancels it.
     concurrency:
       group: screenshots-${{ github.event_name == 'push' && 'main' || github.ref }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.event_name != 'push' }}
     env:
       COMPOSE_FILES: -f .devcontainer/demo/docker-compose.demo.yml
     steps:
@@ -705,7 +719,11 @@ jobs:
       # artifact" step below actually rely on) - continue-on-error keeps a
       # rerun from failing the whole job over the external dashboard report
       # alone.
+      # Not from the merge queue: its temporary gh-readonly-queue/... branch
+      # would show up on Coveralls as a branch of its own. The same commit is
+      # reported by main's push run once the queue merges it.
       - uses: coverallsapp/github-action@v2
+        if: github.event_name != 'merge_group'
         continue-on-error: true
         with:
           file: final.info
@@ -717,6 +735,11 @@ jobs:
       # .github/scripts/lib/coverage-baseline.js). Read from the commit object
       # itself, which the shallow checkout has, rather than from the event
       # payload's base.sha, which is not guaranteed to be the merge's parent.
+      #
+      # A merge queue run records nothing: no PR is compared against it.
+      # Its coverage is `main`'s own once the queue moves `main` to the commit
+      # it tested, and coverage-baseline.js accepts it as that commit's
+      # baseline.
       - name: Record the commit this PR's coverage was measured on top of
         if: github.event_name == 'pull_request'
         run: git cat-file -p HEAD | sed -n 's/^parent //p' | head -n 1 > coverage-base.sha

@@ -94,7 +94,7 @@ async fn push_config_for_host(state: &AppState, repo_host_id: i64) -> Result<(),
     Ok(())
 }
 
-fn validate_port(ssh_port: i32) -> Result<u16, ApiError> {
+pub(super) fn validate_port(ssh_port: i32) -> Result<u16, ApiError> {
     u16::try_from(ssh_port)
         .ok()
         .filter(|port| *port > 0)

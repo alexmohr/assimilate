@@ -24,8 +24,10 @@ use crate::{
     ws::handler::{AuthenticatedAgent, verify_agent_token},
 };
 
-/// How long an agent has to send its `Hello` once the channel is up. The
-/// agent probes its borg binary (for up to 10 seconds) before sending it.
+/// How long an agent has to send its first message once the channel is up:
+/// the `Hello` of an enrolled agent, or the `Enroll` of one that is not yet
+/// enrolled. The agent probes its borg binary (for up to 10 seconds) before
+/// sending its `Hello`.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long an SSH relay connection has to send its token once the channel

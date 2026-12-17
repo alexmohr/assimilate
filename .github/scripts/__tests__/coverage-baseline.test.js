@@ -14,6 +14,7 @@ const { after, test } = require("node:test");
 const {
   BaselineKind,
   MAX_SKIP_CI_HOPS,
+  RunEvent,
   readBaseSha,
   selectBaselineRun,
 } = require("../lib/coverage-baseline.js");
@@ -26,9 +27,17 @@ function run(id, headSha, { status = "completed", conclusion = "success", create
   return { id, head_sha: headSha, status, conclusion, created_at: createdAt };
 }
 
+// A run of the merge queue, which tests a commit on a temporary branch before
+// it moves `main` to it.
+function queueRun(id, headSha, { headBranch = `gh-readonly-queue/main/pr-7-${"d".repeat(40)}`, ...rest } = {}) {
+  return { ...run(id, headSha, rest), event: "merge_group", head_branch: headBranch };
+}
+
 // A fake of the endpoints the selection reads. `runs` is every `main` push
-// run; `artifactsByRun` maps a run id to its artifacts; `commits` maps a sha
-// to its message and parents (any other sha is an ordinary commit).
+// run (no `event` field) and any merge queue run (`queueRun`), filtered by
+// the `event` and `branch` parameters the way the API does;
+// `artifactsByRun` maps a run id to its artifacts; `commits` maps a sha to
+// its message and parents (any other sha is an ordinary commit).
 function fakeGithub(runs, artifactsByRun = {}, commits = {}) {
   const calls = [];
   return {
@@ -37,10 +46,14 @@ function fakeGithub(runs, artifactsByRun = {}, commits = {}) {
       actions: {
         listWorkflowRuns: async (params) => {
           calls.push(params);
+          const event = (r) => r.event ?? "push";
+          const branch = (r) => r.head_branch ?? "main";
           const matching = runs.filter(
             (r) =>
               (params.head_sha === undefined || r.head_sha === params.head_sha) &&
-              (params.status === undefined || r.conclusion === params.status),
+              (params.status === undefined || r.conclusion === params.status) &&
+              (params.event === undefined || event(r) === params.event) &&
+              (params.branch === undefined || branch(r) === params.branch),
           );
           return { data: { workflow_runs: matching } };
         },
@@ -235,6 +248,77 @@ test("the_fallback_picks_the_newest_green_run_without_the_status_filter", async 
     github.calls.every((params) => params.status === undefined),
     "the API's status filter is not trusted",
   );
+});
+
+// The merge queue moves `main` to the commit it tested, so its run measures
+// exactly that commit - and usually finishes before `main`'s own push run.
+test("the_merge_queue_run_of_the_merge_base_is_an_exact_baseline", async () => {
+  const github = fakeGithub(
+    [
+      run(1, BASE_SHA, { status: "in_progress", conclusion: null, createdAt: "2026-09-30T09:30:00Z" }),
+      queueRun(2, BASE_SHA, { createdAt: "2026-09-30T08:00:00Z" }),
+      run(3, NEWER_SHA, { createdAt: "2026-09-30T09:00:00Z" }),
+    ],
+    { 2: coverage, 3: coverage },
+  );
+
+  const selected = await select(github, BASE_SHA);
+
+  assert.equal(selected.run.id, 2);
+  assert.equal(selected.kind, BaselineKind.EXACT);
+  assert.ok(
+    github.calls.some((params) => params.event === RunEvent.MERGE_GROUP && params.head_sha === BASE_SHA),
+    "the queue's runs are looked up by the base commit",
+  );
+});
+
+test("main_s_push_run_of_the_merge_base_is_preferred_over_the_queue_s", async () => {
+  const github = fakeGithub(
+    [queueRun(1, BASE_SHA, { createdAt: "2026-09-30T09:00:00Z" }), run(2, BASE_SHA, { createdAt: "2026-09-30T08:00:00Z" })],
+    { 1: coverage, 2: coverage },
+  );
+
+  const selected = await select(github, BASE_SHA);
+
+  assert.equal(selected.run.id, 2);
+  assert.equal(selected.kind, BaselineKind.EXACT);
+});
+
+test("a_queue_run_for_another_branch_is_not_a_baseline", async () => {
+  const github = fakeGithub(
+    [
+      queueRun(1, BASE_SHA, { headBranch: `gh-readonly-queue/release/pr-7-${"d".repeat(40)}` }),
+      run(2, NEWER_SHA, { createdAt: "2026-09-30T09:00:00Z" }),
+    ],
+    { 1: coverage, 2: coverage },
+  );
+
+  const selected = await select(github, BASE_SHA);
+
+  assert.equal(selected.run.id, 2);
+  assert.equal(selected.kind, BaselineKind.LATEST_MAIN);
+});
+
+test("a_queue_run_without_coverage_falls_back_to_latest_main", async () => {
+  const github = fakeGithub([queueRun(1, BASE_SHA), run(2, NEWER_SHA)], { 2: coverage });
+
+  const selected = await select(github, BASE_SHA);
+
+  assert.equal(selected.run.id, 2);
+  assert.equal(selected.kind, BaselineKind.LATEST_MAIN);
+});
+
+test("the_fallback_never_picks_a_queue_run", async () => {
+  // The latest-main fallback stays on `main`'s own push runs.
+  const github = fakeGithub(
+    [run(1, PARENT_SHA, { createdAt: "2026-09-30T08:00:00Z" }), queueRun(2, NEWER_SHA, { createdAt: "2026-09-30T09:00:00Z" })],
+    { 1: coverage, 2: coverage },
+  );
+
+  const selected = await select(github, null);
+
+  assert.equal(selected.run.id, 1);
+  assert.equal(selected.kind, BaselineKind.LATEST_MAIN);
 });
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "coverage-baseline-"));

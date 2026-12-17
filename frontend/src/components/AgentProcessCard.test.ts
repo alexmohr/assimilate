@@ -9,6 +9,7 @@ import {
   renderWithPlugins,
   startEditingSection,
 } from '../test-utils'
+import { expectSaveWaitsForHostKey } from '../test-utils/hostKeySave'
 import { apiClient } from '../api/client'
 import AgentProcessCard from './AgentProcessCard.vue'
 import type { AgentRow } from '../types/agent'
@@ -162,6 +163,12 @@ describe('AgentProcessCard', () => {
   it('stays in edit mode and shows the error when the save fails', async () => {
     vi.mocked(apiClient.put).mockRejectedValue(new Error('deploy the SSH key first'))
     await expectSaveErrorKeepsEditing(mount(), 'deploy the SSH key first', '#power-ssh-host')
+  })
+
+  // docs/ssh-host-keys.md: starting the agent logs in over SSH in the
+  // background, so the save asks for the host key first.
+  it('waits while the host key is confirmed, and shows the refusal when it is not', async () => {
+    await expectSaveWaitsForHostKey(mount(), vi.mocked(apiClient.put), AGENT, '#power-ssh-host')
   })
 
   it('leaves the card without saving on Cancel', async () => {

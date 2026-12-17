@@ -16,7 +16,10 @@ use serde_json::{Value, json};
 use super::{create_repo, init_repo, test_helpers::closed_pool, update_repo};
 use crate::{
     AppState,
-    api::auth::{AuthUser, RequireAdmin},
+    api::{
+        audit_trail::ClientIp,
+        auth::{AuthUser, RequireAdmin},
+    },
     error::{ApiError, ApiJson},
 };
 
@@ -73,7 +76,13 @@ fn assert_rejected<T>(result: Result<T, ApiError>, field: &str) {
 async fn creating_a_repository_refuses_an_injected_address() {
     let state = state().await;
     for &(field, value) in INJECTED {
-        let result = create_repo(State(state.clone()), admin(), body(field, value)).await;
+        let result = create_repo(
+            State(state.clone()),
+            admin(),
+            ClientIp(None),
+            body(field, value),
+        )
+        .await;
         assert_rejected(result.map(|(_, Json(repo))| repo), field);
     }
 }
@@ -82,7 +91,13 @@ async fn creating_a_repository_refuses_an_injected_address() {
 async fn initializing_a_repository_refuses_an_injected_address() {
     let state = state().await;
     for &(field, value) in INJECTED {
-        let result = init_repo(State(state.clone()), admin(), body(field, value)).await;
+        let result = init_repo(
+            State(state.clone()),
+            admin(),
+            ClientIp(None),
+            body(field, value),
+        )
+        .await;
         assert_rejected(result.map(|(_, Json(repo))| repo), field);
     }
 }
@@ -91,13 +106,51 @@ async fn initializing_a_repository_refuses_an_injected_address() {
 async fn editing_a_repository_refuses_an_injected_address() {
     let state = state().await;
     for &(field, value) in INJECTED {
-        let result = update_repo(State(state.clone()), admin(), Path(1), body(field, value)).await;
+        let result = update_repo(
+            State(state.clone()),
+            admin(),
+            ClientIp(None),
+            Path(1),
+            body(field, value),
+        )
+        .await;
         assert_rejected(result, field);
     }
 }
 
 #[tokio::test]
 async fn an_empty_ssh_user_is_refused() {
-    let result = update_repo(State(state().await), admin(), Path(1), body("ssh_user", "")).await;
+    let result = update_repo(
+        State(state().await),
+        admin(),
+        ClientIp(None),
+        Path(1),
+        body("ssh_user", ""),
+    )
+    .await;
     assert_rejected(result, "ssh_user");
+}
+
+#[tokio::test]
+async fn creating_a_repository_refuses_an_empty_ssh_user() {
+    let result = create_repo(
+        State(state().await),
+        admin(),
+        ClientIp(None),
+        body("ssh_user", ""),
+    )
+    .await;
+    assert_rejected(result.map(|(_, Json(repo))| repo), "ssh_user");
+}
+
+#[tokio::test]
+async fn initializing_a_repository_refuses_an_empty_ssh_user() {
+    let result = init_repo(
+        State(state().await),
+        admin(),
+        ClientIp(None),
+        body("ssh_user", ""),
+    )
+    .await;
+    assert_rejected(result.map(|(_, Json(repo))| repo), "ssh_user");
 }

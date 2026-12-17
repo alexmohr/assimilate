@@ -7,6 +7,12 @@ on:
   pull_request:
     branches: ["main"]
     types: [opened, synchronize, reopened, edited]
+  # "No AI Banners" is a required status check, so it has to report on the
+  # merge queue's commit as well. There it checks the messages of the commits
+  # the queue adds on top of `main`; the PR-only steps (authors against the
+  # PR opener, the PR description) already ran on the PR itself.
+  merge_group:
+    types: [checks_requested]
 jobs:
   no-ai-banners:
     name: No AI Banners
@@ -38,6 +44,10 @@ jobs:
             # commits) as if they were new to this PR.
             git fetch origin "${{ github.base_ref }}"
             echo "range=origin/${{ github.base_ref }}..HEAD" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" = "merge_group" ]; then
+            # The queue's commit sits on top of `main` (base_sha) plus every
+            # PR queued ahead of this one; the full checkout above has both.
+            echo "range=${{ github.event.merge_group.base_sha }}..${{ github.event.merge_group.head_sha }}" >> "$GITHUB_OUTPUT"
           elif [ "${{ github.event.before }}" = "0000000000000000000000000000000000000000" ]; then
             echo "range=-1" >> "$GITHUB_OUTPUT"
           else
@@ -53,7 +63,12 @@ jobs:
             exit 1
           fi
           echo "No AI banners found in commits."
+      # Not in the merge queue: its dependabot exemption needs the PR opener,
+      # which a merge_group event does not carry, and a squash merge credits
+      # the queued commit to the opener (dependabot[bot] on its PRs). The PR's
+      # own run already checked the authors of the commits it brings.
       - name: Check commit authors for AI tools
+        if: github.event_name != 'merge_group'
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_AUTHOR_LOGIN: ${{ github.event.pull_request.user.login }}

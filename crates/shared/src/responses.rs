@@ -678,6 +678,19 @@ pub struct RepoWithStatsResponse {
     pub power: HostWakeSettingsResponse,
 }
 
+/// A repository named by its ID and name, as listed in another answer: the
+/// append-only repositories a key regeneration affects, or the other
+/// repositories on the same append-only SSH login.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+pub struct RepoRef {
+    #[ts(type = "number")]
+    /// Repository ID.
+    pub id: i64,
+    /// Repository name.
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
 #[ts(export)]
 /// The repository host a repository lives on, as embedded in a repository

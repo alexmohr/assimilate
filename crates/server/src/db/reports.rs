@@ -274,6 +274,10 @@ pub struct InsertReportParams {
     pub run_id: Option<String>,
 }
 
+/// Records the `pending` report of a run a person asked for (Run now). One
+/// that has not reached its agent by the time the agent reconnects is handed
+/// to it then.
+///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
@@ -285,15 +289,79 @@ pub async fn insert_backup_pending(
     run_id: &str,
     triggered_at: Timestamp,
 ) -> Result<(), ApiError> {
-    sqlx::query!(
-        "INSERT INTO backup_reports (agent_id, repo_id, schedule_id, started_at, finished_at, \
-         status, run_id) VALUES ($1, $2, $3, $4, $4, 'pending', $5) ON CONFLICT (repo_id, \
-         agent_id, started_at) WHERE archive_name IS NULL DO NOTHING",
+    let run = PendingRun {
         agent_id,
         repo_id,
         schedule_id,
-        triggered_at,
         run_id,
+        triggered_at,
+    };
+    insert_pending_report(pool, run, PendingTrigger::Manual).await
+}
+
+/// Records the `pending` report of a run the server started on its own: a
+/// scheduled run or a catch-up. Unlike [`insert_backup_pending`]'s, it is
+/// never handed to the agent on reconnect, so missed occurrences do not stack
+/// up into one backup each; the catch-up decides what a missed one runs.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn insert_automatic_backup_pending(
+    pool: &PgPool,
+    agent_id: i64,
+    repo_id: i64,
+    schedule_id: i64,
+    run_id: &str,
+    triggered_at: Timestamp,
+) -> Result<(), ApiError> {
+    let run = PendingRun {
+        agent_id,
+        repo_id,
+        schedule_id: Some(schedule_id),
+        run_id,
+        triggered_at,
+    };
+    insert_pending_report(pool, run, PendingTrigger::Automatic).await
+}
+
+/// One target of a run whose `pending` report is being recorded.
+struct PendingRun<'a> {
+    agent_id: i64,
+    repo_id: i64,
+    schedule_id: Option<i64>,
+    run_id: &'a str,
+    triggered_at: Timestamp,
+}
+
+/// What queued a `pending` report.
+#[derive(Clone, Copy)]
+enum PendingTrigger {
+    /// A person, through Run now.
+    Manual,
+    /// The scheduler or a catch-up.
+    Automatic,
+}
+
+async fn insert_pending_report(
+    pool: &PgPool,
+    run: PendingRun<'_>,
+    trigger: PendingTrigger,
+) -> Result<(), ApiError> {
+    let automatic = match trigger {
+        PendingTrigger::Manual => false,
+        PendingTrigger::Automatic => true,
+    };
+    sqlx::query!(
+        "INSERT INTO backup_reports (agent_id, repo_id, schedule_id, started_at, finished_at, \
+         status, run_id, automatic) VALUES ($1, $2, $3, $4, $4, 'pending', $5, $6) ON CONFLICT \
+         (repo_id, agent_id, started_at) WHERE archive_name IS NULL DO NOTHING",
+        run.agent_id,
+        run.repo_id,
+        run.schedule_id,
+        run.triggered_at,
+        run.run_id,
+        automatic,
     )
     .execute(pool)
     .await

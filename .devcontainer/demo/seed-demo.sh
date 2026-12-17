@@ -715,7 +715,8 @@ api POST "/api/schedules" "{
 # the schedule reads "Queued" with its Overview tab naming the host it waits
 # for (docs/scheduling.md#manual-trigger). Its own schedule, on a
 # yearly cron, so it neither fires during a tour nor changes the latest report
-# 'Offline agent due soon' is judged by.
+# 'Offline agent due soon' is judged by. Marked as not automatic: only a run a
+# person queued is held for the reconnect, never one the scheduler started.
 QUEUED_RUN_SCHEDULE_ID=$(api POST "/api/schedules" "{
     \"name\": \"Queued run demo\",
     \"agent_ids\": [$OFFLINE_DUE_ID],
@@ -734,13 +735,15 @@ if [ -z "$QUEUED_RUN_SCHEDULE_ID" ] || [ "$QUEUED_RUN_SCHEDULE_ID" = null ]; the
 fi
 PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -v ON_ERROR_STOP=1 <<SQL > /dev/null
 INSERT INTO backup_reports
-    (agent_id, repo_id, schedule_id, started_at, finished_at, status, run_id)
+    (agent_id, repo_id, schedule_id, started_at, finished_at, status, run_id,
+     automatic)
 VALUES (
     $OFFLINE_DUE_ID, $REPO_DAILY_ID, $QUEUED_RUN_SCHEDULE_ID,
     NOW() - interval '20 minutes',
     NOW() - interval '20 minutes',
     'pending',
-    'queued-run-demo'
+    'queued-run-demo',
+    false
 );
 SQL
 

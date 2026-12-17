@@ -10,6 +10,7 @@ mod database;
 mod endpoint;
 mod enroll;
 mod executor;
+mod link;
 mod live_file;
 mod pipe;
 // The macOS counterpart of the Windows service below, under the same name.
@@ -292,7 +293,8 @@ async fn run(
     let (outbound_tx, outbound_rx) = mpsc::channel::<AgentToServer>(64);
 
     let task_registry = TaskRegistry::default();
-    let executor = Executor::new(args.clone(), task_registry.clone());
+    let (link, server_link) = link::channel();
+    let executor = Executor::new(args.clone(), task_registry.clone()).with_server_link(server_link);
 
     let executor_handle = tokio::spawn(async move {
         executor.run(exec_cmd_rx, outbound_tx).await;
@@ -303,7 +305,7 @@ async fn run(
     // closing the channel executor.run() is reading. That's the standard tokio idiom for
     // signalling a spawned task to wind down.
     let ended = tokio::select! {
-        result = ws::run_ws_client(&args, exec_cmd_tx, outbound_rx, &restart_capability) => {
+        result = ws::run_ws_client(&args, exec_cmd_tx, outbound_rx, &restart_capability, &link) => {
             result.err()
         }
         () = shutdown => None,

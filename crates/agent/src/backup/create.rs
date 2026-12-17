@@ -32,6 +32,33 @@ pub(super) struct ReadFrom<'a, E: CommandExec> {
     pub snapshots: Option<&'a crate::snapshot::Snapshots>,
 }
 
+// Derived, these would ask for `E: Copy`; only references are copied.
+impl<E: CommandExec> Clone for ReadFrom<'_, E> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<E: CommandExec> Copy for ReadFrom<'_, E> {}
+
+/// The time an archive is named after: now.
+pub(super) fn archive_timestamp() -> String {
+    Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S")
+}
+
+/// A name for the archive of `target`'s next `borg create`, other than
+/// `failed`, the name a try that failed already used: names go by the
+/// second, and a try borg failed may still have written under its name.
+pub(super) async fn fresh_archive_name(target: &BackupTarget, failed: Option<&str>) -> String {
+    loop {
+        let name = target.archive_name(archive_timestamp());
+        if failed.is_none_or(|failed| failed != name) {
+            return name;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
 impl BackupEngine {
     pub(super) fn write_exclude_file(
         patterns: &[String],
@@ -57,17 +84,16 @@ impl BackupEngine {
     pub(super) async fn run_borg_create<E: CommandExec>(
         &self,
         target: &BackupTarget,
-        backup_sources: &[String],
         exclude_file: &Path,
         include_file: Option<&Path>,
         log_tx: Option<mpsc::Sender<String>>,
         read_from: ReadFrom<'_, E>,
+        archive_name: String,
     ) -> Result<CreateResult, BackupError> {
         let ReadFrom { dumps, snapshots } = read_from;
-        let now = Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S");
-        let archive_name = target.archive_name(now);
+        let backup_sources = &target.backup_sources;
 
-        let mut sources = backup_sources.to_vec();
+        let mut sources = backup_sources.clone();
         if let Some(dumps) = dumps {
             sources.push(dumps.dir().to_string_lossy().into_owned());
         }
@@ -254,8 +280,7 @@ impl BackupEngine {
     /// placeholder for the transient exclude-from (and, when the target has
     /// include patterns, patterns-from) temp file path.
     pub fn preview_create_command(target: &BackupTarget) -> String {
-        let now = Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S");
-        let archive_name = target.archive_name(now);
+        let archive_name = target.archive_name(archive_timestamp());
         let exclude_placeholder = std::path::Path::new("<exclude-file>");
         let include_placeholder = std::path::Path::new("<include-file>");
         let include_file = (!target.include_patterns.is_empty()).then_some(include_placeholder);

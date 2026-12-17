@@ -1705,4 +1705,8 @@ async fn without_a_schedule_only_legacy_archives_are_pruned() {
 #[cfg(unix)]
 mod maintenance;
 
+// The mock borg logs in through a Unix socket.
+#[cfg(unix)]
+mod relay_drop;
+
 mod canary;

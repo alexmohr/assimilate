@@ -20,6 +20,7 @@ use self::inbound::{Inbound, UnrecognisedMessage};
 use crate::{
     ServerEndpoint,
     executor::{ExecutorCommand, LiveFileRequest, RestoreDatabaseRequest, ScanDatabasesRequest},
+    link::{LinkReporter, LinkState},
     systemd::RestartCapability,
 };
 
@@ -38,6 +39,7 @@ pub async fn run_ws_client(
     exec_cmd_tx: mpsc::Sender<ExecutorCommand>,
     mut outbound_rx: mpsc::Receiver<AgentToServer>,
     restart_capability: &RestartCapability,
+    link: &LinkReporter,
 ) -> Result<(), WsError> {
     let mut backoff = BACKOFF_BASE;
     // Identifies this process to the server across reconnects, so it can
@@ -47,15 +49,22 @@ pub async fn run_ws_client(
     let instance_id = uuid::Uuid::new_v4().to_string();
 
     loop {
-        match connect_and_run(
+        let ended = connect_and_run(
             args,
             &exec_cmd_tx,
             &mut outbound_rx,
             restart_capability,
             &instance_id,
+            link,
         )
-        .await
-        {
+        .await;
+        // A connection that was up starts the backoff over: only failures
+        // in a row should push the next attempt further out.
+        if matches!(link.state(), LinkState::Up) {
+            backoff = BACKOFF_BASE;
+        }
+        link.report(LinkState::Down);
+        match ended {
             Ok(()) => {
                 info!("WebSocket connection closed gracefully");
             }
@@ -65,9 +74,12 @@ pub async fn run_ws_client(
             }
             Err(WsError::RestartRequested) => return Err(WsError::RestartRequested),
             Err(WsError::ServerShutdown) => {
-                info!("Server shutting down, reconnecting in 60s");
-                tokio::time::sleep(Duration::from_mins(1)).await;
-                backoff = BACKOFF_BASE;
+                // The server is restarting: be back as soon as it is, since
+                // a backup that needs its SSH relay waits for the agent to
+                // reconnect.
+                info!("Server is restarting, reconnecting in {BACKOFF_BASE:?}");
+                tokio::time::sleep(BACKOFF_BASE).await;
+                backoff = BACKOFF_BASE.saturating_mul(2);
                 continue;
             }
             Err(e) => {
@@ -87,6 +99,7 @@ async fn connect_and_run(
     outbound_rx: &mut mpsc::Receiver<AgentToServer>,
     restart_capability: &RestartCapability,
     instance_id: &str,
+    link: &LinkReporter,
 ) -> Result<(), WsError> {
     let url = format!("{}/ws/agent", args.url.trim_end_matches('/'));
     let (ws_stream, _response) = tokio_tungstenite::connect_async(&url)
@@ -118,6 +131,7 @@ async fn connect_and_run(
         .map_err(|e| WsError::Send(Box::new(e)))?;
 
     info!("Sent Hello message");
+    link.report(LinkState::Up);
 
     let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
     heartbeat.tick().await; // consume the immediate first tick
@@ -155,6 +169,10 @@ async fn connect_and_run(
                         {
                             return Err(WsError::AuthRejected(f.reason.to_string()));
                         }
+                        if frame.as_ref().is_some_and(|f| server_is_restarting(f.code)) {
+                            info!("The server closed the connection to restart");
+                            return Err(WsError::ServerShutdown);
+                        }
                         info!("Received close frame");
                         return Ok(());
                     }
@@ -168,6 +186,12 @@ async fn connect_and_run(
             }
         }
     }
+}
+
+/// Whether a close with `code` means the server is going away to come back:
+/// it shuts down or restarts.
+fn server_is_restarting(code: CloseCode) -> bool {
+    matches!(code, CloseCode::Restart | CloseCode::Away)
 }
 
 /// What the agent was built from, as its `Hello` reports it. Empty values
@@ -1018,7 +1042,14 @@ pub(crate) mod tests {
     /// the encrypted handshake, and returns the decrypted channel halves.
     pub(crate) async fn accept_encrypted(
         listener: &tokio::net::TcpListener,
-    ) -> (
+    ) -> EncryptedServerSide {
+        let (tcp, _) = listener.accept().await.unwrap();
+        accept_encrypted_on(tcp).await
+    }
+
+    /// The server's side of an encrypted channel: what [`accept_encrypted`]
+    /// returns.
+    pub(crate) type EncryptedServerSide = (
         EncryptedSink<
             TungsteniteCodec,
             futures_util::stream::SplitSink<
@@ -1032,8 +1063,11 @@ pub(crate) mod tests {
                 tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
             >,
         >,
-    ) {
-        let (tcp, _) = listener.accept().await.unwrap();
+    );
+
+    /// Completes the server side of the encrypted handshake on `tcp`, a
+    /// connection already accepted.
+    pub(crate) async fn accept_encrypted_on(tcp: tokio::net::TcpStream) -> EncryptedServerSide {
         let ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
         let (mut sink, mut stream) = ws.split();
         let key = crate::endpoint::test_support::server_key();
@@ -1139,12 +1173,112 @@ pub(crate) mod tests {
             instance_ids
         };
 
-        let client = run_ws_client(&args, exec_cmd_tx, outbound_rx, &capability);
+        let (link, _) = crate::link::channel();
+        let client = run_ws_client(&args, exec_cmd_tx, outbound_rx, &capability, &link);
         let ids = tokio::select! { ids = server => Some(ids), _ = client => None };
         let [first, second] = ids.expect("the agent stopped before it reconnected");
 
         assert!(first.is_some());
         assert_eq!(first, second);
+    }
+
+    /// How long the agent took to come back after the server, on its first
+    /// connection, ended it with `end`.
+    async fn reconnect_delay_after(end: Message) -> Duration {
+        let Client {
+            listener,
+            args,
+            exec_cmd_tx,
+            exec_cmd_rx: _exec_cmd_rx,
+            outbound_tx: _outbound_tx,
+            outbound_rx,
+            capability,
+        } = client().await;
+        let (link, server_link) = crate::link::channel();
+
+        let server = async {
+            let (mut sink, mut stream) = accept_encrypted(&listener).await;
+            let _hello = stream.next().await.unwrap().unwrap();
+            assert!(server_link.wait_up(Duration::from_secs(5)).await);
+            sink.send(end).await.unwrap();
+            let ended = tokio::time::Instant::now();
+            let (_sink, _stream) = accept_encrypted(&listener).await;
+            ended.elapsed()
+        };
+
+        let client = run_ws_client(&args, exec_cmd_tx, outbound_rx, &capability, &link);
+        let delay = Box::pin(tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::select! { delay = server => Some(delay), _ = client => None }
+        }))
+        .await
+        .expect("the agent comes back within seconds");
+        delay.expect("the agent stopped instead of reconnecting")
+    }
+
+    /// The server going away to restart, whether it says so or closes the
+    /// connection for it, brings the agent back as soon as it can: a backup
+    /// waiting for the SSH relay waits on that reconnect.
+    #[tokio::test]
+    async fn a_restarting_server_is_reconnected_to_at_once() {
+        let shutting_down = Message::Text(
+            serde_json::to_string(&ServerToAgent::ShuttingDown)
+                .unwrap()
+                .into(),
+        );
+        let restart_close = Message::Close(Some(tungstenite::protocol::CloseFrame {
+            code: CloseCode::Restart,
+            reason: "server restarting".into(),
+        }));
+
+        for end in [shutting_down, restart_close] {
+            let delay = Box::pin(reconnect_delay_after(end)).await;
+            assert!(delay < Duration::from_secs(5), "{delay:?}");
+        }
+    }
+
+    #[test]
+    fn closes_for_a_restart_or_shutdown_mean_the_server_comes_back() {
+        assert!(server_is_restarting(CloseCode::Restart));
+        assert!(server_is_restarting(CloseCode::Away));
+        assert!(!server_is_restarting(CloseCode::Normal));
+        assert!(!server_is_restarting(CloseCode::from(
+            CLOSE_CODE_AUTH_FAILED
+        )));
+    }
+
+    /// Work waiting for the server sees the connection go down with the
+    /// socket, and come up again once the agent has said Hello.
+    #[tokio::test]
+    async fn the_link_follows_the_connection() {
+        let Client {
+            listener,
+            args,
+            exec_cmd_tx,
+            exec_cmd_rx: _exec_cmd_rx,
+            outbound_tx: _outbound_tx,
+            outbound_rx,
+            capability,
+        } = client().await;
+        let (link, server_link) = crate::link::channel();
+
+        let server = async {
+            let (sink, mut stream) = accept_encrypted(&listener).await;
+            let _hello = stream.next().await.unwrap().unwrap();
+            assert!(server_link.wait_up(Duration::from_secs(5)).await);
+            drop((sink, stream));
+            // Down until the next Hello: the reconnect waits on the backoff.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let down = !server_link.wait_up(Duration::ZERO).await;
+            let (_sink, mut stream) = accept_encrypted(&listener).await;
+            let _hello = stream.next().await.unwrap().unwrap();
+            let up_again = server_link.wait_up(Duration::from_secs(5)).await;
+            (down, up_again)
+        };
+
+        let client = run_ws_client(&args, exec_cmd_tx, outbound_rx, &capability, &link);
+        let states = tokio::select! { states = server => Some(states), _ = client => None };
+
+        assert_eq!(states, Some((true, true)));
     }
 
     /// Messages in both directions go through the encrypted channel: the
@@ -1169,7 +1303,8 @@ pub(crate) mod tests {
             stream.next().await.unwrap().unwrap()
         };
 
-        let client = run_ws_client(&args, exec_cmd_tx, outbound_rx, &capability);
+        let (link, _) = crate::link::channel();
+        let client = run_ws_client(&args, exec_cmd_tx, outbound_rx, &capability, &link);
         let reply = tokio::select! { reply = server => Some(reply), _ = client => None };
 
         assert_eq!(reply, Some(text_frame(&AgentToServer::Pong)));
@@ -1208,12 +1343,14 @@ pub(crate) mod tests {
             (refused, rest)
         };
 
+        let (link, _) = crate::link::channel();
         let client = connect_and_run(
             &args,
             &exec_cmd_tx,
             &mut outbound_rx,
             &capability,
             "instance",
+            &link,
         );
         let (result, (refused, rest)) = tokio::join!(client, server);
 
@@ -1252,12 +1389,14 @@ pub(crate) mod tests {
             first.is_binary()
         };
 
+        let (link, _) = crate::link::channel();
         let client = connect_and_run(
             &args,
             &exec_cmd_tx,
             &mut outbound_rx,
             &capability,
             "instance",
+            &link,
         );
         let (result, first_was_binary) = tokio::join!(client, server);
 

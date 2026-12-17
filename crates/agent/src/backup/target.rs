@@ -72,6 +72,10 @@ pub struct BackupTarget {
     pub include_patterns: Vec<String>,
     pub rate_limit_kbps: Option<u32>,
     pub ssh_auth_sock: Option<PathBuf>,
+    /// The SSH relay connections `ssh_auth_sock`'s clients lost, which tell
+    /// a login that failed because the relay went away from one the
+    /// repository host refused.
+    pub relay_losses: Option<crate::ssh_forward::RelayLosses>,
     pub canary_enabled: bool,
     pub accept_relocation: bool,
     /// The borg binary the repository host runs, exported as `BORG_REMOTE_PATH`.
@@ -118,6 +122,7 @@ impl Default for BackupTarget {
             include_patterns: Vec::new(),
             rate_limit_kbps: None,
             ssh_auth_sock: None,
+            relay_losses: None,
             canary_enabled: false,
             accept_relocation: false,
             remote_borg: None,

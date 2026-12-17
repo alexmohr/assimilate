@@ -60,6 +60,45 @@ use self::{
 /// checkpoint made by another tool is never deleted.
 const OWNED_PREFIX: &str = "assimilate";
 
+/// One of the two XML documents a backup job is started from.
+///
+/// Each is named after the checkpoint its job creates, which no other job
+/// shares. A cancelled run is undone after it has been dropped, and that undo
+/// can still be removing its documents while the next run writes its own:
+/// under a name every job used, it removed the next run's documents out from
+/// under `backup-begin`, which then failed to read them.
+#[derive(Clone, Copy)]
+enum JobDocument {
+    Backup,
+    Checkpoint,
+}
+
+impl JobDocument {
+    const ALL: [Self; 2] = [Self::Backup, Self::Checkpoint];
+
+    /// The extension that tells this document apart from the other one.
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Backup => ".backup.xml",
+            Self::Checkpoint => ".checkpoint.xml",
+        }
+    }
+
+    /// Where the job that creates `checkpoint` keeps this document.
+    fn path(self, dest: &Path, checkpoint: &str) -> PathBuf {
+        dest.join(format!(".{checkpoint}{}", self.extension()))
+    }
+
+    /// Whether `path` is a document of some job of this agent's.
+    fn is_one(path: &Path) -> bool {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        name.starts_with(&format!(".{OWNED_PREFIX}-"))
+            && Self::ALL
+                .iter()
+                .any(|document| name.ends_with(document.extension()))
+    }
+}
+
 /// How often the agent asks libvirt whether a backup job has finished, and
 /// measures the free space the job is leaving on the staging filesystem.
 /// QEMU writes a backup at disk speed, so a longer interval would let a job
@@ -2000,8 +2039,11 @@ impl VmStager {
         let suffix = Self::backup_suffix(from, stamp);
         let backup_xml = Self::backup_xml(dest, disks, from, &suffix);
         let checkpoint_xml = Self::checkpoint_xml(disks, checkpoint_name);
-        let backup_file = Self::write_temp(dest, "backup.xml", &backup_xml).await?;
-        let checkpoint_file = Self::write_temp(dest, "checkpoint.xml", &checkpoint_xml).await?;
+        Self::remove_stale_documents(dest).await;
+        let backup_file = JobDocument::Backup.path(dest, checkpoint_name);
+        let checkpoint_file = JobDocument::Checkpoint.path(dest, checkpoint_name);
+        Self::write_document(&backup_file, &backup_xml).await?;
+        Self::write_document(&checkpoint_file, &checkpoint_xml).await?;
 
         Self::remove_images(dest, disks, &suffix).await;
 
@@ -2072,15 +2114,28 @@ impl VmStager {
 
     /// Writes one of the XML documents libvirt reads, next to the staged
     /// images so a leftover file is obvious.
-    async fn write_temp(dest: &Path, name: &str, body: &str) -> Result<PathBuf, VmError> {
-        let path = dest.join(format!(".assimilate-{name}"));
-        tokio::fs::write(&path, body)
+    async fn write_document(path: &Path, body: &str) -> Result<(), VmError> {
+        tokio::fs::write(path, body)
             .await
             .map_err(|source| VmError::Io {
                 action: format!("write {}", path.display()),
                 source,
-            })?;
-        Ok(path)
+            })
+    }
+
+    /// Removes the documents of jobs whose run never got to remove them -
+    /// an agent killed while `backup-begin` ran. Each job's documents carry
+    /// its own name, so nothing else would ever replace them.
+    async fn remove_stale_documents(dest: &Path) {
+        let Ok(mut entries) = tokio::fs::read_dir(dest).await else {
+            return;
+        };
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let path = entry.path();
+            if JobDocument::is_one(&path) {
+                let _ = tokio::fs::remove_file(path).await;
+            }
+        }
     }
 
     /// The backup document libvirt reads: push mode, one target file per disk,
@@ -3244,6 +3299,108 @@ mod tests {
             host.last_backup_xml("web01")
                 .await
                 .contains(&format!("<incremental>{from}</incremental>"))
+        );
+    }
+
+    /// The undo of a cancelled job runs on its own after the run is dropped,
+    /// and can still be removing that job's documents once the next job has
+    /// written its own. It must only ever remove what its own job wrote, or
+    /// the next job's `backup-begin` finds its documents gone.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_late_undo_leaves_the_next_jobs_documents_alone() {
+        let host = FakeHost::new().await;
+        host.define("web01", "running", "web01.qcow2", 8).await;
+        host.stager(host.config()).stage_all().await.unwrap();
+        let dest = host.staged("web01");
+        let stager = host.stager(host.config());
+        let disks = stager.domain_disks("web01").await.unwrap();
+        let from = recorded_checkpoint(&host, "web01").await;
+
+        let cancelled = stager
+            .begin_backup(
+                "web01",
+                &disks,
+                &dest,
+                from.as_deref(),
+                "20260914T104620633Z",
+                "assimilate-20260914T104620633Z",
+            )
+            .await
+            .unwrap();
+
+        let next = host.stager_with_env(
+            host.config(),
+            vec![("MOCK_VIRT_HANG_BEGIN".to_owned(), "30".to_owned())],
+        );
+        let (next_disks, next_dest, next_from) = (disks.clone(), dest.clone(), from.clone());
+        let running = tokio::spawn(async move {
+            next.begin_backup(
+                "web01",
+                &next_disks,
+                &next_dest,
+                next_from.as_deref(),
+                "20260914T104620634Z",
+                "assimilate-20260914T104620634Z",
+            )
+            .await
+            .map(UnfinishedJob::finished)
+        });
+        let documents =
+            JobDocument::ALL.map(|document| document.path(&dest, "assimilate-20260914T104620634Z"));
+        let started = tokio::time::timeout(Duration::from_secs(20), async {
+            while !host
+                .checkpoints("web01")
+                .await
+                .contains(&"assimilate-20260914T104620634Z".to_owned())
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(started.is_ok(), "the next job never started");
+
+        cancelled.discard().await;
+
+        for document in &documents {
+            assert!(
+                is_file(document).await,
+                "{} belongs to the next job",
+                document.display()
+            );
+        }
+        running.abort();
+        let _ = running.await;
+    }
+
+    /// A job's documents are named after it, so nothing replaces those of an
+    /// agent killed while `backup-begin` ran. The next job removes them, and
+    /// only them.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn documents_a_killed_agent_left_are_removed_by_the_next_job() {
+        let host = FakeHost::new().await;
+        host.define("web01", "running", "web01.qcow2", 8).await;
+        host.stager(host.config()).stage_all().await.unwrap();
+        let dest = host.staged("web01");
+        let left =
+            JobDocument::ALL.map(|document| document.path(&dest, "assimilate-20200101T000000000Z"));
+        for document in &left {
+            tokio::fs::write(document, "<left/>").await.unwrap();
+        }
+        tokio::fs::write(dest.join(".assimilate-notes.xml"), "<kept/>")
+            .await
+            .unwrap();
+
+        let outcomes = host.stager(host.config()).stage_all().await.unwrap();
+
+        assert_staged(&outcomes, VmRunAction::Increment);
+        for document in &left {
+            assert!(!is_file(document).await, "{} was left", document.display());
+        }
+        assert!(
+            is_file(&dest.join(".assimilate-notes.xml")).await,
+            "only job documents are removed"
         );
     }
 

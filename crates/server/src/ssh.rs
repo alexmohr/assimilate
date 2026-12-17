@@ -21,6 +21,7 @@ use tokio::io::AsyncWriteExt;
 use tracing::{info, warn};
 
 use self::agent_unit::AgentUnit;
+pub use self::agent_unit::ServerUrl;
 
 /// Errors that can occur while connecting to, authenticating with, or
 /// running commands on a remote host over SSH/SFTP.
@@ -49,6 +50,10 @@ pub enum SshError {
     /// admin to confirm and pin.
     #[error("{}", host_keys::refusal_message(.0))]
     HostKey(Box<SshHostKeyScan>),
+    /// The deploy may not set the server URL it was asked for, or has none
+    /// to set.
+    #[error("{0}")]
+    ServerUrl(String),
 }
 
 impl SshError {
@@ -1163,8 +1168,8 @@ pub struct DeployAgentParams<'a> {
     pub port: u16,
     /// Local directory containing the agent binaries to choose from by architecture.
     pub binary_dir: &'a std::path::Path,
-    /// WebSocket URL the deployed agent should connect back to.
-    pub server_url: &'a str,
+    /// The URL the deployed agent should connect back to.
+    pub server_url: &'a ServerUrl,
     /// Agent authentication token, installed in the root-only
     /// [`TOKEN_FILE_PATH`] the unit loads.
     pub token: &'a str,
@@ -1582,17 +1587,18 @@ pub async fn deploy_agent(
     on_step: &(dyn Fn(DeployStep) + Send + Sync),
 ) -> Result<(), SshError> {
     on_step(DeployStep::Connect);
-    let env = UnitEnvironment {
-        server_url: params.server_url,
-        server_key: params.server_key,
-        agent_hostname: params.agent_hostname,
-    };
     let session =
         admin::connect_or_password(params.host, params.user, params.port, params.password).await?;
     let sftp = open_sftp(&session).await?;
 
     let arch = detect_remote_arch(&session).await?;
     let existing = read_existing_unit(&session, params.password).await?;
+    let server_url = params.server_url.resolve(existing.as_deref())?;
+    let env = UnitEnvironment {
+        server_url: &server_url,
+        server_key: params.server_key,
+        agent_hostname: params.agent_hostname,
+    };
     let unit = AgentUnit::plan(existing.as_deref(), &env)?;
 
     // Everything from here is about getting the binary onto the host: finding

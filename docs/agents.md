@@ -353,7 +353,9 @@ The dashboard can push the agent binary and install a systemd unit on a remote m
     | SSH Host | Hostname or IP of the remote machine |
     | SSH User | SSH user on the remote machine (prefilled with the username last used to deploy this agent, defaulting to `root` the first time) |
     | SSH Port | SSH port (default: 22) |
-    | Server URL | URL the agent will use to connect back to the server |
+    | Server URL | URL the agent will use to connect back to the server. It must not contain line breaks or other control characters |
+
+    A user with **Upgrade Agent** who is not an admin sees none of these fields except the SSH password: the dialog names the [destination recorded for the agent](#who-may-deploy-where) and deploys there, and the agent keeps the server URL its service already uses.
 
 3. Click **Deploy**. The server copies the binary, writes the systemd unit, and gives the agent a new token automatically. The unit sets `BORG_HOSTNAME` to the hostname the agent is registered under, so the agent logs in under that name whatever the machine calls itself. The token goes in `/etc/assimilate-agent.env`, which the unit loads with `EnvironmentFile=`, so it does not show up in `systemctl show`, which every user on the host can run. The binary, the unit and the token file are uploaded over SFTP to private temporary files and installed owned by root, so the SSH user cannot replace what systemd runs as root: the binary with mode 0755, and the unit and the token file readable by root only. None of them is ever written through a command. A sudo password goes to `sudo` on its standard input, never on the command line, which every user on the host can read.
 
@@ -383,8 +385,21 @@ Because the request that starts a deploy answers at once, a reverse proxy with a
 
 Every deploy writes two entries to the [audit log](audit-log.md#agents): one when it starts, with the SSH host, user and port and the server URL, and one with its outcome. Neither records the SSH password or the token.
 
+#### Who may deploy where
+
+SSH deploy requires an admin or the [Upgrade Agent](access-control.md#roles) permission, and an agent the user can see: a hidden agent is the admin's alone, and anyone else is told it does not exist. A deploy uploads the agent's new token to the host it connects to, and the agent then hands that token to the server it is told to connect to, so a user with **Upgrade Agent** who is not an admin can change neither:
+
+| | Admin | **Upgrade Agent**, not an admin |
+|---|---|---|
+| SSH host and port | Any | The agent's registered hostname on port 22, or the SSH host and port in its [power settings](power-management.md). Anything else is refused with `403` before the deploy starts |
+| SSH user | Any | The user the agent was last deployed as. An agent nobody has deployed over SSH yet has none, so its first deploy needs an admin (`403`) |
+| Server URL | Any, or none to keep the host's | Only the one the host's `assimilate-agent.service` already sets in `BORG_SERVER_URL`; the deploy keeps it. A different URL, or a host whose unit sets none, fails the deploy in its first step, before anything is uploaded |
+| Service unit and install path | Never: the server takes both from the host, see [Existing Systemd Unit](#existing-systemd-unit) | The same |
+
+An agent reached through an enabled [SSH tunnel](ssh-tunnels.md) is always told the tunnel's URL, whoever deploys it. The token is never shown to anybody.
+
 !!! note
-    SSH deploy requires an admin or the [Upgrade Agent](access-control.md#roles) permission, and an agent the user can see: a hidden agent is the admin's alone, and anyone else is told it does not exist. A user with **Upgrade Agent** who is not an admin can only deploy to the SSH destination recorded for the agent: its registered hostname on port 22, or the SSH host and port in its [power settings](power-management.md), as the SSH user it was last deployed as. Any other host, port or user is refused, since the deploy uploads the agent's new token to the host it connects to. An agent's first deploy over SSH therefore needs an admin. The server logs in with its admin key (`id_ed25519_admin`), not the repository key the agents borrow through [SSH Agent Forwarding](ssh-agent-forwarding.md); an agent host that only authorises the repository key still works, with a warning. See [Which keys the relay offers](ssh-agent-forwarding.md#which-keys-the-relay-offers).
+    The server logs in with its admin key (`id_ed25519_admin`), not the repository key the agents borrow through [SSH Agent Forwarding](ssh-agent-forwarding.md); an agent host that only authorises the repository key still works, with a warning. See [Which keys the relay offers](ssh-agent-forwarding.md#which-keys-the-relay-offers).
 
 ### Agents Older Than the Server
 
@@ -397,7 +412,7 @@ The dialog takes no service unit and no install path. The server decides both fr
 - **A host that already has `/etc/systemd/system/assimilate-agent.service` keeps it.** The server reads the unit over SSH as root, installs the new binary where its `ExecStart=` starts the agent from, and writes the unit back with only what the server owns changed: `BORG_SERVER_URL`, `BORG_SERVER_KEY` and `BORG_HOSTNAME`, and the `EnvironmentFile=` line that loads the token file. Settings such as `User=`, `SupplementaryGroups=`, resource limits or extra `Environment=` variables stay. An `Environment=` line that sets one of the server's variables has only that assignment replaced, so other variables on the same line (for example `Environment=BORG_SERVER_URL=https://old RUST_LOG=debug`) are kept. A `BORG_AGENT_TOKEN` left in the unit by an older server is removed, since the token now lives in the token file. Deploying is therefore also how an agent from before the [encrypted connection](#encrypted-connection) gets its server key.
 - **A host without one gets the default unit**, with the binary at `/usr/local/bin/assimilate-agent`.
 
-A unit whose `ExecStart=` does not start an absolute path (letters, digits and `/ . _ - +` only) is refused: fix the unit on the host, or remove it to get the default one.
+A unit whose `ExecStart=` does not start an absolute path (letters, digits and `/ . _ - +` only, with no `..` segment) is refused: fix the unit on the host, or remove it to get the default one.
 
 A unit that is there but cannot be read, even with `sudo`, or that is empty also stops the deploy before anything is uploaded, with the host's reason in the error. The server never takes such a unit for a missing one, which would replace it with the default and lose its settings: fix its permissions or contents, or remove it to get the default unit.
 

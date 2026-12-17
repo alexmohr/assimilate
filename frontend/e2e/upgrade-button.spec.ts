@@ -19,6 +19,7 @@ interface AgentMock {
   is_hidden: boolean
   default_backup_paths: string[]
   last_ssh_user?: string | null
+  power?: { ssh_host: string | null; ssh_port: number }
 }
 
 interface VersionMock {
@@ -288,4 +289,63 @@ test('an upgrade runs on the server while the dialog follows its steps', async (
   await page.getByRole('button', { name: 'Done' }).click()
   await expect(page.getByRole('heading', { name: /Upgrade Agent/ })).toBeHidden()
   expect(dismissed).toBe(true)
+})
+
+// Anyone but an admin who may upgrade agents may only deploy to the SSH
+// destination recorded for the agent; the dialog offers nothing else and the
+// request carries no server URL, so the host keeps the one its unit sets.
+test('a non-admin upgrader deploys only to the recorded destination', async ({ page }) => {
+  await loginAsOperator(page)
+  await page.route(
+    (url) => url.pathname === '/api/auth/me',
+    async (route) => {
+      const response = await route.fetch()
+      const me = (await response.json()) as Record<string, unknown>
+      await route.fulfill({ response, json: { ...me, can_upgrade_agent: true } })
+    },
+  )
+  await interceptAgentPage(
+    page,
+    {
+      ...BASE_AGENT,
+      agent_version: '0.1.0',
+      last_ssh_user: 'borg',
+      power: { ssh_host: '10.0.0.5', ssh_port: 2222 },
+    },
+    makeVersion(null, '0.2.0'),
+  )
+  let sent: Record<string, unknown> | null = null
+  await page.route(
+    (url) => url.pathname === '/api/agents/fixture-agent/deploy',
+    async (route) => {
+      if (route.request().method() === 'POST') {
+        sent = route.request().postDataJSON() as Record<string, unknown>
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            state: 'succeeded',
+            steps: deploySteps([]),
+            skipped: true,
+            token: null,
+            available_version: '0.2.0',
+            error: null,
+          }),
+        })
+      }
+      if (route.request().method() === 'DELETE') return route.fulfill({ status: 204 })
+      return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' })
+    },
+  )
+  await openAgentPage(page)
+
+  await (await deployAction(page, 'Upgrade')).click()
+  await expect(page.locator('.deploy-recorded-destination')).toContainText('borg@10.0.0.5:2222')
+  await expect(page.getByPlaceholder('e.g. 192.168.1.10')).toHaveCount(0)
+  await expect(page.getByPlaceholder('http://your-server:8080')).toHaveCount(0)
+  await page.getByRole('button', { name: /^Upgrade to 0\.2\.0$/ }).click()
+
+  await expect(page.getByText('Already on 0.2.0.')).toBeVisible()
+  expect(sent).toMatchObject({ ssh_host: '10.0.0.5', ssh_user: 'borg', ssh_port: 2222 })
+  expect(sent).not.toHaveProperty('server_url')
 })

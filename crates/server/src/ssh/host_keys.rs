@@ -264,7 +264,8 @@ pub async fn check_presents_pinned(host: &str, port: u16) -> Result<(), Box<SshH
         | SshError::Sftp(_)
         | SshError::Exec(_)
         | SshError::PublicKeyNotFound(_)
-        | SshError::Io(_) => Ok(()),
+        | SshError::Io(_)
+        | SshError::ServerUrl(_) => Ok(()),
     }
 }
 

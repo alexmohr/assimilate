@@ -6,6 +6,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted } from 'vue'
 import { ArrowRight, Upload, KeyRound, CheckCircle } from '@lucide/vue'
+import type { DeployAgentRequest } from '../api/agents'
 import { useAgentDeploy } from '../composables/useAgentDeploy'
 import { useEscapeKey } from '../composables/useEscapeKey'
 import AgentDeployProgress from './AgentDeployProgress.vue'
@@ -20,6 +21,16 @@ const props = defineProps<{
   /** The version installable from the server, when known - drives the version-transition summary. */
   availableVersion?: string | null
   lastSshUser?: string | null
+  /**
+   * The user may only deploy to the SSH destination recorded for the agent,
+   * as anyone but an admin: they cannot choose the SSH host, user or port,
+   * and the agent keeps the server URL its unit already sets.
+   */
+  recordedDestinationOnly?: boolean
+  /** The SSH host in the agent's power settings, which a recorded deploy uses. */
+  recordedSshHost?: string | null
+  /** The SSH port for `recordedSshHost`. */
+  recordedSshPort?: number | null
   /**
    * Reinstall even though the agent already reports the latest version -
    * for a host that was reimaged or otherwise lost its installation.
@@ -66,6 +77,25 @@ const deployForm = reactive({
   server_url: '',
 })
 
+/**
+ * Where a deploy restricted to the recorded destination goes: the power
+ * settings' SSH host and port when set, otherwise the registered hostname on
+ * port 22, as the user the agent was last deployed as. `null` while nobody has
+ * deployed the agent over SSH yet - an admin has to, first.
+ */
+const recordedDestination = computed(() => {
+  if (!props.lastSshUser) return null
+  return props.recordedSshHost
+    ? { host: props.recordedSshHost, port: props.recordedSshPort ?? 22, user: props.lastSshUser }
+    : { host: props.hostname, port: 22, user: props.lastSshUser }
+})
+
+const canSubmit = computed(() =>
+  props.recordedDestinationOnly
+    ? recordedDestination.value !== null
+    : !!deployForm.ssh_host && !!deployForm.server_url,
+)
+
 onMounted(() => {
   deployForm.ssh_host = props.hostname
   deployForm.ssh_user = props.lastSshUser || 'root'
@@ -90,13 +120,27 @@ function submitLabel(): string {
   return 'Deploy Agent'
 }
 
-async function submitDeploy(): Promise<void> {
-  await deploy.start({
+/**
+ * Where the deploy goes: the recorded destination, keeping the host's server
+ * URL, for a user restricted to it, otherwise what the form says.
+ */
+function deployTarget(): Omit<DeployAgentRequest, 'ssh_password' | 'force'> {
+  const destination = recordedDestination.value
+  if (props.recordedDestinationOnly && destination) {
+    return { ssh_host: destination.host, ssh_user: destination.user, ssh_port: destination.port }
+  }
+  return {
     ssh_host: deployForm.ssh_host.trim(),
     ssh_user: deployForm.ssh_user.trim(),
     ssh_port: deployForm.ssh_port,
-    ssh_password: deployForm.ssh_password || undefined,
     server_url: deployForm.server_url.trim(),
+  }
+}
+
+async function submitDeploy(): Promise<void> {
+  await deploy.start({
+    ...deployTarget(),
+    ssh_password: deployForm.ssh_password || undefined,
     force: isRedeploy.value || undefined,
   })
 }
@@ -191,7 +235,32 @@ function close(): void {
         </p>
       </template>
 
-      <div class="field">
+      <template v-if="recordedDestinationOnly">
+        <p
+          v-if="recordedDestination"
+          class="deploy-info deploy-recorded-destination"
+        >
+          Deploys to
+          <span class="mono"
+            >{{ recordedDestination.user }}@{{ recordedDestination.host }}:{{
+              recordedDestination.port
+            }}</span
+          >, the SSH destination recorded for this agent, and keeps the server URL its service
+          already uses. Only an admin can choose another SSH host, user or port, or change the
+          server URL.
+        </p>
+        <p
+          v-else
+          class="deploy-note deploy-needs-admin"
+        >
+          This agent has not been deployed over SSH yet. An admin has to deploy it first, choosing
+          its SSH host, user and server URL; after that you can upgrade it here.
+        </p>
+      </template>
+      <div
+        v-else
+        class="field"
+      >
         <label class="field-label">SSH host <span class="required">*</span></label>
         <input
           v-model="deployForm.ssh_host"
@@ -199,7 +268,10 @@ function close(): void {
           placeholder="e.g. 192.168.1.10"
         />
       </div>
-      <div class="field-row">
+      <div
+        v-if="!recordedDestinationOnly"
+        class="field-row"
+      >
         <div class="field">
           <label class="field-label">SSH user</label>
           <input
@@ -219,7 +291,10 @@ function close(): void {
           />
         </div>
       </div>
-      <div class="field">
+      <div
+        v-if="!recordedDestinationOnly || recordedDestination"
+        class="field"
+      >
         <label class="field-label">SSH password</label>
         <input
           v-model="deployForm.ssh_password"
@@ -231,7 +306,10 @@ function close(): void {
           >Optional — authenticate with password instead of the server's SSH key</span
         >
       </div>
-      <div class="field">
+      <div
+        v-if="!recordedDestinationOnly"
+        class="field"
+      >
         <label class="field-label">Server URL <span class="required">*</span></label>
         <input
           v-model="deployForm.server_url"
@@ -305,7 +383,7 @@ function close(): void {
       <ModalFormActions
         v-if="deployStatus === null"
         :submitting="deployStarting"
-        :disabled="!deployForm.ssh_host || !deployForm.server_url"
+        :disabled="!canSubmit"
         :error="deployError"
         :submit-label="submitLabel()"
         :submitting-label="submittingLabel()"

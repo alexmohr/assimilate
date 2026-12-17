@@ -6,7 +6,10 @@
 
 use shared::{protocol::ServerToUi, time::Timestamp, types::ScheduleType};
 
-use super::{notify::spawn_notification_dispatch, validate_agent_repo};
+use super::{
+    agent_text, completion::refuse_unsolicited, completion_budget::CompletionKind,
+    notify::spawn_notification_dispatch, validate_agent_repo,
+};
 use crate::{
     AppState, db,
     notifications::{EventType, NotificationEvent},
@@ -44,6 +47,15 @@ pub(super) async fn handle_check_completed(args: CheckCompletedArgs<'_>) {
     if !validate_agent_repo(&state.pool, agent_id, repo_id.0, hostname, "CheckCompleted").await {
         return;
     }
+    if !state
+        .registry
+        .take_dispatched_check(agent_id, repo_id.0)
+        .await
+    {
+        refuse_unsolicited(agent_id, hostname, CompletionKind::Check);
+        return;
+    }
+    let error_message = agent_text::bounded_error(error_message);
     state.completion_bus.publish(OperationOutcome {
         agent_id,
         repo_id: repo_id.0,
@@ -149,6 +161,7 @@ pub(super) async fn handle_verify_completed(args: VerifyCompletedArgs<'_>) {
     {
         return;
     }
+    let error_message = agent_text::bounded_error(error_message);
     state.completion_bus.publish(OperationOutcome {
         agent_id,
         repo_id: repo_id.0,

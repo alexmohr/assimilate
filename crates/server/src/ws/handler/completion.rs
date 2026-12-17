@@ -7,7 +7,9 @@
 use shared::{protocol::ServerToUi, time::Timestamp, types::BackupStatus};
 
 use super::{
+    agent_text,
     backup::{resolve_agent_schedule, spawn_post_backup_indexing},
+    completion_budget::CompletionKind,
     notify::{BackupCompletionNotificationArgs, dispatch_backup_completion_notification},
     quota::check_quotas_after_backup,
     validate_agent_repo,
@@ -77,8 +79,18 @@ pub(super) async fn persist_backup_completed_report(
         borg_command: report.borg_command,
         run_id: report.run_id,
     };
-    match db::insert_backup_report(&state.pool, &params).await {
-        Ok(()) => true,
+    match db::settle_in_flight_backup_report(&state.pool, &params).await {
+        Ok(true) => true,
+        Ok(false) => {
+            // Checked before anything else was done, so only a duplicate
+            // that raced its original here gets this far.
+            tracing::warn!(
+                agent_id,
+                hostname = %hostname,
+                "backup completion no longer matches an in-flight run; not recorded"
+            );
+            false
+        }
         Err(e) => {
             tracing::error!(hostname = %hostname, error = %e, "failed to persist backup report");
             false
@@ -116,18 +128,24 @@ async fn handle_post_backup_report_side_effects(
 }
 
 /// The report as far as the server accepts it: `None` when the agent is not
-/// assigned to its repository, and without its schedule when that schedule
-/// does not run on the agent and write into the repository.
+/// assigned to its repository or the report settles no run of the agent's
+/// that is in flight, and without its schedule when that schedule does not
+/// run on the agent and write into the repository. Its free text is cut to
+/// the limits in [`agent_text`].
 async fn accepted_report(
     state: &AppState,
     hostname: &str,
     agent_id: i64,
-    mut report: shared::types::BackupReport,
+    report: shared::types::BackupReport,
 ) -> Option<shared::types::BackupReport> {
     let repo_id = report.repo_id.0;
     if !validate_agent_repo(&state.pool, agent_id, repo_id, hostname, "BackupCompleted").await {
         return None;
     }
+    if !settles_run_in_flight(state, hostname, agent_id, &report).await {
+        return None;
+    }
+    let mut report = agent_text::bounded_report(report);
     report.schedule_id = resolve_agent_schedule(
         &state.pool,
         agent_id,
@@ -138,6 +156,53 @@ async fn accepted_report(
     )
     .await;
     Some(report)
+}
+
+/// Whether `report` settles a backup of `agent_id`'s that is in flight: the
+/// run its `run_id` names, or for a report without one, the run its
+/// `BackupStarted` recorded. Anything else - a run that already finished,
+/// was cancelled or abandoned, or never existed - is refused and logged by
+/// agent and hostname only, never with the agent's own text.
+async fn settles_run_in_flight(
+    state: &AppState,
+    hostname: &str,
+    agent_id: i64,
+    report: &shared::types::BackupReport,
+) -> bool {
+    let in_flight = db::backup_report_in_flight(
+        &state.pool,
+        agent_id,
+        report.repo_id.0,
+        report.run_id.as_deref(),
+        report.started_at,
+    )
+    .await;
+    match in_flight {
+        Ok(true) => true,
+        Ok(false) => {
+            refuse_unsolicited(agent_id, hostname, CompletionKind::Backup);
+            false
+        }
+        Err(e) => {
+            tracing::error!(
+                agent_id,
+                hostname = %hostname,
+                error = %e,
+                "failed to look up the run a backup completion settles; ignoring it"
+            );
+            false
+        }
+    }
+}
+
+/// Logs a completion that matches no run the server is waiting for.
+pub(super) fn refuse_unsolicited(agent_id: i64, hostname: &str, kind: CompletionKind) {
+    tracing::warn!(
+        agent_id,
+        hostname = %hostname,
+        %kind,
+        "refusing a completion that matches no run in flight"
+    );
 }
 
 pub(super) async fn handle_backup_completed(

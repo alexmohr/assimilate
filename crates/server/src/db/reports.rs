@@ -567,8 +567,14 @@ pub async fn insert_backup_report(
     pool: &PgPool,
     params: &InsertReportParams,
 ) -> Result<(), ApiError> {
-    if let Some(ref run_id) = params.run_id {
-        update_backup_report_by_run_id(pool, params, run_id).await
+    if params.run_id.is_some() {
+        if settle_in_flight_backup_report(pool, params).await? {
+            Ok(())
+        } else {
+            Err(ApiError::NotFound(
+                "no in-flight backup report for this run".to_owned(),
+            ))
+        }
     } else if params.archive_name.is_some() {
         upsert_backup_report!(
             pool,
@@ -612,18 +618,54 @@ pub async fn insert_backup_report(
     }
 }
 
-async fn update_backup_report_by_run_id(
+/// Whether `agent_id` has a backup report in flight (`pending` or
+/// `started`) on `repo_id` that a completion for `run_id` settles: the run's
+/// own row, or, for a completion without a `run_id`, the `started` row its
+/// `BackupStarted` recorded at `started_at`.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn backup_report_in_flight(
+    pool: &PgPool,
+    agent_id: i64,
+    repo_id: i64,
+    run_id: Option<&str>,
+    started_at: Timestamp,
+) -> Result<bool, ApiError> {
+    sqlx::query_scalar!(
+        "SELECT EXISTS (SELECT 1 FROM backup_reports WHERE agent_id = $1 AND repo_id = $2 AND \
+         status IN ('pending', 'started') AND (run_id = $3 OR ($3::text IS NULL AND run_id IS \
+         NULL AND status = 'started' AND started_at = $4))) AS \"in_flight!\"",
+        agent_id,
+        repo_id,
+        run_id,
+        started_at,
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(ApiError::Database)
+}
+
+/// Writes a completion onto the in-flight report it settles, as
+/// [`backup_report_in_flight`] finds it. Returns whether there was one: a
+/// completion that matches no in-flight report changes nothing.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn settle_in_flight_backup_report(
     pool: &PgPool,
     params: &InsertReportParams,
-    run_id: &str,
-) -> Result<(), ApiError> {
-    sqlx::query!(
+) -> Result<bool, ApiError> {
+    let result = sqlx::query!(
         "UPDATE backup_reports SET schedule_id = COALESCE($1, schedule_id), finished_at = $2, \
          status = $3, original_size = $4, compressed_size = $5, deduplicated_size = $6, \
          repo_unique_csize = $7, files_processed = $8, duration_secs = $9, error_message = $10, \
          warnings = $11, borg_version = $12, matched = $13, archive_name = $14, borg_command = \
-         COALESCE($15, borg_command), started_at = $16 WHERE run_id = $17 AND agent_id = $18 AND \
-         repo_id = $19 AND status IN ('pending', 'started')",
+         COALESCE($15, borg_command), started_at = $16 WHERE agent_id = $18 AND repo_id = $19 AND \
+         status IN ('pending', 'started') AND (run_id = $17 OR ($17::text IS NULL AND run_id IS \
+         NULL AND status = 'started' AND started_at = $16))",
         params.schedule_id,
         params.finished_at,
         &params.status.to_string(),
@@ -640,14 +682,14 @@ async fn update_backup_report_by_run_id(
         params.archive_name.as_deref(),
         params.borg_command.as_deref(),
         params.started_at,
-        run_id,
+        params.run_id.as_deref(),
         params.agent_id,
         params.repo_id,
     )
     .execute(pool)
     .await
     .map_err(ApiError::Database)?;
-    Ok(())
+    Ok(result.rows_affected() > 0)
 }
 
 /// # Errors

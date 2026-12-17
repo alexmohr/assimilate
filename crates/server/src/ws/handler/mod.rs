@@ -26,6 +26,7 @@ use self::{
         handle_backup_rejected, handle_backup_started,
     },
     completion::handle_backup_completed,
+    completion_budget::{Admission, CompletionBudget, CompletionKind},
     connection::handle_socket,
     maintenance::{
         CanaryVerifiedArgs, CheckCompletedArgs, VerifyCompletedArgs, handle_canary_verified,
@@ -41,9 +42,11 @@ use self::{
 };
 use crate::{AppState, api::audit_trail::ClientIp, db};
 
+mod agent_text;
 mod backup;
 mod close;
 mod completion;
+mod completion_budget;
 mod connection;
 mod enroll;
 mod failure;
@@ -114,9 +117,32 @@ pub(crate) async fn validate_agent_repo(
     false
 }
 
+/// Handles one message from an agent outside a session, with a budget of
+/// completions of its own.
+#[cfg(test)]
 async fn handle_agent_message(text: &str, hostname: &str, agent_id: i64, state: &AppState) {
+    let mut completions = CompletionBudget::new();
+    handle_session_message(text, hostname, agent_id, state, &mut completions).await;
+}
+
+/// Handles one message from an agent's session, charging any run completion
+/// to the session's `completions` budget.
+async fn handle_session_message(
+    text: &str,
+    hostname: &str,
+    agent_id: i64,
+    state: &AppState,
+    completions: &mut CompletionBudget,
+) {
     // The dispatch future is large; boxing it keeps every caller's future small.
-    Box::pin(handle_agent_message_impl(text, hostname, agent_id, state)).await;
+    Box::pin(handle_agent_message_impl(
+        text,
+        hostname,
+        agent_id,
+        state,
+        completions,
+    ))
+    .await;
 }
 
 /// Dispatches a decoded [`AgentToServer`] message to its handler.
@@ -134,7 +160,13 @@ async fn handle_agent_message(text: &str, hostname: &str, agent_id: i64, state: 
               delegates to its own handle_* function, so splitting this further would fragment \
               routing logic across multiple partial matches without removing any code"
 )]
-async fn handle_agent_message_impl(text: &str, hostname: &str, agent_id: i64, state: &AppState) {
+async fn handle_agent_message_impl(
+    text: &str,
+    hostname: &str,
+    agent_id: i64,
+    state: &AppState,
+    completions: &mut CompletionBudget,
+) {
     let msg = match serde_json::from_str::<AgentToServer>(text) {
         Ok(m) => m,
         Err(e) => {
@@ -176,14 +208,17 @@ async fn handle_agent_message_impl(text: &str, hostname: &str, agent_id: i64, st
             report,
             warning_kind,
         } => {
-            Box::pin(handle_backup_completed(
-                hostname,
-                agent_id,
-                state,
-                report,
-                warning_kind,
-            ))
-            .await;
+            if completions.admit(CompletionKind::Backup, agent_id, hostname) == Admission::Admitted
+            {
+                Box::pin(handle_backup_completed(
+                    hostname,
+                    agent_id,
+                    state,
+                    report,
+                    warning_kind,
+                ))
+                .await;
+            }
         }
         AgentToServer::StatusUpdate { repo_id, status } => {
             tracing::info!(
@@ -206,16 +241,18 @@ async fn handle_agent_message_impl(text: &str, hostname: &str, agent_id: i64, st
             duration_secs,
             error_message,
         } => {
-            handle_check_completed(CheckCompletedArgs {
-                hostname,
-                agent_id,
-                state,
-                repo_id,
-                success,
-                duration_secs,
-                error_message,
-            })
-            .await;
+            if completions.admit(CompletionKind::Check, agent_id, hostname) == Admission::Admitted {
+                handle_check_completed(CheckCompletedArgs {
+                    hostname,
+                    agent_id,
+                    state,
+                    repo_id,
+                    success,
+                    duration_secs,
+                    error_message,
+                })
+                .await;
+            }
         }
         AgentToServer::VerifyCompleted {
             repo_id,
@@ -772,6 +809,7 @@ exit 0
             borg_command: Some("borg create".to_string()),
             run_id: None,
         };
+        expect_backup(&pool, agent.id, repo.id).await;
         let msg = serde_json::to_string(&AgentToServer::BackupCompleted {
             report,
             warning_kind: shared::types::BackupWarningKind::General,
@@ -2054,6 +2092,7 @@ exit 0
         let _borg_guard = crate::borg::override_binary_for_tests(write_fake_borg_binary().await);
         let state = build_test_state(pool.clone());
 
+        expect_backup(&pool, agent.id, repo.id).await;
         let msg = backup_failed_message(agent.id, repo.id, Some(schedule.id), None);
         handle_agent_message(&msg, &agent.hostname, agent.id, &state).await;
         let repo_after = assert_synced_both_ways(&pool, &state, repo.id).await;
@@ -2081,6 +2120,7 @@ exit 0
         .unwrap();
         *msg.pointer_mut("/payload/report/archive_name").unwrap() =
             serde_json::json!("just-written");
+        expect_backup(&pool, agent.id, repo.id).await;
         handle_agent_message(&msg.to_string(), &agent.hostname, agent.id, &state).await;
         state
             .background_task_tracker
@@ -2107,6 +2147,7 @@ exit 0
         let mut completions = state.completion_bus.subscribe();
 
         let held = state.repo_lock.acquire(repo.id).await;
+        expect_backup(&pool, agent.id, repo.id).await;
         let msg = backup_report_message(
             agent.id,
             repo.id,
@@ -2161,6 +2202,7 @@ exit 0
             .await;
 
         let held = state.repo_lock.acquire(repo.id).await;
+        expect_backup_run(&pool, agent.id, repo.id, "run-holds-host").await;
         let msg = backup_report_message(
             agent.id,
             repo.id,
@@ -2517,6 +2559,24 @@ exit 0
         .expect("serialize message")
     }
 
+    /// Has `agent_id` running the backup of `repo_id` that the report
+    /// messages above finish without a run id, so the server accepts their
+    /// completion.
+    #[cfg(test)]
+    async fn expect_backup(pool: &PgPool, agent_id: i64, repo_id: i64) {
+        let started_at = Timestamp::utc(2026, 6, 5, 12, 0, 0).expect("valid timestamp");
+        crate::test_support::expect_backup_completion(pool, agent_id, repo_id, started_at).await;
+    }
+
+    /// Has `agent_id` waiting to run `run_id` on `repo_id`, as dispatching a
+    /// run leaves it, so the server accepts that run's completion.
+    #[cfg(test)]
+    async fn expect_backup_run(pool: &PgPool, agent_id: i64, repo_id: i64, run_id: &str) {
+        crate::db::insert_backup_pending(pool, agent_id, repo_id, None, run_id, Timestamp::now())
+            .await
+            .expect("record the pending run");
+    }
+
     /// An agent owning one repository whose host never answers, through one
     /// schedule. `intermittent` is the repository's own "host is not always
     /// online" switch, which is the only thing the tests below differ on - and
@@ -2593,6 +2653,9 @@ exit 0
         schedule_id: Option<i64>,
         run_id: Option<&str>,
     ) -> (i64, Vec<String>) {
+        if run_id.is_none() {
+            expect_backup(pool, agent.id, repo_id).await;
+        }
         let msg = backup_failed_message(agent.id, repo_id, schedule_id, run_id);
         deliver_agent_message(
             pool,
@@ -2703,6 +2766,7 @@ exit 0
                 .unwrap()
                 .insert("warning_kind".to_owned(), serde_json::json!(kind));
 
+            expect_backup(&pool, agent.id, repo.id).await;
             let (_, deliveries) = deliver_agent_message(
                 &pool,
                 &agent,
@@ -2804,6 +2868,7 @@ exit 0
         )
         .await
         .unwrap();
+        expect_backup(&pool, agent.id, repo.id).await;
         let msg = backup_failed_message(agent.id, repo.id, Some(schedule.id), None);
         let (_, deliveries) = deliver_agent_message(
             &pool,
@@ -2907,6 +2972,7 @@ exit 0
         assert_eq!(pending_repo_catch_ups(&pool).await.len(), 1);
 
         let state = build_test_state(pool.clone());
+        expect_backup(&pool, agent.id, repo.id).await;
         let msg = backup_report_message(
             agent.id,
             repo.id,
@@ -2998,6 +3064,7 @@ exit 0
         let (agent, repo, schedule) = repo_quota_fixture(&pool).await;
 
         let msg = backup_completed_message(agent.id, repo.id, 200);
+        expect_backup(&pool, agent.id, repo.id).await;
         assert_completion_disables_schedule(&pool, &agent, &msg, schedule.id).await;
     }
 
@@ -3016,6 +3083,7 @@ exit 0
         // warn/critical thresholds), but the repo's actual current total is 150 bytes,
         // over the critical threshold of 100.
         let msg = backup_completed_message_with_repo_size(agent.id, repo.id, 5, 150);
+        expect_backup(&pool, agent.id, repo.id).await;
         assert_completion_disables_schedule(&pool, &agent, &msg, schedule.id).await;
     }
 
@@ -3042,6 +3110,7 @@ exit 0
         upsert_shared_host_quota(&pool).await;
 
         let msg = backup_completed_message(agent.id, repo_a.id, 200);
+        expect_backup(&pool, agent.id, repo_a.id).await;
         assert_completion_disables_schedule(&pool, &agent, &msg, schedule_b.id).await;
     }
 
@@ -3083,6 +3152,7 @@ exit 0
         // threshold of 100. Only the repo-wide total (45) + sibling snapshot (60) = 105
         // breaches it.
         let msg = backup_completed_message_with_repo_size(agent.id, repo_a.id, 5, 45);
+        expect_backup(&pool, agent.id, repo_a.id).await;
         assert_completion_disables_schedule(&pool, &agent, &msg, schedule_a.id).await;
     }
 
@@ -3636,6 +3706,7 @@ exit 0
             let mut outcomes = state.completion_bus.subscribe();
             let mut ui = state.ui_broadcast.subscribe();
 
+            state.registry.expect_check(agent.id, repo.id).await;
             let (_channel, deliveries) = deliver_agent_message_with_state(
                 &state,
                 &agent,
@@ -3679,6 +3750,373 @@ exit 0
         .await;
 
         assert!(outcomes.try_recv().is_err());
+    }
+
+    /// Reports in `pool` for `agent_id`.
+    async fn reports_of(pool: &PgPool, agent_id: i64) -> Vec<crate::db::ReportRow> {
+        crate::db::list_reports_for_agent(pool, agent_id, None, 10, 0, None)
+            .await
+            .expect("list reports")
+    }
+
+    /// The report a [`backup_report_message`] carries.
+    fn report_in(msg: &str) -> BackupReport {
+        let AgentToServer::BackupCompleted { report, .. } =
+            serde_json::from_str(msg).expect("parse message")
+        else {
+            panic!("not a backup completion: {msg}");
+        };
+        report
+    }
+
+    /// A backup result that settles no run of the agent's in flight - one
+    /// never dispatched, with or without a run id, or one cancelled since -
+    /// is refused before it touches anything: nothing is stored, published,
+    /// pushed or sent, and the refusal names the agent but not its text.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_backup_result_that_settles_no_run_is_refused(pool: PgPool) {
+        let (agent, repo, schedule) = create_agent_repo_schedule(&pool).await;
+        expect_backup_run(&pool, agent.id, repo.id, "run-cancelled").await;
+        crate::db::cancel_backup_report(&pool, agent.id, repo.id)
+            .await
+            .expect("cancel the run");
+        let state = build_test_state(pool.clone());
+        let mut outcomes = state.completion_bus.subscribe();
+        let mut ui = state.ui_broadcast.subscribe();
+
+        for run_id in [None, Some("run-never-sent"), Some("run-cancelled")] {
+            let msg = backup_failed_message(agent.id, repo.id, Some(schedule.id), run_id);
+            let ((_, deliveries), logs) = crate::test_support::formatted_logs_while(Box::pin(
+                deliver_agent_message_with_state(&state, &agent, &msg, &["backup_failed"]),
+            ))
+            .await;
+
+            assert!(deliveries.is_empty(), "run {run_id:?}: {deliveries:?}");
+            assert!(
+                logs.contains("refusing a completion that matches no run in flight")
+                    && logs.contains(&format!("agent_id={}", agent.id))
+                    && logs.contains("kind=backup"),
+                "run {run_id:?}: {logs}"
+            );
+            assert!(!logs.contains("Connection closed by remote host"), "{logs}");
+        }
+        assert!(outcomes.try_recv().is_err());
+        assert!(drain_ui(&mut ui).is_empty());
+        let reports = reports_of(&pool, agent.id).await;
+        assert_eq!(reports.len(), 1, "only the cancelled run's own report");
+        assert_eq!(
+            reports.first().unwrap().status,
+            shared::types::ReportStatus::Cancelled
+        );
+    }
+
+    /// The result of a dispatched run settles it, and a repeat of the same
+    /// result is refused: one report, one published outcome, one notification.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_backup_result_settles_its_run_once(pool: PgPool) {
+        let (agent, repo, schedule) = create_agent_repo_schedule(&pool).await;
+        expect_backup_run(&pool, agent.id, repo.id, "run-once").await;
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let _borg_guard = crate::borg::override_binary_for_tests(write_fake_borg_binary().await);
+        let state = build_test_state(pool.clone());
+        let mut outcomes = state.completion_bus.subscribe();
+        let msg = backup_failed_message(agent.id, repo.id, Some(schedule.id), Some("run-once"));
+
+        let (_, deliveries) =
+            deliver_agent_message_with_state(&state, &agent, &msg, &["backup_failed"]).await;
+        assert_eq!(deliveries, vec!["backup_failed".to_owned()]);
+        handle_agent_message(&msg, &agent.hostname, agent.id, &state).await;
+        state
+            .background_task_tracker
+            .assert_idle(Duration::from_secs(30))
+            .await;
+
+        assert!(outcomes.try_recv().is_ok());
+        assert!(
+            outcomes.try_recv().is_err(),
+            "the repeat must not be published"
+        );
+        let deliveries: i64 =
+            sqlx::query_scalar!("SELECT COUNT(*) AS \"count!\" FROM notification_deliveries")
+                .fetch_one(&pool)
+                .await
+                .expect("count deliveries");
+        assert_eq!(deliveries, 1);
+        let reports = reports_of(&pool, agent.id).await;
+        assert_eq!(reports.len(), 1);
+        assert_eq!(
+            reports.first().unwrap().status,
+            shared::types::ReportStatus::Failed
+        );
+    }
+
+    /// A result without a run id settles the backup the agent recorded as
+    /// started at the same time, rather than adding a report of its own,
+    /// archive and all.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_backup_result_without_a_run_id_settles_the_backup_it_started(pool: PgPool) {
+        let (agent, repo, schedule) = create_agent_repo_schedule(&pool).await;
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let _borg_guard = crate::borg::override_binary_for_tests(write_fake_borg_binary().await);
+        let state = build_test_state(pool.clone());
+        expect_backup(&pool, agent.id, repo.id).await;
+        let report = report_in(&backup_report_message(
+            agent.id,
+            repo.id,
+            Some(schedule.id),
+            None,
+            BackupStatus::Success,
+        ));
+
+        let completed = wire(&AgentToServer::BackupCompleted {
+            report: BackupReport {
+                archive_name: Some("legacy-archive".to_owned()),
+                ..report
+            },
+            warning_kind: shared::types::BackupWarningKind::General,
+        });
+        handle_agent_message(&completed, &agent.hostname, agent.id, &state).await;
+        state
+            .background_task_tracker
+            .assert_idle(Duration::from_secs(30))
+            .await;
+
+        let reports = reports_of(&pool, agent.id).await;
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        let report = reports.first().unwrap();
+        assert_eq!(report.status, shared::types::ReportStatus::Success);
+        assert_eq!(report.archive_name.as_deref(), Some("legacy-archive"));
+    }
+
+    /// When the run a backup result settles cannot be looked up, the result
+    /// is dropped and logged rather than handled unchecked.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_backup_result_whose_run_cannot_be_looked_up_is_dropped(pool: PgPool) {
+        let (agent, repo, schedule) = create_agent_repo_schedule(&pool).await;
+        let state = build_test_state(pool.clone());
+        let mut outcomes = state.completion_bus.subscribe();
+        hide_table(&pool, Hidden::BackupReports).await;
+
+        let msg = backup_failed_message(agent.id, repo.id, Some(schedule.id), Some("run-1"));
+        let ((), logs) = crate::test_support::formatted_logs_while(Box::pin(handle_agent_message(
+            &msg,
+            &agent.hostname,
+            agent.id,
+            &state,
+        )))
+        .await;
+
+        assert!(
+            logs.contains("failed to look up the run a backup completion settles"),
+            "{logs}"
+        );
+        assert!(outcomes.try_recv().is_err());
+    }
+
+    /// A result whose run was settled by a repeat that got there first is
+    /// not recorded twice, and says so.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_backup_result_that_lost_the_race_to_its_run_is_not_recorded(pool: PgPool) {
+        let (agent, repo, schedule) = create_agent_repo_schedule(&pool).await;
+        let state = build_test_state(pool.clone());
+        let report = report_in(&backup_report_message(
+            agent.id,
+            repo.id,
+            Some(schedule.id),
+            Some("run-settled"),
+            BackupStatus::Success,
+        ));
+
+        let (persisted, logs) = crate::test_support::formatted_logs_while(Box::pin(
+            super::completion::persist_backup_completed_report(
+                &state,
+                &agent.hostname,
+                agent.id,
+                BackupStatus::Success,
+                report,
+            ),
+        ))
+        .await;
+
+        assert!(!persisted);
+        assert!(
+            logs.contains("no longer matches an in-flight run"),
+            "{logs}"
+        );
+        assert!(reports_of(&pool, agent.id).await.is_empty());
+    }
+
+    /// A check result counts only for a check the server sent that agent,
+    /// and only once: one nobody asked for, and a repeat, are refused.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_check_result_counts_only_for_a_check_that_was_sent(pool: PgPool) {
+        let (agent, repo, _schedule) = create_agent_repo_schedule(&pool).await;
+        let state = build_test_state(pool);
+        let mut outcomes = state.completion_bus.subscribe();
+        let mut ui = state.ui_broadcast.subscribe();
+        let result = check_completed(repo.id, false);
+
+        let ((), logs) = crate::test_support::formatted_logs_while(Box::pin(handle_agent_message(
+            &result,
+            &agent.hostname,
+            agent.id,
+            &state,
+        )))
+        .await;
+        assert!(outcomes.try_recv().is_err());
+        assert!(drain_ui(&mut ui).is_empty());
+        assert!(logs.contains("kind=check"), "{logs}");
+        assert!(!logs.contains("segment 7 is corrupt"), "{logs}");
+
+        state.registry.expect_check(agent.id, repo.id).await;
+        handle_agent_message(&result, &agent.hostname, agent.id, &state).await;
+        handle_agent_message(&result, &agent.hostname, agent.id, &state).await;
+        assert!(outcomes.try_recv().is_ok());
+        assert!(
+            outcomes.try_recv().is_err(),
+            "the repeat must not be published"
+        );
+    }
+
+    /// Once a session has used up its budget of completions, even one the
+    /// server is waiting for is dropped, and the first drop is logged.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn completions_past_a_sessions_budget_are_dropped(pool: PgPool) {
+        let (agent, repo, _schedule) = create_agent_repo_schedule(&pool).await;
+        let state = build_test_state(pool);
+        let mut outcomes = state.completion_bus.subscribe();
+        let mut completions = CompletionBudget::new();
+        let result = check_completed(repo.id, true);
+        for _ in 0..super::completion_budget::COMPLETION_BURST {
+            handle_session_message(&result, &agent.hostname, agent.id, &state, &mut completions)
+                .await;
+        }
+
+        state.registry.expect_check(agent.id, repo.id).await;
+        let ((), logs) = crate::test_support::formatted_logs_while(Box::pin(
+            handle_session_message(&result, &agent.hostname, agent.id, &state, &mut completions),
+        ))
+        .await;
+
+        assert!(logs.contains("faster than allowed"), "{logs}");
+        assert!(outcomes.try_recv().is_err());
+        assert!(
+            state
+                .registry
+                .take_dispatched_check(agent.id, repo.id)
+                .await,
+            "the dropped result must not have used up the check it answers"
+        );
+    }
+
+    /// The free text of a backup's start, log and result, and of a check
+    /// result, is cut to its limit before it is stored or pushed.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn over_long_agent_text_is_cut_on_receipt(pool: PgPool) {
+        use super::agent_text::{
+            MAX_BACKUP_LOG_LINE_CHARS, MAX_BORG_COMMAND_CHARS, MAX_ERROR_MESSAGE_CHARS,
+            MAX_WARNING_CHARS, MAX_WARNINGS,
+        };
+        let (agent, repo, schedule) = create_agent_repo_schedule(&pool).await;
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let _borg_guard = crate::borg::override_binary_for_tests(write_fake_borg_binary().await);
+        let state = build_test_state(pool.clone());
+        let mut ui = state.ui_broadcast.subscribe();
+        let long = "z".repeat(MAX_BORG_COMMAND_CHARS * 2);
+        let cut_to = |max: usize| max.saturating_add("...".len());
+
+        expect_backup_run(&pool, agent.id, repo.id, "run-long").await;
+        let started = wire(&AgentToServer::BackupStarted {
+            repo_id: RepoId(repo.id),
+            schedule_id: Some(schedule.id),
+            started_at: Timestamp::utc(2026, 6, 5, 12, 0, 0).unwrap(),
+            borg_command: Some(long.clone()),
+            run_id: Some("run-long".to_owned()),
+        });
+        handle_agent_message(&started, &agent.hostname, agent.id, &state).await;
+        let started_report = reports_of(&pool, agent.id).await;
+        assert_eq!(
+            started_report
+                .first()
+                .and_then(|r| r.borg_command.as_ref())
+                .map(|c| c.chars().count()),
+            Some(cut_to(MAX_BORG_COMMAND_CHARS))
+        );
+
+        let log = wire(&AgentToServer::BackupLog {
+            repo_id: RepoId(repo.id),
+            schedule_id: Some(schedule.id),
+            line: long.clone(),
+        });
+        handle_agent_message(&log, &agent.hostname, agent.id, &state).await;
+
+        let msg = backup_report_message(
+            agent.id,
+            repo.id,
+            Some(schedule.id),
+            Some("run-long"),
+            BackupStatus::Warning,
+        );
+        let report = BackupReport {
+            error_message: Some(long.clone()),
+            warnings: vec![long.clone(); MAX_WARNINGS + 1],
+            borg_command: Some(long.clone()),
+            ..report_in(&msg)
+        };
+        let completed = wire(&AgentToServer::BackupCompleted {
+            report,
+            warning_kind: shared::types::BackupWarningKind::General,
+        });
+        handle_agent_message(&completed, &agent.hostname, agent.id, &state).await;
+
+        state.registry.expect_check(agent.id, repo.id).await;
+        let check = wire(&AgentToServer::CheckCompleted {
+            repo_id: RepoId(repo.id),
+            success: false,
+            duration_secs: 1,
+            error_message: Some(long.clone()),
+        });
+        handle_agent_message(&check, &agent.hostname, agent.id, &state).await;
+        state
+            .background_task_tracker
+            .assert_idle(Duration::from_secs(30))
+            .await;
+
+        let stored = reports_of(&pool, agent.id).await;
+        assert_eq!(stored.len(), 1, "the result settles the started row");
+        let stored = stored.first().unwrap();
+        assert_eq!(
+            stored.error_message.as_ref().map(|e| e.chars().count()),
+            Some(cut_to(MAX_ERROR_MESSAGE_CHARS))
+        );
+        assert_eq!(stored.warnings.len(), MAX_WARNINGS + 1);
+        assert_eq!(
+            stored.warnings.first().map(|w| w.chars().count()),
+            Some(cut_to(MAX_WARNING_CHARS))
+        );
+        assert_eq!(
+            stored.warnings.last().map(String::as_str),
+            Some("1 more warnings not shown")
+        );
+        let events = drain_ui(&mut ui);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            ServerToUi::BackupLog { line, .. }
+                if line.chars().count() == cut_to(MAX_BACKUP_LOG_LINE_CHARS)
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            ServerToUi::CheckCompleted { error_message: Some(error), .. }
+                if error.chars().count() == cut_to(MAX_ERROR_MESSAGE_CHARS)
+        )));
     }
 
     /// A verify result from the agent that owns the repository settles
@@ -5769,6 +6207,7 @@ exit 0
     #[derive(Clone, Copy)]
     enum Hidden {
         Agents,
+        BackupReports,
         NotificationRules,
         RepoRelocationPendingHosts,
         RepoStats,
@@ -5780,6 +6219,9 @@ exit 0
     async fn hide_table(pool: &PgPool, table: Hidden) {
         match table {
             Hidden::Agents => sqlx::query!("ALTER TABLE agents RENAME TO agents_hidden"),
+            Hidden::BackupReports => {
+                sqlx::query!("ALTER TABLE backup_reports RENAME TO backup_reports_hidden")
+            }
             Hidden::NotificationRules => {
                 sqlx::query!("ALTER TABLE notification_rules RENAME TO notification_rules_hidden")
             }
@@ -6315,6 +6757,8 @@ exit 0
         let state = build_test_state(pool.clone());
         hide_table(&pool, Hidden::NotificationRules).await;
 
+        expect_backup(&pool, agent.id, repo.id).await;
+        state.registry.expect_check(agent.id, repo.id).await;
         let ((), logs) = crate::test_support::formatted_logs_while(Box::pin(async {
             handle_agent_message(
                 &check_completed(repo.id, true),
@@ -6358,6 +6802,7 @@ exit 0
     #[sqlx::test(migrations = "./migrations")]
     async fn a_finished_backup_the_database_rejects_is_logged(pool: PgPool) {
         let (agent, repo, schedule) = create_agent_repo_schedule(&pool).await;
+        expect_backup(&pool, agent.id, repo.id).await;
         reject_writes(&pool, WriteRejecting::BackupReports).await;
         reject_writes(&pool, WriteRejecting::RepoLastOp).await;
         hide_table(&pool, Hidden::RepoRelocationPendingHosts).await;

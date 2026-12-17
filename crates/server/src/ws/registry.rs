@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use shared::{borg::BorgStatus, protocol::ServerToAgent, snapshot::FsSnapshotKind};
 use tokio::sync::{
@@ -126,6 +130,11 @@ pub struct AgentRegistry {
     /// same process (which carried on).
     last_instances: Arc<RwLock<HashMap<i64, String>>>,
     revocations: Arc<Mutex<Revocations>>,
+    /// The `(agent, repository)` pairs a `borg check` was sent for and whose
+    /// result has not come back yet. Kept across reconnects, as the check
+    /// carries on when only the connection dropped. A result for a check
+    /// that was never sent is refused (see [`Self::take_dispatched_check`]).
+    dispatched_checks: Arc<Mutex<HashSet<(i64, i64)>>>,
 }
 
 impl AgentRegistry {
@@ -136,6 +145,7 @@ impl AgentRegistry {
             connections: Arc::new(RwLock::new(HashMap::new())),
             last_instances: Arc::new(RwLock::new(HashMap::new())),
             revocations: Arc::new(Mutex::new(Revocations::default())),
+            dispatched_checks: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -357,6 +367,47 @@ impl AgentRegistry {
         let Some(route) = route else {
             return Err(Box::new(mpsc::error::SendError(msg)));
         };
+        // Recorded before the check goes out, so its result can never arrive
+        // ahead of the record.
+        let check = dispatched_check(agent_id, &msg);
+        if let Some(check) = check {
+            self.dispatched_checks.lock().await.insert(check);
+        }
+        let sent = self.send_on(agent_id, &route, msg).await;
+        if sent.is_err()
+            && let Some(check) = check
+        {
+            self.dispatched_checks.lock().await.remove(&check);
+        }
+        sent
+    }
+
+    /// Whether a `borg check` of `repo_id` was sent to `agent_id` and has
+    /// not reported back yet; if so, it now has. Each check sent admits one
+    /// result.
+    pub async fn take_dispatched_check(&self, agent_id: i64, repo_id: i64) -> bool {
+        self.dispatched_checks
+            .lock()
+            .await
+            .remove(&(agent_id, repo_id))
+    }
+
+    /// Records a `borg check` of `repo_id` as sent to `agent_id`, for a
+    /// test that reports its result without dispatching it.
+    #[cfg(test)]
+    pub(crate) async fn expect_check(&self, agent_id: i64, repo_id: i64) {
+        self.dispatched_checks
+            .lock()
+            .await
+            .insert((agent_id, repo_id));
+    }
+
+    async fn send_on(
+        &self,
+        agent_id: i64,
+        route: &Route,
+        msg: ServerToAgent,
+    ) -> Result<(), Box<mpsc::error::SendError<ServerToAgent>>> {
         match route.sender.send_timeout(msg, SEND_TIMEOUT).await {
             Ok(()) => Ok(()),
             Err(SendTimeoutError::Closed(msg)) => Err(Box::new(mpsc::error::SendError(msg))),
@@ -365,7 +416,7 @@ impl AgentRegistry {
                     agent_id,
                     "agent stopped taking messages, closing its connection"
                 );
-                self.give_up(agent_id, &route).await;
+                self.give_up(agent_id, route).await;
                 Err(Box::new(mpsc::error::SendError(msg)))
             }
         }
@@ -472,6 +523,16 @@ fn remove_if_current(
         connections.remove(&agent_id);
     }
     is_current
+}
+
+/// The `(agent, repository)` pair `msg` starts a `borg check` of, if it
+/// starts one.
+fn dispatched_check(agent_id: i64, msg: &ServerToAgent) -> Option<(i64, i64)> {
+    if let ServerToAgent::RunCheckNow { repo_id, .. } = msg {
+        Some((agent_id, repo_id.0))
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -825,5 +886,68 @@ mod tests {
 
         assert!(registry.is_connected(1).await);
         assert!(registry.is_connected(2).await);
+    }
+
+    fn check_of(repo_id: i64) -> ServerToAgent {
+        ServerToAgent::RunCheckNow {
+            repo_id: shared::types::RepoId(repo_id),
+            request_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_check_sent_to_an_agent_admits_one_result() {
+        let registry = AgentRegistry::new();
+        let (tx, _rx) = mpsc::channel(4);
+        registry.register(1, tx, true, None, None).await;
+
+        registry.send_to(1, check_of(7)).await.unwrap();
+
+        assert!(
+            !registry.take_dispatched_check(2, 7).await,
+            "another agent's"
+        );
+        assert!(
+            !registry.take_dispatched_check(1, 8).await,
+            "another repository's"
+        );
+        assert!(registry.take_dispatched_check(1, 7).await);
+        assert!(!registry.take_dispatched_check(1, 7).await, "only once");
+    }
+
+    #[tokio::test]
+    async fn a_check_that_never_went_out_admits_no_result() {
+        let registry = AgentRegistry::new();
+        assert!(registry.send_to(1, check_of(7)).await.is_err());
+        assert!(!registry.take_dispatched_check(1, 7).await, "not connected");
+
+        let (tx, rx) = mpsc::channel(4);
+        registry.register(1, tx, true, None, None).await;
+        drop(rx);
+        assert!(registry.send_to(1, check_of(7)).await.is_err());
+        assert!(
+            !registry.take_dispatched_check(1, 7).await,
+            "connection closed"
+        );
+    }
+
+    #[tokio::test]
+    async fn only_a_check_admits_a_check_result() {
+        let registry = AgentRegistry::new();
+        let (tx, _rx) = mpsc::channel(4);
+        registry.register(1, tx, true, None, None).await;
+
+        registry
+            .send_to(
+                1,
+                ServerToAgent::RunVerifyNow {
+                    repo_id: shared::types::RepoId(7),
+                    request_id: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        assert!(!registry.take_dispatched_check(1, 7).await);
     }
 }

@@ -19,8 +19,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     close::{send_close, send_retry_later},
+    completion_budget::CompletionBudget,
     first_message::{FirstReadError, HelloFields, receive_hello},
-    handle_agent_message,
+    handle_session_message,
     session::{Session, SessionSignals, Step, write_frame},
 };
 use crate::{
@@ -297,10 +298,18 @@ pub(super) async fn serve_agent<Si, St, E>(
         },
         &hostname,
     );
+    let mut completions = CompletionBudget::new();
     let end = loop {
         match session.next().await {
             Step::Text(text) => {
-                handle_agent_message(text.as_str(), &hostname, agent_id, &state).await;
+                handle_session_message(
+                    text.as_str(),
+                    &hostname,
+                    agent_id,
+                    &state,
+                    &mut completions,
+                )
+                .await;
             }
             Step::End(end) => break end,
         }

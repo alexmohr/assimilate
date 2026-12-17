@@ -211,6 +211,29 @@ pub(crate) async fn let_user_see_agent(
         .expect("insert schedule target");
 }
 
+/// Has `agent_id` running a backup of `repo_id` that it started at
+/// `started_at` without a run id, as its `BackupStarted` records one, so the
+/// server accepts the completion for it. A run already settled at that time
+/// is running again, so one test can report on it more than once.
+pub(crate) async fn expect_backup_completion(
+    pool: &sqlx::PgPool,
+    agent_id: i64,
+    repo_id: i64,
+    started_at: shared::time::Timestamp,
+) {
+    sqlx::query!(
+        "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status) VALUES \
+         ($1, $2, $3, $3, 'started') ON CONFLICT (repo_id, agent_id, started_at) WHERE \
+         archive_name IS NULL DO UPDATE SET status = 'started'",
+        agent_id,
+        repo_id,
+        started_at,
+    )
+    .execute(pool)
+    .await
+    .expect("record the backup the completion settles");
+}
+
 /// A schedule named `name` writing into `repo_id`, run by `agent_id` alone.
 pub(crate) async fn insert_agent_schedule(
     pool: &sqlx::PgPool,

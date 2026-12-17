@@ -7,7 +7,7 @@
 use shared::{protocol::ServerToUi, time::Timestamp};
 use sqlx::PgPool;
 
-use super::validate_agent_repo;
+use super::{agent_text, validate_agent_repo};
 use crate::{
     AppState, archive_growth, archive_index, db,
     ws::{
@@ -56,6 +56,7 @@ pub(super) async fn handle_backup_started(args: BackupStartedArgs<'_>) {
     if !validate_agent_repo(&state.pool, agent_id, repo_id.0, hostname, "BackupStarted").await {
         return;
     }
+    let borg_command = agent_text::bounded_borg_command(borg_command);
     let schedule_id = resolve_agent_schedule(
         &state.pool,
         agent_id,

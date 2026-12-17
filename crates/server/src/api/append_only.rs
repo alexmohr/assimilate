@@ -593,9 +593,12 @@ pub async fn run_maintenance(
 }
 
 /// Forgets what maintenance kept for a repository: the archives it had marked
-/// as vanished, and its schedule.
+/// as vanished, the archive ids it compares, and its schedule. Without
+/// append-only, an archive may be deleted and created again under its name;
+/// turning it back on records the ids afresh.
 async fn forget_repo_maintenance(state: &AppState, repo_id: i64) -> Result<(), ApiError> {
     let vanished = forget_vanished(state, repo_id).await?;
+    db::append_only::clear_archive_borg_ids(&state.pool, repo_id).await?;
     // Turning append-only off ends the maintenance that archives vanishing had
     // stopped, so leave a trail of what was forgotten.
     tracing::info!(repo_id, ?vanished, "forgot maintenance state");

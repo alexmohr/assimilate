@@ -12,9 +12,17 @@
 //! before it writes: if archives are gone that Assimilate did not delete, it
 //! stops without touching the repository, which leaves the host's transaction
 //! log usable to roll the repository back.
+//!
+//! Archives are compared by id, not name: one deleted over the append-only
+//! connection and created again under its name is just as gone. And as borg
+//! holds no lock from one command to the next, every write is preceded by a
+//! fresh look.
+
+pub mod listing;
 
 use std::collections::{HashMap, HashSet};
 
+use listing::Listing;
 use shared::{
     append_only::MaintenanceOutcome,
     archive_names::{legacy_glob, schedule_glob},
@@ -22,6 +30,7 @@ use shared::{
     prune::Retention,
     time::Timestamp,
 };
+use sqlx::PgPool;
 
 use crate::{
     AppState,
@@ -65,18 +74,7 @@ impl Finished {
 ///
 /// Returns [`ApiError::Internal`] if the output is not what borg prints.
 pub fn parse_archive_names(json: &[u8]) -> Result<HashSet<String>, ApiError> {
-    let value: serde_json::Value = serde_json::from_slice(json)
-        .map_err(|e| ApiError::Internal(format!("borg list printed unreadable JSON: {e}")))?;
-    let archives = value
-        .get("archives")
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| ApiError::Internal("borg list printed no archive list".to_owned()))?;
-    Ok(archives
-        .iter()
-        .filter_map(|archive| archive.get("name").and_then(serde_json::Value::as_str))
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned)
-        .collect())
+    Listing::parse(json).map(|listed| listed.names())
 }
 
 /// The archives Assimilate has records of that borg no longer lists.
@@ -234,7 +232,7 @@ impl Repo<'_> {
         }
     }
 
-    async fn list(&self) -> Result<HashSet<String>, ApiError> {
+    async fn list(&self) -> Result<Listing, ApiError> {
         let args = [
             "list".to_owned(),
             "--json".to_owned(),
@@ -243,7 +241,7 @@ impl Repo<'_> {
             self.url.clone(),
         ];
         let output = self.run_ok("borg list failed", &args).await?;
-        parse_archive_names(&output.stdout)
+        Listing::parse(&output.stdout)
     }
 }
 
@@ -422,7 +420,49 @@ enum Looked {
     /// Archives vanished: the run ends here, having written nothing.
     Stopped(Finished),
     /// Nothing vanished. The archives the repository lists.
-    Clear(HashSet<String>),
+    Clear(Listing),
+}
+
+/// Brings what Assimilate keeps about a repository in line with a listing of
+/// it: `gone` (the archives it has records of that the listing does not show
+/// as the same archive) are marked vanished, the marks of every other listed
+/// archive are cleared, and the ids of archives seen for the first time are
+/// recorded. The sync of an append-only repository and every look of a
+/// maintenance run go through here.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if a query fails.
+pub async fn reconcile_listing(
+    pool: &PgPool,
+    repo_id: i64,
+    listed: &Listing,
+    gone: &[String],
+) -> Result<(), ApiError> {
+    let present: Vec<String> = listed
+        .names()
+        .into_iter()
+        .filter(|name| !gone.contains(name))
+        .collect();
+    db::append_only::reconcile_vanished(pool, repo_id, gone, &present).await?;
+    let (names, ids) = listed.with_ids();
+    db::append_only::record_archive_borg_ids(pool, repo_id, &names, &ids).await
+}
+
+/// The archives Assimilate has records of that `listed` does not show as the
+/// same archive any more.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if a query fails.
+pub async fn gone_from<S: std::hash::BuildHasher + Default>(
+    pool: &PgPool,
+    repo_id: i64,
+    known: &HashSet<String, S>,
+    listed: &Listing,
+) -> Result<Vec<String>, ApiError> {
+    let recorded = db::append_only::list_archive_borg_ids(pool, repo_id).await?;
+    Ok(listing::gone_or_replaced(known, &recorded, listed))
 }
 
 /// Compares the repository's archives with Assimilate's records, and notes
@@ -438,9 +478,8 @@ async fn look(state: &AppState, repo: &Repo<'_>, repo_id: i64) -> Result<Looked,
     }
     // `reconcile_vanished` leaves out the archives whose deletion is still
     // queued: Assimilate deleted those itself.
-    let gone = vanished_names(&known, &listed);
-    let present: Vec<String> = listed.iter().cloned().collect();
-    db::append_only::reconcile_vanished(&state.pool, repo_id, &gone, &present).await?;
+    let gone = gone_from(&state.pool, repo_id, &known, &listed).await?;
+    reconcile_listing(&state.pool, repo_id, &listed, &gone).await?;
     let vanished = db::append_only::list_vanished(&state.pool, repo_id).await?;
     if vanished.is_empty() {
         return Ok(Looked::Clear(listed));
@@ -448,8 +487,8 @@ async fn look(state: &AppState, repo: &Repo<'_>, repo_id: i64) -> Result<Looked,
     Ok(Looked::Stopped(Finished::of(
         MaintenanceOutcome::Stopped,
         format!(
-            "{} archive(s) are gone from the repository but Assimilate did not delete them, so \
-             nothing was written: {}",
+            "{} archive(s) are gone from the repository, or were replaced by another archive \
+             under the same name, but Assimilate did not delete them, so nothing was written: {}",
             vanished.len(),
             vanished.join(", ")
         ),
@@ -512,40 +551,37 @@ async fn execute(state: &AppState, repo_id: i64) -> Result<Finished, ApiError> {
     } else {
         listed
     };
+    let mut run = Writes {
+        state,
+        repo: &repo,
+        repo_id,
+        expected: listed,
+        explained: HashSet::new(),
+        removed: HashSet::new(),
+        problems: Vec::new(),
+    };
 
     // 3. The deletions users asked for.
-    let mut problems = delete_queued(state, &repo, repo_id, &listed).await?;
-    let mut present = forget_gone(state, &repo, repo_id, &listed).await?;
+    if let Some(stopped) = run.delete_queued().await? {
+        return Ok(stopped);
+    }
 
     // 4. The retention every schedule writing here asks for. A schedule only
     // prunes its own archives, and archives named before schedule ids existed
     // are pruned with the most any of the agent's schedules keeps.
     let retention = db::append_only::list_retention(&state.pool, repo_id).await?;
-    let mut prunes: Vec<(String, Vec<String>)> = retention
-        .iter()
-        .filter_map(|row| {
-            let glob = schedule_glob(&row.hostname, row.schedule_id);
-            prune_args(row.retention(), &glob, &repo.url).map(|args| (row.hostname.clone(), args))
-        })
-        .collect();
-    let hostnames: std::collections::BTreeSet<&str> =
-        retention.iter().map(|row| row.hostname.as_str()).collect();
-    for hostname in hostnames {
-        let union = legacy_retention(retention.iter().filter(|row| row.hostname == hostname));
-        if let Some(args) = union.and_then(|row| prune_args(row, &legacy_glob(hostname), &repo.url))
-        {
-            prunes.push((hostname.to_owned(), args));
-        }
-    }
+    let prunes = prune_commands(&retention, &repo.url);
     for (hostname, args) in prunes {
-        if let Err(e) = repo.run_ok("borg prune failed", &args).await {
-            problems.push(format!("{hostname}: {e}"));
+        if let Some(stopped) = run.prune(&hostname, &args).await? {
+            return Ok(stopped);
         }
-        // A prune that failed part way may still have removed archives.
-        present = forget_gone(state, &repo, repo_id, &present).await?;
     }
 
-    // 5. Reclaim the space.
+    // 5. Reclaim the space, which makes every deletion so far permanent: the
+    // last look comes right before it.
+    if let Some(stopped) = run.verify().await? {
+        return Ok(stopped);
+    }
     let compact = [
         "compact".to_owned(),
         "--verbose".to_owned(),
@@ -556,14 +592,16 @@ async fn execute(state: &AppState, repo_id: i64) -> Result<Finished, ApiError> {
     let bytes_freed = match repo.run_ok("borg compact failed", &compact).await {
         Ok(output) => parse_compact_freed(&String::from_utf8_lossy(&output.stderr)),
         Err(e) => {
-            problems.push(e.to_string());
+            run.problems.push(e.to_string());
             0
         }
     };
 
     // 6. The records were forgotten as each step went; what is left is the
     // count of what this run removed.
-    let removed: Vec<String> = listed.difference(&present).cloned().collect();
+    let Writes {
+        removed, problems, ..
+    } = run;
 
     // The records are already right; a refresh that fails is only logged.
     crate::api::repos::sync_existing_archives(
@@ -587,57 +625,169 @@ async fn execute(state: &AppState, repo_id: i64) -> Result<Finished, ApiError> {
         } else {
             MaintenanceOutcome::Failed
         },
-        archives_removed: i64::try_from(removed.len()).unwrap_or(i64::MAX),
+        archives_removed: count(&removed),
         bytes_freed,
         detail: (!problems.is_empty()).then(|| problems.join("; ")),
     })
 }
 
-/// Deletes the archives users queued. Returns what could not be deleted.
-async fn delete_queued(
-    state: &AppState,
-    repo: &Repo<'_>,
-    repo_id: i64,
-    listed: &HashSet<String>,
-) -> Result<Vec<String>, ApiError> {
-    let mut problems = Vec::new();
-    for pending in db::append_only::list_pending_deletions(&state.pool, repo_id).await? {
-        let name = &pending.archive_name;
-        if listed.contains(name) {
-            let args = [
-                "delete".to_owned(),
-                "--lock-wait".to_owned(),
-                LOCK_WAIT_SECS.to_owned(),
-                "--".to_owned(),
-                format!("{}::{name}", repo.url),
-            ];
-            if let Err(e) = repo.run_ok("borg delete failed", &args).await {
-                problems.push(format!("{name}: {e}"));
-                continue;
-            }
-        }
-        // Forget the record now, not at the end of the run: a restart before
-        // then would leave a record of an archive Assimilate itself deleted,
-        // which the next run would take for one that vanished.
-        db::delete_archive_records_by_names(&state.pool, repo_id, std::slice::from_ref(name))
-            .await?;
-        db::append_only::cancel_deletion(&state.pool, repo_id, name).await?;
-    }
-    Ok(problems)
+/// One `borg prune --list` per schedule writing to the repository, and one per
+/// agent for its archives named before schedule ids, each with the agent's
+/// hostname.
+fn prune_commands(retention: &[RetentionRow], borg_repo: &str) -> Vec<(String, Vec<String>)> {
+    let scheduled = retention.iter().filter_map(|row| {
+        let glob = schedule_glob(&row.hostname, row.schedule_id);
+        prune_args(row.retention(), &glob, borg_repo)
+            .map(|args| (row.hostname.clone(), listing_what_it_prunes(args)))
+    });
+    let hostnames: std::collections::BTreeSet<&str> =
+        retention.iter().map(|row| row.hostname.as_str()).collect();
+    let legacy = hostnames.into_iter().filter_map(|hostname| {
+        let union = legacy_retention(retention.iter().filter(|row| row.hostname == hostname))?;
+        prune_args(union, &legacy_glob(hostname), borg_repo)
+            .map(|args| (hostname.to_owned(), listing_what_it_prunes(args)))
+    });
+    scheduled.chain(legacy).collect()
 }
 
-/// Lists the repository and forgets the records of every archive in `before`
-/// that is gone from it. Returns what is there now.
-async fn forget_gone(
-    state: &AppState,
-    repo: &Repo<'_>,
+fn count(removed: &HashSet<String>) -> i64 {
+    i64::try_from(removed.len()).unwrap_or(i64::MAX)
+}
+
+/// `borg prune` arguments that also have it log each archive it prunes, so a
+/// run can tell what the prune removed from what went away meanwhile.
+fn listing_what_it_prunes(mut args: Vec<String>) -> Vec<String> {
+    args.insert(1, "--list".to_owned());
+    args
+}
+
+/// The writing part of a run. borg holds no lock from one command to the
+/// next, so an archive can be deleted over the append-only connection between
+/// any two of them; each write is preceded by a fresh listing, compared with
+/// what the run expects there, and the run stops on anything it cannot
+/// explain instead of forgetting the archive's records.
+struct Writes<'a> {
+    state: &'a AppState,
+    repo: &'a Repo<'a>,
     repo_id: i64,
-    before: &HashSet<String>,
-) -> Result<HashSet<String>, ApiError> {
-    let present = repo.list().await?;
-    let gone: Vec<String> = before.difference(&present).cloned().collect();
-    db::delete_archive_records_by_names(&state.pool, repo_id, &gone).await?;
-    Ok(present)
+    /// The archives the last listing showed, under their ids.
+    expected: Listing,
+    /// The archives this run removed since the last listing.
+    explained: HashSet<String>,
+    /// Every archive this run removed.
+    removed: HashSet<String>,
+    /// What went wrong without stopping the run.
+    problems: Vec<String>,
+}
+
+impl Writes<'_> {
+    /// Lists the repository right before a write. Archives that went away for
+    /// a reason Assimilate knows - this run removed them, or their deletion is
+    /// queued - have their records forgotten. Anything else that went away, or
+    /// is listed under its name with another id, keeps its records, is marked
+    /// vanished and ends the run: `Some` is how it ended.
+    async fn verify(&mut self) -> Result<Option<Finished>, ApiError> {
+        let pool = &self.state.pool;
+        let now = self.repo.list().await?;
+        let explained: HashSet<String> =
+            db::append_only::list_pending_deletions(pool, self.repo_id)
+                .await?
+                .into_iter()
+                .map(|pending| pending.archive_name)
+                .chain(self.explained.iter().cloned())
+                .collect();
+        let unexplained = listing::unexplained(&self.expected, &now, &explained);
+        // What went away for a known reason is forgotten either way, so the
+        // next look does not take it for an archive that vanished.
+        let gone: Vec<String> = now
+            .missing_from(&self.expected)
+            .into_iter()
+            .filter(|name| !unexplained.contains(name))
+            .collect();
+        db::delete_archive_records_by_names(pool, self.repo_id, &gone).await?;
+        self.removed.extend(gone);
+        if !unexplained.is_empty() {
+            reconcile_listing(pool, self.repo_id, &now, &unexplained).await?;
+            let stopped = format!(
+                "{} archive(s) went away from the repository during maintenance, or were replaced \
+                 under the same name, but Assimilate did not delete them, so nothing more was \
+                 written: {}",
+                unexplained.len(),
+                unexplained.join(", ")
+            );
+            let detail = std::iter::once(stopped)
+                .chain(self.problems.iter().cloned())
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Ok(Some(Finished {
+                outcome: MaintenanceOutcome::Stopped,
+                archives_removed: count(&self.removed),
+                bytes_freed: 0,
+                detail: Some(detail),
+            }));
+        }
+        self.expected = now;
+        self.explained.clear();
+        Ok(None)
+    }
+
+    /// Deletes the archives users queued; what could not be deleted is noted
+    /// in `problems`.
+    async fn delete_queued(&mut self) -> Result<Option<Finished>, ApiError> {
+        let pool = &self.state.pool;
+        for pending in db::append_only::list_pending_deletions(pool, self.repo_id).await? {
+            let name = &pending.archive_name;
+            if self.expected.contains(name) {
+                if let Some(stopped) = self.verify().await? {
+                    return Ok(Some(stopped));
+                }
+                let args = [
+                    "delete".to_owned(),
+                    "--lock-wait".to_owned(),
+                    LOCK_WAIT_SECS.to_owned(),
+                    "--".to_owned(),
+                    format!("{}::{name}", self.repo.url),
+                ];
+                // Even a delete that failed may have removed the archive.
+                self.explained.insert(name.clone());
+                if let Err(e) = self.repo.run_ok("borg delete failed", &args).await {
+                    self.problems.push(format!("{name}: {e}"));
+                    continue;
+                }
+                self.removed.insert(name.clone());
+            }
+            // Forget the record now, not at the end of the run: a restart
+            // before then would leave a record of an archive Assimilate itself
+            // deleted, which the next run would take for one that vanished.
+            db::delete_archive_records_by_names(pool, self.repo_id, std::slice::from_ref(name))
+                .await?;
+            db::append_only::cancel_deletion(pool, self.repo_id, name).await?;
+        }
+        Ok(None)
+    }
+
+    /// Runs one `borg prune --list`. The archives it says it pruned are
+    /// explained; a failure is noted in `problems`.
+    async fn prune(
+        &mut self,
+        hostname: &str,
+        args: &[String],
+    ) -> Result<Option<Finished>, ApiError> {
+        if let Some(stopped) = self.verify().await? {
+            return Ok(Some(stopped));
+        }
+        let output = self.repo.run(args).await?;
+        // A prune that failed part way may still have removed archives.
+        let pruned = listing::pruned_ids(&String::from_utf8_lossy(&output.stderr));
+        self.explained.extend(self.expected.named_by(&pruned));
+        if !matches!(output.status.code(), Some(0 | 1)) {
+            self.problems.push(format!(
+                "{hostname}: {}",
+                borg_failure("borg prune failed", &output)
+            ));
+        }
+        Ok(None)
+    }
 }
 
 /// Runs maintenance for every repository whose schedule has come due.

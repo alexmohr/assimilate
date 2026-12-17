@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE archives SET borg_id = NULL WHERE repo_id = $1 AND borg_id IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a054de3eaf17bd433b30693b9a66b874d20bbd7b95fd3e1d2a3f4d7c65d9951b"
+}

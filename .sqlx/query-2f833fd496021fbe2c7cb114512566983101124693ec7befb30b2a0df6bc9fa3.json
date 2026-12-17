@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT name, borg_id AS \"borg_id!\" FROM archives\n           WHERE repo_id = $1 AND borg_id IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "archives",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "borg_id!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "archives",
+            "name": "borg_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "2f833fd496021fbe2c7cb114512566983101124693ec7befb30b2a0df6bc9fa3"
+}

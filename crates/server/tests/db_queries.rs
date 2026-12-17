@@ -18734,6 +18734,8 @@ mod append_only_queries {
         .unwrap();
         let id = |raw: &str| BorgArchiveId::parse(raw).unwrap();
         let names = vec!["a-1".to_owned(), "a-2".to_owned()];
+        let first = vec!["a-1".to_owned()];
+        let second = vec!["a-2".to_owned()];
         let ids_of = |pool: PgPool, repo_id: i64| async move {
             let mut ids: Vec<(String, String)> =
                 db::append_only::list_archive_borg_ids(&pool, repo_id)
@@ -18759,10 +18761,10 @@ mod append_only_queries {
             .await
             .unwrap();
         // Seen again with another id: the first one stays, as the evidence.
-        db::append_only::record_archive_borg_ids(&pool, repo.id, &names[..1], &[id("cc")])
+        db::append_only::record_archive_borg_ids(&pool, repo.id, &first, &[id("cc")])
             .await
             .unwrap();
-        db::append_only::record_archive_borg_ids(&pool, other.id, &names[..1], &[id("dd")])
+        db::append_only::record_archive_borg_ids(&pool, other.id, &first, &[id("dd")])
             .await
             .unwrap();
         assert_eq!(
@@ -18774,7 +18776,7 @@ mod append_only_queries {
         );
 
         // Forgetting the archive's records forgets its id with them.
-        db::delete_archive_records_by_names(&pool, repo.id, &names[1..])
+        db::delete_archive_records_by_names(&pool, repo.id, &second)
             .await
             .unwrap();
         assert_eq!(

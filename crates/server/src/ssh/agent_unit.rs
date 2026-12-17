@@ -105,13 +105,17 @@ pub(super) fn unit_content(
 
 /// The program the unit's last `ExecStart=` starts, if it is an absolute path
 /// made of characters a path can safely hold. systemd's prefixes (`-`, `@`,
-/// `:`, `+`, `!`) are not part of it.
+/// `:`, `+`, `!`) are not part of it. An empty `ExecStart=` clears every
+/// earlier one, as in systemd, so a unit whose last `ExecStart=` is empty
+/// starts nothing.
 fn exec_path(unit: &str) -> Option<&str> {
     let command = unit
         .lines()
         .filter_map(|line| line.trim().strip_prefix("ExecStart="))
-        .map(|value| value.trim().trim_start_matches(['-', '@', ':', '+', '!']))
-        .rfind(|value| !value.is_empty())?;
+        .map(str::trim)
+        .next_back()
+        .filter(|value| !value.is_empty())?
+        .trim_start_matches(['-', '@', ':', '+', '!']);
     let path = command.split_whitespace().next()?;
     let safe = path.starts_with('/')
         && path
@@ -182,6 +186,22 @@ mod tests {
         assert_eq!(
             exec_path("ExecStart=+@/srv/agent agent"),
             Some("/srv/agent")
+        );
+    }
+
+    #[test]
+    fn an_empty_exec_start_clears_the_earlier_ones() {
+        assert_eq!(exec_path("ExecStart=/a\nExecStart=\n"), None);
+        assert_eq!(exec_path("ExecStart=/a\nExecStart=  \n"), None);
+    }
+
+    #[test]
+    fn a_unit_whose_exec_starts_were_cleared_is_refused() {
+        let refused = AgentUnit::plan(Some("[Service]\nExecStart=/a\nExecStart=\n"), &ENV);
+
+        assert!(
+            matches!(&refused, Err(SshError::Exec(message)) if message.contains("ExecStart=")),
+            "{refused:?}"
         );
     }
 

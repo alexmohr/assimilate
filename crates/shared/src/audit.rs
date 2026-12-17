@@ -401,7 +401,9 @@ pub enum AuditEvent {
         ssh_user: String,
         /// The SSH port it connects to.
         ssh_port: u16,
-        /// The server URL the deployed agent is told to connect to.
+        /// The server URL the deployed agent is told to connect to, or that
+        /// the deploy was asked to keep; empty when it keeps the one the
+        /// host's agent unit sets without being told which that is.
         server_url: String,
         /// Whether the deploy was forced on an agent that is already current.
         force: bool,

@@ -22,7 +22,9 @@ use russh_sftp::protocol::{
 use shared::responses::DeployStep;
 use tokio::net::TcpListener;
 
-use super::{DeployAgentParams, TOKEN_FILE_PATH, UNIT_PATH, deploy_agent, install_cmd, sudo_input};
+use super::{
+    DeployAgentParams, ServerUrl, TOKEN_FILE_PATH, UNIT_PATH, deploy_agent, install_cmd, sudo_input,
+};
 
 /// What the stand-in host was sent.
 #[derive(Default)]
@@ -33,7 +35,7 @@ pub(crate) struct Recorded {
     inputs: Vec<(String, Vec<u8>)>,
     /// Every file uploaded over SFTP, with its contents and the permissions
     /// it was created with.
-    files: HashMap<String, (Vec<u8>, Option<u32>)>,
+    pub(crate) files: HashMap<String, (Vec<u8>, Option<u32>)>,
 }
 
 pub(crate) type Shared = Arc<Mutex<Recorded>>;
@@ -397,6 +399,21 @@ async fn deploy_reporting_with(
     port: u16,
     with_binary: bool,
 ) -> (Result<(), super::SshError>, Vec<DeployStep>) {
+    deploy_setting(
+        port,
+        with_binary,
+        &ServerUrl::Set("wss://backup.example".to_owned()),
+    )
+    .await
+}
+
+/// Like [`deploy_reporting_with`], setting the agent's server URL as
+/// `server_url` says.
+async fn deploy_setting(
+    port: u16,
+    with_binary: bool,
+    server_url: &ServerUrl,
+) -> (Result<(), super::SshError>, Vec<DeployStep>) {
     let binaries = tempfile::tempdir().expect("tempdir");
     if with_binary {
         tokio::fs::write(binaries.path().join("agent-x86_64"), b"agent")
@@ -410,7 +427,7 @@ async fn deploy_reporting_with(
             user: "deployer",
             port,
             binary_dir: binaries.path(),
-            server_url: "wss://backup.example",
+            server_url,
             token: "t0ken-s3cret",
             server_key: "S3rverKey=",
             password: Some("passw0rd-s3cret"),
@@ -579,5 +596,60 @@ async fn a_unit_that_cannot_be_used_stops_the_deploy_before_anything_is_uploaded
             "{:?}",
             recorded.commands
         );
+    }
+}
+
+/// A deploy that may not change the agent's server URL keeps the one the
+/// host's unit sets.
+#[tokio::test]
+async fn a_kept_server_url_is_written_back_unchanged() {
+    let (port, recorded) = stand_in_host_with_unit(
+        None,
+        HostUnit::Present(
+            "[Service]\nExecStart=/opt/agent\nEnvironment=BORG_SERVER_URL=wss://kept.example\n",
+        ),
+    )
+    .await;
+
+    let (result, _) = deploy_setting(port, true, &ServerUrl::Keep { requested: None }).await;
+
+    result.expect("deploy");
+    let recorded = recorded.lock().expect("recorded");
+    let (_, (unit, _)) = recorded
+        .files
+        .iter()
+        .find(|(path, _)| path.starts_with("/tmp/assimilate-agent-unit-"))
+        .expect("the unit is uploaded");
+    let unit = String::from_utf8_lossy(unit);
+    assert!(
+        unit.contains("Environment=BORG_SERVER_URL=wss://kept.example\n"),
+        "{unit}"
+    );
+}
+
+/// A deploy that may not change the agent's server URL stops before uploading
+/// anything when the host's unit sets none, or another one than it was asked
+/// for.
+#[tokio::test]
+async fn a_server_url_that_cannot_be_kept_stops_the_deploy_before_anything_is_uploaded() {
+    for (unit, requested, reason) in [
+        (HostUnit::Absent, None, "an admin must deploy it"),
+        (
+            HostUnit::Present(
+                "[Service]\nExecStart=/opt/agent\nEnvironment=BORG_SERVER_URL=wss://kept\n",
+            ),
+            Some("wss://elsewhere"),
+            "only an admin can change the server URL",
+        ),
+    ] {
+        let (port, recorded) = stand_in_host_with_unit(None, unit).await;
+        let requested = requested.map(str::to_owned);
+
+        let (result, steps) = deploy_setting(port, true, &ServerUrl::Keep { requested }).await;
+
+        let error = result.expect_err("the deploy fails").to_string();
+        assert!(error.contains(reason), "{error}");
+        assert_eq!(steps, [DeployStep::Connect]);
+        assert!(recorded.lock().expect("recorded").files.is_empty());
     }
 }

@@ -617,7 +617,9 @@ export type AuditEvent =
        */
       ssh_port: number;
       /**
-       * The server URL the deployed agent is told to connect to.
+       * The server URL the deployed agent is told to connect to, or that
+       * the deploy was asked to keep; empty when it keeps the one the
+       * host's agent unit sets without being told which that is.
        */
       server_url: string;
       /**

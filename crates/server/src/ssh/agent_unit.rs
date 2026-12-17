@@ -8,8 +8,11 @@
 //! The unit is never taken from the request, so nobody who may only deploy
 //! agents can make the host run a command of their choosing as root.
 
+use std::path::{Component, Path};
+
 use super::{
-    SshError, UNIT_PATH, UnitEnvironment, default_unit_content, inject_env_vars, redact_agent_token,
+    SshError, UNIT_PATH, UnitEnvironment, default_unit_content, inject_env_vars,
+    redact_agent_token, unit_env,
 };
 
 /// Where the agent binary is installed on a host without a unit of its own.
@@ -55,6 +58,56 @@ impl AgentUnit {
             binary_path: binary_path.to_owned(),
         })
     }
+}
+
+/// The server URL a deploy tells the agent to connect to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerUrl {
+    /// This URL, which an admin chose or the agent's SSH tunnel needs.
+    Set(String),
+    /// The URL the host's unit already gives the agent: only an admin may
+    /// change where an agent connects, since the agent hands its new token to
+    /// whatever server it is told to. A `requested` URL must be that one.
+    Keep {
+        /// The URL the deploy was asked for, if any.
+        requested: Option<String>,
+    },
+}
+
+impl ServerUrl {
+    /// The URL to write into the unit of a host whose current unit is
+    /// `existing` (`None` for a host without one).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SshError::ServerUrl`] when the URL is to be kept but the
+    /// host's unit sets none, or sets another one than `requested`.
+    pub(super) fn resolve(&self, existing: Option<&str>) -> Result<String, SshError> {
+        let requested = match self {
+            Self::Set(url) => return Ok(url.clone()),
+            Self::Keep { requested } => requested.as_deref(),
+        };
+        let Some(kept) = existing.and_then(|unit| unit_env::value_of(unit, "BORG_SERVER_URL"))
+        else {
+            return Err(SshError::ServerUrl(
+                "the host has no agent unit that sets BORG_SERVER_URL; only an admin can choose \
+                 the server URL of an agent, so an admin must deploy it"
+                    .to_owned(),
+            ));
+        };
+        match requested {
+            Some(url) if !same_url(url, &kept) => Err(SshError::ServerUrl(format!(
+                "only an admin can change the server URL the agent connects to; it connects to \
+                 {kept}"
+            ))),
+            _ => Ok(kept),
+        }
+    }
+}
+
+/// Whether `a` and `b` name the same URL, a trailing slash aside.
+fn same_url(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/') == b.trim_end_matches('/')
 }
 
 /// Whether the host has a unit, from the exit status of `test -e` on
@@ -116,7 +169,10 @@ fn exec_path(unit: &str) -> Option<&str> {
     let safe = path.starts_with('/')
         && path
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '+'));
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '+'))
+        && !Path::new(path)
+            .components()
+            .any(|part| matches!(part, Component::ParentDir));
     safe.then_some(path)
 }
 
@@ -248,12 +304,75 @@ mod tests {
             "[Service]\nExecStart=agent\n",
             "[Service]\nExecStart=/opt/my;rm agent\n",
             "[Service]\nExecStart=/opt/$(id)\n",
+            "[Service]\nExecStart=/usr/local/bin/../../etc/cron.daily/agent\n",
+            "[Service]\nExecStart=/opt/..\n",
         ] {
             let refused = AgentUnit::plan(Some(existing), &ENV);
 
             assert!(
                 matches!(&refused, Err(SshError::Exec(message)) if message.contains("ExecStart=")),
                 "{existing}: {refused:?}"
+            );
+        }
+    }
+
+    fn kept(requested: Option<&str>) -> ServerUrl {
+        ServerUrl::Keep {
+            requested: requested.map(str::to_owned),
+        }
+    }
+
+    const UNIT_WITH_URL: &str =
+        "[Service]\nExecStart=/opt/agent\nEnvironment=BORG_SERVER_URL=wss://backup.example/\n";
+
+    #[test]
+    fn a_set_server_url_is_written_whatever_the_host_has() {
+        let set = ServerUrl::Set("wss://new.example".to_owned());
+
+        assert_eq!(
+            set.resolve(Some(UNIT_WITH_URL)).expect("resolved"),
+            "wss://new.example"
+        );
+        assert_eq!(set.resolve(None).expect("resolved"), "wss://new.example");
+    }
+
+    #[test]
+    fn a_kept_server_url_is_the_one_the_hosts_unit_sets() {
+        for requested in [
+            None,
+            Some("wss://backup.example"),
+            Some("wss://backup.example/"),
+        ] {
+            assert_eq!(
+                kept(requested)
+                    .resolve(Some(UNIT_WITH_URL))
+                    .expect("resolved"),
+                "wss://backup.example/",
+                "{requested:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn another_server_url_than_the_hosts_needs_an_admin() {
+        let refused = kept(Some("wss://attacker.example")).resolve(Some(UNIT_WITH_URL));
+
+        assert!(
+            matches!(&refused, Err(SshError::ServerUrl(message))
+                if message.contains("only an admin") && message.contains("wss://backup.example/")),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_server_url_cannot_be_kept_from_a_host_that_sets_none() {
+        for existing in [None, Some("[Service]\nExecStart=/opt/agent\n")] {
+            let refused = kept(None).resolve(existing);
+
+            assert!(
+                matches!(&refused, Err(SshError::ServerUrl(message))
+                    if message.contains("an admin must deploy it")),
+                "{existing:?}: {refused:?}"
             );
         }
     }

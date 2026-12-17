@@ -17,7 +17,10 @@ use shared::protocol::ServerToAgent;
 use tokio::{sync::mpsc, time::Sleep};
 use tokio_util::sync::CancellationToken;
 
-use super::{close::send_close, connection::REVOKED_REASON};
+use super::{
+    close::{send_close, send_restarting},
+    connection::REVOKED_REASON,
+};
 
 /// How long one frame may take to reach the agent before its connection is
 /// given up as stalled.
@@ -144,6 +147,7 @@ where
                 }
                 () = self.signals.shutdown.cancelled() => {
                     tracing::debug!(hostname = %hostname, "shutdown, closing agent connection");
+                    send_restarting(self.ws_sink).await;
                     return Step::End(SessionEnd::Shutdown);
                 }
                 () = self.signals.stalled.cancelled() => {
@@ -385,6 +389,26 @@ mod tests {
 
         assert_eq!(end, SessionEnd::Stalled);
         assert_eq!(took, std::time::Duration::ZERO);
+    }
+
+    /// Shutting down closes the agent's connection with a close frame that
+    /// says the server restarts, so the agent reconnects at once instead of
+    /// finding a connection that just stopped.
+    #[tokio::test]
+    async fn a_shutdown_closes_the_connection_for_a_restart() {
+        let (_tx, mut rx) = mpsc::channel::<ServerToAgent>(4);
+        let tokens = Tokens::new();
+        tokens.shutdown.cancel();
+        let (sink, taken) = taking_sink();
+
+        let (end, _, _) = session(sink, Vec::new(), &mut rx, &tokens).await;
+
+        assert_eq!(end, SessionEnd::Shutdown);
+        let taken = taken.lock().unwrap();
+        let [Message::Close(Some(frame))] = taken.as_slice() else {
+            panic!("expected one close frame, got {taken:?}");
+        };
+        assert_eq!(frame.code, 1012);
     }
 
     /// A session nobody can send to any more has nothing left to do.

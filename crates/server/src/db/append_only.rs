@@ -5,10 +5,12 @@
 //! maintenance schedule and runs, the archives that vanished and the
 //! deletions waiting for maintenance.
 
+use std::collections::HashMap;
+
 use shared::{append_only::MaintenanceOutcome, prune::Retention, time::Timestamp};
 use sqlx::PgPool;
 
-use crate::error::ApiError;
+use crate::{error::ApiError, maintenance::listing::BorgArchiveId};
 
 /// The default maintenance schedule: Sunday 04:30.
 pub const DEFAULT_MAINTENANCE_CRON: &str = "30 4 * * 0";
@@ -618,6 +620,80 @@ pub async fn list_vanished(pool: &PgPool, repo_id: i64) -> Result<Vec<String>, A
 pub async fn clear_all_vanished(pool: &PgPool, repo_id: i64) -> Result<(), ApiError> {
     sqlx::query!(
         "DELETE FROM repo_vanished_archives WHERE repo_id = $1",
+        repo_id,
+    )
+    .execute(pool)
+    .await
+    .map_err(ApiError::Database)?;
+    Ok(())
+}
+
+/// The borg ids recorded for the repository's archives, by name. Archives
+/// recorded before ids were have none and are left out.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the query fails.
+pub async fn list_archive_borg_ids(
+    pool: &PgPool,
+    repo_id: i64,
+) -> Result<HashMap<String, BorgArchiveId>, ApiError> {
+    let rows = sqlx::query!(
+        r#"SELECT name, borg_id AS "borg_id!" FROM archives
+           WHERE repo_id = $1 AND borg_id IS NOT NULL"#,
+        repo_id,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::Database)?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| Some((row.name, BorgArchiveId::parse(&row.borg_id)?)))
+        .collect())
+}
+
+/// Records the borg id of each of `names` (`ids` in the same order) that has
+/// none yet. An id already recorded is never overwritten: one that differs is
+/// the evidence that the archive was replaced, and only forgetting the
+/// archive's records clears it.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the query fails.
+pub async fn record_archive_borg_ids(
+    pool: &PgPool,
+    repo_id: i64,
+    names: &[String],
+    ids: &[BorgArchiveId],
+) -> Result<(), ApiError> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<String> = ids.iter().map(|id| id.as_str().to_owned()).collect();
+    sqlx::query!(
+        "INSERT INTO archives (repo_id, name, borg_id)
+         SELECT $1, name, borg_id FROM UNNEST($2::text[], $3::text[]) AS t(name, borg_id)
+         ON CONFLICT (repo_id, name) DO UPDATE SET borg_id = EXCLUDED.borg_id
+         WHERE archives.borg_id IS NULL",
+        repo_id,
+        names,
+        &ids,
+    )
+    .execute(pool)
+    .await
+    .map_err(ApiError::Database)?;
+    Ok(())
+}
+
+/// Forgets every borg id recorded for the repository's archives, as when
+/// append-only is turned off and archives may be replaced legitimately.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the query fails.
+pub async fn clear_archive_borg_ids(pool: &PgPool, repo_id: i64) -> Result<(), ApiError> {
+    sqlx::query!(
+        "UPDATE archives SET borg_id = NULL WHERE repo_id = $1 AND borg_id IS NOT NULL",
         repo_id,
     )
     .execute(pool)

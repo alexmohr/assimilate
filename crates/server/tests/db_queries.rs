@@ -18801,6 +18801,84 @@ mod append_only_queries {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn archive_ids_are_recorded_once_and_never_overwritten(pool: PgPool) {
+        use server::maintenance::listing::BorgArchiveId;
+        let repo = create_test_repo(&pool).await;
+        let other = db::insert_repo(
+            &pool,
+            &server::db::InsertRepoParams {
+                repo_path: "/backups/other",
+                ..super::test_repo_params("other-repo")
+            },
+        )
+        .await
+        .unwrap();
+        let id = |raw: &str| BorgArchiveId::parse(raw).unwrap();
+        let names = vec!["a-1".to_owned(), "a-2".to_owned()];
+        let ids_of = |pool: PgPool, repo_id: i64| async move {
+            let mut ids: Vec<(String, String)> =
+                db::append_only::list_archive_borg_ids(&pool, repo_id)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|(name, id)| (name, id.as_str().to_owned()))
+                    .collect();
+            ids.sort();
+            ids
+        };
+
+        // A row from before ids were recorded has none, and is left out.
+        db::tags::add_tag(&pool, repo.id, "a-1", "keep", None)
+            .await
+            .unwrap();
+        assert_eq!(ids_of(pool.clone(), repo.id).await, Vec::new());
+
+        db::append_only::record_archive_borg_ids(&pool, repo.id, &names, &[id("aa"), id("bb")])
+            .await
+            .unwrap();
+        db::append_only::record_archive_borg_ids(&pool, repo.id, &[], &[])
+            .await
+            .unwrap();
+        // Seen again with another id: the first one stays, as the evidence.
+        db::append_only::record_archive_borg_ids(&pool, repo.id, &names[..1], &[id("cc")])
+            .await
+            .unwrap();
+        db::append_only::record_archive_borg_ids(&pool, other.id, &names[..1], &[id("dd")])
+            .await
+            .unwrap();
+        assert_eq!(
+            ids_of(pool.clone(), repo.id).await,
+            vec![
+                ("a-1".to_owned(), "aa".to_owned()),
+                ("a-2".to_owned(), "bb".to_owned())
+            ]
+        );
+
+        // Forgetting the archive's records forgets its id with them.
+        db::delete_archive_records_by_names(&pool, repo.id, &names[1..])
+            .await
+            .unwrap();
+        assert_eq!(
+            ids_of(pool.clone(), repo.id).await,
+            vec![("a-1".to_owned(), "aa".to_owned())]
+        );
+
+        db::append_only::clear_archive_borg_ids(&pool, repo.id)
+            .await
+            .unwrap();
+        assert_eq!(ids_of(pool.clone(), repo.id).await, Vec::new());
+        assert_eq!(
+            ids_of(pool.clone(), other.id).await,
+            vec![("a-1".to_owned(), "dd".to_owned())],
+            "another repository's ids are its own"
+        );
+        let tags = db::tags::list_tags_for_archive(&pool, repo.id, "a-1")
+            .await
+            .unwrap();
+        assert_eq!(tags.len(), 1, "clearing ids leaves the archive's row");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn vanished_archives_are_recorded_once_and_forgotten_when_listed_again(pool: PgPool) {
         let repo = create_test_repo(&pool).await;
         let names = vec!["a-2".to_owned(), "a-1".to_owned()];

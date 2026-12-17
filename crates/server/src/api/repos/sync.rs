@@ -377,19 +377,26 @@ pub(super) async fn partition_archives_to_sync<'a>(
         SyncMode::New { just_written, .. } => just_written,
     };
     let stale = stale_archive_names(&known_names, &borg_names, just_written);
+    // Listed archives whose records belong to another archive of the same
+    // name, which must not be overwritten by importing the new one.
+    let mut replaced = std::collections::HashSet::new();
     let removed = if db::append_only::is_repo_append_only(pool, repo_id).await? {
         // The agents' key cannot delete from this repository, so an archive
-        // that is gone was removed by something else. Keep its records and
-        // note it: maintenance looks at these before it writes anything.
-        let present: Vec<String> = borg_names.iter().cloned().collect();
-        db::append_only::reconcile_vanished(pool, repo_id, &stale, &present).await?;
-        let vanished = stale.len();
+        // that is gone - or listed under its name with another id - was
+        // removed by something else. Keep its records and note it:
+        // maintenance looks at these before it writes anything.
+        let listed = crate::maintenance::listing::Listing::from_entries(archives);
+        let mut gone = crate::maintenance::gone_from(pool, repo_id, &known_names, &listed).await?;
+        gone.retain(|name| just_written.is_none_or(|kept| kept != name.as_str()));
+        crate::maintenance::reconcile_listing(pool, repo_id, &listed, &gone).await?;
+        let vanished = gone.len();
         if vanished > 0 {
             warn!(
                 repo_id,
-                vanished, "archives are gone from an append-only repository"
+                vanished, "archives are gone from an append-only repository or were replaced"
             );
         }
+        replaced.extend(gone.into_iter().filter(|name| borg_names.contains(name)));
         0
     } else {
         let removed = db::delete_archive_records_by_names(pool, repo_id, &stale).await?;
@@ -400,7 +407,10 @@ pub(super) async fn partition_archives_to_sync<'a>(
     };
 
     let to_import: Vec<&serde_json::Value> = match mode {
-        SyncMode::Existing => archives.iter().collect(),
+        SyncMode::Existing => archives
+            .iter()
+            .filter(|a| a["name"].as_str().is_none_or(|n| !replaced.contains(n)))
+            .collect(),
         SyncMode::New { .. } => archives
             .iter()
             .filter(|a| is_unknown_archive(a, &known_names))

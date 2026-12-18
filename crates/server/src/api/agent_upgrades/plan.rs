@@ -164,23 +164,44 @@ pub(super) fn check_self_update(agent: &db::AgentRow) -> Result<(), ApiError> {
     )))
 }
 
-/// Where to reach `agent` over SSH: the host in its power settings, else its
-/// hostname; the port given, else the power settings' or 22; the user given,
-/// else the one it was last deployed as.
+/// Where to reach `agent` over SSH: the host given, else the host in its
+/// power settings, else its hostname; the port given, else the power
+/// settings' when going there, else 22; the user given, else the one it was
+/// last deployed as.
 ///
 /// # Errors
 ///
 /// Returns [`ApiError::BadRequest`] when no user is known, or a value is too
-/// long.
+/// long or not a host name.
 pub(super) fn ssh_target(
     agent: &db::AgentRow,
     credentials: Option<&UpgradeSshCredentials>,
 ) -> Result<SshTarget, ApiError> {
-    let power_host = agent.ssh_host.as_deref().filter(|host| !host.is_empty());
-    let host = power_host.unwrap_or(&agent.hostname).to_owned();
-    let recorded_port = power_host
-        .and_then(|_| u16::try_from(agent.ssh_port).ok())
-        .unwrap_or(22);
+    let power = agent
+        .ssh_host
+        .as_deref()
+        .filter(|host| !host.is_empty())
+        .map(|host| (host, u16::try_from(agent.ssh_port).unwrap_or(22)));
+    let given_host = credentials
+        .and_then(|credentials| credentials.host.as_deref())
+        .map(str::trim)
+        .filter(|host| !host.is_empty());
+    if let Some(host) = given_host {
+        helpers::validate_max_len(host, "ssh.host", MaxLen::Hostname)?;
+        if host.starts_with('-') || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(ApiError::BadRequest(format!(
+                "ssh.host for {} is not a host name or address",
+                agent.hostname
+            )));
+        }
+    }
+    let host = given_host
+        .or(power.map(|(host, _)| host))
+        .unwrap_or(&agent.hostname)
+        .to_owned();
+    let recorded_port = power
+        .filter(|(power_host, _)| power_host.eq_ignore_ascii_case(&host))
+        .map_or(22, |(_, port)| port);
     let port = credentials
         .and_then(|credentials| credentials.port)
         .unwrap_or(recorded_port);

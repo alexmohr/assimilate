@@ -241,3 +241,54 @@ test("shows a locked-down host's policy on its settings", async ({ page }) => {
   await expect(policy).toContainText('Staging only, to /var/lib/assimilate/restore/')
   await expect(policy).toContainText('assimilate')
 })
+
+test('upgrades an agent over SSH at a host name other than its hostname', async ({ page }) => {
+  await loginAsAdmin(page)
+  await mockAgents(page, [
+    makeAgent(2, 'db-01', { host_policy: null, last_ssh_user: 'deploy', domain: 'example.com' }),
+  ])
+
+  let started: unknown = null
+  await page.route(
+    (url) => url.pathname === '/api/agent-upgrades',
+    async (route) => {
+      if (route.request().method() === 'POST') {
+        started = route.request().postDataJSON()
+        return route.fulfill({
+          status: 202,
+          contentType: 'application/json',
+          body: rolloutBody('running', 'done', 'queued'),
+        })
+      }
+      if (started === null) {
+        return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' })
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: rolloutBody('running', 'done', 'fetching'),
+      })
+    },
+  )
+
+  await page.goto('/agents')
+  await page.getByRole('button', { name: 'Upgrade all · 1' }).click()
+
+  const dialog = page.getByRole('dialog')
+  const host = dialog.getByLabel('SSH host for db-01 (example.com)')
+  await expect(host).toHaveAttribute('placeholder', 'db-01')
+  await host.fill('db-01.example.com')
+  await dialog.getByRole('button', { name: 'Upgrade 1 agent' }).click()
+
+  await expect(dialog.getByRole('heading', { name: 'Upgrading agents' })).toBeVisible()
+  expect(started).toEqual({
+    hosts: [
+      {
+        agent_id: 2,
+        method: 'ssh',
+        ssh: { host: 'db-01.example.com', user: 'deploy', port: 22, password: null },
+      },
+    ],
+    concurrency: 1,
+  })
+})

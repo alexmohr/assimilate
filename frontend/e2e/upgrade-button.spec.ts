@@ -212,6 +212,26 @@ test('deploy dialog prefills the last-used SSH user and keeps the host unit', as
   await expect(page.locator('.deploy-unit-note')).toContainText('keeps its unit')
 })
 
+// A host the server cannot reach over SSH is upgraded by hand: the dialog
+// offers the command that downloads the server's agent build from GitHub.
+test('the upgrade dialog offers a manual command that downloads from GitHub', async ({ page }) => {
+  await loginAsAdmin(page)
+  await interceptAgentPage(
+    page,
+    { ...BASE_AGENT, agent_version: '0.1.0' },
+    makeVersion(null, '0.2.0'),
+  )
+  await openAgentPage(page)
+
+  await (await deployAction(page, 'Upgrade')).click()
+  const command = page.getByTestId('manual-upgrade-command')
+  await expect(command).toBeHidden()
+  await page.getByRole('button', { name: 'Manual command' }).click()
+  await expect(command).toContainText('VERSION=0.2.0')
+  await expect(command).toContainText('https://github.com/alexmohr/assimilate/releases/download')
+  await expect(command).toContainText('sha256sum -c -')
+})
+
 /** A deploy's five steps, the first ones as given and the rest pending. */
 function deploySteps(
   statuses: string[],

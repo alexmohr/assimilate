@@ -256,11 +256,8 @@ fn approve(id: Option<&str>, yes: bool) -> Result<ExitCode, StartupError> {
         &mut std::io::stdin().lock(),
         &mut std::io::stdout().lock(),
     ))?;
-    Ok(if outcome.succeeded() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    // Exit status 1 when the admin declined the deletion.
+    Ok(ExitCode::from(u8::from(!outcome.succeeded())))
 }
 
 /// What `--enroll` connects with: the server, the key it pins and the single-use token.

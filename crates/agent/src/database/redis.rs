@@ -524,13 +524,16 @@ sleep 30
                 .stdout(std::process::Stdio::null())
                 .spawn()
                 .unwrap();
+            // Wait before each ping, not only after a failed one: every line
+            // then runs on every start, so this helper's coverage does not
+            // depend on how fast the server comes up.
             let mut up = false;
             for _ in 0..100 {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 up = cli(port, &["PING"]).await == "PONG";
                 if up {
                     break;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
             assert!(up, "redis-server did not come up");
             (child, port)

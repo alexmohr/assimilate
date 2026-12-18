@@ -1876,6 +1876,66 @@ mod host_policy_limits {
         .with_host_limits(Arc::new(HostLimits::new(policy, PolicySource::File)))
     }
 
+    /// A host whose policy allows virtual machines hands each request to
+    /// libvirt, and answers it whatever libvirt says: none of the requests
+    /// here can succeed, but none is refused by the policy.
+    #[tokio::test]
+    async fn a_host_with_vms_allowed_answers_scan_build_and_stage() {
+        let executor = executor_held_to(HostPolicy::default());
+        let (tx, mut rx) = mpsc::channel(8);
+        let source = tempfile::tempdir().unwrap();
+        let build = shared::vm::VmBuildRequest {
+            source_dir: source.path().join("missing").display().to_string(),
+            name: "assimilate-test-no-such-domain".to_owned(),
+            image_dir: source.path().join("images").display().to_string(),
+            action: shared::vm::VmBuildAction::Define,
+        };
+        let policy_refusal = crate::host_policy::PolicyRefusal::VmsOff.to_string();
+
+        executor.handle_scan_vms(Some("scan".to_owned()), &tx).await;
+        executor
+            .handle_build_vm("build".to_owned(), &build, &tx)
+            .await;
+        executor
+            .handle_stage_vm(
+                Some("stage".to_owned()),
+                "assimilate-test-no-such-domain".to_owned(),
+                &tx,
+            )
+            .await;
+
+        let Some(AgentToServer::VmScanResult {
+            request_id: scanned,
+            error: scan_error,
+            ..
+        }) = rx.recv().await
+        else {
+            panic!("the scan is answered first");
+        };
+        assert_eq!(scanned.as_deref(), Some("scan"));
+        assert_ne!(scan_error.as_deref(), Some(policy_refusal.as_str()));
+        let Some(AgentToServer::VmBuildResult {
+            request_id: built,
+            outcome: None,
+            error: Some(build_error),
+        }) = rx.recv().await
+        else {
+            panic!("the build is answered next, and fails");
+        };
+        assert_eq!(built, "build");
+        assert_ne!(build_error, policy_refusal);
+        let Some(AgentToServer::VmStageResult {
+            request_id: staged,
+            outcome,
+        }) = rx.recv().await
+        else {
+            panic!("the stage is answered last");
+        };
+        assert_eq!(staged.as_deref(), Some("stage"));
+        assert_eq!(outcome.name, "assimilate-test-no-such-domain");
+        assert_ne!(outcome.error.as_deref(), Some(policy_refusal.as_str()));
+    }
+
     #[tokio::test]
     async fn a_host_without_vms_refuses_to_build_or_stage_one() {
         let executor = executor_held_to(HostPolicy {

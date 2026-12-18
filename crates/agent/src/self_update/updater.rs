@@ -41,24 +41,9 @@ enum UpdaterError {
     Apply(#[from] ApplyError),
 }
 
-/// Installs the staged build, or records why not. A failure exits non-zero,
-/// so the unit's restart of the agent does not run.
-pub fn run(runtime: &tokio::runtime::Runtime) -> ExitCode {
-    Updater {
-        update_dir: Path::new(UPDATE_DIR),
-        policy_file: Path::new(POLICY_FILE),
-        release_key_file: Path::new(RELEASE_KEY_FILE),
-        owner: TrustedOwner::ROOT,
-        root: nix::unistd::geteuid().is_root(),
-        executable: &std::env::current_exe,
-        running: BuildIdentity::running(),
-    }
-    .run(runtime)
-}
-
 /// What the updater reads and replaces: the host's own files, or in tests
 /// a temporary directory's.
-struct Updater<'a> {
+pub(crate) struct Updater<'a> {
     update_dir: &'a Path,
     policy_file: &'a Path,
     release_key_file: &'a Path,
@@ -72,8 +57,26 @@ struct Updater<'a> {
     running: BuildIdentity,
 }
 
+impl Updater<'static> {
+    /// The updater for this host: its own files, held to root's ownership,
+    /// replacing the binary that runs.
+    pub(crate) fn of_this_host() -> Self {
+        Self {
+            update_dir: Path::new(UPDATE_DIR),
+            policy_file: Path::new(POLICY_FILE),
+            release_key_file: Path::new(RELEASE_KEY_FILE),
+            owner: TrustedOwner::ROOT,
+            root: nix::unistd::geteuid().is_root(),
+            executable: &std::env::current_exe,
+            running: BuildIdentity::running(),
+        }
+    }
+}
+
 impl Updater<'_> {
-    fn run(&self, runtime: &tokio::runtime::Runtime) -> ExitCode {
+    /// Installs the staged build, or records why not. A failure exits
+    /// non-zero, so the unit's restart of the agent does not run.
+    pub(crate) fn run(&self, runtime: &tokio::runtime::Runtime) -> ExitCode {
         match self.check_and_install(runtime) {
             Ok(build) => {
                 tracing::info!(version = %build.version, "installed a new agent build");
@@ -125,6 +128,24 @@ mod tests {
         },
         tests::files::{exists, set_mode, trusted_dir, write},
     };
+
+    /// The updater the unit starts works on the host's own files, trusts
+    /// only root's, and replaces the binary that runs.
+    #[test]
+    fn the_hosts_updater_works_on_the_hosts_own_files() {
+        let updater = Updater::of_this_host();
+
+        assert_eq!(updater.update_dir, Path::new(UPDATE_DIR));
+        assert_eq!(updater.policy_file, Path::new(POLICY_FILE));
+        assert_eq!(updater.release_key_file, Path::new(RELEASE_KEY_FILE));
+        assert_eq!(updater.owner, TrustedOwner::ROOT);
+        assert_eq!(updater.root, nix::unistd::geteuid().is_root());
+        assert_eq!(
+            (updater.executable)().unwrap(),
+            std::env::current_exe().unwrap()
+        );
+        assert_eq!(updater.running, BuildIdentity::running());
+    }
 
     /// A host for the updater in a temporary directory: a policy file
     /// saying `policy`, the test release key, a staged build signed for

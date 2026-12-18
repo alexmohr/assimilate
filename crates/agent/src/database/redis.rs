@@ -203,7 +203,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::database::script_tests::{install, run};
+    use crate::database::script_tests::{Run, install, run};
 
     /// A stand-in client: prints its arguments, whether the password reached
     /// it and what it was given on stdin, and answers like a master that
@@ -336,16 +336,18 @@ sleep 30
         assert_eq!(run.log, "");
     }
 
-    #[tokio::test]
-    async fn a_restore_replicates_from_a_throwaway_server_and_promotes_back() {
+    /// Runs the restore with the stand-in client and server.
+    async fn restore(env: &[(&str, &str)], stdin: &[u8]) -> Run {
         let dir = tempfile::tempdir().unwrap();
         let cli = install(dir.path(), "cli", CLIENT).await;
         let server = install(dir.path(), "server", SERVER).await;
         let command = with_programs(redis("", None).restore(), &cli, Some(&server));
+        run(dir.path(), &command, env, stdin).await
+    }
 
-        let run = run(
-            dir.path(),
-            &command,
+    #[tokio::test]
+    async fn a_restore_replicates_from_a_throwaway_server_and_promotes_back() {
+        let run = restore(
             &[
                 ("REDIS_PASSWORD", "s3cret"),
                 ("ASSIMILATE_MASTERAUTH", "oldpw"),
@@ -409,18 +411,7 @@ sleep 30
 
     #[tokio::test]
     async fn a_server_that_cannot_be_promoted_back_is_retried_and_reported() {
-        let dir = tempfile::tempdir().unwrap();
-        let cli = install(dir.path(), "cli", CLIENT).await;
-        let server = install(dir.path(), "server", SERVER).await;
-        let command = with_programs(redis("", None).restore(), &cli, Some(&server));
-
-        let run = run(
-            dir.path(),
-            &command,
-            &[("ASSIMILATE_FAIL_PROMOTE", "1")],
-            b"REDIS0011 dump",
-        )
-        .await;
+        let run = restore(&[("ASSIMILATE_FAIL_PROMOTE", "1")], b"REDIS0011 dump").await;
 
         assert!(!run.status.success());
         assert!(
@@ -434,12 +425,7 @@ sleep 30
 
     #[tokio::test]
     async fn a_server_that_cannot_be_asked_its_role_reports_why() {
-        let dir = tempfile::tempdir().unwrap();
-        let cli = install(dir.path(), "cli", CLIENT).await;
-        let server = install(dir.path(), "server", SERVER).await;
-        let command = with_programs(redis("", None).restore(), &cli, Some(&server));
-
-        let run = run(dir.path(), &command, &[("ASSIMILATE_FAIL_ROLE", "1")], b"x").await;
+        let run = restore(&[("ASSIMILATE_FAIL_ROLE", "1")], b"x").await;
 
         assert!(!run.status.success());
         assert!(run.stderr.contains("NOAUTH"), "{}", run.stderr);
@@ -449,12 +435,7 @@ sleep 30
 
     #[tokio::test]
     async fn a_restore_into_a_replica_changes_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let cli = install(dir.path(), "cli", CLIENT).await;
-        let server = install(dir.path(), "server", SERVER).await;
-        let command = with_programs(redis("", None).restore(), &cli, Some(&server));
-
-        let run = run(dir.path(), &command, &[("ASSIMILATE_ROLE", "slave")], b"x").await;
+        let run = restore(&[("ASSIMILATE_ROLE", "slave")], b"x").await;
 
         assert!(!run.status.success());
         assert!(
@@ -467,12 +448,7 @@ sleep 30
 
     #[tokio::test]
     async fn an_empty_dump_is_refused_before_anything_starts() {
-        let dir = tempfile::tempdir().unwrap();
-        let cli = install(dir.path(), "cli", CLIENT).await;
-        let server = install(dir.path(), "server", SERVER).await;
-        let command = with_programs(redis("", None).restore(), &cli, Some(&server));
-
-        let run = run(dir.path(), &command, &[], b"").await;
+        let run = restore(&[], b"").await;
 
         assert!(!run.status.success());
         assert!(run.stderr.contains("the dump is empty"), "{}", run.stderr);

@@ -13,6 +13,8 @@
 //! A host without the file gets [`HostPolicy::default`], which allows what
 //! agents have always allowed.
 
+use std::path::{Component, Path};
+
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use utoipa::ToSchema;
@@ -205,7 +207,17 @@ fn same_host(a: &str, b: &str) -> bool {
 /// Whether `path` has a `..` component, which could lead it out of a folder
 /// it seems to be in.
 fn has_parent_component(path: &str) -> bool {
-    path.split('/').any(|component| component == "..")
+    Path::new(path)
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+}
+
+/// The components of `p`, without `.` ones.
+fn components(p: &str) -> Vec<Component<'_>> {
+    Path::new(p)
+        .components()
+        .filter(|c| !matches!(c, Component::CurDir))
+        .collect()
 }
 
 /// Whether `path` is `folder` or lies inside it, comparing whole components:
@@ -216,14 +228,9 @@ pub fn is_within(path: &str, folder: &str) -> bool {
     if has_parent_component(path) {
         return false;
     }
-    let components = |p: &str| -> Vec<String> {
-        p.split('/')
-            .filter(|c| !c.is_empty() && *c != ".")
-            .map(str::to_owned)
-            .collect()
-    };
-    let (path_parts, folder_parts) = (components(path), components(folder));
-    path.starts_with('/') == folder.starts_with('/') && path_parts.starts_with(&folder_parts)
+    // The root component keeps an absolute path from lying inside a
+    // relative folder and the other way round.
+    components(path).starts_with(&components(folder))
 }
 
 /// Whether `key` is one SSH public key: a known key type and its base64 blob,

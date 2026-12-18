@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import type {
+  Destination,
+  DestructivePolicy,
   HookPolicy,
   HostPolicy,
   HostPolicyReport,
@@ -27,6 +29,9 @@ export const DEFAULT_HOST_POLICY: Readonly<HostPolicy> = {
   database_dumps: true,
   vms: true,
   ssh_deploy: true,
+  destinations: null,
+  sources: null,
+  destructive: 'allow',
 }
 
 /** Whether the host allows less than the defaults in any way. */
@@ -37,7 +42,11 @@ export function isRestrictedPolicy(policy: HostPolicy): boolean {
     policy.restore !== DEFAULT_HOST_POLICY.restore ||
     policy.database_dumps !== DEFAULT_HOST_POLICY.database_dumps ||
     policy.vms !== DEFAULT_HOST_POLICY.vms ||
-    policy.ssh_deploy !== DEFAULT_HOST_POLICY.ssh_deploy
+    policy.ssh_deploy !== DEFAULT_HOST_POLICY.ssh_deploy ||
+    // Absent rather than null: a report from an agent before these keys has no field at all.
+    (policy.destinations ?? null) !== null ||
+    (policy.sources ?? null) !== null ||
+    (policy.destructive ?? DEFAULT_HOST_POLICY.destructive) !== DEFAULT_HOST_POLICY.destructive
   )
 }
 
@@ -78,6 +87,77 @@ export function hooksLabel(hooks: HookPolicy, scripts: readonly string[]): strin
         ? `Only scripts in ${HOOKS_DIR} (none there)`
         : `Only scripts in ${HOOKS_DIR}: ${scripts.join(', ')}`
   }
+}
+
+export const DESTRUCTIVE_POLICY_LABELS: Record<DestructivePolicy, string> = {
+  allow: 'Allowed',
+  approve: 'Only once an admin on the host approves each deletion',
+  off: 'Off',
+}
+
+/** One destination as `user@host:port/path`, with `any` for what it leaves open. */
+export function destinationLabel(destination: Destination): string {
+  const user = destination.user ?? 'any user'
+  const port = destination.port === null ? 'any port' : String(destination.port)
+  const path = destination.path ?? 'any path'
+  const key = destination.host_key ? ' · host key pinned' : ''
+  return `${user} @ ${destination.host} : ${port} · ${path}${key}`
+}
+
+/** Which repository hosts the agent may back up to. */
+export function destinationsLabel(destinations: readonly Destination[] | null | undefined): string {
+  if (!destinations) return 'Any'
+  if (destinations.length === 0) return 'None'
+  return destinations.map(destinationLabel).join('; ')
+}
+
+/** Which folders a schedule may back up. */
+export function sourcesLabel(sources: readonly string[] | null | undefined): string {
+  if (!sources) return 'Any'
+  if (sources.length === 0) return 'None'
+  return sources.join(', ')
+}
+
+/** Path components that stay in the folder they are in. */
+const SAME_FOLDER: ReadonlySet<string> = new Set(['', '.'])
+
+/**
+ * Whether `path` is `folder` or lies inside it, comparing whole components,
+ * as the agent does: `/srv/borg-other` is not inside `/srv/borg`, and a path
+ * with a `..` component is inside nothing.
+ */
+export function isWithin(path: string, folder: string): boolean {
+  const parts = (p: string): string[] => p.split('/').filter((c) => !SAME_FOLDER.has(c))
+  const pathParts = parts(path)
+  if (pathParts.includes('..')) return false
+  if (path.startsWith('/') !== folder.startsWith('/')) return false
+  const folderParts = parts(folder)
+  return folderParts.every((part, index) => pathParts[index] === part)
+}
+
+/**
+ * Why each backup path is refused by a host that backs up only some folders,
+ * one line per path and host; empty when every path is allowed everywhere.
+ */
+export function sourceWarnings(
+  paths: readonly string[],
+  targets: readonly HostHookTarget[],
+): string[] {
+  const warnings: string[] = []
+  for (const target of targets) {
+    const allowed = target.report?.policy.sources
+    if (!allowed) continue
+    for (const path of paths) {
+      const trimmed = path.trim()
+      if (trimmed === '' || allowed.some((folder) => isWithin(trimmed, folder))) continue
+      const limit =
+        allowed.length === 0
+          ? 'backs up no folders'
+          : `backs up only folders inside ${allowed.join(', ')}`
+      warnings.push(`${target.host} ${limit}, so it refuses backups of ${trimmed}.`)
+    }
+  }
+  return warnings
 }
 
 export function onOff(value: boolean): string {

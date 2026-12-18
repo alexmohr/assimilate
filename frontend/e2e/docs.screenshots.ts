@@ -319,9 +319,9 @@ test.describe('signed in', () => {
 
     // build-runner-01's locked-down policy (see start-agent.sh), as its
     // agent reported it.
-    await visit(page, '/agents/build-runner-01?tab=settings&section=identity')
+    await visit(page, '/agents/build-runner-01?tab=settings&section=policy')
     const hostPolicy = page.getByTestId('host-policy')
-    await expect(hostPolicy).toContainText('Database dumps')
+    await expect(hostPolicy).toContainText('Deleting archives')
     await shotOf(hostPolicy, 'host-policy')
 
     await visit(page, '/dependencies')

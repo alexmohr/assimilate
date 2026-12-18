@@ -98,4 +98,22 @@ describe('FileSourcesEditor and the host policy', () => {
       '"systemctl start postfix" is not a script in /etc/assimilate/hooks.d on mail-01.',
     ])
   })
+
+  it('warns about a backup path outside the folders a host backs up', () => {
+    const wrapper = mount(FileSourcesEditor, {
+      props: {
+        idPrefix: 'test',
+        paths: '/etc\n/root\n',
+        excludes: '',
+        includes: '',
+        fileChangePatterns: '',
+        preCommands: [],
+        postCommands: [],
+        hookTargets: [{ host: 'vps-mail', report: policyReport({}, { sources: ['/etc'] }) }],
+      },
+    })
+    expect(wrapper.findAll('[data-testid="source-outside-policy"]').map((w) => w.text())).toEqual([
+      'vps-mail backs up only folders inside /etc, so it refuses backups of /root.',
+    ])
+  })
 })

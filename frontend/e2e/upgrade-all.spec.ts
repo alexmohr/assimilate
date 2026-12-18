@@ -234,7 +234,9 @@ test("shows a locked-down host's policy on its settings", async ({ page }) => {
   await expect(page.locator('.detail-name')).toHaveText('fixture-agent', { timeout: 10_000 })
   await expect(page.locator('.detail-header .badge', { hasText: 'Locked down' })).toBeVisible()
 
+  // The host policy has a settings section of its own.
   await page.getByRole('tab', { name: 'Settings' }).click()
+  await page.getByRole('button', { name: 'Host policy', exact: true }).click()
   const policy = page.getByTestId('host-policy')
   await expect(policy).toContainText('Set on the host in /etc/assimilate/policy.toml')
   await expect(policy).toContainText('Only scripts in /etc/assimilate/hooks.d: pre-mail-flush.sh')

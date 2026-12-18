@@ -129,7 +129,7 @@ The server's public key is not secret, so anyone can complete the handshake. Unt
 
 ## Host Policy and Signed Updates
 
-Whoever controls the server, its database or an admin account can tell every agent what to back up, which commands to run and where to restore. A [host policy](host-policy.md) limits that from the host side, in a root-owned file the server cannot change: hook commands only from the host's own scripts, or none; restores only to a staging folder, or none; no database dumps or VM snapshots; no updates or deploys from the server.
+Whoever controls the server, its database or an admin account can tell every agent what to back up, which commands to run and where to restore. A [host policy](host-policy.md) limits that from the host side, in a root-owned file the server cannot change: hook commands only from the host's own scripts, or none; restores only to a staging folder, or none; no database dumps or VM snapshots; backups only to the repository hosts and from the folders the host lists, with its own pinned SSH host keys; deletions only once an admin on the host approves them; no updates or deploys from the server. The agent also logs every command from the server to the host's own journal before it runs it.
 
 Agent builds are signed with a release key the server never holds. A host installs a build only when its signature matches the pinned key and it is newer than the build it replaces, so the server can relay updates but cannot forge or downgrade one. An agent can also run as a [non-root user](host-policy.md#non-root-mode) that reads every file and writes only its own folders.
 

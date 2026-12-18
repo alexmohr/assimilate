@@ -16,8 +16,6 @@
 
 use std::path::{Path, PathBuf};
 
-use shared::database::EXCLUDED_WHILE_DUMPING;
-
 /// How many excluded files a warning names before it only counts the rest.
 const NAMED_IN_WARNING: usize = 20;
 
@@ -27,6 +25,8 @@ const NAMED_IN_WARNING: usize = 20;
 /// that cannot be listed are left to borg, which reports them.
 #[cfg(unix)]
 pub async fn find(sources: &[String], skip: &[PathBuf]) -> Vec<PathBuf> {
+    use shared::database::EXCLUDED_WHILE_DUMPING;
+
     let skip: Vec<PathBuf> = skip
         .iter()
         .cloned()
@@ -66,9 +66,9 @@ pub async fn find(sources: &[String], skip: &[PathBuf]) -> Vec<PathBuf> {
 /// Without named pipes no run dumps databases, so nothing is ever read
 /// specially.
 #[cfg(not(unix))]
-pub async fn find(sources: &[String], skip: &[PathBuf]) -> Vec<PathBuf> {
+pub fn find(sources: &[String], skip: &[PathBuf]) -> std::future::Ready<Vec<PathBuf>> {
     let _ = (sources, skip);
-    Vec::new()
+    std::future::ready(Vec::new())
 }
 
 /// Whether `--read-special` reads a file of this type as a regular one.
@@ -163,11 +163,11 @@ enum Piece {
     Byte(u8),
 }
 
-#[cfg(unix)]
+/// `path`'s bytes as borg reads them: on Unix the raw bytes, which are not
+/// necessarily UTF-8.
 fn decoded(path: &Path) -> Vec<Piece> {
-    use std::os::unix::ffi::OsStrExt as _;
     let mut pieces = Vec::new();
-    let mut bytes = path.as_os_str().as_bytes();
+    let mut bytes = path.as_os_str().as_encoded_bytes();
     while !bytes.is_empty() {
         match std::str::from_utf8(bytes) {
             Ok(valid) => {
@@ -184,11 +184,6 @@ fn decoded(path: &Path) -> Vec<Piece> {
         }
     }
     pieces
-}
-
-#[cfg(not(unix))]
-fn decoded(path: &Path) -> Vec<Piece> {
-    vec![Piece::Text(path.to_string_lossy().into_owned())]
 }
 
 /// The warning a run gives for the special files it left out.

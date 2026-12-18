@@ -198,9 +198,9 @@ async fn open_source_file(pid: u32) -> Option<PathBuf> {
 }
 
 #[cfg(not(target_os = "linux"))]
-async fn open_source_file(pid: u32) -> Option<PathBuf> {
+fn open_source_file(pid: u32) -> std::future::Ready<Option<PathBuf>> {
     let _ = pid;
-    None
+    std::future::ready(None)
 }
 
 /// `pid` and every process below it.

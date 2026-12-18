@@ -69,6 +69,15 @@ impl Executor {
         }
     }
 
+    /// Lets a backup step the server's SSH relay failed wait, through
+    /// `link`, for the agent to reconnect before it is tried again.
+    #[must_use]
+    pub fn with_server_link(mut self, link: crate::link::ServerLink) -> Self {
+        self.engine =
+            Arc::new(BackupEngine::new(self.task_registry.clone()).with_server_link(link));
+        self
+    }
+
     pub async fn run(
         self,
         mut cmd_rx: mpsc::Receiver<ExecutorCommand>,

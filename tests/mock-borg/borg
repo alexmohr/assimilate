@@ -14,6 +14,17 @@ fi
 
 SUBCOMMAND="${1:-}"
 
+# Logs in the way borg's ssh does with a forwarded agent: by asking the agent
+# at SSH_AUTH_SOCK for its keys. An agent that cannot be reached or hangs up
+# fails the login the way it fails real ssh.
+if [[ "${MOCK_BORG_LOGIN_VIA_AGENT:-0}" == "1" ]]; then
+  if ! "$(dirname "$0")/ssh-login"; then
+    printf '%s\n' 'Remote: borg@backup-server: Permission denied (publickey,password).' >&2
+    printf '%s\n' 'Connection closed by remote host. Is borg working on the server?' >&2
+    exit 2
+  fi
+fi
+
 if [[ -n "${MOCK_BORG_SLEEP_SUBCOMMAND:-}" && "$SUBCOMMAND" == "$MOCK_BORG_SLEEP_SUBCOMMAND" ]]; then
   sleep "${MOCK_BORG_SLEEP_SECS:-1}"
 fi

@@ -5419,6 +5419,52 @@ exit 0
         )));
     }
 
+    /// The same agent process reconnecting before the server noticed its
+    /// old socket was cut (a reverse proxy restarting) replaces that
+    /// connection, but it is still running its backup and will report it:
+    /// the backup is left running for that report.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_same_process_replacing_its_lingering_connection_keeps_its_backup(pool: PgPool) {
+        let agent = socket_agent(&pool, "proxied-host").await;
+        let (_owner, repo, _schedule) = create_agent_repo_schedule(&pool).await;
+        insert_running_backup(&pool, agent.id, repo.id).await;
+        let state = build_test_state(pool.clone());
+        let (old_tx, _old_rx) = mpsc::channel(1);
+        state
+            .registry
+            .register(agent.id, old_tx, false, None, Some("instance-1".into()))
+            .await;
+        state
+            .registry
+            .record_instance(agent.id, Some("instance-1"))
+            .await;
+        let mut outcomes = state.completion_bus.subscribe();
+
+        let (sink, _sent) = recording_sink();
+        Box::pin(serve_agent(
+            ClientIp::default(),
+            sink,
+            frames(vec![hello_frame("proxied-host", SOCKET_TOKEN)]),
+            state,
+        ))
+        .await;
+
+        assert!(
+            outcomes.try_recv().is_err(),
+            "nothing announces the backup's end"
+        );
+        let started: i64 = sqlx::query_scalar!(
+            "SELECT COUNT(*) AS \"count!\" FROM backup_reports WHERE agent_id = $1 AND status = \
+             'started'",
+            agent.id
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("count started");
+        assert_eq!(started, 1);
+    }
+
     /// The same agent process reconnecting (a network blip) carried on with
     /// its backup, so the backup is left running.
     #[ignore = "requires DATABASE_URL"]
@@ -5653,6 +5699,53 @@ exit 0
             m,
             ServerToAgent::RunBackupNow { run_id: Some(run_id), .. } if run_id == "run-pending"
         )));
+    }
+
+    /// Only the runs a person queued with Run now are handed to a
+    /// reconnecting agent. The ones the scheduler queued for occurrences the
+    /// agent missed are not: one backup each would stack up back to back,
+    /// with no repository lock, ordering or dependency check, where the
+    /// catch-up decides on at most one run.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_reconnecting_agent_is_handed_only_the_runs_a_person_queued(pool: PgPool) {
+        let (agent, repo, schedule) = create_agent_repo_schedule(&pool).await;
+        let now = shared::time::Timestamp::now();
+        for (hours_ago, run_id) in [(3, "run-missed-1"), (2, "run-missed-2")] {
+            crate::db::insert_automatic_backup_pending(
+                &pool,
+                agent.id,
+                repo.id,
+                schedule.id,
+                run_id,
+                now.checked_sub(shared::time::hours(hours_ago)).unwrap(),
+            )
+            .await
+            .expect("insert scheduled run");
+        }
+        crate::db::insert_backup_pending(
+            &pool,
+            agent.id,
+            repo.id,
+            Some(schedule.id),
+            "run-manual",
+            now,
+        )
+        .await
+        .expect("insert manual run");
+        let state = build_test_state(pool);
+
+        let (mut sink, sent) = recording_sink();
+        send_reconnect_catchup(&state, &mut sink, &agent.hostname, agent.id, None).await;
+
+        let messages = sent_messages(&sent);
+        assert!(
+            matches!(
+                messages.as_slice(),
+                [ServerToAgent::RunBackupNow { run_id: Some(run_id), .. }] if run_id == "run-manual"
+            ),
+            "only the manual run may be handed over: {messages:?}"
+        );
     }
 
     /// Catching up an agent that cannot be written to, or whose config cannot

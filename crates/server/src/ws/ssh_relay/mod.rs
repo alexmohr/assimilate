@@ -879,7 +879,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let (listener, path) = fake_agent(&dir);
 
-        let (frames, logs) = crate::test_support::formatted_logs_while(async {
+        let (frames, logs) = crate::test_support::formatted_logs_while(Box::pin(async {
             let (ws, _state) = open(pool, "forged%0Ahost", Some(path)).await;
             tokio::time::timeout(
                 Duration::from_secs(10),
@@ -888,7 +888,7 @@ mod tests {
             )
             .await
             .expect("the relay ends")
-        })
+        }))
         .await;
 
         assert!(frames.iter().any(WsMessage::is_close));
@@ -1181,6 +1181,20 @@ mod tests {
 
         assert!(closes_without_data(&mut ws).await);
         assert!(agent.await.expect("agent"));
+    }
+
+    /// A WebSocket that fails (its TCP connection reset, say) ends the relay
+    /// the same way a closed one does: there is no request to answer.
+    #[tokio::test]
+    async fn a_websocket_read_error_ends_the_relay() {
+        let mut ws_stream =
+            futures_util::stream::iter([Err::<Message, _>("connection reset by peer")]);
+        // Kept open, so the SSH agent has nothing to say.
+        let (mut agent, _agent_side) = tokio::io::duplex(8);
+
+        let request = next_request(&mut ws_stream, &mut RequestBuffer::default(), &mut agent).await;
+
+        assert!(matches!(request, Ok(None)), "{request:?}");
     }
 
     /// The relay's agent, as the registry knows it.

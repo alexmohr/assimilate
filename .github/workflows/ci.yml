@@ -213,12 +213,8 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
-      - name: Setup Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.15"
-      - name: Install dependencies
-        run: pip install -r docs/requirements.txt
+      - name: Set up the docs build
+        uses: ./.github/actions/setup-docs-build
       # Same build as pages.yml (website at the root, a strict mkdocs build
       # under docs/), so a broken page fails the PR rather than the deploy.
       - name: Test website renderer

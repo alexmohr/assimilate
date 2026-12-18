@@ -17,7 +17,7 @@ Assimilate supports three authentication methods:
 | API token | `Authorization: Bearer <token>` | Scripts, CI, REST API clients |
 | Agent token | `Hello` message inside the encrypted agent channel | Agent binary connecting to server |
 
-All three methods resolve to an authenticated identity before any handler runs. Full API tokens and session cookies are interchangeable for API access; monitoring tokens only reach `/metrics` (see [API Tokens](#api-tokens)).
+All three methods resolve to an authenticated identity before any handler runs. Full API tokens and session cookies are interchangeable for API access; restricted tokens reach only what they were given, and monitoring tokens only `/metrics` (see [API Tokens](#api-tokens)).
 
 ## Session Security
 
@@ -44,14 +44,36 @@ API tokens allow programmatic access without a browser session.
 - Each use updates a `last_used` timestamp on the token record.
 - Admins can view and delete all tokens. Regular users can only manage their own.
 
-Every token has one of two scopes, chosen under **Access** when it is created:
+Every token has one of three scopes, chosen when it is created:
 
 | Scope | Can reach | Who can create it |
 |-------|-----------|-------------------|
 | Full access | Every API endpoint, acting as the user who created the token | Any user |
+| Restricted | Only what the permissions picked for it allow, and never more than its owner may | Any user |
 | Monitoring (read-only) | Only the Prometheus [`/metrics`](metrics.md) endpoint | Admins |
 
-A monitoring token is refused with `401` by every endpoint other than `/metrics`, and `/metrics` refuses full tokens and session cookies, so a scraper's credential cannot read or change anything else. The token list marks monitoring tokens with a **Monitoring** badge.
+A monitoring token is refused with `401` by every endpoint other than `/metrics`, and `/metrics` refuses full tokens, restricted tokens and session cookies, so a scraper's credential cannot read or change anything else. The token list marks monitoring tokens with a **Monitoring** badge.
+
+### Restricted tokens
+
+A restricted token carries its own permissions instead of inheriting all of its owner's. It is given:
+
+- **Repository permissions**: any of **View**, **Backup**, **Schedules**, **Extract** and **Delete archives**, the same five a user is granted on a repository (see [Access Control](access-control.md)).
+- **Role permissions**: any of the permissions a [role](access-control.md) grants, but only those its owner holds. Asking for one the owner lacks is refused with `403`.
+- Optionally, **only some repositories**. The token then reaches those repositories, and the schedules and hosts seen through them, and nothing else.
+
+On every request the token holds only what both it and its owner allow at that moment: a permission the owner loses later is lost by the token too. A role that opens every repository becomes a grant on each repository the token reaches: an admin's token with **View** and **Backup** may view and back up to every repository, or only to those it names, but may not delete them or manage users.
+
+Some role permissions reach past any list of repositories: **Delete Repo** (the admin permission), **View All Repos**, **View All Agents** and **Upgrade Agent**. A token limited to some repositories cannot hold them, and asking for one is refused with `400`.
+
+!!! warning
+    **Delete Repo** makes a token an admin: it reaches every admin endpoint, including user and role management, repository keys, restores and the configuration export. Give it to a token only when the integration really needs to administer the server.
+
+Because several admin endpoints read or change repository content without a per-repository check, a token holding **Delete Repo** must also hold all five repository permissions; asking for it without them is refused with `400`. Likewise **View All Repos** opens every repository to a token only together with **View**. A token that reads every repository this way also sees every agent, every repository's quota settings and the hosts' wake-on-LAN addresses. Any other token sees no quota settings and no wake-on-LAN addresses, and only the agents its repositories and its own agent permissions reach.
+
+A restricted token cannot manage its owner's account: it cannot create, list or delete API tokens, change the password, set up or turn off two-factor authentication, or list and revoke sessions. Each of those answers `403`, so a leaked restricted token can never mint itself a broader one. The token list marks restricted tokens with a **Restricted** badge and says what each holds.
+
+Every token can be given an expiry, restricted ones included; see [Profile](profile.md#creating-a-token). The [audit log](audit-log.md) records the permissions a restricted token was created with.
 
 To authenticate with a token:
 
@@ -308,15 +330,22 @@ Agents are not affected: borg on a backup machine runs with the agent's environm
 
 ## Response Security Headers
 
-Every HTTP response from the server carries a standard set of hardening headers, applied by a single middleware layer ahead of all routes:
+Every HTTP response from the server carries a standard set of hardening headers: the API, the web UI's page and every one of its static files, a deep link into the web UI, the API explorer at `/api/docs` and this documentation at `/docs`. A single middleware layer applies them once every route and the web UI's fallback are in place, so nothing the server answers is left out, not even a `404`.
 
 | Header | Value | Purpose |
 |--------|-------|---------|
-| `Content-Security-Policy` | `default-src 'self'; ...; connect-src 'self'; ...` | Restricts script/style/image/font/connect sources to the app's own origin. No directive names another host, and scripts must be files from this origin: inline script is never allowed. Styles also allow inline `style` attributes. The API explorer (`/api/docs`) gets the same policy: its viewer is self-hosted and bundled into the web UI build, so it loads nothing from a CDN and works air-gapped. `connect-src` is same-origin only — it does not allow WebSocket connections to arbitrary hosts. |
+| `Content-Security-Policy` | `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'` | Restricts script/style/image/font/connect sources to the app's own origin. See [the policy in detail](#the-content-security-policy-in-detail) below. |
 | `X-Content-Type-Options` | `nosniff` | Stops browsers from MIME-sniffing responses (e.g. archive/file content served via export) into an executable type. |
 | `Referrer-Policy` | `no-referrer` | Prevents the app's URL/path from leaking to webhook or other external targets via the `Referer` header. |
 | `Permissions-Policy` | `geolocation=(), camera=(), microphone=()` | Disables browser features the app never uses. |
 | `Strict-Transport-Security` | `max-age=63072000; includeSubDomains` | Sent only when `ASSIMILATE_SECURE_COOKIES` is enabled (the default), since that setting already signals a TLS deployment. See [Configuration](configuration.md). |
+
+### The Content-Security-Policy in detail
+
+- No directive names another host, and scripts must be files from this origin: inline script is never allowed. Styles also allow inline `style` attributes.
+- Images may also be `data:` and `blob:` URLs. Only the page's own scripts can make a `blob:` URL, which the image diff uses to show a file from an archive.
+- The web UI, the API explorer (`/api/docs`) and the documentation (`/docs`) all get the same policy and load nothing from another host, so they work air-gapped. The API explorer's viewer is bundled into the web UI build, and the documentation uses the system fonts rather than Google Fonts and serves its diagram renderer itself.
+- `connect-src` is same-origin only: it does not allow WebSocket connections to arbitrary hosts.
 
 ## Outbound Notification Requests
 

@@ -118,8 +118,9 @@ echo "==> Setting timezone to Europe/Berlin, configuring session idle timeout, b
 api PUT /api/system/settings '{"timezone":"Europe/Berlin","retention_days":7,"report_retention_days":365,"failed_report_retention_days":365,"system_event_retention_days":90,"notification_delivery_retention_days":30,"archive_index_retention_days":90,"borg_query_timeout_secs":600,"session_idle_timeout_minutes":480,"public_url":"http://localhost:8080"}'
 
 # No API token is seeded: the profile's empty token list is itself a
-# documented state (e2e/settings.spec.ts), and e2e/metrics.spec.ts creates the
-# monitoring token it scrapes with.
+# documented state (e2e/settings.spec.ts), e2e/metrics.spec.ts creates the
+# monitoring token it scrapes with, and e2e/restricted-token.spec.ts the
+# restricted token, limited to server-daily, that it checks the scopes of.
 echo "==> Enabling the Prometheus /metrics endpoint (192.0.2.0/24 may scrape without a token)..."
 api PUT /api/system/metrics '{"enabled":true,"allowed_networks":["192.0.2.0/24"]}' > /dev/null
 
@@ -714,7 +715,13 @@ api POST "/api/schedules" "{
 # the schedule reads "Queued" with its Overview tab naming the host it waits
 # for (docs/scheduling.md#manual-trigger). Its own schedule, on a
 # yearly cron, so it neither fires during a tour nor changes the latest report
-# 'Offline agent due soon' is judged by.
+# 'Offline agent due soon' is judged by. Marked as not automatic: only a run a
+# person queued is held for the reconnect, never one the scheduler started.
+# Beside it, what the scheduler leaves when it finds the host offline: an
+# occurrence it settled as failed there and then, with the reason, rather than
+# queuing it for the reconnect (docs/scheduling.md#hosts-that-are-not-always-online). Eight days
+# back and acknowledged, outside the dashboard's 7-day window and its open
+# failures, so no other screen's counts move.
 QUEUED_RUN_SCHEDULE_ID=$(api POST "/api/schedules" "{
     \"name\": \"Queued run demo\",
     \"agent_ids\": [$OFFLINE_DUE_ID],
@@ -733,13 +740,28 @@ if [ -z "$QUEUED_RUN_SCHEDULE_ID" ] || [ "$QUEUED_RUN_SCHEDULE_ID" = null ]; the
 fi
 PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -v ON_ERROR_STOP=1 <<SQL > /dev/null
 INSERT INTO backup_reports
-    (agent_id, repo_id, schedule_id, started_at, finished_at, status, run_id)
+    (agent_id, repo_id, schedule_id, started_at, finished_at, status, run_id,
+     automatic)
 VALUES (
     $OFFLINE_DUE_ID, $REPO_DAILY_ID, $QUEUED_RUN_SCHEDULE_ID,
     NOW() - interval '20 minutes',
     NOW() - interval '20 minutes',
     'pending',
-    'queued-run-demo'
+    'queued-run-demo',
+    false
+);
+INSERT INTO backup_reports
+    (agent_id, repo_id, schedule_id, started_at, finished_at, status,
+     error_message, acknowledged, run_id, automatic)
+VALUES (
+    $OFFLINE_DUE_ID, $REPO_DAILY_ID, $QUEUED_RUN_SCHEDULE_ID,
+    NOW() - interval '8 days',
+    NOW() - interval '8 days',
+    'failed',
+    'not run: agent ''offline-due-01'' was not connected when the run was due',
+    true,
+    'queued-run-demo-missed',
+    true
 );
 SQL
 
@@ -1876,6 +1898,38 @@ if [ -z "$MEDIA_UNEXPLAINED_REPORT_ID" ]; then
     exit 1
 fi
 api POST "/api/stats/activity/$MEDIA_UNEXPLAINED_REPORT_ID/acknowledge" > /dev/null
+
+echo "==> Seeding a run whose prune lost the SSH relay on media-store-01..."
+# The server (or a reverse proxy in front of it) restarted while borg prune
+# logged in, after borg create had written the archive: the agent retried
+# prune, the relay stayed gone, and the run ended with a warning naming the
+# relay rather than ssh's "Permission denied (publickey)" (see
+# docs/ssh-agent-forwarding.md#when-the-connection-drops-during-a-backup).
+# Older than the unexplained-warning run above, so the schedule's latest runs
+# stay as they were, and acknowledged like it; archive_name stays NULL for
+# the same reason.
+MEDIA_RELAY_REPORT_ID=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc "
+WITH inserted AS (
+INSERT INTO backup_reports
+    (agent_id, repo_id, schedule_id, started_at, finished_at, status,
+     original_size, compressed_size, deduplicated_size, files_processed,
+     duration_secs, error_message, warnings)
+SELECT $MEDIA_ID, $REPO_WEEKLY_ID, s.id,
+       NOW() - interval '9 days' - interval '14 minutes',
+       NOW() - interval '9 days',
+       'warning',
+       21474836480, 15032385536, 1073741824, 18402, 840,
+       'borg prune could not log in to the repository host: the agent''s connection to the server dropped, taking the SSH relay that lends it the login key with it (tried 4 time(s)). The archive was written; old archives were not pruned and the repository was not compacted; the next run does it.',
+       ARRAY['borg prune could not log in to the repository host: the agent''s connection to the server dropped, taking the SSH relay that lends it the login key with it (tried 4 time(s)). The archive was written; old archives were not pruned and the repository was not compacted; the next run does it.']
+FROM (SELECT id FROM schedules WHERE repo_id = $REPO_WEEKLY_ID ORDER BY id LIMIT 1) s
+RETURNING id
+)
+SELECT id FROM inserted")
+if [ -z "$MEDIA_RELAY_REPORT_ID" ]; then
+    echo "expected to seed a media-store-01 relay-loss warning report, inserted none" >&2
+    exit 1
+fi
+api POST "/api/stats/activity/$MEDIA_RELAY_REPORT_ID/acknowledge" > /dev/null
 
 echo "==> Seeding a failed pre-backup hook command on media-store-01..."
 # Demonstrates the failure detail view's command-output block (see

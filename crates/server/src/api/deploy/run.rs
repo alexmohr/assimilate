@@ -43,7 +43,7 @@ pub(super) struct DeployRun {
     pub(super) ssh_port: u16,
     pub(super) ssh_password: Option<String>,
     pub(super) binary_dir: PathBuf,
-    pub(super) server_url: String,
+    pub(super) server_url: ssh::ServerUrl,
     pub(super) token: String,
     pub(super) server_key: String,
     pub(super) available_version: Option<String>,

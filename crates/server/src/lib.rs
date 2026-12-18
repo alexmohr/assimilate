@@ -74,6 +74,9 @@ pub mod scheduler;
 pub mod secret_rotation;
 /// Typed accessors for runtime-tunable `system_settings` values.
 pub mod settings;
+/// The frontend build and the documentation, served beside the API under the
+/// same security headers.
+pub mod site;
 /// SSH key management, host key scanning, and key deployment.
 pub mod ssh;
 /// Test-only helpers shared across this crate's unit test modules.

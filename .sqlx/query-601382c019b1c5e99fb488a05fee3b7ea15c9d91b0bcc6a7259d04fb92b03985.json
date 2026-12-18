@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "DELETE FROM api_tokens WHERE id = $1\n           RETURNING id, user_id, name, scope AS \"scope: ApiTokenScope\", created_at, last_used_at,\n           expires_at",
+  "query": "INSERT INTO api_tokens\n           (user_id, name, token_hash, scope, expires_at, role_permissions, repo_permissions,\n            repo_ids)\n           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)\n           RETURNING id, user_id, name, scope AS \"scope: ApiTokenScope\", created_at, last_used_at,\n           expires_at, role_permissions, repo_permissions, repo_ids",
   "describe": {
     "columns": [
       {
@@ -79,11 +79,51 @@
             "name": "expires_at"
           }
         }
+      },
+      {
+        "ordinal": 7,
+        "name": "role_permissions",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "api_tokens",
+            "name": "role_permissions"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "repo_permissions",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "api_tokens",
+            "name": "repo_permissions"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "repo_ids",
+        "type_info": "Int8Array",
+        "origin": {
+          "Table": {
+            "table": "api_tokens",
+            "name": "repo_ids"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
-        "Int8"
+        "Int8",
+        "Text",
+        "Text",
+        "Text",
+        "Timestamptz",
+        "TextArray",
+        "TextArray",
+        "Int8Array"
       ]
     },
     "nullable": [
@@ -93,8 +133,11 @@
       false,
       false,
       true,
+      true,
+      true,
+      true,
       true
     ]
   },
-  "hash": "8acd2c34c5d5ff18f0fb39c3bb9c3b8ed516674b6d8dd92cb6d34d6f4cd6ab76"
+  "hash": "601382c019b1c5e99fb488a05fee3b7ea15c9d91b0bcc6a7259d04fb92b03985"
 }

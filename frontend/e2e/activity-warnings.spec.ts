@@ -198,6 +198,43 @@ test('expands warning report row and shows warning messages', async ({ page }: {
   await expect(page.locator('.error-pre')).toHaveCount(0)
 })
 
+test('a run whose prune lost the SSH relay reads as a warning that names the relay', async ({
+  page,
+}: {
+  page: Page
+}) => {
+  // The server restarted as borg prune logged in, after borg create had
+  // written the archive: the run warns instead of failing, and says why in
+  // terms of the relay rather than ssh's "Permission denied (publickey)".
+  const relayLost =
+    "borg prune could not log in to the repository host: the agent's connection to the server " +
+    'dropped, taking the SSH relay that lends it the login key with it (tried 4 time(s)). The ' +
+    'archive was written; old archives were not pruned; the next run does it.'
+  await loginAsAdmin(page)
+  await stubActivityLog(page, {
+    activity: () => [makeActivityRow()],
+    reports: () => ({
+      reports: [{ ...makeWarningReport(), error_message: relayLost, warnings: [relayLost] }],
+      total: 1,
+    }),
+  })
+
+  await page.goto('/activity')
+
+  const warningRow = warningRows(page)
+  await expect(warningRow.first()).toBeVisible({ timeout: 10_000 })
+  await expect(failedRows(page)).toHaveCount(0)
+
+  await openRow(warningRow.first())
+
+  const warningText = page.locator('.warning-pre')
+  await expect(warningText).toBeVisible({ timeout: 10_000 })
+  await expect(warningText).toContainText('SSH relay')
+  await expect(warningText).toContainText('The archive was written')
+  await expect(warningText).not.toContainText('Permission denied')
+  await expect(page.locator('.error-pre')).toHaveCount(0)
+})
+
 test('expands failed report row and shows the hook command stdout and stderr', async ({
   page,
 }: {

@@ -14,6 +14,21 @@ use super::registry::AgentRegistry;
 /// this poll is only a way to notice early that the agent has gone away.
 const CONNECTIVITY_POLL_INTERVAL: Duration = Duration::from_secs(30);
 
+/// How long a wait goes on for an agent process that lost its connection to
+/// come back. A server or reverse-proxy restart cuts every agent's socket at
+/// once; the agent reconnects within seconds and its backup, still running,
+/// reports once it is back, so giving up on the first missed poll would close
+/// a run that is about to report.
+const RECONNECT_GRACE: Duration = Duration::from_mins(5);
+
+/// How often a wait checks on the agent, and how long it waits for one that
+/// went away.
+#[derive(Debug, Clone, Copy)]
+struct WaitTiming {
+    poll_interval: Duration,
+    reconnect_grace: Duration,
+}
+
 /// The result of a triggered operation reported by the agent.
 #[derive(Debug, Clone)]
 pub struct OperationOutcome {
@@ -110,23 +125,63 @@ pub enum CompletionOutcome {
 /// There is deliberately no fixed timeout: a legitimate backup of a large
 /// repository can run for many hours, and bailing out early would let the next
 /// target in a sequential schedule start while the prior one is still running.
-/// Instead, the wait is bounded only by the agent's connection: if the agent
-/// disconnects, it can no longer report completion, so that's treated as the
-/// terminal outcome.
+/// Instead, the wait is bounded only by the agent's connection: once the agent
+/// is gone it can no longer report completion, so that is the terminal
+/// outcome. An agent that names its process (its Hello's instance id) gets
+/// [`RECONNECT_GRACE`] to come back as that same process, whose report then
+/// still ends the wait; one that comes back as another process lost the
+/// operation with the old one.
 pub async fn wait_for_completion(
     registry: &AgentRegistry,
     rx: broadcast::Receiver<OperationOutcome>,
     awaited: AwaitedOperation,
 ) -> CompletionOutcome {
-    wait_for_completion_with_poll_interval(registry, rx, awaited, CONNECTIVITY_POLL_INTERVAL).await
+    wait_for_completion_with_timing(
+        registry,
+        rx,
+        awaited,
+        WaitTiming {
+            poll_interval: CONNECTIVITY_POLL_INTERVAL,
+            reconnect_grace: RECONNECT_GRACE,
+        },
+    )
+    .await
 }
 
-async fn wait_for_completion_with_poll_interval(
+/// Where the agent running an awaited operation stands at one poll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AgentPresence {
+    /// Connected as the process it ran the operation in, or as a process
+    /// the server cannot tell apart from it.
+    Running,
+    /// Not connected, but it may come back as the same process.
+    Away,
+    /// Gone for good: not connected without a process to come back as, or
+    /// connected as another process.
+    Gone,
+}
+
+async fn agent_presence(
+    registry: &AgentRegistry,
+    agent_id: i64,
+    instance: Option<&str>,
+) -> AgentPresence {
+    match (registry.instance_id(agent_id).await, instance) {
+        (Some(_), None) => AgentPresence::Running,
+        (Some(now), Some(instance)) if now.as_deref() == Some(instance) => AgentPresence::Running,
+        (Some(_), Some(_)) | (None, None) => AgentPresence::Gone,
+        (None, Some(_)) => AgentPresence::Away,
+    }
+}
+
+async fn wait_for_completion_with_timing(
     registry: &AgentRegistry,
     mut rx: broadcast::Receiver<OperationOutcome>,
     awaited: AwaitedOperation,
-    poll_interval: Duration,
+    timing: WaitTiming,
 ) -> CompletionOutcome {
+    let instance = registry.instance_id(awaited.agent_id).await.flatten();
+    let mut away_since: Option<tokio::time::Instant> = None;
     loop {
         tokio::select! {
             outcome = rx.recv() => {
@@ -144,9 +199,16 @@ async fn wait_for_completion_with_poll_interval(
                     }
                 }
             }
-            () = tokio::time::sleep(poll_interval) => {
-                if !registry.is_connected(awaited.agent_id).await {
-                    return CompletionOutcome::AgentDisconnected;
+            () = tokio::time::sleep(timing.poll_interval) => {
+                match agent_presence(registry, awaited.agent_id, instance.as_deref()).await {
+                    AgentPresence::Running => away_since = None,
+                    AgentPresence::Gone => return CompletionOutcome::AgentDisconnected,
+                    AgentPresence::Away => {
+                        let since = *away_since.get_or_insert_with(tokio::time::Instant::now);
+                        if since.elapsed() >= timing.reconnect_grace {
+                            return CompletionOutcome::AgentDisconnected;
+                        }
+                    }
                 }
             }
         }
@@ -226,8 +288,119 @@ mod tests {
         assert_eq!(outcome, CompletionOutcome::Success);
     }
 
+    /// Polls every 10ms, so disconnect-driven tests resolve quickly, and
+    /// gives a reconnecting agent 200ms.
+    const FAST: WaitTiming = WaitTiming {
+        poll_interval: Duration::from_millis(10),
+        reconnect_grace: Duration::from_millis(200),
+    };
+
+    /// A waiter for agent `1`/repo `1` with agent `1` connected as the
+    /// process `instance`, already running.
+    async fn waiter_for_instance(
+        instance: &str,
+    ) -> (
+        CompletionBus,
+        AgentRegistry,
+        tokio::task::JoinHandle<CompletionOutcome>,
+    ) {
+        let bus = CompletionBus::new();
+        let registry = AgentRegistry::new();
+        let (tx, _) = tokio::sync::mpsc::channel(1);
+        registry
+            .register(1, tx, false, None, Some(instance.to_owned()))
+            .await;
+        let rx = bus.subscribe();
+        let wait = tokio::spawn({
+            let registry = registry.clone();
+            async move { wait_for_completion_with_timing(&registry, rx, BACKUP, FAST).await }
+        });
+        // Lets the wait see the agent's process before a test takes it away.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        (bus, registry, wait)
+    }
+
+    /// A server or proxy restart cuts the agent's socket mid-backup; the
+    /// same agent process reconnects and reports. That report ends the wait,
+    /// rather than the run having been given up on the first missed poll.
+    #[tokio::test]
+    async fn a_report_after_the_same_agent_reconnects_ends_the_wait() {
+        let (bus, registry, wait) = waiter_for_instance("process-a").await;
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        registry.unregister(1).await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(
+            !wait.is_finished(),
+            "the wait gives the agent time to come back"
+        );
+        let (tx, _) = tokio::sync::mpsc::channel(1);
+        registry
+            .register(1, tx, false, None, Some("process-a".to_owned()))
+            .await;
+        // Past the grace: back in time, the agent is waited on again.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!wait.is_finished());
+        bus.publish(finished(1, 1, ScheduleType::Backup, true));
+
+        let outcome = tokio::time::timeout(Duration::from_secs(1), wait)
+            .await
+            .expect("the report ends the wait")
+            .unwrap();
+        assert_eq!(outcome, CompletionOutcome::Success);
+    }
+
+    /// A report the agent sends while it is still away (queued, then
+    /// delivered on its next connection) is not lost either.
+    #[tokio::test]
+    async fn a_report_published_while_the_agent_is_away_ends_the_wait() {
+        let (bus, registry, wait) = waiter_for_instance("process-a").await;
+
+        registry.unregister(1).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        bus.publish(finished(1, 1, ScheduleType::Backup, false));
+
+        let outcome = tokio::time::timeout(Duration::from_secs(1), wait)
+            .await
+            .expect("the report ends the wait")
+            .unwrap();
+        assert_eq!(outcome, CompletionOutcome::Failed);
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_does_not_come_back_in_time_is_given_up_on() {
+        let (_bus, registry, wait) = waiter_for_instance("process-a").await;
+
+        registry.unregister(1).await;
+
+        let outcome = tokio::time::timeout(Duration::from_secs(2), wait)
+            .await
+            .expect("the wait ends once the grace is over")
+            .unwrap();
+        assert_eq!(outcome, CompletionOutcome::AgentDisconnected);
+    }
+
+    /// Back as another process, the agent lost the operation with the old
+    /// one: nothing will report it.
+    #[tokio::test]
+    async fn an_agent_that_comes_back_as_another_process_is_given_up_on() {
+        let (_bus, registry, wait) = waiter_for_instance("process-a").await;
+
+        registry.unregister(1).await;
+        let (tx, _) = tokio::sync::mpsc::channel(1);
+        registry
+            .register(1, tx, false, None, Some("process-b".to_owned()))
+            .await;
+
+        let outcome = tokio::time::timeout(Duration::from_millis(150), wait)
+            .await
+            .expect("the wait ends at the next poll, without waiting out the grace")
+            .unwrap();
+        assert_eq!(outcome, CompletionOutcome::AgentDisconnected);
+    }
+
     /// Sets up a `CompletionBus`/`AgentRegistry` pair with agent `1` connected
-    /// and a `wait_for_completion_with_poll_interval` waiter (10ms poll, so
+    /// and a `wait_for_completion_with_timing` waiter (10ms poll, so
     /// disconnect-driven tests resolve quickly) already running against
     /// agent `1`/repo `1`. Shared by every test below that needs a waiter in
     /// the background to then race some event against.
@@ -244,15 +417,7 @@ mod tests {
         let rx = bus.subscribe();
         let wait = tokio::spawn({
             let registry = registry.clone();
-            async move {
-                wait_for_completion_with_poll_interval(
-                    &registry,
-                    rx,
-                    BACKUP,
-                    Duration::from_millis(10),
-                )
-                .await
-            }
+            async move { wait_for_completion_with_timing(&registry, rx, BACKUP, FAST).await }
         });
         (bus, registry, wait)
     }

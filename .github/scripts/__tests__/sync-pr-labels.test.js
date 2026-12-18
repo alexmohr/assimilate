@@ -17,6 +17,11 @@ const {
   approvalIsCurrent,
   claudeVerdictCoversHead,
   approvalCoversThisHead,
+  approvalCoversMergeHead,
+  classifyPrAuthorTrust,
+  hasGenuineApproval,
+  PR_AUTHOR_TRUST,
+  writerApprovalOf,
   LISTED_FILES_CAP,
   parseAutoMergeEnabled,
   resolveAutoMerge,
@@ -773,4 +778,212 @@ test("an_unsubmitted_review_cannot_stand_in_for_a_submitted_one", async () => {
     { user: { login: "github-actions[bot]" }, state: "PENDING", commit_id: "head" },
   ]);
   assert.equal(await claudeVerdictCoversHead(onlyPending, "o", "r", 7, "head"), false);
+});
+
+// #733: the automated reviewer reads the PR's own content, so on a PR from a
+// fork or a non-collaborator its `claude-approved` label can be the product of
+// a prompt injection in that content. The label must not approve such a PR;
+// only a native approval from a person with write access may.
+
+function prFrom({ association, headRepoId = 1, baseRepoId = 1, headSha = "head" }) {
+  return {
+    author_association: association,
+    head: { sha: headSha, repo: headRepoId === null ? null : { id: headRepoId } },
+    base: { repo: { id: baseRepoId } },
+  };
+}
+
+test("only_a_collaborators_own_branch_accepts_the_automated_verdict", () => {
+  for (const association of ["OWNER", "MEMBER", "COLLABORATOR"]) {
+    assert.equal(
+      classifyPrAuthorTrust(prFrom({ association })),
+      PR_AUTHOR_TRUST.COLLABORATOR_BRANCH,
+      `${association} on a same-repo branch`,
+    );
+  }
+  // A collaborator's fork, every outside association, and the shapes a
+  // missing or deleted head takes.
+  const external = [
+    prFrom({ association: "OWNER", headRepoId: 2 }),
+    prFrom({ association: "COLLABORATOR", headRepoId: null }),
+    prFrom({ association: "CONTRIBUTOR" }),
+    prFrom({ association: "FIRST_TIME_CONTRIBUTOR" }),
+    prFrom({ association: "FIRST_TIMER" }),
+    prFrom({ association: "NONE" }),
+    prFrom({ association: "owner" }),
+    prFrom({ association: undefined }),
+    { author_association: "OWNER" },
+  ];
+  for (const pr of external) {
+    assert.equal(classifyPrAuthorTrust(pr), PR_AUTHOR_TRUST.EXTERNAL, JSON.stringify(pr));
+  }
+  assert.equal(PR_AUTHOR_TRUST.COLLABORATOR_BRANCH.acceptsAutomatedVerdict, true);
+  assert.equal(PR_AUTHOR_TRUST.EXTERNAL.acceptsAutomatedVerdict, false);
+});
+
+// A fake for the approval path: reviews, label events and each user's
+// permission, with the permission lookups recorded.
+function fakeApprovalGithub({ reviews = [], events = [], permissions = {} }) {
+  const lookedUp = [];
+  const listReviews = {};
+  const listEvents = {};
+  const github = {
+    paginate: async (endpoint) => (endpoint === listReviews ? reviews : events),
+    rest: {
+      pulls: { listReviews },
+      issues: { listEvents },
+      repos: {
+        getCollaboratorPermissionLevel: async ({ username }) => {
+          lookedUp.push(username);
+          if (!(username in permissions)) {
+            throw Object.assign(new Error("Not Found"), { status: 404 });
+          }
+          return { data: { permission: permissions[username] } };
+        },
+      },
+    },
+  };
+  return { github, lookedUp };
+}
+
+const botLabelled = [
+  { event: "labeled", label: { name: "claude-approved" }, actor: { login: "github-actions[bot]" } },
+];
+
+function approval(login, commit = "head", type = "User") {
+  return { user: { login, type }, state: "APPROVED", commit_id: commit, submitted_at: "2026-01-02" };
+}
+
+function quietCore() {
+  const messages = [];
+  return { core: { info: (m) => messages.push(m) }, messages };
+}
+
+test("the_bots_label_approves_a_collaborators_branch", async () => {
+  const { github } = fakeApprovalGithub({ events: botLabelled });
+  const { core } = quietCore();
+  const pr = prFrom({ association: "OWNER" });
+  assert.equal(await hasGenuineApproval(github, core, "o", "r", 7, pr, null, ["claude-approved"]), true);
+  assert.equal(await hasGenuineApproval(github, core, "o", "r", 7, pr, "APPROVED", []), true);
+  assert.equal(await hasGenuineApproval(github, core, "o", "r", 7, pr, null, []), false);
+});
+
+test("the_bots_label_never_approves_a_fork_or_non_collaborator_pr", async () => {
+  // The exact scenario of #733: the label is on the PR and was applied by
+  // github-actions[bot], so claudeApprovedIsGenuine would accept it.
+  const { github } = fakeApprovalGithub({ events: botLabelled });
+  for (const pr of [prFrom({ association: "OWNER", headRepoId: 2 }), prFrom({ association: "NONE" })]) {
+    const { core, messages } = quietCore();
+    assert.equal(
+      await hasGenuineApproval(github, core, "o", "r", 7, pr, null, ["claude-approved"]),
+      false,
+      JSON.stringify(pr),
+    );
+    assert.match(messages.join("\n"), /ignored on a fork or non-collaborator PR/);
+  }
+});
+
+test("a_native_decision_alone_does_not_approve_an_external_pr", async () => {
+  // GitHub's reviewDecision does not say who approved. On an external PR the
+  // approver's write access is checked directly.
+  const { github } = fakeApprovalGithub({
+    reviews: [approval("drive-by")],
+    permissions: { "drive-by": "read" },
+  });
+  const { core } = quietCore();
+  const pr = prFrom({ association: "CONTRIBUTOR" });
+  assert.equal(await hasGenuineApproval(github, core, "o", "r", 7, pr, "APPROVED", []), false);
+});
+
+test("a_writers_approval_approves_an_external_pr", async () => {
+  const { github } = fakeApprovalGithub({
+    reviews: [approval("maintainer", "older")],
+    permissions: { maintainer: "admin" },
+  });
+  const { core } = quietCore();
+  const pr = prFrom({ association: "NONE", headRepoId: 2 });
+  assert.equal(await hasGenuineApproval(github, core, "o", "r", 7, pr, "APPROVED", []), true);
+});
+
+test("a_writer_approval_needs_write_access_and_a_person", async () => {
+  const cases = [
+    { permission: "admin", expected: true },
+    { permission: "maintain", expected: true },
+    { permission: "write", expected: true },
+    { permission: "triage", expected: false },
+    { permission: "read", expected: false },
+    { permission: "none", expected: false },
+    { permission: undefined, expected: false },
+  ];
+  for (const { permission, expected } of cases) {
+    const permissions = permission === undefined ? {} : { alice: permission };
+    const { github } = fakeApprovalGithub({ reviews: [approval("alice")], permissions });
+    assert.equal(await writerApprovalOf(github, "o", "r", 7), expected, `permission ${permission}`);
+  }
+
+  // A bot is never "a human with write access", whatever its permission.
+  const { github, lookedUp } = fakeApprovalGithub({
+    reviews: [approval("some-app[bot]", "head", "Bot")],
+    permissions: { "some-app[bot]": "write" },
+  });
+  assert.equal(await writerApprovalOf(github, "o", "r", 7), false);
+  assert.deepEqual(lookedUp, [], "a bot's permission is not even looked up");
+});
+
+test("a_writer_approval_is_the_reviewers_latest_verdict", async () => {
+  const { github } = fakeApprovalGithub({
+    reviews: [
+      approval("alice"),
+      { user: { login: "alice", type: "User" }, state: "CHANGES_REQUESTED", commit_id: "head", submitted_at: "2026-01-03" },
+    ],
+    permissions: { alice: "write" },
+  });
+  assert.equal(await writerApprovalOf(github, "o", "r", 7), false);
+});
+
+test("a_writer_approval_for_auto_merge_must_be_of_the_head", async () => {
+  const { github } = fakeApprovalGithub({
+    reviews: [approval("alice", "older")],
+    permissions: { alice: "write" },
+  });
+  assert.equal(await writerApprovalOf(github, "o", "r", 7), true, "it stands for the status");
+  assert.equal(await writerApprovalOf(github, "o", "r", 7, "head"), false, "but not for merging the head");
+});
+
+test("auto_merge_on_an_external_pr_needs_a_writers_approval_of_the_head", async () => {
+  const pr = prFrom({ association: "NONE", headRepoId: 2, headSha: "head" });
+
+  // The bot posted a review of this head and labelled it - which is exactly
+  // what approvalCoversThisHead accepts on a collaborator branch.
+  const botOnly = fakeApprovalGithub({
+    reviews: [{ user: { login: "github-actions[bot]", type: "Bot" }, state: "COMMENTED", commit_id: "head", submitted_at: "2026-01-02" }],
+    events: botLabelled,
+  });
+  assert.equal(await approvalCoversMergeHead(botOnly.github, "o", "r", 7, pr, null), false);
+
+  const writer = fakeApprovalGithub({ reviews: [approval("alice")], permissions: { alice: "write" } });
+  assert.equal(await approvalCoversMergeHead(writer.github, "o", "r", 7, pr, "APPROVED"), true);
+
+  const stale = fakeApprovalGithub({ reviews: [approval("alice", "older")], permissions: { alice: "write" } });
+  assert.equal(await approvalCoversMergeHead(stale.github, "o", "r", 7, pr, "APPROVED"), false);
+});
+
+test("auto_merge_on_a_collaborator_branch_keeps_the_existing_head_check", async () => {
+  const pr = prFrom({ association: "OWNER", headSha: "head" });
+  const bot = fakeApprovalGithub({
+    reviews: [{ user: { login: "github-actions[bot]", type: "Bot" }, state: "COMMENTED", commit_id: "head", submitted_at: "2026-01-02" }],
+  });
+  assert.equal(await approvalCoversMergeHead(bot.github, "o", "r", 7, pr, null), true);
+  const native = fakeApprovalGithub({ reviews: [approval("someone")] });
+  assert.equal(await approvalCoversMergeHead(native.github, "o", "r", 7, pr, "APPROVED"), true);
+});
+
+test("a_hand_applied_label_still_does_not_approve_a_collaborators_branch", async () => {
+  const { github } = fakeApprovalGithub({
+    events: [{ event: "labeled", label: { name: "claude-approved" }, actor: { login: "someone" } }],
+  });
+  const { core, messages } = quietCore();
+  const pr = prFrom({ association: "OWNER" });
+  assert.equal(await hasGenuineApproval(github, core, "o", "r", 7, pr, null, ["claude-approved"]), false);
+  assert.match(messages.join("\n"), /wasn't applied by github-actions\[bot\]/);
 });

@@ -7,6 +7,12 @@ use_directory_urls: true
 docs_dir: docs
 theme:
   name: material
+  # The server serves these pages under a Content-Security-Policy that allows
+  # scripts, styles and fonts from its own origin only (docs/security.md).
+  # The overrides move the theme's inline scripts into files, and the theme
+  # uses the system fonts instead of loading them from Google Fonts.
+  custom_dir: docs-theme
+  font: false
   logo: assets/icon.png
   favicon: assets/icon.png
   palette:
@@ -39,6 +45,15 @@ markdown_extensions:
       permalink: true
 plugins:
   - search
+hooks:
+  # Adds Mermaid.js (pinned in frontend/package.json; run `npm ci` in
+  # frontend/ first) to the site, and fails the build if a page loads anything
+  # from another host. Nothing is downloaded at build time either.
+  - scripts/mkdocs_hooks.py
+# The theme loads Mermaid.js from unpkg.com unless a global `mermaid` already
+# exists; this same-origin copy defines it, so no diagram asks another host.
+extra_javascript:
+  - assets/javascripts/mermaid.min.js
 nav:
   - Home:
       - Overview: index.md

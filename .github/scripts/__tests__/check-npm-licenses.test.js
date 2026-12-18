@@ -6,7 +6,7 @@ const { test } = require("node:test");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { evaluate, parseAllowList, satisfies } = require("../check-npm-licenses.js");
+const { LICENSE_CORRECTIONS, evaluate, loadCorrections, parseAllowList, satisfies } = require("../check-npm-licenses.js");
 
 const ROOT = path.join(__dirname, "..", "..", "..");
 const allowed = new Set(["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "ISC"]);
@@ -126,6 +126,46 @@ test("the project itself and workspace links are not checked as dependencies", (
 test("a lockfile without a packages map fails", () => {
   assert.equal(evaluate({ lockfileVersion: 1, dependencies: {} }, allowed).ok, false);
   assert.equal(evaluate(null, allowed).ok, false);
+});
+
+test("a corrected package with no declared license passes under its corrected license", () => {
+  assert.equal(LICENSE_CORRECTIONS["khroma@2.1.0"], "MIT");
+  const r = evaluate(lock({ "node_modules/a/node_modules/khroma": { version: "2.1.0" } }), allowed);
+  assert.deepEqual(r, { ok: true, errors: [], checked: 1 });
+});
+
+test("a correction covers its exact version only", () => {
+  const r = evaluate(lock({ "node_modules/khroma": { version: "2.1.1" } }), allowed);
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.errors, ["khroma@2.1.1: no license declared"]);
+});
+
+test("a correction never overrides a declared license", () => {
+  const corrections = { "x@1.0.0": "MIT", "y@1.0.0": "MIT" };
+  const r = evaluate(
+    lock({
+      "node_modules/x": { version: "1.0.0", license: "GPL-3.0-only" },
+      "node_modules/y": { version: "1.0.0", license: "SEE LICENSE IN LICENSE.md" },
+    }),
+    allowed,
+    corrections,
+  );
+  assert.equal(r.ok, false);
+  assert.match(r.errors[0], /^x@1\.0\.0: license "GPL-3\.0-only" is not on/);
+  assert.match(r.errors[1], /^y@1\.0\.0: .*not an SPDX/);
+});
+
+test("a corrected license must still be on the allow list", () => {
+  const r = evaluate(lock({ "node_modules/z": { version: "1.0.0" } }), allowed, { "z@1.0.0": "GPL-3.0-only" });
+  assert.deepEqual(r.errors, ['z@1.0.0: license "GPL-3.0-only" is not on deny.toml\'s allow list']);
+});
+
+test("a correction that does not cite the package's license file is rejected", () => {
+  const cited = { license: "MIT", file: "license", evidence: "The MIT License (MIT)" };
+  assert.deepEqual(loadCorrections({ "a@1.0.0": cited }), { "a@1.0.0": "MIT" });
+  assert.throws(() => loadCorrections({ "a@1.0.0": { license: "MIT" } }), /a@1\.0\.0 has no "file"/);
+  assert.throws(() => loadCorrections({ "a@1.0.0": { ...cited, evidence: " " } }), /has no "evidence"/);
+  assert.throws(() => loadCorrections({ "a@1.0.0": "MIT" }), /has no "license"/);
 });
 
 test("the committed lockfiles pass the committed deny.toml policy", () => {

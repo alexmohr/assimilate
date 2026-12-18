@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+"""Asks the SSH agent at SSH_AUTH_SOCK for its keys, the first thing ssh does
+when it logs in with an agent's key. Exits 0 when the agent answers with its
+key list, and 1 when it cannot be reached or hangs up without answering, which
+is when real ssh ends with "Permission denied (publickey)"."""
+
+import os
+import socket
+import struct
+import sys
+
+REQUEST_IDENTITIES = 11
+IDENTITIES_ANSWER = 12
+
+
+def recv_exact(sock, length):
+    data = b""
+    while len(data) < length:
+        chunk = sock.recv(length - len(data))
+        if not chunk:
+            return None
+        data += chunk
+    return data
+
+
+def main():
+    path = os.environ.get("SSH_AUTH_SOCK")
+    if not path:
+        return 1
+    try:
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(30)
+            sock.connect(path)
+            sock.sendall(struct.pack(">IB", 1, REQUEST_IDENTITIES))
+            header = recv_exact(sock, 4)
+            if header is None:
+                return 1
+            (length,) = struct.unpack(">I", header)
+            body = recv_exact(sock, length)
+    except OSError:
+        return 1
+    if not body or body[0] != IDENTITIES_ANSWER:
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

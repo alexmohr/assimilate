@@ -139,7 +139,7 @@ cargo run --manifest-path desktop/Cargo.toml
 target="$(rustc -vV | sed -n 's/^host: //p')"
 cargo build --release --locked -p server -p agent
 (cd frontend && npm ci && npm run build)
-pip install -r docs/requirements.txt && mkdocs build --strict
+pip install -r docs/requirements.txt && mkdocs build --strict  # needs frontend/node_modules
 ```
 
 On Linux, build the libxml2 PostgreSQL links, then stage with it:

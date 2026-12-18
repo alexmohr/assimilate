@@ -186,17 +186,20 @@ pub async fn check_repo_permission(
     repo_id: i64,
     check: impl Fn(&db::RepoPermissionRow) -> bool,
 ) -> Result<(), ApiError> {
-    let effective = db::get_effective_permissions(pool, auth.user_id).await?;
-    if effective.can_delete_repo {
+    let principal = auth.principal();
+    let effective = crate::api::principal::effective_permissions(pool, principal).await?;
+    if crate::api::principal::administers_repos(principal, &effective) {
         return Ok(());
     }
 
-    let perm = db::get_effective_repo_permission(pool, auth.user_id, repo_id).await?;
+    // A restricted token's role permissions that open every repository are
+    // folded into this grant, as far as its own repository permissions go.
+    let perm = crate::api::principal::effective_repo_permission(pool, principal, repo_id).await?;
     if perm.is_some_and(|p| check(&p)) {
         return Ok(());
     }
 
-    if effective.can_view_all_repos {
+    if crate::api::principal::views_all_repos(principal, &effective) {
         let view_only = db::RepoPermissionRow {
             user_id: auth.user_id,
             repo_id,
@@ -254,7 +257,7 @@ pub async fn check_agents_visible(
     auth: &AuthUser,
     agent_ids: impl IntoIterator<Item = i64>,
 ) -> Result<(), ApiError> {
-    let visible = super::read_scope::visible_agents(pool, auth.user_id).await?;
+    let visible = super::read_scope::visible_agents(pool, auth.principal()).await?;
     for agent_id in agent_ids {
         db::get_agent_by_id(pool, agent_id).await?;
         if !visible.allows(agent_id) {

@@ -8,7 +8,13 @@
 //! where OpenSSH reads `SSH_AUTH_SOCK` as a named pipe, a pipe with a random
 //! name that only the agent's own user (and administrators) can open.
 
-use std::{path::PathBuf, sync::OnceLock};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+};
 
 use futures_util::{SinkExt, StreamExt};
 use shared::{
@@ -19,7 +25,7 @@ use shared::{
     ssh::{RelayFrame, drain_frames_to_writer},
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     task::AbortHandle,
 };
 use tokio_tungstenite::tungstenite::Message;
@@ -38,6 +44,31 @@ pub struct SshForwardSocket {
     /// The task accepting connections, stopped with the socket so a finished
     /// operation leaves no endpoint behind.
     accept_task: OnceLock<AbortHandle>,
+    /// The relay connections this socket's clients lost while they still
+    /// needed them.
+    losses: RelayLosses,
+}
+
+/// How many relay connections went away while ssh still needed them: the
+/// relay could not be reached, or closed before ssh was done with it.
+///
+/// ssh then cannot borrow the server's key, so its login fails with
+/// `Permission denied (publickey)`: a count that went up while a borg
+/// command ran tells that failure apart from a key the repository host
+/// really refused.
+#[derive(Debug, Clone, Default)]
+pub struct RelayLosses(Arc<AtomicU64>);
+
+impl RelayLosses {
+    /// How many relay connections were lost so far.
+    #[must_use]
+    pub fn count(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn record(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 impl Drop for SshForwardSocket {
@@ -68,6 +99,7 @@ impl SshForwardSocket {
             socket_path,
             _socket_dir: socket_dir,
             accept_task: OnceLock::new(),
+            losses: RelayLosses::default(),
         })
     }
 
@@ -82,7 +114,14 @@ impl SshForwardSocket {
             socket_path: PathBuf::from(name),
             first_instance: std::sync::Mutex::new(Some(first)),
             accept_task: OnceLock::new(),
+            losses: RelayLosses::default(),
         })
+    }
+
+    /// The relay connections this socket's clients lost, counted as they go.
+    #[must_use]
+    pub fn losses(&self) -> RelayLosses {
+        self.losses.clone()
     }
 }
 
@@ -92,6 +131,7 @@ struct Relay {
     url: String,
     token: String,
     key: ChannelPublicKey,
+    losses: RelayLosses,
 }
 
 pub async fn run_ssh_forward(
@@ -103,6 +143,7 @@ pub async fn run_ssh_forward(
         url: build_relay_url(&server.url, hostname)?,
         token: server.token.clone(),
         key: server.key,
+        losses: socket.losses(),
     };
     let task = listen(socket, relay)?;
     // `create` hands out a fresh socket each time, so this is its only task.
@@ -254,7 +295,26 @@ async fn accept_pipe_loop(
     }
 }
 
+/// How a relayed connection ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RelayEnd {
+    /// ssh hung up first: it had what it needed from the key.
+    Finished,
+    /// The relay went away, or could not be reached, while ssh still
+    /// needed it.
+    Lost,
+}
+
 async fn relay_connection<S>(local_stream: S, relay: Relay)
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    if open_and_relay(local_stream, &relay).await == RelayEnd::Lost {
+        relay.losses.record();
+    }
+}
+
+async fn open_and_relay<S>(local_stream: S, relay: &Relay) -> RelayEnd
 where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
@@ -262,7 +322,7 @@ where
         Ok((ws, _)) => ws,
         Err(e) => {
             error!(error = %e, "ssh forward: failed to connect to relay");
-            return;
+            return RelayEnd::Lost;
         }
     };
 
@@ -277,72 +337,100 @@ where
         Ok(channel) => channel,
         Err(e) => {
             error!(error = %e, "ssh forward: encrypted channel handshake with the relay failed");
-            return;
+            return RelayEnd::Lost;
         }
     };
     relay_over(
         EncryptedSink::<TungsteniteCodec, _>::new(ws_sink, sealer),
         DecryptedStream::<TungsteniteCodec, _>::new(ws_stream, opener),
         local_stream,
-        relay.token,
+        relay.token.clone(),
     )
-    .await;
+    .await
 }
 
 /// Relays between `local_stream` and a relay connection already open and
 /// encrypted, as `ws_sink` and `ws_stream`, after sending `token` as its
 /// first message.
-async fn relay_over<S, W, R, E>(mut ws_sink: W, ws_stream: R, local_stream: S, token: String)
+///
+/// Once ssh hangs up the relay is closed too, so the server ends its side
+/// instead of keeping it open until a restart cuts it. Once the relay goes
+/// away the local side is shut down, so ssh reads the end at once instead
+/// of waiting for a reply that cannot come.
+async fn relay_over<S, W, R, E>(
+    mut ws_sink: W,
+    ws_stream: R,
+    local_stream: S,
+    token: String,
+) -> RelayEnd
 where
     S: AsyncRead + AsyncWrite + Send + 'static,
     W: futures_util::Sink<Message> + Unpin,
     R: futures_util::Stream<Item = Result<Message, E>> + Unpin,
     E: std::fmt::Display,
 {
-    let (mut local_read, local_write) = tokio::io::split(local_stream);
+    let (mut local_read, mut local_write) = tokio::io::split(local_stream);
 
     if ws_sink.send(Message::Text(token.into())).await.is_err() {
         error!("ssh forward: failed to send auth token");
-        return;
+        return RelayEnd::Lost;
     }
+
+    let local_closed = AtomicBool::new(false);
 
     let local_to_ws = async {
         let mut buf = vec![0u8; 4096];
         loop {
-            match local_read.read(&mut buf).await {
+            let n = match local_read.read(&mut buf).await {
                 Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    let Some(data) = buf.get(..n) else {
-                        break;
-                    };
-                    if ws_sink
-                        .send(Message::Binary(data.to_vec().into()))
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
+                Ok(n) => n,
+            };
+            // `read` never reports more than the buffer holds.
+            let data = buf.get(..n).unwrap_or_default();
+            if ws_sink
+                .send(Message::Binary(data.to_vec().into()))
+                .await
+                .is_err()
+            {
+                return RelayEnd::Lost;
             }
         }
+        local_closed.store(true, Ordering::SeqCst);
+        let _ = ws_sink.close().await;
+        RelayEnd::Finished
     };
 
-    let ws_to_local = drain_frames_to_writer(
-        ws_stream.map(|msg| match msg {
-            Ok(Message::Binary(data)) => RelayFrame::Data(data),
-            Ok(Message::Close(_)) => RelayFrame::Stop,
-            Ok(Message::Text(_) | Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => {
-                RelayFrame::Skip
-            }
-            Err(e) => {
-                warn!(error = %e, "ssh forward: ws read error");
-                RelayFrame::Stop
-            }
-        }),
-        local_write,
-    );
+    let ws_to_local = async {
+        drain_frames_to_writer(
+            ws_stream.map(|msg| match msg {
+                Ok(Message::Binary(data)) => RelayFrame::Data(data),
+                Ok(Message::Close(_)) => RelayFrame::Stop,
+                Ok(Message::Text(_) | Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => {
+                    RelayFrame::Skip
+                }
+                Err(e) => {
+                    warn!(error = %e, "ssh forward: ws read error");
+                    RelayFrame::Stop
+                }
+            }),
+            &mut local_write,
+        )
+        .await;
+        let end = if local_closed.load(Ordering::SeqCst) {
+            RelayEnd::Finished
+        } else {
+            warn!("ssh forward: the relay closed while ssh still needed it");
+            RelayEnd::Lost
+        };
+        // Dropping one half of the split stream leaves it open.
+        let _ = local_write.shutdown().await;
+        end
+    };
 
-    tokio::join!(local_to_ws, ws_to_local);
+    match tokio::join!(local_to_ws, ws_to_local) {
+        (RelayEnd::Finished, RelayEnd::Finished) => RelayEnd::Finished,
+        (RelayEnd::Lost, _) | (_, RelayEnd::Lost) => RelayEnd::Lost,
+    }
 }
 
 #[cfg(test)]
@@ -351,8 +439,6 @@ where
     reason = "tests use std::fs for simple synchronous setup/assertions"
 )]
 mod tests {
-    use tokio::io::AsyncWriteExt as _;
-
     use super::*;
 
     fn relay(url: String) -> Relay {
@@ -362,6 +448,7 @@ mod tests {
             key: crate::endpoint::test_support::server_key()
                 .public_key()
                 .unwrap(),
+            losses: RelayLosses::default(),
         }
     }
 
@@ -511,6 +598,100 @@ mod tests {
             .await
             .expect("the relay stops once a frame can't be sent")
             .unwrap();
+    }
+
+    /// The relay goes away while ssh waits for the answer to its request,
+    /// as when the server or its reverse proxy restarts mid-login: ssh reads
+    /// the end of its connection at once instead of waiting forever, and the
+    /// connection counts as lost.
+    #[tokio::test]
+    async fn a_relay_that_drops_mid_request_ends_the_connection_and_counts_a_loss() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (sink, mut stream) = crate::ws::tests::accept_encrypted(&listener).await;
+            let _token = stream.next().await.unwrap().unwrap();
+            let _request = stream.next().await.unwrap().unwrap();
+            drop((sink, stream));
+        });
+        let relay = relay(url);
+        let losses = relay.losses.clone();
+        let (local, mut agent) = tokio::io::duplex(64);
+        let task = tokio::spawn(relay_connection(local, relay));
+
+        agent.write_all(b"sign this").await.unwrap();
+        let mut rest = Vec::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            agent.read_to_end(&mut rest),
+        )
+        .await
+        .expect("ssh is not left waiting for a reply")
+        .unwrap();
+        drop(agent);
+        tokio::time::timeout(std::time::Duration::from_secs(10), task)
+            .await
+            .expect("the relay ends")
+            .unwrap();
+        server.await.unwrap();
+
+        assert_eq!(rest, b"");
+        assert_eq!(losses.count(), 1);
+    }
+
+    /// ssh hanging up once it has its answer closes the relay, so the server
+    /// ends its side, and that is no loss.
+    #[tokio::test]
+    async fn ssh_hanging_up_closes_the_relay_without_counting_a_loss() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut sink, mut stream) = crate::ws::tests::accept_encrypted(&listener).await;
+            let _token = stream.next().await.unwrap().unwrap();
+            let request = stream.next().await.unwrap().unwrap();
+            sink.send(request).await.unwrap();
+            // What the agent sends once ssh has hung up.
+            let after = stream.next().await;
+            let _ = sink.close().await;
+            after
+        });
+        let relay = relay(url);
+        let losses = relay.losses.clone();
+        let (local, mut agent) = tokio::io::duplex(64);
+        let task = tokio::spawn(relay_connection(local, relay));
+
+        agent.write_all(b"list").await.unwrap();
+        let mut reply = [0; 4];
+        agent.read_exact(&mut reply).await.unwrap();
+        drop(agent);
+        let after = tokio::time::timeout(std::time::Duration::from_secs(10), server)
+            .await
+            .expect("the agent closes the relay")
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), task)
+            .await
+            .expect("the relay ends")
+            .unwrap();
+
+        assert!(
+            matches!(after, None | Some(Ok(Message::Close(_)))),
+            "{after:?}"
+        );
+        assert_eq!(losses.count(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_relay_that_cannot_be_reached_counts_a_loss() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        drop(listener);
+        let relay = relay(url);
+        let losses = relay.losses.clone();
+        let (local, _agent) = tokio::io::duplex(64);
+
+        relay_connection(local, relay).await;
+
+        assert_eq!(losses.count(), 1);
     }
 
     #[tokio::test]

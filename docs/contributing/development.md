@@ -264,6 +264,25 @@ merge endpoint, which GitHub refuses once the merge queue is required. That
 refusal is logged and ignored, so a `ready to merge` pull request then needs a
 maintainer to add it to the queue ("Merge when ready").
 
+### Which approval counts
+
+`PR Merge Gate` and the auto-merge both need an approval on top of green
+checks. For a pull request from a branch of this repository, opened by its
+owner, a member or a collaborator, the `claude-approved` label set by the
+automated review counts as that approval. For a pull request from a fork, or
+from anyone else (Dependabot included), it does not: the automated review reads
+that pull request's own diff and description, which someone outside the
+repository wrote and could use to steer it. Those pull requests need an
+approving review from a person with write access, and the auto-merge needs
+that approval to be of the current head commit. The automated review still
+posts its findings on them.
+
+The automated reviewer cannot run `gh pr review` or `gh pr edit`. It hands its
+verdict to `.github/scripts/review-verdict.js`, which accepts only the pull
+request under review, only the two verdict labels and a review body without
+anything shaped like a credential. A later workflow step posts it. See
+"Verdict wrapper" in `skills/review/SKILL.md`.
+
 ### Ruleset settings
 
 These are the settings for the `main` branch ruleset (Settings → Rules →

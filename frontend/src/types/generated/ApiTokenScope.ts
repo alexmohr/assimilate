@@ -6,6 +6,7 @@
  * A full token acts as the user who created it on every API endpoint. A
  * monitoring token can only read the Prometheus `/metrics` endpoint and is
  * refused by every other one, so a scraper's credential can never be used to
- * change anything.
+ * change anything. A restricted token acts as the user who created it, but
+ * only with the permissions it was given.
  */
-export type ApiTokenScope = "full" | "monitoring";
+export type ApiTokenScope = "full" | "monitoring" | "restricted";

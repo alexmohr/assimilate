@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "ALTER TABLE backup_reports ADD CONSTRAINT test_keeps_reports_pending CHECK (status = 'pending') NOT VALID",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "4b767b6b6b9dc88cd4042073f54362c7dfd26d9cda0682b42e6fe1d97498a4fd"
+}

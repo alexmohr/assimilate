@@ -6,6 +6,12 @@ import { createToken, deleteToken, listTokens, type ApiToken } from '../api/toke
 import type { ApiTokenScope } from '../types/generated'
 import { extractError } from '../utils/error'
 import { tokenExpiresAt, type TokenExpiryChoice } from '../utils/apiToken'
+import {
+  draftProblem,
+  draftToPermissions,
+  emptyPermissionDraft,
+  type TokenPermissionDraft,
+} from '../utils/tokenPermissions'
 import { useClipboard } from './useClipboard'
 
 interface UseApiTokensReturn {
@@ -17,6 +23,8 @@ interface UseApiTokensReturn {
   createName: Ref<string>
   /** What the token being created may do; a full token unless changed. */
   createScope: Ref<ApiTokenScope>
+  /** The permissions a restricted token being created is given. */
+  createPermissions: Ref<TokenPermissionDraft>
   /** When the token being created expires: a preset length, or a picked date. */
   createExpiry: Ref<TokenExpiryChoice>
   /** The picked date, `YYYY-MM-DD`, when `createExpiry` is `date`. */
@@ -26,7 +34,8 @@ interface UseApiTokensReturn {
   /**
    * Whether the token being created can be submitted: it has a name, and
    * "On a date" has its day picked. Without the day the token would never
-   * expire, the opposite of what was asked.
+   * expire, the opposite of what was asked. A restricted token also needs a
+   * permission, and a repository when it is limited to some.
    */
   createReady: ComputedRef<boolean>
   /** The scope of the token just created, while its plaintext is shown. */
@@ -55,13 +64,15 @@ export function useApiTokens(): UseApiTokensReturn {
   const showCreateModal = ref(false)
   const createName = ref('')
   const createScope = ref<ApiTokenScope>('full')
+  const createPermissions = ref<TokenPermissionDraft>(emptyPermissionDraft())
   const createExpiry = ref<TokenExpiryChoice>('never')
   const createExpiryDate = ref('')
   const newTokenExpiresAt = ref<string | null>(null)
   const createReady = computed(
     () =>
       createName.value.trim() !== '' &&
-      !(createExpiry.value === 'date' && createExpiryDate.value === ''),
+      !(createExpiry.value === 'date' && createExpiryDate.value === '') &&
+      !(createScope.value === 'restricted' && draftProblem(createPermissions.value) !== null),
   )
   const newTokenScope = ref<ApiTokenScope>('full')
   const createError = ref('')
@@ -88,6 +99,7 @@ export function useApiTokens(): UseApiTokensReturn {
   function openCreate(): void {
     createName.value = ''
     createScope.value = 'full'
+    createPermissions.value = emptyPermissionDraft()
     createExpiry.value = 'never'
     createExpiryDate.value = ''
     createError.value = ''
@@ -101,7 +113,12 @@ export function useApiTokens(): UseApiTokensReturn {
     createSubmitting.value = true
     try {
       const expiresAt = tokenExpiresAt(createExpiry.value, createExpiryDate.value)
-      const res = await createToken(createName.value, createScope.value, expiresAt)
+      const res = await createToken(
+        createName.value,
+        createScope.value,
+        expiresAt,
+        createScope.value === 'restricted' ? draftToPermissions(createPermissions.value) : null,
+      )
       newTokenScope.value = createScope.value
       newTokenExpiresAt.value = expiresAt
       newTokenPlaintext.value = res.plaintext
@@ -148,6 +165,7 @@ export function useApiTokens(): UseApiTokensReturn {
     showCreateModal,
     createName,
     createScope,
+    createPermissions,
     createExpiry,
     createExpiryDate,
     createReady,

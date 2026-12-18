@@ -35,14 +35,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
       name="theme-color"
       content="#1f2937"
     />
-    <script>
-      ;(function () {
-        var t = localStorage.getItem('theme')
-        if (t === 'dark' || (!t && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
-          document.documentElement.classList.add('dark')
-        }
-      })()
-    </script>
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="app"></div>
@@ -50,10 +43,5 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
       type="module"
       src="/src/main.ts"
     ></script>
-    <script>
-      if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.register('/sw.js')
-      }
-    </script>
   </body>
 </html>

@@ -12318,6 +12318,7 @@ async fn check_repo_permission_view_all_is_view_only(pool: PgPool) {
         user_id: user.id,
         username: "view-all-user".to_string(),
         session_id: None,
+        token: None,
     };
 
     check_repo_permission(&pool, &auth, repo.id, |p| p.can_view)
@@ -13447,6 +13448,14 @@ async fn update_repo_power_persists_all_fields(pool: PgPool) {
     // update_repo_power must not touch fields it doesn't own.
     assert_eq!(updated.name, repo.name);
     assert_eq!(updated.ssh_host, repo.ssh_host);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn repo_exists_answers_for_present_and_missing_repositories(pool: PgPool) {
+    let repo = create_test_repo(&pool).await;
+
+    assert!(repo_exists(&pool, repo.id).await.unwrap());
+    assert!(!repo_exists(&pool, i64::MAX).await.unwrap());
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -15333,6 +15342,78 @@ async fn a_skipped_run_settles_its_pending_reports_and_is_not_a_backup(pool: PgP
     let row = health.first().unwrap();
     assert_eq!(row.last_backup_at, None, "a skip is not a settled backup");
     assert_eq!(row.last_status, Some(shared::types::ReportStatus::Skipped));
+}
+
+/// A run the server started on its own is recorded apart from one a person
+/// asked for, so a reconnect can hand over only the person's; both are
+/// settled the same way when they never reach their agent.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_scheduled_runs_pending_report_is_marked_automatic(pool: PgPool) {
+    let (agent, repo, schedule) = create_test_schedule(&pool).await;
+    let now = Timestamp::now();
+    let earlier = now.checked_sub(shared::time::hours(1)).unwrap();
+    db::insert_backup_pending(
+        &pool,
+        agent.id,
+        repo.id,
+        Some(schedule.id),
+        "run-manual",
+        earlier,
+    )
+    .await
+    .unwrap();
+    db::insert_automatic_backup_pending(&pool, agent.id, repo.id, schedule.id, "run-auto", now)
+        .await
+        .unwrap();
+    db::settle_pending_report_for_target(
+        &pool,
+        "run-auto",
+        agent.id,
+        repo.id,
+        shared::types::ReportStatus::Failed,
+        "not run: agent 'host' was not connected when the run was due",
+    )
+    .await
+    .unwrap();
+
+    let rows = sqlx::query!(
+        "SELECT run_id, schedule_id, status, automatic, error_message FROM backup_reports ORDER \
+         BY started_at"
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let rows: Vec<_> = rows
+        .into_iter()
+        .map(|r| {
+            (
+                r.run_id,
+                r.schedule_id,
+                r.status,
+                r.automatic,
+                r.error_message,
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                Some("run-manual".to_owned()),
+                Some(schedule.id),
+                "pending".to_owned(),
+                false,
+                None
+            ),
+            (
+                Some("run-auto".to_owned()),
+                Some(schedule.id),
+                "failed".to_owned(),
+                true,
+                Some("not run: agent 'host' was not connected when the run was due".to_owned())
+            ),
+        ]
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]

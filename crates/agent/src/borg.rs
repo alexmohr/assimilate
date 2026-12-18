@@ -592,7 +592,7 @@ mod tests {
                 &["-c", "echo out; echo err-line-1 >&2; echo err-line-2 >&2"],
                 &[],
                 Some(log_tx),
-                Duration::from_secs(60),
+                Duration::from_mins(1),
             )
             .await
             .unwrap();

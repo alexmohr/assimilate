@@ -844,6 +844,26 @@ impl Drop for TestSshKeyDir {
     }
 }
 
+/// Makes `subscriber` this thread's default for as long as the returned guard
+/// lives, like [`tracing::subscriber::set_default`], in a way that is safe
+/// while other tests run in parallel.
+///
+/// `tracing` caches each callsite's interest globally, the first time the
+/// callsite is hit. While exactly one dispatcher is registered, it takes that
+/// interest from the default dispatcher of whichever thread hits the callsite
+/// first - so another test's thread, which has no subscriber, caches "never"
+/// for every thread and this subscriber silently misses the event. A second
+/// dispatcher that lives for the whole process keeps the count above one
+/// whenever a test's subscriber is installed, and with more than one,
+/// `tracing` asks every live dispatcher instead.
+pub(crate) fn set_test_default(
+    subscriber: impl tracing::Subscriber + Send + Sync + 'static,
+) -> tracing::subscriber::DefaultGuard {
+    static ANCHOR: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+    ANCHOR.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
+    tracing::subscriber::set_default(subscriber)
+}
+
 /// Everything logged at warning level or above while `run` ran.
 pub(crate) async fn warnings_while<F: std::future::Future<Output = ()>>(
     run: F,
@@ -852,7 +872,7 @@ pub(crate) async fn warnings_while<F: std::future::Future<Output = ()>>(
     let logs = crate::log_buffer::LogBuffer::default();
     let subscriber =
         tracing_subscriber::registry().with(crate::log_buffer::LogBufferLayer::new(logs.clone()));
-    let _subscriber_guard = tracing::subscriber::set_default(subscriber);
+    let _subscriber_guard = set_test_default(subscriber);
     run.await;
     logs.entries(usize::MAX, Some("warn"), None)
 }
@@ -874,7 +894,7 @@ pub(crate) async fn formatted_logs_while<F: std::future::Future>(run: F) -> (F::
         .with_ansi(false)
         .with_writer(move || tracing_subscriber::fmt::MakeWriter::make_writer(logs))
         .finish();
-    let guard = tracing::subscriber::set_default(subscriber);
+    let guard = set_test_default(subscriber);
     let output = run.await;
     drop(guard);
     let text = String::from_utf8_lossy(&logs.lock().expect("log buffer lock")).into_owned();

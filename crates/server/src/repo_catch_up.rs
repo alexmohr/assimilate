@@ -899,7 +899,7 @@ mod tests {
         let logs = crate::log_buffer::LogBuffer::default();
         let subscriber = tracing_subscriber::registry()
             .with(crate::log_buffer::LogBufferLayer::new(logs.clone()));
-        let _subscriber_guard = tracing::subscriber::set_default(subscriber);
+        let _subscriber_guard = crate::test_support::set_test_default(subscriber);
 
         record_machine_check(&state, &repo, false).await;
 

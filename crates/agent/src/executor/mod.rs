@@ -24,6 +24,8 @@ use crate::{
 mod archives;
 mod backup_handlers;
 mod backup_task;
+#[cfg(test)]
+pub(crate) use backup_task::make_failed_report;
 mod borg_check;
 mod command;
 mod database_restore;
@@ -61,6 +63,8 @@ pub struct Executor {
     /// Whether the agent is connected to the server, which the backup
     /// engine waits for before retrying a step the SSH relay failed.
     server_link: Option<crate::link::ServerLink>,
+    /// The runs this process holds, which every `Hello` names.
+    running_backups: crate::running::RunningBackups,
 }
 
 impl Executor {
@@ -75,7 +79,15 @@ impl Executor {
             task_registry,
             limits: Arc::new(HostLimits::default()),
             server_link: None,
+            running_backups: crate::running::RunningBackups::default(),
         }
+    }
+
+    /// The runs this executor holds, for the connection to name in its
+    /// `Hello`.
+    #[must_use]
+    pub fn running_backups(&self) -> crate::running::RunningBackups {
+        self.running_backups.clone()
     }
 
     /// Lets a backup step the server's SSH relay failed wait, through

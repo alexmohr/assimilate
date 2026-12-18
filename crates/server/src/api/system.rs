@@ -23,7 +23,7 @@ use crate::{
     cookies::CookieSecurity,
     db,
     error::ApiError,
-    settings::{BorgQueryTimeout, RetentionDays},
+    settings::{BackupStallTimeout, BorgQueryTimeout, RetentionDays, StartedRunLimit},
 };
 
 /// The admin key's `authorized_keys` line, generating the key first if the
@@ -220,6 +220,12 @@ pub struct SettingsResponse {
     pub timezone: String,
     /// Timeout in seconds for borg query operations.
     pub borg_query_timeout_secs: u64,
+    /// How long an agent's `borg create` may go without progress before the
+    /// agent stops it, in seconds.
+    pub backup_stall_timeout_secs: u64,
+    /// How long a backup run may stay running before the server stops it
+    /// and marks it failed, in hours.
+    pub started_run_limit_hours: u64,
     /// Whether session cookies carry the `Secure` flag and responses send
     /// `Strict-Transport-Security`. Read-only: set by the
     /// `ASSIMILATE_SECURE_COOKIES` environment variable at startup.
@@ -283,6 +289,8 @@ async fn fetch_settings_response(
     let timezone = db::get_schedule_timezone(pool).await?;
 
     let borg_query_timeout_secs = BorgQueryTimeout::load(pool).await?.as_secs();
+    let backup_stall_timeout_secs = BackupStallTimeout::load(pool).await?.get();
+    let started_run_limit_hours = StartedRunLimit::load(pool).await?.get();
 
     let session_idle_timeout_minutes =
         db::get_parsed_setting::<i64>(pool, "session_idle_timeout_minutes").await?;
@@ -301,6 +309,8 @@ async fn fetch_settings_response(
         archive_index_retention_days,
         timezone: timezone.iana_name().unwrap_or("UTC").to_owned(),
         borg_query_timeout_secs,
+        backup_stall_timeout_secs,
+        started_run_limit_hours,
         secure_cookies: cookie_security.is_secure(),
         session_idle_timeout_minutes,
         public_url,
@@ -356,6 +366,13 @@ pub struct UpdateSettingsRequest {
     /// Timeout in seconds for borg query operations, from 1 to
     /// [`BorgQueryTimeout::MAX_SECS`] (a week).
     pub borg_query_timeout_secs: Option<u64>,
+    /// How long an agent's `borg create` may go without progress before the
+    /// agent stops it, in seconds, from 900 (15 minutes) to 604800 (a week).
+    /// Sent to every connected agent when it changes.
+    pub backup_stall_timeout_secs: Option<u64>,
+    /// How long a backup run may stay running before the server stops it
+    /// and marks it failed, in hours, from 1 to 720 (30 days).
+    pub started_run_limit_hours: Option<u64>,
     /// Idle timeout for user sessions in minutes, must be positive. `None`
     /// leaves the current value unchanged; the timeout cannot be disabled.
     pub session_idle_timeout_minutes: Option<i64>,
@@ -461,6 +478,15 @@ pub async fn update_settings(
         .map(BorgQueryTimeout::try_from)
         .transpose()?;
 
+    let backup_stall_timeout = body
+        .backup_stall_timeout_secs
+        .map(BackupStallTimeout::try_from)
+        .transpose()?;
+    let started_run_limit = body
+        .started_run_limit_hours
+        .map(StartedRunLimit::try_from)
+        .transpose()?;
+
     // Checked with the others, before anything is written, so a rejected
     // request leaves every setting as it was.
     if let Some(v) = body.session_idle_timeout_minutes
@@ -494,6 +520,26 @@ pub async fn update_settings(
 
     if let Some(borg_query_timeout) = borg_query_timeout {
         borg_query_timeout.store(&state.pool).await?;
+    }
+
+    if let Some(started_run_limit) = started_run_limit {
+        started_run_limit.store(&state.pool).await?;
+    }
+
+    if let Some(backup_stall_timeout) = backup_stall_timeout {
+        let previous = BackupStallTimeout::load(&state.pool).await?;
+        backup_stall_timeout.store(&state.pool).await?;
+        if previous != backup_stall_timeout {
+            // Agents read the limit from their configuration. Assembling one
+            // can scan a repository host's key, so the response does not
+            // wait for it.
+            let push_state = state.clone();
+            state.background_task_tracker.spawn_tracked(async move {
+                for agent_id in push_state.registry.connected_agents().await {
+                    crate::config_assembler::push_config_to_agent(&push_state, agent_id).await;
+                }
+            });
+        }
     }
 
     if let Some(v) = body.session_idle_timeout_minutes {

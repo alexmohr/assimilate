@@ -25,6 +25,7 @@ use crate::{
     },
     host_policy::HostLimits,
     link::{LinkReporter, LinkState},
+    running::RunningBackups,
     systemd::RestartCapability,
 };
 
@@ -45,6 +46,7 @@ pub async fn run_ws_client(
     restart_capability: &RestartCapability,
     link: &LinkReporter,
     limits: &HostLimits,
+    running_backups: RunningBackups,
 ) -> Result<(), WsError> {
     let mut backoff = BACKOFF_BASE;
     // Identifies this process to the server across reconnects, so it can
@@ -60,7 +62,10 @@ pub async fn run_ws_client(
             &mut outbound_rx,
             restart_capability,
             limits,
-            &instance_id,
+            ThisProcess {
+                instance_id: &instance_id,
+                running_backups: &running_backups,
+            },
             link,
         )
         .await;
@@ -99,15 +104,29 @@ pub async fn run_ws_client(
     }
 }
 
+/// What the server is told about this agent process when it connects.
+#[derive(Clone, Copy)]
+struct ThisProcess<'a> {
+    /// Tells a reconnect of this process from a restart.
+    instance_id: &'a str,
+    /// The backups this process is running, or whose result it has yet to
+    /// send.
+    running_backups: &'a RunningBackups,
+}
+
 async fn connect_and_run(
     args: &ServerEndpoint,
     exec_cmd_tx: &mpsc::Sender<ExecutorCommand>,
     outbound_rx: &mut mpsc::Receiver<AgentToServer>,
     restart_capability: &RestartCapability,
     limits: &HostLimits,
-    instance_id: &str,
+    process: ThisProcess<'_>,
     link: &LinkReporter,
 ) -> Result<(), WsError> {
+    let ThisProcess {
+        instance_id,
+        running_backups,
+    } = process;
     let url = format!("{}/ws/agent", args.url.trim_end_matches('/'));
     let (ws_stream, _response) = tokio_tungstenite::connect_async(&url)
         .await
@@ -131,6 +150,7 @@ async fn connect_and_run(
         instance_id,
         crate::snapshot::Tools::from_env().available().await,
         crate::borg::probe().await,
+        running_backups.snapshot(),
     );
     let hello_json = serde_json::to_string(&hello).map_err(WsError::Serialize)?;
     sink.send(Message::Text(hello_json.into()))
@@ -166,6 +186,7 @@ async fn connect_and_run(
                 sink.send(Message::Text(json.into()))
                     .await
                     .map_err(|e| WsError::Send(Box::new(e)))?;
+                running_backups.sent(&msg);
             }
             inbound = stream.next() => {
                 let Some(msg_result) = inbound else {
@@ -250,6 +271,7 @@ fn hello_message(
     instance_id: &str,
     snapshot_tools: Vec<FsSnapshotKind>,
     borg: BorgStatus,
+    running_backups: Vec<String>,
 ) -> AgentToServer {
     let hostname = local_hostname();
 
@@ -274,6 +296,7 @@ fn hello_message(
         instance_id: Some(instance_id.to_owned()),
         snapshot_tools,
         borg: Some(borg),
+        running_backups: Some(running_backups),
     }
 }
 
@@ -809,6 +832,7 @@ pub(crate) mod tests {
             BorgStatus::Available {
                 version: "1.4.1".to_owned(),
             },
+            vec!["run-1".to_owned()],
         )
     }
 
@@ -827,6 +851,7 @@ pub(crate) mod tests {
             "instance-1",
             Vec::new(),
             BorgStatus::missing("borg".to_owned()),
+            Vec::new(),
         );
         let expected = format!("{}...", "r".repeat(MAX_HELLO_DETAIL_CHARS));
         assert!(
@@ -836,6 +861,24 @@ pub(crate) mod tests {
                     restart_unavailable_reason: Some(reason),
                     ..
                 } if *reason == expected
+            ),
+            "{hello:?}"
+        );
+    }
+
+    /// The server fails a `started` run the reconnecting process does not
+    /// name, so the Hello names every run it still holds.
+    #[test]
+    fn the_hello_names_the_runs_the_process_holds() {
+        let hello = hello_with(&BuildInfo::CURRENT);
+
+        assert!(
+            matches!(
+                &hello,
+                AgentToServer::Hello {
+                    running_backups: Some(runs),
+                    ..
+                } if runs == &["run-1"]
             ),
             "{hello:?}"
         );
@@ -1221,7 +1264,15 @@ pub(crate) mod tests {
 
         let (link, _) = crate::link::channel();
         let limits = HostLimits::default();
-        let client = run_ws_client(&args, exec_cmd_tx, outbound_rx, &capability, &link, &limits);
+        let client = run_ws_client(
+            &args,
+            exec_cmd_tx,
+            outbound_rx,
+            &capability,
+            &link,
+            &limits,
+            RunningBackups::default(),
+        );
         let ids = tokio::select! { ids = server => Some(ids), _ = client => None };
         let [first, second] = ids.expect("the agent stopped before it reconnected");
 
@@ -1254,7 +1305,15 @@ pub(crate) mod tests {
         };
 
         let limits = HostLimits::default();
-        let client = run_ws_client(&args, exec_cmd_tx, outbound_rx, &capability, &link, &limits);
+        let client = run_ws_client(
+            &args,
+            exec_cmd_tx,
+            outbound_rx,
+            &capability,
+            &link,
+            &limits,
+            RunningBackups::default(),
+        );
         let delay = Box::pin(tokio::time::timeout(Duration::from_secs(30), async {
             tokio::select! { delay = server => Some(delay), _ = client => None }
         }))
@@ -1323,13 +1382,17 @@ pub(crate) mod tests {
 
         let (link, _) = crate::link::channel();
         let limits = HostLimits::default();
+        let running = RunningBackups::default();
         let client = connect_and_run(
             &args,
             &exec_cmd_tx,
             &mut outbound_rx,
             &capability,
             &limits,
-            "instance",
+            ThisProcess {
+                instance_id: "instance",
+                running_backups: &running,
+            },
             &link,
         );
         let (result, _server) = Box::pin(tokio::time::timeout(Duration::from_secs(10), async {
@@ -1371,7 +1434,15 @@ pub(crate) mod tests {
         };
 
         let limits = HostLimits::default();
-        let client = run_ws_client(&args, exec_cmd_tx, outbound_rx, &capability, &link, &limits);
+        let client = run_ws_client(
+            &args,
+            exec_cmd_tx,
+            outbound_rx,
+            &capability,
+            &link,
+            &limits,
+            RunningBackups::default(),
+        );
         let states = tokio::select! { states = server => Some(states), _ = client => None };
 
         assert_eq!(states, Some((true, true)));
@@ -1408,7 +1479,15 @@ pub(crate) mod tests {
 
         let (link, _) = crate::link::channel();
         let limits = HostLimits::default();
-        let client = run_ws_client(&args, exec_cmd_tx, outbound_rx, &capability, &link, &limits);
+        let client = run_ws_client(
+            &args,
+            exec_cmd_tx,
+            outbound_rx,
+            &capability,
+            &link,
+            &limits,
+            RunningBackups::default(),
+        );
         let reply = tokio::select! { reply = server => Some(reply), _ = client => None };
 
         assert_eq!(reply, Some(text_frame(&AgentToServer::Pong)));
@@ -1449,13 +1528,17 @@ pub(crate) mod tests {
 
         let (link, _) = crate::link::channel();
         let limits = HostLimits::default();
+        let running = RunningBackups::default();
         let client = connect_and_run(
             &args,
             &exec_cmd_tx,
             &mut outbound_rx,
             &capability,
             &limits,
-            "instance",
+            ThisProcess {
+                instance_id: "instance",
+                running_backups: &running,
+            },
             &link,
         );
         let (result, (refused, rest)) = tokio::join!(client, server);
@@ -1497,13 +1580,17 @@ pub(crate) mod tests {
 
         let (link, _) = crate::link::channel();
         let limits = HostLimits::default();
+        let running = RunningBackups::default();
         let client = connect_and_run(
             &args,
             &exec_cmd_tx,
             &mut outbound_rx,
             &capability,
             &limits,
-            "instance",
+            ThisProcess {
+                instance_id: "instance",
+                running_backups: &running,
+            },
             &link,
         );
         let (result, first_was_binary) = tokio::join!(client, server);

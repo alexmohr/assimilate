@@ -281,6 +281,7 @@ async fn build_repo_config(
         accept_relocation: repo.relocation_pending,
         append_only,
         remote_borg: repo.provider.defaults().remote_borg,
+        borg_stall_timeout_secs: Some(crate::settings::BackupStallTimeout::load(pool).await?.get()),
         schedules,
     })
 }

@@ -1996,6 +1996,14 @@ pub struct SettingsResponse {
     #[ts(type = "number")]
     /// Timeout for borg queries in seconds.
     pub borg_query_timeout_secs: u64,
+    #[ts(type = "number")]
+    /// How long an agent's `borg create` may go without progress before
+    /// the agent stops it, in seconds.
+    pub backup_stall_timeout_secs: u64,
+    #[ts(type = "number")]
+    /// How long a backup run may stay running before the server stops it
+    /// and marks it failed, in hours.
+    pub started_run_limit_hours: u64,
     /// Whether session cookies carry the `Secure` flag (and HSTS is sent).
     /// Read-only: set by `ASSIMILATE_SECURE_COOKIES` at server startup.
     pub secure_cookies: bool,

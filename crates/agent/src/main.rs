@@ -14,6 +14,7 @@ mod host_policy;
 mod link;
 mod live_file;
 mod pipe;
+mod running;
 // The macOS counterpart of the Windows service below, under the same name.
 #[cfg(target_os = "macos")]
 #[path = "launchd.rs"]
@@ -338,6 +339,7 @@ async fn run(
     let executor = Executor::new(args.clone(), task_registry.clone())
         .with_server_link(server_link)
         .with_host_limits(std::sync::Arc::clone(&limits));
+    let running_backups = executor.running_backups();
 
     let executor_handle = tokio::spawn(async move {
         executor.run(exec_cmd_rx, outbound_tx).await;
@@ -355,6 +357,7 @@ async fn run(
             &restart_capability,
             &link,
             &limits,
+            running_backups,
         ) => {
             result.err()
         }

@@ -44,6 +44,55 @@ case "$SUBCOMMAND" in
       cat "$MOCK_BORG_READ_FILE" > /dev/null
     fi
 
+    # Stands in for a borg stuck reading a FIFO a writer holds open but never
+    # writes to: reports progress on one file, then blocks reading the FIFO
+    # for good with it open, which is what /proc shows of the real one.
+    if [[ -n "${MOCK_BORG_BLOCK_ON:-}" ]]; then
+      printf '{"type": "archive_progress", "original_size": 1, "compressed_size": 1, "deduplicated_size": 1, "nfiles": 1, "path": "srv/mail/before", "time": 1704067200, "finished": false}\n' >&2
+      exec 3<>"$MOCK_BORG_BLOCK_ON"
+      read -r -u 3 _
+    fi
+
+    # Walks the sources the way borg 1.4 does with `--read-special`: every
+    # FIFO no `- pf:` line of a --patterns-from file excludes is read as a
+    # file. A FIFO some other process holds open (Postfix's public/pickup)
+    # is opened at once and then never written to, so the read blocks for
+    # good; the FIFO is opened read-write here to stand in for that writer.
+    # Without `--read-special` a FIFO is stored as one and never read.
+    if [[ "${MOCK_BORG_WALK_SPECIAL:-0}" == "1" && " $* " == *" --read-special "* ]]; then
+      excluded=()
+      sources=()
+      after_separator=0
+      previous=""
+      for arg in "$@"; do
+        if [[ "$after_separator" == "1" ]]; then
+          sources+=("$arg")
+        elif [[ "$arg" == "--" ]]; then
+          after_separator=1
+        elif [[ "$previous" == "--patterns-from" ]]; then
+          while IFS= read -r line; do
+            if [[ "$line" == "- pf:"* ]]; then
+              excluded+=("${line#- pf:}")
+            fi
+          done < "$arg"
+        fi
+        previous="$arg"
+      done
+      for source in "${sources[@]}"; do
+        while IFS= read -r -d '' fifo; do
+          skip=0
+          for path in "${excluded[@]+"${excluded[@]}"}"; do
+            [[ "$fifo" == "$path" ]] && skip=1
+          done
+          [[ -n "${MOCK_BORG_READ_FILE:-}" && "$fifo" == "$MOCK_BORG_READ_FILE" ]] && skip=1
+          [[ "$skip" == "1" ]] && continue
+          printf '{"type": "archive_progress", "original_size": 1, "compressed_size": 1, "deduplicated_size": 1, "nfiles": 1, "path": "%s", "time": 1704067200, "finished": false}\n' "${source#/}" >&2
+          exec 3<>"$fifo"
+          read -r -u 3 _
+        done < <(find "$source" -type p -print0 2>/dev/null)
+      done
+    fi
+
     if [[ "${MOCK_BORG_FATAL_UNRELATED:-0}" == "1" ]]; then
       if [[ " $* " == *" --log-json "* ]]; then
         printf '%s\n' '{"type": "log_message", "time": 1704067200, "levelname": "WARNING", "name": "borg.archive", "msgid": "FileChangedWarning", "message": "/etc/config: file changed while we backed it up"}' >&2

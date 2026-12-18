@@ -353,6 +353,13 @@ pub enum AgentToServer {
         /// Whether the agent can run borg. `None` for an agent too old to say.
         #[serde(default)]
         borg: Option<crate::borg::BorgStatus>,
+        /// The run ids of the backups this process still holds: running,
+        /// queued, or finished with a result not yet sent. A `started` run
+        /// of this agent missing from the list is over and will never
+        /// report, so the server fails it. `None` for an agent too old to
+        /// say.
+        #[serde(default)]
+        running_backups: Option<Vec<String>>,
     },
     /// The host's policy, sent once right after the `Hello` was accepted,
     /// so it never counts against the size the server accepts before a
@@ -1256,6 +1263,7 @@ mod tests {
             borg: Some(crate::borg::BorgStatus::Available {
                 version: "1.4.1".into(),
             }),
+            running_backups: Some(vec!["run-1".into()]),
         };
         assert_round_trips(&msg);
     }
@@ -1266,6 +1274,24 @@ mod tests {
         let hello: AgentToServer = serde_json::from_str(json).unwrap();
         assert!(
             matches!(hello, AgentToServer::Hello { borg: None, .. }),
+            "{hello:?}"
+        );
+    }
+
+    /// An agent too old to list the runs it holds sends none, which the
+    /// server must not read as "holds none".
+    #[test]
+    fn a_hello_from_an_agent_that_predates_the_run_list_names_no_runs() {
+        let json = r#"{"type":"Hello","payload":{"hostname":"h","token":"t","agent_version":"1"}}"#;
+        let hello: AgentToServer = serde_json::from_str(json).unwrap();
+        assert!(
+            matches!(
+                hello,
+                AgentToServer::Hello {
+                    running_backups: None,
+                    ..
+                }
+            ),
             "{hello:?}"
         );
     }

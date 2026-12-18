@@ -79,6 +79,8 @@ pub mod settings;
 pub mod site;
 /// SSH key management, host key scanning, and key deployment.
 pub mod ssh;
+/// Ends backup runs that stay `started` although nothing will finish them.
+pub mod stale_runs;
 /// Test-only helpers shared across this crate's unit test modules.
 #[cfg(test)]
 pub(crate) mod test_support;

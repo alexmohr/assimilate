@@ -42,6 +42,16 @@ export type SettingsResponse = {
    */
   borg_query_timeout_secs: number;
   /**
+   * How long an agent's `borg create` may go without progress before
+   * the agent stops it, in seconds.
+   */
+  backup_stall_timeout_secs: number;
+  /**
+   * How long a backup run may stay running before the server stops it
+   * and marks it failed, in hours.
+   */
+  started_run_limit_hours: number;
+  /**
    * Whether session cookies carry the `Secure` flag (and HSTS is sent).
    * Read-only: set by `ASSIMILATE_SECURE_COOKIES` at server startup.
    */

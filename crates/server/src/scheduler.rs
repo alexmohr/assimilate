@@ -166,6 +166,23 @@ async fn run_power_hold_sweeps(
     }
 }
 
+/// Fails backup runs that stayed `started` past the System page's limit; see
+/// [`crate::stale_runs`].
+async fn run_stale_run_sweeps(
+    state: AppState,
+    shutdown_token: tokio_util::sync::CancellationToken,
+) {
+    let mut interval = tokio::time::interval(crate::stale_runs::SWEEP_INTERVAL);
+    loop {
+        tokio::select! {
+            biased;
+            () = shutdown_token.cancelled() => return,
+            _ = interval.tick() => {}
+        }
+        crate::stale_runs::sweep(&state).await;
+    }
+}
+
 /// Main scheduler loop: ticks schedules, runs retention, syncs repos, and cleans up sessions.
 /// Every inner loop races its interval tick against `state.shutdown_token`, so the whole
 /// function returns promptly once shutdown starts instead of keeping the process alive
@@ -187,6 +204,7 @@ pub async fn run(state: AppState) {
         supervised("power hold sweep", &state, run_power_hold_sweeps),
         supervised("maintenance", &state, run_maintenance_ticks),
         supervised("session cleanup", &state, run_session_cleanup_ticks),
+        supervised("stale run sweep", &state, run_stale_run_sweeps),
     );
 }
 

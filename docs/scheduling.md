@@ -348,6 +348,15 @@ Manual runs follow the same retention policy and exclude patterns as scheduled r
 
 A manual run also updates **Last run** and **Next run** exactly as a scheduled one does, so the schedule doesn't look overdue right after you've just run it, and the regular cron run for the same occurrence is skipped rather than duplicating the work.
 
+### Stalled and stuck backups
+
+A backup that stops making progress would otherwise hold its repository's lock, and every later run and archive listing of that repository would wait behind it. Two limits under **Timeouts** in **System → Settings** end such a run:
+
+- **Stalled backup** (default one hour): the agent watches the progress `borg create` reports. When borg has read nothing for that long, the agent stops it, borg releases the repository lock, any checkpoint archive is deleted, and the run fails with an error naming the file borg was stuck on, for example *borg create made no progress for 3600 seconds and was stopped; it was stuck reading /srv/mail/public/pickup*. Exclude that file, or raise the limit if the run was only slow.
+- **Longest backup** (default 48 hours): the server marks any run still running after that as failed, asks the agent to stop it, and sends a **Backup Failed** notification. This also covers a run whose agent no longer reports anything.
+
+When an agent reconnects, it tells the server which backups it is still running. A run the server has as running that the agent does not name is marked failed straight away, with *Agent '<host>' reconnected without this backup*, and the same notification is sent. Its result never arrived, so it cannot be closed any other way.
+
 ## Backup Notifications
 
 Assimilate sends notifications when backups succeed, fail, or produce warnings. Supported channels include **Email** (SMTP), **Webhooks**, and **Browser Push** (Web Push / VAPID).

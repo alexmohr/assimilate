@@ -235,8 +235,36 @@ fn make_repo(schedules: Vec<shared::types::ScheduleConfig>) -> shared::types::Re
         accept_relocation: false,
         append_only: false,
         remote_borg: None,
+        borg_stall_timeout_secs: None,
         schedules,
     }
+}
+
+/// The stall limit the server sends with the repository reaches the
+/// backup, held to the range the agent accepts; a server that predates the
+/// setting sends none, and the default applies.
+#[test]
+fn backup_target_takes_the_stall_limit_from_the_repository() {
+    let stall = |secs: Option<u64>| {
+        let repo = shared::types::RepoConfig {
+            borg_stall_timeout_secs: secs,
+            ..make_repo(vec![make_schedule(10, vec!["/var"])])
+        };
+        backup_target_from_repo(
+            &repo,
+            "host",
+            Some(10),
+            &VmSnapshotConfig::default(),
+            &shared::database::DatabaseBackupConfig::default(),
+        )
+        .stall_timeout
+        .as_secs()
+    };
+
+    assert_eq!(stall(Some(7200)), 7200);
+    assert_eq!(stall(None), shared::borg::DEFAULT_STALL_TIMEOUT_SECS);
+    assert_eq!(stall(Some(1)), shared::borg::MIN_STALL_TIMEOUT_SECS);
+    assert_eq!(stall(Some(u64::MAX)), shared::borg::MAX_STALL_TIMEOUT_SECS);
 }
 
 #[test]

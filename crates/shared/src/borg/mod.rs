@@ -15,6 +15,27 @@ pub mod log_json;
 /// Whether a host can run borg, as its agent reports it.
 pub mod status;
 
+/// How long `borg create` may go without progress before the agent stops
+/// it, unless the server's settings say otherwise.
+pub const DEFAULT_STALL_TIMEOUT_SECS: u64 = 60 * 60;
+/// The shortest stall limit: above borg's `--lock-wait 600`, during which a
+/// run waiting for the repository lock shows no progress, with room for the
+/// cache sync that follows.
+pub const MIN_STALL_TIMEOUT_SECS: u64 = 15 * 60;
+/// The longest stall limit, a week.
+pub const MAX_STALL_TIMEOUT_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// The stall limit for `secs`, as the server sent it: the default when it
+/// sent none, held between [`MIN_STALL_TIMEOUT_SECS`] and
+/// [`MAX_STALL_TIMEOUT_SECS`] otherwise.
+#[must_use]
+pub fn stall_timeout(secs: Option<u64>) -> std::time::Duration {
+    std::time::Duration::from_secs(
+        secs.unwrap_or(DEFAULT_STALL_TIMEOUT_SECS)
+            .clamp(MIN_STALL_TIMEOUT_SECS, MAX_STALL_TIMEOUT_SECS),
+    )
+}
+
 use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
@@ -177,6 +198,12 @@ impl GracefulChild {
     pub fn with_parent_env(mut self, parent_env: ParentEnv) -> Self {
         self.env.parent = parent_env;
         self
+    }
+
+    /// The child's process id, while it has not been waited for.
+    #[must_use]
+    pub fn id(&self) -> Option<u32> {
+        self.child.as_ref()?.id()
     }
 
     /// Take the child's stdout for streaming reads.

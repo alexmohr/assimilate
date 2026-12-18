@@ -373,11 +373,11 @@ pub enum ApproveOutcome {
     Declined,
 }
 
+#[cfg(any(target_os = "linux", test))]
 #[cfg(unix)]
 impl ApproveOutcome {
     /// Whether the command succeeded: a listing or an approval did, a
     /// declined deletion did not.
-    #[cfg(any(target_os = "linux", test))]
     #[must_use]
     pub fn succeeded(self) -> bool {
         !matches!(self, Self::Declined)

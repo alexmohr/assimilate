@@ -19130,6 +19130,35 @@ mod append_only_queries {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn reconciling_marks_a_replaced_archive_even_if_its_deletion_is_queued(pool: PgPool) {
+        use server::maintenance::listing::{Disappearance, Disappeared};
+        let repo = create_test_repo(&pool).await;
+        for name in ["deleted", "swapped"] {
+            db::append_only::queue_deletion(&pool, repo.id, name, "admin")
+                .await
+                .unwrap();
+        }
+        let disappeared: Disappeared = [
+            ("deleted".to_owned(), Disappearance::Gone),
+            ("swapped".to_owned(), Disappearance::Replaced),
+        ]
+        .into_iter()
+        .collect();
+
+        db::append_only::reconcile_disappeared(&pool, repo.id, &disappeared, &[])
+            .await
+            .unwrap();
+
+        assert_eq!(
+            db::append_only::list_vanished(&pool, repo.id)
+                .await
+                .unwrap(),
+            vec!["swapped".to_owned()],
+            "a deletion explains an archive that is gone, not one put in its place"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn reconciling_marks_what_is_gone_and_unmarks_what_is_back(pool: PgPool) {
         let repo = create_test_repo(&pool).await;
         db::append_only::mark_vanished(&pool, repo.id, &["back".to_owned()])

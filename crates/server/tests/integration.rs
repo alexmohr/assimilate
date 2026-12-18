@@ -17828,6 +17828,8 @@ case "$1" in
     remove "${{last##*::}}"
     # Somebody else deletes over the append-only connection meanwhile.
     [ ! -f "$D/delete_also_removes" ] || remove "$(cat "$D/delete_also_removes")"
+    # Or deletes one and creates another archive under its name.
+    [ ! -f "$D/delete_replaces" ] || printf '%064d' 1 > "$D/id.$(cat "$D/delete_replaces")"
     ;;
   prune)
     if [ -f "$D/prune_exit" ]; then
@@ -17853,7 +17855,10 @@ case "$1" in
     echo "compaction freed about 1.00 GB repository space." >&2
     ;;
   info)
-    printf '%s' '{{"cache":{{"stats":{{"total_size":0,"total_csize":0,'
+    # An archive's, or with the repository's name, as borg never would.
+    for a; do n="${{a##*::}}"; done
+    printf '{{"archives":[{{"name":"%s","id":"%s"}}],' "$n" "$(id_of "$n")"
+    printf '%s' '"cache":{{"stats":{{"total_size":0,"total_csize":0,'
     echo '"unique_csize":0,"total_chunks":0,"total_unique_chunks":0}}}}}}'
     ;;
   *)
@@ -18348,6 +18353,142 @@ esac
             .unwrap();
         assert_eq!(vanished(&pool, repo_id).await, vec!["a-2"]);
         assert_eq!(borg_id(&pool, repo_id, "a-2").await, Some("0".repeat(64)));
+    }
+
+    /// The id a-2 had when Assimilate recorded it, before it was replaced.
+    fn original_a_2_id() -> String {
+        "0".repeat(64)
+    }
+
+    /// An append-only repository whose a-2 a user queued for deletion and
+    /// that was then replaced under its name: borg lists it with an id other
+    /// than the recorded one.
+    async fn a_2_replaced_while_queued(pool: &PgPool, name: &str) -> (i64, FakeRepo) {
+        let repo_id = append_only_repo(pool, name, &["a-1", "a-2"]).await;
+        add_schedule(pool, repo_id, &format!("{name}-host")).await;
+        record_id(pool, repo_id, "a-2", &original_a_2_id()).await;
+        queue_deletion(pool, repo_id, "a-2").await;
+        (repo_id, FakeRepo::new(&["a-1", "a-2"]).await)
+    }
+
+    /// a-2 is marked vanished, and its records, recorded id and queued
+    /// deletion are all kept.
+    async fn assert_a_2_kept_as_replaced(pool: &PgPool, repo_id: i64, recorded: &str) {
+        assert_eq!(vanished(pool, repo_id).await, vec!["a-2"]);
+        assert!(
+            report_names(pool, repo_id)
+                .await
+                .contains(&"a-2".to_owned())
+        );
+        assert_eq!(
+            borg_id(pool, repo_id, "a-2").await.as_deref(),
+            Some(recorded),
+            "the recorded id is the evidence, and is kept"
+        );
+        let queued: Vec<String> = server::db::append_only::list_pending_deletions(pool, repo_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|pending| pending.archive_name)
+            .collect();
+        assert_eq!(queued, vec!["a-2"], "the queued deletion stays queued");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn maintenance_stops_when_an_archive_queued_for_deletion_was_replaced() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let (repo_id, borg) = a_2_replaced_while_queued(&pool, "ao-queued-replaced").await;
+        let (_app, state) = build_test_app_with_state(pool.clone());
+
+        run_maintenance(&state, repo_id).await;
+
+        let calls = borg.calls().await;
+        for writing in ["check", "delete", "prune", "compact"] {
+            assert!(
+                !FakeRepo::ran(&calls, writing),
+                "{writing} ran although a queued archive was replaced: {calls:?}"
+            );
+        }
+        let (outcome, removed, _, detail) = latest_run(&pool, repo_id).await;
+        assert_eq!(outcome, "stopped", "{detail:?}");
+        assert_eq!(removed, 0);
+        assert!(detail.unwrap().contains("a-2"));
+        assert_eq!(borg.archives().await, vec!["a-1", "a-2"]);
+        assert_a_2_kept_as_replaced(&pool, repo_id, &original_a_2_id()).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_sync_marks_an_archive_queued_for_deletion_that_was_replaced() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let (repo_id, borg) = a_2_replaced_while_queued(&pool, "ao-sync-queued-replaced").await;
+        let (_app, state) = build_test_app_with_state(pool.clone());
+
+        server::api::repos::sync_new_archives(&state, repo_id, None)
+            .await
+            .unwrap();
+        assert_a_2_kept_as_replaced(&pool, repo_id, &original_a_2_id()).await;
+
+        // A full sync imports what it lists, but not the junk over a-2.
+        server::api::repos::sync_existing_archives(
+            &state.pool,
+            &state.encryption_key,
+            repo_id,
+            &state.ui_broadcast,
+            &state.background_task_tracker,
+            &state.task_registry,
+        )
+        .await
+        .unwrap();
+        let calls = borg.calls().await;
+        let read = |name: &str| {
+            calls
+                .iter()
+                .any(|c| c.starts_with("info ") && c.ends_with(name))
+        };
+        assert!(read("::a-1") && !read("::a-2"), "{calls:?}");
+        assert_a_2_kept_as_replaced(&pool, repo_id, &original_a_2_id()).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn maintenance_does_not_delete_a_queued_archive_replaced_during_the_run() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-replaced-mid-run", &["a-1", "a-2"]).await;
+        let borg = FakeRepo::new(&["a-1", "a-2"]).await;
+        queue_deletion(&pool, repo_id, "a-1").await;
+        queue_deletion(&pool, repo_id, "a-2").await;
+        // While a-1 is deleted, after the last look, somebody replaces a-2.
+        tokio::fs::write(borg.dir.path().join("delete_replaces"), "a-2")
+            .await
+            .unwrap();
+        let (_app, state) = build_test_app_with_state(pool.clone());
+
+        run_maintenance(&state, repo_id).await;
+
+        let calls = borg.calls().await;
+        let deletes: Vec<&String> = calls.iter().filter(|c| c.starts_with("delete ")).collect();
+        assert_eq!(deletes.len(), 1, "{calls:?}");
+        assert!(deletes.iter().all(|c| c.ends_with("::a-1")), "{calls:?}");
+        assert_nothing_written_after(&calls, "delete");
+        let (outcome, removed, _, detail) = latest_run(&pool, repo_id).await;
+        assert_eq!(outcome, "stopped", "{detail:?}");
+        assert_eq!(removed, 1, "the deletion of a-1 was carried out");
+        assert!(detail.unwrap().contains("a-2"));
+        // The first look recorded the id a-2 had then.
+        let first_seen = borg_id(&pool, repo_id, "a-2").await.unwrap();
+        assert_ne!(first_seen, format!("{:064}", 1));
+        assert_a_2_kept_as_replaced(&pool, repo_id, &first_seen).await;
     }
 
     #[tokio::test]

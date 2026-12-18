@@ -386,17 +386,18 @@ pub(super) async fn partition_archives_to_sync<'a>(
         // removed by something else. Keep its records and note it:
         // maintenance looks at these before it writes anything.
         let listed = crate::maintenance::listing::Listing::from_entries(archives);
-        let mut gone = crate::maintenance::gone_from(pool, repo_id, &known_names, &listed).await?;
-        gone.retain(|name| just_written.is_none_or(|kept| kept != name.as_str()));
-        crate::maintenance::reconcile_listing(pool, repo_id, &listed, &gone).await?;
-        let vanished = gone.len();
+        let mut disappeared =
+            crate::maintenance::gone_from(pool, repo_id, &known_names, &listed).await?;
+        disappeared.retain(|name| just_written.is_none_or(|kept| kept != name));
+        crate::maintenance::reconcile_listing(pool, repo_id, &listed, &disappeared).await?;
+        let vanished = disappeared.names().len();
         if vanished > 0 {
             warn!(
                 repo_id,
                 vanished, "archives are gone from an append-only repository or were replaced"
             );
         }
-        replaced.extend(gone.into_iter().filter(|name| borg_names.contains(name)));
+        replaced.extend(disappeared.replaced());
         0
     } else {
         let removed = db::delete_archive_records_by_names(pool, repo_id, &stale).await?;

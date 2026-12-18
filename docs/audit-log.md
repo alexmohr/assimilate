@@ -99,7 +99,7 @@ A login is recorded only once it completes, so an account with two-factor authen
 
 | Action | Resource | Details |
 |--------|----------|---------|
-| `create_api_token` | `api_token` | the token's `name` |
+| `create_api_token` | `api_token` | the token's `name`, and for a restricted token the `permissions` it was given (never the token itself) |
 | `delete_api_token` | `api_token` | the token's `name` and its `owner` |
 | `regenerate_agent_token` | `agent` | the agent's `hostname` and `domain` |
 | `create_enrollment_token` | `enrollment_token` | the `hostname` the token is restricted to, if any, and when it expires `expires_at`. Never the token |
@@ -110,7 +110,7 @@ A login is recorded only once it completes, so an account with two-factor authen
 
 | Action | Resource | Details |
 |--------|----------|---------|
-| `start_agent_deploy` | `agent` | the agent's `hostname` and `domain`, the `ssh_host`, `ssh_user` and `ssh_port` the [deploy](agents.md#ssh-deploy-from-dashboard) connects to, the `server_url` the agent is told to use, and whether it was forced (`force`). Never the SSH password or the agent token |
+| `start_agent_deploy` | `agent` | the agent's `hostname` and `domain`, the `ssh_host`, `ssh_user` and `ssh_port` the [deploy](agents.md#ssh-deploy-from-dashboard) connects to, the `server_url` the agent is told to use (or, for a deploy that keeps the host's, the one it was asked to keep, empty if none was named), and whether it was forced (`force`). Never the SSH password or the agent token |
 | `finish_agent_deploy` | `agent` | the agent's `hostname` and `domain`, the `outcome` (`succeeded`, `skipped` when the agent already ran the version on offer, or `failed`) and, for a failed deploy, the `error` |
 
 Every deploy, upgrade and redeploy records both entries, a skipped one included, so an entry for each request shows who deployed which agent to which host. `finish_agent_deploy` is written when the deploy ends, which can be minutes after it started; it carries the user and IP address of the request that started the deploy.

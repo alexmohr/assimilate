@@ -301,6 +301,12 @@ impl AgentRegistry {
         removed
     }
 
+    /// The agent process `agent_id` last connected as, since this server
+    /// started: `None` before its first connection, or when it names none.
+    pub async fn last_instance(&self, agent_id: i64) -> Option<String> {
+        self.last_instances.read().await.get(&agent_id).cloned()
+    }
+
     /// Records `instance_id` as the agent process `agent_id` now runs as, and
     /// returns whether that replaces a different process this server saw it
     /// connect as before - the agent restarted, so anything the earlier

@@ -13,6 +13,7 @@ import {
   tokenScopeTone,
   type ApiTokenRow,
 } from '../utils/apiToken'
+import { permissionSummary } from '../utils/tokenPermissions'
 
 defineProps<{
   tokens: T[]
@@ -42,7 +43,7 @@ defineEmits<{
         >
           <td class="cell-name">
             {{ token.name }}
-            <!-- Only the exception is marked: every other token is a full one. -->
+            <!-- Only the exceptions are marked: every other token is a full one. -->
             <span
               v-if="token.scope === 'monitoring'"
               class="badge"
@@ -51,6 +52,20 @@ defineEmits<{
             >
               Monitoring
             </span>
+            <span
+              v-else-if="token.scope === 'restricted'"
+              class="badge"
+              :class="badgeClass(tokenScopeTone(token.scope))"
+              :title="token.permissions ? permissionSummary(token.permissions) : undefined"
+            >
+              {{ tokenScopeLabel(token.scope) }}
+            </span>
+            <div
+              v-if="token.scope === 'restricted' && token.permissions"
+              class="token-permissions muted"
+            >
+              {{ permissionSummary(token.permissions) }}
+            </div>
           </td>
           <td
             data-label="Created"
@@ -99,6 +114,11 @@ defineEmits<{
     margin-left: var(--space-3);
   }
 }
+.token-permissions {
+  font-weight: 400;
+  font-size: var(--fs-xs);
+}
+
 .token-expiry--soon {
   color: var(--warning);
 }

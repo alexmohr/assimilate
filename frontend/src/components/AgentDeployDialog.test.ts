@@ -77,6 +77,9 @@ function mountDialog(props: {
   agentVersion: string | null
   availableVersion?: string | null
   lastSshUser?: string | null
+  recordedDestinationOnly?: boolean
+  recordedSshHost?: string | null
+  recordedSshPort?: number | null
 }): VueWrapper<ComponentPublicInstance> {
   wrapper = mount(AgentDeployDialog, {
     props,
@@ -288,6 +291,90 @@ describe('AgentDeployDialog', () => {
       const body = post.mock.calls[0][1] as Record<string, unknown>
       expect(body).not.toHaveProperty('install_path')
       expect(body).not.toHaveProperty('systemd_service_content')
+    })
+
+    // Anyone but an admin may only deploy to the destination recorded for the
+    // agent; the server enforces it, the dialog only offers what is allowed.
+    describe('for a user restricted to the recorded destination', () => {
+      function labelled(label: string): Element | undefined {
+        return [...document.querySelectorAll('.field')].find((f) =>
+          f.querySelector('.field-label')?.textContent?.includes(label),
+        )
+      }
+
+      it('offers no SSH host, user, port or server URL, and deploys to the recorded one', async () => {
+        postMock.mockResolvedValue({ data: deployStatus({ state: 'succeeded', skipped: true }) })
+        mountDialog({
+          hostname: 'web-server-01',
+          agentVersion: '1.0.0',
+          lastSshUser: 'borg',
+          recordedDestinationOnly: true,
+        })
+        await flushPromises()
+
+        for (const label of ['SSH host', 'SSH user', 'SSH port', 'Server URL']) {
+          expect(labelled(label), label).toBeUndefined()
+        }
+        expect(document.querySelector('.deploy-recorded-destination')?.textContent).toContain(
+          'borg@web-server-01:22',
+        )
+        await setField('SSH password', 'hunter2')
+        postMock.mockClear()
+        await submit()
+
+        expect(postMock).toHaveBeenCalledWith(
+          '/agents/web-server-01/deploy',
+          {
+            ssh_host: 'web-server-01',
+            ssh_user: 'borg',
+            ssh_port: 22,
+            ssh_password: 'hunter2',
+            force: undefined,
+          },
+          { params: {} },
+        )
+      })
+
+      it("deploys to the power settings' SSH host and port when they are set", async () => {
+        postMock.mockResolvedValue({ data: deployStatus({ state: 'succeeded', skipped: true }) })
+        mountDialog({
+          hostname: 'web-server-01',
+          agentVersion: '1.0.0',
+          lastSshUser: 'root',
+          recordedDestinationOnly: true,
+          recordedSshHost: '10.0.0.5',
+          recordedSshPort: 2222,
+        })
+        await flushPromises()
+        postMock.mockClear()
+
+        await submit()
+
+        const body = postMock.mock.calls[0][1] as Record<string, unknown>
+        expect(body).toMatchObject({ ssh_host: '10.0.0.5', ssh_user: 'root', ssh_port: 2222 })
+        expect(body).not.toHaveProperty('server_url')
+      })
+
+      it('says an admin has to deploy an agent nobody has deployed yet, and offers no deploy', async () => {
+        mountDialog({
+          hostname: 'web-server-01',
+          agentVersion: null,
+          recordedDestinationOnly: true,
+        })
+        await flushPromises()
+
+        expect(document.querySelector('.deploy-needs-admin')?.textContent).toContain(
+          'An admin has to deploy it first',
+        )
+        expect(labelled('SSH password')).toBeUndefined()
+        const button = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+          /Deploy Agent/.test(b.textContent ?? ''),
+        )
+        expect(button?.disabled).toBe(true)
+        button?.click()
+        await flushPromises()
+        expect(postMock).not.toHaveBeenCalled()
+      })
     })
 
     describe('a deploy that runs on the server', () => {

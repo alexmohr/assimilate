@@ -61,6 +61,7 @@ pub(crate) async fn run_console_list(
             user_id: 1,
             username: "admin".to_owned(),
             session_id: None,
+            token: None,
         }),
         ip,
         axum::extract::Path(repo_id),

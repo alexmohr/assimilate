@@ -30,13 +30,20 @@ mod create;
 mod hook;
 mod maintenance;
 mod parse;
+mod relay_retry;
 mod target;
 
 pub use shared::prune::Retention;
 
-use self::parse::MAX_FAILURE_CHARS;
 pub(crate) use self::parse::warning_status_log;
-pub use self::target::{BackupTarget, Pruning};
+use self::{
+    parse::MAX_FAILURE_CHARS,
+    relay_retry::{BorgStep, Next},
+};
+pub use self::{
+    relay_retry::RelayRetry,
+    target::{BackupTarget, Pruning},
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum BackupError {
@@ -61,6 +68,16 @@ pub enum BackupError {
     DumpFailed(String),
     #[error("{0}")]
     SnapshotFailed(String),
+    /// borg could not log in to the repository host because the agent's
+    /// connection to the server, whose SSH relay lends it the login key,
+    /// dropped while it tried. borg itself blames the key (`Permission
+    /// denied (publickey)`), which is not what went wrong.
+    #[error(
+        "borg {step} could not log in to the repository host: the agent's connection to the \
+         server dropped, taking the SSH relay that lends it the login key with it (tried {tries} \
+         time(s))"
+    )]
+    RelayLost { step: BorgStep, tries: u32 },
 }
 
 impl BackupError {
@@ -72,7 +89,8 @@ impl BackupError {
             | Self::Io(_)
             | Self::StatsParse(_)
             | Self::DumpFailed(_)
-            | Self::SnapshotFailed(_) => None,
+            | Self::SnapshotFailed(_)
+            | Self::RelayLost { .. } => None,
         }
     }
 
@@ -101,7 +119,7 @@ impl BackupError {
                 command,
                 source: std::io::Error::new(source.kind(), noted(source.to_string())),
             },
-            timeout @ Self::Timeout { .. } => timeout,
+            kept @ (Self::Timeout { .. } | Self::RelayLost { .. }) => kept,
         }
     }
 }
@@ -148,6 +166,11 @@ pub struct BackupEngine {
     /// the `virsh` and `qemu-img` on `PATH`.
     #[cfg(all(test, unix))]
     vm_tools: Option<crate::vm::MockVmTools>,
+    /// Whether the agent is connected to the server, which a step the SSH
+    /// relay failed waits for before it is tried again.
+    server_link: Option<crate::link::ServerLink>,
+    /// How a step the SSH relay failed is tried again.
+    relay_retry: RelayRetry,
 }
 
 impl BackupEngine {
@@ -161,7 +184,25 @@ impl BackupEngine {
                 .saturating_add(Duration::from_secs(1)),
             #[cfg(all(test, unix))]
             vm_tools: None,
+            server_link: None,
+            relay_retry: RelayRetry::default(),
         }
+    }
+
+    /// Waits for the agent to be connected to the server, through `link`,
+    /// before trying again a step the SSH relay failed.
+    #[must_use]
+    pub fn with_server_link(mut self, link: crate::link::ServerLink) -> Self {
+        self.server_link = Some(link);
+        self
+    }
+
+    /// Tries a step the SSH relay failed again as `retry` says.
+    #[cfg(all(test, unix))]
+    #[must_use]
+    pub(crate) fn with_relay_retry(mut self, retry: RelayRetry) -> Self {
+        self.relay_retry = retry;
+        self
     }
 
     /// The registry every child this engine starts registers with.
@@ -200,6 +241,8 @@ impl BackupEngine {
             dump_abort_hold: Duration::from_millis(100),
             #[cfg(unix)]
             vm_tools: None,
+            server_link: None,
+            relay_retry: RelayRetry::default(),
         }
     }
 
@@ -217,6 +260,8 @@ impl BackupEngine {
             dump_abort_hold: Duration::from_millis(100),
             #[cfg(unix)]
             vm_tools: None,
+            server_link: None,
+            relay_retry: RelayRetry::default(),
         }
     }
 
@@ -273,9 +318,8 @@ impl BackupEngine {
             .await
             .map_err(BackupError::SnapshotFailed)?;
         let created = self
-            .run_borg_create(
+            .create_retrying_relay_losses(
                 target,
-                &target.backup_sources,
                 exclude_file.path(),
                 include_file.as_ref().map(tempfile::NamedTempFile::path),
                 log_tx.clone(),
@@ -297,13 +341,12 @@ impl BackupEngine {
             created.map_err(|e| e.with_snapshot_warnings(&snapshot_warnings))?;
         create_result.note_warnings(snapshot_warnings);
 
-        let canary_result = if let Some(canary) = canary {
-            Some(
-                self.verify_canary(target, canary, &create_result.archive_name)
-                    .await,
-            )
-        } else {
-            None
+        let canary_result = match canary {
+            Some(canary) => {
+                self.verify_canary_after_create(target, canary, &mut create_result)
+                    .await
+            }
+            None => None,
         };
 
         match target.pruning {
@@ -312,11 +355,8 @@ impl BackupEngine {
                 "append-only repository: the server prunes and compacts it during maintenance"
             ),
             Pruning::Agent { compact } => {
-                self.run_borg_prune(target).await?;
-
-                if compact {
-                    self.run_borg_compact(target).await?;
-                }
+                let maintenance_warnings = self.run_agent_maintenance(target, compact).await?;
+                create_result.note_warnings(maintenance_warnings);
             }
         }
 
@@ -347,6 +387,113 @@ impl BackupEngine {
             borg_command: Some(create_result.borg_command),
             canary_result,
         })
+    }
+
+    /// Runs `borg create`, running it again, under a new archive name, as
+    /// long as the SSH relay fails its login; see [`relay_retry`].
+    async fn create_retrying_relay_losses<E: CommandExec>(
+        &self,
+        target: &BackupTarget,
+        exclude_file: &Path,
+        include_file: Option<&Path>,
+        log_tx: Option<mpsc::Sender<String>>,
+        read_from: create::ReadFrom<'_, E>,
+    ) -> Result<CreateResult, BackupError> {
+        let mut attempts = self.relay_attempts(target, BorgStep::Create);
+        let mut failed_name = None;
+        loop {
+            let mark = attempts.mark();
+            let archive_name = create::fresh_archive_name(target, failed_name.as_deref()).await;
+            let created = self
+                .run_borg_create(
+                    target,
+                    exclude_file,
+                    include_file,
+                    log_tx.clone(),
+                    &read_from,
+                    archive_name.clone(),
+                )
+                .await;
+            match attempts.next(created, mark).await {
+                Next::Done(created) => return created,
+                // The next try writes an archive of its own, under a name of
+                // its own; whatever this one left half-written goes first.
+                Next::Retry => {
+                    self.delete_checkpoint(target, &archive_name).await;
+                    failed_name = Some(archive_name);
+                }
+            }
+        }
+    }
+
+    /// Checks the canary in the archive just written. A check the SSH relay
+    /// kept failing says nothing about the archive, so it is left unchecked
+    /// and the run warns about it, instead of reporting a canary mismatch.
+    async fn verify_canary_after_create(
+        &self,
+        target: &BackupTarget,
+        canary: &CanaryToken,
+        create_result: &mut CreateResult,
+    ) -> Option<CanaryResult> {
+        let archive_name = create_result.archive_name.clone();
+        let checked = self
+            .retrying_relay_losses(target, BorgStep::CanaryCheck, || {
+                self.extract_and_verify_canary(target, canary, &archive_name)
+            })
+            .await;
+        match checked {
+            Err(lost @ BackupError::RelayLost { .. }) => {
+                create_result.note_warnings(vec![format!(
+                    "{lost}. The archive was written, but its canary file was not checked."
+                )]);
+                None
+            }
+            checked => Some(Self::canary_result(checked, &archive_name)),
+        }
+    }
+
+    /// Prunes, then compacts if `compact` is set, once the archive is
+    /// written. A step the SSH relay kept failing does not fail the run, whose
+    /// archive is safe: it is skipped with a warning, returned, and done by the
+    /// next run.
+    async fn run_agent_maintenance(
+        &self,
+        target: &BackupTarget,
+        compact: bool,
+    ) -> Result<Vec<String>, BackupError> {
+        let skipped = |lost: BackupError, what: &str| {
+            vec![format!(
+                "{lost}. The archive was written; {what} the next run does it."
+            )]
+        };
+        match self
+            .retrying_relay_losses(target, BorgStep::Prune, || self.run_borg_prune(target))
+            .await
+        {
+            Ok(()) => {}
+            Err(lost @ BackupError::RelayLost { .. }) => {
+                let what = if compact {
+                    "old archives were not pruned and the repository was not compacted;"
+                } else {
+                    "old archives were not pruned;"
+                };
+                return Ok(skipped(lost, what));
+            }
+            Err(e) => return Err(e),
+        }
+        if !compact {
+            return Ok(Vec::new());
+        }
+        match self
+            .retrying_relay_losses(target, BorgStep::Compact, || self.run_borg_compact(target))
+            .await
+        {
+            Ok(()) => Ok(Vec::new()),
+            Err(lost @ BackupError::RelayLost { .. }) => {
+                Ok(skipped(lost, "the repository was not compacted;"))
+            }
+            Err(e) => Err(e),
+        }
     }
 
     async fn run_hook_command(

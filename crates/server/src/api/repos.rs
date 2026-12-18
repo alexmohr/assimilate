@@ -247,9 +247,11 @@ pub async fn list_repos(
     auth: AuthUser,
 ) -> Result<Json<Vec<RepoResponse>>, ApiError> {
     let repos = db::list_all_repos(&state.pool).await?;
-    let effective = db::get_effective_permissions(&state.pool, auth.user_id).await?;
-    let can_view_wake_secrets = effective.can_view_wake_secrets();
-    let readable = readable_repos(&state.pool, auth.user_id).await?;
+    let effective =
+        crate::api::principal::effective_permissions(&state.pool, auth.principal()).await?;
+    let can_view_wake_secrets =
+        crate::api::principal::reads_every_repo(auth.principal(), &effective);
+    let readable = readable_repos(&state.pool, auth.principal()).await?;
     let visible = repos
         .into_iter()
         .filter(|repo| readable.allows(repo.id))
@@ -1047,12 +1049,13 @@ pub async fn list_repos_with_stats(
     auth: AuthUser,
 ) -> Result<Json<Vec<RepoWithStatsResponse>>, ApiError> {
     let repos = db::list_repos_with_stats(&state.pool).await?;
-    let effective = db::get_effective_permissions(&state.pool, auth.user_id).await?;
-    let readable = readable_repos(&state.pool, auth.user_id).await?;
+    let effective =
+        crate::api::principal::effective_permissions(&state.pool, auth.principal()).await?;
+    let readable = readable_repos(&state.pool, auth.principal()).await?;
     // Quota configuration is otherwise gated to operators/admins (see
     // `require_operator_or_admin` in api/quota.rs) - strip it here too, so embedding it on the
     // list response doesn't leak it to a viewer who can see the repo but not its quota.
-    let can_view_quota = effective.can_delete_repo || effective.can_view_all_repos;
+    let can_view_quota = crate::api::principal::reads_every_repo(auth.principal(), &effective);
     let visible = repos
         .into_iter()
         .filter(|repo| readable.allows(repo.id))
@@ -1104,8 +1107,9 @@ pub async fn get_repo(
     // Quota configuration is otherwise gated to operators/admins (see
     // `require_operator_or_admin` in api/quota.rs) - strip it here too, so embedding it on this
     // response doesn't leak it to a viewer who can see the repo but not its quota.
-    let effective = db::get_effective_permissions(&state.pool, auth.user_id).await?;
-    if !(effective.can_delete_repo || effective.can_view_all_repos) {
+    let effective =
+        crate::api::principal::effective_permissions(&state.pool, auth.principal()).await?;
+    if !crate::api::principal::reads_every_repo(auth.principal(), &effective) {
         res.quota = None;
         res.power.wake_mac_address = None;
         res.power.wake_broadcast_address = None;
@@ -1308,7 +1312,7 @@ pub async fn list_schedules_for_repo(
     Path(repo_id): Path<i64>,
 ) -> Result<Json<Vec<db::ScheduleRow>>, ApiError> {
     require_readable_repo(&state.pool, &auth, repo_id).await?;
-    let scope = visible_schedules(&state.pool, auth.user_id).await?;
+    let scope = visible_schedules(&state.pool, auth.principal()).await?;
     let visible = db::list_schedules_for_repo(&state.pool, repo_id)
         .await?
         .into_iter()
@@ -2678,6 +2682,7 @@ mod tests {
             user_id: 1,
             username: "admin".to_owned(),
             session_id: None,
+            token: None,
         })
     }
 

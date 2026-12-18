@@ -353,6 +353,9 @@ pub enum AuditEvent {
     CreateApiToken {
         /// The token's name.
         name: String,
+        /// What a restricted token was given; `None` for any other token.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        permissions: Option<crate::types::ApiTokenPermissions>,
     },
     /// An API token was revoked.
     DeleteApiToken {
@@ -401,7 +404,9 @@ pub enum AuditEvent {
         ssh_user: String,
         /// The SSH port it connects to.
         ssh_port: u16,
-        /// The server URL the deployed agent is told to connect to.
+        /// The server URL the deployed agent is told to connect to, or that
+        /// the deploy was asked to keep; empty when it keeps the one the
+        /// host's agent unit sets without being told which that is.
         server_url: String,
         /// Whether the deploy was forced on an agent that is already current.
         force: bool,

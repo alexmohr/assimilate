@@ -31,7 +31,22 @@ Include an API token in the `Authorization` header:
 Authorization: Bearer <token>
 ```
 
-Tokens are created and managed via the `/api/tokens` endpoints or the web UI. Create a token with `"scope": "monitoring"` in the request body for a read-only token that can only scrape `/metrics`; without a scope the token has full access.
+Tokens are created and managed via the `/api/tokens` endpoints or the web UI. Create a token with `"scope": "monitoring"` in the request body for a read-only token that can only scrape `/metrics`; without a scope the token has full access. A token with `"scope": "restricted"` holds only the `permissions` it is given:
+
+```json
+{
+  "name": "ci-web",
+  "scope": "restricted",
+  "expires_at": "2027-01-01T00:00:00Z",
+  "permissions": {
+    "repo_permissions": ["view", "backup"],
+    "role_permissions": ["create_schedule"],
+    "repo_ids": [4]
+  }
+}
+```
+
+`repo_permissions` takes `view`, `backup`, `modify_schedules`, `extract` and `delete`; `role_permissions` takes the permissions a role grants, in snake case (`create_agent`, `manage_tags`, ...), and only those the caller holds (`403` otherwise). `repo_ids` limits the token to those repositories; leave it out or `null` for every repository the caller can reach. A token limited to repositories cannot hold `delete_repo`, `view_all_repos`, `view_all_agents` or `upgrade_agent` (`400`), and a repository the caller cannot reach answers `404`. A restricted token cannot use the `/api/tokens`, session or two-factor endpoints (`403`). See [Security](security.md#restricted-tokens).
 
 ### Session Cookie
 
@@ -121,7 +136,7 @@ For full request/response schemas, use the [interactive explorer](#interactive-a
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/tokens` | List all API tokens |
+| `GET` | `/api/tokens` | List API tokens (every user's for an admin), with each restricted token's `permissions` |
 | `POST` | `/api/tokens` | Create a new API token (plaintext returned once) |
 | `DELETE` | `/api/tokens/{id}` | Revoke a token |
 
@@ -136,7 +151,7 @@ Agents are keyed by **hostname**. Hostname alone is not always unique — two ho
 | `GET` / `PUT` / `DELETE` | `/api/agents/{hostname}` | Get, update, or delete an agent |
 | `POST` | `/api/agents/{hostname}/regenerate-token` | Issue a new agent token; closes the agent's open connections, which used the old one |
 | `POST` | `/api/agents/{hostname}/restart` | Send a restart command to the agent |
-| `POST` / `GET` / `DELETE` | `/api/agents/{hostname}/deploy` | Start pushing the agent binary and installing a systemd unit over SSH (answers `202` at once), read the deploy's steps and result, or dismiss the result. Needs an admin or **Upgrade Agent**, and an agent the caller can see; any other answers `404` like an agent that does not exist. A caller who is not an admin may only use the SSH host, port and user recorded for the agent (`403` otherwise). The result's `token` is always `null` |
+| `POST` / `GET` / `DELETE` | `/api/agents/{hostname}/deploy` | Start pushing the agent binary and installing a systemd unit over SSH (answers `202` at once), read the deploy's steps and result, or dismiss the result. Needs an admin or **Upgrade Agent**, and an agent the caller can see; any other answers `404` like an agent that does not exist. A caller who is not an admin may only use the SSH host, port and user recorded for the agent (`403` otherwise), and the deploy keeps the `server_url` the host's agent unit sets: one that differs fails the deploy. `server_url` may be omitted to keep the host's, and is refused with `400` if it contains a control character or line break. The result's `token` is always `null` |
 | `GET` / `POST` | `/api/agents/{hostname}/hostname-patterns` | List or add hostname alias patterns |
 | `DELETE` | `/api/agents/{hostname}/hostname-patterns/{pattern_id}` | Delete a hostname alias pattern |
 | `POST` | `/api/agents/{hostname}/merge-from/{source_id}` | Merge an imported placeholder agent into this one |
@@ -491,7 +506,7 @@ Authentication is performed via the `Hello` message immediately after connection
 | `KeyExport` / `KeyImport` / `ChangePassphrase` | Key-management operations |
 | `DeleteArchives` | Delete named archives |
 | `RestartAgent` | Instruct the agent process to restart |
-| `ShuttingDown` | Sent when the server is shutting down |
+| `ShuttingDown` | Sent when the server is shutting down; the agent reconnects as soon as the server is back |
 
 ### Connection Lifecycle
 
@@ -500,7 +515,7 @@ Authentication is performed via the `Hello` message immediately after connection
 3. Agent responds to each `Ping` with `Pong`. The server pings every 30 seconds and closes the connection of an agent it has heard nothing from for 90 seconds (three missed pings).
 4. Server sends `RunBackupNow` (or `RunCheckNow` / `RunVerifyNow`) when a scheduled or manual operation is due.
 5. Agent streams `BackupLog` messages during the run, then sends `BackupCompleted`.
-6. Either side may close the connection; the agent reconnects automatically.
+6. Either side may close the connection; the agent reconnects automatically, backing off from 1 second up to 1 minute while attempts fail in a row. A server that shuts down closes each connection with close code `1012` (service restart), and the agent reconnects at once.
 
 An agent that stops reading its connection is disconnected rather than left to hold up the server: a frame that cannot be written to it within 30 seconds, or a message for it that waits more than 10 seconds for room in its outbound queue, closes the connection. Other agents are not affected, and the agent shows as disconnected until it reconnects.
 

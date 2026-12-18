@@ -19,7 +19,7 @@ const GATE_CHECK_NAME = "PR Merge Gate";
 
 // The only actor this script trusts a claude-approved label-add event from
 // (see claudeApprovedIsGenuine below) - both this workflow's own label
-// mutations and claude-review.yml's `gh pr edit --add-label` calls run under
+// mutations and claude-review.yml's "Publish the reviewer's verdict" step run under
 // the workflow's own GITHUB_TOKEN, which GitHub always attributes to this
 // exact login. A human (or anything else) adding the label by hand via the
 // UI or their own token shows up under their real account instead.
@@ -435,6 +435,124 @@ async function claudeApprovedIsGenuine(github, owner, repo, prNumber) {
   return Boolean(latest.actor) && latest.actor.login === TRUSTED_AUTOMATION_LOGIN;
 }
 
+// Whether a PR's own author and branch are inside the repository's trust
+// boundary, for the one question that depends on it: may the automated
+// reviewer's `claude-approved` label stand in for an approval (#733)?
+//
+// The reviewer reads the PR's diff, title, description and files. For a PR
+// from a fork, or from an author without write access, all of that is
+// written by someone outside the repository, and a prompt injection in it
+// can steer the reviewer's verdict. claudeApprovedIsGenuine only proves the
+// label came from this repository's automation - which is exactly what a
+// steered reviewer's label looks like. So for those PRs the label is not an
+// approval at all; a native approving review from a person with write access
+// is required instead (writerApprovalOf below).
+//
+// Both conditions must hold for the label to count:
+//  - the head branch lives in this repository, not a fork, and
+//  - the author's `author_association` is OWNER, MEMBER or COLLABORATOR.
+// Anything else - CONTRIBUTOR, FIRST_TIME_CONTRIBUTOR, NONE, a missing field,
+// a deleted fork whose `head.repo` is null - is external. Dependabot's PRs
+// come from this repository's own branches but carry CONTRIBUTOR, so they are
+// external too: their descriptions quote upstream changelogs verbatim.
+const PR_AUTHOR_TRUST = Object.freeze({
+  COLLABORATOR_BRANCH: Object.freeze({
+    name: "collaborator branch",
+    acceptsAutomatedVerdict: true,
+  }),
+  EXTERNAL: Object.freeze({
+    name: "fork or non-collaborator",
+    acceptsAutomatedVerdict: false,
+  }),
+});
+
+const COLLABORATOR_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+
+// Whether the PR's head branch is in the base repository itself.
+function isSameRepoPr(pr) {
+  return Boolean(pr.head && pr.head.repo && pr.base && pr.base.repo && pr.head.repo.id === pr.base.repo.id);
+}
+
+// The single place a PR's author trust is decided. Returns a PR_AUTHOR_TRUST
+// member; callers branch on its `acceptsAutomatedVerdict` flag, never on the
+// raw association string.
+function classifyPrAuthorTrust(pr) {
+  const collaborator = COLLABORATOR_ASSOCIATIONS.has(pr.author_association);
+  return collaborator && isSameRepoPr(pr) ? PR_AUTHOR_TRUST.COLLABORATOR_BRANCH : PR_AUTHOR_TRUST.EXTERNAL;
+}
+
+// `permission` values of repos.getCollaboratorPermissionLevel that can push.
+// GitHub folds `maintain` into `write` there and `triage` into `read`, so
+// `maintain` is listed only for completeness.
+const WRITE_PERMISSIONS = new Set(["admin", "maintain", "write"]);
+
+async function hasWriteAccess(github, owner, repo, login) {
+  try {
+    const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: login });
+    return WRITE_PERMISSIONS.has(data.permission);
+  } catch (err) {
+    // Not a collaborator at all.
+    if (err.status === 404) return false;
+    throw err;
+  }
+}
+
+// Whether a person with write access has a standing APPROVED review on the
+// PR - against `headSha` when one is given, against any commit otherwise
+// (the same split as reviewDecision vs approvalIsCurrent on the collaborator
+// path: the status takes any standing approval, auto-merge only one of the
+// head). Only each reviewer's latest verdict counts, and bot accounts never
+// do: an approval here has to be a person's.
+async function writerApprovalOf(github, owner, repo, prNumber, headSha = null) {
+  const latest = await latestVerdictPerUser(github, owner, repo, prNumber);
+  for (const review of latest) {
+    if (review.state !== "APPROVED") continue;
+    if (review.user.type === "Bot") continue;
+    if (headSha !== null && review.commit_id !== headSha) continue;
+    if (await hasWriteAccess(github, owner, repo, review.user.login)) return true;
+  }
+  return false;
+}
+
+// Whether `pr` carries an approval `ready to merge` may rest on. For a
+// collaborator branch: GitHub's native APPROVED decision, or a
+// `claude-approved` label this repository's automation applied. For anything
+// else: only a native approval from a person with write access - see
+// PR_AUTHOR_TRUST above.
+async function hasGenuineApproval(github, core, owner, repo, prNumber, pr, nativeReviewDecision, existingLabels) {
+  const labelPresent = existingLabels.includes(REVIEW_VERDICT_LABELS.APPROVED.name);
+  const trust = classifyPrAuthorTrust(pr);
+  if (!trust.acceptsAutomatedVerdict) {
+    if (labelPresent) {
+      core.info(
+        `PR #${prNumber}: ${REVIEW_VERDICT_LABELS.APPROVED.name} is ignored on a ${trust.name} PR - ` +
+          "it needs a native approving review from someone with write access.",
+      );
+    }
+    return writerApprovalOf(github, owner, repo, prNumber);
+  }
+  if (nativeReviewDecision === "APPROVED") return true;
+  if (!labelPresent) return false;
+  const genuine = await claudeApprovedIsGenuine(github, owner, repo, prNumber);
+  if (!genuine) {
+    core.info(
+      `PR #${prNumber}: ${REVIEW_VERDICT_LABELS.APPROVED.name} is present but wasn't applied by ${TRUSTED_AUTOMATION_LOGIN} - not treating it as a genuine approval.`,
+    );
+  }
+  return genuine;
+}
+
+// The auto-merge counterpart of hasGenuineApproval: whether the approval is
+// about the commit that would be merged. A collaborator branch goes through
+// approvalCoversThisHead; an external PR needs a writer's approval of exactly
+// this head.
+async function approvalCoversMergeHead(github, owner, repo, prNumber, pr, nativeReviewDecision) {
+  if (!classifyPrAuthorTrust(pr).acceptsAutomatedVerdict) {
+    return writerApprovalOf(github, owner, repo, prNumber, pr.head.sha);
+  }
+  return approvalCoversThisHead(github, owner, repo, prNumber, pr.head.sha, nativeReviewDecision === "APPROVED");
+}
+
 // The two sets parseAutoMergeEnabled below recognises. Both are needed: the
 // kill switch is documented as `false`, but the variable's previous meaning
 // was "set me to `true` to turn auto-merge on", so a repo that already set
@@ -733,7 +851,7 @@ async function autoMergeIfApproved(github, core, owner, repo, prNumber, pr, appr
     throw err;
   }
 
-  if (pr.head.repo && pr.base.repo && pr.head.repo.id === pr.base.repo.id) {
+  if (isSameRepoPr(pr)) {
     await github.rest.git
       .deleteRef({ owner, repo, ref: `heads/${pr.head.ref}` })
       .catch((err) => {
@@ -946,15 +1064,22 @@ module.exports = async ({
   // add by hand, so it's only trusted here when the most recent event that
   // added it was actually authored by this repo's own automation - see
   // claudeApprovedIsGenuine.
-  const isNativeApproval = nativeReviewDecision === "APPROVED";
-  const isLabelApproval = !isNativeApproval && existingLabels.includes(REVIEW_VERDICT_LABELS.APPROVED.name);
-  const hasGenuineApproval =
-    isNativeApproval || (isLabelApproval && (await claudeApprovedIsGenuine(github, owner, repo, prNumber)));
-  if (isLabelApproval && !hasGenuineApproval) {
-    core.info(
-      `PR #${prNumber}: claude-approved is present but wasn't applied by ${TRUSTED_AUTOMATION_LOGIN} - not treating it as a genuine approval.`,
-    );
-  }
+  //
+  // On a PR from a fork or a non-collaborator the label never counts, however
+  // it got there: the reviewer that sets it read that PR's own content, so a
+  // prompt injection there can produce a label this check would accept. Those
+  // PRs need a native approval from someone with write access - see
+  // PR_AUTHOR_TRUST and hasGenuineApproval.
+  const approved = await hasGenuineApproval(
+    github,
+    core,
+    owner,
+    repo,
+    prNumber,
+    pr,
+    nativeReviewDecision,
+    existingLabels,
+  );
 
   const ciFailed = ciConclusion !== null && !["success", "skipped", "neutral"].includes(ciConclusion);
   const mergeConflict = mergeableState === "dirty";
@@ -1101,7 +1226,7 @@ module.exports = async ({
       // completeness.ok is already implied true here: the
       // `completeness.completed && !completeness.ok` branch above would
       // have caught a failing check before ever reaching this point.
-      if (hasGenuineApproval) {
+      if (approved) {
         status = STATUS_LABELS.READY_TO_MERGE;
         summary = "CI is green and a genuine approval is on record — ready to merge.";
       } else {
@@ -1111,9 +1236,11 @@ module.exports = async ({
         // can be `ready to merge`, not just a green build. See
         // skills/review/SKILL.md.
         status = STATUS_LABELS.NEEDS_REVIEW;
-        summary =
-          "CI is green, but no genuine approval yet — needs a native approving review or a " +
-          `\`${REVIEW_VERDICT_LABELS.APPROVED.name}\` label applied by ${TRUSTED_AUTOMATION_LOGIN}.`;
+        summary = classifyPrAuthorTrust(pr).acceptsAutomatedVerdict
+          ? "CI is green, but no genuine approval yet — needs a native approving review or a " +
+            `\`${REVIEW_VERDICT_LABELS.APPROVED.name}\` label applied by ${TRUSTED_AUTOMATION_LOGIN}.`
+          : "CI is green, but this PR comes from a fork or a non-collaborator, so the automated " +
+            "review's label cannot approve it — needs a native approving review from someone with write access.";
       }
     } else {
       // Not "nothing to review yet" in quite the same sense as the
@@ -1213,13 +1340,13 @@ module.exports = async ({
         `PR #${prNumber}: ready to merge with a genuine approval, but auto-merge is switched off - leaving it for a human to merge.`,
       );
     } else {
-      const approvalCoversHead = await approvalCoversThisHead(
+      const approvalCoversHead = await approvalCoversMergeHead(
         github,
         owner,
         repo,
         prNumber,
-        pr.head.sha,
-        isNativeApproval,
+        pr,
+        nativeReviewDecision,
       );
       await autoMergeIfApproved(github, core, owner, repo, prNumber, pr, approvalCoversHead);
     }
@@ -1255,6 +1382,11 @@ module.exports.autoMergeIfApproved = autoMergeIfApproved;
 module.exports.approvalIsCurrent = approvalIsCurrent;
 module.exports.claudeVerdictCoversHead = claudeVerdictCoversHead;
 module.exports.approvalCoversThisHead = approvalCoversThisHead;
+module.exports.PR_AUTHOR_TRUST = PR_AUTHOR_TRUST;
+module.exports.classifyPrAuthorTrust = classifyPrAuthorTrust;
+module.exports.writerApprovalOf = writerApprovalOf;
+module.exports.hasGenuineApproval = hasGenuineApproval;
+module.exports.approvalCoversMergeHead = approvalCoversMergeHead;
 module.exports.mostRecentlySubmitted = mostRecentlySubmitted;
 module.exports.AUTO_MERGE_PROTECTED_PREFIXES = AUTO_MERGE_PROTECTED_PREFIXES;
 module.exports.AUTO_MERGE_PROTECTED_CONFIG_DIRS = AUTO_MERGE_PROTECTED_CONFIG_DIRS;

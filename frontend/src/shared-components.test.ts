@@ -44,6 +44,8 @@ function scopedRules(file: string): Map<string, Set<string>> {
  */
 const OWNED = [
   'btn',
+  'permissions-grid',
+  'perm-checkbox',
   'btn-primary',
   'btn-ghost',
   'btn-danger',

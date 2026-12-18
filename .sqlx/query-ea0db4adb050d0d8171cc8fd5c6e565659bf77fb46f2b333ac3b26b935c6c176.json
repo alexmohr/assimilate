@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, user_id, name, scope AS \"scope: ApiTokenScope\", created_at, last_used_at,\n           expires_at FROM api_tokens WHERE user_id = $1 ORDER BY created_at DESC",
+  "query": "DELETE FROM api_tokens WHERE id = $1\n           RETURNING id, user_id, name, scope AS \"scope: ApiTokenScope\", created_at, last_used_at,\n           expires_at, role_permissions, repo_permissions, repo_ids",
   "describe": {
     "columns": [
       {
@@ -79,6 +79,39 @@
             "name": "expires_at"
           }
         }
+      },
+      {
+        "ordinal": 7,
+        "name": "role_permissions",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "api_tokens",
+            "name": "role_permissions"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "repo_permissions",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "api_tokens",
+            "name": "repo_permissions"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "repo_ids",
+        "type_info": "Int8Array",
+        "origin": {
+          "Table": {
+            "table": "api_tokens",
+            "name": "repo_ids"
+          }
+        }
       }
     ],
     "parameters": {
@@ -93,8 +126,11 @@
       false,
       false,
       true,
+      true,
+      true,
+      true,
       true
     ]
   },
-  "hash": "277b8a4c8b7e6198e547fc6ae6e8300f269ca1a81b70a0ebafb30349a0166ab1"
+  "hash": "ea0db4adb050d0d8171cc8fd5c6e565659bf77fb46f2b333ac3b26b935c6c176"
 }

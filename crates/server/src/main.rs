@@ -3,13 +3,16 @@
 
 //! Assimilate server binary.
 
-use std::{net::SocketAddr, path::PathBuf, time::Duration};
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use axum::{
     Json, Router,
     extract::DefaultBodyLimit,
     middleware as axum_middleware,
-    response::Redirect,
     routing::{delete, get, post, put},
 };
 use server::{
@@ -17,19 +20,18 @@ use server::{
     client_ip::ClientIpResolver,
     db,
     log_buffer::{LogBuffer, LogBufferLayer},
-    middleware::security_headers,
     notifications::NotificationService,
     openapi::ApiDoc,
     rate_limit::{
         IpRateLimitMiddlewareState, IpRateLimiter, UserRateLimiter, auth_tracking_middleware,
         ip_rate_limit_middleware,
     },
+    site::SiteDirs,
     tunnel::TunnelManager,
     ws,
 };
 use shared::{protocol::ServerToAgent, types::DeploymentMode};
 use sqlx::PgPool;
-use tower_http::services::{ServeDir, ServeFile};
 use tracing_subscriber::{EnvFilter, Layer as _, layer::SubscriberExt, util::SubscriberInitExt};
 use utoipa::OpenApi as _;
 
@@ -330,14 +332,10 @@ async fn main() -> Result<(), StartupError> {
     let registry = state.registry.clone();
     let task_registry = state.task_registry.clone();
     let background_task_tracker = state.background_task_tracker.clone();
-    let app = build_router(&state, login_router)
-        .with_state(state)
-        .layer(axum_middleware::from_fn_with_state(
-            cookie_security,
-            security_headers,
-        ))
+    let api = build_router(&state, login_router).with_state(state);
+    let app = configure_docs_and_static(api, cookie_security)
+        .await
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024));
-    let app = configure_docs_and_static(app, cookie_security).await;
 
     tracing::info!("listening on {addr}");
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -1562,32 +1560,35 @@ fn build_router(state: &AppState, login_router: Router<AppState>) -> Router<AppS
         .merge(misc_routes())
 }
 
+/// Adds the docs and the frontend build, where their directories exist, and
+/// the security headers over everything (see [`server::site::router`]).
 async fn configure_docs_and_static(
-    app: Router,
+    api: Router,
     cookie_security: server::cookies::CookieSecurity,
 ) -> Router {
     let docs_dir = std::env::var("ASSIMILATE_DOCS_DIR")
         .map_or_else(|_| PathBuf::from("./docs_html"), PathBuf::from);
-    let app = if tokio::fs::try_exists(&docs_dir).await.unwrap_or(false) {
-        app.route("/docs", get(|| async { Redirect::permanent("/docs/") }))
-            .nest_service("/docs/", ServeDir::new(&docs_dir))
-    } else {
+    let docs = existing_dir(&docs_dir).await;
+    if docs.is_none() {
         tracing::warn!(
             "docs directory not found at {:?}, /docs route disabled",
             docs_dir
         );
-        app
-    };
+    }
 
     let static_dir = std::env::var("ASSIMILATE_STATIC_DIR")
         .map_or_else(|_| PathBuf::from("./static"), PathBuf::from);
-    if tokio::fs::try_exists(&static_dir).await.unwrap_or(false) {
-        let index = static_dir.join("index.html");
-        app.merge(server::api_docs::router(&static_dir, cookie_security))
-            .fallback_service(ServeDir::new(&static_dir).fallback(ServeFile::new(index)))
-    } else {
-        app
-    }
+    let frontend = existing_dir(&static_dir).await;
+
+    server::site::router(api, SiteDirs { docs, frontend }, cookie_security)
+}
+
+/// `dir` if it exists; `None` if it does not or cannot be checked.
+async fn existing_dir(dir: &Path) -> Option<&Path> {
+    tokio::fs::try_exists(dir)
+        .await
+        .unwrap_or(false)
+        .then_some(dir)
 }
 
 /// Opens the database pool, retrying while the database is still starting up

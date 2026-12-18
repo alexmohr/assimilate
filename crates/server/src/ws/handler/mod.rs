@@ -6041,6 +6041,52 @@ exit 0
         )));
     }
 
+    /// The same agent process reconnecting before the server noticed its
+    /// old socket was cut (a reverse proxy restarting) replaces that
+    /// connection, but it is still running its backup and will report it:
+    /// the backup is left running for that report.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_same_process_replacing_its_lingering_connection_keeps_its_backup(pool: PgPool) {
+        let agent = socket_agent(&pool, "proxied-host").await;
+        let (_owner, repo, _schedule) = create_agent_repo_schedule(&pool).await;
+        insert_running_backup(&pool, agent.id, repo.id).await;
+        let state = build_test_state(pool.clone());
+        let (old_tx, _old_rx) = mpsc::channel(1);
+        state
+            .registry
+            .register(agent.id, old_tx, false, None, Some("instance-1".into()))
+            .await;
+        state
+            .registry
+            .record_instance(agent.id, Some("instance-1"))
+            .await;
+        let mut outcomes = state.completion_bus.subscribe();
+
+        let (sink, _sent) = recording_sink();
+        Box::pin(serve_agent(
+            ClientIp::default(),
+            sink,
+            frames(vec![hello_frame("proxied-host", SOCKET_TOKEN)]),
+            state,
+        ))
+        .await;
+
+        assert!(
+            outcomes.try_recv().is_err(),
+            "nothing announces the backup's end"
+        );
+        let started: i64 = sqlx::query_scalar!(
+            "SELECT COUNT(*) AS \"count!\" FROM backup_reports WHERE agent_id = $1 AND status = \
+             'started'",
+            agent.id
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("count started");
+        assert_eq!(started, 1);
+    }
+
     /// The same agent process reconnecting (a network blip) carried on with
     /// its backup, so the backup is left running.
     #[ignore = "requires DATABASE_URL"]

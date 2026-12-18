@@ -57,7 +57,11 @@ export interface DeployAgentRequest {
   ssh_user: string
   ssh_port: number
   ssh_password?: string
-  server_url: string
+  /**
+   * Omit to keep the URL the host's agent unit already sets. Only an admin
+   * may set another one.
+   */
+  server_url?: string
   force?: boolean
 }
 

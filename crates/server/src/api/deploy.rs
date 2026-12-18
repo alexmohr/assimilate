@@ -50,8 +50,13 @@ pub struct DeployAgentRequest {
     pub ssh_user: String,
     /// SSH port (defaults to 22).
     pub ssh_port: Option<u16>,
-    /// Server URL the agent should connect to (e.g. `<ws://host:8080>`).
-    pub server_url: String,
+    /// Server URL the agent should connect to (e.g. `<ws://host:8080>`). Only
+    /// an admin may change it: anyone else's deploy keeps the URL the host's
+    /// agent unit sets, and fails if a URL given here is another one. Omit it
+    /// to keep the host's. A host reached through an enabled SSH tunnel always
+    /// gets the tunnel's URL.
+    #[serde(default)]
+    pub server_url: Option<String>,
     /// Optional SSH password (key-based auth preferred).
     pub ssh_password: Option<String>,
     /// Redeploy even if the agent already reports the latest version --
@@ -155,8 +160,10 @@ pub async fn query_available_agent_version(binary_dir: &std::path::Path) -> Opti
 ///
 /// The deploy runs on the server, not for the length of this request: read its progress
 /// from `GET /api/agents/{hostname}/deploy`. An agent the caller may not see, such as a
-/// hidden one for anyone but an admin, is answered like one that does not exist. The
-/// start and the outcome of every deploy are written to the audit log.
+/// hidden one for anyone but an admin, is answered like one that does not exist. Anyone
+/// but an admin may only deploy to the SSH destination recorded for the agent, and keeps
+/// the server URL the host's agent unit sets. The start and the outcome of every deploy
+/// are written to the audit log.
 ///
 /// # Errors
 ///
@@ -170,11 +177,13 @@ pub async fn deploy_agent(
     ApiJson(req): ApiJson<DeployAgentRequest>,
 ) -> Result<(StatusCode, Json<DeployStatusResponse>), ApiError> {
     ensure_agent_deploy_allowed(state.deployment_mode)?;
-    let role = require_upgrade_agent(&state.pool, auth.user_id).await?;
+    let role = require_upgrade_agent(&state.pool, auth.principal()).await?;
     helpers::validate_non_empty(&req.ssh_host, "ssh_host")?;
     helpers::validate_non_empty(&req.ssh_user, "ssh_user")?;
-    helpers::validate_non_empty(&req.server_url, "server_url")?;
     validate_deploy_lengths(&req)?;
+    if let Some(server_url) = &req.server_url {
+        validate_server_url(server_url)?;
+    }
     let agent =
         read_scope::get_visible_agent(&state.pool, &auth, &hostname, query.domain.as_deref())
             .await?;
@@ -194,24 +203,46 @@ pub async fn deploy_agent(
         &DeployRequester::new(&auth, ip),
         &hostname,
         query.domain.as_deref(),
-        req,
+        DeployRequest { req, role },
         binary_dir,
     )
     .await?;
     Ok((status, Json(without_token(started))))
 }
 
-/// Starts the deploy `req` asks for, on behalf of `requester`, and returns how it
-/// stands: finished at once when the agent is already current, otherwise running
-/// on the server.
+/// A deploy request and who made it, which decides what it may change.
+struct DeployRequest {
+    req: DeployAgentRequest,
+    role: DeployRole,
+}
+
+/// The server URL a deploy writes into the agent's unit: the tunnel's when the
+/// agent is reached through an enabled one, the requested one when an admin
+/// asked for it, and otherwise the one the host's unit already sets.
+fn deploy_server_url(
+    tunnel_url: Option<String>,
+    requested: Option<String>,
+    role: DeployRole,
+) -> ssh::ServerUrl {
+    match (tunnel_url, requested, role) {
+        (Some(tunnel_url), _, _) => ssh::ServerUrl::Set(tunnel_url),
+        (None, Some(url), DeployRole::Admin) => ssh::ServerUrl::Set(url),
+        (None, requested, _) => ssh::ServerUrl::Keep { requested },
+    }
+}
+
+/// Starts the deploy `request` asks for, on behalf of `requester`, and returns
+/// how it stands: finished at once when the agent is already current, otherwise
+/// running on the server.
 async fn start_deploy(
     state: &AppState,
     requester: &DeployRequester,
     hostname: &str,
     domain: Option<&str>,
-    req: DeployAgentRequest,
+    request: DeployRequest,
     binary_dir: PathBuf,
 ) -> Result<(StatusCode, DeployStatusResponse), ApiError> {
+    let DeployRequest { req, role } = request;
     let user_id = requester.user_id;
     let agent = db::get_agent_by_hostname(&state.pool, hostname, domain).await?;
     let audit = DeployAudit::new(&state.pool, requester, &agent);
@@ -220,7 +251,7 @@ async fn start_deploy(
         .ok()
         .and_then(|tunnel| tunnel_server_url(&tunnel));
     let uses_tunnel = tunnel_server_url.is_some();
-    let server_url = tunnel_server_url.unwrap_or(req.server_url);
+    let server_url = deploy_server_url(tunnel_server_url, req.server_url, role);
 
     let available_version = query_available_agent_version(&binary_dir).await;
     let server_commit_count = option_env!("GIT_COMMIT_COUNT")
@@ -238,7 +269,7 @@ async fn start_deploy(
         ssh_host: &req.ssh_host,
         ssh_user: &req.ssh_user,
         ssh_port: req.ssh_port.unwrap_or(22),
-        server_url: &server_url,
+        server_url: audited_server_url(&server_url),
         force: req.force,
     };
 
@@ -350,7 +381,7 @@ pub async fn deploy_status(
     Query(query): Query<DomainQuery>,
 ) -> Result<Json<DeployStatusResponse>, ApiError> {
     ensure_agent_deploy_allowed(state.deployment_mode)?;
-    require_upgrade_agent(&state.pool, auth.user_id).await?;
+    require_upgrade_agent(&state.pool, auth.principal()).await?;
     let agent =
         read_scope::get_visible_agent(&state.pool, &auth, &hostname, query.domain.as_deref())
             .await?;
@@ -395,7 +426,7 @@ pub async fn dismiss_deploy(
     Query(query): Query<DomainQuery>,
 ) -> Result<StatusCode, ApiError> {
     ensure_agent_deploy_allowed(state.deployment_mode)?;
-    require_upgrade_agent(&state.pool, auth.user_id).await?;
+    require_upgrade_agent(&state.pool, auth.principal()).await?;
     let agent =
         read_scope::get_visible_agent(&state.pool, &auth, &hostname, query.domain.as_deref())
             .await?;
@@ -492,8 +523,11 @@ fn without_token(status: DeployStatusResponse) -> DeployStatusResponse {
 
 /// Require the calling user to have the `can_upgrade_agent` permission, and
 /// tell whether they are an admin.
-async fn require_upgrade_agent(pool: &sqlx::PgPool, user_id: i64) -> Result<DeployRole, ApiError> {
-    let effective = db::get_effective_permissions(pool, user_id).await?;
+async fn require_upgrade_agent(
+    pool: &sqlx::PgPool,
+    principal: crate::api::principal::Principal<'_>,
+) -> Result<DeployRole, ApiError> {
+    let effective = crate::api::principal::effective_permissions(pool, principal).await?;
     if effective.can_delete_repo {
         return Ok(DeployRole::Admin);
     }
@@ -509,7 +543,26 @@ async fn require_upgrade_agent(pool: &sqlx::PgPool, user_id: i64) -> Result<Depl
 fn validate_deploy_lengths(req: &DeployAgentRequest) -> Result<(), ApiError> {
     helpers::validate_max_len(&req.ssh_host, "ssh_host", MaxLen::Hostname)?;
     helpers::validate_max_len(&req.ssh_user, "ssh_user", MaxLen::Name)?;
-    helpers::validate_max_len(&req.server_url, "server_url", MaxLen::Url)
+    req.server_url.as_deref().map_or(Ok(()), |server_url| {
+        helpers::validate_max_len(server_url, "server_url", MaxLen::Url)
+    })
+}
+
+/// Rejects a server URL that is blank or holds a control character, such as
+/// a line break. The URL is written into the agent's systemd unit.
+fn validate_server_url(server_url: &str) -> Result<(), ApiError> {
+    helpers::validate_non_empty(server_url.trim(), "server_url")?;
+    helpers::validate_single_line(server_url, "server_url")
+}
+
+/// The server URL a deploy's audit entry records: the one it sets, or the one
+/// it was asked to keep; empty when it keeps the host's without being told
+/// which that is.
+fn audited_server_url(server_url: &ssh::ServerUrl) -> &str {
+    match server_url {
+        ssh::ServerUrl::Set(url) => url,
+        ssh::ServerUrl::Keep { requested } => requested.as_deref().unwrap_or_default(),
+    }
 }
 
 #[cfg(test)]
@@ -554,6 +607,73 @@ mod tests {
             let message = helpers::rejection_message(validate_deploy_lengths(&req));
             assert!(message.starts_with(&format!("{field} ")), "{message}");
         }
+    }
+
+    #[test]
+    fn a_server_url_with_a_control_character_or_nothing_in_it_is_refused() {
+        for refused in [
+            "",
+            "  ",
+            "wss://backup.example\nExecStartPre=/bin/sh",
+            "wss://backup.example\r",
+            "wss://backup\u{0}.example",
+            "wss://backup.example\t",
+        ] {
+            let result = validate_server_url(refused);
+            assert!(
+                matches!(result, Err(ApiError::BadRequest(_))),
+                "{refused:?}: {result:?}"
+            );
+        }
+        assert!(validate_server_url("wss://backup.example:8443/ws?x=1").is_ok());
+    }
+
+    #[test]
+    fn a_line_break_in_the_server_url_is_named_in_the_refusal() {
+        let message = helpers::rejection_message(validate_server_url("a\nb"));
+
+        assert!(message.contains("control characters"), "{message}");
+    }
+
+    #[test]
+    fn only_an_admin_sets_the_server_url_and_a_tunnel_always_does() {
+        let url = || Some("wss://chosen.example".to_owned());
+        let tunnel = || Some("ws://127.0.0.1:18080".to_owned());
+        let set = |url: &str| ssh::ServerUrl::Set(url.to_owned());
+        let keep = |requested: Option<String>| ssh::ServerUrl::Keep { requested };
+
+        assert_eq!(
+            deploy_server_url(None, url(), DeployRole::Admin),
+            set("wss://chosen.example")
+        );
+        assert_eq!(deploy_server_url(None, None, DeployRole::Admin), keep(None));
+        assert_eq!(
+            deploy_server_url(None, url(), DeployRole::Upgrader),
+            keep(url())
+        );
+        assert_eq!(
+            deploy_server_url(None, None, DeployRole::Upgrader),
+            keep(None)
+        );
+        for role in [DeployRole::Admin, DeployRole::Upgrader] {
+            assert_eq!(
+                deploy_server_url(tunnel(), url(), role),
+                set("ws://127.0.0.1:18080")
+            );
+        }
+    }
+
+    #[test]
+    fn the_audit_records_the_server_url_set_or_asked_to_be_kept() {
+        let set = ssh::ServerUrl::Set("wss://set.example".to_owned());
+        let asked = ssh::ServerUrl::Keep {
+            requested: Some("wss://asked.example".to_owned()),
+        };
+        let kept = ssh::ServerUrl::Keep { requested: None };
+
+        assert_eq!(audited_server_url(&set), "wss://set.example");
+        assert_eq!(audited_server_url(&asked), "wss://asked.example");
+        assert_eq!(audited_server_url(&kept), "");
     }
 
     #[test]
@@ -702,7 +822,8 @@ mod tests {
         use sqlx::PgPool;
 
         use super::super::{
-            DeployAgentRequest, DeployRequester, DeployRun, begin_job, run_deploy, start_deploy,
+            DeployAgentRequest, DeployRequest, DeployRequester, DeployRole, DeployRun, begin_job,
+            run_deploy, start_deploy,
         };
         use crate::{
             AppState,
@@ -742,7 +863,7 @@ mod tests {
                 ssh_port: port,
                 ssh_password: Some(USER_PASSWORD.to_owned()),
                 binary_dir: binaries.to_path_buf(),
-                server_url: "wss://backup.example".to_owned(),
+                server_url: crate::ssh::ServerUrl::Set("wss://backup.example".to_owned()),
                 token: "t0ken-s3cret".to_owned(),
                 server_key: "S3rverKey=".to_owned(),
                 available_version: Some("1.2.0".to_owned()),
@@ -896,6 +1017,51 @@ mod tests {
             );
         }
 
+        /// A deploy that may not set the server URL, such as one a holder of
+        /// **Upgrade Agent** started, fails on a host whose unit sets none,
+        /// before anything is installed or recorded.
+        #[ignore = "requires DATABASE_URL"]
+        #[sqlx::test(migrations = "./migrations")]
+        async fn a_deploy_that_must_keep_a_server_url_the_host_lacks_fails_in_the_connect_step(
+            pool: PgPool,
+        ) {
+            let state = state(&pool);
+            let agent_id = agent_id(&pool).await;
+            let (port, recorded) = stand_in_host(None).await;
+            let binaries = binaries().await;
+            let job = state.deploy_jobs.start(agent_id, USER).expect("start");
+            let mut run = run_for(
+                &state,
+                agent_id,
+                job,
+                port,
+                binaries.path(),
+                Duration::from_secs(30),
+            );
+            run.server_url = crate::ssh::ServerUrl::Keep { requested: None };
+
+            run_deploy(run).await;
+
+            let status = state.deploy_jobs.status(agent_id, USER).expect("a result");
+            assert_eq!(status.state, DeployJobState::Failed, "{status:?}");
+            assert!(
+                status
+                    .error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("an admin must deploy it")),
+                "{status:?}"
+            );
+            assert_eq!(
+                status.steps.first().map(|s| s.status),
+                Some(DeployStepStatus::Failed)
+            );
+            assert!(recorded.lock().expect("recorded").files.is_empty());
+            let agent = db::get_agent_by_hostname(&pool, "deploy-host", None)
+                .await
+                .expect("the agent");
+            assert_eq!(agent.last_ssh_user, None);
+        }
+
         /// A host that takes the connection and never says anything must not hold
         /// the deploy for ever: it ends at its deadline, in the step it was in.
         #[ignore = "requires DATABASE_URL"]
@@ -1043,7 +1209,10 @@ mod tests {
                 &DeployRequester::new(&user, ClientIp::default()),
                 "deploy-host",
                 None,
-                request,
+                DeployRequest {
+                    req: request,
+                    role: DeployRole::Admin,
+                },
                 dir.path().to_path_buf(),
             )
             .await
@@ -1111,15 +1280,14 @@ mod tests {
         use sqlx::PgPool;
 
         use super::{
-            super::{DeployAgentRequest, deploy_agent},
-            empty_role_params,
+            super::{DeployAgentRequest, DeployRole, deploy_agent},
+            deployer,
         };
         use crate::{
             AppState,
-            api::{audit_trail::ClientIp, auth::AuthUser, helpers::DomainQuery},
-            db,
+            api::{audit_trail::ClientIp, helpers::DomainQuery},
             error::{ApiError, ApiJson},
-            test_support::{build_test_state, insert_auth_user},
+            test_support::build_test_state,
         };
 
         fn desktop_state(pool: &PgPool) -> AppState {
@@ -1127,19 +1295,6 @@ mod tests {
                 deployment_mode: DeploymentMode::Desktop,
                 ..build_test_state(pool.clone(), b"agent-deploy-test-key")
             }
-        }
-
-        /// A user who may deploy agents in server mode, so only the mode can
-        /// refuse them.
-        async fn upgrader(pool: &PgPool, username: &str) -> AuthUser {
-            let auth = insert_auth_user(pool, username).await;
-            let mut params = empty_role_params(username);
-            params.can_upgrade_agent = true;
-            let role = db::insert_role(pool, &params).await.expect("insert role");
-            db::set_user_roles(pool, auth.user_id, &[role.id])
-                .await
-                .expect("assign role");
-            auth
         }
 
         fn refused_for_desktop<T>(result: Result<T, ApiError>) -> bool {
@@ -1151,13 +1306,15 @@ mod tests {
         #[ignore = "requires DATABASE_URL"]
         #[sqlx::test(migrations = "./migrations")]
         async fn deploy_is_refused_in_desktop_mode(pool: PgPool) {
-            let auth = upgrader(&pool, "desktop-deploy-user").await;
+            // A user who may deploy agents in server mode, so only the mode
+            // can refuse them.
+            let auth = deployer(&pool, "desktop-deploy-user", DeployRole::Upgrader).await;
             let request = DeployAgentRequest {
                 ssh_host: "192.0.2.1".to_owned(),
                 ssh_user: "borg".to_owned(),
                 ssh_port: None,
                 ssh_password: None,
-                server_url: "http://127.0.0.1:3000".to_owned(),
+                server_url: Some("http://127.0.0.1:3000".to_owned()),
                 force: false,
             };
 
@@ -1172,6 +1329,152 @@ mod tests {
             .await;
 
             assert!(refused_for_desktop(result));
+        }
+    }
+
+    /// A user who holds **Upgrade Agent**, or is an admin.
+    async fn deployer(
+        pool: &sqlx::PgPool,
+        username: &str,
+        role: DeployRole,
+    ) -> crate::api::auth::AuthUser {
+        let auth = crate::test_support::insert_auth_user(pool, username).await;
+        let mut params = empty_role_params(username);
+        params.can_upgrade_agent = true;
+        params.can_delete_repo = role == DeployRole::Admin;
+        let role = db::insert_role(pool, &params).await.expect("insert role");
+        db::set_user_roles(pool, auth.user_id, &[role.id])
+            .await
+            .expect("assign role");
+        auth
+    }
+
+    /// What a deploy request may name, and what it may leave out.
+    mod request_scope {
+        use axum::{
+            extract::{Path, Query, State},
+            http::StatusCode,
+        };
+        use shared::audit::AuditEvent;
+        use sqlx::PgPool;
+
+        use super::{
+            super::{DeployAgentRequest, DeployRole, deploy_agent},
+            deployer,
+        };
+        use crate::{
+            api::{audit_trail::ClientIp, auth::AuthUser, helpers::DomainQuery},
+            db,
+            error::{ApiError, ApiJson},
+            test_support::build_test_state,
+        };
+
+        fn request(server_url: Option<&str>) -> DeployAgentRequest {
+            DeployAgentRequest {
+                ssh_host: "127.0.0.1".to_owned(),
+                ssh_user: "root".to_owned(),
+                ssh_port: Some(1),
+                ssh_password: None,
+                server_url: server_url.map(str::to_owned),
+                force: true,
+            }
+        }
+
+        async fn deploy(
+            pool: &PgPool,
+            auth: AuthUser,
+            req: DeployAgentRequest,
+        ) -> Result<StatusCode, ApiError> {
+            deploy_agent(
+                State(build_test_state(pool.clone(), b"agent-deploy-test-key")),
+                auth,
+                ClientIp::default(),
+                Path("scope-host".to_owned()),
+                Query(DomainQuery { domain: None }),
+                ApiJson(req),
+            )
+            .await
+            .map(|(status, _)| status)
+        }
+
+        /// The agent the tests deploy, recorded as deployed to 127.0.0.1 on
+        /// port 1 as root, which refuses SSH.
+        async fn recorded_agent(pool: &PgPool) -> i64 {
+            let agent = db::insert_agent(pool, "scope-host", None, "hash", None, None)
+                .await
+                .expect("insert agent");
+            db::update_agent_process(
+                pool,
+                agent.id,
+                db::AgentProcessPatch {
+                    start_agent_enabled: false,
+                    stop_agent_after_backup: false,
+                    ssh_host: Some("127.0.0.1"),
+                    ssh_port: 1,
+                    agent_service_name: "assimilate-agent",
+                },
+            )
+            .await
+            .expect("record the SSH host");
+            db::update_last_ssh_user(pool, agent.id, "root")
+                .await
+                .expect("record the SSH user");
+            agent.id
+        }
+
+        /// A server URL is written into the agent's systemd unit, so one with
+        /// a line break or another control character is refused for everyone,
+        /// an admin included, before a token is staged.
+        #[ignore = "requires DATABASE_URL"]
+        #[sqlx::test(migrations = "./migrations")]
+        async fn a_server_url_with_a_control_character_is_refused_for_everyone(pool: PgPool) {
+            recorded_agent(&pool).await;
+            let admin = deployer(&pool, "scope-admin", DeployRole::Admin).await;
+            let upgrader = deployer(&pool, "scope-upgrader", DeployRole::Upgrader).await;
+
+            for url in [
+                "https://backup.example.com\nExecStartPre=/bin/sh -c id",
+                "https://backup.example.com\r",
+                "https://backup\u{7f}.example.com",
+            ] {
+                for auth in [admin.clone(), upgrader.clone()] {
+                    let who = auth.username.clone();
+                    let result = deploy(&pool, auth, request(Some(url))).await;
+                    assert!(
+                        matches!(&result, Err(ApiError::BadRequest(message))
+                            if message.contains("server_url")),
+                        "{who}, {url:?}: {result:?}"
+                    );
+                }
+            }
+            let pending = db::get_agent_token_hashes(&pool, "scope-host")
+                .await
+                .expect("token hashes")
+                .first()
+                .and_then(|agent| agent.pending_token_hash.clone());
+            assert_eq!(pending, None, "a refused deploy stages no token");
+        }
+
+        /// A holder of **Upgrade Agent** need not name a server URL: their
+        /// deploy to the recorded destination keeps the one the host's unit
+        /// sets, and is audited without one.
+        #[ignore = "requires DATABASE_URL"]
+        #[sqlx::test(migrations = "./migrations")]
+        async fn an_upgrader_may_deploy_without_a_server_url(pool: PgPool) {
+            recorded_agent(&pool).await;
+            let upgrader = deployer(&pool, "keep-url-upgrader", DeployRole::Upgrader).await;
+
+            let status = deploy(&pool, upgrader, request(None)).await;
+
+            assert_eq!(status.expect("started"), StatusCode::ACCEPTED);
+            let events = crate::test_support::audit_events(&pool).await;
+            assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    AuditEvent::StartAgentDeploy { server_url, .. } if server_url.is_empty()
+                )),
+                "{events:?}"
+            );
         }
     }
 
@@ -1208,7 +1511,8 @@ mod tests {
             .await
             .expect("assign role");
 
-        let result = require_upgrade_agent(&pool, user.id).await;
+        let result =
+            require_upgrade_agent(&pool, crate::api::principal::Principal::user(user.id)).await;
         assert!(matches!(result, Err(ApiError::Forbidden(_))));
     }
 
@@ -1225,7 +1529,7 @@ mod tests {
             .await
             .expect("assign role");
 
-        require_upgrade_agent(&pool, user.id)
+        require_upgrade_agent(&pool, crate::api::principal::Principal::user(user.id))
             .await
             .expect("user with can_upgrade_agent should pass");
     }
@@ -1248,7 +1552,7 @@ mod tests {
                 .await
                 .expect("assign role");
             roles.push(
-                require_upgrade_agent(&pool, user.id)
+                require_upgrade_agent(&pool, crate::api::principal::Principal::user(user.id))
                     .await
                     .expect("allowed"),
             );
@@ -1275,7 +1579,7 @@ mod tests {
             .await
             .expect("assign role");
 
-        require_upgrade_agent(&pool, user.id)
+        require_upgrade_agent(&pool, crate::api::principal::Principal::user(user.id))
             .await
             .expect("can_delete_repo should bypass the upgrade-agent check");
     }

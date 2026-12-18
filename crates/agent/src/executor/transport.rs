@@ -56,6 +56,7 @@ pub(super) async fn setup_ssh_forward(
     }
 
     target.ssh_auth_sock = Some(socket.socket_path.clone());
+    target.relay_losses = Some(socket.losses());
     RepoTransport {
         _ssh_forward: Some(socket),
         _known_hosts: known_hosts,
@@ -194,6 +195,7 @@ pub fn backup_target_from_repo(
         include_patterns: schedule.map_or_else(Vec::new, |s| s.include_patterns.clone()),
         file_change_patterns: schedule.map_or_else(Vec::new, |s| s.file_change_patterns.clone()),
         ssh_auth_sock: None,
+        relay_losses: None,
         canary_enabled: schedule.is_some_and(|s| s.canary_enabled),
         accept_relocation: repo.accept_relocation,
         remote_borg: repo.remote_borg,

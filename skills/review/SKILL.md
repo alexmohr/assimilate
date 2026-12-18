@@ -76,7 +76,10 @@ UI — GitHub itself guarantees this is a real, distinct reviewer and never a
 self-approval), or the `claude-approved` label is set **and**
 the most recent event that added it was actually authored by this repo's
 own automation (`github-actions[bot]`) — see "Label forgery protection"
-below. A `claude-approved`/`reviewDecision: APPROVED` added by any other
+below. The label path applies only to a PR from a collaborator's own branch:
+on a PR from a fork or from a non-collaborator the label never counts, and
+the approval has to be a native one from a person with write access — see
+"Fork and non-collaborator PRs" below. A `claude-approved`/`reviewDecision: APPROVED` added by any other
 account, or not present at all, leaves the PR at `needs review` even once
 CI and every other check is green — a green build alone is not enough. A
 review is requested via the normal flow (Workflow section above); an
@@ -343,15 +346,43 @@ file edits, and `create_inline_comment` (itself explicitly scoped down so
 Claude can't use it to approve a PR). Everything else goes through `gh`
 instead: `claude_args` in `claude-review.yml` grants Bash access to a
 specific set of subcommands (not blanket Bash access) — `gh pr diff`/`gh pr
-view`/`git log`/`git diff`/`git show` to actually see the change, `gh pr
-review`/`gh pr edit` for the verdict — plus `Read`/`Grep`/`Glob` against the
+view`/`git log`/`git diff`/`git show` to actually see the change,
+`node .github/scripts/review-verdict.js` for the verdict (see "Verdict
+wrapper" below) — plus `Read`/`Grep`/`Glob` against the
 PR source in `pr-src/` and `TodoWrite` for tracking a large review's
 own progress, so a review of a large, many-file diff can check a claim
 against the actual source instead of every such attempt being denied (which
 on a big enough diff was observed to burn the entire turn budget on nothing
 but denials, ending with `is_error: false` and no verdict ever submitted —
 see PR #425 and PR #441). A `GH_TOKEN` env var on that step
-authenticates `gh`.
+authenticates `gh` for those read-only calls.
+
+**Verdict wrapper (#733).** The reviewer reads text the PR's author wrote, so
+any command it holds can be steered by a prompt injection in that text. It
+used to hold `gh pr review:*` and `gh pr edit:*`, which take any argument:
+`gh pr edit N --add-label <anything>` on any PR, or `gh pr review N
+--body-file /proc/self/environ`, which posts the job's environment (its
+token included) as a public review. Both are gone, and so is `cat:*`.
+In their place the reviewer gets `node .github/scripts/review-verdict.js
+<pr> <label>`, with the body on stdin (or `--body-file` pointing at a file
+under `review-scratch/`). It refuses:
+
+* any PR number other than this run's (`REVIEW_PR_NUMBER`, set by the
+  workflow);
+* any label other than `claude-approved` and `claude-changes-requested`;
+* a `--body-file` that is absolute (`/proc/self/environ`), contains `..`,
+  lies outside `review-scratch/`, or is a symlink out of it;
+* an empty body, one over 60000 characters, or one containing anything
+  shaped like a credential (GitHub tokens, the OAuth token, Actions JWTs,
+  `NAME=value` lines for secret-looking names).
+
+It calls no API. It writes the verdict to `REVIEW_VERDICT_DIR` under the
+runner's temp directory, and the "Publish the reviewer's verdict" step posts
+it after "Restore scripts from default branch", using the default branch's
+copy of the same script to validate the record again before posting the
+Comment-type review (pinned to the reviewed commit) and swapping the verdict
+label. `--disallowedTools` also keeps `Read`/`Grep`/`Glob` out of `/proc`,
+`/sys`, the runner's temp directory and Claude's own config.
 
 **The PR's source is in `pr-src/`.** The job's working
 directory holds only the default branch's `.github/scripts` and `skills`. A
@@ -378,10 +409,10 @@ that arrangement CI cannot otherwise see: the step and the prompt naming one
 path, `Read` still being granted, and no write-capable tool creeping into the
 allowlist.
 
-The prompt tells Claude to read that diff before forming an opinion, to use
-`gh pr review --comment` to post its findings as the review body and `gh pr
-edit --add-label|--remove-label` for the verdict — never `gh pr review
---approve|--request-changes` (see the Required rules above). It's told
+The prompt tells Claude to read that diff before forming an opinion and to
+hand in its findings and verdict with one `review-verdict.js` call, the body
+in a quoted heredoc — there is no formal approve/request-changes review (see
+the Required rules above). It's told
 explicitly never to submit a placeholder/test verdict, and never to merge
 the PR itself — merging is not part of the review job at all; see "Merge
 gate" below for how it actually happens.
@@ -679,11 +710,36 @@ approval would let that forge a clean verdict and reach both `ready to
 merge` and auto-merge with no review ever having happened. Before trusting
 it for either, `sync-pr-labels.js` checks the PR's timeline for the most
 recent event that added `claude-approved` and requires its actor to be
-`github-actions[bot]` — the identity both `claude-review.yml`'s `gh pr edit
---add-label` call and this workflow's own label mutations run under. A
+`github-actions[bot]` — the identity both `claude-review.yml`'s "Publish
+the reviewer's verdict" step and this workflow's own label mutations run
+under. A
 label added by any other account is left in place on the PR (so a human can
 still see it was set) but is never trusted as a genuine approval — the PR
 stays at `needs review` and is never auto-merged on its basis.
+
+**Fork and non-collaborator PRs (#733):** provenance is not enough on its
+own. The label comes from `github-actions[bot]` whether the reviewer judged
+the PR honestly or was steered by a prompt injection in the PR's own diff,
+title or description, so for a PR whose content comes from outside the
+repository the label proves nothing. `classifyPrAuthorTrust` in
+`sync-pr-labels.js` decides, in one place, whether a PR is a **collaborator
+branch**: its head branch is in this repository (not a fork) **and** its
+author's `author_association` is `OWNER`, `MEMBER` or `COLLABORATOR`.
+Everything else is **external** — a fork (a collaborator's fork included),
+`CONTRIBUTOR`, `FIRST_TIME_CONTRIBUTOR`, `NONE`, a deleted head repository.
+Dependabot's PRs come from this repository's branches but carry
+`CONTRIBUTOR`, so they are external too.
+
+On an external PR the `claude-approved` label is ignored for both `ready to
+merge` and auto-merge, and `reviewDecision` is not taken at face value
+either: the gate looks for a reviewer whose latest review is `APPROVED`, who
+is not a bot, and whose permission on the repository (`repos/{owner}/{repo}/
+collaborators/{user}/permission`) is `admin`, `maintain` or `write`. Any such
+approval lets the status reach `ready to merge`; auto-merge additionally
+needs it to be of the current head commit. The automated review still runs
+and still posts its findings — it just cannot approve the PR. The maintainer's
+own PRs and agent PRs pushed to branches of this repository are collaborator
+branches and work exactly as before.
 
 `coverage-diff-check.yml` and `duplicate-code-check.yml` each publish their
 own check run too ("Coverage Diff Check", "Duplicate Code Check") — these

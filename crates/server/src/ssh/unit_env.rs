@@ -99,6 +99,52 @@ pub(super) fn assignment(key: &str, value: &str) -> String {
     format!("\"{key}={escaped}\"")
 }
 
+/// The value the unit's `Environment=` lines set `key` to, as systemd reads
+/// it: quotes and escapes resolved, `%%` read as `%`, and the last assignment
+/// winning. `None` when no line sets it.
+pub(super) fn value_of(unit: &str, key: &str) -> Option<String> {
+    unit.lines()
+        .filter_map(|line| line.trim().strip_prefix("Environment="))
+        .flat_map(split_words)
+        .filter(|word| is_assignment(word))
+        .rev()
+        .find_map(|word| {
+            unescape(word)
+                .strip_prefix(key)
+                .and_then(|rest| rest.strip_prefix('='))
+                .map(|value| value.replace("%%", "%"))
+        })
+}
+
+/// A word of an `Environment=` line as systemd reads it: its quotes removed
+/// and its C escapes resolved, the inverse of [`assignment`].
+fn unescape(word: &str) -> String {
+    let mut chars = word.chars();
+    let mut value = String::with_capacity(word.len());
+    let mut quote = None;
+    while let Some(c) = chars.next() {
+        match (c, quote) {
+            ('\\', _) => {
+                let Some(escaped) = chars.next() else { break };
+                match escaped {
+                    'n' => value.push('\n'),
+                    'r' => value.push('\r'),
+                    't' => value.push('\t'),
+                    'x' => {
+                        let hex: String = chars.by_ref().take(2).collect();
+                        value.extend(u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32));
+                    }
+                    other => value.push(other),
+                }
+            }
+            ('"' | '\'', None) => quote = Some(c),
+            (c, Some(open)) if c == open => quote = None,
+            (c, _) => value.push(c),
+        }
+    }
+    value
+}
+
 /// Whether systemd reads `c` in an unquoted word as itself.
 fn is_literal(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '/' | '+' | '=' | '@' | '%')
@@ -178,6 +224,46 @@ mod tests {
             assignment("H", "x\nExecStartPre=/bin/evil\r\t\u{1}"),
             r#""H=x\nExecStartPre=/bin/evil\r\t\x01""#
         );
+    }
+
+    #[test]
+    fn a_value_is_read_back_as_it_was_written() {
+        for value in [
+            "wss://backup.example:8443/ws",
+            "with space",
+            "q\"uo'te",
+            "back\\slash",
+            "line\nbreak\r\t\u{1}",
+            "50%off",
+        ] {
+            let unit = format!(
+                "[Service]\nEnvironment=A=1 {}\n",
+                assignment("BORG_SERVER_URL", value)
+            );
+            assert_eq!(
+                value_of(&unit, "BORG_SERVER_URL").as_deref(),
+                Some(value),
+                "{unit}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_last_assignment_of_a_value_wins() {
+        let unit = "Environment=URL=first\nEnvironment='URL=second' \
+                    URL_2=other\nEnvironment=URL=\"third one\"\nExecStart=/bin/x\n";
+
+        assert_eq!(value_of(unit, "URL").as_deref(), Some("third one"));
+        assert_eq!(value_of(unit, "URL_2").as_deref(), Some("other"));
+        assert_eq!(value_of(unit, "OTHER"), None);
+        assert_eq!(value_of("ExecStart=/bin/x URL=1\n", "URL"), None);
+    }
+
+    #[test]
+    fn a_dangling_escape_ends_the_value() {
+        assert_eq!(unescape("A=b\\"), "A=b");
+        assert_eq!(unescape("A=\\x4"), "A=\u{4}");
+        assert_eq!(unescape("A=\\xzz"), "A=");
     }
 
     #[test]

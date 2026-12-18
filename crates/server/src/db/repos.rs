@@ -724,6 +724,21 @@ async fn insert_repo_row(
     Ok((repo_id, repo_host_id))
 }
 
+/// Whether a repository with `repo_id` exists.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the query fails.
+pub async fn repo_exists(pool: &PgPool, repo_id: i64) -> Result<bool, ApiError> {
+    let exists = sqlx::query_scalar!(
+        "SELECT EXISTS(SELECT 1 FROM repos WHERE id = $1) AS \"exists!\"",
+        repo_id,
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(exists)
+}
+
 /// # Errors
 ///
 /// Returns an error if:

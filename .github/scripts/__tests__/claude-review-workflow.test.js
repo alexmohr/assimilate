@@ -392,3 +392,78 @@ test("the reviewer cannot hand its review to background work", () => {
   assert.ok(step, "the review step is gone");
   assert.match(step[1], /^\s+CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"$/m);
 });
+
+// #733: the reviewer reads attacker-controlled PR content, so it must hold no
+// command that writes to GitHub with arbitrary arguments, and nothing whose
+// whole job is printing a file.
+const VERDICT_TOOL = "Bash(node .github/scripts/review-verdict.js:*)";
+
+function step(name) {
+  const start = WORKFLOW.indexOf(`- name: ${name}\n`);
+  assert.ok(start >= 0, `no step named ${name}`);
+  const next = WORKFLOW.indexOf("\n      - name: ", start + 1);
+  return WORKFLOW.slice(start, next < 0 ? undefined : next);
+}
+
+test("the reviewer has no raw gh write command and no cat", () => {
+  const granted = allowedTools();
+  for (const entry of granted) {
+    assert.doesNotMatch(entry, /^Bash\(gh pr (review|edit|comment|merge|close|ready)\b/, entry);
+    assert.doesNotMatch(entry, /^Bash\(gh (api|issue|label|release|repo|secret|auth)\b/, entry);
+    assert.doesNotMatch(entry, /^Bash\(cat\b/, entry);
+  }
+  assert.ok(granted.includes(VERDICT_TOOL), "the verdict wrapper replaces them");
+  assert.ok(existsSync(join(__dirname, "..", "review-verdict.js")), "and the wrapper exists");
+});
+
+test("the prompt hands in the verdict through the wrapper it is granted", () => {
+  const prompt = step("Run Claude review");
+  const command = prompt.match(/^ +(node \.github\/scripts\/review-verdict\.js) (\$\{\{ [^}]+ \}\}) (\S+) <<'(\w+)'$/m);
+  assert.ok(command, "the prompt no longer shows the verdict command");
+  assert.equal(command[2], "${{ steps.resolve.outputs.pr_number }}");
+  assert.ok(VERDICT_TOOL.startsWith(`Bash(${command[1]}`));
+  assert.match(prompt, new RegExp(`^ +${command[4]}$`, "m"), "the heredoc is closed");
+  for (const label of ["claude-approved", "claude-changes-requested"]) {
+    assert.ok(prompt.includes(`\`${label}\``), `the prompt does not name ${label}`);
+  }
+  assert.doesNotMatch(prompt, /`gh pr (review|edit) \$\{\{/, "the prompt still sends it to gh pr review/edit");
+});
+
+test("the wrapper's fixed inputs come from the workflow, not the reviewer", () => {
+  const review = step("Run Claude review");
+  assert.match(review, /^ +REVIEW_PR_NUMBER: \$\{\{ steps\.resolve\.outputs\.pr_number \}\}$/m);
+  const dir = review.match(/^ +REVIEW_VERDICT_DIR: (.+)$/m);
+  assert.ok(dir, "the review step does not set REVIEW_VERDICT_DIR");
+  // Outside the workspace, which the restore step cleans before publishing.
+  assert.match(dir[1], /^\$\{\{ runner\.temp \}\}\//);
+
+  const publish = step("Publish the reviewer's verdict");
+  assert.ok(publish.includes(`REVIEW_VERDICT_DIR: ${dir[1]}`), "publish reads a different directory");
+  assert.match(publish, /HEAD_SHA: \$\{\{ steps\.head\.outputs\.sha \}\}/);
+});
+
+test("the verdict is published by the trusted script, before the failed-signal check", () => {
+  const order = [
+    "- name: Run Claude review",
+    "- name: Restore scripts from default branch",
+    "- name: Publish the reviewer's verdict",
+    "- name: Sync claude-review-failed signal",
+  ].map((name) => WORKFLOW.indexOf(name));
+  assert.ok(order.every((i) => i >= 0), "a step is missing");
+  assert.deepEqual([...order].sort((a, b) => a - b), order, "steps are out of order");
+
+  const publish = step("Publish the reviewer's verdict");
+  assert.match(publish, /require\(`\$\{process\.env\.GITHUB_WORKSPACE\}\/\.github\/scripts\/review-verdict\.js`\)/);
+  // An API failure must not skip the failed-signal step after it.
+  assert.match(publish, /continue-on-error: true/);
+  assert.match(publish, /if: steps\.precheck\.outputs\.run_claude == 'true'/);
+});
+
+test("the reviewer's read tools are kept away from the job's credentials", () => {
+  const match = WORKFLOW.match(/--disallowedTools "([^"]+)"/);
+  assert.ok(match, "claude-review.yml no longer passes --disallowedTools");
+  const denied = match[1].split(",").map((entry) => entry.trim());
+  for (const entry of ["Read(//proc/**)", "Read(//sys/**)", "Read(/${{ runner.temp }}/**)"]) {
+    assert.ok(denied.includes(entry), `${entry} is not denied`);
+  }
+});

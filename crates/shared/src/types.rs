@@ -925,10 +925,13 @@ pub enum ReportStatus {
     Started,
     /// A cancel request was honored before the run finished.
     Cancelled,
-    /// The run never started because something it needs was not there - a
-    /// dependency host marked as not always online that did not answer. Like
-    /// [`Self::Cancelled`], nothing ran, so there is no outcome; unlike it,
-    /// the run is caught up once the dependency answers again.
+    /// The run never started, without that being a failure of its own. Like
+    /// [`Self::Cancelled`], nothing ran, so there is no outcome. Either
+    /// something it needs was not there - its agent, a dependency or its
+    /// repository host, marked as not always online or waited for - and the
+    /// run is caught up once that answers again; or the schedule stopped on
+    /// an earlier required target's failure before reaching it, and it is not
+    /// caught up but waits for the schedule's next occurrence.
     Skipped,
     /// The backup completed with no errors or warnings.
     Success,

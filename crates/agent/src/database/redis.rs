@@ -458,6 +458,8 @@ sleep 30
     mod against_redis {
         //! Runs the scripts against a real `redis-server`, which CI installs.
 
+        use futures_util::StreamExt as _;
+
         use super::*;
 
         /// A `redis-cli` that reaches the server under test, ahead of the real
@@ -500,17 +502,16 @@ sleep 30
                 .stdout(std::process::Stdio::null())
                 .spawn()
                 .unwrap();
-            // Wait before each ping, not only after a failed one: every line
-            // then runs on every start, so this helper's coverage does not
-            // depend on how fast the server comes up.
-            let mut up = false;
-            for _ in 0..100 {
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                up = cli(port, &["PING"]).await == "PONG";
-                if up {
-                    break;
-                }
-            }
+            // Up to 100 pings, 50 ms apart, stopping at the first answer. A
+            // stream has no branch that runs only when the server is slow to
+            // start, so this helper's coverage does not depend on timing.
+            let up = futures_util::stream::iter(0..100)
+                .then(|_| async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    cli(port, &["PING"]).await == "PONG"
+                })
+                .any(|up| async move { up })
+                .await;
             assert!(up, "redis-server did not come up");
             (child, port)
         }

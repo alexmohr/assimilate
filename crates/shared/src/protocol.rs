@@ -1284,14 +1284,10 @@ mod tests {
     fn a_hello_from_an_agent_that_predates_the_run_list_names_no_runs() {
         let json = r#"{"type":"Hello","payload":{"hostname":"h","token":"t","agent_version":"1"}}"#;
         let hello: AgentToServer = serde_json::from_str(json).unwrap();
-        assert!(
-            matches!(
-                hello,
-                AgentToServer::Hello {
-                    running_backups: None,
-                    ..
-                }
-            ),
+        let sent_back = serde_json::to_value(&hello).unwrap();
+        assert_eq!(
+            sent_back.pointer("/payload/running_backups"),
+            Some(&serde_json::Value::Null),
             "{hello:?}"
         );
     }

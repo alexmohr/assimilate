@@ -237,11 +237,7 @@ impl Borg {
             }
         };
         // The lines borg wrote last may not have reached the watchdog yet.
-        if let Some(log_tx) = &log_tx {
-            while let Ok(line) = lines_rx.try_recv() {
-                log_tx.try_send(line).ok();
-            }
-        }
+        forward_unread(&mut lines_rx, log_tx.as_ref());
         // Dropping the guard stops a stalled borg: SIGTERM, on which borg
         // releases the repository lock, then SIGKILL and break-lock.
         drop(guard);
@@ -344,6 +340,16 @@ impl Borg {
 /// How many stderr lines of a watched borg wait for the watchdog before
 /// further ones are dropped; it reads them as fast as they come.
 const WATCHED_LINES: usize = 1024;
+
+/// Passes the stderr lines still waiting in `lines` on to `to`, dropping
+/// them if it is full, as the watchdog does with the lines it read.
+fn forward_unread(lines: &mut mpsc::Receiver<String>, to: Option<&mpsc::Sender<String>>) {
+    if let Some(to) = to {
+        while let Ok(line) = lines.try_recv() {
+            to.try_send(line).ok();
+        }
+    }
+}
 
 /// Why a watched borg run did not finish.
 #[derive(Debug, thiserror::Error)]
@@ -580,6 +586,27 @@ mod tests {
 
         let missing = Borg::with_extra_env(PathBuf::from("/nonexistent/borg"), Vec::new());
         assert!(missing.spawn(&["extract"], &[]).is_err());
+    }
+
+    /// The lines left over when borg exits reach the log in order, and none
+    /// is kept back for a run without a log.
+    #[test]
+    fn the_lines_left_when_borg_exits_are_forwarded() {
+        let (lines_tx, mut lines) = mpsc::channel(4);
+        for line in ["one", "two"] {
+            lines_tx.try_send(line.to_owned()).unwrap();
+        }
+        let (log_tx, mut log) = mpsc::channel(4);
+
+        forward_unread(&mut lines, Some(&log_tx));
+
+        assert_eq!(log.try_recv().unwrap(), "one");
+        assert_eq!(log.try_recv().unwrap(), "two");
+        assert!(log.try_recv().is_err());
+
+        lines_tx.try_send("three".to_owned()).unwrap();
+        forward_unread(&mut lines, None);
+        assert_eq!(lines.try_recv().unwrap(), "three");
     }
 
     #[tokio::test]

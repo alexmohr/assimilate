@@ -28,6 +28,7 @@ use shared::{
 use crate::{
     AppState,
     db::{self, StaleRun},
+    error::ApiError,
     notifications,
     settings::StartedRunLimit,
     ws::stopped_backup,
@@ -38,25 +39,24 @@ pub const SWEEP_INTERVAL: Duration = Duration::from_mins(5);
 
 /// Stops and fails every run `started` for longer than the configured limit.
 pub async fn sweep(state: &AppState) {
-    let limit = match StartedRunLimit::load(&state.pool).await {
-        Ok(limit) => limit,
-        Err(e) => {
-            tracing::error!(error = %e, "could not read the started-run limit");
-            return;
-        }
-    };
-    let hours = i64::try_from(limit.get()).unwrap_or(i64::MAX);
-    let cutoff = Timestamp::now().saturating_sub(SignedDuration::from_hours(hours));
-    match db::fail_started_backups_older_than(&state.pool, cutoff, hours).await {
-        Ok(runs) => settle(state, runs, StopOnAgent::Yes).await,
-        Err(e) => tracing::error!(error = %e, "could not fail backups past the started-run limit"),
+    if let Err(e) = fail_runs_past_the_limit(state).await {
+        tracing::error!(error = %e, "could not fail the backups past the started-run limit");
     }
+}
+
+async fn fail_runs_past_the_limit(state: &AppState) -> Result<(), ApiError> {
+    let hours = i64::try_from(StartedRunLimit::load(&state.pool).await?.get()).unwrap_or(i64::MAX);
+    let cutoff = Timestamp::now().saturating_sub(SignedDuration::from_hours(hours));
+    let runs = db::fail_started_backups_older_than(&state.pool, cutoff, hours).await?;
+    settle(state, runs, StopOnAgent::Yes).await;
+    Ok(())
 }
 
 /// Fails `agent_id`'s `started` runs that the agent, reconnecting as the
 /// same process, did not list among the ones it still holds.
 pub async fn reconcile_on_reconnect(state: &AppState, agent_id: i64, running: &[String]) {
-    match db::fail_started_backups_not_running(&state.pool, agent_id, running).await {
+    let failed = db::fail_started_backups_not_running(&state.pool, agent_id, running).await;
+    match failed {
         Ok(runs) => settle(state, runs, StopOnAgent::No).await,
         Err(e) => tracing::error!(
             agent_id,
@@ -162,7 +162,7 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::*;
-    use crate::test_support::{build_test_state, insert_test_repo};
+    use crate::test_support::{build_test_state, insert_test_repo, logged, warnings_while};
 
     async fn started_run(pool: &PgPool, agent_id: i64, repo_id: i64, run_id: &str, hours_ago: i64) {
         let at = Timestamp::now().saturating_sub(SignedDuration::from_hours(hours_ago));
@@ -205,8 +205,12 @@ mod tests {
             .await;
         let mut outcomes = state.completion_bus.subscribe();
 
-        sweep(&state).await;
+        let warnings = warnings_while(sweep(&state)).await;
 
+        assert!(
+            logged(&warnings, "still running on 'gargoyle' after 48 hours"),
+            "{warnings:?}"
+        );
         assert_eq!(status(&pool, "run-stuck").await, "failed");
         assert_eq!(status(&pool, "run-busy").await, "started");
         assert!(matches!(
@@ -219,6 +223,41 @@ mod tests {
         );
         let outcome = outcomes.try_recv().expect("the stuck run is settled");
         assert_eq!((outcome.repo_id, outcome.success), (stuck_repo, false));
+        // The Backup Failed notification is sent before anything else runs.
+        state
+            .background_task_tracker
+            .assert_idle(Duration::from_secs(30))
+            .await;
+    }
+
+    /// A database that cannot be reached is logged, not a crash of the loop
+    /// that sweeps, nor of the connection that reconciles.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_database_that_cannot_be_reached_is_logged(pool: PgPool) {
+        let state = build_test_state(pool.clone(), b"stale-runs-test-key-material");
+        pool.close().await;
+
+        let warnings = warnings_while(async {
+            sweep(&state).await;
+            reconcile_on_reconnect(&state, 1, &[]).await;
+        })
+        .await;
+
+        assert!(
+            logged(
+                &warnings,
+                "could not fail the backups past the started-run limit"
+            ),
+            "{warnings:?}"
+        );
+        assert!(
+            logged(
+                &warnings,
+                "could not fail the backups a reconnected agent no longer runs"
+            ),
+            "{warnings:?}"
+        );
     }
 
     /// The limit comes from the System page: lowering it reaches runs the

@@ -152,24 +152,10 @@ impl BackupEngine {
                 command: borg_command.clone(),
             }),
         };
-        let stalled = |e: BackupError| async {
-            if matches!(e, BackupError::Stalled { .. }) {
-                // Also waits, up to borg's lock wait, for the stopped borg to
-                // have let go of the repository.
-                self.delete_checkpoint(target, &archive_name).await;
-            }
-            e
-        };
-        let (output, unread) = match dumps {
-            None => match watched(run.await) {
-                Ok(output) => (output, Vec::new()),
-                Err(e) => return Err(stalled(e).await),
-            },
+        let (borg, unread) = match dumps {
+            None => (run.await, Vec::new()),
             Some(dumps) => match dumps.stream(run, self.dump_abort_hold).await {
-                Ok(outcome) => match watched(outcome.borg) {
-                    Ok(output) => (output, outcome.unread),
-                    Err(e) => return Err(stalled(e).await),
-                },
+                Ok(outcome) => (outcome.borg, outcome.unread),
                 Err(failure) => {
                     self.delete_checkpoint(target, &archive_name).await;
                     return Err(BackupError::DumpFailed(format!(
@@ -177,6 +163,17 @@ impl BackupEngine {
                     )));
                 }
             },
+        };
+        let output = match watched(borg) {
+            Ok(output) => output,
+            Err(e) => {
+                if matches!(e, BackupError::Stalled { .. }) {
+                    // Also waits, up to borg's lock wait, for the stopped
+                    // borg to have let go of the repository.
+                    self.delete_checkpoint(target, &archive_name).await;
+                }
+                return Err(e);
+            }
         };
 
         let mut result =

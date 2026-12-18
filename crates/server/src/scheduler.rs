@@ -1216,6 +1216,19 @@ enum TargetFailure {
     AlreadyReported,
 }
 
+/// Whether a target whose agent was away is made up for once the agent
+/// reconnects. Decided once, by [`mark_catch_up_pending`], and handed to
+/// everything that reports the miss - its settled report, the Activity Log
+/// entry and the notification - so none of them can tell a different story.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CatchUp {
+    /// A catch-up is recorded and runs the target once the agent is back.
+    Recorded,
+    /// Nothing will run it: the agent is not marked as not always online,
+    /// or recording the catch-up failed.
+    NotRecorded,
+}
+
 /// Records a target's failure and signals that the first target has been attempted,
 /// in that order - the signal releases the schedule's in-flight claim, and if it fired
 /// first, the next tick could start the schedule again before the DB write moved its
@@ -1233,14 +1246,14 @@ async fn fail_target(
     recorded_failure: &mut bool,
     triggered_tx: &mut Option<FirstAttempt>,
 ) -> TargetControl {
-    let agent_unreachable = matches!(failure, TargetFailure::AgentUnreachable);
-    match failure {
+    let offline = match failure {
         TargetFailure::AgentUnreachable => {
             // Marked before the best-effort return below: the host missed this run
             // whichever target it was writing when it went unreachable.
-            let caught_up = mark_catch_up_pending(ctx, target).await;
-            let (status, reason) = unreachable_report(&target.hostname, caught_up);
+            let catch_up = mark_catch_up_pending(ctx, target).await;
+            let (status, reason) = unreachable_report(&target.hostname, catch_up);
             settle_target_report(ctx, target, status, &reason).await;
+            Some(catch_up)
         }
         TargetFailure::ConfigError => {
             let reason = format!(
@@ -1248,9 +1261,11 @@ async fn fail_target(
                 target.hostname
             );
             settle_target_report(ctx, target, ReportStatus::Failed, &reason).await;
+            None
         }
-        TargetFailure::AlreadyReported => {}
-    }
+        TargetFailure::AlreadyReported => None,
+    };
+    let agent_unreachable = offline.is_some();
     if !target.required {
         tracing::warn!(
             schedule_id = ctx.schedule_id,
@@ -1262,7 +1277,7 @@ async fn fail_target(
         signal_first_target_attempted(triggered_tx);
         return TargetControl::Continue;
     }
-    record_schedule_failure_once(ctx, target, agent_unreachable, recorded_failure).await;
+    record_schedule_failure_once(ctx, target, offline, recorded_failure).await;
     signal_first_target_attempted(triggered_tx);
     control_after_required_failure(ctx.on_failure)
 }
@@ -1270,15 +1285,14 @@ async fn fail_target(
 /// How the report of a target whose agent was not there is settled: skipped
 /// when a catch-up was recorded to run it once the agent is back, failed when
 /// nothing will.
-fn unreachable_report(hostname: &str, caught_up: bool) -> (ReportStatus, String) {
+fn unreachable_report(hostname: &str, catch_up: CatchUp) -> (ReportStatus, String) {
     let reason = format!("not run: agent '{hostname}' was not connected when the run was due");
-    if caught_up {
-        (
+    match catch_up {
+        CatchUp::Recorded => (
             ReportStatus::Skipped,
             format!("{reason}; it is caught up once the agent reconnects"),
-        )
-    } else {
-        (ReportStatus::Failed, reason)
+        ),
+        CatchUp::NotRecorded => (ReportStatus::Failed, reason),
     }
 }
 
@@ -1332,12 +1346,12 @@ fn control_after_required_failure(on_failure: OnFailure) -> TargetControl {
 /// repeat the same failure.
 ///
 /// Returns whether a catch-up was recorded.
-async fn mark_catch_up_pending(ctx: &SequentialTargetCtx<'_>, target: &DueScheduleRow) -> bool {
+async fn mark_catch_up_pending(ctx: &SequentialTargetCtx<'_>, target: &DueScheduleRow) -> CatchUp {
     // Only a host marked as not always online is waited for. An always-on
-    // agent that was not there has already been reported as a failure, and a
-    // reconnect does not make that backup any less missed.
+    // agent that was not there is reported as a failure, and a reconnect does
+    // not make that backup any less missed.
     if !target.agent_intermittent {
-        return false;
+        return CatchUp::NotRecorded;
     }
     if let Err(e) = db::catch_up::mark_catch_up_pending(
         ctx.pool,
@@ -1353,9 +1367,9 @@ async fn mark_catch_up_pending(ctx: &SequentialTargetCtx<'_>, target: &DueSchedu
             error = %e,
             "sequential: failed to record a pending catch-up for this target"
         );
-        return false;
+        return CatchUp::NotRecorded;
     }
-    true
+    CatchUp::Recorded
 }
 
 async fn run_sequential_target(
@@ -2106,12 +2120,13 @@ async fn mark_schedule_triggered_once(ctx: &SequentialTargetCtx<'_>, marked_trig
 /// since a schedule with multiple targets shouldn't be double-counted for one tick -
 /// callers don't need to guard this themselves, it early-returns if `recorded_failure`
 /// is already `true`.
-/// `agent_id` is recorded as the schedule's `auto_disabled_by_agent_id` only when
-/// `agent_unreachable` is `true`, so a reconnect only ever re-enables a schedule that
-/// was disabled for connectivity reasons - see
+/// `offline` is `Some` only for a connectivity miss, carrying whether a catch-up
+/// was recorded for it. `agent_id` is recorded as the schedule's
+/// `auto_disabled_by_agent_id` only then, so a reconnect only ever re-enables a
+/// schedule that was disabled for connectivity reasons - see
 /// `ws::handler::connection::reenable_system_disabled_schedules_on_reconnect` and the doc comment
-/// on [`db::record_schedule_failure`] for why a local/data failure (`agent_unreachable
-/// = false`, e.g. a config-assembly error) must not be cleared by an unrelated
+/// on [`db::record_schedule_failure`] for why a local/data failure (`offline` is
+/// `None`, e.g. a config-assembly error) must not be cleared by an unrelated
 /// reconnect.
 ///
 /// `recorded_failure` is set to `true` as soon as a failure is being processed for
@@ -2133,12 +2148,13 @@ async fn mark_schedule_triggered_once(ctx: &SequentialTargetCtx<'_>, marked_trig
 async fn record_schedule_failure_once(
     ctx: &SequentialTargetCtx<'_>,
     target: &DueScheduleRow,
-    agent_unreachable: bool,
+    offline: Option<CatchUp>,
     recorded_failure: &mut bool,
 ) {
     if *recorded_failure {
         return;
     }
+    let agent_unreachable = offline.is_some();
     let (agent_id, repo_id, hostname) = (target.agent_id, target.repo_id, target.hostname.as_str());
     *recorded_failure = true;
     let next = calculate_next_run_or_log(ctx).unwrap_or_else(|| {
@@ -2162,8 +2178,8 @@ async fn record_schedule_failure_once(
             // auto-disable the schedule below: that notification is about the
             // schedule's overall state, not about this specific run, so it doesn't
             // stand in for telling the user this backup itself didn't start.
-            if agent_unreachable {
-                dispatch_agent_offline_notification(ctx, target).await;
+            if let Some(catch_up) = offline {
+                dispatch_agent_offline_notification(ctx, target, catch_up).await;
             }
             if outcome.auto_disabled {
                 tracing::error!(
@@ -2319,14 +2335,16 @@ async fn dispatch_schedule_auto_disabled_notification(
 /// as a config-assembly error - see the doc comment on
 /// [`record_schedule_failure_once`].
 ///
-/// What it says depends on the agent's own switch. Marked as not always online,
-/// the absence was expected: a [`SystemEventType::BackupSkippedAgentOffline`]
-/// warning, the matching skip notification, and a catch-up waiting for the
-/// reconnect. Not marked, it is a failure: a
-/// [`SystemEventType::BackupFailedAgentOffline`] entry - the only record there
-/// will be, since no backup report exists for a run that never started - and a
-/// plain `backup_failed` notification, so the rules people already have for
-/// failed backups cover it.
+/// What it says follows `catch_up`, the same outcome the target's report was
+/// settled from, so the two always agree. With a catch-up recorded (the agent
+/// is marked as not always online), the absence was expected: a
+/// [`SystemEventType::BackupSkippedAgentOffline`] warning and the matching
+/// skip notification, next to a skipped report. Without one - the agent is
+/// expected to be there, or its catch-up could not be recorded - nothing will
+/// make the run up, so it is a failure: a
+/// [`SystemEventType::BackupFailedAgentOffline`] entry next to the failed
+/// report, and a plain `backup_failed` notification, so the rules people
+/// already have for failed backups cover it.
 ///
 /// The repository host being away is reported from
 /// `ws::handler::failure::classify_failed_backup` instead, not here: that miss only
@@ -2336,23 +2354,23 @@ async fn dispatch_schedule_auto_disabled_notification(
 async fn dispatch_agent_offline_notification(
     ctx: &SequentialTargetCtx<'_>,
     target: &DueScheduleRow,
+    catch_up: CatchUp,
 ) {
     let (agent_id, repo_id, schedule_id) = (target.agent_id, target.repo_id, ctx.schedule_id);
     let hostname = target.hostname.as_str();
-    let (system_event, event_type, status, verb) = if target.agent_intermittent {
-        (
+    let (system_event, event_type, status, verb) = match catch_up {
+        CatchUp::Recorded => (
             SystemEventType::BackupSkippedAgentOffline,
             crate::notifications::EventType::BackupSkippedAgentOffline,
             "skipped",
             "could not be started",
-        )
-    } else {
-        (
+        ),
+        CatchUp::NotRecorded => (
             SystemEventType::BackupFailedAgentOffline,
             crate::notifications::EventType::BackupFailed,
             "failed",
             "failed",
-        )
+        ),
     };
     let msg = format!(
         "Backup for schedule '{}' {verb}: agent '{hostname}' is offline",
@@ -4205,6 +4223,9 @@ esac
         .execute(&pool)
         .await
         .unwrap();
+        // Subscribed to both, so a skip slipping through would show up here.
+        let channel_id =
+            webhook_channel(&pool, &["backup_skipped_agent_offline", "backup_failed"]).await;
 
         let ((), logs) = crate::test_support::formatted_logs_while(fixture.run(&pool)).await;
 
@@ -4215,6 +4236,21 @@ esac
         assert_eq!(
             settled_reports(&pool, repo_id).await,
             failed_as_not_connected(agent_id)
+        );
+        // The Activity Log and the notification tell the same story as the
+        // report: nothing catches this run up, so it failed.
+        assert_eq!(
+            system_event_count(&pool, "backup_failed_agent_offline").await,
+            1
+        );
+        assert_eq!(
+            system_event_count(&pool, "backup_skipped_agent_offline").await,
+            0
+        );
+        assert_eq!(fixture.outstanding_deliveries().await, 0);
+        assert_eq!(
+            delivered_event_types(&pool, channel_id).await,
+            vec!["backup_failed".to_owned()]
         );
     }
 

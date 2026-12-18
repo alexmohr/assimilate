@@ -717,6 +717,11 @@ api POST "/api/schedules" "{
 # yearly cron, so it neither fires during a tour nor changes the latest report
 # 'Offline agent due soon' is judged by. Marked as not automatic: only a run a
 # person queued is held for the reconnect, never one the scheduler started.
+# Beside it, what the scheduler leaves when it finds the host offline: an
+# occurrence it settled as failed there and then, with the reason, rather than
+# queuing it for the reconnect (docs/scheduling.md#hosts-that-are-not-always-online). Eight days
+# back and acknowledged, outside the dashboard's 7-day window and its open
+# failures, so no other screen's counts move.
 QUEUED_RUN_SCHEDULE_ID=$(api POST "/api/schedules" "{
     \"name\": \"Queued run demo\",
     \"agent_ids\": [$OFFLINE_DUE_ID],
@@ -744,6 +749,19 @@ VALUES (
     'pending',
     'queued-run-demo',
     false
+);
+INSERT INTO backup_reports
+    (agent_id, repo_id, schedule_id, started_at, finished_at, status,
+     error_message, acknowledged, run_id, automatic)
+VALUES (
+    $OFFLINE_DUE_ID, $REPO_DAILY_ID, $QUEUED_RUN_SCHEDULE_ID,
+    NOW() - interval '8 days',
+    NOW() - interval '8 days',
+    'failed',
+    'not run: agent ''offline-due-01'' was not connected when the run was due',
+    true,
+    'queued-run-demo-missed',
+    true
 );
 SQL
 

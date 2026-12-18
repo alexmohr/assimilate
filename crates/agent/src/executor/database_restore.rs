@@ -70,6 +70,12 @@ impl Executor {
             archive_name,
             restore,
         } = request;
+        if !self.limits.policy.database_dumps {
+            let reason = crate::host_policy::PolicyRefusal::DatabaseDumpsOff.to_string();
+            warn!(repo_id = ?repo_id, "refusing a database restore: {reason}");
+            send_operation_failed(outbound_tx, request_id, reason).await;
+            return;
+        }
         if let Some(reason) = rejection(&restore) {
             warn!(repo_id = ?repo_id, "refusing a database restore: {reason}");
             send_operation_failed(outbound_tx, request_id, reason).await;

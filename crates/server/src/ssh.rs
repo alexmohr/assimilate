@@ -1315,6 +1315,10 @@ enum Upload {
     Unit,
     /// The file holding the agent's token.
     TokenFile,
+    /// The updater's service unit.
+    UpdaterService,
+    /// The path unit that starts the updater.
+    UpdaterPath,
 }
 
 impl Upload {
@@ -1323,6 +1327,8 @@ impl Upload {
             Self::Binary => "agent-binary",
             Self::Unit => "agent-unit",
             Self::TokenFile => "agent-token",
+            Self::UpdaterService => "updater-service",
+            Self::UpdaterPath => "updater-path",
         }
     }
 }
@@ -1559,12 +1565,18 @@ async fn detect_remote_arch(
     Ok(canonical_arch(&stdout))
 }
 
+/// Whether `name` names an agent binary in the binary directory, and not the
+/// signature CI stages beside one.
+fn is_agent_binary_name(name: &str) -> bool {
+    name.starts_with("agent-") && !name.ends_with(".minisig")
+}
+
 pub(crate) async fn list_agent_binaries(dir: &std::path::Path) -> Vec<String> {
     let mut available = Vec::new();
     if let Ok(mut entries) = tokio::fs::read_dir(dir).await {
         while let Ok(Some(entry)) = entries.next_entry().await {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with("agent-") {
+            if is_agent_binary_name(&name) {
                 available.push(name);
             }
         }
@@ -1659,11 +1671,16 @@ pub async fn deploy_agent(
         )));
     }
 
+    install_updater(&session, &sftp, &unit, params.password).await?;
+
     on_step(DeployStep::Restart);
-    let enable_cmd = "systemctl daemon-reload && systemctl enable assimilate-agent && systemctl \
-                      restart assimilate-agent";
+    let enable_cmd = format!(
+        "systemctl daemon-reload && systemctl enable assimilate-agent && systemctl enable --now \
+         {} && systemctl restart assimilate-agent",
+        updater::PATH_UNIT_NAME
+    );
     let (exit_code, _, stderr) =
-        exec_with_sudo_fallback(&session, enable_cmd, params.password).await?;
+        exec_with_sudo_fallback(&session, &enable_cmd, params.password).await?;
     if exit_code != 0 {
         return Err(SshError::Exec(format!(
             "systemctl enable/restart failed (exit {exit_code}): {stderr}"
@@ -1671,6 +1688,63 @@ pub async fn deploy_agent(
     }
 
     info!(host = %params.host, "agent deployed and service restarted");
+    Ok(())
+}
+
+/// Uploads `content` and installs it at `destination` as root's, failing
+/// with `what` and the host's reason.
+async fn upload_and_install(
+    session: &client::Handle<SshClientHandler>,
+    sftp: &SftpSession,
+    (upload, content): (Upload, &str),
+    (destination, mode): (&str, &str),
+    password: Option<&str>,
+) -> Result<(), SshError> {
+    let uploaded = upload_private(sftp, upload, content.as_bytes()).await?;
+    let install = install_cmd(&uploaded, destination, mode);
+    let (exit_code, _, stderr) = exec_with_sudo_fallback(session, &install, password).await?;
+    if exit_code != 0 {
+        return Err(SshError::Exec(format!(
+            "failed to install {destination} (exit {exit_code}): {stderr}"
+        )));
+    }
+    Ok(())
+}
+
+/// Installs the host's updater for the agent `unit` runs: its two units, and
+/// the directory the agent stages builds in, owned by the agent's user.
+async fn install_updater(
+    session: &client::Handle<SshClientHandler>,
+    sftp: &SftpSession,
+    unit: &AgentUnit,
+    password: Option<&str>,
+) -> Result<(), SshError> {
+    let owner = updater::Owner::of_unit(&unit.content)?;
+    let service = updater::service_unit(&unit.binary_path);
+    upload_and_install(
+        session,
+        sftp,
+        (Upload::UpdaterService, &service),
+        (updater::SERVICE_PATH, "0644"),
+        password,
+    )
+    .await?;
+    upload_and_install(
+        session,
+        sftp,
+        (Upload::UpdaterPath, &updater::path_unit()),
+        (updater::PATH_UNIT_PATH, "0644"),
+        password,
+    )
+    .await?;
+    let (exit_code, _, stderr) =
+        exec_with_sudo_fallback(session, &owner.create_dir_cmd(), password).await?;
+    if exit_code != 0 {
+        return Err(SshError::Exec(format!(
+            "failed to create {} (exit {exit_code}): {stderr}",
+            updater::UPDATE_DIR
+        )));
+    }
     Ok(())
 }
 
@@ -1794,6 +1868,8 @@ pub mod host_keys;
 pub mod keys;
 /// The assignments on a systemd unit's `Environment=` lines.
 mod unit_env;
+/// The host's updater for agent self-updates.
+mod updater;
 
 #[cfg(test)]
 #[macro_use]
@@ -2499,6 +2575,16 @@ mod tests {
         let mut found = list_agent_binaries(dir.path()).await;
         found.sort();
         assert_eq!(found, vec!["agent-aarch64", "agent-x86_64"]);
+    }
+
+    #[tokio::test]
+    async fn list_agent_binaries_ignores_the_signatures_beside_them() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("agent-x86_64"), b"").unwrap();
+        std::fs::write(dir.path().join("agent-x86_64.minisig"), b"").unwrap();
+        std::fs::write(dir.path().join("agent-aarch64.minisig"), b"").unwrap();
+
+        assert_eq!(list_agent_binaries(dir.path()).await, vec!["agent-x86_64"]);
     }
 
     #[tokio::test]

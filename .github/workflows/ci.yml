@@ -964,6 +964,12 @@ jobs:
   build-agent:
     name: Build Agent
     uses: ./.github/workflows/build-agent.yml
+    # Only main's builds, which become the nightly images, are signed; a pull
+    # request's build must never pass a host's signature check.
+    with:
+      sign: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    secrets:
+      AGENT_SIGNING_KEY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.AGENT_SIGNING_KEY || '' }}
   docker:
     name: Docker Compose (build + start)
     runs-on: ubuntu-26.04

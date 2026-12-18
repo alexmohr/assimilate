@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Alexander Mohr
 name: Stage agent binaries
 description: >-
-  Downloads the agent-x86_64 and agent-aarch64 artifacts uploaded by build-agent.yml and stages them as agents/agent-<arch>, which Dockerfile.server copies into the server image so it can deploy agents to remote hosts.
+  Downloads the agent-x86_64 and agent-aarch64 artifacts uploaded by build-agent.yml and stages them as agents/agent-<arch>, which Dockerfile.server copies into the server image so it can deploy agents to remote hosts, with each one's agent-<arch>.minisig signature when the build was signed.
 runs:
   using: composite
   steps:
@@ -21,5 +21,12 @@ runs:
       run: |
         mv agents/x86_64/agent agents/agent-x86_64
         mv agents/aarch64/agent agents/agent-aarch64
+        # A signed build carries its signature, which the server relays to
+        # agents that update themselves; an unsigned one has none.
+        for arch in x86_64 aarch64; do
+          if [ -f "agents/$arch/agent.minisig" ]; then
+            mv "agents/$arch/agent.minisig" "agents/agent-$arch.minisig"
+          fi
+        done
         rm -rf agents/x86_64 agents/aarch64
-        chmod +x agents/agent-*
+        chmod +x agents/agent-x86_64 agents/agent-aarch64

@@ -142,6 +142,76 @@ async fn agent_update_last_ssh_user(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn agent_host_policy_is_stored_and_read_with_the_agent(pool: PgPool) {
+    use shared::host_policy::{
+        HookPolicy, HostPolicy, HostPolicyReport, PolicySource, SelfUpdateStatus,
+    };
+
+    let agent = db::insert_agent(&pool, "policy-host", None, "hash", None, None)
+        .await
+        .unwrap();
+    assert_eq!(agent.host_policy, None);
+
+    let report = HostPolicyReport {
+        policy: HostPolicy {
+            hooks: HookPolicy::Local,
+            ssh_deploy: false,
+            ..HostPolicy::default()
+        },
+        source: PolicySource::File,
+        hook_scripts: vec!["pre.sh".to_owned()],
+        runs_as_root: false,
+        user: Some("assimilate".to_owned()),
+        self_update: SelfUpdateStatus::NoUpdater,
+        release_key: Some("RWQ3f9a2".to_owned()),
+    };
+    db::set_agent_host_policy(&pool, agent.id, &report)
+        .await
+        .unwrap();
+
+    let by_id = db::get_agent_by_id(&pool, agent.id).await.unwrap();
+    assert_eq!(
+        by_id.host_policy.map(|policy| policy.0),
+        Some(report.clone())
+    );
+    let listed = db::list_agents(&pool, true).await.unwrap();
+    let listed = listed.iter().find(|a| a.id == agent.id).unwrap();
+    assert_eq!(
+        listed.host_policy.as_ref().map(|policy| &policy.0),
+        Some(&report)
+    );
+
+    let replaced = HostPolicyReport {
+        self_update: SelfUpdateStatus::Ready,
+        ..report
+    };
+    db::set_agent_host_policy(&pool, agent.id, &replaced)
+        .await
+        .unwrap();
+    let fetched = db::get_agent_by_hostname(&pool, "policy-host", None)
+        .await
+        .unwrap();
+    assert_eq!(fetched.host_policy.map(|policy| policy.0), Some(replaced));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn agent_host_policy_for_a_missing_agent_is_not_found(pool: PgPool) {
+    let report = shared::host_policy::HostPolicyReport {
+        policy: shared::host_policy::HostPolicy::default(),
+        source: shared::host_policy::PolicySource::Default,
+        hook_scripts: Vec::new(),
+        runs_as_root: true,
+        user: None,
+        self_update: shared::host_policy::SelfUpdateStatus::Ready,
+        release_key: None,
+    };
+
+    let missing = db::set_agent_host_policy(&pool, i64::MAX, &report).await;
+
+    assert!(matches!(missing, Err(server::error::ApiError::NotFound(_))));
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn agent_update_last_seen_and_version(pool: PgPool) {
     let agent = db::insert_agent(&pool, "ver-host", None, "hash", None, None)
         .await

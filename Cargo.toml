@@ -54,6 +54,8 @@ k8s-openapi = { version = "0.28", default-features = false, features = ["std", "
 ipnetwork = "0.21"
 strum = "0.28"
 strum_macros = "0.28"
+minisign-verify = "0.3"
+toml = { version = "0.8", default-features = false, features = ["parse"] }
 
 [workspace.lints.rust]
 missing_docs = "warn"

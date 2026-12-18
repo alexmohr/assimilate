@@ -181,6 +181,8 @@ fn build_test_state(pool: PgPool) -> server::AppState {
         cookie_security: server::cookies::CookieSecurity::default(),
         metrics: server::metrics::MetricsState::default(),
         deploy_jobs: server::deploy_jobs::DeployJobs::default(),
+        pending_agent_updates: server::new_pending_map(),
+        upgrade_rollouts: server::upgrade_rollout::UpgradeRollouts::default(),
     }
 }
 
@@ -783,6 +785,20 @@ fn test_app_text_limit_routes() -> Router<server::AppState> {
             post(server::api::deploy::deploy_agent)
                 .get(server::api::deploy::deploy_status)
                 .delete(server::api::deploy::dismiss_deploy),
+        )
+        .route(
+            "/api/agent-upgrades",
+            post(server::api::agent_upgrades::start_rollout)
+                .get(server::api::agent_upgrades::get_rollout)
+                .delete(server::api::agent_upgrades::dismiss_rollout),
+        )
+        .route(
+            "/api/agent-upgrades/stop",
+            post(server::api::agent_upgrades::stop_rollout),
+        )
+        .route(
+            "/api/agent-upgrades/hosts/{agent_id}/retry",
+            post(server::api::agent_upgrades::retry_host),
         )
         .route("/api/tags", post(server::api::tags::create_tag))
         .route("/api/tokens", post(server::api::tokens::create_token))
@@ -17328,6 +17344,79 @@ async fn test_an_upgrader_never_reads_the_token_and_a_failed_deploy_keeps_the_ag
         bcrypt::verify(old_token, &agent.agent_token_hash).unwrap(),
         "the running agent's token still works"
     );
+}
+
+/// With no rollout, an upgrader reads, stops, retries and dismisses nothing;
+/// a rollout without hosts, or for a hidden agent, is refused before it
+/// starts.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_an_upgrader_without_a_rollout_is_answered_and_refused() {
+    let (pool, mut app) = authed_test_app().await;
+    let agent = server::db::insert_agent(&pool, "hidden-rollout-host", None, "hash", None, None)
+        .await
+        .unwrap();
+    server::db::set_agent_hidden(&pool, agent.id, true)
+        .await
+        .unwrap();
+    let session = insert_upgrader_session(&pool, "rollout-upgrader").await;
+    let empty = serde_json::json!({ "hosts": [], "concurrency": 1 });
+    let hidden = serde_json::json!({
+        "hosts": [{ "agent_id": agent.id, "method": "ssh", "ssh": { "user": "root" } }],
+        "concurrency": 1,
+    });
+    let retry = format!("/api/agent-upgrades/hosts/{}/retry", agent.id);
+    let no_body = serde_json::json!({});
+
+    for (method, uri, body, expected) in [
+        ("GET", "/api/agent-upgrades", None, StatusCode::NOT_FOUND),
+        (
+            "POST",
+            "/api/agent-upgrades/stop",
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "POST",
+            retry.as_str(),
+            Some(&no_body),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "DELETE",
+            "/api/agent-upgrades",
+            None,
+            StatusCode::NO_CONTENT,
+        ),
+        (
+            "POST",
+            "/api/agent-upgrades",
+            Some(&empty),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let resp = oneshot(&mut app, request_as(method, uri, &session, body)).await;
+        assert_eq!(resp.status(), expected, "{method} {uri}");
+    }
+    let resp = oneshot(
+        &mut app,
+        request_as("POST", "/api/agent-upgrades", &session, Some(&hidden)),
+    )
+    .await;
+    assert!(
+        matches!(
+            resp.status(),
+            StatusCode::NOT_FOUND | StatusCode::BAD_REQUEST
+        ),
+        "a hidden agent is never upgraded: {}",
+        resp.status()
+    );
+    let resp = oneshot(
+        &mut app,
+        request_as("GET", "/api/agent-upgrades", &session, None),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND, "nothing started");
 }
 
 /// A hidden agent is the admin's alone: a holder of **Upgrade Agent** who is

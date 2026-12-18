@@ -10,6 +10,7 @@ import { badgeClass, type AgentPowerPhase } from '../utils/badge'
 import DetailHeader from './DetailHeader.vue'
 import EntityTags from './EntityTags.vue'
 import { domainParams } from '../utils/agent'
+import { isLockedDown } from '../utils/hostPolicy'
 import OverflowMenu from './OverflowMenu.vue'
 import { useSystemModeStore } from '../stores/systemMode'
 import type { AgentRow } from '../types/agent'
@@ -68,6 +69,8 @@ const emit = defineEmits<{
 
 const isImported = computed(() => props.agent.is_imported)
 const isOnline = computed(() => props.agent.is_connected ?? false)
+/** The host's policy narrows what the server may do; Settings › Host policy says how. */
+const lockedDown = computed(() => isLockedDown(props.agent.host_policy))
 
 /**
  * Restart is offered only where it can actually work. The agent reports
@@ -127,6 +130,12 @@ const restartNote = computed(() =>
         v-if="deployLabel === 'Upgrade'"
         class="badge badge--info"
         >Upgrade available</span
+      >
+      <span
+        v-if="lockedDown"
+        class="badge badge--neutral"
+        title="The host's policy limits what the server can make this agent do"
+        >Locked down</span
       >
     </template>
 

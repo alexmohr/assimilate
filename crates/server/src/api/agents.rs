@@ -242,6 +242,7 @@ async fn build_agent_response(state: &AppState, agent: AgentRow) -> AgentRespons
             ssh_port: agent.ssh_port,
             agent_service_name: agent.agent_service_name,
         },
+        host_policy: agent.host_policy.map(|policy| policy.0),
     }
 }
 

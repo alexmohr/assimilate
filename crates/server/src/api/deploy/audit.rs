@@ -36,6 +36,16 @@ impl DeployRequester {
             ip: ip.0,
         }
     }
+
+    /// The requester as the audit log records them.
+    #[must_use]
+    pub fn actor(&self) -> Actor<'_> {
+        Actor {
+            user_id: self.user_id,
+            username: &self.username,
+            ip: self.ip,
+        }
+    }
 }
 
 /// Records one agent's deploy, from its start to its outcome.

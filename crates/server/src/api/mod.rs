@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
+/// Upgrading many agents at once.
+pub mod agent_upgrades;
 /// Agent management endpoints.
 pub mod agents;
 /// Append-only repositories: key setup, maintenance and queued deletions.

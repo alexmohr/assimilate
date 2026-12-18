@@ -12,6 +12,7 @@ use crate::{
     db::{self, restore_runs::RestoreOutcome},
     pending::{Claim, PendingRequests},
     restore_runs::{self, Settlement},
+    upgrade_rollout::SelfUpdateReply,
 };
 
 pub(super) async fn handle_backup_log(
@@ -339,6 +340,17 @@ pub(super) async fn handle_unsupported_message(
         message_type = %message_type,
         "agent does not support a message it was sent"
     );
+    if answer_pending(
+        &state.pending_agent_updates,
+        &request_id,
+        agent_id,
+        hostname,
+        SelfUpdateReply::Unsupported,
+    )
+    .await
+    {
+        return;
+    }
     let error = format!(
         "the agent on {hostname} does not support {message_type}; update the agent to a version \
          that matches the server"
@@ -348,6 +360,37 @@ pub(super) async fn handle_unsupported_message(
             hostname = %hostname,
             request_id = %request_id,
             "unexpected UnsupportedMessage with no pending request"
+        );
+    }
+}
+
+/// Hands an agent's report that it staged an update to the rollout waiting
+/// on it.
+pub(super) async fn handle_update_staged(
+    hostname: &str,
+    agent_id: i64,
+    state: &AppState,
+    request_id: String,
+    version: String,
+) {
+    tracing::info!(
+        hostname = %hostname,
+        version = ?version,
+        "agent staged an update for its host's updater"
+    );
+    if !answer_pending(
+        &state.pending_agent_updates,
+        &request_id,
+        agent_id,
+        hostname,
+        SelfUpdateReply::Staged { version },
+    )
+    .await
+    {
+        tracing::warn!(
+            hostname = %hostname,
+            request_id = %request_id,
+            "unexpected UpdateStaged with no pending request"
         );
     }
 }
@@ -419,6 +462,14 @@ async fn fail_pending(
             agent_id,
             hostname,
             (None, Some(error.clone())),
+        )
+        .await
+        || answer_pending(
+            &state.pending_agent_updates,
+            request_id,
+            agent_id,
+            hostname,
+            SelfUpdateReply::Failed(error.clone()),
         )
         .await
         || answer_pending(

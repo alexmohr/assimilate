@@ -25,6 +25,9 @@ jobs:
     uses: ./.github/workflows/build-agent.yml
     with:
       version: ${{ needs.version.outputs.version }}
+      sign: true
+    secrets:
+      AGENT_SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY }}
 
   publish:
     name: Release Docker Publish

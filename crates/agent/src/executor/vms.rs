@@ -79,6 +79,11 @@ async fn stage_virtual_machines(
 }
 
 impl Executor {
+    /// Why the host's policy refuses virtual machine work, when it does.
+    fn vms_refused(&self) -> Option<String> {
+        (!self.limits.policy.vms).then(|| crate::host_policy::PolicyRefusal::VmsOff.to_string())
+    }
+
     /// Reports which domains this host has, in answer to a scan request. A
     /// host with staging switched off still answers: the operator is usually
     /// scanning precisely because they are about to switch it on.
@@ -87,6 +92,16 @@ impl Executor {
         request_id: Option<String>,
         outbound_tx: &mpsc::Sender<AgentToServer>,
     ) {
+        if let Some(error) = self.vms_refused() {
+            let _ = outbound_tx
+                .send(AgentToServer::VmScanResult {
+                    request_id,
+                    vms: Vec::new(),
+                    error: Some(error),
+                })
+                .await;
+            return;
+        }
         let config = self
             .current_config
             .lock()
@@ -125,6 +140,16 @@ impl Executor {
         request: &shared::vm::VmBuildRequest,
         outbound_tx: &mpsc::Sender<AgentToServer>,
     ) {
+        if let Some(error) = self.vms_refused() {
+            let _ = outbound_tx
+                .send(AgentToServer::VmBuildResult {
+                    request_id,
+                    outcome: None,
+                    error: Some(error),
+                })
+                .await;
+            return;
+        }
         info!(
             "Building virtual machine {} from {}",
             request.name, request.source_dir
@@ -160,6 +185,23 @@ impl Executor {
         domain: String,
         outbound_tx: &mpsc::Sender<AgentToServer>,
     ) {
+        if let Some(error) = self.vms_refused() {
+            let outcome = shared::vm::VmSnapshotOutcome {
+                name: domain,
+                action: shared::vm::VmRunAction::Skipped,
+                mode: shared::vm::VmSnapshotMode::default(),
+                staged_bytes: 0,
+                chain_length: 0,
+                error: Some(error),
+            };
+            let _ = outbound_tx
+                .send(AgentToServer::VmStageResult {
+                    request_id,
+                    outcome,
+                })
+                .await;
+            return;
+        }
         let config = self
             .current_config
             .lock()

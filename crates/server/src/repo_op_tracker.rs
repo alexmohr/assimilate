@@ -187,6 +187,16 @@ impl RepoOpTracker {
         !self.state.read().await.is_empty()
     }
 
+    /// Whether `agent_id` drives an operation now, such as a backup, that
+    /// restarting the agent would cut short.
+    pub async fn agent_is_busy(&self, agent_id: i64) -> bool {
+        self.state
+            .read()
+            .await
+            .values()
+            .any(|state| state.active.is_some() && state.agent_id == Some(agent_id))
+    }
+
     /// Clear all active operations driven by `agent_id` and return the repo
     /// IDs that were affected, so callers can broadcast updates.
     pub async fn clear_for_agent(&self, agent_id: i64) -> Vec<i64> {
@@ -687,5 +697,26 @@ mod tests {
             .await;
         assert_eq!(outstanding, 0);
         assert!(tracker.get(1).await.is_none());
+    }
+
+    /// Only an operation the agent itself drives makes it busy: a queued one
+    /// has not started, and another agent's backup is not its own.
+    #[tokio::test]
+    async fn an_agent_is_busy_only_while_it_drives_an_operation() {
+        let tracker = RepoOpTracker::default();
+        tracker.enqueue(1).await;
+        tracker
+            .set(2, RepoOpKind::AgentBackup, "other-host".to_owned(), Some(2))
+            .await;
+        assert!(!tracker.agent_is_busy(1).await);
+
+        tracker
+            .set(1, RepoOpKind::AgentBackup, "gremlin".to_owned(), Some(1))
+            .await;
+        assert!(tracker.agent_is_busy(1).await);
+        assert!(tracker.agent_is_busy(2).await);
+
+        tracker.clear(1).await;
+        assert!(!tracker.agent_is_busy(1).await);
     }
 }

@@ -50,6 +50,7 @@ pub mod enrollment;
 pub mod format;
 /// Pre- and post-backup hook commands and their per-command timeouts.
 pub mod hooks;
+pub mod host_policy;
 /// Windows job objects: a child and everything it starts, killed as one.
 #[cfg(windows)]
 pub mod job;

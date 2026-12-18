@@ -127,6 +127,12 @@ The server's public key is not secret, so anyone can complete the handshake. Unt
 - **Build details.** The version, commit and build time in a `Hello` must hold none of those characters either, and be at most 255 characters each. A `Hello` that breaks this is refused with code `4001`, whatever its token, before any of it is logged or stored; the log line says only that the build details were invalid. A real agent reports a version such as `1.4.0+abc1234`.
 - **Failures.** Failed authentications are limited per client IP address; see [Brute-Force Protection](#brute-force-protection).
 
+## Host Policy and Signed Updates
+
+Whoever controls the server, its database or an admin account can tell every agent what to back up, which commands to run and where to restore. A [host policy](host-policy.md) limits that from the host side, in a root-owned file the server cannot change: hook commands only from the host's own scripts, or none; restores only to a staging folder, or none; no database dumps or VM snapshots; no updates or deploys from the server.
+
+Agent builds are signed with a release key the server never holds. A host installs a build only when its signature matches the pinned key and it is newer than the build it replaces, so the server can relay updates but cannot forge or downgrade one. An agent can also run as a [non-root user](host-policy.md#non-root-mode) that reads every file and writes only its own folders.
+
 ## Reading Files Live
 
 A [file history](archives.md#file-history) can compare an archived file with the file as it is on its host now. The server asks the host's agent for the file over the encrypted agent channel.

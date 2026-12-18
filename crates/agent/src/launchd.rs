@@ -120,7 +120,13 @@ async fn run_daemon(paths: &DaemonPaths) -> Result<ExitCode, ServiceError> {
     };
     // A fatal stop (say, a rejected token) exits with a failure, as
     // systemd's Restart=on-failure would act on it.
-    let fatal = crate::run(args, crate::shutdown_signal(), restart).await;
+    let fatal = crate::run(
+        args,
+        crate::host_policy::load().await,
+        crate::shutdown_signal(),
+        restart,
+    )
+    .await;
     Ok(ExitCode::from(u8::from(fatal)))
 }
 

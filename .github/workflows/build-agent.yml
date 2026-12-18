@@ -10,6 +10,17 @@ on:
         type: string
         required: false
         default: ""
+      sign:
+        description: >-
+          Sign the Linux agent binaries with the release key (secret AGENT_SIGNING_KEY), so hosts can update themselves to them. Only release and main builds sign: a build from any other branch must never pass a host's signature check.
+        type: boolean
+        required: false
+        default: false
+    secrets:
+      AGENT_SIGNING_KEY:
+        description: >-
+          The minisign secret key (unencrypted) that signs agent builds. Its public key is the repository variable AGENT_SIGNING_PUBLIC_KEY, which every build embeds.
+        required: false
 env:
   # Pinned stable compiler for the release agent binaries. Reusable workflows
   # don't inherit the caller's env, so this mirrors RUST_STABLE_TOOLCHAIN in
@@ -46,19 +57,51 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           toolchain: ${{ env.RUST_STABLE_TOOLCHAIN }}
+      # Every build pins the release public key, so an agent installed from
+      # it accepts only builds the release key signed.
       - name: Build agent
         env:
           APP_VERSION_OVERRIDE: ${{ inputs.version || steps.crate-version.outputs.version }}
+          ASSIMILATE_RELEASE_PUBLIC_KEY: ${{ vars.AGENT_SIGNING_PUBLIC_KEY }}
         run: cargo "+${RUST_STABLE_TOOLCHAIN}" build --release --locked -p agent
       # Debian 13 is the oldest supported distribution; its glibc is older
       # than the runner's.
       - name: Check the agent runs on Debian 13's glibc
         run: python3 scripts/glibc_floor.py 2.41 target/release/agent
+      # The trusted comment names the version, target and commit count, which
+      # the host's updater checks before it installs the build: a signature
+      # alone would let an older signed build replace a newer one.
+      - name: Install rsign2
+        if: inputs.sign
+        run: cargo "+${RUST_STABLE_TOOLCHAIN}" install rsign2 --version 0.7.0 --locked
+      - name: Sign agent binary
+        if: inputs.sign
+        env:
+          AGENT_SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY }}
+          ASSIMILATE_RELEASE_PUBLIC_KEY: ${{ vars.AGENT_SIGNING_PUBLIC_KEY }}
+          VERSION: ${{ inputs.version || steps.crate-version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          if [ -z "$AGENT_SIGNING_KEY" ] || [ -z "$ASSIMILATE_RELEASE_PUBLIC_KEY" ]; then
+            echo "::warning::AGENT_SIGNING_KEY or AGENT_SIGNING_PUBLIC_KEY is not set; the agent stays unsigned and hosts cannot update themselves to it"
+            exit 0
+          fi
+          key="$RUNNER_TEMP/agent-signing.key"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$AGENT_SIGNING_KEY" > "$key")
+          commit=$(git rev-list --count HEAD)
+          rsign sign -W -s "$key" \
+            -t "assimilate-agent version=$VERSION target=linux-$ARCH commit=$commit" \
+            -x target/release/agent.minisig target/release/agent
+          rsign verify -P "$ASSIMILATE_RELEASE_PUBLIC_KEY" -x target/release/agent.minisig target/release/agent
       - name: Upload agent binary
         uses: actions/upload-artifact@v7
         with:
           name: agent-${{ matrix.arch }}
-          path: target/release/agent
+          path: |
+            target/release/agent
+            target/release/agent.minisig
+          if-no-files-found: warn
           retention-days: 1
   # The standalone Windows agent: assimilate-agent.exe with the borg pinned
   # for Windows in desktop/bundle.toml, as one zip (see docs/agents.md). It

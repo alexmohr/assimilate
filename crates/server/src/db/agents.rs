@@ -5,7 +5,9 @@
 //! merging imported placeholders.
 
 use serde::Serialize;
-use shared::{hooks::HookCommand, time::Timestamp, types::Visibility};
+use shared::{
+    hooks::HookCommand, host_policy::HostPolicyReport, time::Timestamp, types::Visibility,
+};
 use sqlx::PgPool;
 
 use super::{HookCommands, lock_schedules_targeting_agent, patterns};
@@ -27,7 +29,8 @@ macro_rules! query_agent_rows {
              agent_token_hash, is_hidden, last_ssh_user, domain, wake_enabled, wake_mac_address, \
              wake_broadcast_address, wake_timeout_seconds, shutdown_after_backup, \
              start_agent_enabled, stop_agent_after_backup, ssh_host, ssh_port, \
-             agent_service_name, a.machine_id FROM agents a JOIN \
+             agent_service_name, a.machine_id, host_policy AS \"host_policy: \
+             crate::db::HostPolicyJson\" FROM agents a JOIN \
              machines m ON m.id = \
              a.machine_id "
                 + $tail
@@ -276,7 +279,13 @@ pub struct AgentRow {
     /// The machine this agent runs on, which holds the wake and availability
     /// settings above.
     pub machine_id: i64,
+    /// The host's policy as its agent last reported it.
+    #[schema(value_type = Option<shared::host_policy::HostPolicyReport>)]
+    pub host_policy: Option<HostPolicyJson>,
 }
+
+/// A host policy report as the `agents.host_policy` column holds it.
+pub type HostPolicyJson = sqlx::types::Json<HostPolicyReport>;
 
 /// Looks up an agent by hostname, optionally narrowed to a specific
 /// `domain`.
@@ -451,6 +460,33 @@ pub async fn update_last_ssh_user(
     .execute(pool)
     .await
     .map_err(ApiError::Database)?;
+    Ok(())
+}
+
+/// Records the host policy `agent_id` reported, replacing the one before.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails, or
+/// [`ApiError::NotFound`] if there is no such agent.
+pub async fn set_agent_host_policy(
+    pool: &PgPool,
+    agent_id: i64,
+    report: &HostPolicyReport,
+) -> Result<(), ApiError> {
+    let updated = sqlx::query!(
+        "UPDATE agents SET host_policy = $2 WHERE id = $1",
+        agent_id,
+        sqlx::types::Json(report) as _,
+    )
+    .execute(pool)
+    .await
+    .map_err(ApiError::Database)?;
+    if updated.rows_affected() == 0 {
+        return Err(ApiError::NotFound(format!(
+            "agent id '{agent_id}' not found"
+        )));
+    }
     Ok(())
 }
 

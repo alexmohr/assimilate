@@ -15,10 +15,12 @@ import { formatDate } from '../utils/format'
 import {
   destinationOf,
   folderError,
+  stagingFolder,
   targetPath,
   type RestoreLocation,
 } from '../utils/restoreDestination'
-import type { ArchiveEntryResponse, RestoreRun } from '../types/generated'
+import { RESTORE_STAGING_DIR, isInStagingDir } from '../utils/hostPolicy'
+import type { ArchiveEntryResponse, RestorePolicy, RestoreRun } from '../types/generated'
 import type { AgentRow } from '../types/agent'
 
 /**
@@ -59,6 +61,15 @@ function isSource(agent: AgentRow): boolean {
   )
 }
 
+/** Where the agent's host lets it restore to; an agent that never said allows anywhere. */
+function restorePolicyOf(agent: AgentRow): RestorePolicy {
+  return agent.host_policy?.policy.restore ?? 'anywhere'
+}
+
+function restoresOff(agent: AgentRow): boolean {
+  return restorePolicyOf(agent) === 'off'
+}
+
 function agentLabel(agent: AgentRow): string {
   const name = agent.display_name ?? agent.hostname
   return agent.domain ? `${name} (${agent.domain})` : name
@@ -78,9 +89,33 @@ const agent = computed<AgentRow | null>(
   () => agents.value.find((a) => a.id === agentId.value) ?? null,
 )
 
+const restorePolicy = computed<RestorePolicy>(() =>
+  agent.value ? restorePolicyOf(agent.value) : 'anywhere',
+)
+
 const folderProblem = computed<string | null>(() =>
   locationKind.value === 'folder' ? folderError(folder.value) : null,
 )
+
+/** A staging-only host refuses any folder outside its staging directory. */
+const stagingWarning = computed<string | null>(() =>
+  restorePolicy.value === 'staging' &&
+  locationKind.value === 'folder' &&
+  folderProblem.value === null &&
+  !isInStagingDir(folder.value)
+    ? `This host's policy only restores into ${RESTORE_STAGING_DIR}/; it will refuse this folder.`
+    : null,
+)
+
+// A staging-only host cannot restore to the original paths: switch it to a
+// folder under its staging directory, unless one is typed there already.
+watch(agent, (picked) => {
+  if (picked === null || restorePolicyOf(picked) !== 'staging') return
+  locationKind.value = 'folder'
+  if (!isInStagingDir(folder.value)) {
+    folder.value = stagingFolder(RESTORE_STAGING_DIR, props.archive.name)
+  }
+})
 
 const location = computed<RestoreLocation>(() =>
   locationKind.value === 'folder'
@@ -106,13 +141,18 @@ const what = computed(() =>
 )
 
 const canSubmit = computed(
-  () => agent.value !== null && folderProblem.value === null && !submitting.value,
+  () =>
+    agent.value !== null &&
+    restorePolicy.value !== 'off' &&
+    !(restorePolicy.value === 'staging' && locationKind.value === 'original') &&
+    folderProblem.value === null &&
+    !submitting.value,
 )
 
 async function loadAgents(): Promise<void> {
   await runAgentsLoad(async () => {
     agents.value = await listAgents()
-    agentId.value = agents.value.find(isSource)?.id ?? null
+    agentId.value = agents.value.find((a) => isSource(a) && !restoresOff(a))?.id ?? null
   })
 }
 
@@ -180,18 +220,27 @@ async function submit(): Promise<void> {
               v-for="choice in agentChoices"
               :key="choice.id"
               class="restore-choice"
-              :class="{ 'restore-choice--picked': choice.id === agentId }"
+              :class="{
+                'restore-choice--picked': choice.id === agentId,
+                'restore-choice--disabled': restoresOff(choice),
+              }"
             >
               <input
                 v-model="agentId"
                 type="radio"
                 name="restore-agent"
                 :value="choice.id"
+                :disabled="restoresOff(choice)"
               />
               <span class="restore-choice-text">
                 <span class="restore-choice-name">{{ agentLabel(choice) }}</span>
                 <span
-                  v-if="isSource(choice)"
+                  v-if="restoresOff(choice)"
+                  class="field-hint"
+                  >File restores are turned off in this host's policy</span
+                >
+                <span
+                  v-else-if="isSource(choice)"
                   class="field-hint"
                   >the backup came from here</span
                 >
@@ -220,16 +269,29 @@ async function submit(): Promise<void> {
           <legend class="group-label">
             Location on {{ agent ? agentLabel(agent) : 'the agent' }}
           </legend>
-          <label class="restore-choice">
+          <label
+            class="restore-choice"
+            :class="{ 'restore-choice--disabled': restorePolicy === 'staging' }"
+          >
             <input
               v-model="locationKind"
               type="radio"
               name="restore-location"
               value="original"
+              :disabled="restorePolicy === 'staging'"
             />
             <span class="restore-choice-text">
               <span class="restore-choice-name">Original paths</span>
-              <span class="field-hint">Files already there are replaced.</span>
+              <span
+                v-if="restorePolicy === 'staging' && agent"
+                class="field-hint"
+                >Refused by {{ agentLabel(agent) }}'s policy</span
+              >
+              <span
+                v-else
+                class="field-hint"
+                >Files already there are replaced.</span
+              >
             </span>
           </label>
           <label class="restore-choice">
@@ -268,6 +330,13 @@ async function submit(): Promise<void> {
               class="form-error"
             >
               {{ folderProblem }}
+            </p>
+            <p
+              v-else-if="stagingWarning"
+              class="field-hint state-warning"
+              data-testid="restore-staging-warning"
+            >
+              {{ stagingWarning }}
             </p>
           </div>
         </fieldset>
@@ -377,6 +446,11 @@ async function submit(): Promise<void> {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   cursor: pointer;
+}
+
+.restore-choice--disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
 }
 
 .restore-choice--picked {

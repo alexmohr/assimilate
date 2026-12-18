@@ -479,6 +479,8 @@ fn build_app_state(args: BuildAppStateArgs) -> AppState {
         cookie_security,
         metrics: server::metrics::MetricsState::default(),
         deploy_jobs: server::deploy_jobs::DeployJobs::default(),
+        pending_agent_updates: server::new_pending_map(),
+        upgrade_rollouts: server::upgrade_rollout::UpgradeRollouts::default(),
     }
 }
 
@@ -751,6 +753,20 @@ fn agent_routes() -> Router<AppState> {
             post(api::deploy::deploy_agent)
                 .get(api::deploy::deploy_status)
                 .delete(api::deploy::dismiss_deploy),
+        )
+        .route(
+            "/api/agent-upgrades",
+            post(api::agent_upgrades::start_rollout)
+                .get(api::agent_upgrades::get_rollout)
+                .delete(api::agent_upgrades::dismiss_rollout),
+        )
+        .route(
+            "/api/agent-upgrades/stop",
+            post(api::agent_upgrades::stop_rollout),
+        )
+        .route(
+            "/api/agent-upgrades/hosts/{agent_id}/retry",
+            post(api::agent_upgrades::retry_host),
         )
         .route(
             "/api/agents/{hostname}/tunnel",
@@ -1514,6 +1530,10 @@ fn misc_routes() -> Router<AppState> {
         .route(
             "/download/agent.sha256",
             get(api::install::download_agent_sha256),
+        )
+        .route(
+            "/download/agent.minisig",
+            get(api::install::download_agent_signature),
         )
         // Authenticates its own way - a monitoring token or an allowed
         // network - so it stays outside `auth_tracking_middleware`.

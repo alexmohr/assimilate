@@ -63,12 +63,37 @@ http {
 NGINX
 }
 
+# A locked-down host (docs/host-policy.md): build-runner-01 keeps a policy
+# file the server cannot change, runs only its own hook scripts, restores to
+# the staging folder, and refuses updates and deploys from the server. The
+# agent reads it at start, so it is written before every exec below.
+write_host_policy() {
+    [ "$AGENT_HOST" = build-runner-01 ] || return 0
+    install -d -m 755 -o root -g root /etc/assimilate /etc/assimilate/hooks.d
+    cat > /etc/assimilate/policy.toml <<'POLICY'
+updates = "off"
+hooks = "local"
+restore = "staging"
+database_dumps = false
+vms = false
+ssh_deploy = false
+POLICY
+    chown root:root /etc/assimilate/policy.toml
+    chmod 644 /etc/assimilate/policy.toml
+    for script in pre-flush-cache.sh post-notify.sh; do
+        printf '#!/bin/sh\necho "%s ran"\n' "$script" > "/etc/assimilate/hooks.d/$script"
+        chown root:root "/etc/assimilate/hooks.d/$script"
+        chmod 755 "/etc/assimilate/hooks.d/$script"
+    done
+}
+
 # Restarted after the seed finished (start-demo.sh's demo-seeded marker): the
 # archives below already exist, and creating them again under the same names
 # would fail, so the agent starts straight away.
 if [ -f /seeds/demo-seeded ] && [ -f "/seeds/done-$AGENT_HOST" ]; then
     echo "==> [$AGENT_HOST] Archives already created, starting agent..."
     write_live_nginx
+    write_host_policy
     exec /app/agent
 fi
 
@@ -300,6 +325,7 @@ echo "==> [$AGENT_HOST] Archives created. Signaling done..."
 touch "/seeds/done-$AGENT_HOST"
 
 write_live_nginx
+write_host_policy
 
 echo "==> [$AGENT_HOST] Starting agent..."
 exec /app/agent

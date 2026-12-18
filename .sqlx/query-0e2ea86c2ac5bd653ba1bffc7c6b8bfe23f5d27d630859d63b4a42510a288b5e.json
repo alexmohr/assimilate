@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT a.id, hostname, display_name, agent_version, agent_git_sha, agent_build_time, agent_commit_count, a.created_at, last_seen_at, owner_id, visibility AS \"visibility: Visibility\", default_backup_paths, default_exclude_patterns, default_include_patterns, default_pre_backup_commands AS \"default_pre_backup_commands: HookCommands\", default_post_backup_commands AS \"default_post_backup_commands: HookCommands\", default_file_change_patterns_raw, agent_token_hash, is_hidden, last_ssh_user, domain, wake_enabled, wake_mac_address, wake_broadcast_address, wake_timeout_seconds, shutdown_after_backup, start_agent_enabled, stop_agent_after_backup, ssh_host, ssh_port, agent_service_name, a.machine_id FROM agents a JOIN machines m ON m.id = a.machine_id WHERE hostname = $1 ORDER BY domain",
+  "query": "SELECT a.id, hostname, display_name, agent_version, agent_git_sha, agent_build_time, agent_commit_count, a.created_at, last_seen_at, owner_id, visibility AS \"visibility: Visibility\", default_backup_paths, default_exclude_patterns, default_include_patterns, default_pre_backup_commands AS \"default_pre_backup_commands: HookCommands\", default_post_backup_commands AS \"default_post_backup_commands: HookCommands\", default_file_change_patterns_raw, agent_token_hash, is_hidden, last_ssh_user, domain, wake_enabled, wake_mac_address, wake_broadcast_address, wake_timeout_seconds, shutdown_after_backup, start_agent_enabled, stop_agent_after_backup, ssh_host, ssh_port, agent_service_name, a.machine_id, host_policy AS \"host_policy: crate::db::HostPolicyJson\" FROM agents a JOIN machines m ON m.id = a.machine_id WHERE hostname = $1 ORDER BY domain",
   "describe": {
     "columns": [
       {
@@ -354,6 +354,17 @@
             "name": "machine_id"
           }
         }
+      },
+      {
+        "ordinal": 32,
+        "name": "host_policy: crate::db::HostPolicyJson",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "host_policy"
+          }
+        }
       }
     ],
     "parameters": {
@@ -393,8 +404,9 @@
       true,
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "ae799182d615fa1b676aff515e86ba75e20e160875894ab0ee68d30836ce0605"
+  "hash": "0e2ea86c2ac5bd653ba1bffc7c6b8bfe23f5d27d630859d63b4a42510a288b5e"
 }

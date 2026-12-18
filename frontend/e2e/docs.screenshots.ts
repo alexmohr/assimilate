@@ -306,8 +306,23 @@ test.describe('signed in', () => {
     await shot(page, 'agent-install-command')
     await page.keyboard.press('Escape')
 
+    // Upgrade all's review: the hosts seed-demo.sh backdated to an older
+    // agent version, each with how it would be upgraded.
+    await page.getByRole('button', { name: /^Upgrade all ·/ }).click()
+    const upgradeDialog = page.getByRole('dialog')
+    await expect(upgradeDialog.getByRole('heading', { name: 'Upgrade agents' })).toBeVisible()
+    await shotOf(upgradeDialog, 'upgrade-agents')
+    await page.keyboard.press('Escape')
+
     await visit(page, '/agents/web-server-01')
     await shot(page, 'host-detail')
+
+    // build-runner-01's locked-down policy (see start-agent.sh), as its
+    // agent reported it.
+    await visit(page, '/agents/build-runner-01?tab=settings&section=identity')
+    const hostPolicy = page.getByTestId('host-policy')
+    await expect(hostPolicy).toContainText('Database dumps')
+    await shotOf(hostPolicy, 'host-policy')
 
     await visit(page, '/dependencies')
     await shot(page, 'dependency-hosts')

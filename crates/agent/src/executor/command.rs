@@ -59,6 +59,13 @@ pub enum ExecutorCommand {
         request_id: String,
     },
     ReadLiveFile(LiveFileRequest),
+    UpdateAgent(UpdateAgentRequest),
+}
+
+/// A request to fetch, check and stage the build the server offers.
+pub struct UpdateAgentRequest {
+    pub request_id: String,
+    pub version: String,
 }
 
 /// A request to read one file as it is on the host now.

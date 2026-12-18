@@ -77,8 +77,12 @@ impl Executor {
             });
         let runtimes = runtimes.map_or(configured.runtimes, |runtimes| *runtimes);
         let outbound_tx = outbound_tx.clone();
+        let dumps_allowed = self.limits.policy.database_dumps;
         let handle = tokio::spawn(async move {
-            let (sources, error, failed_runtimes) = if runtimes.any() {
+            let (sources, error, failed_runtimes) = if !dumps_allowed {
+                let off = crate::host_policy::PolicyRefusal::DatabaseDumpsOff.to_string();
+                (Vec::new(), Some(off), Vec::new())
+            } else if runtimes.any() {
                 let found = find_all(&runtimes).await;
                 let sources = describe_sources(&found.clients, &found.sources).await;
                 (sources, found.failure(), found.failed_runtimes())

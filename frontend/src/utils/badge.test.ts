@@ -211,6 +211,8 @@ describe('auditActionTone', () => {
     ['regenerate_agent_token', 'warning'],
     ['start_agent_deploy', 'warning'],
     ['finish_agent_deploy', 'warning'],
+    ['start_agent_upgrade_rollout', 'warning'],
+    ['finish_agent_self_update', 'warning'],
     ['revoke_enrollment_token', 'warning'],
     ['update_notification_channel', 'warning'],
     ['set_vapid_keys', 'warning'],

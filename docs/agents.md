@@ -150,6 +150,7 @@ The new agent appears in the **Agents** list as soon as it enrolls and connects.
 3. Pins the server key from the command and connects over the [encrypted connection](#encrypted-connection). Only a server that holds the matching private key completes the handshake, so the first connection is authenticated before the token leaves the host.
 4. Trades the enrollment token for the agent's own token (`assimilate-agent --enroll`) and stores it where only root can read it.
 5. Installs the service and starts it.
+6. On Linux, installs the [updater](host-policy.md#how-a-host-updates-itself), so the host can update itself to signed builds.
 
 | Platform | Where the agent and its token live | Started at boot by |
 |---|---|---|
@@ -357,7 +358,7 @@ The dashboard can push the agent binary and install a systemd unit on a remote m
 
     A user with **Upgrade Agent** who is not an admin sees none of these fields except the SSH password: the dialog names the [destination recorded for the agent](#who-may-deploy-where) and deploys there, and the agent keeps the server URL its service already uses.
 
-3. Click **Deploy**. The server copies the binary, writes the systemd unit, and gives the agent a new token automatically. The unit sets `BORG_HOSTNAME` to the hostname the agent is registered under, so the agent logs in under that name whatever the machine calls itself. The token goes in `/etc/assimilate-agent.env`, which the unit loads with `EnvironmentFile=`, so it does not show up in `systemctl show`, which every user on the host can run. The binary, the unit and the token file are uploaded over SFTP to private temporary files and installed owned by root, so the SSH user cannot replace what systemd runs as root: the binary with mode 0755, and the unit and the token file readable by root only. None of them is ever written through a command. A sudo password goes to `sudo` on its standard input, never on the command line, which every user on the host can read.
+3. Click **Deploy**. The server copies the binary, writes the systemd unit and the [updater](host-policy.md#how-a-host-updates-itself) units, and gives the agent a new token automatically. The unit sets `BORG_HOSTNAME` to the hostname the agent is registered under, so the agent logs in under that name whatever the machine calls itself. The token goes in `/etc/assimilate-agent.env`, which the unit loads with `EnvironmentFile=`, so it does not show up in `systemctl show`, which every user on the host can run. The binary, the unit and the token file are uploaded over SFTP to private temporary files and installed owned by root, so the SSH user cannot replace what systemd runs as root: the binary with mode 0755, and the unit and the token file readable by root only. None of them is ever written through a command. A sudo password goes to `sudo` on its standard input, never on the command line, which every user on the host can read.
 
 If the agent is already at the latest version, the deploy is skipped and the existing token is preserved. The SSH user entered is remembered for this agent and prefilled the next time the dialog is opened.
 
@@ -400,6 +401,33 @@ An agent reached through an enabled [SSH tunnel](ssh-tunnels.md) is always told 
 
 !!! note
     The server logs in with its admin key (`id_ed25519_admin`), not the repository key the agents borrow through [SSH Agent Forwarding](ssh-agent-forwarding.md); an agent host that only authorises the repository key still works, with a warning. See [Which keys the relay offers](ssh-agent-forwarding.md#which-keys-the-relay-offers).
+
+### Upgrading Every Agent at Once
+
+**Upgrade all** upgrades every agent that runs an older version than the server ships, in one rollout that runs on the server. It appears in the **Agents** page header, and in a banner above the list, whenever such agents exist. With the list grouped by **Version**, each **Behind** group also has an **Upgrade N** button that upgrades only that group.
+
+![Upgrade agents](assets/screenshots/upgrade-agents.png)
+
+1. Click **Upgrade all** (or a group's **Upgrade N**).
+2. Review the hosts. Each host shows how it is upgraded:
+
+    | Method | When | Credentials |
+    |---|---|---|
+    | **Self-update** | The host has the updater and a release key, and its [host policy](host-policy.md) allows updates | None: the agent fetches the [signed build](host-policy.md#signed-agent-updates) and the host's updater installs it |
+    | **SSH** | The host has no updater yet, for example one installed before signed updates | SSH user (prefilled with the user of the last deploy), port, and an optional password; empty uses the server's admin key |
+    | **Locked by host** | The host's policy sets `updates = "off"` | Cannot be selected: update it on the host |
+
+3. Choose how many hosts are upgraded at once: one, two, or all.
+4. Click **Upgrade N agents**.
+
+The dialog then follows the rollout host by host. A host that is backing up waits until the backup has finished. An offline host waits until it connects, for up to a day, and does not hold up the others. A host that fails does not stop the rollout: the others carry on, and **Retry** starts the failed one again, with new SSH details if it is upgraded over SSH. **Stop after current hosts** lets the hosts being upgraded finish and starts no others.
+
+An SSH upgrade is a regular [deploy](#ssh-deploy-from-dashboard): it also installs the updater, so the host's next upgrade is a self-update. The password is used for this rollout only and never stored.
+
+You can close the dialog while the rollout runs; a banner on the **Agents** page shows its progress and reopens it. The server keeps one rollout at a time, in memory, so a rollout in progress when the server restarts stops, although hosts that were already upgraded stay upgraded. Each rollout, and each host's self-update, writes an entry to the [audit log](audit-log.md#agents).
+
+!!! note
+    **Upgrade all** needs the same permission as **Deploy agent**: an admin, or the [Upgrade Agent](access-control.md#roles) permission. For a user who is not an admin, the same SSH destination rules apply to the hosts upgraded over SSH.
 
 ### Agents Older Than the Server
 

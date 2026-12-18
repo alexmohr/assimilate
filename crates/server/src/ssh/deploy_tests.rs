@@ -55,7 +55,7 @@ struct Connection {
 
 /// What the stand-in host has at [`UNIT_PATH`].
 #[derive(Clone, Copy)]
-enum HostUnit {
+pub(crate) enum HostUnit {
     /// Nothing: `test -e` fails.
     Absent,
     /// A unit, which reading it prints.
@@ -292,7 +292,10 @@ pub(crate) async fn stand_in_host(refuse: Option<&'static str>) -> (u16, Shared)
 }
 
 /// Like [`stand_in_host`], for a host with `unit` at [`UNIT_PATH`].
-async fn stand_in_host_with_unit(refuse: Option<&'static str>, unit: HostUnit) -> (u16, Shared) {
+pub(crate) async fn stand_in_host_with_unit(
+    refuse: Option<&'static str>,
+    unit: HostUnit,
+) -> (u16, Shared) {
     let recorded = Shared::default();
     let host_key = crate::test_support::generate_test_key();
     let public = host_key.public_key().to_openssh().expect("encode host key");
@@ -384,6 +387,30 @@ async fn a_deploy_keeps_the_token_and_the_sudo_password_off_every_command_line()
 
 /// Deploys to the stand-in host on `port`, as a user whose sudo needs a
 /// password.
+/// Deploys to a stand-in host that refuses any command containing `refused`
+/// and checks the deploy fails with `reason`, never running a command that
+/// contains `never`.
+async fn assert_install_refused(refused: &'static str, reason: &str, never: &str) {
+    let (port, recorded) = stand_in_host(Some(refused)).await;
+
+    let error = deploy_to(port)
+        .await
+        .expect_err("the deploy fails")
+        .to_string();
+
+    assert!(error.contains(reason), "{error}");
+    assert!(error.contains("install: permission denied"), "{error}");
+    let recorded = recorded.lock().expect("recorded");
+    assert!(
+        !recorded
+            .commands
+            .iter()
+            .any(|command| command.contains(never)),
+        "{:?}",
+        recorded.commands
+    );
+}
+
 async fn deploy_to(port: u16) -> Result<(), super::SshError> {
     deploy_reporting(port).await.0
 }
@@ -506,24 +533,7 @@ async fn a_refused_install_fails_the_deploy_with_the_hosts_reason() {
         ),
         ("assimilate-agent-unit-", "failed to write systemd unit"),
     ] {
-        let (port, recorded) = stand_in_host(Some(refused)).await;
-
-        let error = deploy_to(port)
-            .await
-            .expect_err("the deploy fails")
-            .to_string();
-
-        assert!(error.contains(reason), "{error}");
-        assert!(error.contains("install: permission denied"), "{error}");
-        let recorded = recorded.lock().expect("recorded");
-        assert!(
-            !recorded
-                .commands
-                .iter()
-                .any(|command| command.contains("systemctl")),
-            "{:?}",
-            recorded.commands
-        );
+        assert_install_refused(refused, reason, "systemctl").await;
     }
 }
 
@@ -651,5 +661,118 @@ async fn a_server_url_that_cannot_be_kept_stops_the_deploy_before_anything_is_up
         assert!(error.contains(reason), "{error}");
         assert_eq!(steps, [DeployStep::Connect]);
         assert!(recorded.lock().expect("recorded").files.is_empty());
+    }
+}
+
+/// Every deploy installs the host's updater beside the agent: both units as
+/// root's, the directory the agent stages builds in owned by the user the
+/// agent runs as, and the path unit enabled with the agent's restart.
+#[tokio::test]
+async fn a_deploy_installs_the_updater_for_the_agents_user() {
+    let (port, recorded) = stand_in_host_with_unit(
+        None,
+        HostUnit::Present("[Service]\nUser=borg\nExecStart=/opt/agent/assimilate-agent\n"),
+    )
+    .await;
+
+    deploy_to(port).await.expect("deploy");
+
+    let recorded = recorded.lock().expect("recorded");
+    let installed = |prefix: &str, destination: &str| {
+        let (path, (contents, permissions)) = recorded
+            .files
+            .iter()
+            .find(|(path, _)| path.starts_with(prefix))
+            .unwrap_or_else(|| panic!("{prefix} is uploaded"));
+        assert_eq!(*permissions, Some(0o600), "{path}");
+        let install = install_cmd(path, destination, "0644");
+        assert!(
+            recorded.commands.iter().any(|command| command
+                .contains(&super::shell_escape(&format!("exec </dev/null; {install}")))),
+            "{:?}",
+            recorded.commands
+        );
+        String::from_utf8_lossy(contents).into_owned()
+    };
+    let service = installed(
+        "/tmp/assimilate-updater-service-",
+        "/etc/systemd/system/assimilate-agent-update.service",
+    );
+    let path = installed(
+        "/tmp/assimilate-updater-path-",
+        "/etc/systemd/system/assimilate-agent-update.path",
+    );
+    assert!(
+        service.contains("ExecStart=/opt/agent/assimilate-agent apply-update\n"),
+        "{service}"
+    );
+    assert!(
+        path.contains("PathExists=/var/lib/assimilate/update/request\n"),
+        "{path}"
+    );
+    assert!(
+        recorded.commands.iter().any(
+            |command| command.contains("install -d -m 0700 -o borg /var/lib/assimilate/update")
+        ),
+        "{:?}",
+        recorded.commands
+    );
+    let restart = recorded
+        .commands
+        .iter()
+        .find(|command| command.contains("systemctl restart assimilate-agent"))
+        .expect("the agent is restarted");
+    assert!(
+        restart.contains("systemctl enable --now assimilate-agent-update.path"),
+        "{restart}"
+    );
+}
+
+/// The host's policy, hook scripts and pinned release key under
+/// `/etc/assimilate` belong to its admin: a deploy writes nothing there, so
+/// the server can never lift the limits they set.
+#[tokio::test]
+async fn a_deploy_never_touches_the_hosts_policy_directory() {
+    for unit in [
+        HostUnit::Absent,
+        HostUnit::Present("[Service]\nUser=borg\nExecStart=/opt/agent/assimilate-agent\n"),
+    ] {
+        let (port, recorded) = stand_in_host_with_unit(None, unit).await;
+
+        deploy_to(port).await.expect("deploy");
+
+        let recorded = recorded.lock().expect("recorded");
+        for command in &recorded.commands {
+            assert!(!command.contains("/etc/assimilate/"), "{command}");
+            assert!(!command.contains("'/etc/assimilate'"), "{command}");
+        }
+        for (path, (contents, _)) in &recorded.files {
+            assert!(!path.starts_with("/etc/assimilate"), "{path}");
+            let contents = String::from_utf8_lossy(contents);
+            assert!(!contents.contains("/etc/assimilate/"), "{path}: {contents}");
+        }
+    }
+}
+
+/// A host that refuses to install the updater, or to create the directory
+/// the agent stages builds in, fails the deploy saying which, before the
+/// agent is restarted.
+#[tokio::test]
+async fn a_refused_updater_fails_the_deploy_with_the_hosts_reason() {
+    for (refused, reason) in [
+        (
+            "assimilate-updater-service-",
+            "failed to install /etc/systemd/system/assimilate-agent-update.service",
+        ),
+        (
+            "assimilate-updater-path-",
+            "failed to install /etc/systemd/system/assimilate-agent-update.path",
+        ),
+        (
+            "install -d -m 0700",
+            "failed to create /var/lib/assimilate/update",
+        ),
+    ] {
+        assert_install_refused(refused, reason, "systemctl restart").await;
     }
 }

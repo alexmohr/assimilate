@@ -48,6 +48,30 @@ pub enum AgentDeployOutcome {
     Failed,
 }
 
+/// How an agent's update of itself ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentSelfUpdateOutcome {
+    /// The agent came back running the new version.
+    Succeeded,
+    /// It did not; the agent keeps running the build it had.
+    Failed,
+}
+
+/// One host of an upgrade rollout, as its start is recorded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[ts(export)]
+pub struct UpgradeRolloutHost {
+    /// The agent's id.
+    #[ts(type = "number")]
+    pub agent_id: i64,
+    /// The agent's hostname.
+    pub hostname: String,
+    /// How it is upgraded.
+    pub method: crate::responses::UpgradeMethod,
+}
+
 /// An audited action and its details, stored as the adjacent `action` and
 /// `details` columns of the `audit_log` table and sent the same way.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
@@ -422,6 +446,33 @@ pub enum AuditEvent {
         /// Why it failed; absent unless it did.
         error: Option<String>,
     },
+    /// An upgrade of several agents to the version the server carries was
+    /// started. No SSH password is recorded.
+    StartAgentUpgradeRollout {
+        /// The version the hosts are upgraded to.
+        target_version: String,
+        /// How many hosts it upgrades at once.
+        concurrency: u8,
+        /// The hosts it upgrades, in order.
+        hosts: Vec<UpgradeRolloutHost>,
+    },
+    /// An agent's update of itself, which an upgrade rollout asked for, ended.
+    FinishAgentSelfUpdate {
+        /// The agent's hostname.
+        hostname: String,
+        /// The agent's domain, if it has one.
+        domain: Option<String>,
+        /// The version it ran before.
+        from_version: Option<String>,
+        /// The version it was asked to update to.
+        to_version: String,
+        /// How it ended.
+        outcome: AgentSelfUpdateOutcome,
+        /// Why it failed; absent unless it did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        error: Option<String>,
+    },
     /// A notification channel was created.
     CreateNotificationChannel {
         /// The channel's name.
@@ -789,6 +840,46 @@ mod tests {
         let (action, details) = finished.to_stored().unwrap();
         assert_eq!(action, "finish_agent_deploy");
         assert_eq!(details.get("outcome"), Some(&json!("failed")));
+        assert_eq!(
+            AuditEvent::from_stored(&action, Some(details)).unwrap(),
+            finished
+        );
+    }
+
+    #[test]
+    fn an_upgrade_rollout_and_a_self_update_round_trip() {
+        let started = AuditEvent::StartAgentUpgradeRollout {
+            target_version: "1.4.0".to_owned(),
+            concurrency: 2,
+            hosts: vec![UpgradeRolloutHost {
+                agent_id: 7,
+                hostname: "web-01".to_owned(),
+                method: crate::responses::UpgradeMethod::SelfUpdate,
+            }],
+        };
+        let (action, details) = started.to_stored().unwrap();
+        assert_eq!(action, "start_agent_upgrade_rollout");
+        assert_eq!(
+            details.get("hosts"),
+            Some(&json!([{"agent_id": 7, "hostname": "web-01", "method": "self_update"}]))
+        );
+        assert_eq!(
+            AuditEvent::from_stored(&action, Some(details)).unwrap(),
+            started
+        );
+
+        let finished = AuditEvent::FinishAgentSelfUpdate {
+            hostname: "web-01".to_owned(),
+            domain: None,
+            from_version: Some("1.3.0".to_owned()),
+            to_version: "1.4.0".to_owned(),
+            outcome: AgentSelfUpdateOutcome::Succeeded,
+            error: None,
+        };
+        let (action, details) = finished.to_stored().unwrap();
+        assert_eq!(action, "finish_agent_self_update");
+        assert_eq!(details.get("outcome"), Some(&json!("succeeded")));
+        assert_eq!(details.get("error"), None);
         assert_eq!(
             AuditEvent::from_stored(&action, Some(details)).unwrap(),
             finished

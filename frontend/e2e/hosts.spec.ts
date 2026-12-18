@@ -117,9 +117,8 @@ test.describe('Hosts management', () => {
     const behind = groups.filter({ has: page.locator('.list-group-title', { hasText: '0.0.9' }) })
     await expect(behind.locator('.list-row').filter({ hasText: 'offline-due-01' })).toBeVisible()
 
-    // The demo server ships no arch-named agent binary, so it has no version
-    // to compare against and the UI does not claim any group is behind - only
-    // "never reported one" survives without that comparison.
+    // Hosts that never reported a version form their own group, whatever
+    // version the server ships.
     const unknown = groups.filter({
       has: page.locator('.list-group-title', { hasText: 'Unknown' }),
     })

@@ -21,6 +21,7 @@ import { useAuthStore } from '../stores/auth'
 import { parseLines } from '../utils/validation'
 import type { AgentRow } from '../types/agent'
 import type { FileSet } from '../types/fileSet'
+import type { HostHookTarget } from '../utils/hostPolicy'
 import type {
   ScheduleAgentOverrides,
   ScheduleFilesMode,
@@ -89,6 +90,14 @@ function useSharedValues(): void {
     clearPerHost: true,
   }
 }
+
+/** Each host the schedule's commands run on, with the policy it reported. */
+const hookTargets = computed<HostHookTarget[]>(() =>
+  props.agentIds.map((id) => ({
+    host: props.agentLabel(id),
+    report: props.agents.find((agent) => agent.id === id)?.host_policy ?? null,
+  })),
+)
 
 /** The same section a host's Sources › Files shows, over this schedule's own values. */
 const ownFiles = ref<InstanceType<typeof FileSourcesSection> | null>(null)
@@ -337,6 +346,7 @@ const preview = computed<HostPreview[]>(() =>
           :saving="committing"
           :error="commitError"
           :default-timeout-seconds="form.hook_timeout_seconds"
+          :hook-targets="hookTargets"
           lede="This schedule's own files, used instead of each host's."
           @save="saveOwnFiles"
         >

@@ -24,4 +24,9 @@ export type VersionResponse = {
    * Version of the agent software.
    */
   agent_version: string | null;
+  /**
+   * Whether the server carries a signature beside the agent build it
+   * offers, which agents need to update themselves.
+   */
+  signed_agent_available: boolean;
 };

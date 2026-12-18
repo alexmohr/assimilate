@@ -18,6 +18,7 @@ use crate::{
     ServerEndpoint,
     backup::{BackupEngine, BackupTarget},
     borg::Borg,
+    host_policy::HostLimits,
 };
 
 mod archives;
@@ -37,6 +38,7 @@ mod vms;
 
 pub use self::command::{
     ExecutorCommand, LiveFileRequest, RestoreDatabaseRequest, ScanDatabasesRequest,
+    UpdateAgentRequest,
 };
 use self::{
     maintenance::MaintenanceKind,
@@ -54,6 +56,11 @@ pub struct Executor {
     /// SIGKILL-escalation reaper) registers its `JoinHandle` so shutdown can join them
     /// instead of silently dropping whatever is still in flight when the process exits.
     task_registry: TaskRegistry,
+    /// What the host's policy lets the server make the agent do.
+    limits: Arc<HostLimits>,
+    /// Whether the agent is connected to the server, which the backup
+    /// engine waits for before retrying a step the SSH relay failed.
+    server_link: Option<crate::link::ServerLink>,
 }
 
 impl Executor {
@@ -66,6 +73,8 @@ impl Executor {
             current_config: Arc::new(Mutex::new(None)),
             engine: Arc::new(BackupEngine::new(task_registry.clone())),
             task_registry,
+            limits: Arc::new(HostLimits::default()),
+            server_link: None,
         }
     }
 
@@ -73,9 +82,49 @@ impl Executor {
     /// `link`, for the agent to reconnect before it is tried again.
     #[must_use]
     pub fn with_server_link(mut self, link: crate::link::ServerLink) -> Self {
-        self.engine =
-            Arc::new(BackupEngine::new(self.task_registry.clone()).with_server_link(link));
+        self.server_link = Some(link);
+        self.rebuild_engine();
         self
+    }
+
+    /// This executor, held to the host's policy.
+    #[must_use]
+    pub fn with_host_limits(mut self, limits: Arc<HostLimits>) -> Self {
+        self.limits = limits;
+        self.rebuild_engine();
+        self
+    }
+
+    /// Builds the backup engine anew from everything the executor was given,
+    /// so setting one never drops another.
+    fn rebuild_engine(&mut self) {
+        let mut engine = BackupEngine::new(self.task_registry.clone())
+            .with_host_limits(Arc::clone(&self.limits));
+        if let Some(link) = self.server_link.clone() {
+            engine = engine.with_server_link(link);
+        }
+        self.engine = Arc::new(engine);
+    }
+
+    /// Hands the server's build to the host's updater on a task of its own:
+    /// fetching it takes a while, and nothing else should wait for it.
+    fn update_agent(&self, request: UpdateAgentRequest, outbound_tx: &mpsc::Sender<AgentToServer>) {
+        let UpdateAgentRequest {
+            request_id,
+            version,
+        } = request;
+        let (server_url, policy) = (self.server.url.clone(), self.limits.policy);
+        let outbound_tx = outbound_tx.clone();
+        self.task_registry.register(tokio::spawn(async move {
+            let reply = crate::self_update::handle_update_request(
+                &server_url,
+                policy,
+                request_id,
+                &version,
+            )
+            .await;
+            send_outbound(&outbound_tx, reply).await;
+        }));
     }
 
     pub async fn run(
@@ -203,6 +252,7 @@ impl Executor {
                 self.handle_cancel_backup(repo_id, outbound_tx).await;
             }
             ExecutorCommand::CheckBorg => self.handle_check_borg(outbound_tx),
+            ExecutorCommand::UpdateAgent(r) => self.update_agent(r, outbound_tx),
         }
     }
 }
@@ -266,6 +316,8 @@ struct DryRunTaskParams {
 }
 
 struct RestoreTaskParams {
+    /// Where the host lets files be restored.
+    rules: crate::host_policy::RestoreRules,
     repo_id: RepoId,
     target: BackupTarget,
     archive_name: String,

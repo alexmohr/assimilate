@@ -104,6 +104,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=builder /src/target/release/server /app/server
 COPY --from=builder /src/target/release/agent /app/agent
+# The server offers agent-<arch> from /app for deploys and upgrades, and reads
+# its version to tell which hosts run an older agent (the Agents page's
+# "Behind" group and Upgrade all), as in the release image.
+RUN cp /app/agent "/app/agent-$(uname -m)"
 COPY --from=frontend /app/dist /app/static
 COPY --from=docs /docs-build/docs_html /app/docs_html
 COPY .devcontainer/demo/start-demo.sh /app/start-demo.sh

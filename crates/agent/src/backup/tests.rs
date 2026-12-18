@@ -1710,3 +1710,83 @@ mod maintenance;
 mod relay_drop;
 
 mod canary;
+
+#[test]
+fn a_backup_the_host_refused_still_names_the_snapshots_it_left_behind() {
+    let left = ["could not remove the snapshot of ZFS snapshot tank@x: busy".to_owned()];
+
+    let named = BackupError::HostPolicy("refused".to_owned()).with_snapshot_warnings(&left);
+
+    assert!(matches!(named, BackupError::HostPolicy(_)));
+    assert_eq!(
+        named.to_string(),
+        "refused; could not remove the snapshot of ZFS snapshot tank@x: busy"
+    );
+}
+
+/// A hook reaching the engine on a host that turns hooks off is refused
+/// there too, not only when the backup is checked against the policy.
+#[tokio::test]
+async fn a_hook_on_a_host_with_hooks_off_is_refused_when_it_would_run() {
+    let engine = BackupEngine::new(TaskRegistry::default()).with_host_limits(std::sync::Arc::new(
+        HostLimits::new(
+            shared::host_policy::HostPolicy {
+                hooks: shared::host_policy::HookPolicy::Off,
+                ..shared::host_policy::HostPolicy::default()
+            },
+            shared::host_policy::PolicySource::File,
+        ),
+    ));
+
+    let refused = engine
+        .run_hook_command(
+            &HookCommand::new("touch /tmp/never"),
+            HookPhase::PreBackup,
+            5,
+            None,
+        )
+        .await;
+
+    assert!(
+        matches!(&refused, Err(BackupError::HostPolicy(reason)) if reason.contains("hook commands off")),
+        "{refused:?}"
+    );
+}
+
+/// A script that went missing after the backup was checked is refused
+/// right before it would run.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_local_hook_whose_script_is_gone_is_refused_when_it_would_run() {
+    use crate::host_policy::{HookRules, LocalHooks, TrustedOwner};
+
+    let hooks = crate::tests::files::trusted_dir().await;
+    let limits = HostLimits {
+        hooks: HookRules::Local(LocalHooks::in_dir(
+            hooks.path().to_owned(),
+            TrustedOwner::current(),
+        )),
+        ..HostLimits::default()
+    };
+    let engine =
+        BackupEngine::new(TaskRegistry::default()).with_host_limits(std::sync::Arc::new(limits));
+
+    let refused = engine
+        .run_hook_command(
+            &HookCommand::new("pre-backup"),
+            HookPhase::PreBackup,
+            5,
+            None,
+        )
+        .await;
+
+    assert!(
+        matches!(
+            &refused,
+            Err(BackupError::HostPolicy(reason))
+                if reason.contains("refuses the pre-backup command")
+                    && reason.contains("no script")
+        ),
+        "{refused:?}"
+    );
+}

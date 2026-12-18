@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT p.pattern, a.id, a.hostname, a.display_name, a.agent_version, a.agent_git_sha, a.agent_build_time, a.agent_commit_count, a.created_at, a.last_seen_at, a.owner_id, a.visibility AS \"visibility: Visibility\", a.default_backup_paths, a.default_exclude_patterns, a.default_include_patterns, a.default_pre_backup_commands AS \"default_pre_backup_commands: HookCommands\", a.default_post_backup_commands AS \"default_post_backup_commands: HookCommands\", a.default_file_change_patterns_raw, a.agent_token_hash, a.is_hidden, a.last_ssh_user, a.domain, am.wake_enabled, am.wake_mac_address, am.wake_broadcast_address, am.wake_timeout_seconds, am.shutdown_after_backup, a.start_agent_enabled, a.stop_agent_after_backup, a.ssh_host, a.ssh_port, a.agent_service_name, a.machine_id FROM agent_hostname_patterns p JOIN agents a ON a.id = p.agent_id JOIN machines am ON am.id = a.machine_id ORDER BY p.pattern",
+  "query": "SELECT p.pattern, a.id, a.hostname, a.display_name, a.agent_version, a.agent_git_sha, a.agent_build_time, a.agent_commit_count, a.created_at, a.last_seen_at, a.owner_id, a.visibility AS \"visibility: Visibility\", a.default_backup_paths, a.default_exclude_patterns, a.default_include_patterns, a.default_pre_backup_commands AS \"default_pre_backup_commands: HookCommands\", a.default_post_backup_commands AS \"default_post_backup_commands: HookCommands\", a.default_file_change_patterns_raw, a.agent_token_hash, a.is_hidden, a.last_ssh_user, a.domain, am.wake_enabled, am.wake_mac_address, am.wake_broadcast_address, am.wake_timeout_seconds, am.shutdown_after_backup, a.start_agent_enabled, a.stop_agent_after_backup, a.ssh_host, a.ssh_port, a.agent_service_name, a.machine_id, a.host_policy AS \"host_policy: crate::db::HostPolicyJson\" FROM agent_hostname_patterns p JOIN agents a ON a.id = p.agent_id JOIN machines am ON am.id = a.machine_id ORDER BY p.pattern",
   "describe": {
     "columns": [
       {
@@ -365,6 +365,17 @@
             "name": "machine_id"
           }
         }
+      },
+      {
+        "ordinal": 33,
+        "name": "host_policy: crate::db::HostPolicyJson",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "host_policy"
+          }
+        }
       }
     ],
     "parameters": {
@@ -403,8 +414,9 @@
       true,
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "771d477c3d7a79b1e977dd668f6ff1c3399cf89aa7ec87327f4f83c083e22be7"
+  "hash": "ae24fea7a980269fda954c7c60a88eb5363936afff1503055580d8f770e7d231"
 }

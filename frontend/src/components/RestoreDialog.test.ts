@@ -11,6 +11,7 @@ vi.mock('../api/client', () => ({
 
 import { apiClient } from '../api/client'
 import RestoreDialog from './RestoreDialog.vue'
+import { policyReport } from '../test-utils/hostPolicyFixtures'
 
 const ARCHIVE: ArchiveEntryResponse = {
   name: 'web-server-01-backup-2026-06-05T02:00:00',
@@ -211,5 +212,75 @@ describe('RestoreDialog', () => {
 
     expect(w.emitted('close')).toHaveLength(2)
     expect(apiClient.post).not.toHaveBeenCalled()
+  })
+})
+
+describe('RestoreDialog and the host policy', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+  })
+
+  afterEach(() => {
+    wrapper?.unmount()
+    wrapper = null
+  })
+
+  async function openWith(agents: AgentResponse[]): Promise<VueWrapper> {
+    vi.mocked(apiClient.get).mockResolvedValue({ data: agents })
+    wrapper = mount(RestoreDialog, {
+      props: { open: true, repoId: 5, archive: ARCHIVE, paths: ['etc/nginx/nginx.conf'] },
+      global: { stubs: { teleport: true } },
+    })
+    await flushPromises()
+    return wrapper
+  }
+
+  it('restores into the staging folder on a host that allows only that', async () => {
+    vi.mocked(apiClient.post).mockResolvedValue({ data: { id: 'run-4' } })
+    const w = await openWith([
+      agent(1, 'web-server-01', { host_policy: policyReport({}, { restore: 'staging' }) }),
+    ])
+
+    const original = w.get('input[name="restore-location"][value="original"]')
+    expect((original.element as HTMLInputElement).disabled).toBe(true)
+    expect(w.text()).toContain("Refused by web-server-01's policy")
+    const folder = w.get('#restore-folder').element as HTMLInputElement
+    expect(folder.value).toBe(
+      '/var/lib/assimilate/restore/web-server-01-backup-2026-06-05T02:00:00',
+    )
+    expect(w.find('[data-testid="restore-staging-warning"]').exists()).toBe(false)
+
+    await submit(w)
+    expect(apiClient.post).toHaveBeenCalledWith(
+      RESTORE_URL,
+      expect.objectContaining({
+        target_path: '/var/lib/assimilate/restore/web-server-01-backup-2026-06-05T02:00:00',
+      }),
+    )
+  })
+
+  it('warns when a staging-only host is given a folder outside staging', async () => {
+    const w = await openWith([
+      agent(1, 'web-server-01', { host_policy: policyReport({}, { restore: 'staging' }) }),
+    ])
+    await w.get('#restore-folder').setValue('/srv/restore')
+    expect(w.get('[data-testid="restore-staging-warning"]').text()).toContain(
+      'only restores into /var/lib/assimilate/restore/',
+    )
+  })
+
+  it('offers no restore onto a host whose policy turns restores off', async () => {
+    const w = await openWith([
+      agent(1, 'web-server-01', { host_policy: policyReport({}, { restore: 'off' }) }),
+      agent(3, 'media-store-01'),
+    ])
+
+    const off = w.get('input[name="restore-agent"][value="1"]').element as HTMLInputElement
+    expect(off.disabled).toBe(true)
+    expect(off.checked).toBe(false)
+    expect(w.text()).toContain("File restores are turned off in this host's policy")
+    expect((w.get('[data-testid="restore-submit"]').element as HTMLButtonElement).disabled).toBe(
+      true,
+    )
   })
 })

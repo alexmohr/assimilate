@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { renderWithPlugins } from '../test-utils'
 import { clickMenuItemStartingWith, menuLabels, openMenu } from '../test-utils/overflowMenu'
 import AgentHeader from './AgentHeader.vue'
+import { policyReport } from '../test-utils/hostPolicyFixtures'
 import type { AgentRow } from '../types/agent'
 
 const AGENT = {
@@ -415,5 +416,17 @@ describe('AgentHeader', () => {
     expect(mount({}, { restartError: 'connection refused' }).find('.form-error').text()).toBe(
       'connection refused',
     )
+  })
+
+  it('marks a host whose policy narrows what the server may do', () => {
+    const badges = (agent: Record<string, unknown>): string[] =>
+      mount(agent)
+        .findAll('.badge')
+        .map((b) => b.text())
+    expect(badges({ host_policy: policyReport({}, { restore: 'staging' }) })).toContain(
+      'Locked down',
+    )
+    expect(badges({ host_policy: policyReport() })).not.toContain('Locked down')
+    expect(badges({ host_policy: null })).not.toContain('Locked down')
   })
 })

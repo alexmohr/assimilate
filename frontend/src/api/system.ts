@@ -14,8 +14,6 @@ import type {
   VersionResponse,
 } from '../types/generated'
 
-export type VersionInfo = VersionResponse
-
 export interface DatabaseRelationSize {
   table_name: string
   table_bytes: number
@@ -100,8 +98,8 @@ export async function getSystemMode(): Promise<SystemModeResponse> {
   return response.data
 }
 
-export async function getSystemVersion(): Promise<VersionInfo> {
-  const response = await apiClient.get<VersionInfo>('/system/version')
+export async function getSystemVersion(): Promise<VersionResponse> {
+  const response = await apiClient.get<VersionResponse>('/system/version')
   return response.data
 }
 

@@ -278,6 +278,19 @@ pub enum ServerToAgent {
     CheckBorg,
     /// Notification that the server is shutting down.
     ShuttingDown,
+    /// Fetch a newer agent build from the server, check its signature
+    /// against the release key the host pins and hand it to the host's
+    /// updater, which checks it again, installs it and restarts the agent.
+    /// Answered with [`AgentToServer::UpdateStaged`] once the build is
+    /// handed over, or [`AgentToServer::OperationFailed`]. An agent too old
+    /// to know it answers with [`AgentToServer::UnsupportedMessage`].
+    UpdateAgent {
+        /// Request identifier for correlating the answer.
+        request_id: String,
+        /// The version the server offers, so the agent can refuse a build
+        /// that is not the one it was asked to install.
+        version: String,
+    },
     /// The answer to an [`AgentToServer::Enroll`] the server accepted.
     Enrolled {
         /// The agent's long-lived token. The server keeps only its hash.
@@ -340,6 +353,22 @@ pub enum AgentToServer {
         /// Whether the agent can run borg. `None` for an agent too old to say.
         #[serde(default)]
         borg: Option<crate::borg::BorgStatus>,
+    },
+    /// The host's policy, sent once right after the `Hello` was accepted,
+    /// so it never counts against the size the server accepts before a
+    /// connection has logged in.
+    HostPolicy {
+        /// The policy and what the agent found on its host.
+        report: crate::host_policy::HostPolicyReport,
+    },
+    /// The answer to [`ServerToAgent::UpdateAgent`]: the build passed the
+    /// agent's checks and the host's updater has it. The agent restarts on
+    /// the new build shortly after.
+    UpdateStaged {
+        /// Request identifier from the update request.
+        request_id: String,
+        /// The version the signed build says it is.
+        version: String,
     },
     /// The answer to [`ServerToAgent::CheckBorg`].
     BorgStatus {

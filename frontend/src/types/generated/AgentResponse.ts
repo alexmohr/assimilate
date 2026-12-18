@@ -3,6 +3,7 @@ import type { AgentPowerSettingsResponse } from "./AgentPowerSettingsResponse";
 import type { BorgStatus } from "./BorgStatus";
 import type { FsSnapshotKind } from "./FsSnapshotKind";
 import type { HookCommand } from "./HookCommand";
+import type { HostPolicyReport } from "./HostPolicyReport";
 
 /**
  * Response containing agent.
@@ -125,4 +126,9 @@ export type AgentResponse = {
    * and starting/stopping the agent process itself over SSH.
    */
   power: AgentPowerSettingsResponse;
+  /**
+   * The host's policy as its agent last reported it; `None` for an agent
+   * that never has, such as one too old to.
+   */
+  host_policy: HostPolicyReport | null;
 };

@@ -43,6 +43,7 @@ pub(super) async fn run_restore_task(
     borg: &Borg,
 ) {
     let RestoreTaskParams {
+        rules,
         repo_id,
         mut target,
         archive_name,
@@ -62,20 +63,19 @@ pub(super) async fn run_restore_task(
         return;
     };
 
+    let target_path = match rules.prepare(&destination).await {
+        Ok(path) => path,
+        Err(e) => {
+            warn!(repo_id = ?repo_id, "refusing a restore: {e}");
+            send_operation_failed(outbound_tx, request_id, e.to_string()).await;
+            return;
+        }
+    };
+
     let _ssh_forward = setup_ssh_forward(&mut target, hostname, server).await;
     let env_vars = crate::backup::borg_env(&target);
 
     let args = restore_args(&archive_name, &paths);
-    let target_path = std::path::PathBuf::from(destination.as_str());
-    if let Err(e) = tokio::fs::create_dir_all(&target_path).await {
-        send_operation_failed(
-            outbound_tx,
-            request_id,
-            format!("failed to create restore directory: {e}"),
-        )
-        .await;
-        return;
-    }
 
     let path_count = paths.len();
     info!(

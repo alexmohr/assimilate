@@ -112,6 +112,10 @@ A login is recorded only once it completes, so an account with two-factor authen
 |--------|----------|---------|
 | `start_agent_deploy` | `agent` | the agent's `hostname` and `domain`, the `ssh_host`, `ssh_user` and `ssh_port` the [deploy](agents.md#ssh-deploy-from-dashboard) connects to, the `server_url` the agent is told to use (or, for a deploy that keeps the host's, the one it was asked to keep, empty if none was named), and whether it was forced (`force`). Never the SSH password or the agent token |
 | `finish_agent_deploy` | `agent` | the agent's `hostname` and `domain`, the `outcome` (`succeeded`, `skipped` when the agent already ran the version on offer, or `failed`) and, for a failed deploy, the `error` |
+| `start_agent_upgrade_rollout` | none | the server version the hosts are upgraded to (`target_version`), how many are upgraded at once (`concurrency`), and each host's `agent_id`, `hostname` and how it is upgraded (`method`: `self_update` or `ssh`). Never an SSH password |
+| `finish_agent_self_update` | `agent` | the agent's `hostname` and `domain`, the `from_version` and `to_version`, and the `outcome` (`succeeded` or `failed`) with, for a failed update, the `error` |
+
+An [upgrade of every agent](agents.md#upgrading-every-agent-at-once) records `start_agent_upgrade_rollout` once, then the deploy entries for each host upgraded over SSH and `finish_agent_self_update` for each host that updates itself.
 
 Every deploy, upgrade and redeploy records both entries, a skipped one included, so an entry for each request shows who deployed which agent to which host. `finish_agent_deploy` is written when the deploy ends, which can be minutes after it started; it carries the user and IP address of the request that started the deploy.
 

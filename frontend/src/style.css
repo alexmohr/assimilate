@@ -3968,6 +3968,13 @@
     color: var(--text-primary);
   }
 
+  /* Good news that still needs reading: what will happen without being asked. */
+  .callout--success {
+    background: var(--success-subtle);
+    border-color: var(--success);
+    color: var(--text-primary);
+  }
+
   /* Secondary text: a hint, an "unset" placeholder, an inactive value. One
      step down from body text, which is what five of the eight copies of this
      rule did before it was centralised. */

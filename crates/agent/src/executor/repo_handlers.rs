@@ -181,12 +181,14 @@ impl Executor {
         };
         let repo_key = RepoOperationKey::from_backup_target(&target);
         let ctx = self.owned_task_context(hostname, outbound_tx);
+        let rules = self.limits.restore.clone();
 
         info!(repo_id = ?repo_id, repo = %repo_key.repo_url(), "queued borg restore");
 
         self.spawn_queued(repo_id, repo_key, async move {
             run_restore_task(
                 RestoreTaskParams {
+                    rules,
                     repo_id,
                     target,
                     archive_name,

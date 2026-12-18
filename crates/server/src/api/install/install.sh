@@ -26,6 +26,13 @@ FORCE=0
 LINUX_BIN="/usr/local/bin/assimilate-agent"
 LINUX_ENV="/etc/assimilate-agent.env"
 LINUX_UNIT="/etc/systemd/system/assimilate-agent.service"
+# The host's updater: the agent stages a signed build in LINUX_UPDATE_DIR and
+# the path unit starts the service, which checks it again and installs it.
+# Nothing is written under /etc/assimilate: the host's policy, hooks and
+# release key are for the host's admin to set.
+LINUX_UPDATE_SERVICE="/etc/systemd/system/assimilate-agent-update.service"
+LINUX_UPDATE_PATH="/etc/systemd/system/assimilate-agent-update.path"
+LINUX_UPDATE_DIR="/var/lib/assimilate/update"
 MAC_DIR="/Library/Assimilate"
 
 die() {
@@ -172,12 +179,35 @@ RestartSec=10
 [Install]
 WantedBy=multi-user.target
 UNIT
-    info "Wrote $LINUX_ENV (mode 600) and $LINUX_UNIT"
+    cat >"$LINUX_UPDATE_SERVICE" <<UNIT
+[Unit]
+Description=Assimilate agent updater
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=$LINUX_BIN apply-update
+ExecStartPost=/bin/systemctl restart assimilate-agent.service
+UNIT
+    cat >"$LINUX_UPDATE_PATH" <<UNIT
+[Unit]
+Description=Watch for a staged Assimilate agent update
+
+[Path]
+PathExists=$LINUX_UPDATE_DIR/request
+Unit=assimilate-agent-update.service
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    install -d -m 0700 -o root -g root "$LINUX_UPDATE_DIR"
+    info "Wrote $LINUX_ENV (mode 600), $LINUX_UNIT and the updater units"
     if [ "$SKIP_SERVICE" -eq 1 ]; then
-        info "Skipping the service start; run: systemctl daemon-reload && systemctl enable --now assimilate-agent"
+        info "Skipping the service start; run: systemctl daemon-reload && systemctl enable --now assimilate-agent assimilate-agent-update.path"
     elif [ -d /run/systemd/system ]; then
         systemctl daemon-reload
         systemctl enable --now assimilate-agent
+        systemctl enable --now assimilate-agent-update.path
         info "The agent is running and starts at boot"
     else
         info "systemd is not running here; start the agent with: $LINUX_BIN"

@@ -27,8 +27,13 @@ import { logger } from '../utils/logger'
 import { borgProblem } from '../utils/borgStatus'
 import { normalizeBackupStatus } from '../utils/backupStatus'
 import { domainParams } from '../utils/agent'
-import { ChevronRight, Plus, SlidersHorizontal, Server } from '@lucide/vue'
+import { ChevronRight, CircleArrowUp, Plus, SlidersHorizontal, Server } from '@lucide/vue'
 import AgentChannelKey from '../components/AgentChannelKey.vue'
+import AgentUpgradeBanner from '../components/AgentUpgradeBanner.vue'
+import UpgradeAgentsDialog from '../components/UpgradeAgentsDialog.vue'
+import { useAgentUpgradeRollout } from '../composables/useAgentUpgradeRollout'
+import { isBehind, upgradePlan } from '../utils/agentUpgrade'
+import { isLockedDown } from '../utils/hostPolicy'
 import AgentInstallCommand from '../components/AgentInstallCommand.vue'
 import { useInstallCommand } from '../composables/useInstallCommand'
 import BaseTabs, { type TabOption } from '../components/BaseTabs.vue'
@@ -458,6 +463,8 @@ interface AgentListGroup {
   /** A short note at the header's far end. */
   aside: string | null
   agents: AgentRow[]
+  /** The agents of a "Behind" group the user can upgrade from its header. */
+  upgradeIds?: number[]
   /** Whether the group shows only its first `OFFLINE_PREVIEW` rows until asked. */
   collapsible: boolean
 }
@@ -504,6 +511,9 @@ const versionGroups = computed<AgentListGroup[]>(() => {
             : { label: 'Behind', className: 'badge--warning' },
       aside: null,
       agents: byVersion.get(version) ?? [],
+      upgradeIds: (byVersion.get(version) ?? [])
+        .filter((agent) => upgradeableIds.value.has(agent.id))
+        .map((agent) => agent.id),
       collapsible: false,
     }
   })
@@ -669,6 +679,7 @@ function agentSub(agent: AgentRow): string {
     agent.display_name,
     isImported(agent) ? 'Imported' : null,
     agent.is_hidden ? 'Hidden' : null,
+    isLockedDown(agent.host_policy) ? 'Locked down' : null,
   ]
     .filter((part): part is string => Boolean(part))
     .join(' · ')
@@ -936,9 +947,48 @@ onMounted(() => {
   getSystemVersion()
     .then((res) => {
       availableAgentVersion.value = res.agent_version
+      signedAgentAvailable.value = res.signed_agent_available === true
     })
     .catch(logger.error)
+  if (authStore.canDeployAgent) void upgradeRollout.resume()
 })
+
+/*
+ * Upgrading every agent that is behind. The rollout runs on the server; the
+ * page follows it, so its progress shows with the dialog closed too.
+ */
+const signedAgentAvailable = ref(false)
+const upgradeRollout = useAgentUpgradeRollout()
+const upgradeRolloutStatus = upgradeRollout.status
+const upgradeRunning = computed(
+  () => upgradeRolloutStatus.value !== null && upgradeRolloutStatus.value.state !== 'finished',
+)
+/** Which agents the dialog starts with selected; `null` while it is closed. */
+const upgradeDialog = ref<{ preselect: number[] | null } | null>(null)
+
+const behindAgents = computed(() =>
+  agents.value.filter((agent) => isBehind(agent, availableAgentVersion.value)),
+)
+
+const upgradeableIds = computed<Set<number>>(() => {
+  if (!authStore.canDeployAgent) return new Set()
+  const context = { signedAgentAvailable: signedAgentAvailable.value, canSsh: true }
+  return new Set(
+    behindAgents.value
+      .filter((agent) => upgradePlan(agent, context).kind !== 'locked')
+      .map((agent) => agent.id),
+  )
+})
+
+const backingUpIds = computed(
+  () => new Set(Object.keys(activeBackupsByAgent.value).map((id) => Number(id))),
+)
+
+/** Opens the review on `preselect` (every host when null), or the progress of a running rollout. */
+async function openUpgrade(preselect: number[] | null): Promise<void> {
+  if (upgradeRolloutStatus.value?.state === 'finished') await upgradeRollout.dismiss()
+  upgradeDialog.value = { preselect }
+}
 
 const { onMessage, status: wsStatus } = useWebSocket()
 onMessage('AgentConnected', () => loadAgents().catch(logger.error))
@@ -1032,6 +1082,15 @@ useQueryOverride(() => route.query.coverage, isCoverageFilter, filterCoverage)
     <div class="page-header">
       <h1 class="page-title">Agents</h1>
       <div class="header-actions">
+        <button
+          v-if="upgradeableIds.size > 0 && !upgradeRunning"
+          class="btn"
+          type="button"
+          @click="openUpgrade(null)"
+        >
+          <CircleArrowUp :size="14" />
+          Upgrade all · {{ upgradeableIds.size }}
+        </button>
         <button
           class="btn btn-primary"
           @click="openAddDialog"
@@ -1225,6 +1284,14 @@ useQueryOverride(() => route.query.coverage, isCoverageFilter, filterCoverage)
         v-else
         class="list-stack agents-list"
       >
+        <AgentUpgradeBanner
+          v-if="authStore.canDeployAgent"
+          :behind="upgradeableIds.size"
+          :target-version="availableAgentVersion"
+          :rollout="upgradeRolloutStatus"
+          @upgrade="openUpgrade(null)"
+          @view="upgradeDialog = { preselect: null }"
+        />
         <section
           v-for="group in agentGroups"
           :key="group.key"
@@ -1254,6 +1321,14 @@ useQueryOverride(() => route.query.coverage, isCoverageFilter, filterCoverage)
               class="list-group-aside muted"
               >{{ group.aside }}</span
             >
+            <button
+              v-if="group.upgradeIds && group.upgradeIds.length > 0 && !upgradeRunning"
+              type="button"
+              class="btn btn-xs list-group-aside"
+              @click="openUpgrade(group.upgradeIds)"
+            >
+              Upgrade {{ group.upgradeIds.length }}
+            </button>
           </div>
           <div
             class="list-cols"
@@ -1363,6 +1438,18 @@ useQueryOverride(() => route.query.coverage, isCoverageFilter, filterCoverage)
         </section>
       </div>
     </div>
+
+    <UpgradeAgentsDialog
+      v-if="upgradeDialog && availableAgentVersion"
+      :agents="behindAgents"
+      :target-version="upgradeRolloutStatus?.target_version ?? availableAgentVersion"
+      :signed-agent-available="signedAgentAvailable"
+      :can-ssh="authStore.canDeployAgent"
+      :backing-up="backingUpIds"
+      :rollout="upgradeRollout"
+      :preselect="upgradeDialog.preselect"
+      @close="upgradeDialog = null"
+    />
 
     <!-- Add Agent Dialog. One dialog, two states: collect the hostname,
          then reveal the generated token once. -->

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import { describe, expect, it } from 'vitest'
-import { destinationOf, folderError, targetPath } from './restoreDestination'
+import { destinationOf, folderError, stagingFolder, targetPath } from './restoreDestination'
 
 describe('restoreDestination', () => {
   it('sends / for the original locations and the folder otherwise', () => {
@@ -34,5 +34,21 @@ describe('restoreDestination', () => {
     expect(destinationOf('/etc/hosts', { kind: 'folder', path: '/srv/restore/' })).toBe(
       '/srv/restore/etc/hosts',
     )
+  })
+})
+
+describe('stagingFolder', () => {
+  const NOW = new Date('2026-12-17T10:20:30.000Z')
+
+  it('puts each archive in its own folder under the staging directory', () => {
+    expect(stagingFolder('/var/lib/assimilate/restore', 'web-2026-12-17', NOW)).toBe(
+      '/var/lib/assimilate/restore/web-2026-12-17',
+    )
+  })
+
+  it('keeps a slash or a dot-only name from leaving its folder', () => {
+    expect(stagingFolder('/s', 'a/b', NOW)).toBe('/s/a-b')
+    expect(stagingFolder('/s', '..', NOW)).toBe('/s/2026-12-17T10-20-30-000Z')
+    expect(stagingFolder('/s', '', NOW)).toBe('/s/2026-12-17T10-20-30-000Z')
   })
 })

@@ -84,6 +84,8 @@ pub mod ssh;
 pub(crate) mod test_support;
 /// SSH reverse-tunnel management for agent connectivity.
 pub mod tunnel;
+/// Upgrading many agents to the version the server carries.
+pub mod upgrade_rollout;
 /// WebSocket handlers (agent, UI, SSH relay).
 pub mod ws;
 
@@ -145,6 +147,9 @@ pub type PendingDeletes = PendingRequests<(bool, u32, Option<String>)>;
 
 /// One-shot channels for files read live on an agent, keyed by request ID.
 pub type PendingLiveReads = PendingRequests<shared::live_file::LiveFile>;
+
+/// What agents answered to the server's requests that they update themselves.
+pub type PendingAgentUpdates = PendingRequests<upgrade_rollout::SelfUpdateReply>;
 
 /// Empty `Pending*` one-shot-channel registry (`PendingDryRuns`,
 /// `PendingMigrations`, `PendingDeletes`, ...).
@@ -309,6 +314,10 @@ pub struct AppState {
     pub metrics: metrics::MetricsState,
     /// Agent deploys running on the server, and the last one of each agent.
     pub deploy_jobs: deploy_jobs::DeployJobs,
+    /// One-shot channels for agents' answers to update requests.
+    pub pending_agent_updates: PendingAgentUpdates,
+    /// The agent upgrade rollout running on the server, or the last one.
+    pub upgrade_rollouts: upgrade_rollout::UpgradeRollouts,
 }
 
 impl AppState {

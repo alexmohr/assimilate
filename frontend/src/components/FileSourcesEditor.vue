@@ -4,8 +4,16 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 -->
 
 <script setup lang="ts">
+import { computed } from 'vue'
+import { Info, TriangleAlert } from '@lucide/vue'
 import CommandListEditor from './CommandListEditor.vue'
 import FileChangePatternsEditor from './FileChangePatternsEditor.vue'
+import {
+  HOOKS_DIR,
+  hookCommandWarnings,
+  hookRestrictions,
+  type HostHookTarget,
+} from '../utils/hostPolicy'
 import type { HookCommand } from '../types/generated'
 
 /**
@@ -23,8 +31,13 @@ const props = withDefaults(
     idPrefix: string
     /** The timeout a command without its own inherits, shown in its placeholder. */
     defaultTimeoutSeconds?: number
+    /**
+     * The hosts the commands run on, with the policy each reported, so the
+     * form can say which refuse commands or run only their own scripts.
+     */
+    hookTargets?: readonly HostHookTarget[]
   }>(),
-  { defaultTimeoutSeconds: undefined },
+  { defaultTimeoutSeconds: undefined, hookTargets: () => [] },
 )
 
 const paths = defineModel<string>('paths', { required: true })
@@ -33,6 +46,25 @@ const includes = defineModel<string>('includes', { required: true })
 const fileChangePatterns = defineModel<string>('fileChangePatterns', { required: true })
 const preCommands = defineModel<HookCommand[]>('preCommands', { required: true })
 const postCommands = defineModel<HookCommand[]>('postCommands', { required: true })
+
+const hooks = computed(() => hookRestrictions(props.hookTargets))
+
+function listHosts(hosts: readonly string[]): string {
+  return hosts.join(', ')
+}
+
+const preWarnings = computed(() =>
+  hookCommandWarnings(
+    preCommands.value.map((c) => c.command),
+    hooks.value.local,
+  ),
+)
+const postWarnings = computed(() =>
+  hookCommandWarnings(
+    postCommands.value.map((c) => c.command),
+    hooks.value.local,
+  ),
+)
 </script>
 
 <template>
@@ -100,24 +132,73 @@ const postCommands = defineModel<HookCommand[]>('postCommands', { required: true
       </FileChangePatternsEditor>
     </div>
 
+    <div
+      v-if="hooks.off.length > 0"
+      class="callout callout--warning"
+      data-testid="hooks-off-notice"
+    >
+      <TriangleAlert :size="16" />
+      <p>
+        {{ listHosts(hooks.off) }} {{ hooks.off.length === 1 ? 'refuses' : 'refuse' }} hook
+        commands: the host's policy turns them off, so any command here makes
+        {{ hooks.off.length === 1 ? 'its' : 'their' }} backups fail.
+        <template v-if="hooks.allOff">Remove the commands below.</template>
+      </p>
+    </div>
+    <div
+      v-for="target in hooks.local"
+      :key="target.host"
+      class="callout callout--info"
+      data-testid="hooks-local-notice"
+    >
+      <Info :size="16" />
+      <p>
+        {{ target.host }} runs only scripts in <span class="mono">{{ HOOKS_DIR }}</span>{{
+          target.scripts.length === 0 ? ', and has none there.' : ':'
+        }}
+        <span
+          v-if="target.scripts.length > 0"
+          class="mono"
+          >{{ target.scripts.join(', ') }}.</span
+        >
+        Enter a script's name as the command.
+      </p>
+    </div>
+
     <fieldset class="file-sources-cmds">
       <legend class="group-label group-label--lg">Pre-backup commands</legend>
       <CommandListEditor
         v-model="preCommands"
-        placeholder="e.g. systemctl stop myapp"
+        :placeholder="hooks.local.length > 0 ? 'e.g. pre-backup.sh' : 'e.g. systemctl stop myapp'"
         aria-label="Pre-backup commands"
         :default-timeout-seconds="defaultTimeoutSeconds"
+        :add-disabled="hooks.allOff"
       />
+      <p
+        v-for="warning in preWarnings"
+        :key="warning"
+        class="field-hint state-warning"
+      >
+        {{ warning }}
+      </p>
     </fieldset>
 
     <fieldset class="file-sources-cmds">
       <legend class="group-label group-label--lg">Post-backup commands</legend>
       <CommandListEditor
         v-model="postCommands"
-        placeholder="e.g. systemctl start myapp"
+        :placeholder="hooks.local.length > 0 ? 'e.g. post-backup.sh' : 'e.g. systemctl start myapp'"
         aria-label="Post-backup commands"
         :default-timeout-seconds="defaultTimeoutSeconds"
+        :add-disabled="hooks.allOff"
       />
+      <p
+        v-for="warning in postWarnings"
+        :key="warning"
+        class="field-hint state-warning"
+      >
+        {{ warning }}
+      </p>
     </fieldset>
   </div>
 </template>

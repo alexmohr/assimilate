@@ -90,6 +90,7 @@ nav:
       - Prometheus Metrics: metrics.md
   - Security:
       - Overview: security.md
+      - Host Policy: host-policy.md
       - Access Control: access-control.md
       - Audit Log: audit-log.md
       - Profile & Preferences: profile.md

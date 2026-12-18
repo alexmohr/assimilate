@@ -14,7 +14,7 @@ use shared::{
 use sqlx::PgPool;
 
 use super::{
-    deploy::{agent_binary_dir, query_available_agent_version},
+    deploy::{agent_binary_dir, query_available_agent_version, signed_agent_available},
     helpers::{self, MaxLen},
 };
 use crate::{
@@ -569,6 +569,9 @@ pub struct VersionResponse {
     pub server_commit_count: Option<u32>,
     /// Latest available agent version.
     pub agent_version: Option<String>,
+    /// Whether the server carries a signature beside the agent build it
+    /// offers, which agents need to update themselves.
+    pub signed_agent_available: bool,
 }
 
 #[utoipa::path(
@@ -590,6 +593,7 @@ pub struct VersionResponse {
 pub async fn get_version(_admin: RequireAdmin) -> Result<Json<VersionResponse>, ApiError> {
     let binary_dir = agent_binary_dir().await;
     let agent_version = query_available_agent_version(&binary_dir).await;
+    let signed_agent_available = signed_agent_available(&binary_dir).await;
 
     let git_sha = option_env!("GIT_SHA").unwrap_or_default();
     let server_version = if git_sha.is_empty() {
@@ -608,6 +612,7 @@ pub async fn get_version(_admin: RequireAdmin) -> Result<Json<VersionResponse>, 
         build_timestamp: build_timestamp.to_owned(),
         server_commit_count,
         agent_version,
+        signed_agent_available,
     }))
 }
 

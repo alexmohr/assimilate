@@ -45,3 +45,19 @@ export function destinationOf(archivePath: string, location: RestoreLocation): s
   if (location.kind === 'original') return `/${relative}`
   return `${location.path.replace(/\/+$/, '')}/${relative}`
 }
+
+/**
+ * The folder a restore onto a host whose policy allows only staging starts
+ * with: one per archive under the staging directory, so two restores do not
+ * mix their files. An archive name is one path segment already; a slash or a
+ * dot-only name is defused all the same.
+ */
+export function stagingFolder(
+  stagingDir: string,
+  archiveName: string,
+  now: Date = new Date(),
+): string {
+  const name = archiveName.replace(/\//g, '-').trim()
+  const segment = name === '' || /^\.+$/.test(name) ? now.toISOString().replace(/[:.]/g, '-') : name
+  return `${stagingDir}/${segment}`
+}

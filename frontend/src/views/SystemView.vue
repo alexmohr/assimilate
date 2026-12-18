@@ -16,7 +16,6 @@ import {
   resetSystem as apiResetSystem,
   updateSystemSettings,
 } from '../api/system'
-import type { VersionInfo } from '../api/system'
 import { useClipboard } from '../composables/useClipboard'
 import { useTimezone } from '../composables/useTimezone'
 import { useTimeout } from '../composables/useTimeout'
@@ -35,6 +34,7 @@ import type {
   SettingsResponse,
   SshKeyRegeneratedResponse,
   SystemResetResponse,
+  VersionResponse,
 } from '../types/generated'
 import BaseModal from '../components/BaseModal.vue'
 
@@ -135,7 +135,7 @@ const RETENTION_ROWS: readonly {
 /** Deployment-time configuration the server reports but the form cannot change. */
 const secureCookies = ref<boolean | null>(null)
 
-const versionInfo = ref<VersionInfo | null>(null)
+const versionInfo = ref<VersionResponse | null>(null)
 const versionLoading = ref(true)
 const versionError = ref('')
 

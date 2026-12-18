@@ -153,7 +153,7 @@ async fn execute_deploy(run: &DeployRun, before: &Presence) -> Result<(), Deploy
 
 /// Whether an agent is connected to the server, and as which process.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Presence {
+pub(crate) enum Presence {
     /// Not connected.
     Absent,
     /// Connected as the process named by the instance id, or as one that names
@@ -161,7 +161,7 @@ enum Presence {
     Present(Option<String>),
 }
 
-async fn presence(registry: &AgentRegistry, agent_id: i64) -> Presence {
+pub(crate) async fn presence(registry: &AgentRegistry, agent_id: i64) -> Presence {
     match registry.instance_id(agent_id).await {
         None => Presence::Absent,
         Some(instance) => Presence::Present(instance),
@@ -172,7 +172,11 @@ async fn presence(registry: &AgentRegistry, agent_id: i64) -> Presence {
 /// the process that was running before it: `before` is the agent's presence
 /// before the restart, `now` its presence now, `since_restart` how long the
 /// restart has been under way.
-fn is_restarted_agent(before: &Presence, now: &Presence, since_restart: Duration) -> bool {
+pub(crate) fn is_restarted_agent(
+    before: &Presence,
+    now: &Presence,
+    since_restart: Duration,
+) -> bool {
     match (before, now) {
         (_, Presence::Absent) => false,
         // It was not connected, so any connection is the new one.

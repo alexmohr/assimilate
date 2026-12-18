@@ -23,6 +23,7 @@ use tracing::{error, info, warn};
 use crate::{
     borg::Borg,
     database::{CommandExec, PreparedDumps},
+    host_policy::{HookRules, HostLimits},
 };
 
 mod canary;
@@ -78,6 +79,9 @@ pub enum BackupError {
          time(s))"
     )]
     RelayLost { step: BorgStep, tries: u32 },
+    /// The host's policy refuses what the backup would run.
+    #[error("{0}")]
+    HostPolicy(String),
 }
 
 impl BackupError {
@@ -90,7 +94,8 @@ impl BackupError {
             | Self::StatsParse(_)
             | Self::DumpFailed(_)
             | Self::SnapshotFailed(_)
-            | Self::RelayLost { .. } => None,
+            | Self::RelayLost { .. }
+            | Self::HostPolicy(_) => None,
         }
     }
 
@@ -112,6 +117,7 @@ impl BackupError {
             Self::StatsParse(message) => Self::StatsParse(noted(message)),
             Self::DumpFailed(message) => Self::DumpFailed(noted(message)),
             Self::SnapshotFailed(message) => Self::SnapshotFailed(noted(message)),
+            Self::HostPolicy(message) => Self::HostPolicy(noted(message)),
             Self::Io(error) => {
                 Self::Io(std::io::Error::new(error.kind(), noted(error.to_string())))
             }
@@ -162,6 +168,9 @@ pub struct BackupEngine {
     /// to stop: past the point where borg is killed outright, so it can never
     /// read the end of the truncated dump and commit it.
     dump_abort_hold: Duration,
+    /// What the host's policy lets a backup run: its hooks, dumps and
+    /// virtual machines.
+    limits: std::sync::Arc<HostLimits>,
     /// The libvirt doubles a test stages virtual machines with, in place of
     /// the `virsh` and `qemu-img` on `PATH`.
     #[cfg(all(test, unix))]
@@ -182,6 +191,7 @@ impl BackupEngine {
             hook_kill_grace: shared::borg::kill_escalation_delay(),
             dump_abort_hold: shared::borg::kill_escalation_delay()
                 .saturating_add(Duration::from_secs(1)),
+            limits: std::sync::Arc::default(),
             #[cfg(all(test, unix))]
             vm_tools: None,
             server_link: None,
@@ -203,6 +213,19 @@ impl BackupEngine {
     pub(crate) fn with_relay_retry(mut self, retry: RelayRetry) -> Self {
         self.relay_retry = retry;
         self
+    }
+
+    /// This engine, held to the host's policy.
+    #[must_use]
+    pub fn with_host_limits(mut self, limits: std::sync::Arc<HostLimits>) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// What the host's policy lets a backup run.
+    #[must_use]
+    pub fn host_limits(&self) -> &HostLimits {
+        &self.limits
     }
 
     /// The registry every child this engine starts registers with.
@@ -239,6 +262,7 @@ impl BackupEngine {
             task_registry: TaskRegistry::default(),
             hook_kill_grace: shared::borg::kill_escalation_delay(),
             dump_abort_hold: Duration::from_millis(100),
+            limits: std::sync::Arc::default(),
             #[cfg(unix)]
             vm_tools: None,
             server_link: None,
@@ -253,15 +277,8 @@ impl BackupEngine {
         borg_timeout: Option<Duration>,
     ) -> Self {
         Self {
-            borg: Borg::with_extra_env(borg_binary, extra_env),
             borg_timeout,
-            task_registry: TaskRegistry::default(),
-            hook_kill_grace: shared::borg::kill_escalation_delay(),
-            dump_abort_hold: Duration::from_millis(100),
-            #[cfg(unix)]
-            vm_tools: None,
-            server_link: None,
-            relay_retry: RelayRetry::default(),
+            ..Self::with_config(borg_binary, extra_env)
         }
     }
 
@@ -508,8 +525,28 @@ impl BackupEngine {
         info!("Running {label} hook command (timeout {timeout_seconds}s)");
 
         let live = log_tx.map(|log_tx| hook::LiveOutput { log_tx, phase });
-        let Some(output) = hook::run(
-            &cmd.command,
+        let program = match &self.limits.hooks {
+            HookRules::Any => hook::shell(&cmd.command),
+            // Checked again right before it runs: the script may have
+            // changed since the backup was checked against the policy.
+            #[cfg(unix)]
+            HookRules::Local(local) => {
+                let script = local.resolve(&cmd.command).await.map_err(|e| {
+                    BackupError::HostPolicy(format!(
+                        "this host's policy ({}) refuses the {label} command: {e}",
+                        shared::host_policy::POLICY_FILE
+                    ))
+                })?;
+                tokio::process::Command::new(script)
+            }
+            HookRules::Off => {
+                return Err(BackupError::HostPolicy(
+                    crate::host_policy::PolicyRefusal::HooksOff.to_string(),
+                ));
+            }
+        };
+        let Some(output) = hook::run_program(
+            program,
             Duration::from_secs(timeout_seconds.into()),
             self.hook_kill_grace,
             &self.task_registry,

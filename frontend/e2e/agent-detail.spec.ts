@@ -318,7 +318,11 @@ test.describe('Agent detail', () => {
     await expect(page.locator('.detail-name')).toHaveText('web-server-01')
 
     // Everything the host backs up moved to the Sources tab, tags to the header.
-    await expect(page.locator('.accordion-head')).toHaveText(['Identity', 'Power & dependencies'])
+    await expect(page.locator('.accordion-head')).toHaveText([
+      'Identity',
+      'Host policy',
+      'Power & dependencies',
+    ])
 
     // Required dependencies live with the machine's power settings now.
     const power = await openSettingsSection(page, 'Power & dependencies')

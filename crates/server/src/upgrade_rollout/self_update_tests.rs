@@ -203,6 +203,47 @@ async fn an_agent_that_comes_back_on_its_old_version_failed_to_update() {
     );
 }
 
+/// A new process on the wrong version ends the wait at once instead of after
+/// the whole reconnect timeout.
+#[tokio::test(start_paused = true)]
+async fn an_agent_back_on_the_wrong_version_fails_without_waiting_out_the_timeout() {
+    let world = World::new();
+    let mut old = world.connect("old", "1.0.0").await;
+    let update = world.update();
+
+    world.answer(&mut old, staged()).await;
+    let staged_at = tokio::time::Instant::now();
+    let _new = world.connect("new", "1.5.0").await;
+
+    assert!(update.await.unwrap().is_err());
+    assert!(
+        staged_at.elapsed() < Duration::from_secs(10),
+        "failed after {:?}",
+        staged_at.elapsed()
+    );
+}
+
+/// A new process whose version the server does not know yet is waited for:
+/// only a version it reported can be wrong.
+#[tokio::test(start_paused = true)]
+async fn an_agent_back_without_a_known_version_is_waited_for() {
+    let world = World::new();
+    let mut old = world.connect("old", "1.0.0").await;
+    let update = world.update();
+
+    world.answer(&mut old, staged()).await;
+    let _new = world.connect("new", "1.0.0").await;
+    *world.versions.0.lock().unwrap() = None;
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert!(
+        !update.is_finished(),
+        "an unknown version is not a wrong one"
+    );
+    *world.versions.0.lock().unwrap() = Some(TARGET.to_owned());
+
+    assert_eq!(update.await.unwrap(), Ok(()));
+}
+
 /// An agent whose connection closed before the server could ask it is not
 /// connected, however the registry still lists it.
 #[tokio::test(start_paused = true)]

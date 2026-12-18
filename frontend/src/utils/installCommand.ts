@@ -19,6 +19,10 @@ export interface ManualStep {
 }
 
 const MAC_DIR = '/Library/Assimilate'
+const LINUX_BIN = '/usr/local/bin/assimilate-agent'
+
+/** Where the agent builds of every release, and of the latest build of `main`, are published. */
+export const RELEASES_DOWNLOAD_URL = 'https://github.com/alexmohr/assimilate/releases/download'
 const WINDOWS_DIR = 'C:\\Program Files\\Assimilate'
 
 /** The one-line command for `target`. */
@@ -90,4 +94,28 @@ export const AUTOSTART_NOTES: Record<InstallTarget, string> = {
     'service install writes /Library/LaunchDaemons/com.assimilate.agent.plist, so launchd starts the agent at boot and again after every exit. Backing up folders such as ~/Library needs Full Disk Access for the agent and its borg (System Settings > Privacy & Security).',
   windows:
     'service install registers the assimilate-agent Windows service to start automatically at boot as LocalSystem. Manage it in Services (services.msc).',
+}
+
+/**
+ * The command that upgrades the agent of a Linux host by hand, from the
+ * GitHub release of `version`: it downloads the build for the host's
+ * architecture, checks it against the release's `SHA256SUMS`, installs it
+ * and restarts the service. A version without a release of its own is a
+ * build of `main`, which only the nightly prerelease carries, so the command
+ * falls back to that. Nothing is installed unless the checksum matches, and
+ * the agent keeps its token and its unit.
+ */
+export function manualUpgradeCommand(version: string): string {
+  return [
+    `VERSION=${version}`,
+    'NAME="assimilate-agent-$VERSION-linux-$(uname -m)"',
+    `BASE=${RELEASES_DOWNLOAD_URL}`,
+    'cd "$(mktemp -d)"',
+    'for TAG in "v$VERSION" nightly; do',
+    '  curl -fsLO "$BASE/$TAG/$NAME" && curl -fsLO "$BASE/$TAG/SHA256SUMS" && break',
+    'done',
+    'grep " $NAME\\$" SHA256SUMS | sha256sum -c - \\',
+    `  && sudo install -m 755 "$NAME" ${LINUX_BIN} \\`,
+    '  && sudo systemctl restart assimilate-agent',
+  ].join('\n')
 }

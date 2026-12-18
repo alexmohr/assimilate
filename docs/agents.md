@@ -484,6 +484,32 @@ Once an agent is already running the latest version, the header no longer offers
 2. Fill in the SSH connection fields as for a normal deploy.
 3. Click **Redeploy agent**. The server reinstalls the binary and systemd unit and regenerates the token, exactly as an upgrade would — the only difference is that it proceeds even though the agent already reports the current version.
 
+### Upgrading by Hand
+
+Use this for a Linux host the server cannot reach over SSH, or that you would rather not give the server's admin key. The **Upgrade agent** and **Redeploy agent** dialogs carry the command under **Manual command**. It names the agent version the server ships, so the host ends up on the same build an SSH deploy installs.
+
+1. Open the dialog and expand **Manual command**.
+2. Copy the command and run it on the host as a user who can use `sudo`.
+
+The command downloads `assimilate-agent-<version>-linux-<arch>` for the host's architecture from the [GitHub release](https://github.com/alexmohr/assimilate/releases) `v<version>`. A build of `main` has no version release of its own, so the command falls back to the [Nightly](https://github.com/alexmohr/assimilate/releases/tag/nightly) prerelease. It checks the file against the release's `SHA256SUMS` and installs it to `/usr/local/bin/assimilate-agent` only if the checksum matches, then restarts `assimilate-agent`.
+
+```bash
+VERSION=<version>
+NAME="assimilate-agent-$VERSION-linux-$(uname -m)"
+BASE=https://github.com/alexmohr/assimilate/releases/download
+cd "$(mktemp -d)"
+for TAG in "v$VERSION" nightly; do
+  curl -fsLO "$BASE/$TAG/$NAME" && curl -fsLO "$BASE/$TAG/SHA256SUMS" && break
+done
+grep " $NAME\$" SHA256SUMS | sha256sum -c - \
+  && sudo install -m 755 "$NAME" /usr/local/bin/assimilate-agent \
+  && sudo systemctl restart assimilate-agent
+```
+
+The agent keeps its token, its unit and the server it connects to: only the binary changes. A unit whose `ExecStart=` starts the agent from another path needs the binary there instead; `systemctl cat assimilate-agent` shows it. A first install needs an enrollment token, so the dialog does not offer the command for an agent that was never deployed: use [Install with one command](#install-with-one-command) instead.
+
+The nightly prerelease holds only the latest build of `main`. Once `main` moves on, the build a nightly server ships is no longer there, and the command fails at the checksum without installing anything.
+
 ## Token Management
 
 Each agent has exactly one active token, plus, while an SSH deploy is installing a new one, that new token until the agent first connects with it (see [The agent's token during a deploy](#the-agents-token-during-a-deploy)). Tokens are stored as bcrypt hashes — the plaintext is never persisted.

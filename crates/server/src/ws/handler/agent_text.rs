@@ -27,6 +27,11 @@ pub(super) const MAX_BORG_COMMAND_CHARS: usize = 16_000;
 /// Longest single warning kept on a backup report.
 pub(super) const MAX_WARNING_CHARS: usize = 2_000;
 
+/// Longest archive name kept, the same limit the borg console puts on the
+/// archive names it passes to borg. Real archive names, a host name and a
+/// timestamp, stay far below it.
+pub(super) const MAX_ARCHIVE_NAME_CHARS: usize = 255;
+
 /// Most warnings kept on a backup report. Any further ones are replaced by a
 /// single line saying how many were left out.
 pub(super) const MAX_WARNINGS: usize = 200;
@@ -39,6 +44,14 @@ pub(super) fn bounded_error(message: Option<String>) -> Option<String> {
 /// `command` cut to [`MAX_BORG_COMMAND_CHARS`].
 pub(super) fn bounded_borg_command(command: Option<String>) -> Option<String> {
     command.map(|command| truncate_chars(command, MAX_BORG_COMMAND_CHARS))
+}
+
+/// `name`, unless it is longer than [`MAX_ARCHIVE_NAME_CHARS`]. Unlike the
+/// other text, an archive name is not cut: the server hands it back to borg
+/// to index the archive and track its growth, and a cut name would name some
+/// other archive, or none. An over-long one is dropped instead.
+pub(super) fn bounded_archive_name(name: String) -> Option<String> {
+    (name.chars().count() <= MAX_ARCHIVE_NAME_CHARS).then_some(name)
 }
 
 /// `line` cut to [`MAX_BACKUP_LOG_LINE_CHARS`].
@@ -59,12 +72,13 @@ fn bounded_warnings(warnings: Vec<String>) -> Vec<String> {
 }
 
 /// `report` with its error message, warnings and borg command cut to their
-/// limits.
+/// limits, and without an over-long archive name.
 pub(super) fn bounded_report(report: BackupReport) -> BackupReport {
     BackupReport {
         error_message: bounded_error(report.error_message),
         warnings: bounded_warnings(report.warnings),
         borg_command: bounded_borg_command(report.borg_command),
+        archive_name: report.archive_name.and_then(bounded_archive_name),
         ..report
     }
 }
@@ -147,6 +161,17 @@ mod tests {
             bounded.warnings.get(MAX_WARNINGS - 1).map(String::as_str),
             Some(format!("w{}", MAX_WARNINGS - 1).as_str())
         );
+    }
+
+    #[test]
+    fn an_over_long_archive_name_is_dropped_not_cut() {
+        let longest = "a".repeat(MAX_ARCHIVE_NAME_CHARS);
+        assert_eq!(bounded_archive_name(longest.clone()), Some(longest.clone()));
+        let over_long = BackupReport {
+            archive_name: Some(format!("{longest}b")),
+            ..report("", Vec::new(), "")
+        };
+        assert_eq!(bounded_report(over_long).archive_name, None);
     }
 
     #[test]

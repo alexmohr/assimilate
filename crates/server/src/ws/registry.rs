@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, hash_map::Entry},
     sync::Arc,
     time::Duration,
 };
@@ -130,11 +130,38 @@ pub struct AgentRegistry {
     /// same process (which carried on).
     last_instances: Arc<RwLock<HashMap<i64, String>>>,
     revocations: Arc<Mutex<Revocations>>,
-    /// The `(agent, repository)` pairs a `borg check` was sent for and whose
-    /// result has not come back yet. Kept across reconnects, as the check
-    /// carries on when only the connection dropped. A result for a check
-    /// that was never sent is refused (see [`Self::take_dispatched_check`]).
-    dispatched_checks: Arc<Mutex<HashSet<(i64, i64)>>>,
+    /// The `borg check`s sent whose results have not come back yet. Kept
+    /// across reconnects, as a check carries on when only the connection
+    /// dropped. A result for a check that was never sent is refused (see
+    /// [`Self::take_dispatched_check`]).
+    dispatched_checks: Arc<Mutex<DispatchedChecks>>,
+}
+
+/// How many `borg check`s of each `(agent, repository)` pair were sent and
+/// have not reported back: a scheduled check and a "Run now" can overlap, and
+/// each one sent admits its own result.
+#[derive(Debug, Default)]
+struct DispatchedChecks(HashMap<(i64, i64), u32>);
+
+impl DispatchedChecks {
+    fn record(&mut self, check: (i64, i64)) {
+        let outstanding = self.0.entry(check).or_default();
+        *outstanding = outstanding.saturating_add(1);
+    }
+
+    /// Settles one outstanding check of the pair; whether there was one.
+    fn take(&mut self, check: (i64, i64)) -> bool {
+        let Entry::Occupied(mut outstanding) = self.0.entry(check) else {
+            return false;
+        };
+        let left = outstanding.get().saturating_sub(1);
+        if left == 0 {
+            outstanding.remove();
+        } else {
+            *outstanding.get_mut() = left;
+        }
+        true
+    }
 }
 
 impl AgentRegistry {
@@ -145,7 +172,7 @@ impl AgentRegistry {
             connections: Arc::new(RwLock::new(HashMap::new())),
             last_instances: Arc::new(RwLock::new(HashMap::new())),
             revocations: Arc::new(Mutex::new(Revocations::default())),
-            dispatched_checks: Arc::new(Mutex::new(HashSet::new())),
+            dispatched_checks: Arc::new(Mutex::new(DispatchedChecks::default())),
         }
     }
 
@@ -371,25 +398,25 @@ impl AgentRegistry {
         // ahead of the record.
         let check = dispatched_check(agent_id, &msg);
         if let Some(check) = check {
-            self.dispatched_checks.lock().await.insert(check);
+            self.dispatched_checks.lock().await.record(check);
         }
         let sent = self.send_on(agent_id, &route, msg).await;
         if sent.is_err()
             && let Some(check) = check
         {
-            self.dispatched_checks.lock().await.remove(&check);
+            self.dispatched_checks.lock().await.take(check);
         }
         sent
     }
 
     /// Whether a `borg check` of `repo_id` was sent to `agent_id` and has
-    /// not reported back yet; if so, it now has. Each check sent admits one
-    /// result.
+    /// not reported back yet; if so, one of them now has. Each check sent
+    /// admits one result.
     pub async fn take_dispatched_check(&self, agent_id: i64, repo_id: i64) -> bool {
         self.dispatched_checks
             .lock()
             .await
-            .remove(&(agent_id, repo_id))
+            .take((agent_id, repo_id))
     }
 
     /// Records a `borg check` of `repo_id` as sent to `agent_id`, for a
@@ -399,7 +426,7 @@ impl AgentRegistry {
         self.dispatched_checks
             .lock()
             .await
-            .insert((agent_id, repo_id));
+            .record((agent_id, repo_id));
     }
 
     async fn send_on(
@@ -913,6 +940,37 @@ mod tests {
         );
         assert!(registry.take_dispatched_check(1, 7).await);
         assert!(!registry.take_dispatched_check(1, 7).await, "only once");
+    }
+
+    #[tokio::test]
+    async fn each_outstanding_check_admits_its_own_result() {
+        let registry = AgentRegistry::new();
+        let (tx, _rx) = mpsc::channel(4);
+        registry.register(1, tx, true, None, None).await;
+
+        registry.send_to(1, check_of(7)).await.unwrap();
+        registry.send_to(1, check_of(7)).await.unwrap();
+
+        assert!(registry.take_dispatched_check(1, 7).await);
+        assert!(registry.take_dispatched_check(1, 7).await);
+        assert!(
+            !registry.take_dispatched_check(1, 7).await,
+            "only as many results as checks sent"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_check_that_fails_to_go_out_leaves_the_others_outstanding() {
+        let registry = AgentRegistry::new();
+        let (tx, rx) = mpsc::channel(4);
+        registry.register(1, tx, true, None, None).await;
+        registry.send_to(1, check_of(7)).await.unwrap();
+        drop(rx);
+
+        assert!(registry.send_to(1, check_of(7)).await.is_err());
+
+        assert!(registry.take_dispatched_check(1, 7).await);
+        assert!(!registry.take_dispatched_check(1, 7).await);
     }
 
     #[tokio::test]

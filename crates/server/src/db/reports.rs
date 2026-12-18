@@ -469,6 +469,12 @@ pub async fn acknowledge_cancellation(
     Ok(())
 }
 
+/// Marks every in-flight backup of `agent_id` on `repo_id` as failed except
+/// the one just started: the run `current_run_id` names, or for a start
+/// without a run id, the `started` row [`insert_backup_started`] recorded at
+/// `current_started_at`. The agent starting a new backup there means any
+/// other one it had going is gone.
+///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
@@ -477,16 +483,18 @@ pub async fn fail_other_started_backups(
     agent_id: i64,
     repo_id: i64,
     current_run_id: Option<&str>,
+    current_started_at: Timestamp,
     hostname: &str,
 ) -> Result<u64, ApiError> {
     let result = sqlx::query!(
         "UPDATE backup_reports SET status = 'failed', finished_at = NOW(), error_message = $1 \
-         WHERE agent_id = $2 AND repo_id = $3 AND status IN ('pending', 'started') AND ($4::text \
-         IS NULL OR run_id IS DISTINCT FROM $4)",
+         WHERE agent_id = $2 AND repo_id = $3 AND status IN ('pending', 'started') AND NOT \
+         (run_id IS NOT DISTINCT FROM $4 AND ($4::text IS NOT NULL OR started_at = $5))",
         format!("Agent '{hostname}' restarted; backup abandoned"),
         agent_id,
         repo_id,
         current_run_id,
+        current_started_at,
     )
     .execute(pool)
     .await

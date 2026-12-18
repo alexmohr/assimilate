@@ -3933,7 +3933,7 @@ exit 0
             BackupStatus::Success,
         ));
 
-        let (persisted, logs) = crate::test_support::formatted_logs_while(Box::pin(
+        let (settled, logs) = crate::test_support::formatted_logs_while(Box::pin(
             super::completion::persist_backup_completed_report(
                 &state,
                 &agent.hostname,
@@ -3944,12 +3944,145 @@ exit 0
         ))
         .await;
 
-        assert!(!persisted);
+        assert_eq!(settled, super::completion::BackupSettlement::Superseded);
         assert!(
             logs.contains("no longer matches an in-flight run"),
             "{logs}"
         );
         assert!(reports_of(&pool, agent.id).await.is_empty());
+    }
+
+    /// Two copies of one backup result can both find their run in flight;
+    /// the one whose write then finds it settled by the other sets nothing
+    /// off: nothing is published, pushed or sent, and no sync starts.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_backup_result_that_lost_the_race_sets_nothing_off(pool: PgPool) {
+        let (agent, repo, schedule) = create_agent_repo_schedule(&pool).await;
+        expect_backup_run(&pool, agent.id, repo.id, "run-raced").await;
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let _borg_guard = crate::borg::override_binary_for_tests(write_fake_borg_binary().await);
+        let state = build_test_state(pool.clone());
+        let mut outcomes = state.completion_bus.subscribe();
+        let mut ui = state.ui_broadcast.subscribe();
+        // The copy that wins: it has settled the run but not yet committed,
+        // so the loser still finds the run in flight, then waits on its row.
+        let mut winner = pool.begin().await.expect("begin");
+        sqlx::query!(
+            "UPDATE backup_reports SET status = 'success', finished_at = now() WHERE agent_id = \
+             $1 AND run_id = $2",
+            agent.id,
+            "run-raced",
+        )
+        .execute(&mut *winner)
+        .await
+        .expect("settle the run");
+        let msg = backup_report_message(
+            agent.id,
+            repo.id,
+            Some(schedule.id),
+            Some("run-raced"),
+            BackupStatus::Failed,
+        );
+
+        let ((_, deliveries), logs) = crate::test_support::formatted_logs_while(Box::pin(async {
+            let (delivered, ()) = tokio::join!(
+                deliver_agent_message_with_state(
+                    &state,
+                    &agent,
+                    &msg,
+                    &["backup_success", "backup_failed"]
+                ),
+                async {
+                    crate::test_support::wait_for_blocked_query(&pool).await;
+                    winner.commit().await.expect("commit the winner");
+                },
+            );
+            delivered
+        }))
+        .await;
+
+        assert!(
+            logs.contains("no longer matches an in-flight run"),
+            "{logs}"
+        );
+        assert!(deliveries.is_empty(), "{deliveries:?}");
+        assert!(outcomes.try_recv().is_err());
+        assert!(drain_ui(&mut ui).is_empty());
+        assert!(!logs.contains("post-backup sync queued"), "{logs}");
+        let reports = reports_of(&pool, agent.id).await;
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        assert_eq!(
+            reports.first().unwrap().status,
+            shared::types::ReportStatus::Success,
+            "the winner's result stands"
+        );
+
+        // Such a result, had it won, would have set all of that off.
+        expect_backup_run(&pool, agent.id, repo.id, "run-next").await;
+        let msg = backup_failed_message(agent.id, repo.id, Some(schedule.id), Some("run-next"));
+        let ((_, deliveries), logs) = crate::test_support::formatted_logs_while(Box::pin(
+            deliver_agent_message_with_state(&state, &agent, &msg, &["backup_failed"]),
+        ))
+        .await;
+        assert_eq!(deliveries, vec!["backup_failed".to_owned()]);
+        assert!(outcomes.try_recv().is_ok());
+        assert!(logs.contains("post-backup sync queued"), "{logs}");
+    }
+
+    /// A backup the agent starts without a run id is the one its result
+    /// without a run id settles: starting it does not abandon it, only the
+    /// backup the agent had running before.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_backup_started_without_a_run_id_settles_on_its_result(pool: PgPool) {
+        let (agent, repo, schedule) = create_agent_repo_schedule(&pool).await;
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let _borg_guard = crate::borg::override_binary_for_tests(write_fake_borg_binary().await);
+        let state = build_test_state(pool.clone());
+        let mut outcomes = state.completion_bus.subscribe();
+        let earlier = Timestamp::utc(2026, 6, 5, 11, 0, 0).unwrap();
+        crate::test_support::expect_backup_completion(&pool, agent.id, repo.id, earlier).await;
+        let result = backup_report_message(
+            agent.id,
+            repo.id,
+            Some(schedule.id),
+            None,
+            BackupStatus::Success,
+        );
+        let started = wire(&AgentToServer::BackupStarted {
+            repo_id: RepoId(repo.id),
+            schedule_id: Some(schedule.id),
+            started_at: report_in(&result).started_at,
+            borg_command: Some("borg create ::legacy-1 /home".into()),
+            run_id: None,
+        });
+
+        handle_agent_message(&started, &agent.hostname, agent.id, &state).await;
+        handle_agent_message(&result, &agent.hostname, agent.id, &state).await;
+        state
+            .background_task_tracker
+            .assert_idle(Duration::from_secs(30))
+            .await;
+
+        assert!(outcomes.try_recv().is_ok());
+        let reports = reports_of(&pool, agent.id).await;
+        let status_at = |at: Timestamp| {
+            reports
+                .iter()
+                .find(|report| report.started_at == at)
+                .map(|report| report.status)
+        };
+        assert_eq!(reports.len(), 2, "{reports:?}");
+        assert_eq!(
+            status_at(report_in(&result).started_at),
+            Some(shared::types::ReportStatus::Success)
+        );
+        assert_eq!(
+            status_at(earlier),
+            Some(shared::types::ReportStatus::Failed),
+            "the backup it replaced is abandoned"
+        );
     }
 
     /// A check result counts only for a check the server sent that agent,
@@ -4057,8 +4190,8 @@ exit 0
     #[sqlx::test(migrations = "./migrations")]
     async fn over_long_agent_text_is_cut_on_receipt(pool: PgPool) {
         use super::agent_text::{
-            MAX_BACKUP_LOG_LINE_CHARS, MAX_BORG_COMMAND_CHARS, MAX_ERROR_MESSAGE_CHARS,
-            MAX_WARNING_CHARS, MAX_WARNINGS,
+            MAX_ARCHIVE_NAME_CHARS, MAX_BACKUP_LOG_LINE_CHARS, MAX_BORG_COMMAND_CHARS,
+            MAX_ERROR_MESSAGE_CHARS, MAX_WARNING_CHARS, MAX_WARNINGS,
         };
         let (agent, repo, schedule) = create_agent_repo_schedule(&pool).await;
         let _gate = crate::borg::acquire_test_binary_gate().await;
@@ -4073,7 +4206,7 @@ exit 0
             repo_id: RepoId(repo.id),
             schedule_id: Some(schedule.id),
             started_at: Timestamp::utc(2026, 6, 5, 12, 0, 0).unwrap(),
-            borg_command: Some(long.clone()),
+            borg_command: Some(format!("borg create ::{long}")),
             run_id: Some("run-long".to_owned()),
         });
         handle_agent_message(&started, &agent.hostname, agent.id, &state).await;
@@ -4104,6 +4237,7 @@ exit 0
             error_message: Some(long.clone()),
             warnings: vec![long.clone(); MAX_WARNINGS + 1],
             borg_command: Some(long.clone()),
+            archive_name: Some("a".repeat(MAX_ARCHIVE_NAME_CHARS + 1)),
             ..report_in(&msg)
         };
         let completed = wire(&AgentToServer::BackupCompleted {
@@ -4141,7 +4275,22 @@ exit 0
             stored.warnings.last().map(String::as_str),
             Some("1 more warnings not shown")
         );
+        assert_eq!(
+            stored.archive_name, None,
+            "an archive name is dropped rather than cut to some other archive's"
+        );
         let events = drain_ui(&mut ui);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            ServerToUi::BackupStarted {
+                archive_name: None,
+                ..
+            }
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            ServerToUi::BackupCompleted { report, .. } if report.archive_name.is_none()
+        )));
         assert!(events.iter().any(|event| matches!(
             event,
             ServerToUi::BackupLog { line, .. }

@@ -38,8 +38,8 @@ pub(super) fn spawn_notification_dispatch(state: &AppState, event: NotificationE
     });
 }
 
-/// Context for [`dispatch_backup_completion_notification`], gathered by its caller from a
-/// `BackupReport` before that report is moved into `persist_backup_completed_report`.
+/// Context for [`dispatch_backup_completion_notification`], gathered by its caller from the
+/// `BackupReport` that settled its run.
 pub(super) struct BackupCompletionNotificationArgs<'a> {
     pub(super) status: shared::types::BackupStatus,
     pub(super) warning_kind: shared::types::BackupWarningKind,

@@ -51,13 +51,26 @@ async fn finalize_backup_completion(
     state.ui_broadcast.send(ServerToUi::DataChanged);
 }
 
+/// What became of a backup completion the server set out to record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BackupSettlement {
+    /// It settled its run.
+    Recorded,
+    /// A repeat settled the run first, so this one is dropped with
+    /// everything it would have set off.
+    Superseded,
+    /// The database would not take it. The run has finished all the same,
+    /// so whoever waits on it still hears so.
+    Unrecorded,
+}
+
 pub(super) async fn persist_backup_completed_report(
     state: &AppState,
     hostname: &str,
     agent_id: i64,
     status: BackupStatus,
     report: shared::types::BackupReport,
-) -> bool {
+) -> BackupSettlement {
     let params = db::InsertReportParams {
         agent_id,
         repo_id: report.repo_id.0,
@@ -80,20 +93,20 @@ pub(super) async fn persist_backup_completed_report(
         run_id: report.run_id,
     };
     match db::settle_in_flight_backup_report(&state.pool, &params).await {
-        Ok(true) => true,
+        Ok(true) => BackupSettlement::Recorded,
         Ok(false) => {
-            // Checked before anything else was done, so only a duplicate
-            // that raced its original here gets this far.
+            // Checked to be in flight on arrival, so only a duplicate that
+            // raced its original here gets this far.
             tracing::warn!(
                 agent_id,
                 hostname = %hostname,
                 "backup completion no longer matches an in-flight run; not recorded"
             );
-            false
+            BackupSettlement::Superseded
         }
         Err(e) => {
             tracing::error!(hostname = %hostname, error = %e, "failed to persist backup report");
-            false
+            BackupSettlement::Unrecorded
         }
     }
 }
@@ -221,59 +234,50 @@ pub(super) async fn handle_backup_completed(
     let Some(report) = accepted_report(state, hostname, agent_id, report).await else {
         return;
     };
-    let report_for_ui = report.clone();
-
     let repo_id = report.repo_id.0;
     let schedule_id = report.schedule_id;
-    let repo_unique_csize = report.repo_unique_csize;
     let report_status = report.status;
+
+    // Settled first: of two copies of one result, only the one that settles
+    // the run sets anything off.
+    let report_persisted = match persist_backup_completed_report(
+        state,
+        hostname,
+        agent_id,
+        report_status,
+        report.clone(),
+    )
+    .await
+    {
+        BackupSettlement::Recorded => true,
+        BackupSettlement::Unrecorded => false,
+        BackupSettlement::Superseded => return,
+    };
 
     // Before the completion is published: that is what lets the run's own
     // power teardown go ahead, and it must not shut the host down first.
     let finished_run = post_backup_sync::prepare(state, agent_id, hostname, &report).await;
 
-    let outcome_success = !matches!(report_status, shared::types::BackupStatus::Failed);
     state.completion_bus.publish(OperationOutcome {
         agent_id,
         repo_id,
         kind: shared::types::ScheduleType::Backup,
-        success: outcome_success,
+        success: !matches!(report_status, BackupStatus::Failed),
     });
-
-    let notification_error_message = report.error_message.clone();
-    let notification_archive_name = report.archive_name.clone();
-    let index_archive_name = notification_archive_name.clone();
-    let notification_run_id = report.run_id.clone();
-    let notification_duration_secs = report.duration_secs;
-    let notification_original_size = report.original_size;
-    let notification_compressed_size = report.compressed_size;
-    let notification_deduplicated_size = report.deduplicated_size;
-    let notification_files_processed = report.files_processed;
-    let notification_warnings = report.warnings.clone();
-    let succeeded_or_warned = matches!(
-        report_status,
-        shared::types::BackupStatus::Success | shared::types::BackupStatus::Warning
-    );
-
-    let report_persisted =
-        persist_backup_completed_report(state, hostname, agent_id, report_status, report).await;
-
-    let status_str = &report_status.to_string();
 
     handle_post_backup_report_side_effects(
         state,
         hostname,
         repo_id,
         report_persisted,
-        succeeded_or_warned,
-        index_archive_name,
+        matches!(report_status, BackupStatus::Success | BackupStatus::Warning),
+        report.archive_name.clone(),
     )
     .await;
 
     let repo_name = db::get_repo_name(&state.pool, repo_id)
         .await
         .unwrap_or_else(|_| repo_id.to_string());
-    let completed_repo_name = repo_name.clone();
 
     check_quotas_after_backup(
         state,
@@ -281,7 +285,7 @@ pub(super) async fn handle_backup_completed(
         agent_id,
         repo_id,
         schedule_id,
-        repo_unique_csize,
+        report.repo_unique_csize,
         &repo_name,
     )
     .await;
@@ -292,20 +296,20 @@ pub(super) async fn handle_backup_completed(
             status: report_status,
             warning_kind,
             hostname,
-            repo_name,
-            status_str,
-            error_message: notification_error_message,
+            repo_name: repo_name.clone(),
+            status_str: &report_status.to_string(),
+            error_message: report.error_message.clone(),
             repo_id,
             agent_id,
             schedule_id,
-            archive_name: notification_archive_name,
-            run_id: notification_run_id,
-            duration_secs: notification_duration_secs,
-            original_size: notification_original_size,
-            compressed_size: notification_compressed_size,
-            deduplicated_size: notification_deduplicated_size,
-            files_processed: notification_files_processed,
-            warnings: notification_warnings,
+            archive_name: report.archive_name.clone(),
+            run_id: report.run_id.clone(),
+            duration_secs: report.duration_secs,
+            original_size: report.original_size,
+            compressed_size: report.compressed_size,
+            deduplicated_size: report.deduplicated_size,
+            files_processed: report.files_processed,
+            warnings: report.warnings.clone(),
         },
     )
     .await;
@@ -314,13 +318,5 @@ pub(super) async fn handle_backup_completed(
     // changed the repository.
     post_backup_sync::spawn(state, finished_run);
 
-    finalize_backup_completion(
-        state,
-        hostname,
-        agent_id,
-        repo_id,
-        report_for_ui,
-        completed_repo_name,
-    )
-    .await;
+    finalize_backup_completion(state, hostname, agent_id, repo_id, report, repo_name).await;
 }

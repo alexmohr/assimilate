@@ -380,6 +380,7 @@ async fn an_admin_runs_a_rollout_from_start_to_dismissal(pool: PgPool) {
     until_host(&state, closed.id, UpgradeHostState::Failed).await;
 
     let as_borg = UpgradeSshCredentials {
+        host: None,
         user: Some("borg".to_owned()),
         port: Some(port),
         password: None,
@@ -496,6 +497,7 @@ async fn of_two_rollouts_asked_for_at_once_one_runs(pool: PgPool) {
 async fn an_overlong_ssh_password_is_refused(pool: PgPool) {
     let agent = agent(&pool, "password-host", "1.0.0").await;
     let credentials = UpgradeSshCredentials {
+        host: None,
         user: Some("root".to_owned()),
         port: None,
         password: Some("p".repeat(1025)),

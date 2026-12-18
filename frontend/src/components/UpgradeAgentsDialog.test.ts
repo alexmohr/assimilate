@@ -363,6 +363,51 @@ describe('UpgradeAgentsDialog', () => {
     })
   })
 
+  it('upgrades an SSH host at the host name typed in, and retries at another', async () => {
+    postMock
+      .mockResolvedValueOnce({ data: rollout('done', 'failed', 'finished') })
+      .mockResolvedValueOnce({ data: rollout('done', 'queued') })
+    getMock.mockResolvedValue({ data: rollout('done', 'fetching') })
+    mountDialog([2])
+    await flushPromises()
+
+    const host = document.querySelector<HTMLInputElement>('#upgrade-ssh-2-host')
+    if (!host) throw new Error('no host field')
+    expect(host.value).toBe('')
+    expect(host.placeholder).toBe('db-01')
+    host.value = 'db-01.example.com'
+    host.dispatchEvent(new Event('input'))
+    await flushPromises()
+
+    dialogButton('Upgrade 1 agent').click()
+    await flushPromises()
+    expect(postMock).toHaveBeenCalledWith('/agent-upgrades', {
+      hosts: [
+        {
+          agent_id: 2,
+          method: 'ssh',
+          ssh: { host: 'db-01.example.com', user: 'deploy', port: 22, password: null },
+        },
+      ],
+      concurrency: 1,
+    })
+
+    // The retry starts from the host the rollout used, and can change it.
+    dialogButton('Retry').click()
+    await flushPromises()
+    const retryHost = document.querySelector<HTMLInputElement>('#upgrade-retry-2-host')
+    if (!retryHost) throw new Error('no retry host field')
+    expect(retryHost.value).toBe('db-01.example.com')
+    retryHost.value = '10.0.0.5'
+    retryHost.dispatchEvent(new Event('input'))
+    await flushPromises()
+    dialogButton('Retry with this login').click()
+    await flushPromises()
+    expect(postMock).toHaveBeenLastCalledWith('/agent-upgrades/hosts/2/retry', {
+      ssh: { host: '10.0.0.5', user: 'deploy', port: 22, password: null },
+    })
+  })
+
   it('starts with the login forms the review hands back', async () => {
     postMock.mockResolvedValueOnce({ data: rollout('queued', 'queued') })
     getMock.mockResolvedValue({ data: rollout('queued', 'queued') })

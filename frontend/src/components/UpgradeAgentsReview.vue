@@ -166,6 +166,7 @@ function hostLabel(candidate: UpgradeCandidate): string {
           v-model="sshForms[candidate.agent.id]"
           :id-prefix="`upgrade-ssh-${candidate.agent.id}`"
           :host="hostLabel(candidate)"
+          :default-host="candidate.agent.hostname"
           class="upgrade-host-ssh"
         />
       </div>
@@ -173,8 +174,10 @@ function hostLabel(candidate: UpgradeCandidate): string {
         v-if="selectable.some((c) => c.plan.kind === 'ssh')"
         class="field-hint"
       >
-        One upgrade over SSH installs the updater; later updates need no credentials. The password
-        is used for this run only and never stored.
+        One upgrade over SSH installs the updater; later updates need no credentials. Leave Host
+        empty to connect to the agent's hostname, or enter the name or address it is reached at,
+        such as a fully qualified domain name. The password is used for this run only and never
+        stored.
       </p>
     </fieldset>
 

@@ -410,7 +410,7 @@ impl BackupEngine {
                     exclude_file,
                     include_file,
                     log_tx.clone(),
-                    read_from,
+                    &read_from,
                     archive_name.clone(),
                 )
                 .await;

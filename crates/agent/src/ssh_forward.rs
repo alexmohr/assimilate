@@ -385,9 +385,8 @@ where
                 Ok(0) | Err(_) => break,
                 Ok(n) => n,
             };
-            let Some(data) = buf.get(..n) else {
-                break;
-            };
+            // `read` never reports more than the buffer holds.
+            let data = buf.get(..n).unwrap_or_default();
             if ws_sink
                 .send(Message::Binary(data.to_vec().into()))
                 .await

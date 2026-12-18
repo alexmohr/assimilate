@@ -281,6 +281,7 @@ fn the_largest_hello_an_agent_builds_fits_the_pre_auth_limit() {
             FsSnapshotKind::Lvm,
         ],
         borg: Some(BorgStatus::broken(detail(), detail())),
+        running_backups: None,
     };
 
     let size = serde_json::to_string(&hello).expect("serialize").len();

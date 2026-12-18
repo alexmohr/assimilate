@@ -1711,6 +1711,10 @@ mod relay_drop;
 
 mod canary;
 
+// FIFOs and the mock borg's shell script need Unix.
+#[cfg(unix)]
+mod special_files;
+
 #[test]
 fn a_backup_the_host_refused_still_names_the_snapshots_it_left_behind() {
     let left = ["could not remove the snapshot of ZFS snapshot tank@x: busy".to_owned()];

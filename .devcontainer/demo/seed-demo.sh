@@ -115,7 +115,7 @@ echo "==> Logging in..."
 login
 
 echo "==> Setting timezone to Europe/Berlin, configuring session idle timeout, borg query timeout and archive index retention, and setting public_url for notification deep links..."
-api PUT /api/system/settings '{"timezone":"Europe/Berlin","retention_days":7,"report_retention_days":365,"failed_report_retention_days":365,"system_event_retention_days":90,"notification_delivery_retention_days":30,"archive_index_retention_days":90,"borg_query_timeout_secs":600,"session_idle_timeout_minutes":480,"public_url":"http://localhost:8080"}'
+api PUT /api/system/settings '{"timezone":"Europe/Berlin","retention_days":7,"report_retention_days":365,"failed_report_retention_days":365,"system_event_retention_days":90,"notification_delivery_retention_days":30,"archive_index_retention_days":90,"borg_query_timeout_secs":600,"backup_stall_timeout_secs":3600,"started_run_limit_hours":48,"session_idle_timeout_minutes":480,"public_url":"http://localhost:8080"}'
 
 # No API token is seeded: the profile's empty token list is itself a
 # documented state (e2e/settings.spec.ts), e2e/metrics.spec.ts creates the

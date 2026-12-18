@@ -13024,6 +13024,82 @@ async fn test_borg_query_timeout_setting_defaults_round_trips_and_validates() {
     );
 }
 
+/// The stalled-backup and longest-backup limits read back their defaults when
+/// unset, round-trip a saved value, and reject a value out of range with a 400
+/// naming the field, storing nothing.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_backup_stall_and_run_limit_settings_default_round_trip_and_validate() {
+    let (pool, mut app) = authed_test_app().await;
+
+    let resp = oneshot(&mut app, get_request("/api/system/settings")).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = body_json(resp).await;
+    assert_eq!(body.get("backup_stall_timeout_secs").unwrap(), 3600);
+    assert_eq!(body.get("started_run_limit_hours").unwrap(), 48);
+
+    for (key, rejected) in [
+        ("backup_stall_timeout_secs", 899),
+        ("backup_stall_timeout_secs", 604_801),
+        ("started_run_limit_hours", 0),
+        ("started_run_limit_hours", 721),
+    ] {
+        let body = json!({ "retention_days": 7, key: rejected });
+        let resp = put_settings(&mut app, body).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{key}={rejected}");
+        let error = body_json(resp).await;
+        assert!(
+            error
+                .get("error")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|message| message.contains(key)),
+            "the error names the field: {error}"
+        );
+        assert_eq!(
+            server::db::get_setting(&pool, key).await.unwrap(),
+            None,
+            "a rejected {key} is never stored"
+        );
+    }
+
+    let body = json!({
+        "retention_days": 7,
+        "backup_stall_timeout_secs": 1800,
+        "started_run_limit_hours": 24,
+    });
+    let resp = put_settings(&mut app, body).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = body_json(resp).await;
+    assert_eq!(body.get("backup_stall_timeout_secs").unwrap(), 1800);
+    assert_eq!(body.get("started_run_limit_hours").unwrap(), 24);
+    assert_eq!(
+        server::settings::BackupStallTimeout::load(&pool)
+            .await
+            .unwrap()
+            .get(),
+        1800,
+        "the value sent to agents is the one just saved"
+    );
+    assert_eq!(
+        server::settings::StartedRunLimit::load(&pool)
+            .await
+            .unwrap()
+            .get(),
+        24,
+        "the value the sweep reads is the one just saved"
+    );
+
+    let resp = put_settings(&mut app, json!({ "retention_days": 7 })).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = body_json(resp).await;
+    assert_eq!(
+        body.get("backup_stall_timeout_secs").unwrap(),
+        1800,
+        "an omitted limit leaves the persisted one alone"
+    );
+    assert_eq!(body.get("started_run_limit_hours").unwrap(), 24);
+}
+
 /// A PUT that fails validation on any one field leaves every setting as it
 /// was, including the fields listed before the bad one.
 #[tokio::test]

@@ -18,7 +18,7 @@ use crate::{
     database::{PreparedDumps, RuntimeClients},
 };
 
-pub(super) fn make_failed_report(
+pub(crate) fn make_failed_report(
     repo_id: RepoId,
     schedule_id: Option<i64>,
     started_at: Timestamp,

@@ -12590,6 +12590,132 @@ async fn fail_started_backups_for_agent_reconnect_covers_all_repos(pool: PgPool)
     );
 }
 
+/// Starts a run the way an agent does: the server's pending row, then the
+/// agent's `BackupStarted`.
+#[cfg(test)]
+async fn start_run(pool: &PgPool, agent_id: i64, repo_id: i64, run_id: &str, at: Timestamp) {
+    db::insert_backup_pending(pool, agent_id, repo_id, None, run_id, at)
+        .await
+        .expect("insert the pending run");
+    db::insert_backup_started(pool, agent_id, repo_id, None, at, None, Some(run_id))
+        .await
+        .expect("start the run");
+}
+
+#[cfg(test)]
+async fn run_status(pool: &PgPool, run_id: &str) -> String {
+    sqlx::query_scalar!(
+        "SELECT status FROM backup_reports WHERE run_id = $1",
+        run_id
+    )
+    .fetch_one(pool)
+    .await
+    .expect("read the run's status")
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_reconnected_agent_fails_only_the_started_runs_it_no_longer_holds(pool: PgPool) {
+    let agent = db::insert_agent(&pool, "gargoyle", None, "hash", None, None)
+        .await
+        .unwrap();
+    let other = db::insert_agent(&pool, "bot", None, "hash", None, None)
+        .await
+        .unwrap();
+    let repo_a = create_test_repo_with_host(&pool, "held-repo-a", "storage.local").await;
+    let repo_b = create_test_repo_with_host(&pool, "held-repo-b", "storage.local").await;
+    let now = Timestamp::now();
+    start_run(&pool, agent.id, repo_a.id, "run-held", now).await;
+    start_run(&pool, agent.id, repo_b.id, "run-gone", now).await;
+    // A report is unique per repository, agent and start time.
+    db::insert_backup_pending(
+        &pool,
+        agent.id,
+        repo_b.id,
+        None,
+        "run-queued",
+        now.checked_add(shared::time::hours(1)).unwrap(),
+    )
+    .await
+    .unwrap();
+    start_run(&pool, other.id, repo_b.id, "run-of-bot", now).await;
+
+    let failed = db::fail_started_backups_not_running(&pool, agent.id, &["run-held".to_owned()])
+        .await
+        .unwrap();
+
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    let run = failed.first().unwrap();
+    assert_eq!(run.run_id.as_deref(), Some("run-gone"));
+    assert_eq!(run.repo_id, repo_b.id);
+    assert_eq!(run.hostname, "gargoyle");
+    assert!(
+        run.error_message
+            .starts_with("Agent 'gargoyle' reconnected without this backup"),
+        "{}",
+        run.error_message
+    );
+    assert_eq!(run_status(&pool, "run-gone").await, "failed");
+    assert_eq!(run_status(&pool, "run-held").await, "started");
+    assert_eq!(run_status(&pool, "run-queued").await, "pending");
+    assert_eq!(run_status(&pool, "run-of-bot").await, "started");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn runs_started_before_the_limit_are_failed_on_every_agent(pool: PgPool) {
+    let agent = db::insert_agent(&pool, "gargoyle", None, "hash", None, None)
+        .await
+        .unwrap();
+    let other = db::insert_agent(&pool, "bot", None, "hash", None, None)
+        .await
+        .unwrap();
+    let repo = create_test_repo_with_host(&pool, "stuck-repo", "storage.local").await;
+    let other_repo = create_test_repo_with_host(&pool, "other-repo", "storage.local").await;
+    let now = Timestamp::now();
+    start_run(
+        &pool,
+        agent.id,
+        repo.id,
+        "run-stuck",
+        now.checked_sub(shared::time::hours(72)).unwrap(),
+    )
+    .await;
+    start_run(
+        &pool,
+        other.id,
+        other_repo.id,
+        "run-recent",
+        now.checked_sub(shared::time::hours(1)).unwrap(),
+    )
+    .await;
+
+    let cutoff = now.checked_sub(shared::time::hours(48)).unwrap();
+    let failed = db::fail_started_backups_older_than(&pool, cutoff, 48)
+        .await
+        .unwrap();
+
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    let run = failed.first().unwrap();
+    assert_eq!(run.run_id.as_deref(), Some("run-stuck"));
+    assert_eq!(run.agent_id, agent.id);
+    assert!(
+        run.error_message.starts_with(
+            "The backup was still running on 'gargoyle' after 48 hours, the limit set on the \
+             System page"
+        ),
+        "{}",
+        run.error_message
+    );
+    assert_eq!(run_status(&pool, "run-stuck").await, "failed");
+    assert_eq!(run_status(&pool, "run-recent").await, "started");
+    // A second sweep finds nothing left to fail.
+    assert_eq!(
+        db::fail_started_backups_older_than(&pool, cutoff, 48)
+            .await
+            .unwrap(),
+        []
+    );
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn session_insert_and_get(pool: PgPool) {
     let user = db::insert_user(&pool, "session-user", "hash")

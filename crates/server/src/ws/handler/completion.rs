@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     AppState, db,
-    ws::{completion_bus::OperationOutcome, post_backup_sync},
+    ws::{completion_bus::OperationOutcome, post_backup_sync, registry::AwaitedResult},
 };
 
 async fn finalize_backup_completion(
@@ -253,6 +253,12 @@ pub(super) async fn handle_backup_completed(
         BackupSettlement::Unrecorded => false,
         BackupSettlement::Superseded => return,
     };
+    // A backup that wrote a canary file reports the canary's check right
+    // after its result, on the same connection.
+    state
+        .registry
+        .expect_result(agent_id, repo_id, AwaitedResult::Canary)
+        .await;
 
     // Before the completion is published: that is what lets the run's own
     // power teardown go ahead, and it must not shut the host down first.

@@ -15,8 +15,8 @@ use shared::{borg::log_json::truncate_chars, types::BackupReport};
 /// pre- or post-backup hook forwards are far shorter.
 pub(super) const MAX_BACKUP_LOG_LINE_CHARS: usize = 2_000;
 
-/// Longest error message kept, for a backup report and for a check or
-/// verify result. The agent's own summary of a failed borg run stays under
+/// Longest error message kept, for a backup report and for a check, verify
+/// or canary result. The agent's own summary of a failed borg run stays under
 /// half of this.
 pub(super) const MAX_ERROR_MESSAGE_CHARS: usize = 8_000;
 
@@ -31,6 +31,10 @@ pub(super) const MAX_WARNING_CHARS: usize = 2_000;
 /// archive names it passes to borg. Real archive names, a host name and a
 /// timestamp, stay far below it.
 pub(super) const MAX_ARCHIVE_NAME_CHARS: usize = 255;
+
+/// Longest canary nonce kept. The agent makes one up as a UUID, 36
+/// characters long.
+pub(super) const MAX_CANARY_NONCE_CHARS: usize = 64;
 
 /// Most warnings kept on a backup report. Any further ones are replaced by a
 /// single line saying how many were left out.
@@ -54,6 +58,11 @@ pub(super) fn bounded_archive_name(name: String) -> Option<String> {
     (name.chars().count() <= MAX_ARCHIVE_NAME_CHARS).then_some(name)
 }
 
+/// `nonce` cut to [`MAX_CANARY_NONCE_CHARS`].
+pub(super) fn bounded_nonce(nonce: String) -> String {
+    truncate_chars(nonce, MAX_CANARY_NONCE_CHARS)
+}
+
 /// `line` cut to [`MAX_BACKUP_LOG_LINE_CHARS`].
 pub(super) fn bounded_log_line(line: String) -> String {
     truncate_chars(line, MAX_BACKUP_LOG_LINE_CHARS)
@@ -67,7 +76,11 @@ fn bounded_warnings(warnings: Vec<String>) -> Vec<String> {
         .into_iter()
         .take(MAX_WARNINGS)
         .map(|warning| truncate_chars(warning, MAX_WARNING_CHARS));
-    let note = (left_out > 0).then(|| format!("{left_out} more warnings not shown"));
+    let note = match left_out {
+        0 => None,
+        1 => Some("1 more warning not shown".to_owned()),
+        left_out => Some(format!("{left_out} more warnings not shown")),
+    };
     kept.chain(note).collect()
 }
 
@@ -172,6 +185,24 @@ mod tests {
             ..report("", Vec::new(), "")
         };
         assert_eq!(bounded_report(over_long).archive_name, None);
+    }
+
+    #[test]
+    fn a_single_warning_left_out_is_counted_in_the_singular() {
+        let warnings = (0..=MAX_WARNINGS).map(|i| format!("w{i}")).collect();
+        let bounded = bounded_report(report("", warnings, ""));
+        assert_eq!(
+            bounded.warnings.last().map(String::as_str),
+            Some("1 more warning not shown")
+        );
+    }
+
+    #[test]
+    fn an_over_long_canary_nonce_is_cut() {
+        let nonce = bounded_nonce("n".repeat(MAX_CANARY_NONCE_CHARS * 2));
+        assert_eq!(nonce.chars().count(), MAX_CANARY_NONCE_CHARS + "...".len());
+        let uuid = "8c6f1a52-3b1e-4f53-9d0a-2b7c5e4d1f60".to_owned();
+        assert_eq!(bounded_nonce(uuid.clone()), uuid);
     }
 
     #[test]

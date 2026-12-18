@@ -7,14 +7,31 @@
 use shared::{protocol::ServerToUi, time::Timestamp, types::ScheduleType};
 
 use super::{
-    agent_text, completion::refuse_unsolicited, completion_budget::CompletionKind,
-    notify::spawn_notification_dispatch, validate_agent_repo,
+    agent_text, completion::refuse_unsolicited, notify::spawn_notification_dispatch,
+    validate_agent_repo,
 };
 use crate::{
     AppState, db,
     notifications::{EventType, NotificationEvent},
-    ws::completion_bus::OperationOutcome,
+    ws::{completion_bus::OperationOutcome, registry::AwaitedResult},
 };
+
+/// Whether the server is waiting on a `kind` result of `repo_id` from
+/// `agent_id`; if so, it now waits on one fewer. One nobody asked for is
+/// refused and logged by agent and hostname only.
+async fn was_awaited(
+    state: &AppState,
+    agent_id: i64,
+    hostname: &str,
+    repo_id: i64,
+    kind: AwaitedResult,
+) -> bool {
+    let awaited = state.registry.take_awaited(agent_id, repo_id, kind).await;
+    if !awaited {
+        refuse_unsolicited(agent_id, hostname, kind.into());
+    }
+    awaited
+}
 
 pub(super) struct CheckCompletedArgs<'a> {
     pub(super) hostname: &'a str,
@@ -47,12 +64,7 @@ pub(super) async fn handle_check_completed(args: CheckCompletedArgs<'_>) {
     if !validate_agent_repo(&state.pool, agent_id, repo_id.0, hostname, "CheckCompleted").await {
         return;
     }
-    if !state
-        .registry
-        .take_dispatched_check(agent_id, repo_id.0)
-        .await
-    {
-        refuse_unsolicited(agent_id, hostname, CompletionKind::Check);
+    if !was_awaited(state, agent_id, hostname, repo_id.0, AwaitedResult::Check).await {
         return;
     }
     let error_message = agent_text::bounded_error(error_message);
@@ -161,6 +173,9 @@ pub(super) async fn handle_verify_completed(args: VerifyCompletedArgs<'_>) {
     {
         return;
     }
+    if !was_awaited(state, agent_id, hostname, repo_id.0, AwaitedResult::Verify).await {
+        return;
+    }
     let error_message = agent_text::bounded_error(error_message);
     state.completion_bus.publish(OperationOutcome {
         agent_id,
@@ -212,6 +227,13 @@ pub(super) async fn handle_canary_verified(args: CanaryVerifiedArgs<'_>) {
     if !validate_agent_repo(&state.pool, agent_id, repo_id.0, hostname, "CanaryVerified").await {
         return;
     }
+    if !was_awaited(state, agent_id, hostname, repo_id.0, AwaitedResult::Canary).await {
+        return;
+    }
+    let nonce = agent_text::bounded_nonce(nonce);
+    let archive_name =
+        agent_text::bounded_archive_name(archive_name).filter(|name| !name.is_empty());
+    let error_message = agent_text::bounded_error(error_message);
     let schedule_id =
         db::get_schedule_for_hostname_repo(&state.pool, hostname, repo_id.0, ScheduleType::Backup)
             .await
@@ -234,11 +256,7 @@ pub(super) async fn handle_canary_verified(args: CanaryVerifiedArgs<'_>) {
             success,
             &nonce,
             error_message.as_deref(),
-            if archive_name.is_empty() {
-                None
-            } else {
-                Some(&archive_name)
-            },
+            archive_name.as_deref(),
         )
         .await
         {

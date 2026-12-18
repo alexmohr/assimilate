@@ -132,20 +132,23 @@ The server's public key is not secret, so anyone can complete the handshake. Unt
 An authenticated agent is still not trusted with what it reports. The server bounds it as follows:
 
 - **Size.** A message may be up to 64 MiB. Legitimate replies need that much room: a backup preview lists every file the backup would include, and a live file read carries up to 1 MB of text.
-- **Completions.** A backup result counts only if it settles a backup of that agent's that is still pending or running, named by the result's run id. The server sends a run id with every backup it starts. A result without one counts only for a backup of the same repository that the agent reported starting at the same moment, also without a run id, and that is still running. A check result counts only if the server sent that agent a check of that repository, and each check sent admits one result, so two checks that overlap get both of theirs. Any other result is refused: a duplicate, a result for a run that was cancelled or already settled, and one nobody asked for. A refused result is not stored, sends no notification, starts no archive sync or indexing, and is logged with the agent's id and hostname only.
-- **Completion rate.** One connection may report 30 results in a burst, then one more every 2 seconds. Further results are dropped. Only the first drop of a run is logged.
+- **Completions.** A backup result counts only if it settles a backup of that agent's that is still pending or running, named by the result's run id. The server sends a run id with every backup it starts. A result without one counts only for a backup of the same repository that the agent reported starting at the same moment, also without a run id, and that is still running.
+  A check or verify result counts only if the server sent that agent a check or verify of that repository, and each one sent admits one result, so two checks that overlap get both of theirs. A canary result counts only once per backup result of that agent's for the same repository that the server accepted, and only for the latest one, whether or not that backup wrote a canary: an agent reports a backup's canary right after its result.
+  An agent that comes back as a new process no longer owes what its previous process was asked for, and at most 64 checks and 64 verifies of one repository are awaited from an agent at a time. Any other result is refused: a duplicate, a result for a run that was cancelled or already settled, and one nobody asked for. A refused result is not stored, sends no notification, starts no archive sync or indexing, and is logged with the agent's id and hostname only.
+- **Completion rate.** One connection may report 30 results in a burst, then one more every 2 seconds. Backup, check, verify and canary results all count toward the same limit. Further results are dropped. Only the first drop of a run is logged.
 - **Free text.** The server cuts what an agent writes before storing, showing or sending it:
 
   | Field | Kept |
   |---|---|
   | Backup log line | 2,000 characters |
-  | Error message of a backup, check or verify result | 8,000 characters |
+  | Error message of a backup, check, verify or canary result | 8,000 characters |
   | borg command of a backup | 16,000 characters |
   | Each warning of a backup | 2,000 characters |
   | Warnings of a backup | the first 200, then one line saying how many more there were |
-  | Archive name of a backup | 255 characters |
+  | Archive name of a backup or canary result | 255 characters |
+  | Nonce of a canary result | 64 characters |
 
-  A cut text ends in `...`. An archive name is never cut, because the server passes it back to borg to index the archive and a cut name would refer to a different archive. A longer one is dropped instead: the backup is stored without an archive name, and its archive is not indexed.
+  A cut text ends in `...`. An archive name is never cut, because the server passes it back to borg to index the archive and a cut name would refer to a different archive. A longer one is dropped instead: the backup or canary result is stored without an archive name, and a backup's archive is not indexed.
 
 ## Host Policy and Signed Updates
 

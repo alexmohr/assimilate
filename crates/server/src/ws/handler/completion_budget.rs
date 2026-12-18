@@ -4,12 +4,14 @@
 //! How many run completions one agent connection may report. A completion
 //! costs the server database work before it can even tell whether it matches
 //! a run it is waiting for, so an agent that sends them in a loop is slowed
-//! to a steady trickle; a real agent reports one per backup or check it was
-//! asked to run, far below this.
+//! to a steady trickle; a real agent reports one per backup, check or verify
+//! it was asked to run, plus a backup's canary, far below this.
 
 use std::{fmt, time::Duration};
 
 use tokio::time::Instant;
+
+use crate::ws::registry::AwaitedResult;
 
 /// Completions a connection may report in a burst.
 pub(super) const COMPLETION_BURST: u32 = 30;
@@ -25,6 +27,20 @@ pub(super) enum CompletionKind {
     Backup,
     /// A `CheckCompleted`.
     Check,
+    /// A `VerifyCompleted`.
+    Verify,
+    /// A `CanaryVerified`.
+    Canary,
+}
+
+impl From<AwaitedResult> for CompletionKind {
+    fn from(kind: AwaitedResult) -> Self {
+        match kind {
+            AwaitedResult::Check => Self::Check,
+            AwaitedResult::Verify => Self::Verify,
+            AwaitedResult::Canary => Self::Canary,
+        }
+    }
 }
 
 impl fmt::Display for CompletionKind {
@@ -32,6 +48,8 @@ impl fmt::Display for CompletionKind {
         match self {
             Self::Backup => f.write_str("backup"),
             Self::Check => f.write_str("check"),
+            Self::Verify => f.write_str("verify"),
+            Self::Canary => f.write_str("canary"),
         }
     }
 }
@@ -188,5 +206,37 @@ mod tests {
     fn completion_kinds_read_as_the_run_they_report() {
         assert_eq!(CompletionKind::Backup.to_string(), "backup");
         assert_eq!(CompletionKind::Check.to_string(), "check");
+        assert_eq!(CompletionKind::Verify.to_string(), "verify");
+        assert_eq!(CompletionKind::Canary.to_string(), "canary");
+    }
+
+    #[test]
+    fn an_awaited_result_is_charged_as_its_own_kind() {
+        assert_eq!(
+            CompletionKind::from(AwaitedResult::Check),
+            CompletionKind::Check
+        );
+        assert_eq!(
+            CompletionKind::from(AwaitedResult::Verify),
+            CompletionKind::Verify
+        );
+        assert_eq!(
+            CompletionKind::from(AwaitedResult::Canary),
+            CompletionKind::Canary
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn verify_and_canary_results_draw_on_the_same_budget() {
+        let mut budget = CompletionBudget::new();
+        admit_all(&mut budget, COMPLETION_BURST);
+        assert_eq!(
+            budget.admit(CompletionKind::Verify, 1, "host"),
+            Admission::Throttled
+        );
+        assert_eq!(
+            budget.admit(CompletionKind::Canary, 1, "host"),
+            Admission::Throttled
+        );
     }
 }

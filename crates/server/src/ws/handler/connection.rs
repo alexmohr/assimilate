@@ -462,6 +462,12 @@ async fn settle_previous_connection(
     } else if restarted {
         abandon_backups_of_previous_instance(state, agent_id, hostname).await;
     }
+    if (replaced_connection && !same_process) || restarted {
+        state
+            .registry
+            .forget_results_of_other_instances(agent_id, instance_id)
+            .await;
+    }
 }
 
 /// Called when an agent connects as a different process than it last did,

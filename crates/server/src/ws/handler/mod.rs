@@ -264,17 +264,20 @@ async fn handle_agent_message_impl(
             error_message,
             files_verified,
         } => {
-            handle_verify_completed(VerifyCompletedArgs {
-                hostname,
-                agent_id,
-                state,
-                repo_id,
-                success,
-                duration_secs,
-                error_message,
-                files_verified,
-            })
-            .await;
+            if completions.admit(CompletionKind::Verify, agent_id, hostname) == Admission::Admitted
+            {
+                handle_verify_completed(VerifyCompletedArgs {
+                    hostname,
+                    agent_id,
+                    state,
+                    repo_id,
+                    success,
+                    duration_secs,
+                    error_message,
+                    files_verified,
+                })
+                .await;
+            }
         }
         AgentToServer::CanaryVerified {
             repo_id,
@@ -283,17 +286,20 @@ async fn handle_agent_message_impl(
             archive_name,
             error_message,
         } => {
-            handle_canary_verified(CanaryVerifiedArgs {
-                hostname,
-                agent_id,
-                state,
-                repo_id,
-                success,
-                nonce,
-                archive_name,
-                error_message,
-            })
-            .await;
+            if completions.admit(CompletionKind::Canary, agent_id, hostname) == Admission::Admitted
+            {
+                handle_canary_verified(CanaryVerifiedArgs {
+                    hostname,
+                    agent_id,
+                    state,
+                    repo_id,
+                    success,
+                    nonce,
+                    archive_name,
+                    error_message,
+                })
+                .await;
+            }
         }
         AgentToServer::BackupLog {
             repo_id,
@@ -574,10 +580,12 @@ mod tests {
         run_event::MAX_AGENT_RUN_EVENT_MESSAGE,
         *,
     };
+    mod awaited_results;
+
     use crate::{
         catch_up,
         notifications::EventType,
-        ws::{post_backup_sync, pre_auth::AUTH_FAILURES_PER_WINDOW},
+        ws::{post_backup_sync, pre_auth::AUTH_FAILURES_PER_WINDOW, registry::AwaitedResult},
     };
 
     #[tokio::test]
@@ -3767,7 +3775,10 @@ exit 0
             let mut outcomes = state.completion_bus.subscribe();
             let mut ui = state.ui_broadcast.subscribe();
 
-            state.registry.expect_check(agent.id, repo.id).await;
+            state
+                .registry
+                .expect_result(agent.id, repo.id, AwaitedResult::Check)
+                .await;
             let (_channel, deliveries) = deliver_agent_message_with_state(
                 &state,
                 &agent,
@@ -4169,7 +4180,10 @@ exit 0
         assert!(logs.contains("kind=check"), "{logs}");
         assert!(!logs.contains("segment 7 is corrupt"), "{logs}");
 
-        state.registry.expect_check(agent.id, repo.id).await;
+        state
+            .registry
+            .expect_result(agent.id, repo.id, AwaitedResult::Check)
+            .await;
         handle_agent_message(&result, &agent.hostname, agent.id, &state).await;
         handle_agent_message(&result, &agent.hostname, agent.id, &state).await;
         assert!(outcomes.try_recv().is_ok());
@@ -4194,7 +4208,10 @@ exit 0
                 .await;
         }
 
-        state.registry.expect_check(agent.id, repo.id).await;
+        state
+            .registry
+            .expect_result(agent.id, repo.id, AwaitedResult::Check)
+            .await;
         let ((), logs) = crate::test_support::formatted_logs_while(Box::pin(
             handle_session_message(&result, &agent.hostname, agent.id, &state, &mut completions),
         ))
@@ -4205,7 +4222,7 @@ exit 0
         assert!(
             state
                 .registry
-                .take_dispatched_check(agent.id, repo.id)
+                .take_awaited(agent.id, repo.id, AwaitedResult::Check)
                 .await,
             "the dropped result must not have used up the check it answers"
         );
@@ -4307,7 +4324,10 @@ exit 0
         });
         handle_agent_message(&completed, &agent.hostname, agent.id, &state).await;
 
-        state.registry.expect_check(agent.id, repo.id).await;
+        state
+            .registry
+            .expect_result(agent.id, repo.id, AwaitedResult::Check)
+            .await;
         let check = wire(&AgentToServer::CheckCompleted {
             repo_id: RepoId(repo.id),
             success: false,
@@ -4334,7 +4354,7 @@ exit 0
         );
         assert_eq!(
             stored.warnings.last().map(String::as_str),
-            Some("1 more warnings not shown")
+            Some("1 more warning not shown")
         );
         assert_eq!(
             stored.archive_name, None,
@@ -4385,6 +4405,12 @@ exit 0
             files_verified: 12,
         });
 
+        for sender in [rogue.id, agent.id] {
+            state
+                .registry
+                .expect_result(sender, repo.id, AwaitedResult::Verify)
+                .await;
+        }
         handle_agent_message(&verified, &rogue.hostname, rogue.id, &state).await;
         assert!(outcomes.try_recv().is_err());
         assert!(drain_ui(&mut ui).is_empty());
@@ -7096,7 +7122,10 @@ exit 0
         hide_table(&pool, Hidden::NotificationRules).await;
 
         expect_backup(&pool, agent.id, repo.id).await;
-        state.registry.expect_check(agent.id, repo.id).await;
+        state
+            .registry
+            .expect_result(agent.id, repo.id, AwaitedResult::Check)
+            .await;
         let ((), logs) = crate::test_support::formatted_logs_while(Box::pin(async {
             handle_agent_message(
                 &check_completed(repo.id, true),
@@ -7259,9 +7288,14 @@ exit 0
             .expect("insert agent");
         let state = build_test_state(pool.clone());
         let mut ui = state.ui_broadcast.subscribe();
+        let repo_id = repo.id;
         let deliver = |msg: String, hostname: String, agent_id: i64| {
             let state = state.clone();
             crate::test_support::formatted_logs_while(Box::pin(async move {
+                state
+                    .registry
+                    .expect_result(agent_id, repo_id, AwaitedResult::Canary)
+                    .await;
                 handle_agent_message(&msg, &hostname, agent_id, &state).await;
             }))
         };

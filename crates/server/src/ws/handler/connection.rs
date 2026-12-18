@@ -268,20 +268,14 @@ pub(super) async fn serve_agent<Si, St, E>(
     // again.
     catch_up::run_catch_ups_on_reconnect(&state, agent_id, &hostname).await;
 
-    let previous_instance = state.registry.last_instance(agent_id).await;
-    let restarted = state
-        .registry
-        .record_instance(agent_id, instance_id.as_deref())
-        .await;
-    // The same process replacing a connection the server had not seen close
-    // yet (its socket was cut by a proxy restart) is still running its
-    // backups, and its reports arrive on this connection.
-    let same_process = instance_id.is_some() && previous_instance == instance_id;
-    if replaced_connection && !same_process {
-        abandon_stale_operations_on_reconnect(&state, agent_id, &hostname).await;
-    } else if restarted {
-        abandon_backups_of_previous_instance(&state, agent_id, &hostname).await;
-    }
+    settle_previous_connection(
+        &state,
+        agent_id,
+        &hostname,
+        replaced_connection,
+        instance_id.as_deref(),
+    )
+    .await;
 
     state.ui_broadcast.send(ServerToUi::AgentConnected {
         hostname: hostname.clone(),
@@ -443,6 +437,30 @@ async fn abandon_stale_operations_on_reconnect(state: &AppState, agent_id: i64, 
                 "failed to abandon stale in-flight backups on agent reconnect"
             );
         }
+    }
+}
+
+/// Settles what the agent's previous connection left in flight, from how this
+/// connection replaces it: a different process replacing a still-open
+/// connection, or one that restarted after it closed, leaves backups that will
+/// never report back.
+async fn settle_previous_connection(
+    state: &AppState,
+    agent_id: i64,
+    hostname: &str,
+    replaced_connection: bool,
+    instance_id: Option<&str>,
+) {
+    let previous_instance = state.registry.last_instance(agent_id).await;
+    let restarted = state.registry.record_instance(agent_id, instance_id).await;
+    // The same process replacing a connection the server had not seen close
+    // yet (its socket was cut by a proxy restart) is still running its
+    // backups, and its reports arrive on this connection.
+    let same_process = instance_id.is_some() && previous_instance.as_deref() == instance_id;
+    if replaced_connection && !same_process {
+        abandon_stale_operations_on_reconnect(state, agent_id, hostname).await;
+    } else if restarted {
+        abandon_backups_of_previous_instance(state, agent_id, hostname).await;
     }
 }
 

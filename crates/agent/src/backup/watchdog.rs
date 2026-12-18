@@ -31,26 +31,21 @@ pub struct Stalled {
 
 impl std::fmt::Display for Stalled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "borg create made no progress for {} seconds and was stopped",
-            self.limit.as_secs()
-        )?;
-        match (&self.reading, &self.last_reported) {
-            (Some(reading), _) => write!(f, "; it was stuck reading {}", reading.display())?,
-            (None, Some(last)) => write!(
-                f,
-                "; the last file it reported was /{}, and it was stuck on that one or the one \
-                 after it",
+        let stuck_on = match (&self.reading, &self.last_reported) {
+            (Some(reading), _) => format!("it was stuck reading {}", reading.display()),
+            (None, Some(last)) => format!(
+                "the last file it reported was /{}, and it was stuck on that one or the one after \
+                 it",
                 last.trim_start_matches('/')
-            )?,
-            (None, None) => write!(f, "; it had not reported any file yet")?,
-        }
+            ),
+            (None, None) => "it had not reported any file yet".to_owned(),
+        };
         write!(
             f,
-            ". A FIFO, a device or a hung network mount in the backup sources blocks borg like \
-             this: exclude it, or raise the stall limit on the System page if the run was only \
-             slow"
+            "borg create made no progress for {} seconds and was stopped; {stuck_on}. A FIFO, a \
+             device or a hung network mount in the backup sources blocks borg like this: exclude \
+             it, or raise the stall limit on the System page if the run was only slow",
+            self.limit.as_secs()
         )
     }
 }
@@ -223,13 +218,15 @@ async fn children(pid: u32) -> Vec<u32> {
         return children;
     };
     while let Ok(Some(task)) = tasks.next_entry().await {
-        if let Ok(listed) = tokio::fs::read_to_string(task.path().join("children")).await {
-            children.extend(
-                listed
-                    .split_whitespace()
-                    .filter_map(|child| child.parse::<u32>().ok()),
-            );
-        }
+        // A thread that ended since the listing has no children left.
+        let listed = tokio::fs::read_to_string(task.path().join("children"))
+            .await
+            .unwrap_or_default();
+        children.extend(
+            listed
+                .split_whitespace()
+                .filter_map(|child| child.parse::<u32>().ok()),
+        );
     }
     children
 }
@@ -243,14 +240,11 @@ async fn open_files(pid: u32) -> Vec<PathBuf> {
     };
     let mut fds: Vec<(u64, PathBuf)> = Vec::new();
     while let Ok(Some(entry)) = entries.next_entry().await {
-        let Some(fd) = entry
+        let fd = entry
             .file_name()
             .to_str()
-            .and_then(|name| name.parse::<u64>().ok())
-        else {
-            continue;
-        };
-        if let Ok(target) = tokio::fs::read_link(entry.path()).await
+            .and_then(|name| name.parse::<u64>().ok());
+        if let (Some(fd), Ok(target)) = (fd, tokio::fs::read_link(entry.path()).await)
             && target.is_absolute()
         {
             fds.push((fd, target));
@@ -267,4 +261,49 @@ async fn is_special(path: &std::path::Path) -> bool {
         let file_type = meta.file_type();
         file_type.is_fifo() || file_type.is_char_device() || file_type.is_block_device()
     })
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::process::Stdio;
+
+    use super::*;
+
+    /// A process that has already exited has nothing to name.
+    #[tokio::test]
+    async fn a_process_that_is_gone_names_no_file() {
+        let mut child = tokio::process::Command::new("true")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id().unwrap();
+        child.wait().await.unwrap();
+
+        assert_eq!(open_source_file(pid).await, None);
+    }
+
+    /// A process with nothing but `/dev/null` and a pipe open holds no FIFO
+    /// or device of the backup sources.
+    #[tokio::test]
+    async fn a_process_without_a_special_file_open_names_none() {
+        let mut child = tokio::process::Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = child.id().unwrap();
+
+        assert_eq!(
+            open_files(pid).await,
+            [PathBuf::from("/dev/null"), PathBuf::from("/dev/null")],
+            "stdin and stderr; stdout is a pipe"
+        );
+        assert_eq!(open_source_file(pid).await, None);
+        child.kill().await.unwrap();
+    }
 }

@@ -317,11 +317,11 @@ impl BackupEngine {
             Some(dir) => special_files::find(&target.backup_sources, &[dir.to_path_buf()]).await,
             None => Vec::new(),
         };
-        let file = Self::write_patterns_file(
+        Self::write_patterns_file(
             &special_files::exclusions(&special_files),
             &target.include_patterns,
-        )?;
-        Ok((file, special_files))
+        )
+        .map(|file| (file, special_files))
     }
 
     /// Like [`Self::run_backup`], streaming `dumps` into the archive while

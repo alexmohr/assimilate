@@ -13,7 +13,7 @@ use super::*;
 use crate::{
     backup::{
         special_files::{self, Exclusions},
-        watchdog::{Progress, Stalled},
+        watchdog::{self, Progress, Stalled},
     },
     database::{
         PreparedDumps,
@@ -190,6 +190,7 @@ async fn a_borg_create_without_progress_is_stopped_and_names_the_fifo() {
         panic!("expected a stall, got {err:?}");
     };
     assert!(command.contains(" create "), "{command}");
+    assert_eq!(err.borg_command(), Some(command.as_str()));
     assert!(
         message.starts_with("borg create made no progress for 1 seconds and was stopped"),
         "{message}"
@@ -321,6 +322,65 @@ fn a_stall_names_what_borg_was_stuck_on() {
         nothing.contains("it had not reported any file yet"),
         "{nothing}"
     );
+}
+
+/// A snapshot left behind by a stalled run is named in the stall's message,
+/// next to what borg was stuck on.
+#[test]
+fn a_stall_keeps_the_snapshots_it_left_behind_in_its_message() {
+    let err = BackupError::Stalled {
+        message: "borg create made no progress".to_owned(),
+        command: "borg create ::a".to_owned(),
+    }
+    .with_snapshot_warnings(&["snapshot /srv/.snap was left behind".to_owned()]);
+
+    let BackupError::Stalled { message, command } = &err else {
+        panic!("expected a stall, got {err:?}");
+    };
+    assert_eq!(
+        message,
+        "borg create made no progress; snapshot /srv/.snap was left behind"
+    );
+    assert_eq!(command, "borg create ::a");
+}
+
+/// Without a process to look into, a stall names only what borg reported.
+#[tokio::test]
+async fn a_stall_without_a_process_names_no_open_file() {
+    let (lines_tx, mut lines) = tokio::sync::mpsc::channel(4);
+    lines_tx
+        .send(r#"{"type": "archive_progress", "path": "srv/a", "original_size": 1}"#.to_owned())
+        .await
+        .unwrap();
+
+    let stalled = watchdog::watch(&mut lines, None, Duration::from_millis(50), None).await;
+
+    assert_eq!(
+        stalled,
+        Stalled {
+            limit: Duration::from_millis(50),
+            reading: None,
+            last_reported: Some("srv/a".to_owned()),
+        }
+    );
+}
+
+/// A limit too far ahead for the clock leaves borg unwatched: its lines are
+/// still passed on, and it is never stopped.
+#[tokio::test]
+async fn a_limit_past_the_clocks_range_never_stops_borg() {
+    let (lines_tx, mut lines) = tokio::sync::mpsc::channel(4);
+    let (log_tx, mut log) = tokio::sync::mpsc::channel(4);
+    lines_tx.send("borg is working".to_owned()).await.unwrap();
+
+    let watched = tokio::time::timeout(
+        Duration::from_millis(200),
+        watchdog::watch(&mut lines, Some(&log_tx), Duration::MAX, None),
+    )
+    .await;
+
+    assert!(watched.is_err(), "the watchdog stopped borg: {watched:?}");
+    assert_eq!(log.try_recv().unwrap(), "borg is working");
 }
 
 #[tokio::test]

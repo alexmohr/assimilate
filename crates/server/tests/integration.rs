@@ -18244,6 +18244,40 @@ esac
         assert!(FakeRepo::ran(&calls, "compact"), "{calls:?}");
     }
 
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn maintenance_reports_a_prune_borg_could_not_be_started_for_and_still_compacts() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-prune-spawn", &["a-1"]).await;
+        // The hostname goes only into prune's archive glob, and Linux refuses
+        // to start a program with an argument longer than 128 KiB.
+        let hostname = "h".repeat(140_000);
+        sqlx::query("UPDATE agents SET hostname = $1 WHERE hostname = 'ao-prune-spawn-host'")
+            .bind(&hostname)
+            .execute(&pool)
+            .await
+            .unwrap();
+        add_schedule(&pool, repo_id, &hostname).await;
+        let borg = FakeRepo::new(&["a-1"]).await;
+        let (_app, state) = build_test_app_with_state(pool.clone());
+
+        run_maintenance(&state, repo_id).await;
+
+        let (outcome, _removed, freed, detail) = latest_run(&pool, repo_id).await;
+        assert_eq!(outcome, "failed", "{detail:?}");
+        assert!(freed > 0, "compact still ran: {detail:?}");
+        let detail = detail.unwrap();
+        assert!(detail.starts_with(&hostname), "{detail:.200}");
+        assert!(detail.contains("failed to run borg"), "{detail:.200}");
+        let calls = borg.calls().await;
+        assert!(!FakeRepo::ran(&calls, "prune"), "{calls:?}");
+        assert!(FakeRepo::ran(&calls, "compact"), "{calls:?}");
+        assert_eq!(borg.archives().await, vec!["a-1"]);
+    }
+
     async fn borg_id(pool: &PgPool, repo_id: i64, name: &str) -> Option<String> {
         sqlx::query_scalar("SELECT borg_id FROM archives WHERE repo_id = $1 AND name = $2")
             .bind(repo_id)

@@ -784,7 +784,13 @@ impl Writes<'_> {
         if let Some(stopped) = self.verify().await? {
             return Ok(Some(stopped));
         }
-        let output = self.repo.run(args).await?;
+        let output = match self.repo.run(args).await {
+            Ok(output) => output,
+            Err(e) => {
+                self.problems.push(format!("{hostname}: {e}"));
+                return Ok(None);
+            }
+        };
         // A prune that failed part way may still have removed archives.
         let pruned = listing::Pruned::parse(&String::from_utf8_lossy(&output.stderr));
         self.explained.extend(self.expected.named_by(&pruned));

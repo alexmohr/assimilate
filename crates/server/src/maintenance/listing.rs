@@ -308,6 +308,18 @@ mod tests {
     }
 
     #[test]
+    fn a_name_still_listed_without_an_id_on_one_side_is_not_missing() {
+        // `x` had no id when expected; `y` is listed without one now.
+        let expected = listing(&[("x", None), ("y", Some(ID_A))]);
+        let now = listing(&[("x", Some(ID_B)), ("y", None)]);
+        assert_eq!(now.missing_from(&expected), Vec::<String>::new());
+        assert_eq!(
+            unexplained(&expected, &now, &HashSet::<String>::new()),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
     fn only_the_archives_prune_says_it_pruned_count() {
         let log = format!(
             "Keeping archive (rule: daily #1):        h-2      Mon, 2026-12-14 00:00:00 \

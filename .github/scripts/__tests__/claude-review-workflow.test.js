@@ -9,6 +9,7 @@ const {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -220,27 +221,26 @@ test("a successful fetch still puts the diff where the prompt looks", () => {
   });
 });
 
-test("the prompt's fallback command is one the allowlist actually permits", () => {
-  // The fallback runs only when the materialize step failed - i.e. on exactly
-  // the flaky, large-diff runs most likely to need it, and least likely to be
-  // noticed failing, since the action reports `is_error: false` either way.
-  // It is also a pipe, the shape that caused the original incidents: allowed
-  // only where BOTH sides are listed. Nothing else checks that, so trimming
-  // `head` from the allowlist later would silently restore the no-verdict bug
-  // this whole file exists to prevent.
-  const prompt = WORKFLOW.slice(WORKFLOW.indexOf("- name: Run Claude review"));
-  const fallback = prompt.match(/gh pr diff [^\n`]*\| (\w+) -\d+/);
-  assert.ok(fallback, "the prompt no longer names a fallback command");
+test("the reviewer's step adds no GitHub token and the allowlist grants no gh", () => {
+  // The reviewer used to fall back to `gh pr diff | head` and read the
+  // title and description with `gh pr view`, so its step carried a GH_TOKEN.
+  // Everything it read that way is now written to disk by the materialize
+  // step, so neither the token nor any `gh` command is needed. (The action
+  // still exports its own github_token to Claude's environment - see the
+  // workflow's note - which is why no `gh` may come back in either.)
+  const review = WORKFLOW.slice(
+    WORKFLOW.indexOf("- name: Run Claude review"),
+    WORKFLOW.indexOf("          claude_code_oauth_token:"),
+  );
+  assert.match(review, /^ +env:$/m, "the extract is not the review step's env");
+  assert.doesNotMatch(review, /^ +GH_TOKEN:/m, "the review step sets GH_TOKEN");
+  assert.doesNotMatch(review, /^ +GITHUB_TOKEN:/m, "the review step sets GITHUB_TOKEN");
 
-  const granted = allowedTools();
-  assert.ok(
-    granted.includes("Bash(gh pr diff:*)"),
-    "the fallback's left-hand side must be allowlisted",
-  );
-  assert.ok(
-    granted.includes(`Bash(${fallback[1]}:*)`),
-    `the fallback pipes into \`${fallback[1]}\`, which is not in the allowlist`,
-  );
+  for (const entry of allowedTools()) {
+    assert.doesNotMatch(entry, /^Bash\(gh\b/, `${entry} grants a gh command`);
+  }
+  const prompt = WORKFLOW.slice(WORKFLOW.indexOf("          prompt: |"));
+  assert.doesNotMatch(prompt, /`gh pr (diff|view)\b/, "the prompt still sends the reviewer to gh");
 });
 
 /**
@@ -466,4 +466,119 @@ test("the reviewer's read tools are kept away from the job's credentials", () =>
   for (const entry of ["Read(//proc/**)", "Read(//sys/**)", "Read(/${{ runner.temp }}/**)"]) {
     assert.ok(denied.includes(entry), `${entry} is not denied`);
   }
+});
+
+/**
+ * Runs the materialize step with a `gh` stub that answers each call the way
+ * the real one would - the diff, the title, the description or the file
+ * list, picked by its arguments - from fixture files, so the fixtures can
+ * hold any byte without being quoted into the stub.
+ */
+function withMetadataStep(fixtures, assertions) {
+  const fixtureDir = mkdtempSync(join(tmpdir(), "review-meta-fixture-"));
+  try {
+    const path = (name) => join(fixtureDir, name);
+    for (const [name, content] of Object.entries(fixtures)) {
+      writeFileSync(path(name), content);
+    }
+    // A fixture that is not given makes that call fail, as `gh` does.
+    const answer = (name) => (name in fixtures ? `cat '${path(name)}'` : "exit 1");
+    const stub = [
+      "#!/bin/sh",
+      'case "$*" in',
+      `  *"--json title"*) ${answer("title")} ;;`,
+      `  *"--json body"*) ${answer("body")} ;;`,
+      `  *--name-only*) ${answer("files")} ;;`,
+      `  *) ${answer("diff")} ;;`,
+      "esac",
+      "",
+    ].join("\n");
+    withDiffStep(stub, (dir) => assertions(dir, fixtureDir));
+  } finally {
+    rmSync(fixtureDir, { recursive: true, force: true });
+  }
+}
+
+const META_FILES = ["title.txt", "body.md", "files.txt"];
+
+test("the PR's title, description and file list are written where the prompt reads them", () => {
+  const prompt = step("Run Claude review");
+  const script = stepScript("Materialize the PR diff for the reviewer");
+  for (const file of META_FILES) {
+    assert.ok(script.includes(`write_meta ${file} gh `), `the step does not write ${file}`);
+    assert.ok(prompt.includes(`\`review-meta/${file}\``), `the prompt does not name review-meta/${file}`);
+  }
+
+  withMetadataStep(
+    {
+      diff: "diff --git a/x b/x\n",
+      title: "Fix the thing\n",
+      body: "Fixes #1.\n\nMore words.\n",
+      files: "crates/a.rs\nfrontend/b.ts\n",
+    },
+    (dir) => {
+      const read = (file) => readFileSync(join(dir, "review-meta", file), "utf-8");
+      assert.equal(read("title.txt"), "Fix the thing\n");
+      assert.equal(read("body.md"), "Fixes #1.\n\nMore words.\n");
+      assert.equal(read("files.txt"), "crates/a.rs\nfrontend/b.ts\n");
+      for (const file of META_FILES) {
+        assert.equal(existsSync(join(dir, "review-meta", `${file}.part`)), false, `${file}.part survived`);
+      }
+    },
+  );
+});
+
+test("an untrusted title and description land in their files verbatim and are never run", () => {
+  // The title and description are the PR author's text. Every shell
+  // construct that would run something if it were expanded - command
+  // substitution, backticks, `;`, `&&`, a pipe, a redirect, a variable -
+  // must come out of the step as the same bytes, with nothing executed.
+  const hostile = (tag) =>
+    [
+      `$(touch pwned-${tag}-subst)`,
+      `\`touch pwned-${tag}-tick\``,
+      `; touch pwned-${tag}-semi`,
+      `&& touch pwned-${tag}-and | tee pwned-${tag}-pipe > pwned-${tag}-redirect`,
+      `"$HOME" '$PR_NUMBER' \${GITHUB_REPOSITORY} \\ ' " \t end`,
+      "",
+    ].join("\n");
+  const title = hostile("title");
+  const body = hostile("body");
+
+  withMetadataStep(
+    { diff: "diff --git a/x b/x\n", title, body, files: "x\n" },
+    (dir, fixtureDir) => {
+      assert.equal(readFileSync(join(dir, "review-meta", "title.txt"), "utf-8"), title);
+      assert.equal(readFileSync(join(dir, "review-meta", "body.md"), "utf-8"), body);
+      for (const where of [dir, join(dir, "review-meta"), fixtureDir]) {
+        const ran = readdirSync(where).filter((name) => name.startsWith("pwned-"));
+        assert.deepEqual(ran, [], `the step ran part of the PR's text in ${where}`);
+      }
+    },
+  );
+
+  // And the text never reaches the prompt or a shell by expression: the
+  // workflow only ever names the files.
+  assert.doesNotMatch(WORKFLOW, /github\.event\.pull_request\.(title|body)/);
+});
+
+test("a failed metadata fetch leaves no partial file and never costs the diff", () => {
+  withMetadataStep({ diff: "diff --git a/x b/x\n", files: "x\n" }, (dir) => {
+    assert.match(readFileSync(join(dir, "review-input", "pr.diff"), "utf-8"), /^diff --git/);
+    assert.equal(readFileSync(join(dir, "review-meta", "files.txt"), "utf-8"), "x\n");
+    for (const file of ["title.txt", "body.md"]) {
+      assert.equal(existsSync(join(dir, "review-meta", file)), false, `${file} written from a failed gh`);
+      assert.equal(existsSync(join(dir, "review-meta", `${file}.part`)), false, `${file}.part survived`);
+    }
+  });
+});
+
+test("without the diff the reviewer is told to give no verdict", () => {
+  // No `gh` fallback is left, so a missing diff must end the review rather
+  // than send the reviewer looking for another way in; the failed-signal
+  // step then reports the missing review on the PR.
+  const prompt = step("Run Claude review");
+  const missing = prompt.slice(prompt.indexOf("If `review-input/pr.diff` is missing"));
+  assert.match(missing.slice(0, 400), /do not run `review-verdict\.js`/);
+  assert.match(missing.slice(0, 400), /could not read the diff/);
 });

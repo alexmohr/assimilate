@@ -5692,14 +5692,14 @@ exit 0
         let (mut sink, sent) = recording_sink();
         send_reconnect_catchup(&state, &mut sink, &agent.hostname, agent.id, None).await;
 
-        let handed_over: Vec<Option<String>> = sent_messages(&sent)
-            .into_iter()
-            .filter_map(|m| match m {
-                ServerToAgent::RunBackupNow { run_id, .. } => Some(run_id),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(handed_over, vec![Some("run-manual".to_owned())]);
+        let messages = sent_messages(&sent);
+        assert!(
+            matches!(
+                messages.as_slice(),
+                [ServerToAgent::RunBackupNow { run_id: Some(run_id), .. }] if run_id == "run-manual"
+            ),
+            "only the manual run may be handed over: {messages:?}"
+        );
     }
 
     /// Catching up an agent that cannot be written to, or whose config cannot

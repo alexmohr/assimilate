@@ -705,6 +705,93 @@ mod tests {
         );
     }
 
+    /// A writer that refuses every write, like a closed terminal.
+    struct Closed;
+
+    impl std::io::Write for Closed {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_store_that_cannot_be_read_or_written_says_why() {
+        let host = host().await;
+        let rules = approve_rules(&host);
+        rules.check(REPO, &archives()).await.unwrap_err();
+        let id = approval_id(REPO, &archives());
+
+        let mut out = Closed;
+        let shown = approve_command(
+            &host.approvals,
+            Some(&id),
+            true,
+            true,
+            &mut "".as_bytes(),
+            &mut out,
+        )
+        .await;
+        assert!(matches!(shown, Err(ApproveError::Output(_))), "{shown:?}");
+
+        // The approvals folder is a file: nothing can be approved, and the
+        // command says so rather than claiming it approved the deletion.
+        let blocked = tempfile::NamedTempFile::new().unwrap();
+        let unwritable = Approvals::in_dirs(
+            blocked.path().to_owned(),
+            host.approvals.pending.clone(),
+            TrustedOwner::current(),
+        );
+        let mut text = Vec::new();
+        let approved = approve_command(
+            &unwritable,
+            Some(&id),
+            true,
+            true,
+            &mut "".as_bytes(),
+            &mut text,
+        )
+        .await;
+        assert!(
+            matches!(approved, Err(ApproveError::Write { .. })),
+            "{approved:?}"
+        );
+
+        // A pending request that is a folder or not JSON cannot be read.
+        let folder = "0123456789ab";
+        tokio::fs::create_dir(host.approvals.pending.join(folder))
+            .await
+            .unwrap();
+        assert!(matches!(
+            host.approvals.request(folder).await,
+            Err(ApproveError::Read { .. })
+        ));
+        let garbled = "ba9876543210";
+        tokio::fs::write(host.approvals.pending.join(garbled), b"not json")
+            .await
+            .unwrap();
+        assert!(matches!(
+            host.approvals.request(garbled).await,
+            Err(ApproveError::Parse { .. })
+        ));
+
+        // Where the request cannot be recorded, the deletion still waits.
+        let nowhere = Approvals::in_dirs(
+            host.approvals.approved.clone(),
+            blocked.path().join("approvals"),
+            TrustedOwner::current(),
+        );
+        assert!(matches!(
+            DeletionRules::Approve(nowhere)
+                .check(REPO, &archives())
+                .await,
+            Err(DeletionRefusal::NeedsApproval { .. })
+        ));
+    }
+
     #[tokio::test]
     async fn deletions_off_or_allowed_need_no_approval() {
         assert!(matches!(

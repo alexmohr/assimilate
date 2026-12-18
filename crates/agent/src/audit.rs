@@ -219,6 +219,103 @@ mod tests {
     }
 
     #[test]
+    fn each_command_reads_as_what_it_asks() {
+        let r = || "r".to_owned();
+        let cases = [
+            (
+                ServerToAgent::RunCheckNow {
+                    repo_id: RepoId(3),
+                    request_id: None,
+                },
+                "check repository RepoId(3)",
+            ),
+            (
+                ServerToAgent::RunVerifyNow {
+                    repo_id: RepoId(3),
+                    request_id: None,
+                },
+                "verify repository RepoId(3)",
+            ),
+            (
+                ServerToAgent::SearchArchive {
+                    request_id: r(),
+                    repo_id: RepoId(3),
+                    archive_name: None,
+                    pattern: "*.conf".to_owned(),
+                    max_archives: None,
+                },
+                "search archives of repository RepoId(3)",
+            ),
+            (
+                ServerToAgent::DryRun {
+                    request_id: r(),
+                    repo_id: RepoId(3),
+                    schedule_id: 7,
+                },
+                "dry-run schedule 7 of repository RepoId(3)",
+            ),
+            (
+                ServerToAgent::ExportArchive {
+                    request_id: r(),
+                    repo_id: RepoId(3),
+                    archive_name: "web-1".to_owned(),
+                },
+                "export archive \"web-1\" of repository RepoId(3)",
+            ),
+            (
+                ServerToAgent::KeyExport {
+                    request_id: r(),
+                    repo_id: RepoId(3),
+                },
+                "export the key of repository RepoId(3)",
+            ),
+            (
+                ServerToAgent::CancelBackup { repo_id: RepoId(3) },
+                "cancel the backup into repository RepoId(3)",
+            ),
+            (
+                ServerToAgent::ScanVms { request_id: None },
+                "list virtual machines",
+            ),
+            (
+                ServerToAgent::StageVm {
+                    request_id: None,
+                    domain: "web".to_owned(),
+                },
+                "stage virtual machine \"web\"",
+            ),
+            (
+                ServerToAgent::ReadLiveFile {
+                    request_id: r(),
+                    path: "/etc/hosts".to_owned(),
+                },
+                "read the live file \"/etc/hosts\"",
+            ),
+            (ServerToAgent::CheckBorg, "look for borg"),
+            (
+                ServerToAgent::ShuttingDown,
+                "note that the server is shutting down",
+            ),
+            (
+                ServerToAgent::UpdateAgent {
+                    request_id: r(),
+                    version: "1.2.3".to_owned(),
+                },
+                "update the agent to \"1.2.3\"",
+            ),
+            (
+                ServerToAgent::EnrollRefused {
+                    reason: "unknown host".to_owned(),
+                },
+                "note a refused enrollment",
+            ),
+        ];
+        for (msg, expected) in &cases {
+            assert_eq!(describe(msg).as_deref(), Some(*expected));
+        }
+    }
+
+    #[test]
     fn a_deletion_names_what_it_deletes() {
         let line = describe(&ServerToAgent::DeleteArchives {
             request_id: "r".to_owned(),

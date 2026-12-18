@@ -12,6 +12,7 @@ import {
   HOOKS_DIR,
   hookCommandWarnings,
   hookRestrictions,
+  sourceWarnings,
   type HostHookTarget,
 } from '../utils/hostPolicy'
 import type { HookCommand } from '../types/generated'
@@ -53,6 +54,9 @@ function listHosts(hosts: readonly string[]): string {
   return hosts.join(', ')
 }
 
+/** Paths a host that backs up only some folders refuses. */
+const pathWarnings = computed(() => sourceWarnings(paths.value.split('\n'), props.hookTargets))
+
 const preWarnings = computed(() =>
   hookCommandWarnings(
     preCommands.value.map((c) => c.command),
@@ -85,6 +89,14 @@ const postWarnings = computed(() =>
           spellcheck="false"
         />
       </slot>
+      <p
+        v-for="warning in pathWarnings"
+        :key="warning"
+        class="field-hint state-warning"
+        data-testid="source-outside-policy"
+      >
+        {{ warning }}
+      </p>
     </div>
 
     <div class="file-sources-field">

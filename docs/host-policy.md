@@ -5,7 +5,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 # Host Policy
 
-A host policy limits what the server can make an agent do on its host: whether it runs hook commands, where it restores files to, whether it dumps databases or snapshots virtual machines, and whether the server may update it. The policy lives in a file on the host that only root can write, so whoever controls the server, its database or an admin account cannot change it. Use it on any host that must not become root-accessible through the backup server, such as an internet-facing machine connected through a [reverse tunnel](ssh-tunnels.md).
+A host policy limits what the server can make an agent do on its host: whether it runs hook commands, where it restores files to, whether it dumps databases or snapshots virtual machines, where its backups may go and what they may read, whether archives are deleted without an admin's approval, and whether the server may update it. The policy lives in a file on the host that only root can write, so whoever controls the server, its database or an admin account cannot change it. Use it on any host that must not become root-accessible through the backup server, such as an internet-facing machine connected through a [reverse tunnel](ssh-tunnels.md).
 
 Settings the server sends, such as a schedule's commands, are no defence against the server itself. Every control on this page is anchored on the host: the policy file, the release key that signs agent builds, or the kernel.
 
@@ -23,6 +23,15 @@ restore = "staging"
 database_dumps = false
 vms = false
 ssh_deploy = false
+sources = ["/etc", "/srv", "/var/mail"]
+destructive = "approve"
+
+[[destinations]]
+host = "backup.example.com"
+port = 22
+user = "borg"
+path = "/srv/borg"
+host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 ```
 
 | Key | Values | Default | What it controls |
@@ -33,12 +42,16 @@ ssh_deploy = false
 | `database_dumps` | `true`, `false` | `true` | Whether the agent dumps and restores [databases](database-dumps.md). |
 | `vms` | `true`, `false` | `true` | Whether the agent snapshots and builds [virtual machines](vm-snapshots.md). |
 | `ssh_deploy` | `true`, `false` | `true` | Whether the server may deploy the agent over SSH. |
+| `destinations` | A list of repository hosts | Any host | Where backups may go. See [Where backups go](#where-backups-go). An empty list allows none. |
+| `sources` | A list of absolute folders | Any folder | Which folders a schedule may back up. A schedule with a backup path outside all of them is refused. An empty list allows none. |
+| `destructive` | `allow`, `approve`, `off` | `allow` | Whether the agent deletes archives when the server asks. See [Approving deletions on the host](#approving-deletions-on-the-host). |
 
 The agent refuses to start when the file is unsafe or wrong, rather than run without the limits it asks for:
 
 - The file and `/etc/assimilate` must be owned by root and writable by no one else.
 - The file must not be a symbolic link.
 - An unknown key or value is an error, so a typo never leaves a feature on.
+- A destination whose host is not a host name or address, whose `path` contains `..`, or whose `host_key` is not one public key line is an error, as is a source that is not an absolute folder.
 
 Create the file as root, then restart the agent:
 
@@ -55,9 +68,10 @@ Windows agents have no policy file; the defaults apply.
 
 ### What the server shows
 
-The agent reports its policy each time it connects. The **Host policy** block in the agent's **Settings > Identity** section shows it, and the rest of the UI greys out what the host refuses instead of failing when it runs:
+The agent reports its policy each time it connects. The agent's **Settings > Host policy** section shows it, and the rest of the UI greys out what the host refuses instead of failing when it runs:
 
 - The schedule editor lists the host's scripts when `hooks = "local"` and warns that commands make backups fail when `hooks = "off"`.
+- The schedule editor and the host's **Sources > Files** warn about a backup path outside the host's `sources`.
 - The restore dialog offers only the staging folder when `restore = "staging"`, and no restore to the host when `restore = "off"`.
 - **Upgrade all** shows a host with `updates = "off"` as **Locked by host**.
 - **Deploy agent** is refused for a host with `ssh_deploy = false`.
@@ -81,6 +95,51 @@ With `hooks = "off"`, a backup that has any command fails the same way, before a
 With `restore = "staging"`, the agent restores files only into `/var/lib/assimilate/restore` or a folder inside it, and refuses a restore to the files' original paths. An admin on the host moves the files into place. The agent creates the staging folder, readable by its own user only, and checks the real path of the target, so a symbolic link cannot lead a restore out of it.
 
 With `restore = "off"`, the agent refuses every file restore. [Database restores](database-dumps.md) follow `database_dumps`.
+
+## Where backups go
+
+A server that can choose where backups go can send a host's files anywhere, `/etc/shadow` included. With `destinations`, the host lists the repository hosts it backs up to, and the agent refuses every other one.
+
+Each `[[destinations]]` entry names a `host`, and optionally a `port`, a `user` and a `path`. A repository matches an entry when its host is the entry's host, compared without regard to case, and every other field the entry sets matches too. A `path` matches the folder itself and everything inside it, compared by whole folders: `/srv/borg` allows `/srv/borg/web` but not `/srv/borg-other`.
+
+When a new configuration arrives from the server, the agent takes out every repository at a destination its host does not list, and every schedule with a backup path outside `sources`. Nothing the agent runs later reaches them. A backup, check, dry run, restore or deletion that names one fails, and its run says which rule refused it. Creating a repository at an unlisted destination fails the same way.
+
+`host_key` pins the SSH host key of a destination. The agent then trusts that key for the repository host and ignores the one the server sends, so a server that changes the repository's host key cannot point a backup at a machine pretending to be the repository host. Copy the key from the repository host's `/etc/ssh/ssh_host_ed25519_key.pub`, or from `ssh-keyscan`, and check it there.
+
+The rest of how the agent reaches a repository is fixed on the host already. The agent builds the SSH command borg runs from fixed options, and the server can choose a remote borg only from the fixed list of [providers](repositories.md) that need one. The server cannot send a command line, an SSH option or a borg environment variable.
+
+## Approving deletions on the host
+
+Whoever controls the server can delete a host's archives. With `destructive = "approve"`, the agent deletes archives only once an admin on the host has approved that exact deletion. With `destructive = "off"`, it never deletes them when the server asks.
+
+1. The server asks the agent to delete archives. The agent refuses, records the request, and its answer names the command to approve it, such as `sudo assimilate-agent approve 3f9a2c17be04`.
+2. On the host, list the deletions waiting for approval:
+
+    ```bash
+    sudo assimilate-agent approve
+    ```
+
+3. Approve one as root. The command shows the repository and every archive, and asks before it approves:
+
+    ```bash
+    sudo assimilate-agent approve 3f9a2c17be04
+    ```
+
+4. Within an hour, ask for the same deletion from the server again. It goes ahead.
+
+The id is worked out from the repository and the archives, so an approval lets through only the deletion it names. The approval is a file in `/etc/assimilate/approvals.d`, owned by root and writable by no one else; the agent ignores an approval that anyone else can write. Requests wait in `/var/lib/assimilate/approvals`.
+
+This covers archives the server asks the agent to delete. Pruning by a schedule's retention rules still runs with each backup. To keep a host from deleting backups at all, also make the repository [append-only](append-only.md), which its host enforces.
+
+## The host's audit log
+
+The agent logs every command it gets from the server before it runs it, under the log target `assimilate::audit`. The line names the command and what it acts on: the repositories, schedules, archives and paths. It never includes a passphrase, a key, a token or a hook command's text.
+
+On a systemd host the lines go to the journal, where the server cannot reach them:
+
+```bash
+journalctl -u assimilate-agent | grep assimilate::audit
+```
 
 ## Signed agent updates
 
@@ -177,7 +236,9 @@ vms = false
 
 Hook commands and `hooks.d` scripts run as the agent's user too, so a hook that needs root fails in non-root mode.
 
-The **Host policy** block shows which user the agent runs as.
+Deletions waiting for approval are kept in `/var/lib/assimilate/approvals`, which `ReadWritePaths` already covers. `assimilate-agent approve` runs as root, outside the agent's sandbox.
+
+The **Host policy** section shows which user the agent runs as.
 
 ## Related pages
 

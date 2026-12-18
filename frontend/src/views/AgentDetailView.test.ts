@@ -1572,7 +1572,8 @@ describe('AgentDetailView - tab structure and settings', () => {
     await flushPromises()
     await goTo(wrapper, { tab: 'settings' })
 
-    expect(sectionTitles(wrapper)).toEqual(['Identity'])
+    // The host policy is for everyone: what a host refuses explains failures anyone can see.
+    expect(sectionTitles(wrapper)).toEqual(['Identity', 'Host policy'])
     // Sources now holds the host's files and Used by, which are for everyone,
     // so the tab stays; only its VM and database sections are admin-only.
     expect(tabLabels(wrapper)).toEqual([

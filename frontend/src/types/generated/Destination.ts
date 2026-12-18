@@ -23,7 +23,7 @@ export type Destination = {
    */
   path: string | null;
   /**
-   * The host's SSH public key (`ssh-ed25519 AAAA…`). When set, the agent
+   * The host's SSH public key (`ssh-ed25519 AAAA...`). When set, the agent
    * trusts this key for the host and ignores the one the server sends.
    */
   host_key: string | null;

@@ -41,8 +41,9 @@ struct FakeRelay {
     url: String,
     /// What the relay does with the next connection.
     state: Arc<Mutex<Relay>>,
-    /// What it does from the next answered login on, if anything changes.
-    after_answer: Arc<Mutex<Option<Relay>>>,
+    /// What it does once it has answered so many more logins, if anything
+    /// changes.
+    after_answer: Arc<Mutex<Option<(u32, Relay)>>>,
 }
 
 impl FakeRelay {
@@ -75,7 +76,13 @@ impl FakeRelay {
 
     /// Switches the relay to `state` once it has answered one more login.
     fn after_next_answer(&self, state: Relay) {
-        *self.after_answer.lock().unwrap() = Some(state);
+        self.after_answers(1, state);
+    }
+
+    /// Switches the relay to `state` once it has answered `answers` more
+    /// logins.
+    fn after_answers(&self, answers: u32, state: Relay) {
+        *self.after_answer.lock().unwrap() = Some((answers, state));
     }
 }
 
@@ -86,7 +93,7 @@ async fn serve(
     tcp: tokio::net::TcpStream,
     behaviour: Relay,
     state: Arc<Mutex<Relay>>,
-    after_answer: Arc<Mutex<Option<Relay>>>,
+    after_answer: Arc<Mutex<Option<(u32, Relay)>>>,
 ) {
     let (mut sink, mut stream) = crate::ws::tests::accept_encrypted_on(tcp).await;
     let _token = stream.next().await;
@@ -96,8 +103,16 @@ async fn serve(
     if behaviour == Relay::DropsMidRequest {
         return;
     }
-    if let Some(next) = after_answer.lock().unwrap().take() {
-        *state.lock().unwrap() = next;
+    {
+        let mut after_answer = after_answer.lock().unwrap();
+        match *after_answer {
+            Some((1, next)) => {
+                *state.lock().unwrap() = next;
+                *after_answer = None;
+            }
+            Some((answers, next)) => *after_answer = Some((answers.saturating_sub(1), next)),
+            None => {}
+        }
     }
     let _ = sink.send(Message::Binary(NO_KEYS.to_vec().into())).await;
     // Until ssh hangs up.
@@ -348,6 +363,82 @@ async fn maintenance_the_relay_keeps_failing_leaves_a_written_archive_a_warning(
     assert_eq!(result.warnings, vec![message]);
     // Compacting would only lose the relay again.
     assert_eq!(h.calls_of("compact"), Vec::<String>::new());
+}
+
+/// Without compaction to skip, the warning names only the prune that was
+/// not done.
+#[tokio::test]
+async fn a_prune_the_relay_keeps_failing_without_compaction_names_only_the_prune() {
+    let mut h = harness(Relay::Up, &[]).await;
+    h.target.pruning = Pruning::Agent { compact: false };
+    h.relay.after_next_answer(Relay::Refuses);
+    h.link.report(LinkState::Down);
+
+    let result = h.engine.run_backup(&h.target, None, None).await.unwrap();
+
+    assert_eq!(result.status, BackupStatus::Warning, "{result:?}");
+    let message = result.error_message.clone().unwrap();
+    assert!(
+        message.contains("old archives were not pruned; the next run"),
+        "{message}"
+    );
+    assert!(!message.contains("compacted"), "{message}");
+}
+
+/// The relay going away once prune is done leaves only compaction undone:
+/// the run warns that the repository was not compacted.
+#[tokio::test]
+async fn a_compact_the_relay_keeps_failing_leaves_a_written_archive_a_warning() {
+    let h = harness(Relay::Up, &[]).await;
+    // create, then prune, log in; compact finds the server gone.
+    h.relay.after_answers(2, Relay::Refuses);
+    let link = Arc::clone(&h.link);
+    let state = Arc::clone(&h.relay.state);
+    tokio::spawn(async move {
+        while *state.lock().unwrap() != Relay::Refuses {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        link.report(LinkState::Down);
+    });
+
+    let result = h.engine.run_backup(&h.target, None, None).await.unwrap();
+
+    assert_eq!(result.status, BackupStatus::Warning, "{result:?}");
+    let message = result.error_message.clone().unwrap();
+    assert!(message.contains("borg compact"), "{message}");
+    assert!(
+        message.contains("the repository was not compacted;"),
+        "{message}"
+    );
+    assert!(!message.contains("not pruned"), "{message}");
+    assert_eq!(h.calls_of("prune").len(), 1, "{:?}", h.calls());
+    assert_eq!(h.calls_of("compact").len(), 1, "{:?}", h.calls());
+}
+
+/// A compact that fails while the relay is fine fails the run with borg's
+/// own message, as it did before relay losses were told apart.
+#[tokio::test]
+async fn a_compact_failure_without_a_relay_loss_fails_the_run() {
+    let h = harness(
+        Relay::Up,
+        &[
+            ("MOCK_BORG_EXIT_SUBCOMMAND", "compact"),
+            ("MOCK_BORG_EXIT_CODE", "2"),
+        ],
+    )
+    .await;
+
+    let error = h
+        .engine
+        .run_backup(&h.target, None, None)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(&error, BackupError::BorgFailed(message) if message.contains("borg compact")),
+        "{error:?}"
+    );
+    assert_eq!(h.calls_of("compact").len(), 1, "{:?}", h.calls());
 }
 
 /// The canary check of a written archive is no different: a check the relay

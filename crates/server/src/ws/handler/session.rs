@@ -405,10 +405,10 @@ mod tests {
 
         assert_eq!(end, SessionEnd::Shutdown);
         let taken = taken.lock().unwrap();
-        let [Message::Close(Some(frame))] = taken.as_slice() else {
-            panic!("expected one close frame, got {taken:?}");
-        };
-        assert_eq!(frame.code, 1012);
+        assert!(
+            matches!(taken.as_slice(), [Message::Close(Some(frame))] if frame.code == 1012),
+            "expected one close frame for a restart, got {taken:?}"
+        );
     }
 
     /// A session nobody can send to any more has nothing left to do.

@@ -1246,6 +1246,51 @@ pub(crate) mod tests {
         )));
     }
 
+    /// A plain close says nothing about a restart: the connection ends
+    /// without an error, and the agent reconnects on its usual backoff.
+    #[tokio::test]
+    async fn a_plain_close_ends_the_connection_without_an_error() {
+        let Client {
+            listener,
+            args,
+            exec_cmd_tx,
+            exec_cmd_rx: _exec_cmd_rx,
+            outbound_tx: _outbound_tx,
+            mut outbound_rx,
+            capability,
+        } = client().await;
+
+        let server = async {
+            let (mut sink, mut stream) = accept_encrypted(&listener).await;
+            let _hello = stream.next().await.unwrap().unwrap();
+            sink.send(Message::Close(Some(tungstenite::protocol::CloseFrame {
+                code: CloseCode::Normal,
+                reason: "bye".into(),
+            })))
+            .await
+            .unwrap();
+            // Held until the agent has read the close.
+            (sink, stream)
+        };
+
+        let (link, _) = crate::link::channel();
+        let client = connect_and_run(
+            &args,
+            &exec_cmd_tx,
+            &mut outbound_rx,
+            &capability,
+            "instance",
+            &link,
+        );
+        let (result, _server) = Box::pin(tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(client, server)
+        }))
+        .await
+        .expect("the agent reads the close");
+
+        assert!(result.is_ok(), "{result:?}");
+    }
+
     /// Work waiting for the server sees the connection go down with the
     /// socket, and come up again once the agent has said Hello.
     #[tokio::test]

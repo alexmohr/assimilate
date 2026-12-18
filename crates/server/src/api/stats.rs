@@ -2094,6 +2094,29 @@ mod tests {
         assert!(finding.is_none());
     }
 
+    /// A target whose latest run has started and not finished is listed as a
+    /// running operation that links to its report; a finished one is not.
+    #[test]
+    fn dashboard_running_operations_lists_only_started_runs() {
+        let finished = base_target_row();
+        let mut running = base_target_row();
+        running.latest_report_id = Some(43);
+        running.latest_started = Some(true);
+        running.latest_started_at = Some(Timestamp::now());
+
+        let operations = super::dashboard_running_operations(&[finished, running]);
+
+        assert_eq!(operations.len(), 1);
+        let operation = operations.first().expect("one running operation");
+        assert_eq!(operation.report_id, 43);
+        assert_eq!(operation.schedule_name, "nightly");
+        assert!(matches!(operation.status, super::FindingStatus::Running));
+        assert!(matches!(
+            operation.destination,
+            super::DashboardDestinationResponse::Activity { report_id: 43 }
+        ));
+    }
+
     /// A repository whose last sync or import failed is a critical finding,
     /// carrying the failure as its reason.
     #[test]

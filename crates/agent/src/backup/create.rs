@@ -32,15 +32,6 @@ pub(super) struct ReadFrom<'a, E: CommandExec> {
     pub snapshots: Option<&'a crate::snapshot::Snapshots>,
 }
 
-// Derived, these would ask for `E: Copy`; only references are copied.
-impl<E: CommandExec> Clone for ReadFrom<'_, E> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<E: CommandExec> Copy for ReadFrom<'_, E> {}
-
 /// The time an archive is named after: now.
 pub(super) fn archive_timestamp() -> String {
     Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S")
@@ -87,10 +78,10 @@ impl BackupEngine {
         exclude_file: &Path,
         include_file: Option<&Path>,
         log_tx: Option<mpsc::Sender<String>>,
-        read_from: ReadFrom<'_, E>,
+        read_from: &ReadFrom<'_, E>,
         archive_name: String,
     ) -> Result<CreateResult, BackupError> {
-        let ReadFrom { dumps, snapshots } = read_from;
+        let &ReadFrom { dumps, snapshots } = read_from;
         let backup_sources = &target.backup_sources;
 
         let mut sources = backup_sources.clone();

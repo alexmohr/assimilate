@@ -1183,6 +1183,20 @@ mod tests {
         assert!(agent.await.expect("agent"));
     }
 
+    /// A WebSocket that fails (its TCP connection reset, say) ends the relay
+    /// the same way a closed one does: there is no request to answer.
+    #[tokio::test]
+    async fn a_websocket_read_error_ends_the_relay() {
+        let mut ws_stream =
+            futures_util::stream::iter([Err::<Message, _>("connection reset by peer")]);
+        // Kept open, so the SSH agent has nothing to say.
+        let (mut agent, _agent_side) = tokio::io::duplex(8);
+
+        let request = next_request(&mut ws_stream, &mut RequestBuffer::default(), &mut agent).await;
+
+        assert!(matches!(request, Ok(None)), "{request:?}");
+    }
+
     /// The relay's agent, as the registry knows it.
     async fn agent_id(state: &AppState, hostname: &str) -> i64 {
         crate::db::get_agent_by_hostname(&state.pool, hostname, None)

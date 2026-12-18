@@ -18390,6 +18390,102 @@ esac
         );
     }
 
+    /// Runs maintenance on a repository holding a-1, a-2 and a-3, with no
+    /// schedule writing there (so nothing is pruned) and `queued` waiting to
+    /// be deleted, while somebody deletes a-3 over the append-only connection
+    /// during the first queued deletion. Returns the borg calls made.
+    async fn run_while_a_3_vanishes_behind_a_delete(
+        pool: &PgPool,
+        name: &str,
+        queued: &[&str],
+    ) -> (i64, Vec<String>) {
+        let repo_id = append_only_repo(pool, name, &["a-1", "a-2", "a-3"]).await;
+        let borg = FakeRepo::new(&["a-1", "a-2", "a-3"]).await;
+        sqlx::query(
+            "INSERT INTO repo_pending_deletions (repo_id, archive_name) SELECT $1, \
+             UNNEST($2::text[])",
+        )
+        .bind(repo_id)
+        .bind(queued)
+        .execute(pool)
+        .await
+        .unwrap();
+        tokio::fs::write(borg.dir.path().join("delete_also_removes"), "a-3")
+            .await
+            .unwrap();
+        let (_app, state) = build_test_app_with_state(pool.clone());
+
+        run_maintenance(&state, repo_id).await;
+
+        let calls = borg.calls().await;
+        assert_nothing_written_after(&calls, "delete");
+        assert_eq!(
+            calls.iter().filter(|c| c.starts_with("delete ")).count(),
+            1,
+            "only the first queued deletion was carried out: {calls:?}"
+        );
+        assert!(!FakeRepo::ran(&calls, "compact"), "{calls:?}");
+        let (outcome, removed, bytes_freed, detail) = latest_run(pool, repo_id).await;
+        assert_eq!(outcome, "stopped", "{detail:?}");
+        assert_eq!((removed, bytes_freed), (1, 0), "a-1 was deleted");
+        let detail = detail.unwrap();
+        assert!(
+            detail.contains("a-3") && !detail.contains("a-1"),
+            "{detail}"
+        );
+        assert_eq!(vanished(pool, repo_id).await, vec!["a-3"]);
+        (repo_id, calls)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn maintenance_stops_before_the_next_queued_deletion_when_an_archive_vanishes() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+
+        let (repo_id, _) =
+            run_while_a_3_vanishes_behind_a_delete(&pool, "ao-next-queued", &["a-1", "a-2"]).await;
+
+        assert_eq!(
+            report_names(&pool, repo_id).await,
+            vec!["a-2", "a-3"],
+            "the deleted archive is forgotten; the vanished and the still queued ones are kept"
+        );
+        let still_queued: Vec<String> = sqlx::query_scalar(
+            "SELECT archive_name FROM repo_pending_deletions WHERE repo_id = $1",
+        )
+        .bind(repo_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(still_queued, vec!["a-2"], "a-2's deletion stays queued");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn maintenance_stops_before_compacting_when_an_archive_vanishes() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+
+        let (repo_id, calls) =
+            run_while_a_3_vanishes_behind_a_delete(&pool, "ao-before-compact", &["a-1"]).await;
+
+        assert!(!FakeRepo::ran(&calls, "prune"), "{calls:?}");
+        assert!(
+            calls.last().is_some_and(|c| c.starts_with("list ")),
+            "the last look came after the delete: {calls:?}"
+        );
+        assert_eq!(
+            report_names(&pool, repo_id).await,
+            vec!["a-2", "a-3"],
+            "the deleted archive is forgotten; the vanished one is kept"
+        );
+    }
+
     #[tokio::test]
     #[ignore = "requires DATABASE_URL"]
     async fn maintenance_stops_when_an_archive_the_prune_kept_vanishes() {

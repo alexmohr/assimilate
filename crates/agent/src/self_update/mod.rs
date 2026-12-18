@@ -78,7 +78,7 @@ impl Host {
 }
 
 /// Whether the server can update this agent, and if not, why not.
-pub fn status(host: Host, policy: HostPolicy, key: Option<&ReleaseKey>) -> SelfUpdateStatus {
+pub fn status(host: Host, policy: &HostPolicy, key: Option<&ReleaseKey>) -> SelfUpdateStatus {
     if !host.linux || !host.systemd {
         return SelfUpdateStatus::Unsupported;
     }
@@ -191,14 +191,14 @@ mod tests {
         let key = signature::tests::key();
         let policy = HostPolicy::default();
 
-        assert_eq!(status(READY, policy, Some(&key)), SelfUpdateStatus::Ready);
-        assert_eq!(status(READY, policy, None), SelfUpdateStatus::NoReleaseKey);
+        assert_eq!(status(READY, &policy, Some(&key)), SelfUpdateStatus::Ready);
+        assert_eq!(status(READY, &policy, None), SelfUpdateStatus::NoReleaseKey);
         let no_updater = Host {
             updater: false,
             ..READY
         };
         assert_eq!(
-            status(no_updater, policy, Some(&key)),
+            status(no_updater, &policy, Some(&key)),
             SelfUpdateStatus::NoUpdater
         );
         let off = HostPolicy {
@@ -206,7 +206,7 @@ mod tests {
             ..HostPolicy::default()
         };
         assert_eq!(
-            status(READY, off, Some(&key)),
+            status(READY, &off, Some(&key)),
             SelfUpdateStatus::DisabledByHost
         );
     }
@@ -225,11 +225,11 @@ mod tests {
         };
 
         assert_eq!(
-            status(container, policy, Some(&key)),
+            status(container, &policy, Some(&key)),
             SelfUpdateStatus::Unsupported
         );
         assert_eq!(
-            status(macos, policy, Some(&key)),
+            status(macos, &policy, Some(&key)),
             SelfUpdateStatus::Unsupported
         );
         assert!(unavailable_reason(SelfUpdateStatus::Ready).is_none());

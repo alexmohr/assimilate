@@ -14,16 +14,22 @@ use shared::{borg::log_json::truncate_chars, hooks::HookPhase};
 
 use crate::backup::BackupTarget;
 
+mod approvals;
 mod hooks;
+mod locations;
 mod restore;
 #[cfg(unix)]
 mod trust;
 
+#[cfg(unix)]
+pub use self::approvals::{Approvals, ApproveError, ApproveOutcome, approve_command};
 #[cfg(all(unix, test))]
 pub use self::hooks::LocalHooks;
 #[cfg(unix)]
 pub use self::trust::{TrustError, TrustedOwner, read_trusted};
-pub use self::{hooks::HookRules, restore::RestoreRules};
+pub use self::{
+    approvals::DeletionRules, hooks::HookRules, locations::Refusals, restore::RestoreRules,
+};
 
 /// The largest policy file the agent reads.
 #[cfg(unix)]
@@ -40,6 +46,7 @@ pub struct HostLimits {
     pub source: PolicySource,
     pub hooks: HookRules,
     pub restore: RestoreRules,
+    pub deletions: DeletionRules,
 }
 
 impl HostLimits {
@@ -47,6 +54,7 @@ impl HostLimits {
         Self {
             hooks: HookRules::new(policy.hooks),
             restore: RestoreRules::new(policy.restore),
+            deletions: DeletionRules::new(policy.destructive),
             policy,
             source,
         }
@@ -122,12 +130,12 @@ impl HostLimits {
         let host = crate::self_update::Host::probe().await;
         let (runs_as_root, user) = whoami().await;
         HostPolicyReport {
-            policy: self.policy,
+            policy: self.policy.clone(),
             source: self.source,
             hook_scripts: self.hook_scripts().await,
             runs_as_root,
             user,
-            self_update: crate::self_update::status(host, self.policy, key.as_ref()),
+            self_update: crate::self_update::status(host, &self.policy, key.as_ref()),
             release_key: key.map(|key| key.fingerprint().to_owned()),
         }
     }
@@ -222,6 +230,9 @@ pub enum PolicyLoadError {
         path: PathBuf,
         source: toml::de::Error,
     },
+    #[cfg(unix)]
+    #[error("the host's policy file {} cannot be used: {reason}", path.display())]
+    Unusable { path: PathBuf, reason: String },
 }
 
 /// Reads the host's policy. A host without a policy file gets the defaults;
@@ -254,8 +265,13 @@ pub(crate) async fn load_from(
         return Ok(HostLimits::default());
     };
     let text = String::from_utf8(bytes).map_err(|_| PolicyLoadError::NotText(path.clone()))?;
-    let policy =
-        toml::from_str(&text).map_err(|source| PolicyLoadError::Invalid { path, source })?;
+    let policy: HostPolicy = toml::from_str(&text).map_err(|source| PolicyLoadError::Invalid {
+        path: path.clone(),
+        source,
+    })?;
+    policy
+        .validate()
+        .map_err(|reason| PolicyLoadError::Unusable { path, reason })?;
     Ok(HostLimits::new(policy, PolicySource::File))
 }
 

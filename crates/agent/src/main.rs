@@ -4,6 +4,7 @@
 //! The `assimilate-agent` binary: connects to the server over WebSocket,
 //! receives backup configuration, and runs `borg` on the local machine.
 
+mod audit;
 mod backup;
 mod borg;
 mod database;
@@ -154,7 +155,7 @@ struct Cli {
     update: Option<UpdateCommand>,
 }
 
-/// `assimilate-agent apply-update`, the host's updater.
+/// What an admin or the host's updater runs on the host, never the server.
 #[cfg(target_os = "linux")]
 #[derive(clap::Subcommand)]
 enum UpdateCommand {
@@ -162,6 +163,16 @@ enum UpdateCommand {
     /// valid signature from the release key and is newer than this one.
     /// Run as root by assimilate-agent-update.service only.
     ApplyUpdate,
+    /// Approve a deletion of archives the server asked for, on a host whose
+    /// policy says `destructive = "approve"`. Without an id, lists the
+    /// deletions waiting for approval.
+    Approve {
+        /// The approval id the refused deletion names.
+        id: Option<String>,
+        /// Approve without asking.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -181,6 +192,9 @@ enum StartupError {
     #[cfg(any(windows, target_os = "macos"))]
     #[error(transparent)]
     Service(#[from] service::ServiceError),
+    #[cfg(target_os = "linux")]
+    #[error(transparent)]
+    Approve(#[from] host_policy::ApproveError),
 }
 
 fn main() -> Result<ExitCode, StartupError> {
@@ -203,8 +217,12 @@ fn main() -> Result<ExitCode, StartupError> {
         .init();
 
     #[cfg(target_os = "linux")]
-    if let Some(UpdateCommand::ApplyUpdate) = cli.update {
-        return Ok(self_update::updater::Updater::of_this_host().run(&runtime()?));
+    match cli.update {
+        Some(UpdateCommand::ApplyUpdate) => {
+            return Ok(self_update::updater::Updater::of_this_host().run(&runtime()?));
+        }
+        Some(UpdateCommand::Approve { id, yes }) => return approve(id.as_deref(), yes),
+        None => {}
     }
 
     if cli.enroll {
@@ -226,6 +244,25 @@ fn main() -> Result<ExitCode, StartupError> {
     });
     // Exit status 1 after a fatal error (one retrying won't fix).
     Ok(ExitCode::from(u8::from(fatal)))
+}
+
+/// `assimilate-agent approve`, on the terminal it was run on.
+#[cfg(target_os = "linux")]
+fn approve(id: Option<&str>, yes: bool) -> Result<ExitCode, StartupError> {
+    let outcome = runtime()?.block_on(host_policy::approve_command(
+        &host_policy::Approvals::default(),
+        id,
+        yes,
+        nix::unistd::geteuid().is_root(),
+        &mut std::io::stdin().lock(),
+        &mut std::io::stdout().lock(),
+    ))?;
+    Ok(match outcome {
+        host_policy::ApproveOutcome::Listed | host_policy::ApproveOutcome::Approved(_) => {
+            ExitCode::SUCCESS
+        }
+        host_policy::ApproveOutcome::Declined => ExitCode::FAILURE,
+    })
 }
 
 /// What `--enroll` connects with: the server, the key it pins and the single-use token.

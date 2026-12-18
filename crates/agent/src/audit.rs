@@ -273,6 +273,34 @@ mod tests {
                 ServerToAgent::CancelBackup { repo_id: RepoId(3) },
                 "cancel the backup into repository RepoId(3)",
             ),
+            (ServerToAgent::CheckBorg, "look for borg"),
+            (
+                ServerToAgent::ShuttingDown,
+                "note that the server is shutting down",
+            ),
+            (
+                ServerToAgent::UpdateAgent {
+                    request_id: r(),
+                    version: "1.2.3".to_owned(),
+                },
+                "update the agent to \"1.2.3\"",
+            ),
+            (
+                ServerToAgent::EnrollRefused {
+                    reason: "unknown host".to_owned(),
+                },
+                "note a refused enrollment",
+            ),
+        ];
+        for (msg, expected) in &cases {
+            assert_eq!(describe(msg).as_deref(), Some(*expected));
+        }
+    }
+
+    #[test]
+    fn each_command_on_the_machine_itself_reads_as_what_it_asks() {
+        let r = || "r".to_owned();
+        let cases = [
             (
                 ServerToAgent::ScanVms { request_id: None },
                 "list virtual machines",
@@ -291,23 +319,17 @@ mod tests {
                 },
                 "read the live file \"/etc/hosts\"",
             ),
-            (ServerToAgent::CheckBorg, "look for borg"),
             (
-                ServerToAgent::ShuttingDown,
-                "note that the server is shutting down",
-            ),
-            (
-                ServerToAgent::UpdateAgent {
+                ServerToAgent::BuildVm {
                     request_id: r(),
-                    version: "1.2.3".to_owned(),
+                    request: shared::vm::VmBuildRequest {
+                        source_dir: "/srv/restore/web".to_owned(),
+                        name: "web".to_owned(),
+                        image_dir: "/var/lib/libvirt/images".to_owned(),
+                        action: shared::vm::VmBuildAction::Define,
+                    },
                 },
-                "update the agent to \"1.2.3\"",
-            ),
-            (
-                ServerToAgent::EnrollRefused {
-                    reason: "unknown host".to_owned(),
-                },
-                "note a refused enrollment",
+                "build virtual machine \"web\" from /srv/restore/web",
             ),
         ];
         for (msg, expected) in &cases {

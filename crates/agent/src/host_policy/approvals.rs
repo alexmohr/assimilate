@@ -486,11 +486,18 @@ async fn write_replacing(path: &Path, bytes: &[u8], mode: u32) -> std::io::Resul
         file.sync_all().await
     }
     .await;
-    if let Err(error) = written {
-        let _ = tokio::fs::remove_file(&staged).await;
-        return Err(error);
-    }
+    discard_on_error(written, &staged).await?;
     tokio::fs::rename(&staged, path).await
+}
+
+/// Passes `result` on, removing the half-written `staged` file first if it
+/// is an error, so no stray file is left beside the one it was to replace.
+#[cfg(unix)]
+async fn discard_on_error(result: std::io::Result<()>, staged: &Path) -> std::io::Result<()> {
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(staged).await;
+    }
+    result
 }
 
 #[cfg(unix)]
@@ -705,19 +712,6 @@ mod tests {
         );
     }
 
-    /// A writer that refuses every write, like a closed terminal.
-    struct Closed;
-
-    impl std::io::Write for Closed {
-        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
     #[tokio::test]
     async fn a_store_that_cannot_be_read_or_written_says_why() {
         let host = host().await;
@@ -725,7 +719,8 @@ mod tests {
         rules.check(REPO, &archives()).await.unwrap_err();
         let id = approval_id(REPO, &archives());
 
-        let mut out = Closed;
+        // A terminal with no room for a single byte, like a closed one.
+        let mut out: &mut [u8] = &mut [];
         let shown = approve_command(
             &host.approvals,
             Some(&id),
@@ -790,6 +785,21 @@ mod tests {
                 .await,
             Err(DeletionRefusal::NeedsApproval { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_leaves_no_half_written_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join(".x.tmp");
+        tokio::fs::write(&staged, b"half").await.unwrap();
+
+        let failed = discard_on_error(Err(std::io::Error::other("disk full")), &staged).await;
+        assert!(failed.is_err());
+        assert!(!tokio::fs::try_exists(&staged).await.unwrap());
+
+        tokio::fs::write(&staged, b"whole").await.unwrap();
+        discard_on_error(Ok(()), &staged).await.unwrap();
+        assert!(tokio::fs::try_exists(&staged).await.unwrap());
     }
 
     #[tokio::test]

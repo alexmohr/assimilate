@@ -257,11 +257,10 @@ fn approve(id: Option<&str>, yes: bool) -> Result<ExitCode, StartupError> {
         &mut std::io::stdin().lock(),
         &mut std::io::stdout().lock(),
     ))?;
-    Ok(match outcome {
-        host_policy::ApproveOutcome::Listed | host_policy::ApproveOutcome::Approved(_) => {
-            ExitCode::SUCCESS
-        }
-        host_policy::ApproveOutcome::Declined => ExitCode::FAILURE,
+    Ok(if outcome.succeeded() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     })
 }
 

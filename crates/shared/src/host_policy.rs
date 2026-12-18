@@ -124,7 +124,7 @@ pub struct Destination {
     /// components; any when not set.
     #[serde(default)]
     pub path: Option<String>,
-    /// The host's SSH public key (`ssh-ed25519 AAAA…`). When set, the agent
+    /// The host's SSH public key (`ssh-ed25519 AAAA...`). When set, the agent
     /// trusts this key for the host and ignores the one the server sends.
     #[serde(default)]
     pub host_key: Option<String>,
@@ -183,7 +183,7 @@ impl Destination {
             && !is_host_key(key)
         {
             return Some(format!(
-                "host_key of {} must be one public key line, such as \"ssh-ed25519 AAAA…\"",
+                "host_key of {} must be one public key line, such as \"ssh-ed25519 AAAA...\"",
                 self.host
             ));
         }

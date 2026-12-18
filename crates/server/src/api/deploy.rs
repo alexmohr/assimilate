@@ -1464,14 +1464,14 @@ mod tests {
             let status = deploy(&pool, upgrader, request(None)).await;
 
             assert_eq!(status.expect("started"), StatusCode::ACCEPTED);
-            let started = crate::test_support::audit_events(&pool)
-                .await
-                .into_iter()
-                .find_map(|event| match event {
-                    AuditEvent::StartAgentDeploy { server_url, .. } => Some(server_url),
-                    _ => None,
-                });
-            assert_eq!(started.as_deref(), Some(""));
+            let events = crate::test_support::audit_events(&pool).await;
+            assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    AuditEvent::StartAgentDeploy { server_url, .. } if server_url.is_empty()
+                )),
+                "{events:?}"
+            );
         }
     }
 

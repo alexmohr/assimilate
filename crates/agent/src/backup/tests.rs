@@ -1297,9 +1297,18 @@ mod database_dumps {
         let exec = FakeExec::default();
         exec.script("pg-1", "--dbname=app", Script::Output(b"dump".to_vec()));
         let dumps = prepared(exec, &dir).await;
+        // A source of its own: a run that dumps databases leaves out, with a
+        // warning, every FIFO in its sources, and other tests keep theirs
+        // under /tmp.
+        let source = root.path().join("source");
+        std::fs::create_dir(&source).unwrap();
+        let target = BackupTarget {
+            backup_sources: vec![source.display().to_string()],
+            ..test_target()
+        };
 
         let result = engine(&dir, &log)
-            .run_backup_with_dumps(&test_target(), None, None, Some(&dumps))
+            .run_backup_with_dumps(&target, None, None, Some(&dumps))
             .await
             .unwrap();
 
@@ -1310,7 +1319,7 @@ mod database_dumps {
             .find(|line| line.contains(" create "))
             .unwrap();
         assert!(create.contains("create --read-special "));
-        assert!(create.ends_with(&format!("/tmp {}", dir.display())));
+        assert!(create.ends_with(&format!("{} {}", source.display(), dir.display())));
     }
 
     #[tokio::test]

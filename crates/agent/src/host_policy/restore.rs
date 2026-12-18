@@ -57,9 +57,10 @@ pub enum RestoreError {
 }
 
 /// The checks of a restore into `staging`. The destination was parsed into
-/// an absolute path without `.` or `..`, so a lexical prefix check is sound
-/// until links come in; those are caught by resolving both once the
-/// directory exists.
+/// an absolute path without `.` or `..`, so its place below `staging` is
+/// known lexically. Links are what can move it: the directories below
+/// `staging` are created one at a time, and each is resolved before the
+/// next, so none is ever created through a link out of `staging`.
 async fn prepare_staged(staging: &Path, path: &Path) -> Result<PathBuf, RestoreError> {
     let outside = || {
         RestoreError::Refused(PolicyRefusal::RestoreOutsideStaging {
@@ -67,19 +68,39 @@ async fn prepare_staged(staging: &Path, path: &Path) -> Result<PathBuf, RestoreE
             staging: staging.to_owned(),
         })
     };
-    if !path.starts_with(staging) {
+    let Ok(below) = path.strip_prefix(staging) else {
         return Err(outside());
-    }
+    };
     create_private_dir(staging).await?;
-    create_private_dir(path).await?;
-    match (
-        tokio::fs::canonicalize(staging).await,
-        tokio::fs::canonicalize(path).await,
-    ) {
-        (Ok(resolved_staging), Ok(resolved)) if resolved.starts_with(&resolved_staging) => {
-            Ok(resolved)
+    let resolved_staging = tokio::fs::canonicalize(staging)
+        .await
+        .map_err(RestoreError::Create)?;
+    let mut resolved = resolved_staging.clone();
+    for part in below.components() {
+        let next = resolved.join(part);
+        create_one_private_dir(&next).await?;
+        resolved = tokio::fs::canonicalize(&next)
+            .await
+            .map_err(|_| outside())?;
+        if !resolved.starts_with(&resolved_staging) {
+            return Err(outside());
         }
-        _ => Err(outside()),
+    }
+    Ok(resolved)
+}
+
+/// Creates the directory `path`, whose parent exists, readable by the
+/// agent's user only; whatever is there already is left for the caller to
+/// resolve. Never follows a link: one in its place counts as already there.
+async fn create_one_private_dir(path: &Path) -> Result<(), RestoreError> {
+    let mut builder = tokio::fs::DirBuilder::new();
+    // Never its parents: those were each resolved before this one.
+    builder.recursive(false);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    match builder.create(path).await {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(RestoreError::Create(e)),
+        _ => Ok(()),
     }
 }
 
@@ -160,6 +181,74 @@ mod tests {
                 PolicyRefusal::RestoreOutsideStaging { .. }
             ))
         ));
+    }
+
+    /// A link out of the staging directory that an earlier restore left
+    /// behind cannot be walked through: a destination below it is refused
+    /// before anything is created on the far side.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn nothing_is_created_through_a_link_out_of_the_staging_directory() {
+        let (dir, rules, staging) = staging();
+        let outside = dir.path().join("outside");
+        tokio::fs::create_dir_all(&staging).await.unwrap();
+        tokio::fs::create_dir_all(&outside).await.unwrap();
+        tokio::fs::symlink(&outside, staging.join("escape"))
+            .await
+            .unwrap();
+        let deeper = staging.join("escape").join("job-1").join("files");
+
+        let refused = rules.prepare(&destination(&deeper)).await.unwrap_err();
+
+        let expected = PolicyRefusal::RestoreOutsideStaging {
+            destination: deeper.display().to_string(),
+            staging: staging.clone(),
+        };
+        assert_eq!(refused.to_string(), expected.to_string());
+        assert!(!tokio::fs::try_exists(outside.join("job-1")).await.unwrap());
+    }
+
+    /// A link that leads nowhere is refused, not created through.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dangling_link_in_the_staging_directory_is_refused() {
+        let (dir, rules, staging) = staging();
+        let gone = dir.path().join("gone");
+        tokio::fs::create_dir_all(&staging).await.unwrap();
+        tokio::fs::symlink(&gone, staging.join("dangling"))
+            .await
+            .unwrap();
+
+        let through = staging.join("dangling").join("job-1");
+
+        let refused = rules.prepare(&destination(&through)).await.unwrap_err();
+
+        let expected = PolicyRefusal::RestoreOutsideStaging {
+            destination: through.display().to_string(),
+            staging: staging.clone(),
+        };
+        assert_eq!(refused.to_string(), expected.to_string());
+        assert!(!tokio::fs::try_exists(&gone).await.unwrap());
+    }
+
+    /// A file where a directory of the destination should be fails the
+    /// restore with the reason it could not be created.
+    #[tokio::test]
+    async fn a_file_in_the_way_of_the_destination_fails_to_create_it() {
+        let (_dir, rules, staging) = staging();
+        tokio::fs::create_dir_all(&staging).await.unwrap();
+        tokio::fs::write(staging.join("job-1"), b"").await.unwrap();
+
+        let failed = rules
+            .prepare(&destination(&staging.join("job-1").join("files")))
+            .await
+            .unwrap_err()
+            .to_string();
+
+        assert!(
+            failed.starts_with("failed to create restore directory: "),
+            "{failed}"
+        );
     }
 
     #[tokio::test]

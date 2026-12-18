@@ -9,7 +9,7 @@
 //! without the release key: `assimilate-agent version=<version>
 //! target=<os>-<arch>`, optionally followed by ` commit=<count>`.
 
-use std::{fmt, str::FromStr};
+use std::{cmp::Ordering, fmt, str::FromStr};
 
 use minisign_verify::{PublicKey, Signature};
 
@@ -115,13 +115,46 @@ impl BuildIdentity {
     }
 
     /// Whether this build replaces `running`: a later commit when both
-    /// recorded one, else a different version.
+    /// recorded one, else a later version. Two versions that cannot be
+    /// ordered never count as newer, so a host never takes a build it
+    /// cannot tell is not a downgrade.
     pub fn is_newer_than(&self, running: &Self) -> bool {
         match (self.commit, running.commit) {
             (Some(signed), Some(own)) => signed > own,
-            (Some(_) | None, None) | (None, Some(_)) => self.version != running.version,
+            (Some(_) | None, None) | (None, Some(_)) => matches!(
+                compare_versions(&self.version, &running.version),
+                Some(Ordering::Greater)
+            ),
         }
     }
+}
+
+/// Orders two release versions, dot-separated numbers with an optional
+/// `-<pre-release>` after them, a pre-release coming before its release.
+/// `None` when either is not such a version, or when both are different
+/// pre-releases of one release, whose order is not known.
+fn compare_versions(a: &str, b: &str) -> Option<Ordering> {
+    let (a_release, a_pre) = split_release(a)?;
+    let (b_release, b_pre) = split_release(b)?;
+    match (a_release.cmp(&b_release), a_pre, b_pre) {
+        (Ordering::Equal, None, None) => Some(Ordering::Equal),
+        (Ordering::Equal, None, Some(_)) => Some(Ordering::Greater),
+        (Ordering::Equal, Some(_), None) => Some(Ordering::Less),
+        (Ordering::Equal, Some(a_pre), Some(b_pre)) => (a_pre == b_pre).then_some(Ordering::Equal),
+        (order, _, _) => Some(order),
+    }
+}
+
+/// The numbers of a release version and its pre-release, if it has one.
+fn split_release(version: &str) -> Option<(Vec<u64>, Option<&str>)> {
+    let (release, pre) = version
+        .split_once('-')
+        .map_or((version, None), |(release, pre)| (release, Some(pre)));
+    let numbers = release
+        .split('.')
+        .map(|part| part.parse::<u64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    Some((numbers, pre))
 }
 
 /// A version without its `+<sha>` build suffix.
@@ -326,6 +359,53 @@ pub(super) mod tests {
         };
         assert!(build("0.9.4", Some(1)).is_newer_than(&unrecorded));
         assert!(!build("0.9.3", Some(1)).is_newer_than(&unrecorded));
+    }
+
+    /// Without commit counts to go by, only a later version is newer: a
+    /// different but older one is a downgrade, and one whose order is not
+    /// known is refused as if it were.
+    #[test]
+    fn without_commit_counts_only_a_later_version_is_newer() {
+        let running = BuildIdentity {
+            commit: None,
+            ..older_x86_64()
+        };
+        let build = |version: &str| BuildIdentity {
+            version: version.to_owned(),
+            ..running.clone()
+        };
+
+        assert!(build("0.10.0").is_newer_than(&running));
+        assert!(build("1.0.0").is_newer_than(&running));
+        assert!(!build("0.9.2").is_newer_than(&running));
+        assert!(!build("0.9.3-rc.1").is_newer_than(&running));
+        assert!(!build("nightly").is_newer_than(&running));
+        assert!(!build("0.9.x").is_newer_than(&running));
+    }
+
+    #[test]
+    fn versions_order_by_their_numbers_then_by_pre_release() {
+        assert_eq!(compare_versions("0.10.0", "0.9.9"), Some(Ordering::Greater));
+        assert_eq!(compare_versions("0.9.3", "0.9.3"), Some(Ordering::Equal));
+        assert_eq!(
+            compare_versions("1.0.0", "1.0.0-rc.1"),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            compare_versions("1.0.0-rc.1", "1.0.0"),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_versions("1.0.0-rc.1", "1.0.0-rc.1"),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(compare_versions("1.0.0-rc.2", "1.0.0-rc.1"), None);
+        assert_eq!(
+            compare_versions("1.0.1-rc.1", "1.0.0"),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(compare_versions("v1.0.0", "1.0.0"), None);
+        assert_eq!(compare_versions("1.0.0", "1..0"), None);
     }
 
     #[test]

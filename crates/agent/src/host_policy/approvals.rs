@@ -18,10 +18,10 @@
 use std::path::{Path, PathBuf};
 
 use shared::host_policy::DestructivePolicy;
-#[cfg(unix)]
-use shared::host_policy::{APPROVALS_DIR, PENDING_APPROVALS_DIR, approval_id};
 #[cfg(all(unix, any(target_os = "linux", test)))]
 use shared::host_policy::is_approval_id;
+#[cfg(unix)]
+use shared::host_policy::{APPROVALS_DIR, PENDING_APPROVALS_DIR, approval_id};
 #[cfg(unix)]
 use tracing::warn;
 
@@ -373,6 +373,17 @@ pub enum ApproveOutcome {
     Declined,
 }
 
+#[cfg(unix)]
+impl ApproveOutcome {
+    /// Whether the command succeeded: a listing or an approval did, a
+    /// declined deletion did not.
+    #[cfg(any(target_os = "linux", test))]
+    #[must_use]
+    pub fn succeeded(self) -> bool {
+        !matches!(self, Self::Declined)
+    }
+}
+
 #[cfg(any(target_os = "linux", test))]
 /// `assimilate-agent approve [ID] [--yes]`: without an id, lists the
 /// deletions waiting for approval; with one, shows that deletion and, once
@@ -670,6 +681,9 @@ mod tests {
         assert!(matches!(refused, Err(ApproveError::NotRoot)));
         let (declined, text) = run_cli(&host, Some(&id), false, true, "maybe\n").await;
         assert_eq!(declined.unwrap(), ApproveOutcome::Declined);
+        assert!(!ApproveOutcome::Declined.succeeded());
+        assert!(ApproveOutcome::Listed.succeeded());
+        assert!(ApproveOutcome::Approved(0).succeeded());
         assert!(text.contains("  web-2026-01-02\n"), "{text}");
         assert!(text.ends_with("Not approved.\n"), "{text}");
         rules.check(REPO, &archives()).await.unwrap_err();

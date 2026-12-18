@@ -22,7 +22,7 @@ mod restore;
 mod trust;
 
 #[cfg(unix)]
-pub use self::approvals::{Approvals, ApproveError, ApproveOutcome, approve_command};
+pub use self::approvals::{Approvals, ApproveError, approve_command};
 #[cfg(all(unix, test))]
 pub use self::hooks::LocalHooks;
 #[cfg(unix)]

@@ -1,5 +1,5 @@
 {
   "test": "settings pages",
   "pages": ["frontend/src/views/ActivityLogView.vue"],
-  "fingerprint": "7ef50b435866e8c1ed3a1da6ce3fa39ed7c5db48e4ffe85bed6f02d304f274e2"
+  "fingerprint": "5b1622e4445c51055faee75c8ea53cc0f048e16628fd262304f3ab5f6e6bbb61"
 }

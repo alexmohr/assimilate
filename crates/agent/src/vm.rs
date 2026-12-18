@@ -3329,48 +3329,55 @@ mod tests {
             .await
             .unwrap();
 
-        let next = host.stager_with_env(
-            host.config(),
-            vec![("MOCK_VIRT_HANG_BEGIN".to_owned(), "30".to_owned())],
-        );
-        let (next_disks, next_dest, next_from) = (disks.clone(), dest.clone(), from.clone());
-        let running = tokio::spawn(async move {
-            next.begin_backup(
-                "web01",
-                &next_disks,
-                &next_dest,
-                next_from.as_deref(),
-                "20260914T104620634Z",
-                "assimilate-20260914T104620634Z",
-            )
-            .await
-            .map(UnfinishedJob::finished)
-        });
+        // What `begin_backup` writes for the next job before its own
+        // `backup-begin` reads it.
         let documents =
             JobDocument::ALL.map(|document| document.path(&dest, "assimilate-20260914T104620634Z"));
-        let started = tokio::time::timeout(Duration::from_secs(20), async {
-            while !host
-                .checkpoints("web01")
-                .await
-                .contains(&"assimilate-20260914T104620634Z".to_owned())
-            {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await;
-        assert!(started.is_ok(), "the next job never started");
+        for document in &documents {
+            VmStager::write_document(document, "<next/>").await.unwrap();
+        }
 
         cancelled.discard().await;
 
-        for document in &documents {
-            assert!(
-                is_file(document).await,
-                "{} belongs to the next job",
-                document.display()
-            );
-        }
-        running.abort();
-        let _ = running.await;
+        let present = futures_util::future::join_all(documents.iter().map(|d| is_file(d))).await;
+        assert_eq!(
+            present,
+            [true, true],
+            "{documents:?} belong to the next job"
+        );
+    }
+
+    /// A document that cannot be written fails the job before it starts,
+    /// naming the file.
+    #[tokio::test]
+    async fn a_job_document_that_cannot_be_written_fails_with_the_file_named() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            JobDocument::Backup.path(&dir.path().join("gone"), "assimilate-20260914T104620633Z");
+
+        let error = VmStager::write_document(&path, "<domainbackup/>")
+            .await
+            .expect_err("no directory to write in");
+
+        let text = format!("{error}");
+        assert!(text.contains("write"), "{text}");
+        assert!(
+            text.contains(".assimilate-20260914T104620633Z.backup.xml"),
+            "{text}"
+        );
+    }
+
+    /// A domain directory that cannot be read has no stale documents to
+    /// remove, and nothing else is touched.
+    #[tokio::test]
+    async fn stale_documents_of_a_directory_that_cannot_be_read_are_left_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("not-a-directory");
+        tokio::fs::write(&file, b"kept").await.expect("file");
+
+        VmStager::remove_stale_documents(&file).await;
+
+        assert!(is_file(&file).await, "a file passed as the directory stays");
     }
 
     /// A job's documents are named after it, so nothing replaces those of an

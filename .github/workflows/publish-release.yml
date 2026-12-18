@@ -53,6 +53,9 @@ jobs:
         run: |
           for arch in x86_64 aarch64; do
             install -m 755 "agents/agent-$arch/agent" "dist/assimilate-agent-$AGENT_VERSION-linux-$arch"
+            if [ -f "agents/agent-$arch/agent.minisig" ]; then
+              install -m 644 "agents/agent-$arch/agent.minisig" "dist/assimilate-agent-$AGENT_VERSION-linux-$arch.minisig"
+            fi
           done
           # The Windows agent is already a named zip, with borg inside.
           cp agents/agent-windows-x86_64/assimilate-agent-*.zip dist/

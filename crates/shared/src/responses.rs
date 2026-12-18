@@ -283,6 +283,10 @@ pub struct AgentResponse {
     /// Power-management settings: waking this agent's host before a backup,
     /// and starting/stopping the agent process itself over SSH.
     pub power: AgentPowerSettingsResponse,
+    /// The host's policy as its agent last reported it; `None` for an agent
+    /// that never has, such as one too old to.
+    #[serde(default)]
+    pub host_policy: Option<crate::host_policy::HostPolicyReport>,
 }
 
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
@@ -2041,6 +2045,9 @@ pub struct VersionResponse {
     pub server_commit_count: Option<u32>,
     /// Version of the agent software.
     pub agent_version: Option<String>,
+    /// Whether the server carries a signature beside the agent build it
+    /// offers, which agents need to update themselves.
+    pub signed_agent_available: bool,
 }
 
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
@@ -3064,6 +3071,168 @@ pub struct DeployStatusResponse {
     pub error: Option<String>,
 }
 
+/// How a host in an upgrade rollout is upgraded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum UpgradeMethod {
+    /// The agent fetches the signed build and the host's updater installs it.
+    SelfUpdate,
+    /// The server installs the build over SSH, as **Deploy agent** does.
+    Ssh,
+}
+
+/// Where one host of an upgrade rollout stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum UpgradeHostState {
+    /// Waiting for a free slot.
+    Queued,
+    /// Waiting for a backup on the host to finish.
+    WaitingForBackup,
+    /// The agent is offline; it is upgraded once it connects.
+    WaitingForConnection,
+    /// The agent is fetching and checking the build, or the server is
+    /// connecting and uploading over SSH.
+    Fetching,
+    /// The host's updater is installing the build and restarting the agent.
+    Installing,
+    /// Waiting for the restarted agent to connect back.
+    Reconnecting,
+    /// Running the new version.
+    Done,
+    /// Failed; the rollout went on with the other hosts.
+    Failed,
+    /// Not started, because the rollout was stopped.
+    Stopped,
+}
+
+impl UpgradeHostState {
+    /// Whether the host is finished with, for good or bad.
+    #[must_use]
+    pub fn is_settled(self) -> bool {
+        match self {
+            Self::Done | Self::Failed | Self::Stopped => true,
+            Self::Queued
+            | Self::WaitingForBackup
+            | Self::WaitingForConnection
+            | Self::Fetching
+            | Self::Installing
+            | Self::Reconnecting => false,
+        }
+    }
+}
+
+/// One host of an upgrade rollout.
+#[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+pub struct UpgradeHostStatus {
+    #[ts(type = "number")]
+    /// The agent's id.
+    pub agent_id: i64,
+    /// The agent's hostname.
+    pub hostname: String,
+    /// The agent's domain, when it has one.
+    pub domain: Option<String>,
+    /// How it is upgraded.
+    pub method: UpgradeMethod,
+    /// Where it stands.
+    pub state: UpgradeHostState,
+    /// The version it ran when the rollout started.
+    pub from_version: Option<String>,
+    /// Why it failed.
+    pub error: Option<String>,
+}
+
+/// How an upgrade rollout as a whole stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum UpgradeRolloutState {
+    /// Hosts are still being upgraded or waited for.
+    Running,
+    /// Asked to stop: the hosts being upgraded finish, no others start.
+    Stopping,
+    /// Every host is settled.
+    Finished,
+}
+
+/// The upgrade rollout running on the server, or the last one that ran.
+#[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+pub struct UpgradeRolloutResponse {
+    /// How the rollout as a whole stands.
+    pub state: UpgradeRolloutState,
+    /// The version the hosts are upgraded to.
+    pub target_version: String,
+    /// How many hosts are upgraded at once.
+    pub concurrency: u8,
+    /// Every host, in the order they were asked for.
+    pub hosts: Vec<UpgradeHostStatus>,
+    /// When the rollout started.
+    pub started_at: Timestamp,
+}
+
+/// SSH details for a host upgraded over SSH. The password is used for this
+/// rollout only and never stored or logged.
+#[derive(Clone, Deserialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+pub struct UpgradeSshCredentials {
+    /// SSH user; defaults to the one last used to deploy the agent.
+    #[serde(default)]
+    pub user: Option<String>,
+    /// SSH port; defaults to 22.
+    #[serde(default)]
+    pub port: Option<u16>,
+    /// SSH password, also used for sudo. Empty uses the server's admin key.
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+impl std::fmt::Debug for UpgradeSshCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpgradeSshCredentials")
+            .field("user", &self.user)
+            .field("port", &self.port)
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
+}
+
+/// One host to put in an upgrade rollout.
+#[derive(Debug, Clone, Deserialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+pub struct UpgradeHostRequest {
+    #[ts(type = "number")]
+    /// The agent's id.
+    pub agent_id: i64,
+    /// How to upgrade it.
+    pub method: UpgradeMethod,
+    /// SSH details, for [`UpgradeMethod::Ssh`].
+    #[serde(default)]
+    pub ssh: Option<UpgradeSshCredentials>,
+}
+
+/// Starts an upgrade rollout.
+#[derive(Debug, Clone, Deserialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+pub struct StartUpgradeRolloutRequest {
+    /// The hosts, in the order to upgrade them.
+    pub hosts: Vec<UpgradeHostRequest>,
+    /// How many hosts to upgrade at once, at least 1.
+    pub concurrency: u8,
+}
+
+/// Retries one failed host of the rollout.
+#[derive(Debug, Clone, Default, Deserialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+pub struct RetryUpgradeHostRequest {
+    /// New SSH details, for a host upgraded over SSH.
+    #[serde(default)]
+    pub ssh: Option<UpgradeSshCredentials>,
+}
+
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
 #[ts(export)]
 /// Response containing dry run.
@@ -3528,5 +3697,21 @@ mod tests {
     #[test]
     fn unknown_theme_is_rejected() {
         assert!(serde_json::from_value::<Theme>(serde_json::json!("neon")).is_err());
+    }
+
+    #[test]
+    fn upgrade_ssh_credentials_never_show_the_password_in_debug_output() {
+        let credentials = super::UpgradeSshCredentials {
+            user: Some("root".to_owned()),
+            port: Some(2222),
+            password: Some("hunter2".to_owned()),
+        };
+
+        let debug = format!("{credentials:?}");
+
+        assert!(!debug.contains("hunter2"), "{debug}");
+        assert!(debug.contains("[REDACTED]"), "{debug}");
+        assert!(debug.contains("root"), "{debug}");
+        assert!(debug.contains("2222"), "{debug}");
     }
 }

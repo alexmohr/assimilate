@@ -87,9 +87,9 @@ Set the schedule under **Settings → Append-only → Maintenance**. It is a cro
 
 A run does these steps in order:
 
-1. **Look.** It lists the repository with the maintenance key and compares the archives with Assimilate's records.
+1. **Look.** It lists the repository with the maintenance key and compares the archives with Assimilate's records, by borg's archive id as well as by name.
 2. **Check.** Unless it is turned off, it runs `borg check --repository-only`. A failed check ends the run as **Check failed**, with nothing pruned.
-3. **Delete** the archives users queued.
+3. **Delete** the archives users queued. Each deletion, each prune and the compact is preceded by another look (see below).
 4. **Prune** with the retention of every enabled backup schedule that writes to the repository, the way the agent would have after each backup: each schedule prunes only the archives it wrote for each agent, and archives named before schedule ids existed are pruned with the most any of that agent's schedules keeps.
 5. **Compact**, and record how much space it freed.
 
@@ -99,12 +99,19 @@ A run that does not end **OK** (**Stopped**, **Check failed** or **Failed**) sen
 
 borg makes deletions that were requested over an append-only connection permanent the first time something writes with full access. A run therefore compares the archives before its first write (again after the check, which can take long on a large repository). If archives are gone that Assimilate did not delete, the run **stops** and writes nothing: the repository can then still be rolled back with borg's transaction log on the host (see the [borg documentation](https://borgbackup.readthedocs.io/en/stable/usage/notes.html#append-only-mode-forbid-compaction)).
 
-This protects against deletions made before the run starts writing. Archives deleted over the append-only connection while the run is deleting or pruning cannot be told apart from the ones it removed itself, so they are not caught until the next run, which looks at what is left. Keep the host's transaction log until you have looked at a run's result.
+An archive counts as gone when its name is no longer listed, and also when its name is listed with a different archive id. Whoever holds the agents' key can delete an archive and create another one under the same name; the names alone would then look unchanged, and the next run would make the loss of the real archive permanent. Assimilate records each archive's id the first time it sees it and compares ids from then on.
+
+borg holds its repository lock only for the length of one command, so nothing stops an archive from being deleted between two of the run's steps. The run therefore lists the repository again right before each queued deletion (also one whose archive is already gone, before its records are forgotten), each prune and the compact, and compares it with the previous listing. Archives the run deleted, archives `borg prune --list` reports it pruned, and archives whose deletion is queued are accounted for, but only once their name is no longer listed at all; anything else that went away, or was replaced under its name, **stops** the run before its next write. Its records are kept and it is listed as vanished like any other, while the records of what the run itself removed are forgotten. What is left is the moment between the last listing and the write that follows it; keep the host's transaction log until you have looked at a run's result.
+
+A queued deletion never accounts for an archive that is listed under its name with a different id: that archive was replaced, not deleted. The run and the sync mark it as vanished, and the run stops without deleting the archive now under that name. The deletion stays queued, and the archive's records and recorded id are kept as evidence.
+
+!!! note "After upgrading"
+    Archives recorded before Assimilate compared ids have no id on record. The first sync or maintenance run after the upgrade records their ids without flagging anything, so an archive replaced before then is not caught. Ids are compared from that point on. Turning append-only off forgets the recorded ids, since archives may then be deleted and created again legitimately; turning it back on records them afresh.
 
 A stopped repository shows **Maintenance stopped** on its card and header, lists the vanished archives, and has no next run. The periodic sync keeps the records of archives that vanished from an append-only repository instead of dropping them, so a deletion is not forgotten before maintenance looks.
 
 - If the deletion was a mistake, roll the repository back on the host. The archives are listed again, and the next run finds nothing missing.
-- If it was intended, select **Accept and resume**. The records of those archives are removed and the schedule continues.
+- If it was intended, select **Accept and resume**. The records of those archives are removed and the schedule continues. An archive that was replaced under its name is then imported again as the archive that is there now, with its new id.
 
 !!! warning
     **Accept and resume** is the point after which the data is only really gone: the next maintenance run writes with full access. Roll back on the host first if the deletion was not intended.

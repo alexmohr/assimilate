@@ -19,7 +19,11 @@ use tracing::{error, info, warn};
 use self::inbound::{Inbound, UnrecognisedMessage};
 use crate::{
     ServerEndpoint,
-    executor::{ExecutorCommand, LiveFileRequest, RestoreDatabaseRequest, ScanDatabasesRequest},
+    executor::{
+        ExecutorCommand, LiveFileRequest, RestoreDatabaseRequest, ScanDatabasesRequest,
+        UpdateAgentRequest,
+    },
+    host_policy::HostLimits,
     link::{LinkReporter, LinkState},
     systemd::RestartCapability,
 };
@@ -40,6 +44,7 @@ pub async fn run_ws_client(
     mut outbound_rx: mpsc::Receiver<AgentToServer>,
     restart_capability: &RestartCapability,
     link: &LinkReporter,
+    limits: &HostLimits,
 ) -> Result<(), WsError> {
     let mut backoff = BACKOFF_BASE;
     // Identifies this process to the server across reconnects, so it can
@@ -54,6 +59,7 @@ pub async fn run_ws_client(
             &exec_cmd_tx,
             &mut outbound_rx,
             restart_capability,
+            limits,
             &instance_id,
             link,
         )
@@ -98,6 +104,7 @@ async fn connect_and_run(
     exec_cmd_tx: &mpsc::Sender<ExecutorCommand>,
     outbound_rx: &mut mpsc::Receiver<AgentToServer>,
     restart_capability: &RestartCapability,
+    limits: &HostLimits,
     instance_id: &str,
     link: &LinkReporter,
 ) -> Result<(), WsError> {
@@ -132,6 +139,16 @@ async fn connect_and_run(
 
     info!("Sent Hello message");
     link.report(LinkState::Up);
+
+    // Looked at again on every connection: the admin may have added a hook
+    // script or installed the updater since.
+    let report = AgentToServer::HostPolicy {
+        report: limits.report().await,
+    };
+    let report_json = serde_json::to_string(&report).map_err(WsError::Serialize)?;
+    sink.send(Message::Text(report_json.into()))
+        .await
+        .map_err(|e| WsError::Send(Box::new(e)))?;
 
     let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
     heartbeat.tick().await; // consume the immediate first tick
@@ -540,6 +557,22 @@ where
                 warn!("Executor command channel closed");
             }
         }
+        ServerToAgent::UpdateAgent {
+            request_id,
+            version,
+        } => {
+            info!("Received UpdateAgent to version {version}");
+            if exec_cmd_tx
+                .send(ExecutorCommand::UpdateAgent(UpdateAgentRequest {
+                    request_id,
+                    version,
+                }))
+                .await
+                .is_err()
+            {
+                warn!("Executor command channel closed");
+            }
+        }
         ServerToAgent::CancelBackup { repo_id } => {
             info!("Received CancelBackup for repo {repo_id:?}");
             if exec_cmd_tx
@@ -714,17 +747,7 @@ pub(crate) mod tests {
     async fn a_database_restore_request_reaches_the_executor() {
         let (exec_cmd_tx, mut exec_cmd_rx) = mpsc::channel(1);
         let mut sink = RecordingSink::default();
-        let restore = shared::database::DatabaseRestore {
-            source: shared::database::DatabaseSourceId {
-                runtime: shared::database::DatabaseRuntime::Kubernetes,
-                namespace: "shop".to_owned(),
-                name: "db".to_owned(),
-            },
-            database: "orders".to_owned(),
-            archive_path: "var/lib/assimilate/database-dumps/schedule-1/orders.pgdump".to_owned(),
-            format: shared::database::DumpFormat::PgCustom,
-            target: shared::database::DatabaseRestoreTarget::Original,
-        };
+        let restore = crate::tests::messages::orders_restore();
         let request = serde_json::to_string(&ServerToAgent::RestoreDatabase {
             request_id: "req-restore".to_owned(),
             repo_id: shared::types::RepoId(3),
@@ -866,6 +889,29 @@ pub(crate) mod tests {
             ),
             "{hello:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn an_update_request_reaches_the_executor() {
+        let (exec_cmd_tx, mut exec_cmd_rx) = mpsc::channel(1);
+        let mut sink = RecordingSink::default();
+        let request = serde_json::to_string(&ServerToAgent::UpdateAgent {
+            request_id: "req-update".to_owned(),
+            version: "0.9.4".to_owned(),
+        })
+        .unwrap();
+
+        let result = handle_text_message(&request, &exec_cmd_tx, &mut sink).await;
+
+        assert!(result.is_ok());
+        assert!(matches!(
+            exec_cmd_rx.recv().await,
+            Some(ExecutorCommand::UpdateAgent(request))
+                if request.request_id == "req-update" && request.version == "0.9.4"
+        ));
+        assert_eq!(sink.0.len(), 0, "the executor answers, not the socket loop");
+
+        assert_a_closed_executor_is_logged(&request, exec_cmd_tx, exec_cmd_rx, &mut sink).await;
     }
 
     #[tokio::test]
@@ -1174,7 +1220,8 @@ pub(crate) mod tests {
         };
 
         let (link, _) = crate::link::channel();
-        let client = run_ws_client(&args, exec_cmd_tx, outbound_rx, &capability, &link);
+        let limits = HostLimits::default();
+        let client = run_ws_client(&args, exec_cmd_tx, outbound_rx, &capability, &link, &limits);
         let ids = tokio::select! { ids = server => Some(ids), _ = client => None };
         let [first, second] = ids.expect("the agent stopped before it reconnected");
 
@@ -1206,7 +1253,8 @@ pub(crate) mod tests {
             ended.elapsed()
         };
 
-        let client = run_ws_client(&args, exec_cmd_tx, outbound_rx, &capability, &link);
+        let limits = HostLimits::default();
+        let client = run_ws_client(&args, exec_cmd_tx, outbound_rx, &capability, &link, &limits);
         let delay = Box::pin(tokio::time::timeout(Duration::from_secs(30), async {
             tokio::select! { delay = server => Some(delay), _ = client => None }
         }))
@@ -1274,11 +1322,13 @@ pub(crate) mod tests {
         };
 
         let (link, _) = crate::link::channel();
+        let limits = HostLimits::default();
         let client = connect_and_run(
             &args,
             &exec_cmd_tx,
             &mut outbound_rx,
             &capability,
+            &limits,
             "instance",
             &link,
         );
@@ -1320,7 +1370,8 @@ pub(crate) mod tests {
             (down, up_again)
         };
 
-        let client = run_ws_client(&args, exec_cmd_tx, outbound_rx, &capability, &link);
+        let limits = HostLimits::default();
+        let client = run_ws_client(&args, exec_cmd_tx, outbound_rx, &capability, &link, &limits);
         let states = tokio::select! { states = server => Some(states), _ = client => None };
 
         assert_eq!(states, Some((true, true)));
@@ -1343,13 +1394,21 @@ pub(crate) mod tests {
         let server = async {
             let (mut sink, mut stream) = accept_encrypted(&listener).await;
             let _hello = stream.next().await.unwrap().unwrap();
+            let policy = stream.next().await.unwrap().unwrap().into_text().unwrap();
+            let policy: AgentToServer = serde_json::from_str(&policy).unwrap();
+            assert!(
+                matches!(&policy, AgentToServer::HostPolicy { report } if report.policy
+                    == shared::host_policy::HostPolicy::default()),
+                "the host's policy follows the Hello: {policy:?}"
+            );
             let ping = serde_json::to_string(&ServerToAgent::Ping).unwrap();
             sink.send(Message::Text(ping.into())).await.unwrap();
             stream.next().await.unwrap().unwrap()
         };
 
         let (link, _) = crate::link::channel();
-        let client = run_ws_client(&args, exec_cmd_tx, outbound_rx, &capability, &link);
+        let limits = HostLimits::default();
+        let client = run_ws_client(&args, exec_cmd_tx, outbound_rx, &capability, &link, &limits);
         let reply = tokio::select! { reply = server => Some(reply), _ = client => None };
 
         assert_eq!(reply, Some(text_frame(&AgentToServer::Pong)));
@@ -1389,11 +1448,13 @@ pub(crate) mod tests {
         };
 
         let (link, _) = crate::link::channel();
+        let limits = HostLimits::default();
         let client = connect_and_run(
             &args,
             &exec_cmd_tx,
             &mut outbound_rx,
             &capability,
+            &limits,
             "instance",
             &link,
         );
@@ -1435,11 +1496,13 @@ pub(crate) mod tests {
         };
 
         let (link, _) = crate::link::channel();
+        let limits = HostLimits::default();
         let client = connect_and_run(
             &args,
             &exec_cmd_tx,
             &mut outbound_rx,
             &capability,
+            &limits,
             "instance",
             &link,
         );

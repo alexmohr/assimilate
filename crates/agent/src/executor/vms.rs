@@ -79,10 +79,84 @@ async fn stage_virtual_machines(
 }
 
 impl Executor {
+    /// Why the host's policy refuses virtual machine work, when it does.
+    fn vms_refused(&self) -> Option<String> {
+        (!self.limits.policy.vms).then(|| crate::host_policy::PolicyRefusal::VmsOff.to_string())
+    }
+
+    /// Answers a scan request, unless the host's policy turns virtual
+    /// machines off.
+    pub(super) async fn handle_scan_vms(
+        &self,
+        request_id: Option<String>,
+        outbound_tx: &mpsc::Sender<AgentToServer>,
+    ) {
+        match self.vms_refused() {
+            Some(error) => {
+                let refused = AgentToServer::VmScanResult {
+                    request_id,
+                    vms: Vec::new(),
+                    error: Some(error),
+                };
+                send_outbound(outbound_tx, refused).await;
+            }
+            None => self.scan_vms(request_id, outbound_tx).await,
+        }
+    }
+
+    /// Answers a build request, unless the host's policy turns virtual
+    /// machines off.
+    pub(super) async fn handle_build_vm(
+        &self,
+        request_id: String,
+        request: &shared::vm::VmBuildRequest,
+        outbound_tx: &mpsc::Sender<AgentToServer>,
+    ) {
+        match self.vms_refused() {
+            Some(error) => {
+                let refused = AgentToServer::VmBuildResult {
+                    request_id,
+                    outcome: None,
+                    error: Some(error),
+                };
+                send_outbound(outbound_tx, refused).await;
+            }
+            None => self.build_vm(request_id, request, outbound_tx).await,
+        }
+    }
+
+    /// Answers a "snapshot now" request, unless the host's policy turns
+    /// virtual machines off.
+    pub(super) async fn handle_stage_vm(
+        &self,
+        request_id: Option<String>,
+        domain: String,
+        outbound_tx: &mpsc::Sender<AgentToServer>,
+    ) {
+        match self.vms_refused() {
+            Some(error) => {
+                let outcome = shared::vm::VmSnapshotOutcome {
+                    name: domain,
+                    action: shared::vm::VmRunAction::Skipped,
+                    mode: shared::vm::VmSnapshotMode::default(),
+                    staged_bytes: 0,
+                    chain_length: 0,
+                    error: Some(error),
+                };
+                let refused = AgentToServer::VmStageResult {
+                    request_id,
+                    outcome,
+                };
+                send_outbound(outbound_tx, refused).await;
+            }
+            None => self.stage_vm(request_id, domain, outbound_tx).await,
+        }
+    }
+
     /// Reports which domains this host has, in answer to a scan request. A
     /// host with staging switched off still answers: the operator is usually
     /// scanning precisely because they are about to switch it on.
-    pub(super) async fn handle_scan_vms(
+    async fn scan_vms(
         &self,
         request_id: Option<String>,
         outbound_tx: &mpsc::Sender<AgentToServer>,
@@ -119,7 +193,7 @@ impl Executor {
     /// Builds a domain out of files a restore put back on disk. The host's
     /// own staging settings do not apply: the request says where to read from
     /// and where the images go.
-    pub(super) async fn handle_build_vm(
+    async fn build_vm(
         &self,
         request_id: String,
         request: &shared::vm::VmBuildRequest,
@@ -154,7 +228,7 @@ impl Executor {
     /// request. Uses the host's own staging settings, the same as a
     /// schedule's backup would, so the domain lands wherever the operator
     /// configured.
-    pub(super) async fn handle_stage_vm(
+    async fn stage_vm(
         &self,
         request_id: Option<String>,
         domain: String,

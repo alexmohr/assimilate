@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO archives (repo_id, name, borg_id)\n         SELECT $1, name, borg_id FROM UNNEST($2::text[], $3::text[]) AS t(name, borg_id)\n         ON CONFLICT (repo_id, name) DO UPDATE SET borg_id = EXCLUDED.borg_id\n         WHERE archives.borg_id IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dae0a553648c91e4047521f6c901259af4f41cde737206ba7dbba3264ec1098a"
+}

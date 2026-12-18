@@ -11,6 +11,7 @@ import { dropBlankCommands, parseLines, parsePatternLines } from '../utils/valid
 import FileSourcesSection from './FileSourcesSection.vue'
 import type { AgentRow } from '../types/agent'
 import type { FileSet } from '../types/fileSet'
+import type { HostHookTarget } from '../utils/hostPolicy'
 
 /**
  * A host's Sources › Files: the shared Files section, saved to the agent.
@@ -40,6 +41,10 @@ const value = computed<FileSet>(() => ({
   preCommands: props.agent.default_pre_backup_commands ?? [],
   postCommands: props.agent.default_post_backup_commands ?? [],
 }))
+
+const hookTargets = computed<HostHookTarget[]>(() => [
+  { host: props.agent.hostname, report: props.agent.host_policy },
+])
 
 /** Holds the form open if the request fails, so nothing typed is lost. */
 async function save(next: FileSet): Promise<void> {
@@ -77,6 +82,7 @@ async function save(next: FileSet): Promise<void> {
     :can-edit="canEdit"
     :saving="saving"
     :error="error"
+    :hook-targets="hookTargets"
     lede="The files this host backs up. Every schedule uses them unless it sets its own files under
       its Settings › Sources."
     @save="save"

@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 Alexander Mohr
+
+import { describe, expect, it } from 'vitest'
+import { mount } from '@vue/test-utils'
+import HostPolicyPane from './HostPolicyPane.vue'
+import { infoGridRows } from '../test-utils/dependencyFixtures'
+import { policyReport } from '../test-utils/hostPolicyFixtures'
+import type { HostPolicyReport } from '../types/generated'
+
+function render(report: HostPolicyReport | null): ReturnType<typeof mount> {
+  return mount(HostPolicyPane, { props: { report } })
+}
+
+describe('HostPolicyPane', () => {
+  it('spells out a locked-down host, read from its policy file', () => {
+    const wrapper = render(
+      policyReport(
+        {
+          hook_scripts: ['pre-mail-flush.sh'],
+          runs_as_root: false,
+          user: 'assimilate',
+          self_update: 'disabled_by_host',
+          release_key: 'RWQ3f9a2',
+        },
+        {
+          updates: 'off',
+          hooks: 'local',
+          restore: 'staging',
+          database_dumps: false,
+          vms: false,
+          ssh_deploy: false,
+        },
+      ),
+    )
+
+    expect(wrapper.text()).toContain('Set on the host in /etc/assimilate/policy.toml')
+    expect(wrapper.text()).toContain('Upgrades never change it.')
+    expect(infoGridRows(wrapper)).toEqual({
+      'Agent updates': 'Off',
+      'Self-update': 'Off on this host',
+      'Release key': 'RWQ3f9a2',
+      'Runs as': 'assimilate',
+      Hooks: 'Only scripts in /etc/assimilate/hooks.d: pre-mail-flush.sh',
+      Restores: 'Staging only, to /var/lib/assimilate/restore/',
+      'Database dumps': 'Off',
+      'Virtual machines': 'Off',
+      'Deploy over SSH': 'Off',
+    })
+  })
+
+  it('says the defaults apply on a host without a policy file', () => {
+    const wrapper = render(policyReport({ source: 'default', self_update: 'no_updater' }))
+    expect(wrapper.text()).toContain('This host has no policy file, so the defaults apply')
+    expect(infoGridRows(wrapper)).toMatchObject({
+      'Agent updates': 'Signed',
+      'Self-update': 'No updater · one upgrade over SSH installs it',
+      Hooks: 'Any command',
+      Restores: 'Anywhere',
+      'Deploy over SSH': 'On',
+    })
+  })
+
+  it('says Windows has no policy file', () => {
+    const wrapper = render(
+      policyReport({ source: 'unsupported', self_update: 'unsupported', release_key: null }),
+    )
+    expect(wrapper.text()).toContain('Windows has no policy file')
+    expect(infoGridRows(wrapper)).toMatchObject({
+      'Self-update': 'Not supported on this platform',
+      'Release key': 'None',
+    })
+  })
+
+  it('explains an agent that never reported a policy', () => {
+    const wrapper = render(null)
+    expect(wrapper.text()).toContain("This agent hasn't reported a host policy")
+    expect(wrapper.find('.info-grid').exists()).toBe(false)
+  })
+})

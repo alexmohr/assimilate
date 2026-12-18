@@ -12,6 +12,7 @@ import AgentDependenciesCard from './AgentDependenciesCard.vue'
 import AgentHostnameAliases from './AgentHostnameAliases.vue'
 import AgentProcessCard from './AgentProcessCard.vue'
 import MachinePane from './MachinePane.vue'
+import HostPolicyPane from './HostPolicyPane.vue'
 import type { AgentRow } from '../types/agent'
 import type { SettingsSection } from '../utils/agentSettings'
 import { useSystemModeStore } from '../stores/systemMode'
@@ -131,6 +132,13 @@ const sections = computed<SettingsSections<SettingsSection>>(() => [
           </button>
         </div>
       </section>
+
+      <!-- What the host lets the server do: read-only, and for everyone, since
+           what a host refuses explains failures anyone can see. -->
+      <HostPolicyPane
+        v-if="!isImported"
+        :report="agent.host_policy"
+      />
 
       <AgentHostnameAliases
         ref="aliases"

@@ -28,6 +28,7 @@ use self::{
     completion::handle_backup_completed,
     completion_budget::{Admission, CompletionBudget, CompletionKind},
     connection::handle_socket,
+    host_policy::handle_host_policy,
     maintenance::{
         CanaryVerifiedArgs, CheckCompletedArgs, VerifyCompletedArgs, handle_canary_verified,
         handle_check_completed, handle_verify_completed,
@@ -36,7 +37,8 @@ use self::{
         answer_pending, handle_backup_log, handle_database_scan_result,
         handle_delete_archives_result, handle_dry_run_result, handle_live_file_read,
         handle_migrate_encryption_completed, handle_operation_failed, handle_restore_completed,
-        handle_unsupported_message, handle_vm_scan_result, handle_vm_stage_result,
+        handle_unsupported_message, handle_update_staged, handle_vm_scan_result,
+        handle_vm_stage_result,
     },
     run_event::{AgentRunEvent, record_agent_run_event},
 };
@@ -51,6 +53,7 @@ mod connection;
 mod enroll;
 mod failure;
 mod first_message;
+mod host_policy;
 mod maintenance;
 mod notify;
 mod quota;
@@ -392,6 +395,15 @@ async fn handle_agent_message_impl(
             state
                 .ui_broadcast
                 .send(shared::protocol::ServerToUi::DataChanged);
+        }
+        AgentToServer::HostPolicy { report } => {
+            handle_host_policy(hostname, agent_id, state, report).await;
+        }
+        AgentToServer::UpdateStaged {
+            request_id,
+            version,
+        } => {
+            handle_update_staged(hostname, agent_id, state, request_id, version).await;
         }
         AgentToServer::Hello { .. } => {
             tracing::warn!(hostname = %hostname, "unexpected Hello after handshake");
@@ -1556,6 +1568,55 @@ exit 0
             &state,
         )
         .await;
+    }
+
+    /// An agent's report that it staged an update reaches the rollout
+    /// waiting on it; an agent too old to know the request says so, which
+    /// fails the update at once; a report nobody waits for is dropped.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn handle_agent_message_answers_a_pending_self_update(pool: PgPool) {
+        let agent = crate::db::insert_agent(&pool, "self-update-host", None, "hash", None, None)
+            .await
+            .expect("insert agent");
+        let state = build_test_state(pool);
+        let (staged_tx, staged_rx) = tokio::sync::oneshot::channel();
+        state
+            .pending_agent_updates
+            .insert("req-update".to_owned(), agent.id, staged_tx)
+            .await;
+        let staged = |request_id: &str| {
+            serde_json::to_string(&AgentToServer::UpdateStaged {
+                request_id: request_id.into(),
+                version: "2.0.0".into(),
+            })
+            .expect("serialize")
+        };
+
+        handle_agent_message(&staged("req-update"), &agent.hostname, agent.id, &state).await;
+        assert_eq!(
+            staged_rx.await.expect("the update is answered"),
+            crate::upgrade_rollout::SelfUpdateReply::Staged {
+                version: "2.0.0".to_owned()
+            }
+        );
+        handle_agent_message(&staged("req-gone"), &agent.hostname, agent.id, &state).await;
+
+        let (old_tx, old_rx) = tokio::sync::oneshot::channel();
+        state
+            .pending_agent_updates
+            .insert("req-old".to_owned(), agent.id, old_tx)
+            .await;
+        let unsupported = serde_json::to_string(&AgentToServer::UnsupportedMessage {
+            request_id: "req-old".into(),
+            message_type: "UpdateAgent".into(),
+        })
+        .expect("serialize");
+        handle_agent_message(&unsupported, &agent.hostname, agent.id, &state).await;
+        assert_eq!(
+            old_rx.await.expect("the update is answered"),
+            crate::upgrade_rollout::SelfUpdateReply::Unsupported
+        );
     }
 
     /// `OperationFailed` fails any pending request whose answer can carry an

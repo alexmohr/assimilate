@@ -343,10 +343,11 @@ fresh check once it starts:
 deliberately don't include review-verdict submission, label management, or
 fetching a PR's diff — only CI-status lookups, a single tracked comment,
 file edits, and `create_inline_comment` (itself explicitly scoped down so
-Claude can't use it to approve a PR). Everything else goes through `gh`
-instead: `claude_args` in `claude-review.yml` grants Bash access to a
-specific set of subcommands (not blanket Bash access) — `gh pr diff`/`gh pr
-view`/`git log`/`git diff`/`git show` to actually see the change,
+Claude can't use it to approve a PR). The workflow writes what the reviewer
+needs from GitHub to disk before the review starts (see "The diff itself is
+not fetched by the reviewer" below), and `claude_args` in `claude-review.yml`
+grants Bash access to a specific set of subcommands (not blanket Bash
+access, and no `gh` at all) — `git log`/`git diff`/`git show` for history,
 `node .github/scripts/review-verdict.js` for the verdict (see "Verdict
 wrapper" below) — plus `Read`/`Grep`/`Glob` against the
 PR source in `pr-src/` and `TodoWrite` for tracking a large review's
@@ -354,8 +355,12 @@ own progress, so a review of a large, many-file diff can check a claim
 against the actual source instead of every such attempt being denied (which
 on a big enough diff was observed to burn the entire turn budget on nothing
 but denials, ending with `is_error: false` and no verdict ever submitted —
-see PR #425 and PR #441). A `GH_TOKEN` env var on that step
-authenticates `gh` for those read-only calls.
+see PR #425 and PR #441). The review step sets no `GH_TOKEN` of its own.
+claude-code-action still exports the `github_token` it is given into the
+environment Claude Code runs in (it needs the token for its own API calls
+and the inline-comment tool), so the allowlist, not the environment, is what
+keeps that token out of the reviewer's reach: no `gh`, `cat`, `env` or
+`printenv`, and no `Read` under `/proc`.
 
 **Verdict wrapper (#733).** The reviewer reads text the PR's author wrote, so
 any command it holds can be steered by a prompt injection in that text. It
@@ -404,10 +409,21 @@ nothing to deny. PR #513 is the case that forced it: 70 denials of a single
 `gh pr diff 513 > /tmp/pr513.diff` before the run gave up without a verdict,
 the same signature as #351, #399, #425, #441 and #469 — each of which had
 been answered by widening the allowlist one tool at a time.
+
+The same step writes the PR's title, description and changed-file list to
+`review-meta/title.txt`, `review-meta/body.md` and `review-meta/files.txt`,
+so the reviewer needs no `gh` command at all. The title and description are
+the author's text: `gh` writes them straight to their files, nothing expands
+them in a shell or splices them into the prompt, and the prompt tells Claude
+to treat them as data. Each file is either complete or absent. Without the
+diff there is no fallback: the prompt tells Claude to say it could not read
+the diff and submit no verdict, and the `claude-review-failed` signal
+reports the missing review on the PR.
 `.github/scripts/__tests__/claude-review-workflow.test.js` pins the parts of
 that arrangement CI cannot otherwise see: the step and the prompt naming one
-path, `Read` still being granted, and no write-capable tool creeping into the
-allowlist.
+path, `Read` still being granted, no write-capable tool or `gh` command
+creeping into the allowlist, and the PR's text landing in its files verbatim
+without running.
 
 The prompt tells Claude to read that diff before forming an opinion and to
 hand in its findings and verdict with one `review-verdict.js` call, the body

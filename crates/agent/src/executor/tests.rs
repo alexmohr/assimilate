@@ -1214,8 +1214,9 @@ async fn a_live_read_follows_the_current_sources() {
     ));
 }
 
-#[tokio::test]
-async fn a_borg_status_whose_answer_cannot_be_sent_is_logged() {
+/// An executor whose outbound channel is already closed, so every answer it
+/// sends is dropped.
+fn executor_with_closed_outbox() -> (Executor, TaskRegistry, mpsc::Sender<AgentToServer>) {
     let task_registry = TaskRegistry::default();
     let executor = Executor::new(
         crate::endpoint::test_support::endpoint("ws://localhost"),
@@ -1223,6 +1224,12 @@ async fn a_borg_status_whose_answer_cannot_be_sent_is_logged() {
     );
     let (tx, rx) = mpsc::channel(1);
     drop(rx);
+    (executor, task_registry, tx)
+}
+
+#[tokio::test]
+async fn a_borg_status_whose_answer_cannot_be_sent_is_logged() {
+    let (executor, task_registry, tx) = executor_with_closed_outbox();
 
     let ((), logs) = crate::tests::logs::logs_while(async {
         executor.handle_check_borg(&tx);
@@ -1238,13 +1245,7 @@ async fn a_borg_status_whose_answer_cannot_be_sent_is_logged() {
 
 #[tokio::test]
 async fn a_live_read_whose_answer_cannot_be_sent_is_logged() {
-    let task_registry = TaskRegistry::default();
-    let executor = Executor::new(
-        crate::endpoint::test_support::endpoint("ws://localhost"),
-        task_registry.clone(),
-    );
-    let (tx, rx) = mpsc::channel(1);
-    drop(rx);
+    let (executor, task_registry, tx) = executor_with_closed_outbox();
 
     let ((), logs) = crate::tests::logs::logs_while(async {
         executor
@@ -1281,9 +1282,25 @@ mod restore_to_destination {
     }
 
     async fn restore(borg: &Borg, paths: &[&str], target_path: &str) -> Vec<AgentToServer> {
+        restore_with(
+            crate::host_policy::RestoreRules::Anywhere,
+            borg,
+            paths,
+            target_path,
+        )
+        .await
+    }
+
+    async fn restore_with(
+        rules: crate::host_policy::RestoreRules,
+        borg: &Borg,
+        paths: &[&str],
+        target_path: &str,
+    ) -> Vec<AgentToServer> {
         let (tx, mut rx) = mpsc::channel(8);
         run_restore_task(
             RestoreTaskParams {
+                rules,
                 repo_id: RepoId(1),
                 target: BackupTarget {
                     hostname: "hostname".to_owned(),
@@ -1421,6 +1438,70 @@ mod restore_to_destination {
         }
         assert!(tokio::fs::metadata(&log).await.is_err(), "borg never ran");
     }
+
+    /// A host that restores into its staging directory only refuses any
+    /// other destination before borg runs, and restores inside it.
+    #[tokio::test]
+    async fn a_staging_host_restores_into_its_staging_directory_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("borg.log");
+        let staging = dir.path().join("restore");
+        let rules = crate::host_policy::RestoreRules::Staging(staging.clone());
+        let borg = Borg::with_extra_env(
+            mock_borg(),
+            vec![
+                ("MOCK_BORG_EXTRACT_CREATE".to_owned(), "1".to_owned()),
+                (
+                    "MOCK_BORG_LOG".to_owned(),
+                    log.to_string_lossy().into_owned(),
+                ),
+            ],
+        );
+
+        let refused = restore_with(rules.clone(), &borg, &["etc/hosts"], "/").await;
+        assert!(
+            matches!(
+                refused.as_slice(),
+                [AgentToServer::OperationFailed { error, .. }]
+                    if error.contains("/etc/assimilate/policy.toml")
+            ),
+            "{refused:?}"
+        );
+        assert!(tokio::fs::metadata(&log).await.is_err(), "borg never ran");
+
+        let inside = staging.join("job-1");
+        let sent = restore_with(rules, &borg, &["etc/hosts"], &inside.to_string_lossy()).await;
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [AgentToServer::RestoreCompleted { success: true, .. }]
+            ),
+            "{sent:?}"
+        );
+        assert!(tokio::fs::metadata(inside.join("etc/hosts")).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_host_with_restores_off_refuses_them() {
+        let borg = Borg::with_extra_env(mock_borg(), Vec::new());
+
+        let sent = restore_with(
+            crate::host_policy::RestoreRules::Off,
+            &borg,
+            &["etc/hosts"],
+            "/srv/restore",
+        )
+        .await;
+
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [AgentToServer::OperationFailed { error, .. }]
+                    if error.contains("turns file restores off")
+            ),
+            "{sent:?}"
+        );
+    }
 }
 
 /// The leftover snapshots of an earlier run are removed in the background,
@@ -1556,5 +1637,395 @@ mod vm_staging {
             "{error}"
         );
         assert_eq!(reported_outcomes(&sent), vec!["web-01".to_owned()]);
+    }
+}
+
+/// The host's policy is checked before a backup runs anything: a refused
+/// backup runs no hook, dumps no database and never reaches borg.
+mod host_policy_limits {
+    #[cfg(unix)]
+    use shared::{hooks::HookCommand, host_policy::HookPolicy};
+    use shared::{
+        host_policy::{HostPolicy, PolicySource},
+        protocol::AgentToServer,
+        types::BackupStatus,
+    };
+
+    use super::*;
+    use crate::{
+        backup::{BackupEngine, BackupTarget},
+        executor::{BackupTaskContext, backup_task},
+        host_policy::HostLimits,
+    };
+
+    fn mock_borg() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/mock-borg/borg")
+    }
+
+    async fn run(target: BackupTarget, policy: HostPolicy, borg_log: &std::path::Path) -> String {
+        let (status, reason) = run_with(
+            target,
+            HostLimits::new(policy, PolicySource::File),
+            borg_log,
+        )
+        .await;
+        assert_eq!(status, BackupStatus::Failed);
+        reason.expect("the run reports why it failed")
+    }
+
+    async fn run_with(
+        target: BackupTarget,
+        limits: HostLimits,
+        borg_log: &std::path::Path,
+    ) -> (BackupStatus, Option<String>) {
+        let engine = BackupEngine::with_config(
+            mock_borg(),
+            vec![(
+                "MOCK_BORG_LOG".to_owned(),
+                borg_log.to_string_lossy().into_owned(),
+            )],
+        )
+        .with_host_limits(Arc::new(limits));
+        let context = BackupTaskContext {
+            hostname: "hostname".to_owned(),
+            server: crate::endpoint::test_support::endpoint("ws://127.0.0.1:9"),
+            run_id: Some("run-1".to_owned()),
+        };
+        let (tx, mut rx) = mpsc::channel(64);
+        backup_task::run_backup_task(shared::types::RepoId(1), target, context, &engine, &tx).await;
+        drop(tx);
+        let mut ended = None;
+        while let Some(msg) = rx.recv().await {
+            if let AgentToServer::BackupCompleted { report, .. } = msg {
+                ended = Some((report.status, report.error_message));
+            }
+        }
+        ended.expect("the run reports how it ended")
+    }
+
+    /// A host that runs only its own scripts runs the one a hook names,
+    /// directly, and refuses a command line before anything runs.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_hooks_run_the_hosts_own_scripts() {
+        use crate::{
+            host_policy::{HookRules, LocalHooks, TrustedOwner},
+            tests::files::{trusted_dir, write},
+        };
+
+        let hooks = trusted_dir().await;
+        let work = tempfile::tempdir().unwrap();
+        let marker = work.path().join("script-ran");
+        write(
+            &hooks.path().join("pre-backup"),
+            format!("#!/bin/sh\ntouch {}\n", marker.display()),
+            0o755,
+        )
+        .await;
+        let log = work.path().join("borg.log");
+        let limits = || HostLimits {
+            hooks: HookRules::Local(LocalHooks::in_dir(
+                hooks.path().to_owned(),
+                TrustedOwner::current(),
+            )),
+            ..HostLimits::new(
+                HostPolicy {
+                    hooks: HookPolicy::Local,
+                    ..HostPolicy::default()
+                },
+                PolicySource::File,
+            )
+        };
+        let target = |command: &str| BackupTarget {
+            hostname: "hostname".to_owned(),
+            backup_sources: vec![work.path().to_string_lossy().into_owned()],
+            pre_backup_commands: vec![HookCommand::new(command)],
+            ..BackupTarget::default()
+        };
+
+        let (refused, reason) = run_with(
+            target(&format!("touch {}", marker.display())),
+            limits(),
+            &log,
+        )
+        .await;
+        assert_eq!(refused, BackupStatus::Failed);
+        assert!(
+            reason
+                .as_deref()
+                .is_some_and(|r| r.contains("only runs scripts")),
+            "{reason:?}"
+        );
+        assert!(!tokio::fs::try_exists(&marker).await.unwrap());
+        assert!(
+            !tokio::fs::try_exists(&log).await.unwrap(),
+            "borg never ran"
+        );
+
+        let (status, reason) = run_with(target("pre-backup"), limits(), &log).await;
+        assert_ne!(status, BackupStatus::Failed, "{reason:?}");
+        assert!(
+            tokio::fs::try_exists(&marker).await.unwrap(),
+            "the script ran"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn hooks_off_fails_the_backup_before_its_hooks_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("hook-ran");
+        let log = dir.path().join("borg.log");
+        let target = BackupTarget {
+            hostname: "hostname".to_owned(),
+            backup_sources: vec![dir.path().to_string_lossy().into_owned()],
+            pre_backup_commands: vec![HookCommand::new(format!("touch {}", marker.display()))],
+            ..BackupTarget::default()
+        };
+        let policy = HostPolicy {
+            hooks: HookPolicy::Off,
+            ..HostPolicy::default()
+        };
+
+        let reason = run(target, policy, &log).await;
+
+        assert!(reason.contains("/etc/assimilate/policy.toml"), "{reason}");
+        assert!(reason.contains("hook commands off"), "{reason}");
+        assert!(
+            !tokio::fs::try_exists(&marker).await.unwrap(),
+            "the hook never ran"
+        );
+        assert!(
+            !tokio::fs::try_exists(&log).await.unwrap(),
+            "borg never ran"
+        );
+    }
+
+    #[tokio::test]
+    async fn database_dumps_off_fails_a_backup_that_would_dump() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("borg.log");
+        let target = BackupTarget {
+            hostname: "hostname".to_owned(),
+            database_backup: Some(DatabaseBackupConfig::default()),
+            ..BackupTarget::default()
+        };
+        let policy = HostPolicy {
+            database_dumps: false,
+            ..HostPolicy::default()
+        };
+
+        let reason = run(target, policy, &log).await;
+
+        assert!(reason.contains("turns database dumps off"), "{reason}");
+        assert!(
+            !tokio::fs::try_exists(&log).await.unwrap(),
+            "borg never ran"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_scan_on_a_host_without_database_dumps_says_why() {
+        let executor = Executor::new(
+            crate::endpoint::test_support::endpoint("ws://localhost"),
+            TaskRegistry::default(),
+        )
+        .with_host_limits(Arc::new(HostLimits::new(
+            HostPolicy {
+                database_dumps: false,
+                vms: false,
+                ..HostPolicy::default()
+            },
+            PolicySource::File,
+        )));
+        let (tx, mut rx) = mpsc::channel(8);
+
+        executor
+            .handle_scan_databases(
+                crate::executor::ScanDatabasesRequest {
+                    request_id: "scan".to_owned(),
+                    runtimes: None,
+                },
+                &tx,
+            )
+            .await;
+        executor.handle_scan_vms(Some("vms".to_owned()), &tx).await;
+
+        let mut answers = Vec::new();
+        answers.push(rx.recv().await.unwrap());
+        answers.push(rx.recv().await.unwrap());
+        assert!(answers.iter().any(|msg| matches!(
+            msg,
+            AgentToServer::DatabaseScanResult { sources, error: Some(error), .. }
+                if sources.is_empty() && error.contains("turns database dumps off")
+        )));
+        assert!(answers.iter().any(|msg| matches!(
+            msg,
+            AgentToServer::VmScanResult { vms, error: Some(error), .. }
+                if vms.is_empty() && error.contains("turns virtual machine backups off")
+        )));
+    }
+
+    /// An executor held to `policy`, as the agent is on a host with that
+    /// policy file.
+    fn executor_held_to(policy: HostPolicy) -> Executor {
+        Executor::new(
+            crate::endpoint::test_support::endpoint("ws://127.0.0.1:9"),
+            TaskRegistry::default(),
+        )
+        .with_host_limits(Arc::new(HostLimits::new(policy, PolicySource::File)))
+    }
+
+    /// A host whose policy allows virtual machines hands each request to
+    /// libvirt, and answers it whatever libvirt says: none of the requests
+    /// here can succeed, but none is refused by the policy.
+    #[tokio::test]
+    async fn a_host_with_vms_allowed_answers_scan_build_and_stage() {
+        let executor = executor_held_to(HostPolicy::default());
+        let (tx, mut rx) = mpsc::channel(8);
+        let source = tempfile::tempdir().unwrap();
+        let build = shared::vm::VmBuildRequest {
+            source_dir: source.path().join("missing").display().to_string(),
+            name: "assimilate-test-no-such-domain".to_owned(),
+            image_dir: source.path().join("images").display().to_string(),
+            action: shared::vm::VmBuildAction::Define,
+        };
+        let policy_refusal = crate::host_policy::PolicyRefusal::VmsOff.to_string();
+
+        executor.handle_scan_vms(Some("scan".to_owned()), &tx).await;
+        executor
+            .handle_build_vm("build".to_owned(), &build, &tx)
+            .await;
+        executor
+            .handle_stage_vm(
+                Some("stage".to_owned()),
+                "assimilate-test-no-such-domain".to_owned(),
+                &tx,
+            )
+            .await;
+
+        let Some(AgentToServer::VmScanResult {
+            request_id: scanned,
+            error: scan_error,
+            ..
+        }) = rx.recv().await
+        else {
+            panic!("the scan is answered first");
+        };
+        assert_eq!(scanned.as_deref(), Some("scan"));
+        assert_ne!(scan_error.as_deref(), Some(policy_refusal.as_str()));
+        let Some(AgentToServer::VmBuildResult {
+            request_id: built,
+            outcome: None,
+            error: Some(build_error),
+        }) = rx.recv().await
+        else {
+            panic!("the build is answered next, and fails");
+        };
+        assert_eq!(built, "build");
+        assert_ne!(build_error, policy_refusal);
+        let Some(AgentToServer::VmStageResult {
+            request_id: staged,
+            outcome,
+        }) = rx.recv().await
+        else {
+            panic!("the stage is answered last");
+        };
+        assert_eq!(staged.as_deref(), Some("stage"));
+        assert_eq!(outcome.name, "assimilate-test-no-such-domain");
+        assert_ne!(outcome.error.as_deref(), Some(policy_refusal.as_str()));
+    }
+
+    #[tokio::test]
+    async fn a_host_without_vms_refuses_to_build_or_stage_one() {
+        let executor = executor_held_to(HostPolicy {
+            vms: false,
+            ..HostPolicy::default()
+        });
+        let (tx, mut rx) = mpsc::channel(8);
+        let build = shared::vm::VmBuildRequest {
+            source_dir: "/srv/restore/web-01".to_owned(),
+            name: "web-01".to_owned(),
+            image_dir: "/var/lib/libvirt/images".to_owned(),
+            action: shared::vm::VmBuildAction::Define,
+        };
+
+        executor
+            .handle_build_vm("build".to_owned(), &build, &tx)
+            .await;
+        executor
+            .handle_stage_vm(Some("stage".to_owned()), "web-01".to_owned(), &tx)
+            .await;
+
+        assert!(matches!(
+            rx.recv().await,
+            Some(AgentToServer::VmBuildResult { request_id, outcome: None, error: Some(error) })
+                if request_id == "build" && error.contains("turns virtual machine backups off")
+        ));
+        assert!(matches!(
+            rx.recv().await,
+            Some(AgentToServer::VmStageResult { request_id: Some(request_id), outcome })
+                if request_id == "stage"
+                    && outcome.name == "web-01"
+                    && outcome.action == shared::vm::VmRunAction::Skipped
+                    && outcome
+                        .error
+                        .as_deref()
+                        .is_some_and(|e| e.contains("turns virtual machine backups off"))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_host_without_database_dumps_refuses_to_restore_one() {
+        let executor = executor_held_to(HostPolicy {
+            database_dumps: false,
+            ..HostPolicy::default()
+        });
+        let (tx, mut rx) = mpsc::channel(8);
+        let restore = crate::tests::messages::orders_restore();
+
+        executor
+            .restore_database(
+                RestoreDatabaseRequest {
+                    request_id: "restore".to_owned(),
+                    repo_id: shared::types::RepoId(1),
+                    archive_name: "host-2026-10-16".to_owned(),
+                    restore,
+                },
+                &tx,
+            )
+            .await;
+
+        assert!(matches!(
+            rx.recv().await,
+            Some(AgentToServer::OperationFailed { request_id, error })
+                if request_id == "restore" && error.contains("turns database dumps off")
+        ));
+    }
+
+    /// An update the host's policy turns off is answered on a task of its
+    /// own, without fetching anything from the server.
+    #[tokio::test]
+    async fn an_update_request_is_answered_on_its_own_task() {
+        let executor = executor_held_to(HostPolicy {
+            updates: shared::host_policy::UpdatePolicy::Off,
+            ..HostPolicy::default()
+        });
+        let (tx, mut rx) = mpsc::channel(8);
+
+        executor
+            .dispatch(
+                ExecutorCommand::UpdateAgent(UpdateAgentRequest {
+                    request_id: "update".to_owned(),
+                    version: "0.9.4".to_owned(),
+                }),
+                &tx,
+            )
+            .await;
+
+        assert!(matches!(
+            rx.recv().await,
+            Some(AgentToServer::OperationFailed { request_id, .. }) if request_id == "update"
+        ));
     }
 }

@@ -10,6 +10,7 @@ mod database;
 mod endpoint;
 mod enroll;
 mod executor;
+mod host_policy;
 mod link;
 mod live_file;
 mod pipe;
@@ -20,6 +21,7 @@ mod service;
 // Pure, so it is tested on every platform.
 #[cfg(any(target_os = "macos", test))]
 mod launchd_plist;
+mod self_update;
 #[cfg(windows)]
 mod service;
 #[cfg(any(windows, target_os = "macos", test))]
@@ -33,6 +35,7 @@ mod tests {
     pub(crate) mod fake_docker;
     pub(crate) mod fake_kube;
     pub(crate) mod fake_server;
+    pub(crate) mod files;
     #[cfg(unix)]
     pub(crate) mod host_postgres;
     pub(crate) mod logs;
@@ -144,6 +147,20 @@ struct Cli {
     #[cfg(any(windows, target_os = "macos"))]
     #[command(subcommand)]
     command: Option<service_config::Command>,
+
+    #[cfg(target_os = "linux")]
+    #[command(subcommand)]
+    update: Option<UpdateCommand>,
+}
+
+/// `assimilate-agent apply-update`, the host's updater.
+#[cfg(target_os = "linux")]
+#[derive(clap::Subcommand)]
+enum UpdateCommand {
+    /// Install the build the agent staged for its updater, if it carries a
+    /// valid signature from the release key and is newer than this one.
+    /// Run as root by assimilate-agent-update.service only.
+    ApplyUpdate,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -184,6 +201,11 @@ fn main() -> Result<ExitCode, StartupError> {
         )
         .init();
 
+    #[cfg(target_os = "linux")]
+    if let Some(UpdateCommand::ApplyUpdate) = cli.update {
+        return Ok(self_update::updater::Updater::of_this_host().run(&runtime()?));
+    }
+
     if cli.enroll {
         return run_enroll(cli);
     }
@@ -193,7 +215,13 @@ fn main() -> Result<ExitCode, StartupError> {
         .ok_or(StartupError::MissingArgs)?;
     let fatal = runtime()?.block_on(async {
         let restart_capability = systemd::detect_restart_capability().await;
-        run(args, shutdown_signal(), restart_capability).await
+        run(
+            args,
+            host_policy::load().await,
+            shutdown_signal(),
+            restart_capability,
+        )
+        .await
     });
     // Exit status 1 after a fatal error (one retrying won't fix).
     Ok(ExitCode::from(u8::from(fatal)))
@@ -279,14 +307,27 @@ fn runtime() -> Result<tokio::runtime::Runtime, StartupError> {
 }
 
 /// Connects to the server and works until the connection fails for good or
-/// `shutdown` resolves, then winds down. Returns whether the agent stopped
-/// on a fatal error (one retrying won't fix, such as a rejected token).
+/// `shutdown` resolves, then winds down, held to `limits`, the host's policy
+/// as [`host_policy::load`] read it. Returns whether the agent stopped on a
+/// fatal error (one retrying won't fix, such as a rejected token, or a
+/// policy file it cannot use).
 async fn run(
     mut args: ServerEndpoint,
+    limits: Result<host_policy::HostLimits, host_policy::PolicyLoadError>,
     shutdown: impl Future<Output = ()>,
     restart_capability: systemd::RestartCapability,
 ) -> bool {
     args.url = normalize_ws_url(&args.url);
+    let limits = match limits {
+        Ok(limits) => std::sync::Arc::new(limits),
+        Err(e) => {
+            tracing::error!("refusing to start: {e}");
+            return true;
+        }
+    };
+    if limits.policy.is_restricted() {
+        tracing::info!(policy = ?limits.policy, "the host's policy limits what the server can do");
+    }
     borg::locate_bundled_borg().await;
 
     let (exec_cmd_tx, exec_cmd_rx) = mpsc::channel::<ExecutorCommand>(16);
@@ -294,7 +335,9 @@ async fn run(
 
     let task_registry = TaskRegistry::default();
     let (link, server_link) = link::channel();
-    let executor = Executor::new(args.clone(), task_registry.clone()).with_server_link(server_link);
+    let executor = Executor::new(args.clone(), task_registry.clone())
+        .with_server_link(server_link)
+        .with_host_limits(std::sync::Arc::clone(&limits));
 
     let executor_handle = tokio::spawn(async move {
         executor.run(exec_cmd_rx, outbound_tx).await;
@@ -305,7 +348,14 @@ async fn run(
     // closing the channel executor.run() is reading. That's the standard tokio idiom for
     // signalling a spawned task to wind down.
     let ended = tokio::select! {
-        result = ws::run_ws_client(&args, exec_cmd_tx, outbound_rx, &restart_capability, &link) => {
+        result = ws::run_ws_client(
+            &args,
+            exec_cmd_tx,
+            outbound_rx,
+            &restart_capability,
+            &link,
+            &limits,
+        ) => {
             result.err()
         }
         () = shutdown => None,
@@ -534,6 +584,8 @@ mod cli_tests {
             enroll: false,
             #[cfg(any(windows, target_os = "macos"))]
             command: None,
+            #[cfg(target_os = "linux")]
+            update: None,
         };
         let secret = || Some("secret".to_owned());
 
@@ -608,5 +660,73 @@ mod cli_tests {
             ])
             .is_err()
         );
+    }
+
+    fn no_restart() -> systemd::RestartCapability {
+        systemd::RestartCapability {
+            supported: false,
+            unavailable_reason: None,
+        }
+    }
+
+    /// A policy file the agent cannot use stops it before it connects: it
+    /// never waits for the server or a shutdown.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_policy_the_agent_cannot_use_stops_it_as_fatal() {
+        let unusable = host_policy::PolicyLoadError::NotText(std::path::PathBuf::from(
+            shared::host_policy::POLICY_FILE,
+        ));
+
+        let (fatal, logs) = crate::tests::logs::logs_while(Box::pin(run(
+            crate::endpoint::test_support::endpoint("ws://127.0.0.1:9"),
+            Err(unusable),
+            std::future::pending(),
+            no_restart(),
+        )))
+        .await;
+
+        assert!(fatal);
+        assert!(logs.contains("refusing to start"), "{logs}");
+    }
+
+    /// A host that narrows what the server may do says so when it starts,
+    /// then runs as any other until it is stopped.
+    #[tokio::test]
+    async fn a_restricted_host_says_so_and_stops_when_asked() {
+        let limits = host_policy::HostLimits::new(
+            shared::host_policy::HostPolicy {
+                vms: false,
+                ..shared::host_policy::HostPolicy::default()
+            },
+            shared::host_policy::PolicySource::File,
+        );
+
+        let (fatal, logs) = crate::tests::logs::logs_while(Box::pin(run(
+            crate::endpoint::test_support::endpoint("ws://127.0.0.1:9"),
+            Ok(limits),
+            std::future::ready(()),
+            no_restart(),
+        )))
+        .await;
+
+        assert!(!fatal);
+        assert!(
+            logs.contains("the host's policy limits what the server can do"),
+            "{logs}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_host_without_a_policy_runs_until_stopped() {
+        let fatal = Box::pin(run(
+            crate::endpoint::test_support::endpoint("ws://127.0.0.1:9"),
+            Ok(host_policy::HostLimits::default()),
+            std::future::ready(()),
+            no_restart(),
+        ))
+        .await;
+
+        assert!(!fatal);
     }
 }

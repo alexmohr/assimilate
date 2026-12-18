@@ -11,6 +11,7 @@ import FileSourcesView from './FileSourcesView.vue'
 import { parseLines, parsePatternLines } from '../utils/validation'
 import type { FileSet } from '../types/fileSet'
 import type { HookCommand } from '../types/generated'
+import type { HostHookTarget } from '../utils/hostPolicy'
 
 /**
  * A file set as one section: the saved values, an Edit button, the edit form,
@@ -31,6 +32,8 @@ const props = withDefaults(
     defaultTimeoutSeconds?: number
     /** What that inherited timeout is, in words, for the read-only view. */
     inheritedTimeout?: string
+    /** The hosts the commands run on, for what their policies allow. */
+    hookTargets?: readonly HostHookTarget[]
   }>(),
   {
     lede: undefined,
@@ -39,6 +42,7 @@ const props = withDefaults(
     error: null,
     defaultTimeoutSeconds: undefined,
     inheritedTimeout: undefined,
+    hookTargets: () => [],
   },
 )
 
@@ -130,6 +134,7 @@ defineExpose({ close, editing })
         v-model:post-commands="postCommands"
         id-prefix="file-sources"
         :default-timeout-seconds="defaultTimeoutSeconds"
+        :hook-targets="hookTargets"
       >
         <template
           v-if="$slots.editPaths"

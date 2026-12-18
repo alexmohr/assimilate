@@ -36,6 +36,10 @@ bollard = { workspace = true }
 k8s-openapi = { workspace = true }
 strum = { workspace = true }
 strum_macros = { workspace = true }
+# Self-updates: a new build is fetched from the server and installed only
+# with a valid signature from the release key (self_update/).
+minisign-verify = { workspace = true }
+reqwest = { workspace = true }
 shared = { path = "../shared" }
 
 # Hook commands run in their own process group, which is signalled as a
@@ -43,6 +47,8 @@ shared = { path = "../shared" }
 # is no such thing outside Unix.
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true, features = ["fs", "mount", "sched", "user"] }
+# The host's policy file (host_policy/), which only Unix hosts read.
+toml = { workspace = true }
 
 # Only the systemd restart check (systemd.rs) looks up systemctl.
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
@@ -58,6 +64,10 @@ windows-sys = { workspace = true, features = ["Wdk_Foundation", "Wdk_Storage_Fil
 
 # tests/windows_borg_cancel.rs gives itself a console, and the live file
 # tests make junctions.
+# The policy file's format is tested on every platform.
+[dev-dependencies]
+toml = { workspace = true }
+
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { workspace = true, features = ["Win32_System_Ioctl", "Win32_System_SystemServices"] }
 

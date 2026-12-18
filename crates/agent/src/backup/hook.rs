@@ -4,7 +4,8 @@
 //! Runs a pre/post-backup hook command and makes sure it is gone once its
 //! timeout passes.
 //!
-//! A hook is `sh -c <command>`, and the command usually starts processes of
+//! A hook is `sh -c <command>` (or, on a host whose policy runs only its own
+//! scripts, the script itself), and the command usually starts processes of
 //! its own (`pg_dump | gzip > ...`, `vzdump ...`). Killing only `sh` would leave
 //! those running, still holding locks or writing the dump the next run
 //! reads. Each hook therefore runs in its own process group, and on timeout,
@@ -49,6 +50,7 @@ pub(super) struct LiveOutput<'a> {
 /// still running after `timeout`, its process group is terminated (SIGTERM,
 /// then SIGKILL after `grace`; on Windows Ctrl+C on its console, then a kill)
 /// and this returns `Ok(None)`.
+#[cfg(test)]
 pub(super) async fn run(
     command: &str,
     timeout: Duration,
@@ -56,7 +58,21 @@ pub(super) async fn run(
     task_registry: &TaskRegistry,
     live: Option<&LiveOutput<'_>>,
 ) -> io::Result<Option<Output>> {
-    let mut cmd = shell(command);
+    run_program(shell(command), timeout, grace, task_registry, live).await
+}
+
+/// Runs `cmd`, the shell given a hook command or one of the host's own hook
+/// scripts, collecting its output and, with `live`, forwarding each line as
+/// it is printed. If it is still running after `timeout`, its process group
+/// is terminated as described for a command run through the shell, and this
+/// returns `Ok(None)`.
+pub(super) async fn run_program(
+    mut cmd: Command,
+    timeout: Duration,
+    grace: Duration,
+    task_registry: &TaskRegistry,
+    live: Option<&LiveOutput<'_>>,
+) -> io::Result<Option<Output>> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -105,7 +121,7 @@ pub(super) async fn run(
 }
 
 #[cfg(unix)]
-fn shell(command: &str) -> Command {
+pub(super) fn shell(command: &str) -> Command {
     let mut cmd = Command::new("sh");
     cmd.arg("-c").arg(command);
     cmd
@@ -114,7 +130,7 @@ fn shell(command: &str) -> Command {
 /// `cmd` parses its own command line, so the hook is passed verbatim rather
 /// than quoted the way a C program would expect.
 #[cfg(windows)]
-fn shell(command: &str) -> Command {
+pub(super) fn shell(command: &str) -> Command {
     let mut cmd = Command::new("cmd.exe");
     cmd.arg("/C").raw_arg(command);
     cmd

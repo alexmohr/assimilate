@@ -193,6 +193,12 @@ async fn prepare_run(
     outbound_tx: &mpsc::Sender<AgentToServer>,
     engine: &BackupEngine,
 ) -> Result<Option<PreparedDumps<RuntimeClients>>, String> {
+    // Before anything runs: a backup the host refuses changes nothing.
+    engine
+        .host_limits()
+        .check_backup(target)
+        .await
+        .map_err(|refusal| refusal.to_string())?;
     stage_configured_machines(target, schedule_id, outbound_tx, engine).await?;
     prepare_dumps(target).await
 }

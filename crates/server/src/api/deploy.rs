@@ -12,6 +12,7 @@ use serde::Deserialize;
 use shared::{
     responses::{
         DeployJobState, DeployStatusResponse, DeployStep, DeployStepResponse, DeployStepStatus,
+        UpgradeHostState,
     },
     types::DeploymentMode,
 };
@@ -20,7 +21,9 @@ use tracing::info;
 
 mod audit;
 mod destination;
-mod run;
+pub(crate) mod run;
+#[cfg(test)]
+mod upgrade_tests;
 
 pub use audit::DeployRequester;
 use audit::{DeployAudit, StartedDeploy};
@@ -38,6 +41,7 @@ use crate::{
     deploy_jobs::JobId,
     error::{ApiError, ApiJson},
     ssh,
+    upgrade_rollout::{Progress, SshTarget},
 };
 
 /// Request payload for deploying the agent binary via SSH.
@@ -91,24 +95,40 @@ pub async fn agent_binary_dir() -> PathBuf {
     docker_path
 }
 
-/// Query the available agent version from the binary directory.
-pub async fn query_available_agent_version(binary_dir: &std::path::Path) -> Option<String> {
+/// The agent binary the server offers: the one for its own architecture,
+/// else whichever it carries.
+async fn preferred_agent_binary(binary_dir: &std::path::Path) -> Option<PathBuf> {
     let server_arch = std::env::consts::ARCH;
     let candidates = [
         binary_dir.join(format!("agent-{server_arch}")),
         binary_dir.join("agent-x86_64"),
         binary_dir.join("agent-aarch64"),
     ];
-
-    let mut binary_path = None;
-    for candidate in &candidates {
-        if tokio::fs::try_exists(candidate).await.unwrap_or(false) {
-            binary_path = Some(candidate);
-            break;
+    for candidate in candidates {
+        if tokio::fs::try_exists(&candidate).await.unwrap_or(false) {
+            return Some(candidate);
         }
     }
-    let binary_path = binary_path?;
-    let output = tokio::process::Command::new(binary_path)
+    None
+}
+
+/// Whether the server carries a minisign signature beside the agent binary it
+/// offers, which agents need to update themselves.
+pub async fn signed_agent_available(binary_dir: &std::path::Path) -> bool {
+    let Some(binary) = preferred_agent_binary(binary_dir).await else {
+        return false;
+    };
+    let mut signature = binary.into_os_string();
+    signature.push(".minisig");
+    tokio::fs::try_exists(PathBuf::from(signature))
+        .await
+        .unwrap_or(false)
+}
+
+/// Query the available agent version from the binary directory.
+pub async fn query_available_agent_version(binary_dir: &std::path::Path) -> Option<String> {
+    let binary_path = preferred_agent_binary(binary_dir).await?;
+    let output = tokio::process::Command::new(&binary_path)
         .arg("--version")
         .output()
         .await
@@ -187,6 +207,7 @@ pub async fn deploy_agent(
     let agent =
         read_scope::get_visible_agent(&state.pool, &auth, &hostname, query.domain.as_deref())
             .await?;
+    ensure_ssh_deploy_allowed(&agent)?;
     if role == DeployRole::Upgrader {
         RecordedDestination::from(&agent).require(
             &req.ssh_host,
@@ -243,20 +264,83 @@ async fn start_deploy(
     binary_dir: PathBuf,
 ) -> Result<(StatusCode, DeployStatusResponse), ApiError> {
     let DeployRequest { req, role } = request;
-    let user_id = requester.user_id;
     let agent = db::get_agent_by_hostname(&state.pool, hostname, domain).await?;
-    let audit = DeployAudit::new(&state.pool, requester, &agent);
+    let spec = DeploySpec {
+        ssh_port: req.ssh_port.unwrap_or(22),
+        ssh_host: req.ssh_host,
+        ssh_user: req.ssh_user,
+        ssh_password: req.ssh_password,
+        server_url: req.server_url,
+        role,
+        force: req.force,
+    };
+    match prepare_deploy(state, requester, &agent, spec, binary_dir).await? {
+        PreparedDeploy::Skipped(status) => Ok((StatusCode::OK, status)),
+        PreparedDeploy::Ready(ready) => {
+            let ReadyDeploy { run, audit } = *ready;
+            state.task_registry.register(tokio::spawn(async move {
+                execute_deploy(run, audit).await;
+            }));
+            let status = state
+                .deploy_jobs
+                .status(agent.id, requester.user_id)
+                .ok_or_else(|| ApiError::Internal("the deploy was not recorded".to_owned()))?;
+            Ok((StatusCode::ACCEPTED, status))
+        }
+    }
+}
+
+/// What a deploy is asked to do, by the deploy dialog or an upgrade rollout.
+struct DeploySpec {
+    ssh_host: String,
+    ssh_user: String,
+    ssh_port: u16,
+    ssh_password: Option<String>,
+    /// The server URL the deploy was asked for; whether it is given to the
+    /// agent depends on `role` (see [`deploy_server_url`]).
+    server_url: Option<String>,
+    /// What the requester may do, which decides whether the server URL
+    /// changes.
+    role: DeployRole,
+    force: bool,
+}
+
+/// A deploy ready to run, or the answer when there is nothing to do.
+enum PreparedDeploy {
+    /// The agent is already current; nothing was done.
+    Skipped(DeployStatusResponse),
+    /// The deploy is registered and its start recorded; it runs with
+    /// [`execute_deploy`].
+    Ready(Box<ReadyDeploy>),
+}
+
+/// A deploy registered and ready to run.
+struct ReadyDeploy {
+    run: DeployRun,
+    audit: DeployAudit,
+}
+
+/// Gets the deploy `spec` asks for of `agent` ready, on behalf of
+/// `requester`: registers it, stages the agent's new token and records its
+/// start. An agent that is already current is skipped, and that recorded.
+async fn prepare_deploy(
+    state: &AppState,
+    requester: &DeployRequester,
+    agent: &db::AgentRow,
+    spec: DeploySpec,
+    binary_dir: PathBuf,
+) -> Result<PreparedDeploy, ApiError> {
+    ensure_ssh_deploy_allowed(agent)?;
+    let audit = DeployAudit::new(&state.pool, requester, agent);
     let tunnel_server_url = db::get_tunnel_by_agent_id(&state.pool, agent.id)
         .await
         .ok()
         .and_then(|tunnel| tunnel_server_url(&tunnel));
     let uses_tunnel = tunnel_server_url.is_some();
-    let server_url = deploy_server_url(tunnel_server_url, req.server_url, role);
+    let server_url = deploy_server_url(tunnel_server_url, spec.server_url, spec.role);
 
     let available_version = query_available_agent_version(&binary_dir).await;
-    let server_commit_count = option_env!("GIT_COMMIT_COUNT")
-        .and_then(|s| s.parse::<i32>().ok())
-        .filter(|&n| n > 0);
+    let server_commit_count = server_commit_count();
 
     let already_current = agent_is_current(
         server_commit_count,
@@ -266,24 +350,24 @@ async fn start_deploy(
     );
 
     let started = StartedDeploy {
-        ssh_host: &req.ssh_host,
-        ssh_user: &req.ssh_user,
-        ssh_port: req.ssh_port.unwrap_or(22),
+        ssh_host: &spec.ssh_host,
+        ssh_user: &spec.ssh_user,
+        ssh_port: spec.ssh_port,
         server_url: audited_server_url(&server_url),
-        force: req.force,
+        force: spec.force,
     };
 
-    if should_skip_deploy(uses_tunnel, already_current, req.force) {
+    if should_skip_deploy(uses_tunnel, already_current, spec.force) {
         let version = available_version
             .clone()
             .or_else(|| agent.agent_version.clone());
         info!(
-            hostname = %hostname,
+            hostname = %agent.hostname,
             "agent already at latest version, skipping deploy"
         );
         audit.started(started).await;
         audit.skipped().await;
-        return Ok((StatusCode::OK, skipped_status(version)));
+        return Ok(PreparedDeploy::Skipped(skipped_status(version)));
     }
 
     let server_key = state
@@ -293,7 +377,7 @@ async fn start_deploy(
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .to_string();
 
-    let (job, token) = begin_job(state, agent.id, user_id).await?;
+    let (job, token) = begin_job(state, agent.id, requester.user_id).await?;
     audit.started(started).await;
 
     let run = DeployRun {
@@ -303,10 +387,10 @@ async fn start_deploy(
         job,
         agent_id: agent.id,
         hostname: agent.hostname.clone(),
-        ssh_host: req.ssh_host,
-        ssh_user: req.ssh_user,
-        ssh_port: req.ssh_port.unwrap_or(22),
-        ssh_password: req.ssh_password,
+        ssh_host: spec.ssh_host,
+        ssh_user: spec.ssh_user,
+        ssh_port: spec.ssh_port,
+        ssh_password: spec.ssh_password,
         binary_dir,
         server_url,
         token,
@@ -317,16 +401,139 @@ async fn start_deploy(
         reconnect_poll: RECONNECT_POLL,
         deadline: DEPLOY_DEADLINE,
     };
-    state.task_registry.register(tokio::spawn(async move {
-        let error = run_deploy(run).await;
-        audit.ended(error).await;
-    }));
+    Ok(PreparedDeploy::Ready(Box::new(ReadyDeploy { run, audit })))
+}
 
-    let status = state
-        .deploy_jobs
-        .status(agent.id, user_id)
-        .ok_or_else(|| ApiError::Internal("the deploy was not recorded".to_owned()))?;
-    Ok((StatusCode::ACCEPTED, status))
+/// Runs a prepared deploy to its end and records how it ended. Returns why it
+/// failed, `None` when it succeeded.
+async fn execute_deploy(run: DeployRun, audit: DeployAudit) -> Option<String> {
+    let error = run_deploy(run).await;
+    audit.ended(error.clone()).await;
+    error
+}
+
+/// The commit count the server was built from, when the build knows it.
+fn server_commit_count() -> Option<i32> {
+    option_env!("GIT_COMMIT_COUNT")
+        .and_then(|s| s.parse::<i32>().ok())
+        .filter(|&n| n > 0)
+}
+
+/// Whether `agent` already runs `target_version`, as a deploy judges it.
+#[must_use]
+pub(crate) fn agent_runs(agent: &db::AgentRow, target_version: &str) -> bool {
+    agent_is_current(
+        server_commit_count(),
+        agent.agent_commit_count,
+        Some(target_version),
+        agent.agent_version.as_deref(),
+    )
+}
+
+/// Refuses to deploy over SSH to a host whose policy turns that off.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Conflict`] saying so.
+pub(crate) fn ensure_ssh_deploy_allowed(agent: &db::AgentRow) -> Result<(), ApiError> {
+    let allowed = agent
+        .host_policy
+        .as_ref()
+        .is_none_or(|report| report.policy.ssh_deploy);
+    if allowed {
+        Ok(())
+    } else {
+        Err(ApiError::Conflict(format!(
+            "the policy on {} turns deploy over SSH off (ssh_deploy = false in {}); upgrade the \
+             agent on the host, or let it update itself",
+            agent.hostname,
+            shared::host_policy::POLICY_FILE
+        )))
+    }
+}
+
+/// Checks an SSH upgrade of `agent` at `ssh` as a deploy from the dialog is
+/// checked: the host's policy must allow it, a holder of **Upgrade Agent**
+/// who is not an admin may only use the destination recorded for the agent,
+/// and the host's SSH key must be pinned.
+///
+/// # Errors
+///
+/// Returns the first check that fails, as the deploy dialog would.
+pub(crate) async fn check_ssh_upgrade(
+    role: DeployRole,
+    agent: &db::AgentRow,
+    ssh: &SshTarget,
+) -> Result<(), ApiError> {
+    ensure_ssh_deploy_allowed(agent)?;
+    if role == DeployRole::Upgrader {
+        RecordedDestination::from(agent).require(&ssh.host, ssh.port, &ssh.user)?;
+    }
+    ssh::host_keys::check_pinned(&ssh.host, ssh.port).await?;
+    Ok(())
+}
+
+/// Upgrades `agent_id` over SSH at `ssh` for an upgrade rollout, by the same
+/// deploy the dialog runs, keeping the server URL the host's unit has, and
+/// reports its steps on `progress`. Returns why it failed.
+pub(crate) async fn upgrade_over_ssh(
+    state: &AppState,
+    requester: &DeployRequester,
+    agent_id: i64,
+    ssh: &SshTarget,
+    progress: &Progress,
+) -> Result<(), String> {
+    let agent = db::get_agent_by_id(&state.pool, agent_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let spec = DeploySpec {
+        ssh_host: ssh.host.clone(),
+        ssh_user: ssh.user.clone(),
+        ssh_port: ssh.port,
+        ssh_password: ssh.password.clone(),
+        server_url: None,
+        // An upgrade never moves the agent to another server.
+        role: DeployRole::Upgrader,
+        force: false,
+    };
+    let prepared = prepare_deploy(state, requester, &agent, spec, agent_binary_dir().await)
+        .await
+        .map_err(|e| e.to_string())?;
+    let PreparedDeploy::Ready(ready) = prepared else {
+        return Ok(());
+    };
+    let ReadyDeploy { run, audit } = *ready;
+    let deploy = execute_deploy(run, audit);
+    tokio::pin!(deploy);
+    loop {
+        tokio::select! {
+            error = &mut deploy => return error.map_or(Ok(()), Err),
+            () = tokio::time::sleep(RECONNECT_POLL) => {
+                let running = state
+                    .deploy_jobs
+                    .status(agent_id, requester.user_id)
+                    .and_then(|status| {
+                        status
+                            .steps
+                            .iter()
+                            .find(|step| step.status == DeployStepStatus::Running)
+                            .map(|step| step.step)
+                    });
+                if let Some(step) = running {
+                    progress.set(rollout_state_of(step));
+                }
+            }
+        }
+    }
+}
+
+/// Where a host of a rollout stands while its deploy is at `step`.
+fn rollout_state_of(step: DeployStep) -> UpgradeHostState {
+    match step {
+        DeployStep::Connect | DeployStep::Upload => UpgradeHostState::Fetching,
+        DeployStep::Install | DeployStep::Restart => UpgradeHostState::Installing,
+        DeployStep::Reconnect => UpgradeHostState::Reconnecting,
+    }
 }
 
 /// Registers the agent's deploy and stages its new token beside the current
@@ -489,7 +696,7 @@ fn agent_is_current(
 /// Refuses to deploy an agent over SSH in desktop mode. The desktop app ships
 /// its own agent and updates it with the app; installing one as a systemd
 /// service on top of it would leave two agents for the same computer.
-fn ensure_agent_deploy_allowed(mode: DeploymentMode) -> Result<(), ApiError> {
+pub(crate) fn ensure_agent_deploy_allowed(mode: DeploymentMode) -> Result<(), ApiError> {
     match mode {
         DeploymentMode::Server => Ok(()),
         DeploymentMode::Desktop => Err(ApiError::Forbidden(
@@ -501,7 +708,7 @@ fn ensure_agent_deploy_allowed(mode: DeploymentMode) -> Result<(), ApiError> {
 
 /// Who may deploy agents, and so where to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DeployRole {
+pub(crate) enum DeployRole {
     /// An admin, who may deploy to any SSH destination, a first install's
     /// included.
     Admin,
@@ -523,7 +730,7 @@ fn without_token(status: DeployStatusResponse) -> DeployStatusResponse {
 
 /// Require the calling user to have the `can_upgrade_agent` permission, and
 /// tell whether they are an admin.
-async fn require_upgrade_agent(
+pub(crate) async fn require_upgrade_agent(
     pool: &sqlx::PgPool,
     principal: crate::api::principal::Principal<'_>,
 ) -> Result<DeployRole, ApiError> {
@@ -607,6 +814,39 @@ mod tests {
             let message = helpers::rejection_message(validate_deploy_lengths(&req));
             assert!(message.starts_with(&format!("{field} ")), "{message}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_signed_agent_needs_a_signature_beside_the_offered_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!signed_agent_available(dir.path()).await);
+
+        let binary = format!("agent-{}", std::env::consts::ARCH);
+        tokio::fs::write(dir.path().join(&binary), b"agent")
+            .await
+            .unwrap();
+        assert!(!signed_agent_available(dir.path()).await);
+
+        tokio::fs::write(dir.path().join(format!("{binary}.minisig")), b"sig")
+            .await
+            .unwrap();
+        assert!(signed_agent_available(dir.path()).await);
+    }
+
+    #[test]
+    fn a_rollout_host_follows_its_deploy_through_the_steps() {
+        let states: Vec<_> = DeployStep::iter().map(rollout_state_of).collect();
+
+        assert_eq!(
+            states,
+            [
+                UpgradeHostState::Fetching,
+                UpgradeHostState::Fetching,
+                UpgradeHostState::Installing,
+                UpgradeHostState::Installing,
+                UpgradeHostState::Reconnecting,
+            ]
+        );
     }
 
     #[test]

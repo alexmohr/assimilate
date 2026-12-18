@@ -142,6 +142,76 @@ async fn agent_update_last_ssh_user(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn agent_host_policy_is_stored_and_read_with_the_agent(pool: PgPool) {
+    use shared::host_policy::{
+        HookPolicy, HostPolicy, HostPolicyReport, PolicySource, SelfUpdateStatus,
+    };
+
+    let agent = db::insert_agent(&pool, "policy-host", None, "hash", None, None)
+        .await
+        .unwrap();
+    assert_eq!(agent.host_policy, None);
+
+    let report = HostPolicyReport {
+        policy: HostPolicy {
+            hooks: HookPolicy::Local,
+            ssh_deploy: false,
+            ..HostPolicy::default()
+        },
+        source: PolicySource::File,
+        hook_scripts: vec!["pre.sh".to_owned()],
+        runs_as_root: false,
+        user: Some("assimilate".to_owned()),
+        self_update: SelfUpdateStatus::NoUpdater,
+        release_key: Some("RWQ3f9a2".to_owned()),
+    };
+    db::set_agent_host_policy(&pool, agent.id, &report)
+        .await
+        .unwrap();
+
+    let by_id = db::get_agent_by_id(&pool, agent.id).await.unwrap();
+    assert_eq!(
+        by_id.host_policy.map(|policy| policy.0),
+        Some(report.clone())
+    );
+    let listed = db::list_agents(&pool, true).await.unwrap();
+    let listed = listed.iter().find(|a| a.id == agent.id).unwrap();
+    assert_eq!(
+        listed.host_policy.as_ref().map(|policy| &policy.0),
+        Some(&report)
+    );
+
+    let replaced = HostPolicyReport {
+        self_update: SelfUpdateStatus::Ready,
+        ..report
+    };
+    db::set_agent_host_policy(&pool, agent.id, &replaced)
+        .await
+        .unwrap();
+    let fetched = db::get_agent_by_hostname(&pool, "policy-host", None)
+        .await
+        .unwrap();
+    assert_eq!(fetched.host_policy.map(|policy| policy.0), Some(replaced));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn agent_host_policy_for_a_missing_agent_is_not_found(pool: PgPool) {
+    let report = shared::host_policy::HostPolicyReport {
+        policy: shared::host_policy::HostPolicy::default(),
+        source: shared::host_policy::PolicySource::Default,
+        hook_scripts: Vec::new(),
+        runs_as_root: true,
+        user: None,
+        self_update: shared::host_policy::SelfUpdateStatus::Ready,
+        release_key: None,
+    };
+
+    let missing = db::set_agent_host_policy(&pool, i64::MAX, &report).await;
+
+    assert!(matches!(missing, Err(server::error::ApiError::NotFound(_))));
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn agent_update_last_seen_and_version(pool: PgPool) {
     let agent = db::insert_agent(&pool, "ver-host", None, "hash", None, None)
         .await
@@ -18840,6 +18910,86 @@ mod append_only_queries {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn archive_ids_are_recorded_once_and_never_overwritten(pool: PgPool) {
+        use server::maintenance::listing::BorgArchiveId;
+        let repo = create_test_repo(&pool).await;
+        let other = db::insert_repo(
+            &pool,
+            &server::db::InsertRepoParams {
+                repo_path: "/backups/other",
+                ..super::test_repo_params("other-repo")
+            },
+        )
+        .await
+        .unwrap();
+        let id = |raw: &str| BorgArchiveId::parse(raw).unwrap();
+        let names = vec!["a-1".to_owned(), "a-2".to_owned()];
+        let first = vec!["a-1".to_owned()];
+        let second = vec!["a-2".to_owned()];
+        let ids_of = |pool: PgPool, repo_id: i64| async move {
+            let mut ids: Vec<(String, String)> =
+                db::append_only::list_archive_borg_ids(&pool, repo_id)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|(name, id)| (name, id.as_str().to_owned()))
+                    .collect();
+            ids.sort();
+            ids
+        };
+
+        // A row from before ids were recorded has none, and is left out.
+        db::tags::add_tag(&pool, repo.id, "a-1", "keep", None)
+            .await
+            .unwrap();
+        assert_eq!(ids_of(pool.clone(), repo.id).await, Vec::new());
+
+        db::append_only::record_archive_borg_ids(&pool, repo.id, &names, &[id("aa"), id("bb")])
+            .await
+            .unwrap();
+        db::append_only::record_archive_borg_ids(&pool, repo.id, &[], &[])
+            .await
+            .unwrap();
+        // Seen again with another id: the first one stays, as the evidence.
+        db::append_only::record_archive_borg_ids(&pool, repo.id, &first, &[id("cc")])
+            .await
+            .unwrap();
+        db::append_only::record_archive_borg_ids(&pool, other.id, &first, &[id("dd")])
+            .await
+            .unwrap();
+        assert_eq!(
+            ids_of(pool.clone(), repo.id).await,
+            vec![
+                ("a-1".to_owned(), "aa".to_owned()),
+                ("a-2".to_owned(), "bb".to_owned())
+            ]
+        );
+
+        // Forgetting the archive's records forgets its id with them.
+        db::delete_archive_records_by_names(&pool, repo.id, &second)
+            .await
+            .unwrap();
+        assert_eq!(
+            ids_of(pool.clone(), repo.id).await,
+            vec![("a-1".to_owned(), "aa".to_owned())]
+        );
+
+        db::append_only::clear_archive_borg_ids(&pool, repo.id)
+            .await
+            .unwrap();
+        assert_eq!(ids_of(pool.clone(), repo.id).await, Vec::new());
+        assert_eq!(
+            ids_of(pool.clone(), other.id).await,
+            vec![("a-1".to_owned(), "dd".to_owned())],
+            "another repository's ids are its own"
+        );
+        let tags = db::tags::list_tags_for_archive(&pool, repo.id, "a-1")
+            .await
+            .unwrap();
+        assert_eq!(tags.len(), 1, "clearing ids leaves the archive's row");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn vanished_archives_are_recorded_once_and_forgotten_when_listed_again(pool: PgPool) {
         let repo = create_test_repo(&pool).await;
         let names = vec!["a-2".to_owned(), "a-1".to_owned()];
@@ -19085,6 +19235,35 @@ mod append_only_queries {
                 .unwrap(),
             vec!["gone".to_owned()],
             "only what nobody here deleted is marked"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn reconciling_marks_a_replaced_archive_even_if_its_deletion_is_queued(pool: PgPool) {
+        use server::maintenance::listing::{Disappearance, Disappeared};
+        let repo = create_test_repo(&pool).await;
+        for name in ["deleted", "swapped"] {
+            db::append_only::queue_deletion(&pool, repo.id, name, "admin")
+                .await
+                .unwrap();
+        }
+        let disappeared: Disappeared = [
+            ("deleted".to_owned(), Disappearance::Gone),
+            ("swapped".to_owned(), Disappearance::Replaced),
+        ]
+        .into_iter()
+        .collect();
+
+        db::append_only::reconcile_disappeared(&pool, repo.id, &disappeared, &[])
+            .await
+            .unwrap();
+
+        assert_eq!(
+            db::append_only::list_vanished(&pool, repo.id)
+                .await
+                .unwrap(),
+            vec!["swapped".to_owned()],
+            "a deletion explains an archive that is gone, not one put in its place"
         );
     }
 

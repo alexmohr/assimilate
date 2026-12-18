@@ -181,6 +181,8 @@ fn build_test_state(pool: PgPool) -> server::AppState {
         cookie_security: server::cookies::CookieSecurity::default(),
         metrics: server::metrics::MetricsState::default(),
         deploy_jobs: server::deploy_jobs::DeployJobs::default(),
+        pending_agent_updates: server::new_pending_map(),
+        upgrade_rollouts: server::upgrade_rollout::UpgradeRollouts::default(),
     }
 }
 
@@ -783,6 +785,20 @@ fn test_app_text_limit_routes() -> Router<server::AppState> {
             post(server::api::deploy::deploy_agent)
                 .get(server::api::deploy::deploy_status)
                 .delete(server::api::deploy::dismiss_deploy),
+        )
+        .route(
+            "/api/agent-upgrades",
+            post(server::api::agent_upgrades::start_rollout)
+                .get(server::api::agent_upgrades::get_rollout)
+                .delete(server::api::agent_upgrades::dismiss_rollout),
+        )
+        .route(
+            "/api/agent-upgrades/stop",
+            post(server::api::agent_upgrades::stop_rollout),
+        )
+        .route(
+            "/api/agent-upgrades/hosts/{agent_id}/retry",
+            post(server::api::agent_upgrades::retry_host),
         )
         .route("/api/tags", post(server::api::tags::create_tag))
         .route("/api/tokens", post(server::api::tokens::create_token))
@@ -17330,6 +17346,79 @@ async fn test_an_upgrader_never_reads_the_token_and_a_failed_deploy_keeps_the_ag
     );
 }
 
+/// With no rollout, an upgrader reads, stops, retries and dismisses nothing;
+/// a rollout without hosts, or for a hidden agent, is refused before it
+/// starts.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_an_upgrader_without_a_rollout_is_answered_and_refused() {
+    let (pool, mut app) = authed_test_app().await;
+    let agent = server::db::insert_agent(&pool, "hidden-rollout-host", None, "hash", None, None)
+        .await
+        .unwrap();
+    server::db::set_agent_hidden(&pool, agent.id, true)
+        .await
+        .unwrap();
+    let session = insert_upgrader_session(&pool, "rollout-upgrader").await;
+    let empty = serde_json::json!({ "hosts": [], "concurrency": 1 });
+    let hidden = serde_json::json!({
+        "hosts": [{ "agent_id": agent.id, "method": "ssh", "ssh": { "user": "root" } }],
+        "concurrency": 1,
+    });
+    let retry = format!("/api/agent-upgrades/hosts/{}/retry", agent.id);
+    let no_body = serde_json::json!({});
+
+    for (method, uri, body, expected) in [
+        ("GET", "/api/agent-upgrades", None, StatusCode::NOT_FOUND),
+        (
+            "POST",
+            "/api/agent-upgrades/stop",
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "POST",
+            retry.as_str(),
+            Some(&no_body),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "DELETE",
+            "/api/agent-upgrades",
+            None,
+            StatusCode::NO_CONTENT,
+        ),
+        (
+            "POST",
+            "/api/agent-upgrades",
+            Some(&empty),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let resp = oneshot(&mut app, request_as(method, uri, &session, body)).await;
+        assert_eq!(resp.status(), expected, "{method} {uri}");
+    }
+    let resp = oneshot(
+        &mut app,
+        request_as("POST", "/api/agent-upgrades", &session, Some(&hidden)),
+    )
+    .await;
+    assert!(
+        matches!(
+            resp.status(),
+            StatusCode::NOT_FOUND | StatusCode::BAD_REQUEST
+        ),
+        "a hidden agent is never upgraded: {}",
+        resp.status()
+    );
+    let resp = oneshot(
+        &mut app,
+        request_as("GET", "/api/agent-upgrades", &session, None),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND, "nothing started");
+}
+
 /// A hidden agent is the admin's alone: a holder of **Upgrade Agent** who is
 /// not an admin can neither deploy it nor read or dismiss its deploy, and is
 /// answered exactly as for an agent that does not exist.
@@ -17757,19 +17846,27 @@ mod append_only {
     impl FakeRepo {
         async fn new(archives: &[&str]) -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let d = dir.path().display().to_string();
             tokio::fs::write(dir.path().join("archives"), archives.join("\n") + "\n")
                 .await
                 .unwrap();
-            let script = format!(
+            let script = Self::script(&dir.path().display().to_string());
+            let guard = BorgBinaryGuard::install(dir.path(), &script).await;
+            Self { dir, _guard: guard }
+        }
+
+        /// The fake borg, keeping its state in `d`.
+        fn script(d: &str) -> String {
+            format!(
                 r#"#!/bin/sh
 set -eu
 D="{d}"
 echo "$*" >> "$D/calls.log"
 echo "$1 BORG_RSH=${{BORG_RSH:-}} SSH_AUTH_SOCK=${{SSH_AUTH_SOCK:-unset}}" >> "$D/env.log"
-remove() {{
-  grep -vx -- "$1" "$D/archives" > "$D/archives.new" || true
-  mv "$D/archives.new" "$D/archives"
+remove() {{ grep -vx -- "$1" "$D/archives" > "$D/a.new" || true; mv "$D/a.new" "$D/archives"; }}
+# An archive's id: what "id.NAME" says, as for one created again under its
+# name, or else one derived from the name.
+id_of() {{
+  if [ -f "$D/id.$1" ]; then cat "$D/id.$1"; else printf '%s' "$1" | sha256sum | cut -c1-64; fi
 }}
 case "$1" in
   list)
@@ -17792,7 +17889,7 @@ case "$1" in
     while read -r n; do
       [ -z "$n" ] && continue
       [ "$first" = 1 ] || printf ','
-      printf '{{"name":"%s"}}' "$n"
+      printf '{{"name":"%s","id":"%s"}}' "$n" "$(id_of "$n")"
       first=0
     done < "$D/archives"
     printf ']}}\n'
@@ -17815,13 +17912,28 @@ case "$1" in
     fi
     for a; do last="$a"; done
     remove "${{last##*::}}"
+    # Somebody else deletes over the append-only connection meanwhile.
+    [ ! -f "$D/delete_also_removes" ] || remove "$(cat "$D/delete_also_removes")"
+    # Or creates another archive under the name of one, just deleted or gone.
+    n="$(cat "$D/delete_replaces" 2>/dev/null)" || n=
+    [ -z "$n" ] || printf '%064d' 1 > "$D/id.$n"
+    [ -z "$n" ] || grep -qx -- "$n" "$D/archives" || echo "$n" >> "$D/archives"
     ;;
   prune)
     if [ -f "$D/prune_exit" ]; then
       echo "fake prune failure" >&2
       exit "$(cat "$D/prune_exit")"
     fi
-    [ ! -f "$D/prune_victims" ] || while read -r v; do remove "$v"; done < "$D/prune_victims"
+    if [ -f "$D/prune_victims" ]; then
+      while read -r v; do
+        if grep -qx -- "$v" "$D/archives"; then
+          echo "Pruning archive (1/1):   $v   Mon, 2026-12-14 00:00:00 [$(id_of "$v")]" >&2
+          remove "$v"
+        fi
+      done < "$D/prune_victims"
+    fi
+    # Somebody else deletes over the append-only connection meanwhile.
+    [ ! -f "$D/prune_also_removes" ] || remove "$(cat "$D/prune_also_removes")"
     ;;
   compact)
     if [ -f "$D/compact_exit" ]; then
@@ -17831,7 +17943,10 @@ case "$1" in
     echo "compaction freed about 1.00 GB repository space." >&2
     ;;
   info)
-    printf '%s' '{{"cache":{{"stats":{{"total_size":0,"total_csize":0,'
+    # An archive's, or with the repository's name, as borg never would.
+    for a; do n="${{a##*::}}"; done
+    printf '{{"archives":[{{"name":"%s","id":"%s"}}],' "$n" "$(id_of "$n")"
+    printf '%s' '"cache":{{"stats":{{"total_size":0,"total_csize":0,'
     echo '"unique_csize":0,"total_chunks":0,"total_unique_chunks":0}}}}}}'
     ;;
   *)
@@ -17839,9 +17954,7 @@ case "$1" in
     ;;
 esac
 "#
-            );
-            let guard = BorgBinaryGuard::install(dir.path(), &script).await;
-            Self { dir, _guard: guard }
+            )
         }
 
         async fn read(&self, file: &str) -> String {
@@ -18218,6 +18331,504 @@ esac
         assert!(detail.contains("borg compact failed"), "{detail}");
         let calls = borg.calls().await;
         assert!(FakeRepo::ran(&calls, "compact"), "{calls:?}");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn maintenance_reports_a_prune_borg_could_not_be_started_for_and_still_compacts() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-prune-spawn", &["a-1"]).await;
+        // The hostname goes only into prune's archive glob, and Linux refuses
+        // to start a program with an argument longer than 128 KiB.
+        let hostname = "h".repeat(140_000);
+        sqlx::query("UPDATE agents SET hostname = $1 WHERE hostname = 'ao-prune-spawn-host'")
+            .bind(&hostname)
+            .execute(&pool)
+            .await
+            .unwrap();
+        add_schedule(&pool, repo_id, &hostname).await;
+        let borg = FakeRepo::new(&["a-1"]).await;
+        let (_app, state) = build_test_app_with_state(pool.clone());
+
+        run_maintenance(&state, repo_id).await;
+
+        let (outcome, _removed, freed, detail) = latest_run(&pool, repo_id).await;
+        assert_eq!(outcome, "failed", "{detail:?}");
+        assert!(freed > 0, "compact still ran: {detail:?}");
+        let detail = detail.unwrap();
+        assert!(detail.starts_with(&hostname), "{detail:.200}");
+        assert!(detail.contains("failed to run borg"), "{detail:.200}");
+        let calls = borg.calls().await;
+        assert!(!FakeRepo::ran(&calls, "prune"), "{calls:?}");
+        assert!(FakeRepo::ran(&calls, "compact"), "{calls:?}");
+        assert_eq!(borg.archives().await, vec!["a-1"]);
+    }
+
+    async fn borg_id(pool: &PgPool, repo_id: i64, name: &str) -> Option<String> {
+        sqlx::query_scalar("SELECT borg_id FROM archives WHERE repo_id = $1 AND name = $2")
+            .bind(repo_id)
+            .bind(name)
+            .fetch_optional(pool)
+            .await
+            .unwrap()
+            .flatten()
+    }
+
+    /// Records `id` as the borg id Assimilate knows `name` by.
+    async fn record_id(pool: &PgPool, repo_id: i64, name: &str, id: &str) {
+        sqlx::query(
+            "INSERT INTO archives (repo_id, name, borg_id) VALUES ($1, $2, $3) ON CONFLICT \
+             (repo_id, name) DO UPDATE SET borg_id = $3",
+        )
+        .bind(repo_id)
+        .bind(name)
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    fn assert_nothing_written_after(calls: &[String], last: &str) {
+        let after = calls
+            .iter()
+            .rposition(|c| c.split_whitespace().next() == Some(last))
+            .unwrap_or_else(|| panic!("{last} never ran: {calls:?}"));
+        for writing in ["delete", "prune", "compact"] {
+            assert!(
+                !calls
+                    .iter()
+                    .skip(after)
+                    .skip(1)
+                    .any(|c| c.split_whitespace().next() == Some(writing)),
+                "{writing} ran after {last}: {calls:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn maintenance_records_archive_ids_the_first_time_without_flagging_anything() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-first-ids", &["a-1", "a-2"]).await;
+        let borg = FakeRepo::new(&["a-1", "a-2"]).await;
+        let (_app, state) = build_test_app_with_state(pool.clone());
+
+        run_maintenance(&state, repo_id).await;
+
+        let (outcome, _, _, detail) = latest_run(&pool, repo_id).await;
+        assert_eq!(outcome, "ok", "{detail:?}");
+        assert_eq!(vanished(&pool, repo_id).await, Vec::<String>::new());
+        for name in ["a-1", "a-2"] {
+            let id = borg_id(&pool, repo_id, name).await;
+            assert!(
+                id.as_ref().is_some_and(|id| id.len() == 64),
+                "{name}: {id:?}"
+            );
+        }
+        assert!(FakeRepo::ran(&borg.calls().await, "compact"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn maintenance_stops_when_an_archive_was_replaced_under_its_name() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-replaced", &["a-1", "a-2"]).await;
+        add_schedule(&pool, repo_id, "ao-replaced-host").await;
+        // a-2 was deleted over the append-only connection and junk created
+        // under its name: borg lists it with an id other than the recorded one.
+        record_id(&pool, repo_id, "a-2", &"0".repeat(64)).await;
+        let borg = FakeRepo::new(&["a-1", "a-2"]).await;
+        let (_app, state) = build_test_app_with_state(pool.clone());
+
+        run_maintenance(&state, repo_id).await;
+
+        let calls = borg.calls().await;
+        for writing in ["check", "delete", "prune", "compact"] {
+            assert!(
+                !FakeRepo::ran(&calls, writing),
+                "{writing} ran although an archive was replaced: {calls:?}"
+            );
+        }
+        let (outcome, _, _, detail) = latest_run(&pool, repo_id).await;
+        assert_eq!(outcome, "stopped");
+        assert!(detail.unwrap().contains("a-2"));
+        assert_eq!(vanished(&pool, repo_id).await, vec!["a-2"]);
+        assert_eq!(report_names(&pool, repo_id).await, vec!["a-1", "a-2"]);
+        assert_eq!(
+            borg_id(&pool, repo_id, "a-2").await,
+            Some("0".repeat(64)),
+            "the recorded id is the evidence, and is kept"
+        );
+
+        // A sync sees the same and does not take the junk for the archive.
+        server::api::repos::sync_new_archives(&state, repo_id, None)
+            .await
+            .unwrap();
+        assert_eq!(vanished(&pool, repo_id).await, vec!["a-2"]);
+        assert_eq!(borg_id(&pool, repo_id, "a-2").await, Some("0".repeat(64)));
+    }
+
+    /// The id a-2 had when Assimilate recorded it, before it was replaced.
+    fn original_a_2_id() -> String {
+        "0".repeat(64)
+    }
+
+    /// An append-only repository whose a-2 a user queued for deletion and
+    /// that was then replaced under its name: borg lists it with an id other
+    /// than the recorded one.
+    async fn a_2_replaced_while_queued(pool: &PgPool, name: &str) -> (i64, FakeRepo) {
+        let repo_id = append_only_repo(pool, name, &["a-1", "a-2"]).await;
+        add_schedule(pool, repo_id, &format!("{name}-host")).await;
+        record_id(pool, repo_id, "a-2", &original_a_2_id()).await;
+        queue_deletion(pool, repo_id, "a-2").await;
+        (repo_id, FakeRepo::new(&["a-1", "a-2"]).await)
+    }
+
+    /// a-2 is marked vanished, and its records, recorded id and queued
+    /// deletion are all kept.
+    async fn assert_a_2_kept_as_replaced(pool: &PgPool, repo_id: i64, recorded: &str) {
+        assert_eq!(vanished(pool, repo_id).await, vec!["a-2"]);
+        assert!(
+            report_names(pool, repo_id)
+                .await
+                .contains(&"a-2".to_owned())
+        );
+        assert_eq!(
+            borg_id(pool, repo_id, "a-2").await.as_deref(),
+            Some(recorded),
+            "the recorded id is the evidence, and is kept"
+        );
+        let queued: Vec<String> = server::db::append_only::list_pending_deletions(pool, repo_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|pending| pending.archive_name)
+            .collect();
+        assert_eq!(queued, vec!["a-2"], "the queued deletion stays queued");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn maintenance_stops_when_an_archive_queued_for_deletion_was_replaced() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let (repo_id, borg) = a_2_replaced_while_queued(&pool, "ao-queued-replaced").await;
+        let (_app, state) = build_test_app_with_state(pool.clone());
+
+        run_maintenance(&state, repo_id).await;
+
+        let calls = borg.calls().await;
+        for writing in ["check", "delete", "prune", "compact"] {
+            assert!(
+                !FakeRepo::ran(&calls, writing),
+                "{writing} ran although a queued archive was replaced: {calls:?}"
+            );
+        }
+        let (outcome, removed, _, detail) = latest_run(&pool, repo_id).await;
+        assert_eq!(outcome, "stopped", "{detail:?}");
+        assert_eq!(removed, 0);
+        assert!(detail.unwrap().contains("a-2"));
+        assert_eq!(borg.archives().await, vec!["a-1", "a-2"]);
+        assert_a_2_kept_as_replaced(&pool, repo_id, &original_a_2_id()).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_sync_marks_an_archive_queued_for_deletion_that_was_replaced() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let (repo_id, borg) = a_2_replaced_while_queued(&pool, "ao-sync-queued-replaced").await;
+        let (_app, state) = build_test_app_with_state(pool.clone());
+
+        server::api::repos::sync_new_archives(&state, repo_id, None)
+            .await
+            .unwrap();
+        assert_a_2_kept_as_replaced(&pool, repo_id, &original_a_2_id()).await;
+
+        // A full sync imports what it lists, but not the junk over a-2.
+        server::api::repos::sync_existing_archives(
+            &state.pool,
+            &state.encryption_key,
+            repo_id,
+            &state.ui_broadcast,
+            &state.background_task_tracker,
+            &state.task_registry,
+        )
+        .await
+        .unwrap();
+        let calls = borg.calls().await;
+        let read = |name: &str| {
+            calls
+                .iter()
+                .any(|c| c.starts_with("info ") && c.ends_with(name))
+        };
+        assert!(read("::a-1") && !read("::a-2"), "{calls:?}");
+        assert_a_2_kept_as_replaced(&pool, repo_id, &original_a_2_id()).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn maintenance_does_not_delete_a_queued_archive_replaced_during_the_run() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-replaced-mid-run", &["a-1", "a-2"]).await;
+        let borg = FakeRepo::new(&["a-1", "a-2"]).await;
+        queue_deletion(&pool, repo_id, "a-1").await;
+        queue_deletion(&pool, repo_id, "a-2").await;
+        // While a-1 is deleted, after the last look, somebody replaces a-2.
+        tokio::fs::write(borg.dir.path().join("delete_replaces"), "a-2")
+            .await
+            .unwrap();
+        let (_app, state) = build_test_app_with_state(pool.clone());
+
+        run_maintenance(&state, repo_id).await;
+
+        let calls = borg.calls().await;
+        let deletes: Vec<&String> = calls.iter().filter(|c| c.starts_with("delete ")).collect();
+        assert_eq!(deletes.len(), 1, "{calls:?}");
+        assert!(deletes.iter().all(|c| c.ends_with("::a-1")), "{calls:?}");
+        assert_nothing_written_after(&calls, "delete");
+        let (outcome, removed, _, detail) = latest_run(&pool, repo_id).await;
+        assert_eq!(outcome, "stopped", "{detail:?}");
+        assert_eq!(removed, 1, "the deletion of a-1 was carried out");
+        assert!(detail.unwrap().contains("a-2"));
+        // The first look recorded the id a-2 had then.
+        let first_seen = borg_id(&pool, repo_id, "a-2").await.unwrap();
+        assert_ne!(first_seen, format!("{:064}", 1));
+        assert_a_2_kept_as_replaced(&pool, repo_id, &first_seen).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn maintenance_does_not_forget_an_already_gone_queued_archive_recreated_during_the_run() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        // An earlier run deleted a-2 but died before forgetting its record
+        // and its queued deletion, so it is gone when this run first looks.
+        let repo_id = append_only_repo(&pool, "ao-gone-recreated", &["a-1", "a-2"]).await;
+        record_id(&pool, repo_id, "a-2", &original_a_2_id()).await;
+        let borg = FakeRepo::new(&["a-1"]).await;
+        queue_deletion(&pool, repo_id, "a-1").await;
+        queue_deletion(&pool, repo_id, "a-2").await;
+        // While a-1 is deleted, after the last look, somebody creates another
+        // archive under a-2's name.
+        tokio::fs::write(borg.dir.path().join("delete_replaces"), "a-2")
+            .await
+            .unwrap();
+        let (_app, state) = build_test_app_with_state(pool.clone());
+
+        run_maintenance(&state, repo_id).await;
+
+        let calls = borg.calls().await;
+        assert_nothing_written_after(&calls, "delete");
+        assert!(
+            calls.last().is_some_and(|c| c.starts_with("list ")),
+            "a look came before a-2's record was forgotten: {calls:?}"
+        );
+        let deleted: Vec<&str> = calls
+            .iter()
+            .filter_map(|c| c.strip_prefix("delete ")?.rsplit_once("::"))
+            .map(|(_, archive)| archive)
+            .collect();
+        assert_eq!(deleted, vec!["a-1"], "only a-1 was deleted: {calls:?}");
+        assert_eq!(borg.archives().await, vec!["a-2"]);
+        let (outcome, removed, _, detail) = latest_run(&pool, repo_id).await;
+        assert_eq!((outcome.as_str(), removed), ("stopped", 1), "{detail:?}");
+        assert!(detail.is_some_and(|d| d.contains("a-2")));
+        assert_a_2_kept_as_replaced(&pool, repo_id, &original_a_2_id()).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn maintenance_stops_when_an_archive_vanishes_after_a_delete() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-mid-delete", &["a-1", "a-2", "a-3"]).await;
+        add_schedule(&pool, repo_id, "ao-mid-delete-host").await;
+        let borg = FakeRepo::new(&["a-1", "a-2", "a-3"]).await;
+        sqlx::query(
+            "INSERT INTO repo_pending_deletions (repo_id, archive_name) VALUES ($1, 'a-2')",
+        )
+        .bind(repo_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        // Somebody deletes a-3 over the append-only connection while the
+        // queued deletion runs, after the last look.
+        tokio::fs::write(borg.dir.path().join("delete_also_removes"), "a-3")
+            .await
+            .unwrap();
+        let (_app, state) = build_test_app_with_state(pool.clone());
+
+        run_maintenance(&state, repo_id).await;
+
+        let calls = borg.calls().await;
+        assert_nothing_written_after(&calls, "delete");
+        let (outcome, removed, _, detail) = latest_run(&pool, repo_id).await;
+        assert_eq!(outcome, "stopped", "{detail:?}");
+        assert_eq!(removed, 1, "the queued deletion was carried out");
+        assert!(detail.unwrap().contains("a-3"));
+        assert_eq!(vanished(&pool, repo_id).await, vec!["a-3"]);
+        assert_eq!(
+            report_names(&pool, repo_id).await,
+            vec!["a-1", "a-3"],
+            "the record of the archive that vanished is kept"
+        );
+    }
+
+    /// Runs maintenance on a repository holding a-1, a-2 and a-3, with no
+    /// schedule writing there (so nothing is pruned) and `queued` waiting to
+    /// be deleted, while somebody deletes a-3 over the append-only connection
+    /// during the first queued deletion. Returns the borg calls made.
+    async fn run_while_a_3_vanishes_behind_a_delete(
+        pool: &PgPool,
+        name: &str,
+        queued: &[&str],
+    ) -> (i64, Vec<String>) {
+        let repo_id = append_only_repo(pool, name, &["a-1", "a-2", "a-3"]).await;
+        let borg = FakeRepo::new(&["a-1", "a-2", "a-3"]).await;
+        sqlx::query(
+            "INSERT INTO repo_pending_deletions (repo_id, archive_name) SELECT $1, \
+             UNNEST($2::text[])",
+        )
+        .bind(repo_id)
+        .bind(queued)
+        .execute(pool)
+        .await
+        .unwrap();
+        tokio::fs::write(borg.dir.path().join("delete_also_removes"), "a-3")
+            .await
+            .unwrap();
+        let (_app, state) = build_test_app_with_state(pool.clone());
+
+        run_maintenance(&state, repo_id).await;
+
+        let calls = borg.calls().await;
+        assert_nothing_written_after(&calls, "delete");
+        assert_eq!(
+            calls.iter().filter(|c| c.starts_with("delete ")).count(),
+            1,
+            "only the first queued deletion was carried out: {calls:?}"
+        );
+        assert!(!FakeRepo::ran(&calls, "compact"), "{calls:?}");
+        let (outcome, removed, bytes_freed, detail) = latest_run(pool, repo_id).await;
+        assert_eq!(outcome, "stopped", "{detail:?}");
+        assert_eq!((removed, bytes_freed), (1, 0), "a-1 was deleted");
+        let detail = detail.unwrap();
+        assert!(
+            detail.contains("a-3") && !detail.contains("a-1"),
+            "{detail}"
+        );
+        assert_eq!(vanished(pool, repo_id).await, vec!["a-3"]);
+        (repo_id, calls)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn maintenance_stops_before_the_next_queued_deletion_when_an_archive_vanishes() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+
+        let (repo_id, _) =
+            run_while_a_3_vanishes_behind_a_delete(&pool, "ao-next-queued", &["a-1", "a-2"]).await;
+
+        assert_eq!(
+            report_names(&pool, repo_id).await,
+            vec!["a-2", "a-3"],
+            "the deleted archive is forgotten; the vanished and the still queued ones are kept"
+        );
+        let still_queued: Vec<String> = sqlx::query_scalar(
+            "SELECT archive_name FROM repo_pending_deletions WHERE repo_id = $1",
+        )
+        .bind(repo_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(still_queued, vec!["a-2"], "a-2's deletion stays queued");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn maintenance_stops_before_compacting_when_an_archive_vanishes() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+
+        let (repo_id, calls) =
+            run_while_a_3_vanishes_behind_a_delete(&pool, "ao-before-compact", &["a-1"]).await;
+
+        assert!(!FakeRepo::ran(&calls, "prune"), "{calls:?}");
+        assert!(
+            calls.last().is_some_and(|c| c.starts_with("list ")),
+            "the last look came after the delete: {calls:?}"
+        );
+        assert_eq!(
+            report_names(&pool, repo_id).await,
+            vec!["a-2", "a-3"],
+            "the deleted archive is forgotten; the vanished one is kept"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn maintenance_stops_when_an_archive_the_prune_kept_vanishes() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-mid-prune", &["a-1", "a-2", "a-3"]).await;
+        add_schedule(&pool, repo_id, "ao-mid-prune-host").await;
+        let borg = FakeRepo::new(&["a-1", "a-2", "a-3"]).await;
+        // The prune removes a-1 and says so; a-3 goes meanwhile, unexplained.
+        tokio::fs::write(borg.dir.path().join("prune_victims"), "a-1\n")
+            .await
+            .unwrap();
+        tokio::fs::write(borg.dir.path().join("prune_also_removes"), "a-3")
+            .await
+            .unwrap();
+        let (_app, state) = build_test_app_with_state(pool.clone());
+
+        run_maintenance(&state, repo_id).await;
+
+        let calls = borg.calls().await;
+        assert_nothing_written_after(&calls, "prune");
+        assert!(!FakeRepo::ran(&calls, "compact"), "{calls:?}");
+        let (outcome, removed, _, detail) = latest_run(&pool, repo_id).await;
+        assert_eq!(outcome, "stopped", "{detail:?}");
+        assert_eq!(removed, 1, "the prune removed a-1");
+        let detail = detail.unwrap();
+        assert!(
+            detail.contains("a-3") && !detail.contains("a-1"),
+            "{detail}"
+        );
+        assert_eq!(vanished(&pool, repo_id).await, vec!["a-3"]);
+        assert_eq!(
+            report_names(&pool, repo_id).await,
+            vec!["a-2", "a-3"],
+            "what the prune removed is forgotten; what vanished is kept"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

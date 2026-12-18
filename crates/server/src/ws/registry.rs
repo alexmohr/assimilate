@@ -7,7 +7,10 @@ use std::{
     time::Duration,
 };
 
-use shared::{borg::BorgStatus, protocol::ServerToAgent, snapshot::FsSnapshotKind};
+use shared::{
+    borg::BorgStatus, host_policy::HostPolicyReport, protocol::ServerToAgent,
+    snapshot::FsSnapshotKind,
+};
 use tokio::sync::{
     Mutex, RwLock,
     mpsc::{self, error::SendTimeoutError},
@@ -36,6 +39,9 @@ pub struct AgentConnection {
     /// Whether the agent's host can run borg, from its Hello or its latest
     /// answer to a check; `None` for an agent too old to say.
     pub borg: Option<BorgStatus>,
+    /// The host's policy, as the agent reported it after its Hello; `None`
+    /// until it has, or for an agent too old to.
+    pub host_policy: Option<HostPolicyReport>,
     /// Cancelled when the registry gives up on this connection because the
     /// agent stopped taking messages; the connection must then close.
     pub stalled: CancellationToken,
@@ -197,6 +203,7 @@ impl AgentRegistry {
             instance_id,
             snapshot_tools: Vec::new(),
             borg: None,
+            host_policy: None,
             stalled: CancellationToken::new(),
         };
         self.insert(agent_id, None, connection)
@@ -228,6 +235,7 @@ impl AgentRegistry {
             instance_id,
             snapshot_tools: Vec::new(),
             borg: None,
+            host_policy: None,
             stalled: CancellationToken::new(),
         };
         self.insert(agent_id, Some(since), connection).await
@@ -502,6 +510,23 @@ impl AgentRegistry {
         if let Some(conn) = self.connections.write().await.get_mut(&agent_id) {
             conn.borg = status;
         }
+    }
+
+    /// Records the host policy a connected agent reported.
+    pub async fn set_host_policy(&self, agent_id: i64, report: HostPolicyReport) {
+        if let Some(conn) = self.connections.write().await.get_mut(&agent_id) {
+            conn.host_policy = Some(report);
+        }
+    }
+
+    /// The host policy a connected agent reported; `None` for an agent that
+    /// is not connected or has not reported one.
+    pub async fn host_policy(&self, agent_id: i64) -> Option<HostPolicyReport> {
+        self.connections
+            .read()
+            .await
+            .get(&agent_id)
+            .and_then(|conn| conn.host_policy.clone())
     }
 
     /// Whether a connected agent's host can run borg; `None` for an agent
@@ -1013,5 +1038,36 @@ mod tests {
             .unwrap();
 
         assert!(!registry.take_dispatched_check(1, 7).await);
+    }
+
+    /// The policy a connected agent reported is kept for as long as it is
+    /// connected; an agent that is not connected has none to keep.
+    #[tokio::test]
+    async fn a_connected_agents_host_policy_is_kept_until_it_disconnects() {
+        use shared::host_policy::{HostPolicy, HostPolicyReport, PolicySource, SelfUpdateStatus};
+
+        let registry = AgentRegistry::new();
+        let report = HostPolicyReport {
+            policy: HostPolicy::default(),
+            source: PolicySource::File,
+            hook_scripts: Vec::new(),
+            runs_as_root: true,
+            user: None,
+            self_update: SelfUpdateStatus::Ready,
+            release_key: None,
+        };
+        registry.set_host_policy(1, report.clone()).await;
+        assert_eq!(registry.host_policy(1).await, None);
+
+        let (tx, _rx) = mpsc::channel(1);
+        registry.register(1, tx, false, None, None).await;
+        assert_eq!(registry.host_policy(1).await, None);
+
+        registry.set_host_policy(1, report.clone()).await;
+        assert_eq!(registry.host_policy(1).await, Some(report));
+        assert_eq!(registry.host_policy(2).await, None);
+
+        registry.unregister(1).await;
+        assert_eq!(registry.host_policy(1).await, None);
     }
 }

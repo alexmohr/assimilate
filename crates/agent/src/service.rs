@@ -385,7 +385,8 @@ fn run_service(
                 let _ = report(status, ServiceState::StopPending, ServiceExitCode::Win32(0));
             }
         };
-        Ok::<bool, ServiceError>(crate::run(args, stopping, restart).await)
+        let limits = crate::host_policy::load().await;
+        Ok::<bool, ServiceError>(crate::run(args, limits, stopping, restart).await)
     });
     // A fatal stop (say, a rejected token) is reported as a failure, which the
     // restart policy acts on, as systemd's Restart=on-failure does.

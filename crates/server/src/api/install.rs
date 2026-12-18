@@ -58,6 +58,14 @@ impl DownloadArch {
             Self::Aarch64 => "agent-aarch64",
         }
     }
+
+    /// The name of the binary's minisign signature, which CI stages beside it.
+    const fn signature_name(self) -> &'static str {
+        match self {
+            Self::X86_64 => "agent-x86_64.minisig",
+            Self::Aarch64 => "agent-aarch64.minisig",
+        }
+    }
 }
 
 /// Query parameters of the agent download.
@@ -164,6 +172,30 @@ pub async fn download_agent(Query(query): Query<DownloadQuery>) -> Result<Respon
 /// [`ApiError::Internal`] if reading it fails.
 pub async fn download_agent_sha256(Query(query): Query<DownloadQuery>) -> Result<String, ApiError> {
     agent_sha256(&agent_binary_dir().await, &query).await
+}
+
+/// The minisign signature of the agent binary for `query` in `dir`. The
+/// server cannot make one: CI signs builds with a key the server never holds,
+/// and agents check the signature against the release key their host pins.
+async fn agent_signature(dir: &Path, query: &DownloadQuery) -> Result<String, ApiError> {
+    let DownloadOs::Linux = query.os;
+    tokio::fs::read_to_string(dir.join(query.arch.signature_name()))
+        .await
+        .map_err(|_| {
+            ApiError::NotFound("this server carries no signature for that architecture".to_owned())
+        })
+}
+
+/// The minisign signature of the agent binary this server carries.
+///
+/// # Errors
+///
+/// Returns [`ApiError::NotFound`] if the server has no signature for the
+/// architecture.
+pub async fn download_agent_signature(
+    Query(query): Query<DownloadQuery>,
+) -> Result<String, ApiError> {
+    agent_signature(&agent_binary_dir().await, &query).await
 }
 
 #[cfg(test)]
@@ -277,5 +309,86 @@ mod tests {
 
         assert!(matches!(download, Err(ApiError::NotFound(_))));
         assert!(matches!(checksum, Err(ApiError::NotFound(_))));
+    }
+
+    #[tokio::test]
+    async fn the_signature_is_served_when_the_server_carries_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let signature = "untrusted comment: signature\nRWQ...\n";
+        tokio::fs::write(dir.path().join("agent-x86_64.minisig"), signature)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            agent_signature(dir.path(), &x86_64()).await.unwrap(),
+            signature
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_signature_is_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        tokio::fs::write(dir.path().join("agent-x86_64"), b"agent")
+            .await
+            .unwrap();
+
+        let missing = agent_signature(dir.path(), &x86_64()).await;
+
+        assert!(
+            matches!(
+                &missing,
+                Err(ApiError::NotFound(message)) if message.contains("no signature")
+            ),
+            "{missing:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn each_architecture_has_its_own_signature() {
+        let dir = tempfile::tempdir().unwrap();
+        tokio::fs::write(dir.path().join("agent-aarch64.minisig"), "arm signature")
+            .await
+            .unwrap();
+        let aarch64 = DownloadQuery {
+            os: DownloadOs::Linux,
+            arch: DownloadArch::Aarch64,
+        };
+
+        assert_eq!(
+            agent_signature(dir.path(), &aarch64).await.unwrap(),
+            "arm signature"
+        );
+        assert!(matches!(
+            agent_signature(dir.path(), &x86_64()).await,
+            Err(ApiError::NotFound(_))
+        ));
+    }
+
+    /// The handler reads the signature from the server's agent binary
+    /// directory, which carries none for ARM beside the test binary.
+    #[tokio::test]
+    async fn the_signature_download_reads_the_agent_binary_directory() {
+        let missing = download_agent_signature(Query(DownloadQuery {
+            os: DownloadOs::Linux,
+            arch: DownloadArch::Aarch64,
+        }))
+        .await;
+
+        assert!(
+            matches!(&missing, Err(ApiError::NotFound(message)) if message.contains("no signature")),
+            "{missing:?}"
+        );
+    }
+
+    #[test]
+    fn the_install_script_sets_the_updater_up_without_touching_the_hosts_policy() {
+        assert!(INSTALL_SH.contains("ExecStart=$LINUX_BIN apply-update"));
+        assert!(INSTALL_SH.contains("PathExists=$LINUX_UPDATE_DIR/request"));
+        assert!(INSTALL_SH.contains("install -d -m 0700 -o root -g root \"$LINUX_UPDATE_DIR\""));
+        assert!(INSTALL_SH.contains("systemctl enable --now assimilate-agent-update.path"));
+        let writes_policy = INSTALL_SH
+            .lines()
+            .any(|line| !line.trim_start().starts_with('#') && line.contains("/etc/assimilate/"));
+        assert!(!writes_policy);
     }
 }

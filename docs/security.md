@@ -147,6 +147,12 @@ An authenticated agent is still not trusted with what it reports. The server bou
 
   A cut text ends in `...`. An archive name is never cut, because the server passes it back to borg to index the archive and a cut name would refer to a different archive. A longer one is dropped instead: the backup is stored without an archive name, and its archive is not indexed.
 
+## Host Policy and Signed Updates
+
+Whoever controls the server, its database or an admin account can tell every agent what to back up, which commands to run and where to restore. A [host policy](host-policy.md) limits that from the host side, in a root-owned file the server cannot change: hook commands only from the host's own scripts, or none; restores only to a staging folder, or none; no database dumps or VM snapshots; no updates or deploys from the server.
+
+Agent builds are signed with a release key the server never holds. A host installs a build only when its signature matches the pinned key and it is newer than the build it replaces, so the server can relay updates but cannot forge or downgrade one. An agent can also run as a [non-root user](host-policy.md#non-root-mode) that reads every file and writes only its own folders.
+
 ## Reading Files Live
 
 A [file history](archives.md#file-history) can compare an archived file with the file as it is on its host now. The server asks the host's agent for the file over the encrypted agent channel.

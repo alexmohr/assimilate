@@ -32,6 +32,8 @@ const props = defineProps<{
    * where the commands are an agent's defaults, which have no one schedule to
    * inherit from. */
   defaultTimeoutSeconds?: number
+  /** Refuses new commands, for hosts whose policy turns hooks off; existing ones can still be removed. */
+  addDisabled?: boolean
 }>()
 
 const commands = defineModel<HookCommand[]>({ required: true })
@@ -192,6 +194,7 @@ function updateTimeout(row: CommandRow, event: Event): void {
       type="button"
       class="btn btn-sm btn-ghost"
       :aria-label="props.ariaLabel ? `+ Add command (${props.ariaLabel})` : undefined"
+      :disabled="props.addDisabled"
       @click="addCommand()"
     >
       + Add command

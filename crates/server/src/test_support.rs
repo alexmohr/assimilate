@@ -340,6 +340,8 @@ pub(crate) fn build_test_state(pool: sqlx::PgPool, key_material: &[u8]) -> crate
         cookie_security: crate::cookies::CookieSecurity::default(),
         metrics: crate::metrics::MetricsState::default(),
         deploy_jobs: crate::deploy_jobs::DeployJobs::default(),
+        pending_agent_updates: crate::new_pending_map(),
+        upgrade_rollouts: crate::upgrade_rollout::UpgradeRollouts::default(),
         shutdown_token: tokio_util::sync::CancellationToken::new(),
         client_ip_resolver: crate::client_ip::ClientIpResolver::new(),
         ui_origins: crate::ws::ui_origin::UiOriginPolicy::default(),
@@ -957,4 +959,57 @@ pub(crate) async fn start_graphql_stand_in(
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (format!("http://{addr}/graphql"), seen)
+}
+
+/// Points `AGENT_BINARY_DIR` at a fresh tempdir holding an agent binary that
+/// reports `version` when asked, for the server's architecture and for the
+/// `x86_64` the stand-in SSH host reports, with a minisign signature beside
+/// it if `signed`. Like [`TestSshKeyDir`], only for
+/// `#[ignore = "requires DATABASE_URL"]` tests, which run one at a time, so
+/// no other test sees the variable change.
+#[cfg(unix)]
+pub(crate) struct TestAgentBinaryDir {
+    _dir: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl TestAgentBinaryDir {
+    pub(crate) async fn setup(version: &str, signed: bool) -> Self {
+        Self::setup_answering_after(version, signed, 0).await
+    }
+
+    /// Like [`Self::setup`], for a binary that takes `seconds` to say its
+    /// version.
+    pub(crate) async fn setup_answering_after(version: &str, signed: bool, seconds: u32) -> Self {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let script = format!("#!/bin/sh\nsleep {seconds}\necho 'agent {version}'\n");
+        for arch in [std::env::consts::ARCH, "x86_64"] {
+            let binary = dir.path().join(format!("agent-{arch}"));
+            tokio::fs::write(&binary, &script)
+                .await
+                .expect("write agent binary");
+            tokio::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))
+                .await
+                .expect("make the agent binary executable");
+            if signed {
+                tokio::fs::write(
+                    dir.path().join(format!("agent-{arch}.minisig")),
+                    "untrusted comment: signature\n",
+                )
+                .await
+                .expect("write signature");
+            }
+        }
+        unsafe { std::env::set_var("AGENT_BINARY_DIR", dir.path()) };
+        Self { _dir: dir }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for TestAgentBinaryDir {
+    fn drop(&mut self) {
+        unsafe { std::env::remove_var("AGENT_BINARY_DIR") };
+    }
 }

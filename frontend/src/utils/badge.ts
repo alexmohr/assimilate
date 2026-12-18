@@ -105,6 +105,8 @@ export function auditActionTone(action: AuditEvent['action']): BadgeTone {
     case 'regenerate_agent_token':
     case 'start_agent_deploy':
     case 'finish_agent_deploy':
+    case 'start_agent_upgrade_rollout':
+    case 'finish_agent_self_update':
     case 'revoke_enrollment_token':
     case 'update_notification_channel':
     case 'set_vapid_keys':

@@ -5,7 +5,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, ref, type ComponentPublicInstance } from 'vue'
 import { createPinia, type Pinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // Imported before '../api/client' on purpose: the hoisted vi.mock factory
 // below calls this, so it has to be initialised by the time that module is
 // first imported.
@@ -16,6 +16,7 @@ import { useSystemModeStore } from '../stores/systemMode'
 import type { CurrentUserResponse } from '../stores/auth'
 import type { DeploymentMode } from '../types/generated'
 import HostsView from './HostsView.vue'
+import { dialogButton } from '../test-utils/dom'
 
 vi.mock('../api/client', () => mockApiClientRw())
 
@@ -187,6 +188,7 @@ async function mountWithAgent(
   versionData: Record<string, unknown>,
   authUserOverrides: Record<string, unknown> = {},
   mode: DeploymentMode | null = null,
+  extraRoutes: Record<string, unknown> = {},
 ): Promise<ReturnType<typeof mount>> {
   const agent = {
     id: 99,
@@ -208,6 +210,7 @@ async function mountWithAgent(
     '/agents': [agent],
     '/system/version': versionData,
     '/stats/dashboard-overview': emptyOverview,
+    ...extraRoutes,
   })
   const pinia = createPinia()
   const authStore = useAuthStore(pinia)
@@ -2114,5 +2117,158 @@ describe('HostsView install command tab', () => {
     await flushPromises()
 
     expect(apiClient.post).not.toHaveBeenCalled()
+  })
+})
+
+describe('HostsView upgrade all', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+  })
+
+  let mounted: ReturnType<typeof mount> | null = null
+
+  afterEach(() => {
+    mounted?.unmount()
+    mounted = null
+  })
+
+  it('offers to upgrade every agent that is behind, from the header and the notice', async () => {
+    const wrapper = (mounted = await mountWithAgent(
+      { agent_version: '0.1.0', host_policy: null },
+      { agent_version: '0.2.0', signed_agent_available: true },
+    ))
+
+    const upgradeAll = wrapper
+      .findAll('.header-actions button')
+      .find((b) => b.text().startsWith('Upgrade all'))
+    expect(upgradeAll?.text()).toBe('Upgrade all · 1')
+    expect(wrapper.get('[data-testid="agent-upgrade-notice"]').text()).toContain(
+      '1 agent runs an older version than 0.2.0',
+    )
+
+    await upgradeAll?.trigger('click')
+    await flushPromises()
+    expect(document.querySelector('.modal-title')?.textContent).toBe('Upgrade agents')
+    expect(document.querySelector('[data-hostname="test-agent"]')?.textContent).toContain(
+      'SSH · root',
+    )
+  })
+
+  it('offers nothing to a role that cannot upgrade agents', async () => {
+    const wrapper = (mounted = await mountWithAgent(
+      { agent_version: '0.1.0' },
+      { agent_version: '0.2.0' },
+      { can_upgrade_agent: false },
+    ))
+    expect(wrapper.text()).not.toContain('Upgrade all')
+    expect(wrapper.find('[data-testid="agent-upgrade-notice"]').exists()).toBe(false)
+  })
+
+  it('counts nothing behind when every agent runs the server version', async () => {
+    const wrapper = (mounted = await mountWithAgent(
+      { agent_version: '0.2.0' },
+      { agent_version: '0.2.0' },
+    ))
+    expect(wrapper.text()).not.toContain('Upgrade all')
+  })
+
+  it('says a host is locked down in its row', async () => {
+    const wrapper = (mounted = await mountWithAgent(
+      {
+        agent_version: '0.2.0',
+        host_policy: {
+          policy: {
+            updates: 'signed',
+            hooks: 'off',
+            restore: 'anywhere',
+            database_dumps: true,
+            vms: true,
+            ssh_deploy: true,
+          },
+          source: 'file',
+          hook_scripts: [],
+          runs_as_root: true,
+          user: 'root',
+          self_update: 'ready',
+          release_key: null,
+        },
+      },
+      { agent_version: '0.2.0' },
+    ))
+    expect(wrapper.get('[data-hostname="test-agent"]').text()).toContain('Locked down')
+  })
+
+  /** An agent one version behind a server that ships 0.2.0, reachable over SSH. */
+  function mountBehind(
+    extraRoutes: Record<string, unknown> = {},
+  ): Promise<ReturnType<typeof mount>> {
+    return mountWithAgent(
+      { agent_version: '0.1.0', host_policy: null },
+      { agent_version: '0.2.0', signed_agent_available: true },
+      {},
+      null,
+      extraRoutes,
+    )
+  }
+
+  it("opens the review from the notice's Upgrade all, and closes it on Cancel", async () => {
+    const wrapper = (mounted = await mountBehind())
+
+    await wrapper.get('[data-testid="agent-upgrade-notice"] button').trigger('click')
+    await flushPromises()
+    expect(document.querySelector('.modal-title')?.textContent).toBe('Upgrade agents')
+
+    dialogButton('Cancel').click()
+    await flushPromises()
+    expect(document.querySelector('.modal-title')).toBeNull()
+  })
+
+  it("upgrades one version group from its header, starting with only that group's hosts", async () => {
+    localStorage.setItem('assimilate-agents-group', 'version')
+    const wrapper = (mounted = await mountBehind())
+
+    const upgradeGroup = group(wrapper, '0.1.0')
+      .findAll('.list-group-header button')
+      .find((b) => b.text() === 'Upgrade 1')
+    if (!upgradeGroup) throw new Error('no Upgrade button on the 0.1.0 group')
+    await upgradeGroup.trigger('click')
+    await flushPromises()
+
+    expect(document.querySelector('[data-testid="upgrade-selected-count"]')?.textContent).toBe(
+      '1 of 1 hosts selected',
+    )
+  })
+
+  it('reopens the progress of a rollout already running on the server', async () => {
+    const wrapper = (mounted = await mountBehind({
+      '/agent-upgrades': {
+        state: 'running',
+        target_version: '0.2.0',
+        concurrency: 1,
+        hosts: [
+          {
+            agent_id: 99,
+            hostname: 'test-agent',
+            domain: null,
+            method: 'ssh',
+            state: 'installing',
+            from_version: '0.1.0',
+            error: null,
+          },
+        ],
+        started_at: '2026-12-17T10:00:00Z',
+      },
+    }))
+
+    const running = wrapper.get('[data-testid="agent-upgrade-running"]')
+    expect(running.text()).toContain('Upgrading 0 of 1 agents')
+    await running.get('button').trigger('click')
+    await flushPromises()
+    expect(document.querySelector('.modal-title')?.textContent).toBe('Upgrading agents')
+
+    dialogButton('Close').click()
+    await flushPromises()
+    expect(document.querySelector('.modal-title')).toBeNull()
   })
 })

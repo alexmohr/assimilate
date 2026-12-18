@@ -21,8 +21,10 @@ mod restore;
 #[cfg(unix)]
 mod trust;
 
+#[cfg(all(unix, any(target_os = "linux", test)))]
+pub use self::approvals::Approvals;
 #[cfg(target_os = "linux")]
-pub use self::approvals::{Approvals, ApproveError, approve_command};
+pub use self::approvals::{ApproveError, approve_command};
 #[cfg(all(unix, test))]
 pub use self::hooks::LocalHooks;
 #[cfg(unix)]

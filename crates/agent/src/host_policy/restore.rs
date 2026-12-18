@@ -126,16 +126,14 @@ mod tests {
         let sibling = dir.path().join("restore-other");
 
         for path in [Path::new("/"), sibling.as_path(), dir.path()] {
-            let refused = rules.prepare(&destination(path)).await;
-            assert!(
-                matches!(
-                    refused,
-                    Err(RestoreError::Refused(
-                        PolicyRefusal::RestoreOutsideStaging { .. }
-                    ))
-                ),
-                "{path:?}"
-            );
+            let refused = rules.prepare(&destination(path)).await.unwrap_err();
+            // `Refused` shows the refusal itself, and nothing else reads like
+            // it, so this names both the variant and what it says.
+            let expected = PolicyRefusal::RestoreOutsideStaging {
+                destination: path.display().to_string(),
+                staging: staging.clone(),
+            };
+            assert_eq!(refused.to_string(), expected.to_string(), "{path:?}");
         }
         // `..` never gets this far: the destination refuses it.
         let escape = format!("{}/../etc", staging.display());

@@ -203,7 +203,7 @@ fn main() -> Result<ExitCode, StartupError> {
 
     #[cfg(target_os = "linux")]
     if let Some(UpdateCommand::ApplyUpdate) = cli.update {
-        return Ok(self_update::updater::run(&runtime()?));
+        return Ok(self_update::updater::Updater::of_this_host().run(&runtime()?));
     }
 
     if cli.enroll {

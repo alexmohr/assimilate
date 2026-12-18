@@ -17385,10 +17385,7 @@ set -eu
 D="{d}"
 echo "$*" >> "$D/calls.log"
 echo "$1 BORG_RSH=${{BORG_RSH:-}} SSH_AUTH_SOCK=${{SSH_AUTH_SOCK:-unset}}" >> "$D/env.log"
-remove() {{
-  grep -vx -- "$1" "$D/archives" > "$D/archives.new" || true
-  mv "$D/archives.new" "$D/archives"
-}}
+remove() {{ grep -vx -- "$1" "$D/archives" > "$D/a.new" || true; mv "$D/a.new" "$D/archives"; }}
 # An archive's id: what "id.NAME" says, as for one created again under its
 # name, or else one derived from the name.
 id_of() {{
@@ -17440,8 +17437,10 @@ case "$1" in
     remove "${{last##*::}}"
     # Somebody else deletes over the append-only connection meanwhile.
     [ ! -f "$D/delete_also_removes" ] || remove "$(cat "$D/delete_also_removes")"
-    # Or deletes one and creates another archive under its name.
-    [ ! -f "$D/delete_replaces" ] || printf '%064d' 1 > "$D/id.$(cat "$D/delete_replaces")"
+    # Or creates another archive under the name of one, just deleted or gone.
+    n="$(cat "$D/delete_replaces" 2>/dev/null)" || n=
+    [ -z "$n" ] || printf '%064d' 1 > "$D/id.$n"
+    [ -z "$n" ] || grep -qx -- "$n" "$D/archives" || echo "$n" >> "$D/archives"
     ;;
   prune)
     if [ -f "$D/prune_exit" ]; then
@@ -18101,6 +18100,48 @@ esac
         let first_seen = borg_id(&pool, repo_id, "a-2").await.unwrap();
         assert_ne!(first_seen, format!("{:064}", 1));
         assert_a_2_kept_as_replaced(&pool, repo_id, &first_seen).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn maintenance_does_not_forget_an_already_gone_queued_archive_recreated_during_the_run() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        // An earlier run deleted a-2 but died before forgetting its record
+        // and its queued deletion, so it is gone when this run first looks.
+        let repo_id = append_only_repo(&pool, "ao-gone-recreated", &["a-1", "a-2"]).await;
+        record_id(&pool, repo_id, "a-2", &original_a_2_id()).await;
+        let borg = FakeRepo::new(&["a-1"]).await;
+        queue_deletion(&pool, repo_id, "a-1").await;
+        queue_deletion(&pool, repo_id, "a-2").await;
+        // While a-1 is deleted, after the last look, somebody creates another
+        // archive under a-2's name.
+        tokio::fs::write(borg.dir.path().join("delete_replaces"), "a-2")
+            .await
+            .unwrap();
+        let (_app, state) = build_test_app_with_state(pool.clone());
+
+        run_maintenance(&state, repo_id).await;
+
+        let calls = borg.calls().await;
+        assert_nothing_written_after(&calls, "delete");
+        assert!(
+            calls.last().is_some_and(|c| c.starts_with("list ")),
+            "a look came before a-2's record was forgotten: {calls:?}"
+        );
+        let deleted: Vec<&str> = calls
+            .iter()
+            .filter_map(|c| c.strip_prefix("delete ")?.rsplit_once("::"))
+            .map(|(_, archive)| archive)
+            .collect();
+        assert_eq!(deleted, vec!["a-1"], "only a-1 was deleted: {calls:?}");
+        assert_eq!(borg.archives().await, vec!["a-2"]);
+        let (outcome, removed, _, detail) = latest_run(&pool, repo_id).await;
+        assert_eq!((outcome.as_str(), removed), ("stopped", 1), "{detail:?}");
+        assert!(detail.is_some_and(|d| d.contains("a-2")));
+        assert_a_2_kept_as_replaced(&pool, repo_id, &original_a_2_id()).await;
     }
 
     #[tokio::test]

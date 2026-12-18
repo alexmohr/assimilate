@@ -735,17 +735,20 @@ impl Writes<'_> {
     }
 
     /// Deletes the archives users queued; what could not be deleted is noted
-    /// in `problems`. Each delete comes right after a `verify`, which stops the
-    /// run instead if the archive is listed under an id other than the one
-    /// recorded for it: the delete would hit the archive put in its place.
+    /// in `problems`. Each queued deletion, carried out or only forgotten
+    /// because the archive is already gone, comes right after a `verify`,
+    /// which stops the run instead if the archive is listed under an id other
+    /// than the one recorded for it: the delete would hit the archive put in
+    /// its place, and forgetting the record would lose the recorded id that
+    /// shows it was replaced.
     async fn delete_queued(&mut self) -> Result<Option<Finished>, ApiError> {
         let pool = &self.state.pool;
         for pending in db::append_only::list_pending_deletions(pool, self.repo_id).await? {
             let name = &pending.archive_name;
+            if let Some(stopped) = self.verify().await? {
+                return Ok(Some(stopped));
+            }
             if self.expected.contains(name) {
-                if let Some(stopped) = self.verify().await? {
-                    return Ok(Some(stopped));
-                }
                 let args = [
                     "delete".to_owned(),
                     "--lock-wait".to_owned(),

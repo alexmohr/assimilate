@@ -219,11 +219,11 @@ pub(crate) async fn spawn_catch_up_run(state: &AppState, run: CatchUpRun) {
     if matches!(run.schedule_type, ScheduleType::Backup) {
         for target in &run.targets {
             for repo_id in &run.repo_ids {
-                if let Err(e) = db::insert_backup_pending(
+                if let Err(e) = db::insert_automatic_backup_pending(
                     &state.pool,
                     target.agent_id,
                     *repo_id,
-                    Some(run.schedule_id),
+                    run.schedule_id,
                     &run_id,
                     run.now,
                 )

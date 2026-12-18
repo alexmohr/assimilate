@@ -1,5 +1,5 @@
 {
   "test": "schedules",
   "pages": ["frontend/src/views/SchedulesView.vue"],
-  "fingerprint": "d85ffc58414e014d818faf5e0d4b40384fe6c217a48344b41d5e21e758a286c1"
+  "fingerprint": "cbecd10129f5ef2c5208b2fe20d5ad20463917c794ddde019be3585e178c18e3"
 }

@@ -7,7 +7,7 @@ use shared::{
     protocol::{ServerToAgent, ServerToUi},
     schedule::calculate_next_run,
     time::Timestamp,
-    types::{OnFailure, RepoId, ScheduleType, ScheduleWakeOverride, SystemEventType},
+    types::{OnFailure, RepoId, ReportStatus, ScheduleType, ScheduleWakeOverride, SystemEventType},
 };
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -893,11 +893,11 @@ async fn dispatch_due_schedules(
         let run_id = Uuid::new_v4().to_string();
 
         for target in &targets {
-            if let Err(e) = db::insert_backup_pending(
+            if let Err(e) = db::insert_automatic_backup_pending(
                 pool,
                 target.agent_id,
                 target.repo_id,
-                Some(schedule_id),
+                schedule_id,
                 &run_id,
                 now,
             )
@@ -1161,7 +1161,17 @@ async fn run_sequential_schedule(ctx: SequentialExecution) {
         .await
         {
             TargetControl::Continue => {}
-            TargetControl::Stop => break,
+            TargetControl::Stop => {
+                for skipped in remaining.by_ref() {
+                    settle_target_report(
+                        &target_ctx,
+                        skipped,
+                        ReportStatus::Skipped,
+                        STOPPED_REASON,
+                    )
+                    .await;
+                }
+            }
         }
     }
 
@@ -1187,25 +1197,75 @@ async fn run_sequential_schedule(ctx: SequentialExecution) {
     }
 }
 
+/// Why the targets a run stops before reach are settled as skipped.
+const STOPPED_REASON: &str =
+    "not run: an earlier required target of this run failed, and the schedule stops on failure";
+
+/// Why a target was not dispatched, as far as [`fail_target`] needs to know.
+#[derive(Debug, Clone, Copy)]
+enum TargetFailure {
+    /// Its agent could not be reached: a connectivity problem, which a
+    /// reconnect may let a catch-up make up for.
+    AgentUnreachable,
+    /// Its agent's configuration could not be assembled: a local/data
+    /// problem, which a reconnect does nothing about.
+    ConfigError,
+    /// Something it needs - a dependency, or the repository host the run
+    /// waits for - was away, which has already been reported and its report
+    /// settled.
+    AlreadyReported,
+}
+
+/// Whether a target whose agent was away is made up for once the agent
+/// reconnects. Decided once, by [`mark_catch_up_pending`], and handed to
+/// everything that reports the miss - its settled report, the Activity Log
+/// entry and the notification - so none of them can tell a different story.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CatchUp {
+    /// A catch-up is recorded and runs the target once the agent is back.
+    Recorded,
+    /// Nothing will run it: the agent is not marked as not always online,
+    /// or recording the catch-up failed.
+    NotRecorded,
+}
+
 /// Records a target's failure and signals that the first target has been attempted,
 /// in that order - the signal releases the schedule's in-flight claim, and if it fired
 /// first, the next tick could start the schedule again before the DB write moved its
 /// `next_run_at` on (and a test's `tick()` would read the failure count too early).
-/// Shared by all three `run_sequential_target` failure paths (config-push
-/// unreachable/error, and trigger-send failure), which differ only in whether
-/// the failure was a connectivity problem (`agent_unreachable`).
+/// Shared by every `run_sequential_target` failure path, which differ only in
+/// why the target was not dispatched (`failure`).
+///
+/// The target's `pending` report is settled here, unless that was already
+/// done with its own reason: left `pending`, it would read as a run still on
+/// its way.
 async fn fail_target(
     ctx: &SequentialTargetCtx<'_>,
     target: &DueScheduleRow,
-    agent_unreachable: bool,
+    failure: TargetFailure,
     recorded_failure: &mut bool,
     triggered_tx: &mut Option<FirstAttempt>,
 ) -> TargetControl {
-    // Marked before the best-effort return below: the host missed this run
-    // whichever target it was writing when it went unreachable.
-    if agent_unreachable {
-        mark_catch_up_pending(ctx, target).await;
-    }
+    let offline = match failure {
+        TargetFailure::AgentUnreachable => {
+            // Marked before the best-effort return below: the host missed this run
+            // whichever target it was writing when it went unreachable.
+            let catch_up = mark_catch_up_pending(ctx, target).await;
+            let (status, reason) = unreachable_report(&target.hostname, catch_up);
+            settle_target_report(ctx, target, status, &reason).await;
+            Some(catch_up)
+        }
+        TargetFailure::ConfigError => {
+            let reason = format!(
+                "not run: the configuration for agent '{}' could not be assembled",
+                target.hostname
+            );
+            settle_target_report(ctx, target, ReportStatus::Failed, &reason).await;
+            None
+        }
+        TargetFailure::AlreadyReported => None,
+    };
+    let agent_unreachable = offline.is_some();
     if !target.required {
         tracing::warn!(
             schedule_id = ctx.schedule_id,
@@ -1217,9 +1277,52 @@ async fn fail_target(
         signal_first_target_attempted(triggered_tx);
         return TargetControl::Continue;
     }
-    record_schedule_failure_once(ctx, target, agent_unreachable, recorded_failure).await;
+    record_schedule_failure_once(ctx, target, offline, recorded_failure).await;
     signal_first_target_attempted(triggered_tx);
     control_after_required_failure(ctx.on_failure)
+}
+
+/// How the report of a target whose agent was not there is settled: skipped
+/// when a catch-up was recorded to run it once the agent is back, failed when
+/// nothing will.
+fn unreachable_report(hostname: &str, catch_up: CatchUp) -> (ReportStatus, String) {
+    let reason = format!("not run: agent '{hostname}' was not connected when the run was due");
+    match catch_up {
+        CatchUp::Recorded => (
+            ReportStatus::Skipped,
+            format!("{reason}; it is caught up once the agent reconnects"),
+        ),
+        CatchUp::NotRecorded => (ReportStatus::Failed, reason),
+    }
+}
+
+/// Settles the `pending` report this run recorded for `target`, which was
+/// never sent to its agent. Left `pending`, it would read as a run still on
+/// its way until something else settled it.
+async fn settle_target_report(
+    ctx: &SequentialTargetCtx<'_>,
+    target: &DueScheduleRow,
+    status: ReportStatus,
+    reason: &str,
+) {
+    if let Err(e) = db::settle_pending_report_for_target(
+        ctx.pool,
+        ctx.run_id,
+        target.agent_id,
+        target.repo_id,
+        status,
+        reason,
+    )
+    .await
+    {
+        tracing::error!(
+            schedule_id = ctx.schedule_id,
+            hostname = %target.hostname,
+            repo_id = target.repo_id,
+            error = %e,
+            "sequential: failed to settle the report of a target that was not run"
+        );
+    }
 }
 
 /// What a failed *required* target does to the rest of the run. A best-effort
@@ -1241,12 +1344,14 @@ fn control_after_required_failure(on_failure: OnFailure) -> TargetControl {
 /// Only connectivity failures get here. A local/data failure (a config-assembly error,
 /// say) is not something a reconnect fixes, so catching it up on reconnect would just
 /// repeat the same failure.
-async fn mark_catch_up_pending(ctx: &SequentialTargetCtx<'_>, target: &DueScheduleRow) {
+///
+/// Returns whether a catch-up was recorded.
+async fn mark_catch_up_pending(ctx: &SequentialTargetCtx<'_>, target: &DueScheduleRow) -> CatchUp {
     // Only a host marked as not always online is waited for. An always-on
-    // agent that was not there has already been reported as a failure, and a
-    // reconnect does not make that backup any less missed.
+    // agent that was not there is reported as a failure, and a reconnect does
+    // not make that backup any less missed.
     if !target.agent_intermittent {
-        return;
+        return CatchUp::NotRecorded;
     }
     if let Err(e) = db::catch_up::mark_catch_up_pending(
         ctx.pool,
@@ -1262,7 +1367,9 @@ async fn mark_catch_up_pending(ctx: &SequentialTargetCtx<'_>, target: &DueSchedu
             error = %e,
             "sequential: failed to record a pending catch-up for this target"
         );
+        return CatchUp::NotRecorded;
     }
+    CatchUp::Recorded
 }
 
 async fn run_sequential_target(
@@ -1329,7 +1436,7 @@ async fn run_sequential_target(
                 ctx,
                 power,
                 target,
-                true,
+                TargetFailure::AgentUnreachable,
                 recorded_failure,
                 triggered_tx,
             )
@@ -1347,7 +1454,7 @@ async fn run_sequential_target(
                 ctx,
                 power,
                 target,
-                false,
+                TargetFailure::ConfigError,
                 recorded_failure,
                 triggered_tx,
             )
@@ -1397,7 +1504,7 @@ async fn run_sequential_target(
                 ctx,
                 power,
                 target,
-                true,
+                TargetFailure::AgentUnreachable,
                 recorded_failure,
                 triggered_tx,
             )
@@ -1597,7 +1704,17 @@ async fn check_target_dependencies<'a>(
     )
     .await;
     let power = take_power(power);
-    Some(fail_target_with_teardown(ctx, power, target, false, recorded_failure, triggered_tx).await)
+    Some(
+        fail_target_with_teardown(
+            ctx,
+            power,
+            target,
+            TargetFailure::AlreadyReported,
+            recorded_failure,
+            triggered_tx,
+        )
+        .await,
+    )
 }
 
 /// The [`crate::repo_wait::SkippedTarget`] for one target of this run.
@@ -1641,7 +1758,16 @@ async fn skip_if_waited_repo_host_is_down(
          this target"
     );
     crate::repo_wait::report_skipped(&skipped_target(ctx, target), reason).await;
-    Some(fail_target(ctx, target, false, recorded_failure, triggered_tx).await)
+    Some(
+        fail_target(
+            ctx,
+            target,
+            TargetFailure::AlreadyReported,
+            recorded_failure,
+            triggered_tx,
+        )
+        .await,
+    )
 }
 
 impl<'a> TargetPowerState<'a> {
@@ -1689,8 +1815,15 @@ async fn check_before_dispatch<'a>(
         crate::repo_wait::report_skipped(&skipped_target(ctx, target), reason).await;
         let power = take_power(power);
         return Some(
-            fail_target_with_teardown(ctx, power, target, false, recorded_failure, triggered_tx)
-                .await,
+            fail_target_with_teardown(
+                ctx,
+                power,
+                target,
+                TargetFailure::AlreadyReported,
+                recorded_failure,
+                triggered_tx,
+            )
+            .await,
         );
     }
     if !matches!(target.schedule_type, ScheduleType::Backup) {
@@ -1724,19 +1857,12 @@ async fn fail_target_with_teardown(
     ctx: &SequentialTargetCtx<'_>,
     power: TargetPowerState<'_>,
     target: &DueScheduleRow,
-    agent_unreachable: bool,
+    failure: TargetFailure,
     recorded_failure: &mut bool,
     triggered_tx: &mut Option<FirstAttempt>,
 ) -> TargetControl {
     teardown_power_for_target(power).await;
-    fail_target(
-        ctx,
-        target,
-        agent_unreachable,
-        recorded_failure,
-        triggered_tx,
-    )
-    .await
+    fail_target(ctx, target, failure, recorded_failure, triggered_tx).await
 }
 
 /// Fetches the source and repository host rows, makes sure each is
@@ -1994,12 +2120,13 @@ async fn mark_schedule_triggered_once(ctx: &SequentialTargetCtx<'_>, marked_trig
 /// since a schedule with multiple targets shouldn't be double-counted for one tick -
 /// callers don't need to guard this themselves, it early-returns if `recorded_failure`
 /// is already `true`.
-/// `agent_id` is recorded as the schedule's `auto_disabled_by_agent_id` only when
-/// `agent_unreachable` is `true`, so a reconnect only ever re-enables a schedule that
-/// was disabled for connectivity reasons - see
+/// `offline` is `Some` only for a connectivity miss, carrying whether a catch-up
+/// was recorded for it. `agent_id` is recorded as the schedule's
+/// `auto_disabled_by_agent_id` only then, so a reconnect only ever re-enables a
+/// schedule that was disabled for connectivity reasons - see
 /// `ws::handler::connection::reenable_system_disabled_schedules_on_reconnect` and the doc comment
-/// on [`db::record_schedule_failure`] for why a local/data failure (`agent_unreachable
-/// = false`, e.g. a config-assembly error) must not be cleared by an unrelated
+/// on [`db::record_schedule_failure`] for why a local/data failure (`offline` is
+/// `None`, e.g. a config-assembly error) must not be cleared by an unrelated
 /// reconnect.
 ///
 /// `recorded_failure` is set to `true` as soon as a failure is being processed for
@@ -2021,12 +2148,13 @@ async fn mark_schedule_triggered_once(ctx: &SequentialTargetCtx<'_>, marked_trig
 async fn record_schedule_failure_once(
     ctx: &SequentialTargetCtx<'_>,
     target: &DueScheduleRow,
-    agent_unreachable: bool,
+    offline: Option<CatchUp>,
     recorded_failure: &mut bool,
 ) {
     if *recorded_failure {
         return;
     }
+    let agent_unreachable = offline.is_some();
     let (agent_id, repo_id, hostname) = (target.agent_id, target.repo_id, target.hostname.as_str());
     *recorded_failure = true;
     let next = calculate_next_run_or_log(ctx).unwrap_or_else(|| {
@@ -2050,8 +2178,8 @@ async fn record_schedule_failure_once(
             // auto-disable the schedule below: that notification is about the
             // schedule's overall state, not about this specific run, so it doesn't
             // stand in for telling the user this backup itself didn't start.
-            if agent_unreachable {
-                dispatch_agent_offline_notification(ctx, target).await;
+            if let Some(catch_up) = offline {
+                dispatch_agent_offline_notification(ctx, target, catch_up).await;
             }
             if outcome.auto_disabled {
                 tracing::error!(
@@ -2207,14 +2335,16 @@ async fn dispatch_schedule_auto_disabled_notification(
 /// as a config-assembly error - see the doc comment on
 /// [`record_schedule_failure_once`].
 ///
-/// What it says depends on the agent's own switch. Marked as not always online,
-/// the absence was expected: a [`SystemEventType::BackupSkippedAgentOffline`]
-/// warning, the matching skip notification, and a catch-up waiting for the
-/// reconnect. Not marked, it is a failure: a
-/// [`SystemEventType::BackupFailedAgentOffline`] entry - the only record there
-/// will be, since no backup report exists for a run that never started - and a
-/// plain `backup_failed` notification, so the rules people already have for
-/// failed backups cover it.
+/// What it says follows `catch_up`, the same outcome the target's report was
+/// settled from, so the two always agree. With a catch-up recorded (the agent
+/// is marked as not always online), the absence was expected: a
+/// [`SystemEventType::BackupSkippedAgentOffline`] warning and the matching
+/// skip notification, next to a skipped report. Without one - the agent is
+/// expected to be there, or its catch-up could not be recorded - nothing will
+/// make the run up, so it is a failure: a
+/// [`SystemEventType::BackupFailedAgentOffline`] entry next to the failed
+/// report, and a plain `backup_failed` notification, so the rules people
+/// already have for failed backups cover it.
 ///
 /// The repository host being away is reported from
 /// `ws::handler::failure::classify_failed_backup` instead, not here: that miss only
@@ -2224,23 +2354,23 @@ async fn dispatch_schedule_auto_disabled_notification(
 async fn dispatch_agent_offline_notification(
     ctx: &SequentialTargetCtx<'_>,
     target: &DueScheduleRow,
+    catch_up: CatchUp,
 ) {
     let (agent_id, repo_id, schedule_id) = (target.agent_id, target.repo_id, ctx.schedule_id);
     let hostname = target.hostname.as_str();
-    let (system_event, event_type, status, verb) = if target.agent_intermittent {
-        (
+    let (system_event, event_type, status, verb) = match catch_up {
+        CatchUp::Recorded => (
             SystemEventType::BackupSkippedAgentOffline,
             crate::notifications::EventType::BackupSkippedAgentOffline,
             "skipped",
             "could not be started",
-        )
-    } else {
-        (
+        ),
+        CatchUp::NotRecorded => (
             SystemEventType::BackupFailedAgentOffline,
             crate::notifications::EventType::BackupFailed,
             "failed",
             "failed",
-        )
+        ),
     };
     let msg = format!(
         "Backup for schedule '{}' {verb}: agent '{hostname}' is offline",
@@ -3893,6 +4023,282 @@ esac
             catch_up_marker(&pool, schedule_id, agent_id).await,
             None,
             "catch-up is opt-in per host; an always-online agent must not remember misses"
+        );
+    }
+
+    /// Every report left for `repo_id`, as whose it is, how it was settled
+    /// and why, by agent.
+    async fn settled_reports(
+        pool: &sqlx::PgPool,
+        repo_id: i64,
+    ) -> Vec<(i64, ReportStatus, Option<String>)> {
+        sqlx::query!(
+            "SELECT agent_id, status AS \"status: ReportStatus\", error_message FROM \
+             backup_reports WHERE repo_id = $1 ORDER BY agent_id",
+            repo_id,
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.agent_id, r.status, r.error_message))
+        .collect()
+    }
+
+    /// The report of a run whose always-online agent was not there is settled
+    /// as failed, with why: left `pending`, it read as a run still on its way,
+    /// and was handed to the agent as a backup of its own when it reconnected.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn tick_fails_the_report_of_an_always_online_agent_that_is_offline(pool: sqlx::PgPool) {
+        let fixture = TickFixture::new(&pool);
+        let (repo_id, _, agent_id) = setup_due_schedule(&pool, &fixture.key).await;
+
+        fixture.run(&pool).await;
+
+        assert_eq!(
+            settled_reports(&pool, repo_id).await,
+            vec![(
+                agent_id,
+                ReportStatus::Failed,
+                Some(format!(
+                    "not run: agent '{TICK_TEST_HOSTNAME}' was not connected when the run was due"
+                )),
+            )]
+        );
+    }
+
+    /// For an agent that is not always online the miss is caught up when it
+    /// reconnects, so its report is settled as skipped and says so.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn tick_skips_the_report_of_an_intermittent_agent_that_is_offline(pool: sqlx::PgPool) {
+        let fixture = TickFixture::new(&pool);
+        let (repo_id, _, agent_id) = setup_due_schedule(&pool, &fixture.key).await;
+        mark_agent_intermittent(&pool, agent_id).await;
+
+        fixture.run(&pool).await;
+
+        assert_eq!(
+            settled_reports(&pool, repo_id).await,
+            vec![(
+                agent_id,
+                ReportStatus::Skipped,
+                Some(format!(
+                    "not run: agent '{TICK_TEST_HOSTNAME}' was not connected when the run was \
+                     due; it is caught up once the agent reconnects"
+                )),
+            )]
+        );
+    }
+
+    /// A target whose configuration cannot be assembled is never sent, so its
+    /// report is settled as failed.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn tick_fails_the_report_of_a_target_whose_config_cannot_be_assembled(
+        pool: sqlx::PgPool,
+    ) {
+        let fixture = TickFixture::new(&pool);
+        let (repo_id, _, agent_id) = setup_due_schedule(&pool, &fixture.key).await;
+        let mut rx = register_fake_agent(&fixture.registry, agent_id).await;
+        // Not the key the passphrase was encrypted with.
+        let wrong_key = [7u8; 32];
+
+        tick(&TickDeps {
+            encryption_key: &wrong_key,
+            ..fixture.deps(&pool)
+        })
+        .await
+        .unwrap();
+
+        assert!(rx.try_recv().is_err(), "nothing is sent to the agent");
+        assert_eq!(
+            settled_reports(&pool, repo_id).await,
+            vec![(
+                agent_id,
+                ReportStatus::Failed,
+                Some(format!(
+                    "not run: the configuration for agent '{TICK_TEST_HOSTNAME}' could not be \
+                     assembled"
+                )),
+            )]
+        );
+    }
+
+    /// A run that stops on a failed required target settles the reports of
+    /// the targets it never reached as skipped, rather than leaving them
+    /// `pending` until something else happens to settle them.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_stopped_run_skips_the_reports_of_the_targets_it_never_reached(pool: sqlx::PgPool) {
+        let fixture = TickFixture::new(&pool);
+        let (repo_id, agent1_id, agent2_id) =
+            setup_due_sequential_schedule(&pool, &fixture.key).await;
+        // The first target's agent is away; the second's is there.
+        let mut rx2 = register_fake_agent(&fixture.registry, agent2_id).await;
+
+        fixture.run(&pool).await;
+        fixture
+            .background_task_tracker
+            .assert_idle(Duration::from_secs(30))
+            .await;
+
+        assert!(rx2.try_recv().is_err(), "the run stopped before agent 2");
+        assert_eq!(
+            settled_reports(&pool, repo_id).await,
+            vec![
+                (
+                    agent1_id,
+                    ReportStatus::Failed,
+                    Some(
+                        "not run: agent 'tick-test-agent-1' was not connected when the run was due"
+                            .to_owned()
+                    ),
+                ),
+                (
+                    agent2_id,
+                    ReportStatus::Skipped,
+                    Some(STOPPED_REASON.to_owned()),
+                ),
+            ]
+        );
+    }
+
+    /// A report that cannot be settled is logged, and the run carries on as
+    /// it would have.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_report_that_cannot_be_settled_is_logged(pool: sqlx::PgPool) {
+        let fixture = TickFixture::new(&pool);
+        let (repo_id, schedule_id, agent_id) = setup_due_schedule(&pool, &fixture.key).await;
+        // A pending report can still be recorded; settling it is refused.
+        sqlx::query!(
+            "ALTER TABLE backup_reports ADD CONSTRAINT test_keeps_reports_pending CHECK (status = \
+             'pending') NOT VALID"
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let ((), logs) = crate::test_support::formatted_logs_while(fixture.run(&pool)).await;
+
+        assert!(
+            logs.contains("sequential: failed to settle the report of a target that was not run"),
+            "{logs}"
+        );
+        assert_eq!(
+            settled_reports(&pool, repo_id).await,
+            vec![(agent_id, ReportStatus::Pending, None)]
+        );
+        let (consecutive_failures, _, _) = schedule_failure_state(&pool, schedule_id).await;
+        assert_eq!(consecutive_failures, 1, "the miss is still counted");
+    }
+
+    /// The single report [`settled_reports`] reads back for a tick-test target
+    /// whose agent was not there, when no catch-up will run it.
+    fn failed_as_not_connected(agent_id: i64) -> Vec<(i64, ReportStatus, Option<String>)> {
+        vec![(
+            agent_id,
+            ReportStatus::Failed,
+            Some(format!(
+                "not run: agent '{TICK_TEST_HOSTNAME}' was not connected when the run was due"
+            )),
+        )]
+    }
+
+    /// An intermittent agent's miss whose catch-up cannot be recorded will
+    /// not be made up for on reconnect, so its report is settled as failed,
+    /// not as skipped "until the agent reconnects".
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_miss_whose_catch_up_cannot_be_recorded_fails_the_report(pool: sqlx::PgPool) {
+        let fixture = TickFixture::new(&pool);
+        let (repo_id, _, agent_id) = setup_due_schedule(&pool, &fixture.key).await;
+        mark_agent_intermittent(&pool, agent_id).await;
+        sqlx::query!(
+            "ALTER TABLE schedule_targets ADD CONSTRAINT test_rejects_catch_ups CHECK \
+             (catch_up_pending_for IS NULL) NOT VALID"
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        // Subscribed to both, so a skip slipping through would show up here.
+        let channel_id =
+            webhook_channel(&pool, &["backup_skipped_agent_offline", "backup_failed"]).await;
+
+        let ((), logs) = crate::test_support::formatted_logs_while(fixture.run(&pool)).await;
+
+        assert!(
+            logs.contains("sequential: failed to record a pending catch-up for this target"),
+            "{logs}"
+        );
+        assert_eq!(
+            settled_reports(&pool, repo_id).await,
+            failed_as_not_connected(agent_id)
+        );
+        // The Activity Log and the notification tell the same story as the
+        // report: nothing catches this run up, so it failed.
+        assert_eq!(
+            system_event_count(&pool, "backup_failed_agent_offline").await,
+            1
+        );
+        assert_eq!(
+            system_event_count(&pool, "backup_skipped_agent_offline").await,
+            0
+        );
+        assert_eq!(fixture.outstanding_deliveries().await, 0);
+        assert_eq!(
+            delivered_event_types(&pool, channel_id).await,
+            vec!["backup_failed".to_owned()]
+        );
+    }
+
+    /// An agent that took the pre-run config but is gone by the time the run
+    /// is sent was never handed the run: its report is settled as a miss, not
+    /// left `pending` as if the run were on its way.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_agent_gone_before_its_run_is_sent_fails_the_report(pool: sqlx::PgPool) {
+        let fixture = TickFixture::new(&pool);
+        let (repo_id, _, agent_id) = setup_due_schedule(&pool, &fixture.key).await;
+        // Room for the config push only, so the run stays unsent until the
+        // agent is gone.
+        let (tx, rx) = mpsc::channel(1);
+        fixture
+            .registry
+            .register(agent_id, tx.clone(), false, None, None)
+            .await;
+
+        let ((), logs) = crate::test_support::formatted_logs_while(async {
+            tokio::join!(fixture.run(&pool), async {
+                tokio::time::timeout(Duration::from_secs(30), async {
+                    while tx.capacity() > 0 {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("the config was never pushed");
+                drop(rx);
+            });
+        })
+        .await;
+        fixture
+            .background_task_tracker
+            .assert_idle(Duration::from_secs(30))
+            .await;
+
+        assert!(
+            logs.contains("sequential: agent not connected, skipping target"),
+            "{logs}"
+        );
+        assert!(
+            !logs.contains("agent not connected for pre-run config push"),
+            "the config push itself reached the agent: {logs}"
+        );
+        assert_eq!(
+            settled_reports(&pool, repo_id).await,
+            failed_as_not_connected(agent_id)
         );
     }
 

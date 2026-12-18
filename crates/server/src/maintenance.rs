@@ -22,7 +22,7 @@ pub mod listing;
 
 use std::collections::{HashMap, HashSet};
 
-use listing::Listing;
+use listing::{Disappeared, Listing};
 use shared::{
     append_only::MaintenanceOutcome,
     archive_names::{legacy_glob, schedule_glob},
@@ -424,11 +424,12 @@ enum Looked {
 }
 
 /// Brings what Assimilate keeps about a repository in line with a listing of
-/// it: `gone` (the archives it has records of that the listing does not show
-/// as the same archive) are marked vanished, the marks of every other listed
-/// archive are cleared, and the ids of archives seen for the first time are
-/// recorded. The sync of an append-only repository and every look of a
-/// maintenance run go through here.
+/// it: `disappeared` (the archives it has records of that the listing does not
+/// show as the same archive) are marked vanished, unless gone with their
+/// deletion queued; the marks of every other listed archive are cleared, and
+/// the ids of archives seen for the first time are recorded. The sync of an
+/// append-only repository and every look of a maintenance run go through
+/// here.
 ///
 /// # Errors
 ///
@@ -437,14 +438,14 @@ pub async fn reconcile_listing(
     pool: &PgPool,
     repo_id: i64,
     listed: &Listing,
-    gone: &[String],
+    disappeared: &Disappeared,
 ) -> Result<(), ApiError> {
     let present: Vec<String> = listed
         .names()
         .into_iter()
-        .filter(|name| !gone.contains(name))
+        .filter(|name| !disappeared.contains(name))
         .collect();
-    db::append_only::reconcile_vanished(pool, repo_id, gone, &present).await?;
+    db::append_only::reconcile_disappeared(pool, repo_id, disappeared, &present).await?;
     let (names, ids) = listed.with_ids();
     db::append_only::record_archive_borg_ids(pool, repo_id, &names, &ids).await
 }
@@ -460,7 +461,7 @@ pub async fn gone_from<S: std::hash::BuildHasher + Default>(
     repo_id: i64,
     known: &HashSet<String, S>,
     listed: &Listing,
-) -> Result<Vec<String>, ApiError> {
+) -> Result<Disappeared, ApiError> {
     let recorded = db::append_only::list_archive_borg_ids(pool, repo_id).await?;
     Ok(listing::gone_or_replaced(known, &recorded, listed))
 }
@@ -476,10 +477,11 @@ async fn look(state: &AppState, repo: &Repo<'_>, repo_id: i64) -> Result<Looked,
             known.len()
         )));
     }
-    // `reconcile_vanished` leaves out the archives whose deletion is still
-    // queued: Assimilate deleted those itself.
-    let gone = gone_from(&state.pool, repo_id, &known, &listed).await?;
-    reconcile_listing(&state.pool, repo_id, &listed, &gone).await?;
+    // `reconcile_disappeared` leaves out the archives that are gone while
+    // their deletion is still queued: Assimilate deleted those itself. One
+    // replaced under its name is marked, queued or not.
+    let disappeared = gone_from(&state.pool, repo_id, &known, &listed).await?;
+    reconcile_listing(&state.pool, repo_id, &listed, &disappeared).await?;
     let vanished = db::append_only::list_vanished(&state.pool, repo_id).await?;
     if vanished.is_empty() {
         return Ok(Looked::Clear(listed));
@@ -681,11 +683,12 @@ struct Writes<'a> {
 }
 
 impl Writes<'_> {
-    /// Lists the repository right before a write. Archives that went away for
+    /// Lists the repository right before a write. Archives that are gone for
     /// a reason Assimilate knows - this run removed them, or their deletion is
-    /// queued - have their records forgotten. Anything else that went away, or
-    /// is listed under its name with another id, keeps its records, is marked
-    /// vanished and ends the run: `Some` is how it ended.
+    /// queued - have their records forgotten. Anything else that went away,
+    /// and anything listed under its name with an id other than the expected
+    /// or the recorded one, deletion queued or not, keeps its records, is
+    /// marked vanished and ends the run: `Some` is how it ended.
     async fn verify(&mut self) -> Result<Option<Finished>, ApiError> {
         let pool = &self.state.pool;
         let now = self.repo.list().await?;
@@ -696,24 +699,24 @@ impl Writes<'_> {
                 .map(|pending| pending.archive_name)
                 .chain(self.explained.iter().cloned())
                 .collect();
-        let unexplained = listing::unexplained(&self.expected, &now, &explained);
-        // What went away for a known reason is forgotten either way, so the
-        // next look does not take it for an archive that vanished.
-        let gone: Vec<String> = now
-            .missing_from(&self.expected)
-            .into_iter()
-            .filter(|name| !unexplained.contains(name))
-            .collect();
+        let recorded = db::append_only::list_archive_borg_ids(pool, self.repo_id).await?;
+        let missing = now.missing_from(&self.expected);
+        let mut unexplained = missing.clone().unexplained_by(&explained);
+        unexplained.extend(listing::replaced(&recorded, &now));
+        // What is gone for a known reason is forgotten either way, so the next
+        // look does not take it for an archive that vanished.
+        let gone = missing.explained_by(&explained);
         db::delete_archive_records_by_names(pool, self.repo_id, &gone).await?;
         self.removed.extend(gone);
         if !unexplained.is_empty() {
             reconcile_listing(pool, self.repo_id, &now, &unexplained).await?;
+            let names = unexplained.names();
             let stopped = format!(
                 "{} archive(s) went away from the repository during maintenance, or were replaced \
                  under the same name, but Assimilate did not delete them, so nothing more was \
                  written: {}",
-                unexplained.len(),
-                unexplained.join(", ")
+                names.len(),
+                names.join(", ")
             );
             let detail = std::iter::once(stopped)
                 .chain(self.problems.iter().cloned())
@@ -732,7 +735,9 @@ impl Writes<'_> {
     }
 
     /// Deletes the archives users queued; what could not be deleted is noted
-    /// in `problems`.
+    /// in `problems`. Each delete comes right after a `verify`, which stops the
+    /// run instead if the archive is listed under an id other than the one
+    /// recorded for it: the delete would hit the archive put in its place.
     async fn delete_queued(&mut self) -> Result<Option<Finished>, ApiError> {
         let pool = &self.state.pool;
         for pending in db::append_only::list_pending_deletions(pool, self.repo_id).await? {
@@ -778,7 +783,7 @@ impl Writes<'_> {
         }
         let output = self.repo.run(args).await?;
         // A prune that failed part way may still have removed archives.
-        let pruned = listing::pruned_ids(&String::from_utf8_lossy(&output.stderr));
+        let pruned = listing::Pruned::parse(&String::from_utf8_lossy(&output.stderr));
         self.explained.extend(self.expected.named_by(&pruned));
         if !matches!(output.status.code(), Some(0 | 1)) {
             self.problems.push(format!(

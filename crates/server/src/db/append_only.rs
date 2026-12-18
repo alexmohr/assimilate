@@ -5,12 +5,15 @@
 //! maintenance schedule and runs, the archives that vanished and the
 //! deletions waiting for maintenance.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use shared::{append_only::MaintenanceOutcome, prune::Retention, time::Timestamp};
 use sqlx::PgPool;
 
-use crate::{error::ApiError, maintenance::listing::BorgArchiveId};
+use crate::{
+    error::ApiError,
+    maintenance::listing::{BorgArchiveId, Disappeared},
+};
 
 /// The default maintenance schedule: Sunday 04:30.
 pub const DEFAULT_MAINTENANCE_CRON: &str = "30 4 * * 0";
@@ -562,12 +565,7 @@ pub async fn clear_vanished_present(
 
 /// Brings the vanished marks in line with what a listing of the repository
 /// shows: `gone` are the archives Assimilate has records of that are not
-/// listed, `present` everything that is. The one place both the sync and the
-/// maintenance run reconcile through, so the order and meaning cannot drift.
-///
-/// An archive whose deletion is still queued is gone for a reason Assimilate
-/// knows - it deleted it, and a restart may have come before it forgot the
-/// record - so it is not marked.
+/// listed, `present` everything that is. See [`reconcile_disappeared`].
 ///
 /// # Errors
 ///
@@ -578,19 +576,40 @@ pub async fn reconcile_vanished(
     gone: &[String],
     present: &[String],
 ) -> Result<(), ApiError> {
+    let disappeared = Disappeared::from_gone(gone.iter().cloned());
+    reconcile_disappeared(pool, repo_id, &disappeared, present).await
+}
+
+/// Brings the vanished marks in line with what a listing of the repository
+/// shows: `disappeared` are the archives Assimilate has records of that the
+/// listing does not show as the same archive, `present` everything else it
+/// lists. The one place both the sync and the maintenance run reconcile
+/// through, so the order and meaning cannot drift.
+///
+/// An archive that is gone while its deletion is still queued is gone for a
+/// reason Assimilate knows - it deleted it, and a restart may have come before
+/// it forgot the record - so it is not marked. One listed under its name with
+/// another id is marked all the same: a deletion does not put another archive
+/// in its place.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if a query fails.
+pub async fn reconcile_disappeared(
+    pool: &PgPool,
+    repo_id: i64,
+    disappeared: &Disappeared,
+    present: &[String],
+) -> Result<(), ApiError> {
     let mut tx = pool.begin().await.map_err(ApiError::Database)?;
     // Read inside the transaction that writes, so the queue it goes by is as
     // close to the marks as it can be.
-    let queued: Vec<String> = list_pending_deletions(&mut *tx, repo_id)
+    let queued: HashSet<String> = list_pending_deletions(&mut *tx, repo_id)
         .await?
         .into_iter()
         .map(|pending| pending.archive_name)
         .collect();
-    let unexplained: Vec<String> = gone
-        .iter()
-        .filter(|name| !queued.contains(name))
-        .cloned()
-        .collect();
+    let unexplained = disappeared.clone().unexplained_by(&queued).names();
     mark_vanished(&mut *tx, repo_id, &unexplained).await?;
     clear_vanished_present(&mut *tx, repo_id, present).await?;
     tx.commit().await.map_err(ApiError::Database)?;

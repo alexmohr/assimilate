@@ -2211,6 +2211,51 @@ mod host_policy_limits {
         );
     }
 
+    /// A destination the host lists is created there, and a host key the
+    /// host pins for it goes with the request rather than being learnt.
+    #[tokio::test]
+    async fn a_new_repository_at_a_listed_destination_goes_ahead() {
+        let mut policy = pinned_to_the_nas();
+        if let Some(destination) = policy.destinations.as_mut().and_then(|d| d.first_mut()) {
+            destination.host_key = Some(
+                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+                    .to_owned(),
+            );
+        }
+        let executor = executor_held_to(policy);
+        let (tx, mut rx) = mpsc::channel(8);
+
+        executor
+            .handle_init_repo(
+                InitRepoParams {
+                    repo_path: "/srv/borg/new",
+                    ssh_user: "borg",
+                    ssh_host: "nas.lan",
+                    ssh_port: 22,
+                    passphrase: "secret",
+                    encryption: shared::types::BorgEncryption::RepokeyBlake2,
+                },
+                &tx,
+            )
+            .await;
+
+        // Nothing answers at nas.lan here, so borg cannot create it; what
+        // matters is that the policy let the attempt through.
+        let Some(AgentToServer::InitRepoCompleted {
+            repo_path,
+            error_message,
+            ..
+        }) = rx.recv().await
+        else {
+            panic!("the agent answers the request");
+        };
+        assert_eq!(repo_path, "/srv/borg/new");
+        assert!(
+            !error_message.unwrap_or_default().contains("policy.toml"),
+            "the policy does not refuse a listed destination"
+        );
+    }
+
     #[tokio::test]
     async fn a_host_that_turns_deletions_off_refuses_them_saying_why() {
         let executor = executor_held_to(HostPolicy {

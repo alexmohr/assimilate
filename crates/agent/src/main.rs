@@ -217,12 +217,12 @@ fn main() -> Result<ExitCode, StartupError> {
         .init();
 
     #[cfg(target_os = "linux")]
-    match cli.update {
-        Some(UpdateCommand::ApplyUpdate) => {
-            return Ok(self_update::updater::Updater::of_this_host().run(&runtime()?));
-        }
-        Some(UpdateCommand::Approve { id, yes }) => return approve(id.as_deref(), yes),
-        None => {}
+    if let Some(UpdateCommand::ApplyUpdate) = cli.update {
+        return Ok(self_update::updater::Updater::of_this_host().run(&runtime()?));
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(UpdateCommand::Approve { id, yes }) = &cli.update {
+        return approve(id.as_deref(), *yes);
     }
 
     if cli.enroll {

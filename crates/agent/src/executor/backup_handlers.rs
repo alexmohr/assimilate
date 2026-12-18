@@ -24,6 +24,18 @@ impl Executor {
         run_id: Option<String>,
         outbound_tx: &mpsc::Sender<AgentToServer>,
     ) {
+        let refusal = self
+            .refusals
+            .lock()
+            .await
+            .run(repo_id, schedule_id)
+            .map(str::to_owned);
+        if let Some(reason) = refusal {
+            warn!(repo_id = ?repo_id, %reason, "the host's policy refuses a backup");
+            let msg = AgentToServer::BackupRejected { repo_id, reason };
+            send_outbound(outbound_tx, msg).await;
+            return;
+        }
         let config_guard = self.current_config.lock().await;
         let Some(config) = config_guard.as_ref() else {
             warn!(repo_id = ?repo_id, "no config available, rejecting backup");
@@ -144,6 +156,10 @@ impl Executor {
             }
             Err(ConfigLookupError::UnknownRepo) => {
                 warn!(repo_id = ?repo_id, "repo not found in config, rejecting {kind}");
+                return;
+            }
+            Err(ConfigLookupError::Refused(refusal)) => {
+                warn!(repo_id = ?repo_id, %refusal, "the host's policy refuses {kind}");
                 return;
             }
         };

@@ -25,6 +25,8 @@ pub(super) enum ConfigLookupError {
     NoConfig,
     /// The config does not list the repo.
     UnknownRepo,
+    /// The host's policy took the repo out of the config, saying why.
+    Refused(String),
 }
 
 impl Executor {
@@ -117,6 +119,9 @@ impl Executor {
         &self,
         repo_id: RepoId,
     ) -> Result<(BackupTarget, String), ConfigLookupError> {
+        if let Some(refusal) = self.refusals.lock().await.repo(repo_id) {
+            return Err(ConfigLookupError::Refused(refusal.to_owned()));
+        }
         let config_guard = self.current_config.lock().await;
         let config = config_guard.as_ref().ok_or(ConfigLookupError::NoConfig)?;
         let repo = config

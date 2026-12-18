@@ -298,6 +298,7 @@ where
             return Ok(());
         }
     };
+    crate::audit::record(&server_msg);
 
     match server_msg {
         ServerToAgent::ConfigUpdate(config) => {

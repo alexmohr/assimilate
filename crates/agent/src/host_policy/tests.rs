@@ -3,7 +3,7 @@
 
 use shared::{
     hooks::HookCommand,
-    host_policy::{HookPolicy, RestorePolicy, UpdatePolicy},
+    host_policy::{DestructivePolicy, HookPolicy, RestorePolicy, UpdatePolicy},
 };
 
 use super::*;
@@ -34,8 +34,32 @@ fn every_key_can_be_set() {
             database_dumps: false,
             vms: false,
             ssh_deploy: false,
+            ..HostPolicy::default()
         }
     );
+}
+
+#[test]
+fn destinations_sources_and_deletions_are_read_from_toml() {
+    let policy = parse(
+        "sources = [\"/etc\", \"/srv\"]\ndestructive = \"approve\"\n\n[[destinations]]\nhost = \
+         \"nas.lan\"\nport = 2222\nuser = \"borg\"\npath = \
+         \"/srv/borg\"\n\n[[destinations]]\nhost = \"backup.example\"\n",
+    )
+    .unwrap();
+
+    assert_eq!(
+        policy.sources,
+        Some(vec!["/etc".to_owned(), "/srv".to_owned()])
+    );
+    assert_eq!(policy.destructive, DestructivePolicy::Approve);
+    let destinations = policy.destinations.unwrap();
+    assert_eq!(destinations.len(), 2);
+    let (nas, backup) = (destinations.first().unwrap(), destinations.last().unwrap());
+    assert_eq!(nas.port, Some(2222));
+    assert_eq!(nas.path.as_deref(), Some("/srv/borg"));
+    assert_eq!(backup.user, None);
+    assert!(parse("[[destinations]]\nhost = \"x\"\nhots_key = \"y\"\n").is_err());
 }
 
 #[test]
@@ -180,6 +204,17 @@ mod files {
     }
 
     #[tokio::test]
+    async fn a_policy_file_with_an_unusable_destination_stops_the_agent() {
+        let (_dir, path) =
+            policy_file("[[destinations]]\nhost = \"nas.lan\"\nhost_key = \"not a key\"\n").await;
+
+        let error = load_from(path, TrustedOwner::current()).await.unwrap_err();
+
+        assert!(matches!(error, PolicyLoadError::Unusable { .. }), "{error}");
+        assert!(error.to_string().contains("host_key of nas.lan"), "{error}");
+    }
+
+    #[tokio::test]
     async fn local_hooks_are_all_checked_before_any_runs() {
         let dir = tempfile::tempdir().unwrap();
         set_mode(dir.path(), 0o755).await;
@@ -233,7 +268,7 @@ mod files {
                 dir.path().to_owned(),
                 TrustedOwner::current(),
             )),
-            ..limits(policy)
+            ..limits(policy.clone())
         };
 
         let report = local.report().await;

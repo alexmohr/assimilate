@@ -18,7 +18,7 @@ use crate::{
     ServerEndpoint,
     backup::{BackupEngine, BackupTarget},
     borg::Borg,
-    host_policy::HostLimits,
+    host_policy::{HostLimits, Refusals},
 };
 
 mod archives;
@@ -51,6 +51,8 @@ pub struct Executor {
     active_backup_tasks: Arc<Mutex<HashMap<RepoId, Vec<ActiveBackupTask>>>>,
     next_task_id: AtomicU64,
     current_config: Arc<Mutex<Option<AgentConfig>>>,
+    /// What the host's policy took out of the current config, and why.
+    refusals: Arc<Mutex<Refusals>>,
     engine: Arc<BackupEngine>,
     /// Where every queued-operation task (and, transitively via `Borg`, each borg child's
     /// SIGKILL-escalation reaper) registers its `JoinHandle` so shutdown can join them
@@ -71,6 +73,7 @@ impl Executor {
             active_backup_tasks: Arc::new(Mutex::new(HashMap::new())),
             next_task_id: AtomicU64::new(0),
             current_config: Arc::new(Mutex::new(None)),
+            refusals: Arc::default(),
             engine: Arc::new(BackupEngine::new(task_registry.clone())),
             task_registry,
             limits: Arc::new(HostLimits::default()),
@@ -113,7 +116,7 @@ impl Executor {
             request_id,
             version,
         } = request;
-        let (server_url, policy) = (self.server.url.clone(), self.limits.policy);
+        let (server_url, policy) = (self.server.url.clone(), self.limits.policy.clone());
         let outbound_tx = outbound_tx.clone();
         self.task_registry.register(tokio::spawn(async move {
             let reply = crate::self_update::handle_update_request(
@@ -150,8 +153,13 @@ impl Executor {
         }
     }
 
-    async fn update_config(&self, config: AgentConfig) {
+    /// Takes the server's `config`, less what the host's policy refuses.
+    async fn update_config(&self, mut config: AgentConfig) {
+        let refusals = self.limits.screen(&mut config);
         info!("Config updated: {} repos configured", config.repos.len());
+        // The refusals go first: a request that finds the new config must
+        // not miss why something is gone from it.
+        *self.refusals.lock().await = refusals;
         *self.current_config.lock().await = Some(config);
     }
 

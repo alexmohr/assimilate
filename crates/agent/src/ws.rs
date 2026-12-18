@@ -682,6 +682,31 @@ pub(crate) mod tests {
 
     use super::*;
 
+    /// One [`connect_and_run`] with no link watcher, default limits and no
+    /// running backups, for the tests that only drive the handshake.
+    async fn connect_once(
+        args: &ServerEndpoint,
+        exec_cmd_tx: &mpsc::Sender<ExecutorCommand>,
+        outbound_rx: &mut mpsc::Receiver<AgentToServer>,
+        capability: &RestartCapability,
+    ) -> Result<(), WsError> {
+        let (link, _) = crate::link::channel();
+        let running = RunningBackups::default();
+        connect_and_run(
+            args,
+            exec_cmd_tx,
+            outbound_rx,
+            capability,
+            &HostLimits::default(),
+            ThisProcess {
+                instance_id: "instance",
+                running_backups: &running,
+            },
+            &link,
+        )
+        .await
+    }
+
     /// Keeps every frame sent to it, so a test can see what the agent replied.
     #[derive(Default)]
     struct RecordingSink(Vec<Message>);
@@ -1380,21 +1405,7 @@ pub(crate) mod tests {
             (sink, stream)
         };
 
-        let (link, _) = crate::link::channel();
-        let limits = HostLimits::default();
-        let running = RunningBackups::default();
-        let client = connect_and_run(
-            &args,
-            &exec_cmd_tx,
-            &mut outbound_rx,
-            &capability,
-            &limits,
-            ThisProcess {
-                instance_id: "instance",
-                running_backups: &running,
-            },
-            &link,
-        );
+        let client = connect_once(&args, &exec_cmd_tx, &mut outbound_rx, &capability);
         let (result, _server) = Box::pin(tokio::time::timeout(Duration::from_secs(10), async {
             tokio::join!(client, server)
         }))
@@ -1526,21 +1537,7 @@ pub(crate) mod tests {
             (refused, rest)
         };
 
-        let (link, _) = crate::link::channel();
-        let limits = HostLimits::default();
-        let running = RunningBackups::default();
-        let client = connect_and_run(
-            &args,
-            &exec_cmd_tx,
-            &mut outbound_rx,
-            &capability,
-            &limits,
-            ThisProcess {
-                instance_id: "instance",
-                running_backups: &running,
-            },
-            &link,
-        );
+        let client = connect_once(&args, &exec_cmd_tx, &mut outbound_rx, &capability);
         let (result, (refused, rest)) = tokio::join!(client, server);
 
         assert!(refused);
@@ -1578,21 +1575,7 @@ pub(crate) mod tests {
             first.is_binary()
         };
 
-        let (link, _) = crate::link::channel();
-        let limits = HostLimits::default();
-        let running = RunningBackups::default();
-        let client = connect_and_run(
-            &args,
-            &exec_cmd_tx,
-            &mut outbound_rx,
-            &capability,
-            &limits,
-            ThisProcess {
-                instance_id: "instance",
-                running_backups: &running,
-            },
-            &link,
-        );
+        let client = connect_once(&args, &exec_cmd_tx, &mut outbound_rx, &capability);
         let (result, first_was_binary) = tokio::join!(client, server);
 
         assert!(first_was_binary);

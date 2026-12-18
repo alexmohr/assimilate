@@ -3761,12 +3761,13 @@ exit 0
 
     /// The report a [`backup_report_message`] carries.
     fn report_in(msg: &str) -> BackupReport {
-        let AgentToServer::BackupCompleted { report, .. } =
-            serde_json::from_str(msg).expect("parse message")
-        else {
-            panic!("not a backup completion: {msg}");
-        };
-        report
+        let message: serde_json::Value = serde_json::from_str(msg).expect("parse message");
+        let report = message
+            .get("payload")
+            .and_then(|payload| payload.get("report"))
+            .cloned()
+            .expect("a backup completion's report");
+        serde_json::from_value(report).expect("parse the report")
     }
 
     /// A backup result that settles no run of the agent's in flight - one
@@ -4013,6 +4014,40 @@ exit 0
                 .take_dispatched_check(agent.id, repo.id)
                 .await,
             "the dropped result must not have used up the check it answers"
+        );
+    }
+
+    /// A backup result past the session's budget is dropped like any other
+    /// completion: the run it answers is left in flight, unsettled.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_backup_result_past_a_sessions_budget_is_dropped(pool: PgPool) {
+        let (agent, repo, schedule) = create_agent_repo_schedule(&pool).await;
+        let state = build_test_state(pool.clone());
+        let mut outcomes = state.completion_bus.subscribe();
+        let mut completions = CompletionBudget::new();
+        let spent = check_completed(repo.id, true);
+        for _ in 0..super::completion_budget::COMPLETION_BURST {
+            handle_session_message(&spent, &agent.hostname, agent.id, &state, &mut completions)
+                .await;
+        }
+        expect_backup_run(&pool, agent.id, repo.id, "run-over-budget").await;
+        let result = backup_report_message(
+            agent.id,
+            repo.id,
+            Some(schedule.id),
+            Some("run-over-budget"),
+            BackupStatus::Success,
+        );
+
+        handle_session_message(&result, &agent.hostname, agent.id, &state, &mut completions).await;
+
+        assert!(outcomes.try_recv().is_err());
+        let reports = reports_of(&pool, agent.id).await;
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        assert_eq!(
+            reports.first().unwrap().status,
+            shared::types::ReportStatus::Pending
         );
     }
 

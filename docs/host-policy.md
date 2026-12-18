@@ -90,7 +90,7 @@ The signature's trusted comment names the build's version, platform and commit c
 
 - the signature is valid for the pinned key,
 - the build is for the host's platform, and
-- the build is newer than the one it replaces.
+- the build is newer than the one it replaces: a later commit when both builds record their commit count, otherwise a later version. A build whose version cannot be ordered against the running one is refused.
 
 So the server can relay updates but cannot forge one, and cannot downgrade a host to an older signed build with known faults.
 

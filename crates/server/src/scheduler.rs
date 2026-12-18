@@ -4177,6 +4177,95 @@ esac
         assert_eq!(consecutive_failures, 1, "the miss is still counted");
     }
 
+    /// The single report [`settled_reports`] reads back for a tick-test target
+    /// whose agent was not there, when no catch-up will run it.
+    fn failed_as_not_connected(agent_id: i64) -> Vec<(i64, ReportStatus, Option<String>)> {
+        vec![(
+            agent_id,
+            ReportStatus::Failed,
+            Some(format!(
+                "not run: agent '{TICK_TEST_HOSTNAME}' was not connected when the run was due"
+            )),
+        )]
+    }
+
+    /// An intermittent agent's miss whose catch-up cannot be recorded will
+    /// not be made up for on reconnect, so its report is settled as failed,
+    /// not as skipped "until the agent reconnects".
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_miss_whose_catch_up_cannot_be_recorded_fails_the_report(pool: sqlx::PgPool) {
+        let fixture = TickFixture::new(&pool);
+        let (repo_id, _, agent_id) = setup_due_schedule(&pool, &fixture.key).await;
+        mark_agent_intermittent(&pool, agent_id).await;
+        sqlx::query!(
+            "ALTER TABLE schedule_targets ADD CONSTRAINT test_rejects_catch_ups CHECK \
+             (catch_up_pending_for IS NULL) NOT VALID"
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let ((), logs) = crate::test_support::formatted_logs_while(fixture.run(&pool)).await;
+
+        assert!(
+            logs.contains("sequential: failed to record a pending catch-up for this target"),
+            "{logs}"
+        );
+        assert_eq!(
+            settled_reports(&pool, repo_id).await,
+            failed_as_not_connected(agent_id)
+        );
+    }
+
+    /// An agent that took the pre-run config but is gone by the time the run
+    /// is sent was never handed the run: its report is settled as a miss, not
+    /// left `pending` as if the run were on its way.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_agent_gone_before_its_run_is_sent_fails_the_report(pool: sqlx::PgPool) {
+        let fixture = TickFixture::new(&pool);
+        let (repo_id, _, agent_id) = setup_due_schedule(&pool, &fixture.key).await;
+        // Room for the config push only, so the run stays unsent until the
+        // agent is gone.
+        let (tx, rx) = mpsc::channel(1);
+        fixture
+            .registry
+            .register(agent_id, tx.clone(), false, None, None)
+            .await;
+
+        let ((), logs) = crate::test_support::formatted_logs_while(async {
+            tokio::join!(fixture.run(&pool), async {
+                tokio::time::timeout(Duration::from_secs(30), async {
+                    while tx.capacity() > 0 {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("the config was never pushed");
+                drop(rx);
+            });
+        })
+        .await;
+        fixture
+            .background_task_tracker
+            .assert_idle(Duration::from_secs(30))
+            .await;
+
+        assert!(
+            logs.contains("sequential: agent not connected, skipping target"),
+            "{logs}"
+        );
+        assert!(
+            !logs.contains("agent not connected for pre-run config push"),
+            "the config push itself reached the agent: {logs}"
+        );
+        assert_eq!(
+            settled_reports(&pool, repo_id).await,
+            failed_as_not_connected(agent_id)
+        );
+    }
+
     /// A repository a schedule only writes to on a best-effort basis is not
     /// allowed to move the schedule's own failure bookkeeping: an offsite copy
     /// nobody promised must not push `next_run_at` back or count towards the

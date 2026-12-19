@@ -12,103 +12,6 @@ use sqlx::PgPool;
 
 use crate::{db, error::ApiError};
 
-/// Upper bound on a single `borg list`/`borg info` invocation.
-///
-/// The database is the only source: the `ASSIMILATE_BORG_QUERY_TIMEOUT_SECS`
-/// environment variable that used to back it is no longer read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BorgQueryTimeout(u64);
-
-/// Why a requested borg query timeout was rejected.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
-pub enum InvalidBorgQueryTimeout {
-    /// Zero would kill every borg query immediately.
-    #[error("{} must be greater than zero", BorgQueryTimeout::KEY)]
-    Zero,
-    /// Longer than [`BorgQueryTimeout::MAX_SECS`].
-    #[error(
-        "{} must be at most {} seconds",
-        BorgQueryTimeout::KEY,
-        BorgQueryTimeout::MAX_SECS
-    )]
-    TooLong,
-}
-
-impl From<InvalidBorgQueryTimeout> for ApiError {
-    fn from(e: InvalidBorgQueryTimeout) -> Self {
-        Self::BadRequest(e.to_string())
-    }
-}
-
-impl TryFrom<u64> for BorgQueryTimeout {
-    type Error = InvalidBorgQueryTimeout;
-
-    fn try_from(secs: u64) -> Result<Self, Self::Error> {
-        match secs {
-            0 => Err(InvalidBorgQueryTimeout::Zero),
-            s if s > Self::MAX_SECS => Err(InvalidBorgQueryTimeout::TooLong),
-            s => Ok(Self(s)),
-        }
-    }
-}
-
-impl Default for BorgQueryTimeout {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
-impl BorgQueryTimeout {
-    /// The `system_settings` key holding the timeout, in seconds.
-    pub const KEY: &str = "borg_query_timeout_secs";
-    /// Applied when the setting is unset or holds an unusable value.
-    pub const DEFAULT: Self = Self(300);
-    /// A week: long enough for any listing over a slow link, short enough that
-    /// a hung connection is still noticed.
-    pub const MAX_SECS: u64 = 7 * 24 * 60 * 60;
-
-    /// The timeout in whole seconds.
-    #[must_use]
-    pub const fn as_secs(self) -> u64 {
-        self.0
-    }
-
-    /// The timeout as a [`Duration`].
-    #[must_use]
-    pub const fn duration(self) -> Duration {
-        Duration::from_secs(self.0)
-    }
-
-    /// Interprets a stored value. Zero or an unparsable value falls back to
-    /// [`Self::DEFAULT`]; a value above [`Self::MAX_SECS`] (which the API
-    /// never writes, but an older release could have) is capped rather than
-    /// discarded, so it keeps meaning "a long time".
-    fn from_stored(secs: Option<u64>) -> Self {
-        secs.filter(|&s| s > 0)
-            .map_or(Self::DEFAULT, |s| Self(s.min(Self::MAX_SECS)))
-    }
-
-    /// Reads the configured timeout.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ApiError::Database`] if the database query fails.
-    pub async fn load(pool: &PgPool) -> Result<Self, ApiError> {
-        Ok(Self::from_stored(
-            db::get_parsed_setting::<u64>(pool, Self::KEY).await?,
-        ))
-    }
-
-    /// Persists this timeout.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ApiError::Database`] if the database query fails.
-    pub async fn store(self, pool: &PgPool) -> Result<(), ApiError> {
-        db::set_setting(pool, Self::KEY, &self.0.to_string()).await
-    }
-}
-
 /// What one whole-number setting with a range accepts.
 pub trait Bounded {
     /// The `system_settings` key holding it.
@@ -121,6 +24,13 @@ pub trait Bounded {
     const DEFAULT: u64;
     /// What the number counts, for error messages.
     const UNIT: &'static str;
+    /// Whether a stored zero means "unset" (and so the default) rather than
+    /// a value to hold to [`Self::MIN`].
+    const STORED_ZERO_IS_UNSET: bool = false;
+    /// Why a value is refused.
+    type Error;
+    /// The error for `value`, which lies outside [`Self::MIN`]..=[`Self::MAX`].
+    fn refused(value: u64) -> Self::Error;
 }
 
 /// A whole-number setting held to the range its [`Bounded`] spec gives.
@@ -140,6 +50,18 @@ pub struct OutOfRange {
     unit: &'static str,
 }
 
+impl OutOfRange {
+    /// The error for any value outside `B`'s range.
+    const fn of<B: Bounded>() -> Self {
+        Self {
+            key: B::KEY,
+            min: B::MIN,
+            max: B::MAX,
+            unit: B::UNIT,
+        }
+    }
+}
+
 impl From<OutOfRange> for ApiError {
     fn from(e: OutOfRange) -> Self {
         Self::BadRequest(e.to_string())
@@ -147,18 +69,13 @@ impl From<OutOfRange> for ApiError {
 }
 
 impl<B: Bounded> TryFrom<u64> for BoundedSetting<B> {
-    type Error = OutOfRange;
+    type Error = B::Error;
 
     fn try_from(value: u64) -> Result<Self, Self::Error> {
         if (B::MIN..=B::MAX).contains(&value) {
             Ok(Self::new(value))
         } else {
-            Err(OutOfRange {
-                key: B::KEY,
-                min: B::MIN,
-                max: B::MAX,
-                unit: B::UNIT,
-            })
+            Err(B::refused(value))
         }
     }
 }
@@ -183,9 +100,12 @@ impl<B: Bounded> BoundedSetting<B> {
         self.value
     }
 
-    /// Interprets a stored value: unset falls back to the default, and a
-    /// value out of range (which the API never writes) is held to it.
+    /// Interprets a stored value: unset (or zero, where
+    /// [`Bounded::STORED_ZERO_IS_UNSET`]) falls back to the default, and a
+    /// value out of range (which the API never writes, but an older release
+    /// could have) is held to it, so a large one keeps meaning "a long time".
     fn from_stored(value: Option<u64>) -> Self {
+        let value = value.filter(|&v| v != 0 || !B::STORED_ZERO_IS_UNSET);
         Self::new(value.map_or(B::DEFAULT, |v| v.clamp(B::MIN, B::MAX)))
     }
 
@@ -221,6 +141,11 @@ impl Bounded for BackupStallTimeoutSpec {
     const MAX: u64 = shared::borg::MAX_STALL_TIMEOUT_SECS;
     const DEFAULT: u64 = shared::borg::DEFAULT_STALL_TIMEOUT_SECS;
     const UNIT: &'static str = "seconds";
+    type Error = OutOfRange;
+
+    fn refused(_: u64) -> OutOfRange {
+        OutOfRange::of::<Self>()
+    }
 }
 
 /// See [`BackupStallTimeoutSpec`].
@@ -241,10 +166,89 @@ impl Bounded for StartedRunLimitSpec {
     /// repository.
     const DEFAULT: u64 = 48;
     const UNIT: &'static str = "hours";
+    type Error = OutOfRange;
+
+    fn refused(_: u64) -> OutOfRange {
+        OutOfRange::of::<Self>()
+    }
 }
 
 /// See [`StartedRunLimitSpec`].
 pub type StartedRunLimit = BoundedSetting<StartedRunLimitSpec>;
+
+/// Upper bound on a single `borg list`/`borg info` invocation.
+///
+/// The database is the only source: the `ASSIMILATE_BORG_QUERY_TIMEOUT_SECS`
+/// environment variable that used to back it is no longer read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BorgQueryTimeoutSpec {}
+
+impl Bounded for BorgQueryTimeoutSpec {
+    const KEY: &'static str = "borg_query_timeout_secs";
+    const MIN: u64 = 1;
+    /// A week: long enough for any listing over a slow link, short enough
+    /// that a hung connection is still noticed.
+    const MAX: u64 = 7 * 24 * 60 * 60;
+    const DEFAULT: u64 = 300;
+    const UNIT: &'static str = "seconds";
+    /// Zero would kill every borg query at once, so one stored by an older
+    /// release reads as unset.
+    const STORED_ZERO_IS_UNSET: bool = true;
+    type Error = InvalidBorgQueryTimeout;
+
+    fn refused(value: u64) -> InvalidBorgQueryTimeout {
+        if value == 0 {
+            InvalidBorgQueryTimeout::Zero
+        } else {
+            InvalidBorgQueryTimeout::TooLong
+        }
+    }
+}
+
+/// See [`BorgQueryTimeoutSpec`].
+pub type BorgQueryTimeout = BoundedSetting<BorgQueryTimeoutSpec>;
+
+/// Why a requested borg query timeout was rejected.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidBorgQueryTimeout {
+    /// Zero would kill every borg query immediately.
+    #[error("{} must be greater than zero", BorgQueryTimeout::KEY)]
+    Zero,
+    /// Longer than [`BorgQueryTimeout::MAX_SECS`].
+    #[error(
+        "{} must be at most {} seconds",
+        BorgQueryTimeout::KEY,
+        BorgQueryTimeout::MAX_SECS
+    )]
+    TooLong,
+}
+
+impl From<InvalidBorgQueryTimeout> for ApiError {
+    fn from(e: InvalidBorgQueryTimeout) -> Self {
+        Self::BadRequest(e.to_string())
+    }
+}
+
+impl BorgQueryTimeout {
+    /// The `system_settings` key holding the timeout, in seconds.
+    pub const KEY: &str = BorgQueryTimeoutSpec::KEY;
+    /// Applied when the setting is unset or holds an unusable value.
+    pub const DEFAULT: Self = Self::new(BorgQueryTimeoutSpec::DEFAULT);
+    /// See [`BorgQueryTimeoutSpec::MAX`].
+    pub const MAX_SECS: u64 = BorgQueryTimeoutSpec::MAX;
+
+    /// The timeout in whole seconds.
+    #[must_use]
+    pub const fn as_secs(self) -> u64 {
+        self.get()
+    }
+
+    /// The timeout as a [`Duration`].
+    #[must_use]
+    pub const fn duration(self) -> Duration {
+        Duration::from_secs(self.get())
+    }
+}
 
 /// A `*_retention_days` setting as the API accepts it: `0` keeps the records
 /// forever, anything else is a whole number of days up to

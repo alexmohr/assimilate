@@ -421,10 +421,11 @@ pub async fn approve_command(
         }
         return Ok(ApproveOutcome::Listed);
     };
-    let request = approvals.request(id).await?;
+    // Only root can approve, so nobody else needs the request read.
     if !is_root {
         return Err(ApproveError::NotRoot);
     }
+    let request = approvals.request(id).await?;
     let shown = (|| {
         writeln!(
             out,
@@ -800,6 +801,19 @@ mod tests {
         tokio::fs::write(&staged, b"whole").await.unwrap();
         discard_on_error(Ok(()), &staged).await.unwrap();
         assert!(tokio::fs::try_exists(&staged).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn only_root_gets_as_far_as_reading_a_request() {
+        let host = host().await;
+
+        // Nothing waits under either id: a non-root caller is turned away
+        // before the store is read, whatever the id names.
+        for id in ["0123456789ab", "../../etc/x"] {
+            let (outcome, text) = run_cli(&host, Some(id), true, false, "").await;
+            assert!(matches!(outcome, Err(ApproveError::NotRoot)), "{outcome:?}");
+            assert!(text.is_empty(), "{text}");
+        }
     }
 
     #[tokio::test]

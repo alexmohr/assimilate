@@ -305,23 +305,23 @@ impl BackupEngine {
             .await
     }
 
-    /// The `--patterns-from` file for `target`, and the special files it
-    /// leaves out. A run streaming dumps from `dump_dir` reads special files,
-    /// so every FIFO and device in its sources is excluded; any other run
-    /// excludes nothing.
+    /// The `--patterns-from` file for `target`, and the scan of its sources
+    /// for the special files it leaves out. A run streaming dumps from
+    /// `dump_dir` reads special files, so every FIFO and device in its
+    /// sources is excluded; any other run excludes nothing.
     async fn patterns_file_keeping_special_files_out(
         target: &BackupTarget,
         dump_dir: Option<&std::path::Path>,
-    ) -> Result<(Option<tempfile::NamedTempFile>, Vec<std::path::PathBuf>), BackupError> {
-        let special_files = match dump_dir {
+    ) -> Result<(Option<tempfile::NamedTempFile>, special_files::Scan), BackupError> {
+        let scan = match dump_dir {
             Some(dir) => special_files::find(&target.backup_sources, &[dir.to_path_buf()]).await,
-            None => Vec::new(),
+            None => special_files::Scan::default(),
         };
         Self::write_patterns_file(
-            &special_files::exclusions(&special_files),
+            &special_files::exclusions(&scan.special),
             &target.include_patterns,
         )
-        .map(|file| (file, special_files))
+        .map(|file| (file, scan))
     }
 
     /// Like [`Self::run_backup`], streaming `dumps` into the archive while
@@ -358,7 +358,7 @@ impl BackupEngine {
         }
 
         let exclude_file = Self::write_exclude_file(&exclude_patterns(target, dumps.is_some()))?;
-        let (include_file, special_files) =
+        let (include_file, scan) =
             Self::patterns_file_keeping_special_files_out(target, dumps.map(PreparedDumps::dir))
                 .await?;
 
@@ -390,7 +390,7 @@ impl BackupEngine {
         let mut create_result =
             created.map_err(|e| e.with_snapshot_warnings(&snapshot_warnings))?;
         create_result.note_warnings(snapshot_warnings);
-        create_result.note_warnings(special_files::warning(&special_files).into_iter().collect());
+        create_result.note_warnings(scan.warnings());
 
         let canary_result = match canary {
             Some(canary) => {

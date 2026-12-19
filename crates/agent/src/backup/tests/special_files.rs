@@ -446,9 +446,11 @@ async fn the_scan_finds_fifos_devices_and_symlinks_to_them_but_not_files_or_skip
     let dumps = source.join("dumps");
     fifo(&dumps.join("app.pgdump"));
 
-    let found = special_files::find(&[source.display().to_string()], &[dumps]).await;
+    let scan = special_files::find(&[source.display().to_string()], &[dumps]).await;
 
-    let names: Vec<_> = found
+    assert_eq!(scan.unlisted, []);
+    let names: Vec<_> = scan
+        .special
         .iter()
         .map(|path| path.strip_prefix(&source).unwrap().display().to_string())
         .collect();
@@ -470,7 +472,7 @@ async fn a_source_that_is_a_fifo_or_missing_is_handled() {
     let pipe = root.path().join("pipe");
     fifo(&pipe);
 
-    let found = special_files::find(
+    let scan = special_files::find(
         &[
             pipe.display().to_string(),
             root.path().join("missing").display().to_string(),
@@ -479,7 +481,72 @@ async fn a_source_that_is_a_fifo_or_missing_is_handled() {
     )
     .await;
 
-    assert_eq!(found, [pipe]);
+    assert_eq!(
+        scan,
+        special_files::Scan {
+            special: vec![pipe],
+            unlisted: Vec::new(),
+        }
+    );
+}
+
+/// A directory whose listing fails part of the way through (a stale NFS
+/// handle, an I/O error) is not taken as fully listed: the scan says which
+/// one, so the run warns that a special file in it may not be left out,
+/// while it still walks every other directory.
+#[tokio::test]
+async fn a_directory_that_cannot_be_listed_in_full_is_reported() {
+    let root = tempfile::tempdir().unwrap();
+    let source = postfix_source(root.path());
+    let broken = source.join("public");
+
+    let scan = special_files::walk(&[source.display().to_string()], &[], |dir: PathBuf| {
+        let broken = broken.clone();
+        async move {
+            if dir == broken {
+                return Err(std::io::Error::from_raw_os_error(nix::libc::ESTALE));
+            }
+            special_files::list_dir(dir).await
+        }
+    })
+    .await;
+
+    assert_eq!(scan.special, Vec::<PathBuf>::new());
+    let [(dir, error)] = scan.unlisted.as_slice() else {
+        panic!("{:?}", scan.unlisted);
+    };
+    assert_eq!(dir, &broken);
+    assert!(error.contains("Stale file handle"), "{error}");
+    let warning = special_files::unlisted_warning(&scan.unlisted).unwrap();
+    assert!(
+        warning.starts_with("could not list 1 director(y/ies) in the backup sources in full"),
+        "{warning}"
+    );
+    assert!(
+        warning.ends_with(&format!("{} ({error})", broken.display())),
+        "{warning}"
+    );
+}
+
+#[test]
+fn the_unlisted_warning_names_the_first_directories_and_counts_the_rest() {
+    assert_eq!(special_files::unlisted_warning(&[]), None);
+    let unlisted: Vec<_> = (0..22)
+        .map(|i| {
+            (
+                PathBuf::from(format!("/nfs/{i:02}")),
+                "I/O error".to_owned(),
+            )
+        })
+        .collect();
+
+    let warning = special_files::unlisted_warning(&unlisted).unwrap();
+
+    assert!(
+        warning.contains("/nfs/19 (I/O error) and 2 more"),
+        "{warning}"
+    );
+    assert!(!warning.contains("/nfs/20"), "{warning}");
 }
 
 #[test]

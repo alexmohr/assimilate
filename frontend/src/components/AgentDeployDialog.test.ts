@@ -191,6 +191,16 @@ describe('AgentDeployDialog', () => {
       expect(manualHead()).toBeUndefined()
     })
 
+    it('is not offered when the server reports a version that is not a plain token', async () => {
+      mountDialog({
+        hostname: 'web-server-01',
+        agentVersion: '1.0.0',
+        availableVersion: '1.2.0$(id)',
+      })
+      await flushPromises()
+      expect(manualHead()).toBeUndefined()
+    })
+
     it('is not offered while the server reports no agent build', async () => {
       mountDialog({ hostname: 'web-server-01', agentVersion: '1.0.0', availableVersion: null })
       await flushPromises()

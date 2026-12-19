@@ -296,7 +296,7 @@ fn hello_message(
         instance_id: Some(instance_id.to_owned()),
         snapshot_tools,
         borg: Some(borg),
-        running_backups: Some(running_backups),
+        running_backups: shared::protocol::running_backups_for_hello(running_backups),
     }
 }
 

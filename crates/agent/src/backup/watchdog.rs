@@ -256,11 +256,9 @@ async fn open_files(pid: u32) -> Vec<PathBuf> {
 
 #[cfg(target_os = "linux")]
 async fn is_special(path: &std::path::Path) -> bool {
-    use std::os::unix::fs::FileTypeExt as _;
-    tokio::fs::metadata(path).await.is_ok_and(|meta| {
-        let file_type = meta.file_type();
-        file_type.is_fifo() || file_type.is_char_device() || file_type.is_block_device()
-    })
+    tokio::fs::metadata(path)
+        .await
+        .is_ok_and(|meta| super::special_files::is_read_as_file(meta.file_type()))
 }
 
 #[cfg(all(test, target_os = "linux"))]

@@ -355,7 +355,7 @@ A backup that stops making progress would otherwise hold its repository's lock, 
 - **Stalled backup** (default one hour): the agent watches the progress `borg create` reports. When borg has read nothing for that long, the agent stops it, borg releases the repository lock, any checkpoint archive is deleted, and the run fails with an error naming the file borg was stuck on, for example *borg create made no progress for 3600 seconds and was stopped; it was stuck reading /srv/mail/public/pickup*. Exclude that file, or raise the limit if the run was only slow.
 - **Longest backup** (default 48 hours): the server marks any run still running after that as failed, asks the agent to stop it, and sends a **Backup Failed** notification. This also covers a run whose agent no longer reports anything.
 
-When an agent reconnects, it tells the server which backups it is still running. A run the server has as running that the agent does not name is marked failed straight away, with *Agent '<host>' reconnected without this backup*, and the same notification is sent. Its result never arrived, so it cannot be closed any other way.
+When an agent reconnects, it tells the server which backups it is still running. A run the server has as running that the agent does not name is marked failed straight away, with *Agent '<host>' reconnected without this backup*, and the same notification is sent. Its result never arrived, so it cannot be closed any other way. An agent holding more runs than fit in its greeting (about a hundred) names none, and then no run is failed on reconnect; a stuck one is still caught by the **Longest backup** limit.
 
 ## Backup Notifications
 

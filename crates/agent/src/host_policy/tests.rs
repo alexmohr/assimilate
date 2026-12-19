@@ -214,6 +214,20 @@ mod files {
         assert!(error.to_string().contains("host_key of nas.lan"), "{error}");
     }
 
+    #[test]
+    fn approvals_are_refused_where_nothing_can_give_one() {
+        let approve = HostPolicy {
+            destructive: DestructivePolicy::Approve,
+            ..HostPolicy::default()
+        };
+
+        let refused = honoured_here(&approve, false).unwrap_err();
+
+        assert!(refused.contains("only Linux agents"), "{refused}");
+        honoured_here(&approve, true).unwrap();
+        honoured_here(&HostPolicy::default(), false).unwrap();
+    }
+
     #[tokio::test]
     async fn local_hooks_are_all_checked_before_any_runs() {
         let dir = tempfile::tempdir().unwrap();

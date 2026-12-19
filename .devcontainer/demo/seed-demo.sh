@@ -1084,6 +1084,18 @@ SELECT $MEDIA_ID, $REPO_WEEKLY_ID, $MEDIA_SHARE_SCHEDULE_ID, 'media-share-' || n
     CASE WHEN n = 9 THEN ARRAY['/mnt/media/incoming/cam01.mp4: file changed while we backed it up'] ELSE '{}'::text[] END
 FROM generate_series(1, 13) AS n;
 
+-- A catch-up whose agent was gone again by the time the run was sent: its
+-- report is closed as failed with the reason, not left pending
+-- (docs/scheduling.md#catch-up-runs).
+INSERT INTO backup_reports (agent_id, repo_id, schedule_id, run_id, status, started_at,
+    finished_at, original_size, compressed_size, deduplicated_size, files_processed,
+    duration_secs, error_message, warnings, automatic)
+VALUES ($MEDIA_ID, $REPO_WEEKLY_ID, $MEDIA_SHARE_SCHEDULE_ID, 'media-share-catch-up-unsent',
+    'failed', date_trunc('day', NOW()) - interval '10 days' + interval '9 hours',
+    date_trunc('day', NOW()) - interval '10 days' + interval '9 hours', 0, 0, 0, 0, 0,
+    'not run: agent ''media-store-01'' was not connected when the catch-up run was sent',
+    '{}'::text[], true);
+
 INSERT INTO backup_reports (agent_id, repo_id, schedule_id, run_id, status, started_at,
     finished_at, original_size, compressed_size, deduplicated_size, files_processed,
     duration_secs, error_message, warnings)

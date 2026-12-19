@@ -13,7 +13,7 @@ use std::fmt;
 use shared::{
     protocol::{ServerToAgent, ServerToUi},
     time::Timestamp,
-    types::{RepoId, ScheduleType},
+    types::{RepoId, ReportStatus, ScheduleType},
 };
 
 use crate::{
@@ -197,26 +197,22 @@ async fn run_target(
     // the completion of the run that held it first, and the wait below would
     // take it as this run's own while this run is still going (#748).
     let rx = state.completion_bus.subscribe();
-    let dispatch = trigger_target(state, target, request, repo_id).await;
-    if matches!(dispatch, TargetDispatch::CancelledBeforeDispatch) {
-        // Nothing reached the agent, so nothing will ever report back:
-        // there is no backup to show as started, no completion to wait for,
-        // and no reason for a catch-up to try the run again.
-        tracing::info!(
-            hostname = %target.hostname,
-            schedule_id,
-            %origin,
-            "cancelled before dispatch; not starting it"
-        );
-        release_target(state, target, request, &dependencies, released).await;
-        return false;
-    }
-    let command_sent = matches!(dispatch, TargetDispatch::Sent);
-    // A catch-up handed a dependency marker that never reached its agent hands
-    // it back, so the poller tries again rather than the wait silently ending.
-    if !command_sent && matches!(origin, RunOrigin::CatchUp) {
-        crate::dependencies::wait_again(&state.pool, dispatched_run(target, request), None).await;
-    }
+    let command_sent = match trigger_target(state, target, request, repo_id).await {
+        TargetDispatch::Sent => true,
+        TargetDispatch::CancelledBeforeDispatch => {
+            log_cancelled_before_dispatch(target, request);
+            release_target(state, target, request, &dependencies, released).await;
+            return false;
+        }
+        TargetDispatch::NotSent(unsent) => match origin {
+            // A manual backup stays `pending`, queued for the agent's reconnect.
+            RunOrigin::Manual => false,
+            RunOrigin::CatchUp => {
+                close_unsent(state, target, request, unsent, &dependencies, released).await;
+                return false;
+            }
+        },
+    };
 
     // Reaching the first target of the run is what a scheduled tick's own
     // success path counts as "triggered", so this mirrors it here rather than
@@ -231,7 +227,8 @@ async fn run_target(
 
     // For backup schedules, broadcast BackupStarted even when the agent is
     // offline so the UI can immediately show the "Cancel Backup" button. The
-    // backup_report is already in the DB as 'pending' from the caller.
+    // backup_report is already in the DB as 'pending' from the caller, and a
+    // manual run that was not sent stays queued for the agent's reconnect.
     let is_backup = matches!(request.schedule_type, ScheduleType::Backup);
 
     if command_sent || is_backup {
@@ -282,6 +279,63 @@ async fn run_target(
 
     release_target(state, target, request, &dependencies, released).await;
     command_sent
+}
+
+/// A run cancelled before its command went out: nothing reached the agent,
+/// so nothing will ever report back. There is no backup to show as started, no
+/// completion to wait for, and no reason for a catch-up to try the run again.
+fn log_cancelled_before_dispatch(target: &db::ScheduleRunTarget, request: &RunRequest) {
+    tracing::info!(
+        hostname = %target.hostname,
+        schedule_id = request.schedule_id,
+        origin = %request.origin,
+        "cancelled before dispatch; not starting it"
+    );
+}
+
+/// Closes a catch-up run whose command never reached its agent.
+///
+/// A dependency marker it was handed goes back to the poller, so the catch-up
+/// is tried again rather than the wait silently ending. Its report is settled
+/// as failed: unlike a manual run's, a catch-up's report is not handed to the
+/// agent when it reconnects, so left `pending` it would read as a run still on
+/// its way forever. A retry is a run of its own, with a report of its own.
+/// Then everything the target held is released.
+async fn close_unsent(
+    state: &AppState,
+    target: &db::ScheduleRunTarget,
+    request: &RunRequest,
+    unsent: Unsent,
+    dependencies: &crate::dependencies::DependencyCheck,
+    released: ReleasedTarget,
+) {
+    tracing::warn!(
+        hostname = %target.hostname,
+        schedule_id = request.schedule_id,
+        origin = %request.origin,
+        reason = ?unsent,
+        "not sent; closing its report"
+    );
+    crate::dependencies::wait_again(&state.pool, dispatched_run(target, request), None).await;
+    if let Err(e) = db::settle_pending_report_for_target(
+        &state.pool,
+        &request.run_id,
+        target.agent_id,
+        released.repo_id,
+        ReportStatus::Failed,
+        &unsent.catch_up_reason(&target.hostname),
+    )
+    .await
+    {
+        tracing::error!(
+            hostname = %target.hostname,
+            schedule_id = request.schedule_id,
+            repo_id = released.repo_id,
+            error = %e,
+            "failed to settle the report of a catch-up run that was not sent"
+        );
+    }
+    release_target(state, target, request, dependencies, released).await;
 }
 
 /// Releases what a target held for its run once the run is over there:
@@ -486,10 +540,33 @@ struct ReleasedTarget {
 enum TargetDispatch {
     /// The run-now command reached the agent.
     Sent,
-    /// The agent could not be reached, or its config could not be built.
-    NotSent,
+    /// The run-now command did not go out, for the reason given.
+    NotSent(Unsent),
     /// The run was cancelled before its command went out, so none was sent.
     CancelledBeforeDispatch,
+}
+
+/// Why a run's command did not reach its agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unsent {
+    /// The agent was not connected for the config push or for the command.
+    AgentNotConnected,
+    /// The agent's configuration could not be assembled.
+    ConfigError,
+}
+
+impl Unsent {
+    /// Why a catch-up run with this outcome was not run, as its report reads.
+    fn catch_up_reason(self, hostname: &str) -> String {
+        match self {
+            Self::AgentNotConnected => format!(
+                "not run: agent '{hostname}' was not connected when the catch-up run was sent"
+            ),
+            Self::ConfigError => {
+                format!("not run: the configuration for agent '{hostname}' could not be assembled")
+            }
+        }
+    }
 }
 
 /// [`trigger_target`], reduced to whether the command was actually sent (i.e.
@@ -515,7 +592,7 @@ async fn trigger_target(
 ) -> TargetDispatch {
     let origin = request.origin;
     let schedule_id = request.schedule_id;
-    let agent_reachable = match config_assembler::assemble_config(
+    let config_pushed = match config_assembler::assemble_config(
         &state.pool,
         &state.encryption_key,
         target.agent_id,
@@ -532,14 +609,14 @@ async fn trigger_target(
                 .await
                 .is_ok()
             {
-                true
+                Ok(())
             } else {
                 tracing::warn!(
                     hostname = %target.hostname,
                     %origin,
                     "agent not connected for config push"
                 );
-                false
+                Err(Unsent::AgentNotConnected)
             }
         }
         Err(e) => {
@@ -549,12 +626,12 @@ async fn trigger_target(
                 %origin,
                 "failed to assemble config"
             );
-            false
+            Err(Unsent::ConfigError)
         }
     };
 
-    if !agent_reachable {
-        return TargetDispatch::NotSent;
+    if let Err(unsent) = config_pushed {
+        return TargetDispatch::NotSent(unsent);
     }
 
     let msg = match request.schedule_type {
@@ -593,7 +670,7 @@ async fn trigger_target(
                 %origin,
                 "agent not connected"
             );
-            TargetDispatch::NotSent
+            TargetDispatch::NotSent(Unsent::AgentNotConnected)
         }
     }
 }
@@ -1778,7 +1855,8 @@ mod tests {
     }
 
     /// A catch-up whose dependency answers but whose agent cannot be reached
-    /// hands the marker back, so the wait does not silently end.
+    /// hands the marker back, so the wait does not silently end, and closes
+    /// its own report: the retry is a run of its own.
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn a_catch_up_that_never_reaches_its_agent_hands_the_marker_back(pool: sqlx::PgPool) {
@@ -1806,9 +1884,176 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            reports.iter().map(|r| r.status).collect::<Vec<_>>(),
-            vec![shared::types::ReportStatus::Pending],
-            "a dependency that answered must not settle the report"
+            closed_reports(&reports),
+            vec![(
+                ReportStatus::Failed,
+                Some(
+                    "not run: agent 'dependency-up-host' was not connected when the catch-up run \
+                     was sent"
+                        .to_owned()
+                ),
+            )],
+            "a catch-up that never reached its agent must not stay pending"
+        );
+    }
+
+    /// Each report's status, and why it reads that way.
+    fn closed_reports(reports: &[db::ReportRow]) -> Vec<(ReportStatus, Option<String>)> {
+        reports
+            .iter()
+            .map(|r| (r.status, r.error_message.clone()))
+            .collect()
+    }
+
+    /// A schedule with one target whose agent missed a run, and the pending
+    /// report of the catch-up run that makes it up - an agent's catch-up, which
+    /// holds no dependency marker.
+    async fn pending_agent_catch_up(
+        pool: &sqlx::PgPool,
+        hostname: &str,
+        run_id: &str,
+    ) -> (db::AgentRow, db::RepoRow, db::ScheduleRow) {
+        let (agent, repo, schedule) =
+            insert_schedule_with_target(pool, hostname, "0 2 * * *").await;
+        db::insert_automatic_backup_pending(
+            pool,
+            agent.id,
+            repo.id,
+            schedule.id,
+            run_id,
+            Timestamp::now(),
+        )
+        .await
+        .unwrap();
+        (agent, repo, schedule)
+    }
+
+    /// An agent that took the catch-up's config but is gone by the time its
+    /// command is sent was never handed the run. Nothing replays a catch-up on
+    /// reconnect, so its report is closed rather than left `pending`, and the
+    /// repository does not show a backup that never started.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_agent_gone_before_its_catch_up_is_sent_fails_the_report(pool: sqlx::PgPool) {
+        let (agent, repo, schedule) =
+            pending_agent_catch_up(&pool, "catch-up-gone-host", "run-gone").await;
+        let state = test_app_state(pool.clone());
+        // Room for the config push only, so the command stays unsent until
+        // the agent is gone.
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        state
+            .registry
+            .register(agent.id, tx.clone(), false, None, None)
+            .await;
+
+        let (dispatched, ()) = tokio::join!(
+            run_catch_up(&state, &agent, &repo, &schedule, "run-gone"),
+            async {
+                tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                    while tx.capacity() > 0 {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("the config was never pushed");
+                drop(rx);
+            }
+        );
+
+        assert_eq!(dispatched, 0);
+        let reports = db::list_reports_for_schedule(&pool, schedule.id, 10, 0)
+            .await
+            .unwrap();
+        assert_eq!(
+            closed_reports(&reports),
+            vec![(
+                ReportStatus::Failed,
+                Some(
+                    "not run: agent 'catch-up-gone-host' was not connected when the catch-up run \
+                     was sent"
+                        .to_owned()
+                ),
+            )]
+        );
+        assert!(
+            state.repo_op_tracker.get(repo.id).await.is_none(),
+            "a catch-up that was never sent must not show as running"
+        );
+    }
+
+    /// A catch-up whose agent's configuration cannot be assembled sends
+    /// nothing, and its report says why.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_catch_up_whose_config_cannot_be_assembled_fails_the_report(pool: sqlx::PgPool) {
+        let (agent, repo, schedule) =
+            pending_agent_catch_up(&pool, "catch-up-config-host", "run-config").await;
+        // Not the key the repository's passphrase was encrypted with.
+        let state =
+            crate::test_support::build_test_state(pool.clone(), b"not-the-run-dispatch-key");
+        let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+        state
+            .registry
+            .register(agent.id, tx, false, None, None)
+            .await;
+
+        let dispatched = run_catch_up(&state, &agent, &repo, &schedule, "run-config").await;
+
+        assert_eq!(dispatched, 0);
+        assert!(rx.try_recv().is_err(), "nothing may be sent to the agent");
+        let reports = db::list_reports_for_schedule(&pool, schedule.id, 10, 0)
+            .await
+            .unwrap();
+        assert_eq!(
+            closed_reports(&reports),
+            vec![(
+                ReportStatus::Failed,
+                Some(
+                    "not run: the configuration for agent 'catch-up-config-host' could not be \
+                     assembled"
+                        .to_owned()
+                ),
+            )]
+        );
+    }
+
+    /// A catch-up report that cannot be closed is logged, and the run still
+    /// ends without being dispatched.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_catch_up_report_that_cannot_be_closed_is_logged(pool: sqlx::PgPool) {
+        let (agent, repo, schedule) =
+            pending_agent_catch_up(&pool, "catch-up-unsettled-host", "run-unsettled").await;
+        // A pending report can still be recorded; settling it is refused.
+        sqlx::query!(
+            "ALTER TABLE backup_reports ADD CONSTRAINT test_keeps_reports_pending CHECK (status = \
+             'pending') NOT VALID"
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let state = test_app_state(pool.clone());
+
+        let (dispatched, logs) = crate::test_support::formatted_logs_while(Box::pin(run_catch_up(
+            &state,
+            &agent,
+            &repo,
+            &schedule,
+            "run-unsettled",
+        )))
+        .await;
+
+        assert_eq!(dispatched, 0);
+        assert!(
+            logs.contains("failed to settle the report of a catch-up run that was not sent"),
+            "{logs}"
+        );
+        let reports = db::list_reports_for_schedule(&pool, schedule.id, 10, 0)
+            .await
+            .unwrap();
+        assert_eq!(
+            closed_reports(&reports),
+            vec![(ReportStatus::Pending, None)]
         );
     }
 

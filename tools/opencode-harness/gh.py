@@ -137,8 +137,8 @@ class PrDetail:
         `statusCheckRollup` entries come in two shapes: a `CheckRun` (GitHub
         Actions jobs, most of this repo's own checks - status is QUEUED/
         IN_PROGRESS/COMPLETED/etc, with `conclusion` only meaningful once
-        COMPLETED) or a `StatusContext` (legacy commit statuses, e.g.
-        Coveralls - state is PENDING/SUCCESS/FAILURE/ERROR directly, no
+        COMPLETED) or a `StatusContext` (legacy commit statuses from external
+        integrations - state is PENDING/SUCCESS/FAILURE/ERROR directly, no
         separate in-progress/conclusion split). Used to avoid judging a PR
         - fingerprinting it, counting a stuck attempt, or fetching review/CI
         content - against a commit whose checks are still mid-flight and

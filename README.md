@@ -6,7 +6,7 @@
 # Assimilate
 
 [![CI](https://github.com/alexmohr/assimilate/actions/workflows/ci.yml/badge.svg)](https://github.com/alexmohr/assimilate/actions/workflows/ci.yml)
-[![Coverage](https://img.shields.io/coverallsCoverage/github/alexmohr/assimilate?branch=main)](https://coveralls.io/github/alexmohr/assimilate?branch=main)
+[![Coverage](https://alexmohr.github.io/assimilate/coverage/badge.svg)](https://alexmohr.github.io/assimilate/coverage/)
 [![Website](https://img.shields.io/badge/website-alexmohr.github.io%2Fassimilate-blue)](https://alexmohr.github.io/assimilate/)
 [![Docs](https://img.shields.io/badge/docs-read-blue)](https://alexmohr.github.io/assimilate/docs/)
 [![Live demo](https://img.shields.io/badge/live%20demo-Codespaces-blue)](https://codespaces.new/alexmohr/assimilate?devcontainer_path=.devcontainer/demo-codespace/devcontainer.json&quickstart=1)

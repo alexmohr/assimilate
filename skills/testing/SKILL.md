@@ -60,7 +60,7 @@ VITE_COVERAGE=true npm run e2e
 npm run e2e:coverage   # writes frontend/coverage-e2e/lcov.info
 ```
 
-In CI the e2e job runs these steps automatically and uploads the LCOV to Coveralls as the `e2e` flag, which is merged with the `unit` flag (Rust + Vitest) by the `coveralls-finish` job.
+In CI the e2e job runs these steps automatically and uploads the LCOV as the `e2e-coverage` artifact. The `coverage-report` job merges it with the unit coverage (Rust + Vitest), writes the totals to the run's summary page, and on `main` builds the HTML report and badge the project website publishes under `/coverage/`.
 
 ## Validation checklist
 

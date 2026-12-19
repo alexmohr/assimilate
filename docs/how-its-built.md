@@ -31,7 +31,7 @@ Every pull request runs these checks in CI:
 | End to end | Playwright tests against a seeded server with real agents and borg repositories |
 | Contracts | Generated TypeScript types must match the Rust API types |
 | Dependencies | `cargo-deny` for advisories, licenses, banned crates, and sources |
-| Coverage | Rust and frontend coverage merged and reported to Coveralls; a diff check flags coverage drops |
+| Coverage | Rust, frontend and end-to-end coverage merged; a summary on every CI run, an HTML report and badge on the project website, and a diff check that flags coverage drops |
 | Repository hygiene | Duplicate-code detection, REUSE license headers, secret scanning, pre-commit hooks |
 | Documentation | Project website and docs built together (`mkdocs build --strict`), unit tests for the website renderer |
 | Screenshots | A freshness check fails when the frontend, demo seed, or capture script changed without a fresh recapture; a capture job produces fresh screenshots from a seeded demo |

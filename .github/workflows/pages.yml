@@ -5,11 +5,19 @@ on:
   push:
     branches: [main]
     paths: [docs/**, docs-theme/**, website/**, mkdocs.yml, scripts/render_website.py, scripts/build-website.sh, scripts/mkdocs_hooks.py, scripts/license-corrections.json, frontend/package.json, frontend/package-lock.json, .github/workflows/pages.yml, .github/actions/setup-docs-build/**]
+  # CI's run for a push to main builds the coverage report the site
+  # publishes under /coverage/; deploy again once it has finished.
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
   pages: write
   id-token: write
+  # Finds and downloads CI's coverage report.
+  actions: read
 concurrency:
   group: pages
   cancel-in-progress: false
@@ -19,6 +27,9 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-26.04
+    # Only CI's push runs on main build a coverage report; the merge queue's
+    # and pull requests' runs have nothing to publish.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'push'
     steps:
       - uses: actions/checkout@v7
       - name: Set up the docs build
@@ -27,6 +38,32 @@ jobs:
       # under /docs/.
       - name: Build website and docs
         run: scripts/build-website.sh
+      # Always the newest report from main, not the triggering run's: a
+      # documentation push deploys before (or without) a CI run of its own
+      # and keeps the last measured report. Until main has one, the site
+      # deploys without /coverage/.
+      - name: Find the latest coverage report
+        id: coverage
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { latestCoverageSiteRun } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/lib/coverage-site.js`);
+            const runId = await latestCoverageSiteRun(
+              github,
+              context.repo.owner,
+              context.repo.repo,
+              context.payload.repository.default_branch,
+            );
+            if (runId === null) core.notice("No coverage report from main yet; deploying without /coverage/.");
+            core.setOutput("run_id", runId === null ? "" : String(runId));
+      - name: Add the coverage report
+        if: steps.coverage.outputs.run_id
+        uses: actions/download-artifact@v8
+        with:
+          name: coverage-site
+          path: website_html/coverage
+          run-id: ${{ steps.coverage.outputs.run_id }}
+          github-token: ${{ github.token }}
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v6
       - name: Upload site artifact

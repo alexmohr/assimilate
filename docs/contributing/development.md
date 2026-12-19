@@ -205,15 +205,30 @@ cat lcov.info frontend-lcov-fixed.info frontend/coverage-e2e/lcov.info > merged.
 
 ### CI coverage
 
-In CI, coverage is collected by three jobs and reported to Coveralls:
+In CI, coverage is collected from three sources by two jobs:
 
-| Source | Tool | Coveralls flag |
-|--------|------|----------------|
-| Rust unit + integration tests | `cargo-llvm-cov` | `unit` |
-| Frontend Vitest unit tests | `vitest --coverage` | `unit` |
-| Playwright e2e tests | `vite-plugin-istanbul` + `nyc` | `e2e` |
+| Source | Tool | Job |
+|--------|------|-----|
+| Rust unit + integration tests | `cargo-llvm-cov` | Code Coverage |
+| Frontend Vitest unit tests | `vitest --coverage` | Code Coverage |
+| Playwright e2e tests | `vite-plugin-istanbul` + `nyc` | Playwright E2E |
 
-The `coveralls-finish` job finalises the report after both jobs complete.
+The Coverage Report job merges them with `lcov` once both jobs complete. It
+writes the line and function coverage in total, per crate and per file to the
+run's summary page, and uploads the merged report (`coverage-final`) that the
+Coverage Diff Check compares pull requests against.
+
+On a push to `main` the same job also builds an HTML report with `genhtml` and a
+coverage badge (`.github/scripts/coverage-report.js`). The Pages workflow
+(`.github/workflows/pages.yml`) runs again once CI on `main` finishes and
+publishes the newest of them on the project website:
+
+- the report: <https://alexmohr.github.io/assimilate/coverage/>
+- the badge in the README: <https://alexmohr.github.io/assimilate/coverage/badge.svg>
+
+Both are generated in CI and served from the website itself; no external
+coverage service is involved. A deploy for a documentation change keeps the
+report of the last measured `main` commit.
 
 Coverage is measured with a toolchain of its own, `RUST_COVERAGE_TOOLCHAIN` at
 the top of `.github/workflows/ci.yml`, which the Code Coverage job and the
@@ -242,7 +257,8 @@ The workflows that gate a merge (`ci.yml`, `pre-commit.yaml` and
 On a queue run:
 
 - the nightly and publish jobs, the screenshot commit, the demo image's build
-  cache export and the Coveralls upload are skipped, as on pull requests;
+  cache export and the coverage report for the website are skipped, as on
+  pull requests;
 - `No AI Banners` checks the messages of the commits between the queue's base
   and head. The author and PR description steps only run on the pull request;
 - the coverage artifact records no `coverage-base.sha`, because no pull request
@@ -331,7 +347,7 @@ app:
 - `Rust Dependency Audit (cargo-deny)`
 - `Code Coverage`
 - `Playwright E2E`
-- `Coveralls Finish`
+- `Coverage Report`
 - `Build Agent / Build Agent (x86_64)`
 - `Build Agent / Build Agent (aarch64)`
 - `Build Agent / Build Agent (x86_64 Windows)`

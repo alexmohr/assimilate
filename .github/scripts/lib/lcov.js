@@ -29,17 +29,62 @@ function toRepoPath(sourcePath, workspaceRoot) {
   return normalized;
 }
 
-// Returns `{ files, droppedLines }`, `files` being path -> Map(line -> hits).
-// Records for the same file (after `toRepoPath`) are summed line by line - a
-// line any suite executed counts as covered, the same way
-// `lcov --add-tracefile` merges the unit and e2e reports.
+// The function name of an `FN:` record: `FN:<line>,<name>`, or with the end
+// line `FN:<start>,<end>,<name>`.
+function functionName(record) {
+  const parts = record.split(",");
+  const hasEndLine = parts.length > 2 && /^\d+$/.test(parts[1]);
+  return parts.slice(hasEndLine ? 2 : 1).join(",");
+}
+
+// Functions come in two notations. The classic one names each function:
+// `FN:<line>,<name>` and `FNDA:<calls>,<name>`. lcov 2.2 and later, which
+// merges ci.yml's reports, numbers them within a record instead -
+// `FNL:<index>,<start>[,<end>]` - and lists the calls of every alias (a
+// generic's instantiations, say) as `FNA:<index>,<calls>,<name>`; a function
+// any alias of which ran counts as called. Those are keyed by their start line
+// so that the records of one file add up. `functionLines` maps a record's
+// indices to those keys. Returns false for any other kind of line.
+function readFunctionLine(line, calls, functionLines) {
+  if (line.startsWith("FN:")) {
+    const name = functionName(line.slice(3));
+    if (!calls.has(name)) calls.set(name, 0);
+  } else if (line.startsWith("FNDA:")) {
+    const record = line.slice(5);
+    const comma = record.indexOf(",");
+    const name = record.slice(comma + 1);
+    calls.set(name, (calls.get(name) || 0) + Number(record.slice(0, comma)));
+  } else if (line.startsWith("FNL:")) {
+    const [index, start] = line.slice(4).split(",");
+    const key = `line ${start}`;
+    functionLines.set(index, key);
+    if (!calls.has(key)) calls.set(key, 0);
+  } else if (line.startsWith("FNA:")) {
+    const [index, count] = line.slice(4).split(",");
+    const key = functionLines.get(index);
+    if (key) calls.set(key, calls.get(key) + Number(count));
+  } else {
+    return false;
+  }
+  return true;
+}
+
+// Returns `{ files, functions, droppedLines }`, `files` being
+// path -> Map(line -> hits) and `functions` path -> Map(function -> calls).
+// Records for the same file (after `toRepoPath`) are summed line by line and
+// function by function - a line or function any suite executed counts as
+// covered, the same way `lcov --add-tracefile` merges the unit and e2e
+// reports.
 //
 // `droppedLines` counts the instrumented lines whose source lies outside the
 // repository, so a caller can tell "nothing outside the workspace" apart from
 // "the workspace root was wrong and everything was thrown away".
 function parseLcov(content, { workspaceRoot } = {}) {
   const files = new Map();
+  const functions = new Map();
   let current = null;
+  let currentFunctions = null;
+  let functionLines = new Map();
   let skipping = false;
   let droppedLines = 0;
 
@@ -49,7 +94,12 @@ function parseLcov(content, { workspaceRoot } = {}) {
       const repoPath = toRepoPath(line.slice(3), workspaceRoot);
       skipping = repoPath === null;
       current = skipping ? null : files.get(repoPath) || new Map();
+      currentFunctions = skipping ? null : functions.get(repoPath) || new Map();
       if (current) files.set(repoPath, current);
+      if (currentFunctions) functions.set(repoPath, currentFunctions);
+      functionLines = new Map();
+    } else if (currentFunctions && readFunctionLine(line, currentFunctions, functionLines)) {
+      continue;
     } else if (line.startsWith("DA:")) {
       if (skipping) {
         droppedLines += 1;
@@ -62,11 +112,12 @@ function parseLcov(content, { workspaceRoot } = {}) {
       current.set(lineNo, (current.get(lineNo) || 0) + hits);
     } else if (line === "end_of_record") {
       current = null;
+      currentFunctions = null;
       skipping = false;
     }
   }
 
-  return { files, droppedLines };
+  return { files, functions, droppedLines };
 }
 
 function totals(files) {

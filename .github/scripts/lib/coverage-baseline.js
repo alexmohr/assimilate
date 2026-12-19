@@ -96,7 +96,7 @@ async function finishedRunWithCoverage(github, owner, repo, baseSha, filters, be
 // A run for the exact base commit is usable once it has finished and produced
 // the coverage artifact - whether or not some other job in it failed. The
 // artifact only exists if the coverage and e2e jobs themselves succeeded
-// (coveralls-finish needs both), so its presence is the real criterion;
+// (coverage-report needs both), so its presence is the real criterion;
 // requiring a green run overall would throw away a valid measurement over,
 // say, a clippy failure.
 //
@@ -193,4 +193,12 @@ async function selectBaselineRun({ github, owner, repo, defaultBranch, baseSha }
   };
 }
 
-module.exports = { BaselineKind, COVERAGE_ARTIFACT, MAX_SKIP_CI_HOPS, RunEvent, readBaseSha, selectBaselineRun };
+module.exports = {
+  BaselineKind,
+  COVERAGE_ARTIFACT,
+  MAX_SKIP_CI_HOPS,
+  RunEvent,
+  newestFirst,
+  readBaseSha,
+  selectBaselineRun,
+};

@@ -237,22 +237,13 @@ pub fn unlisted_warning(unlisted: &[(PathBuf, String)]) -> Option<String> {
     if unlisted.is_empty() {
         return None;
     }
-    let named = unlisted
-        .iter()
-        .take(NAMED_IN_WARNING)
-        .map(|(dir, error)| format!("{} ({error})", dir.display()))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let more = unlisted.len().saturating_sub(NAMED_IN_WARNING);
-    let more = if more > 0 {
-        format!(" and {more} more")
-    } else {
-        String::new()
-    };
+    let named = named_in_warning(unlisted, |(dir, error)| {
+        format!("{} ({error})", dir.display())
+    });
     Some(format!(
         "could not list {} director(y/ies) in the backup sources in full, so a FIFO or device in \
          them may not have been left out of the archive; if borg blocks reading one, the stall \
-         watchdog stops it: {named}{more}",
+         watchdog stops it: {named}",
         unlisted.len()
     ))
 }
@@ -263,22 +254,26 @@ pub fn warning(paths: &[PathBuf]) -> Option<String> {
     if paths.is_empty() {
         return None;
     }
-    let named = paths
-        .iter()
-        .take(NAMED_IN_WARNING)
-        .map(|path| path.display().to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let more = paths.len().saturating_sub(NAMED_IN_WARNING);
-    let more = if more > 0 {
-        format!(" and {more} more")
-    } else {
-        String::new()
-    };
+    let named = named_in_warning(paths, |path| path.display().to_string());
     Some(format!(
         "left {} special file(s) out of the archive (FIFOs or devices in the backup sources, \
          which borg would read as files, and could block on, while it archives the database \
-         dumps): {named}{more}",
+         dumps): {named}",
         paths.len()
     ))
+}
+
+/// The first [`NAMED_IN_WARNING`] of `items`, each shown by `show`, followed
+/// by how many more there are.
+fn named_in_warning<T>(items: &[T], show: impl Fn(&T) -> String) -> String {
+    let named = items
+        .iter()
+        .take(NAMED_IN_WARNING)
+        .map(show)
+        .collect::<Vec<_>>()
+        .join(", ");
+    match items.len().saturating_sub(NAMED_IN_WARNING) {
+        0 => named,
+        more => format!("{named} and {more} more"),
+    }
 }

@@ -44,7 +44,7 @@ host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9ok
 | `ssh_deploy` | `true`, `false` | `true` | Whether the server may deploy the agent over SSH. |
 | `destinations` | A list of repository hosts | Any host | Where backups may go. See [Where backups go](#where-backups-go). An empty list allows none. |
 | `sources` | A list of absolute folders | Any folder | Which folders a schedule may back up. A schedule with a backup path outside all of them is refused. An empty list allows none. |
-| `destructive` | `allow`, `approve`, `off` | `allow` | Whether the agent deletes archives when the server asks. See [Approving deletions on the host](#approving-deletions-on-the-host). |
+| `destructive` | `allow`, `approve`, `off` | `allow` | Whether the agent deletes archives when the server asks. `approve` needs a Linux agent. See [Approving deletions on the host](#approving-deletions-on-the-host). |
 
 The agent refuses to start when the file is unsafe or wrong, rather than run without the limits it asks for:
 
@@ -111,6 +111,8 @@ The rest of how the agent reaches a repository is fixed on the host already. The
 ## Approving deletions on the host
 
 Whoever controls the server can delete a host's archives. With `destructive = "approve"`, the agent deletes archives only once an admin on the host has approved that exact deletion. With `destructive = "off"`, it never deletes them when the server asks.
+
+`approve` works on Linux agents only, because only they have the `assimilate-agent approve` command. A macOS agent whose policy says `destructive = "approve"` refuses to start, since nothing on that host could ever approve a deletion; use `off` there instead.
 
 1. The server asks the agent to delete archives. The agent refuses, records the request, and its answer names the command to approve it, such as `sudo assimilate-agent approve 3f9a2c17be04`.
 2. On the host, list the deletions waiting for approval:

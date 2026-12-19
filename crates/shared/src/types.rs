@@ -1860,6 +1860,10 @@ pub struct RepoConfig {
     /// provider needs one other than plain `borg`.
     #[serde(default)]
     pub remote_borg: Option<crate::provider::RemoteBorg>,
+    /// How long `borg create` may go without progress before the agent
+    /// stops it, in seconds; `None` from a server that predates the setting.
+    #[serde(default)]
+    pub borg_stall_timeout_secs: Option<u64>,
     /// Backup schedules configured for this repository.
     pub schedules: Vec<ScheduleConfig>,
 }

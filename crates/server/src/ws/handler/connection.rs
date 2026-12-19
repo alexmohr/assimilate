@@ -243,7 +243,7 @@ pub(super) async fn serve_agent<Si, St, E>(
     };
 
     record_agent_seen(&state.pool, agent_id, &hello).await;
-    let instance_id = hello.instance_id.clone();
+    let (instance_id, running_backups) = (hello.instance_id.clone(), hello.running_backups.clone());
 
     let (outbound_tx, mut outbound_rx) = mpsc::channel::<ServerToAgent>(CHANNEL_BUFFER);
     let ping_tx = outbound_tx.clone();
@@ -274,6 +274,7 @@ pub(super) async fn serve_agent<Si, St, E>(
         &hostname,
         replaced_connection,
         instance_id.as_deref(),
+        running_backups.as_deref(),
     )
     .await;
 
@@ -450,6 +451,7 @@ async fn settle_previous_connection(
     hostname: &str,
     replaced_connection: bool,
     instance_id: Option<&str>,
+    running_backups: Option<&[String]>,
 ) {
     let previous_instance = state.registry.last_instance(agent_id).await;
     let restarted = state.registry.record_instance(agent_id, instance_id).await;
@@ -461,6 +463,10 @@ async fn settle_previous_connection(
         abandon_stale_operations_on_reconnect(state, agent_id, hostname).await;
     } else if restarted {
         abandon_backups_of_previous_instance(state, agent_id, hostname).await;
+    } else if let Some(running) = running_backups {
+        // The same process is back (or the server restarted and cannot tell
+        // which process it last saw): what it no longer holds is over.
+        crate::stale_runs::reconcile_on_reconnect(state, agent_id, running).await;
     }
     if (replaced_connection && !same_process) || restarted {
         state

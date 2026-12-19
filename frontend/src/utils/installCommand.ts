@@ -19,6 +19,13 @@ export interface ManualStep {
 }
 
 const MAC_DIR = '/Library/Assimilate'
+const LINUX_BIN = '/usr/local/bin/assimilate-agent'
+
+/** A version as release file names carry it, e.g. `1.2.3` or `1.2.3-rc.1+abc`. */
+const VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z.+_-]*$/
+
+/** Where the agent builds of every release, and of the latest build of `main`, are published. */
+export const RELEASES_DOWNLOAD_URL = 'https://github.com/alexmohr/assimilate/releases/download'
 const WINDOWS_DIR = 'C:\\Program Files\\Assimilate'
 
 /** The one-line command for `target`. */
@@ -43,15 +50,15 @@ export function manualSteps(target: InstallTarget, p: InstallParams): ManualStep
     linux: [
       {
         label: '1. Download and verify',
-        text: `cd "$(mktemp -d)"\ncurl -fsSLo assimilate-agent "${p.server}/download/agent?os=linux&arch=$(uname -m)"\ncurl -fsSLo assimilate-agent.sha256 "${p.server}/download/agent.sha256?os=linux&arch=$(uname -m)"\nsha256sum -c assimilate-agent.sha256\nsudo install -m 755 assimilate-agent /usr/local/bin/assimilate-agent`,
+        text: `cd "$(mktemp -d)"\ncurl -fsSLo assimilate-agent "${p.server}/download/agent?os=linux&arch=$(uname -m)"\ncurl -fsSLo assimilate-agent.sha256 "${p.server}/download/agent.sha256?os=linux&arch=$(uname -m)"\nsha256sum -c assimilate-agent.sha256\nsudo install -m 755 assimilate-agent ${LINUX_BIN}`,
       },
       {
         label: '2. Enroll and store the agent token where only root can read it',
-        text: `sudo install -m 600 /dev/null /etc/assimilate-agent.env\nBORG_ENROLLMENT_TOKEN=${p.token} /usr/local/bin/assimilate-agent --enroll \\\n  --server-url ${enroll} \\\n  | sed 's/^/BORG_AGENT_TOKEN=/' | sudo tee /etc/assimilate-agent.env >/dev/null`,
+        text: `sudo install -m 600 /dev/null /etc/assimilate-agent.env\nBORG_ENROLLMENT_TOKEN=${p.token} ${LINUX_BIN} --enroll \\\n  --server-url ${enroll} \\\n  | sed 's/^/BORG_AGENT_TOKEN=/' | sudo tee /etc/assimilate-agent.env >/dev/null`,
       },
       {
         label: '3. Start on boot with systemd',
-        text: `sudo tee /etc/systemd/system/assimilate-agent.service >/dev/null <<'EOF'\n[Unit]\nDescription=Assimilate backup agent\nAfter=network.target\n\n[Service]\nEnvironment=BORG_SERVER_URL=${p.server}\nEnvironment=BORG_SERVER_KEY=${p.serverKey}\nEnvironmentFile=/etc/assimilate-agent.env\nExecStart=/usr/local/bin/assimilate-agent\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=multi-user.target\nEOF\nsudo systemctl daemon-reload\nsudo systemctl enable --now assimilate-agent`,
+        text: `sudo tee /etc/systemd/system/assimilate-agent.service >/dev/null <<'EOF'\n[Unit]\nDescription=Assimilate backup agent\nAfter=network.target\n\n[Service]\nEnvironment=BORG_SERVER_URL=${p.server}\nEnvironment=BORG_SERVER_KEY=${p.serverKey}\nEnvironmentFile=/etc/assimilate-agent.env\nExecStart=${LINUX_BIN}\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=multi-user.target\nEOF\nsudo systemctl daemon-reload\nsudo systemctl enable --now assimilate-agent`,
       },
     ],
     macos: [
@@ -90,4 +97,33 @@ export const AUTOSTART_NOTES: Record<InstallTarget, string> = {
     'service install writes /Library/LaunchDaemons/com.assimilate.agent.plist, so launchd starts the agent at boot and again after every exit. Backing up folders such as ~/Library needs Full Disk Access for the agent and its borg (System Settings > Privacy & Security).',
   windows:
     'service install registers the assimilate-agent Windows service to start automatically at boot as LocalSystem. Manage it in Services (services.msc).',
+}
+
+/**
+ * The command that upgrades the agent of a Linux host by hand, from the
+ * GitHub release of `version`: it downloads the build for the host's
+ * architecture, checks it against the release's `SHA256SUMS`, installs it
+ * and restarts the service. A version without a release of its own is a
+ * build of `main`, which only the nightly prerelease carries, so the command
+ * falls back to that. Nothing is installed unless the checksum matches, and
+ * the agent keeps its token and its unit. `null` for a version that is not a
+ * plain version token.
+ */
+export function manualUpgradeCommand(version: string): string | null {
+  // The version is the server's report of its agent build and lands unquoted
+  // in a command run with sudo, so anything but a plain version token gets no
+  // command at all.
+  if (!VERSION_PATTERN.test(version)) return null
+  return [
+    `VERSION=${version}`,
+    'NAME="assimilate-agent-$VERSION-linux-$(uname -m)"',
+    `BASE=${RELEASES_DOWNLOAD_URL}`,
+    'cd "$(mktemp -d)"',
+    'for TAG in "v$VERSION" nightly; do',
+    '  curl -fsLO "$BASE/$TAG/$NAME" && curl -fsLO "$BASE/$TAG/SHA256SUMS" && break',
+    'done',
+    'grep " $NAME\\$" SHA256SUMS | sha256sum -c - \\',
+    `  && sudo install -m 755 "$NAME" ${LINUX_BIN} \\`,
+    '  && sudo systemctl restart assimilate-agent',
+  ].join('\n')
 }

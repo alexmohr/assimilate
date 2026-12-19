@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO backup_reports (agent_id, repo_id, schedule_id, started_at, finished_at, status, run_id) VALUES ($1, $2, $3, now() - interval '3 days', now(), 'started', 'run-stuck'), ($1, $2, $3, now(), now(), 'started', 'run-held')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ecb3065a717d48f774f2ea99623cd00b7036785a99b75414c411c600a6056eec"
+}

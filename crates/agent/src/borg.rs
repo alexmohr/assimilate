@@ -201,27 +201,46 @@ impl Borg {
         .await
     }
 
-    /// Like [`Self::run`] but streams stderr lines to `log_tx` as they are emitted.
+    /// Like [`Self::run`], but streams stderr lines to `log_tx`, when there
+    /// is one, as they are emitted, and stops borg once its `--log-json`
+    /// lines show no progress for `limit`; see [`crate::backup::watchdog`].
     ///
-    /// Lines are sent with [`mpsc::Sender::try_send`] so the pipe drain is never blocked by a
-    /// slow receiver; excess lines are silently dropped. The full stderr is still returned in
-    /// the [`std::process::Output`] for post-processing (e.g. warning extraction).
+    /// Lines are sent with [`mpsc::Sender::try_send`] so the pipe drain is
+    /// never blocked by a slow receiver; excess lines are dropped. The full
+    /// stderr is still returned in the [`std::process::Output`].
     ///
     /// # Errors
     ///
-    /// Returns an error if the underlying process or I/O operation fails.
-    pub async fn run_with_log_channel<A: AsRef<OsStr>>(
+    /// Returns an error if borg cannot be run or read, or stalled.
+    pub async fn run_watched<A: AsRef<OsStr>>(
         &self,
         args: &[A],
         env: &[(String, String)],
-        log_tx: mpsc::Sender<String>,
-    ) -> std::io::Result<std::process::Output> {
+        log_tx: Option<mpsc::Sender<String>>,
+        limit: Duration,
+    ) -> Result<std::process::Output, WatchedError> {
         let subcommand = shared::borg::subcommand_of(args);
         tracing::info!(subcommand, "borg: starting");
         let start = Instant::now();
         let mut guard = self.spawn_child(args, env)?;
-        let result = wait_with_stderr_stream(&mut guard, log_tx).await;
-        log_run_result(&subcommand, start.elapsed().as_millis(), &result);
+        let pid = guard.id();
+        let (lines_tx, mut lines_rx) = mpsc::channel(WATCHED_LINES);
+        let watchdog = crate::backup::watchdog::watch(&mut lines_rx, log_tx.as_ref(), limit, pid);
+        let result = tokio::select! {
+            output = wait_with_stderr_stream(&mut guard, lines_tx) => {
+                log_run_result(&subcommand, start.elapsed().as_millis(), &output);
+                output.map_err(WatchedError::Io)
+            }
+            stalled = watchdog => {
+                tracing::error!(subcommand, "borg: {stalled}");
+                Err(WatchedError::Stalled(stalled))
+            }
+        };
+        // The lines borg wrote last may not have reached the watchdog yet.
+        forward_unread(&mut lines_rx, log_tx.as_ref());
+        // Dropping the guard stops a stalled borg: SIGTERM, on which borg
+        // releases the repository lock, then SIGKILL and break-lock.
+        drop(guard);
         result
     }
 
@@ -316,6 +335,31 @@ impl Borg {
     fn combined_env(&self, env: &[(String, String)]) -> Vec<(String, String)> {
         env.iter().chain(self.extra_env.iter()).cloned().collect()
     }
+}
+
+/// How many stderr lines of a watched borg wait for the watchdog before
+/// further ones are dropped; it reads them as fast as they come.
+const WATCHED_LINES: usize = 1024;
+
+/// Passes the stderr lines still waiting in `lines` on to `to`, dropping
+/// them if it is full, as the watchdog does with the lines it read.
+fn forward_unread(lines: &mut mpsc::Receiver<String>, to: Option<&mpsc::Sender<String>>) {
+    if let Some(to) = to {
+        while let Ok(line) = lines.try_recv() {
+            to.try_send(line).ok();
+        }
+    }
+}
+
+/// Why a watched borg run did not finish.
+#[derive(Debug, thiserror::Error)]
+pub enum WatchedError {
+    /// borg could not be started or its output read.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    /// borg made no progress for too long and was stopped.
+    #[error("{0}")]
+    Stalled(crate::backup::watchdog::Stalled),
 }
 
 /// A running borg whose output the caller streams.
@@ -544,16 +588,38 @@ mod tests {
         assert!(missing.spawn(&["extract"], &[]).is_err());
     }
 
+    /// The lines left over when borg exits reach the log in order, and none
+    /// is kept back for a run without a log.
+    #[test]
+    fn the_lines_left_when_borg_exits_are_forwarded() {
+        let (lines_tx, mut lines) = mpsc::channel(4);
+        for line in ["one", "two"] {
+            lines_tx.try_send(line.to_owned()).unwrap();
+        }
+        let (log_tx, mut log) = mpsc::channel(4);
+
+        forward_unread(&mut lines, Some(&log_tx));
+
+        assert_eq!(log.try_recv().unwrap(), "one");
+        assert_eq!(log.try_recv().unwrap(), "two");
+        assert!(log.try_recv().is_err());
+
+        lines_tx.try_send("three".to_owned()).unwrap();
+        forward_unread(&mut lines, None);
+        assert_eq!(lines.try_recv().unwrap(), "three");
+    }
+
     #[tokio::test]
-    async fn run_with_log_channel_streams_stderr_lines_and_returns_full_output() {
+    async fn run_watched_streams_stderr_lines_and_returns_full_output() {
         let (log_tx, mut log_rx) = mpsc::channel(16);
         let borg = Borg::with_extra_env(PathBuf::from("sh"), Vec::new());
 
         let output = borg
-            .run_with_log_channel(
+            .run_watched(
                 &["-c", "echo out; echo err-line-1 >&2; echo err-line-2 >&2"],
                 &[],
-                log_tx,
+                Some(log_tx),
+                Duration::from_mins(1),
             )
             .await
             .unwrap();

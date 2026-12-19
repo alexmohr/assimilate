@@ -326,6 +326,13 @@ A SQLite dump is named after the file's whole path, percent-encoded like any nam
 
 A run that dumps databases makes borg read special files as regular ones (`--read-special`), which is how the pipes are archived. For those runs the agent also excludes `/dev`, `/proc`, `/sys` and `/run`, so a broad backup source such as `/` does not hang on a device.
 
+`--read-special` applies to the whole archive, so it would also make borg read every FIFO and device in your own backup sources, and a FIFO nobody writes to blocks borg forever. Before such a run, the agent looks through the backup sources for FIFOs, character and block devices, and symlinks to them, and leaves each one out of the archive. The run ends with a warning naming them, for example *left 3 special file(s) out of the archive … /var/lib/docker/volumes/mail/_data/public/pickup, …*. Only the files in your sources are left out; the dump pipes are always read. If a directory in the sources cannot be listed in full, for example because of a stale NFS handle, the run also warns *could not list … director(y/ies) in the backup sources in full* and names it: a FIFO in it may not have been left out, and if borg blocks reading one, the [stall watchdog](scheduling.md#stalled-and-stuck-backups) stops it.
+
+!!! note "Special files in runs without dumps"
+    A run that dumps no databases does not pass `--read-special`, so borg stores FIFOs and devices as they are, the way plain `borg create` does, and the agent leaves nothing out.
+
+If borg still blocks on something, such as a hung network mount, the [stalled backup watchdog](scheduling.md#stalled-and-stuck-backups) stops it.
+
 !!! warning "A failed dump fails the backup"
     If a dump fails halfway (the pod or container restarts, the dump program exits with an error, the connection drops) the agent stops borg before it can commit, and deletes any checkpoint archive borg wrote while stopping. The run fails with the reason. An archive never holds a truncated dump while reporting success.
 

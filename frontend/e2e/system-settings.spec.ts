@@ -190,6 +190,43 @@ test('admin changes the borg timeout and it persists without a restart', async (
   await save(original)
 })
 
+test('admin sets the stalled-backup and longest-backup limits and they persist', async ({
+  page,
+}) => {
+  await loginAsAdmin(page)
+  const settings = await openSystemSettings(page)
+  const timeouts = settings.getByRole('table', { name: 'Timeouts' })
+  const stall = timeouts.getByLabel('Stalled backup', { exact: true })
+  const limit = timeouts.getByLabel('Longest backup', { exact: true })
+  await expect(stall).toBeVisible({ timeout: 10_000 })
+  const originalStall = await stall.inputValue()
+  const originalLimit = await limit.inputValue()
+
+  const save = async (secs: string, hours: string): Promise<void> => {
+    await stall.fill(secs)
+    await limit.fill(hours)
+    const saved = page.waitForResponse(
+      (resp) => resp.url().endsWith('/api/system/settings') && resp.request().method() === 'PUT',
+    )
+    await settings.getByRole('button', { name: 'Save', exact: true }).click()
+    expect((await saved).ok()).toBe(true)
+  }
+
+  await save('1800', '24')
+  await page.reload()
+  await openSettingsSection(page, 'Settings')
+  await expect(stall).toHaveValue('1800', { timeout: 10_000 })
+  await expect(limit).toHaveValue('24')
+  const stored = (await (await page.request.get('/api/system/settings')).json()) as {
+    backup_stall_timeout_secs: number
+    started_run_limit_hours: number
+  }
+  expect(stored.backup_stall_timeout_secs).toBe(1800)
+  expect(stored.started_run_limit_hours).toBe(24)
+
+  await save(originalStall, originalLimit)
+})
+
 test('the deployment panel shows the secure cookies setting read-only', async ({ page }) => {
   await loginAsAdmin(page)
   await page.goto('/system')

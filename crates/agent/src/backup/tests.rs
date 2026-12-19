@@ -1297,9 +1297,18 @@ mod database_dumps {
         let exec = FakeExec::default();
         exec.script("pg-1", "--dbname=app", Script::Output(b"dump".to_vec()));
         let dumps = prepared(exec, &dir).await;
+        // A source of its own: a run that dumps databases leaves out, with a
+        // warning, every FIFO in its sources, and other tests keep theirs
+        // under /tmp.
+        let source = root.path().join("source");
+        std::fs::create_dir(&source).unwrap();
+        let target = BackupTarget {
+            backup_sources: vec![source.display().to_string()],
+            ..test_target()
+        };
 
         let result = engine(&dir, &log)
-            .run_backup_with_dumps(&test_target(), None, None, Some(&dumps))
+            .run_backup_with_dumps(&target, None, None, Some(&dumps))
             .await
             .unwrap();
 
@@ -1310,7 +1319,7 @@ mod database_dumps {
             .find(|line| line.contains(" create "))
             .unwrap();
         assert!(create.contains("create --read-special "));
-        assert!(create.ends_with(&format!("/tmp {}", dir.display())));
+        assert!(create.ends_with(&format!("{} {}", source.display(), dir.display())));
     }
 
     #[tokio::test]
@@ -1711,6 +1720,10 @@ mod relay_drop;
 
 mod canary;
 
+// FIFOs and the mock borg's shell script need Unix.
+#[cfg(unix)]
+mod special_files;
+
 #[test]
 fn a_backup_the_host_refused_still_names_the_snapshots_it_left_behind() {
     let left = ["could not remove the snapshot of ZFS snapshot tank@x: busy".to_owned()];
@@ -1789,4 +1802,19 @@ async fn a_local_hook_whose_script_is_gone_is_refused_when_it_would_run() {
         ),
         "{refused:?}"
     );
+}
+
+#[test]
+fn a_timed_out_or_unreadable_borg_names_the_command_it_ran() {
+    let command = "borg prune --keep-daily 7".to_owned();
+    let timeout = BackupError::Timeout {
+        seconds: 1,
+        command: command.clone(),
+    };
+    assert_eq!(timeout.borg_command(), Some(command.as_str()));
+    let io = BackupError::BorgIo {
+        command: command.clone(),
+        source: std::io::Error::other("pipe closed"),
+    };
+    assert_eq!(io.borg_command(), Some(command.as_str()));
 }

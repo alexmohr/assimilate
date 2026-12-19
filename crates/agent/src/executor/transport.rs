@@ -200,6 +200,7 @@ pub fn backup_target_from_repo(
         accept_relocation: repo.accept_relocation,
         remote_borg: repo.remote_borg,
         setup_warnings,
+        stall_timeout: shared::borg::stall_timeout(repo.borg_stall_timeout_secs),
     }
 }
 

@@ -1880,6 +1880,7 @@ exit 0
             instance_id: None,
             snapshot_tools: Vec::new(),
             borg: None,
+            running_backups: None,
         };
 
         record_agent_seen(&pool, agent.id, &hello).await;
@@ -1999,6 +2000,7 @@ exit 0
             instance_id: Some("instance-a".into()),
             snapshot_tools: Vec::new(),
             borg: None,
+            running_backups: None,
         };
         sink.send(WsMessage::Text(
             serde_json::to_string(&hello).expect("serialize").into(),
@@ -4792,6 +4794,7 @@ exit 0
                 instance_id: None,
                 snapshot_tools: Vec::new(),
                 borg: None,
+                running_backups: None,
             }),
             wire(&AgentToServer::RestartFailed {
                 error_message: "systemd refused".into(),
@@ -4891,6 +4894,16 @@ exit 0
     }
 
     fn hello_frame(hostname: &str, token: &str) -> Message {
+        hello_frame_holding(hostname, token, None)
+    }
+
+    /// A Hello from process `instance-1` naming `running_backups` as the
+    /// runs it holds.
+    fn hello_frame_holding(
+        hostname: &str,
+        token: &str,
+        running_backups: Option<Vec<String>>,
+    ) -> Message {
         Message::Text(
             wire(&AgentToServer::Hello {
                 hostname: hostname.into(),
@@ -4904,6 +4917,7 @@ exit 0
                 instance_id: Some("instance-1".into()),
                 snapshot_tools: Vec::new(),
                 borg: None,
+                running_backups,
             })
             .into(),
         )
@@ -6206,6 +6220,125 @@ exit 0
         .await
         .expect("count started");
         assert_eq!(started, 1);
+    }
+
+    /// The same process reconnecting lists the runs it still holds; a
+    /// `started` run it does not list is over (its borg was stopped, or it
+    /// finished while the result was lost), so it is failed and its end
+    /// announced instead of staying "running" until someone cancels it. One
+    /// it lists keeps running.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_reconnecting_agent_fails_the_started_runs_it_no_longer_holds(pool: PgPool) {
+        let agent = socket_agent(&pool, "gargoyle").await;
+        let (_owner, repo, schedule) = create_agent_repo_schedule(&pool).await;
+        sqlx::query!(
+            "INSERT INTO backup_reports (agent_id, repo_id, schedule_id, started_at, finished_at, \
+             status, run_id) VALUES ($1, $2, $3, now() - interval '3 days', now(), 'started', \
+             'run-stuck'), ($1, $2, $3, now(), now(), 'started', 'run-held')",
+            agent.id,
+            repo.id,
+            schedule.id
+        )
+        .execute(&pool)
+        .await
+        .expect("insert started runs");
+        let state = build_test_state(pool.clone());
+        state
+            .registry
+            .record_instance(agent.id, Some("instance-1"))
+            .await;
+        let mut outcomes = state.completion_bus.subscribe();
+        let mut ui = state.ui_broadcast.subscribe();
+
+        let (sink, _sent) = recording_sink();
+        Box::pin(serve_agent(
+            ClientIp::default(),
+            sink,
+            frames(vec![hello_frame_holding(
+                "gargoyle",
+                SOCKET_TOKEN,
+                Some(vec!["run-held".to_owned()]),
+            )]),
+            state,
+        ))
+        .await;
+
+        let outcome = outcomes.try_recv().expect("the stuck run is settled");
+        assert_eq!((outcome.repo_id, outcome.success), (repo.id, false));
+        let runs: Vec<(Option<String>, String, Option<String>)> = sqlx::query!(
+            "SELECT run_id, status, error_message FROM backup_reports WHERE agent_id = $1 ORDER \
+             BY started_at",
+            agent.id
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("list reports")
+        .into_iter()
+        .map(|r| (r.run_id, r.status, r.error_message))
+        .collect();
+        let [
+            (stuck_id, stuck_status, stuck_error),
+            (held_id, held_status, _),
+        ] = runs.as_slice()
+        else {
+            panic!("expected the two runs: {runs:?}");
+        };
+        assert_eq!(stuck_id.as_deref(), Some("run-stuck"));
+        assert_eq!(stuck_status, "failed");
+        assert!(
+            stuck_error
+                .as_deref()
+                .is_some_and(|m| m.contains("reconnected without this backup")),
+            "{runs:?}"
+        );
+        assert_eq!(held_id.as_deref(), Some("run-held"));
+        assert_eq!(held_status, "started");
+        let events: Vec<ServerToUi> = std::iter::from_fn(|| ui.try_recv().ok()).collect();
+        assert!(events.iter().any(|e| matches!(
+            e,
+            ServerToUi::BackupStopped { repo_id, schedule_id: Some(s), .. }
+                if *repo_id == repo.id && *s == schedule.id
+        )));
+    }
+
+    /// An agent too old to list its runs says nothing about them, so its
+    /// running backup is left alone.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_agent_that_lists_no_runs_keeps_its_running_backup(pool: PgPool) {
+        let agent = socket_agent(&pool, "old-agent-host").await;
+        let (_owner, repo, _schedule) = create_agent_repo_schedule(&pool).await;
+        sqlx::query!(
+            "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, \
+             run_id) VALUES ($1, $2, now(), now(), 'started', 'run-1')",
+            agent.id,
+            repo.id,
+        )
+        .execute(&pool)
+        .await
+        .expect("insert started run");
+        let state = build_test_state(pool.clone());
+        state
+            .registry
+            .record_instance(agent.id, Some("instance-1"))
+            .await;
+
+        let (sink, _sent) = recording_sink();
+        Box::pin(serve_agent(
+            ClientIp::default(),
+            sink,
+            frames(vec![hello_frame("old-agent-host", SOCKET_TOKEN)]),
+            state,
+        ))
+        .await;
+
+        let status: String =
+            sqlx::query_scalar!("SELECT status FROM backup_reports WHERE run_id = 'run-1'")
+                .fetch_one(&pool)
+                .await
+                .expect("load run");
+        assert_eq!(status, "started");
     }
 
     /// An agent answering a cancel with "nothing running here" settles the

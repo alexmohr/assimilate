@@ -38,6 +38,7 @@ pub(super) struct HelloFields {
     pub(super) instance_id: Option<String>,
     pub(super) snapshot_tools: Vec<shared::snapshot::FsSnapshotKind>,
     pub(super) borg: Option<shared::borg::BorgStatus>,
+    pub(super) running_backups: Option<Vec<String>>,
 }
 
 impl HelloFields {
@@ -58,7 +59,7 @@ impl HelloFields {
 /// What an agent opens a connection with.
 pub(super) enum FirstMessage {
     /// An agent with a token.
-    Hello(HelloFields),
+    Hello(Box<HelloFields>),
     /// A host trading an enrollment token for one.
     Enroll(super::enroll::EnrollRequest),
 }
@@ -136,7 +137,8 @@ where
                 instance_id,
                 snapshot_tools,
                 borg,
-            }) => Ok(FirstMessage::Hello(HelloFields {
+                running_backups,
+            }) => Ok(FirstMessage::Hello(Box::new(HelloFields {
                 hostname,
                 token,
                 agent_version,
@@ -148,7 +150,8 @@ where
                 instance_id,
                 snapshot_tools,
                 borg,
-            })),
+                running_backups,
+            }))),
             Ok(AgentToServer::Enroll {
                 hostname,
                 domain,
@@ -182,7 +185,7 @@ where
 {
     let first = tokio::time::timeout(HELLO_TIMEOUT, read_first_message(ws_stream)).await;
     match first {
-        Ok(Ok(FirstMessage::Hello(hello))) => Some(hello),
+        Ok(Ok(FirstMessage::Hello(hello))) => Some(*hello),
         Ok(Ok(FirstMessage::Enroll(request))) => {
             super::enroll::handle_enroll(ws_sink, state, request).await;
             None

@@ -80,6 +80,7 @@ function mountDialog(props: {
   recordedDestinationOnly?: boolean
   recordedSshHost?: string | null
   recordedSshPort?: number | null
+  forceRedeploy?: boolean
 }): VueWrapper<ComponentPublicInstance> {
   wrapper = mount(AgentDeployDialog, {
     props,
@@ -149,6 +150,61 @@ describe('AgentDeployDialog', () => {
     it('shows no version hero for a first-time deploy', () => {
       mountDialog({ hostname: 'web-server-01', agentVersion: null })
       expect(document.querySelector('.upgrade-hero')).toBeNull()
+    })
+  })
+
+  describe('manual command', () => {
+    /** The disclosure's head, which opens the command. */
+    function manualHead(): HTMLButtonElement | undefined {
+      return [...document.querySelectorAll<HTMLButtonElement>('.disclosure-head')].find((b) =>
+        b.textContent?.includes('Manual command'),
+      )
+    }
+
+    it('offers the GitHub download of the available version for an upgrade', async () => {
+      mountDialog({ hostname: 'web-server-01', agentVersion: '1.0.0', availableVersion: '1.2.0' })
+      await flushPromises()
+      const head = manualHead()
+      expect(head).toBeDefined()
+      head?.click()
+      await flushPromises()
+      const command = document.querySelector('[data-testid="manual-upgrade-command"]')?.textContent
+      expect(command).toContain('VERSION=1.2.0')
+      expect(command).toContain('https://github.com/alexmohr/assimilate/releases/download')
+      expect(command).toContain('sudo systemctl restart assimilate-agent')
+    })
+
+    it('offers it for a redeploy too', async () => {
+      mountDialog({
+        hostname: 'web-server-01',
+        agentVersion: '1.2.0',
+        availableVersion: '1.2.0',
+        forceRedeploy: true,
+      })
+      await flushPromises()
+      expect(manualHead()).toBeDefined()
+    })
+
+    it('is not offered for a first deploy, which needs an enrollment token', async () => {
+      mountDialog({ hostname: 'web-server-01', agentVersion: null, availableVersion: '1.2.0' })
+      await flushPromises()
+      expect(manualHead()).toBeUndefined()
+    })
+
+    it('is not offered when the server reports a version that is not a plain token', async () => {
+      mountDialog({
+        hostname: 'web-server-01',
+        agentVersion: '1.0.0',
+        availableVersion: '1.2.0$(id)',
+      })
+      await flushPromises()
+      expect(manualHead()).toBeUndefined()
+    })
+
+    it('is not offered while the server reports no agent build', async () => {
+      mountDialog({ hostname: 'web-server-01', agentVersion: '1.0.0', availableVersion: null })
+      await flushPromises()
+      expect(manualHead()).toBeUndefined()
     })
   })
 

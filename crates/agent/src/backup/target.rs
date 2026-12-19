@@ -85,6 +85,8 @@ pub struct BackupTarget {
     /// machines or databases it has switched off), added to the run's report
     /// as warnings so the Activity log says so, not only the agent's own log.
     pub setup_warnings: Vec<String>,
+    /// How long `borg create` may go without progress before it is stopped.
+    pub stall_timeout: std::time::Duration,
 }
 
 impl Default for BackupTarget {
@@ -128,6 +130,7 @@ impl Default for BackupTarget {
             remote_borg: None,
             file_change_patterns: Vec::new(),
             setup_warnings: Vec::new(),
+            stall_timeout: shared::borg::stall_timeout(None),
         }
     }
 }

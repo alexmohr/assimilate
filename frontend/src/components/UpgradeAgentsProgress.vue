@@ -160,6 +160,7 @@ function versionFrom(host: UpgradeHostStatus): string {
           v-model="retryForms[host.agent_id]"
           :id-prefix="`upgrade-retry-${host.agent_id}`"
           :host="hostLabel(host)"
+          :default-host="host.hostname"
           class="upgrade-progress-ssh"
         />
       </li>

@@ -181,6 +181,17 @@ describe('SSH login', () => {
   })
 })
 
+describe('SSH host', () => {
+  it('sends a host typed in, trimmed, and leaves a blank one to the server', () => {
+    expect(
+      sshCredentials({ host: ' web-01.example.com ', user: 'root', password: '', port: 22 }),
+    ).toEqual({ host: 'web-01.example.com', user: 'root', port: 22, password: null })
+    expect(
+      sshCredentials({ host: '   ', user: 'root', password: '', port: 22 }),
+    ).not.toHaveProperty('host')
+  })
+})
+
 describe('rollout progress', () => {
   it('labels every host state, by method where it differs', () => {
     expect(hostStateLabel(host('queued'))).toBe('Queued')

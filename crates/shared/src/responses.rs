@@ -3187,6 +3187,12 @@ pub struct UpgradeRolloutResponse {
 #[derive(Clone, Deserialize, TS, utoipa::ToSchema)]
 #[ts(export)]
 pub struct UpgradeSshCredentials {
+    /// SSH host to connect to, for a host reached under another name than
+    /// its hostname (a fully qualified name, an IP address); defaults to the
+    /// host in the agent's power settings, else its hostname.
+    #[serde(default)]
+    #[ts(optional)]
+    pub host: Option<String>,
     /// SSH user; defaults to the one last used to deploy the agent.
     #[serde(default)]
     pub user: Option<String>,
@@ -3201,6 +3207,7 @@ pub struct UpgradeSshCredentials {
 impl std::fmt::Debug for UpgradeSshCredentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("UpgradeSshCredentials")
+            .field("host", &self.host)
             .field("user", &self.user)
             .field("port", &self.port)
             .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
@@ -3710,6 +3717,7 @@ mod tests {
     #[test]
     fn upgrade_ssh_credentials_never_show_the_password_in_debug_output() {
         let credentials = super::UpgradeSshCredentials {
+            host: None,
             user: Some("root".to_owned()),
             port: Some(2222),
             password: Some("hunter2".to_owned()),

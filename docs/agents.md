@@ -414,13 +414,13 @@ An agent reached through an enabled [SSH tunnel](ssh-tunnels.md) is always told 
     | Method | When | Credentials |
     |---|---|---|
     | **Self-update** | The host has the updater and a release key, and its [host policy](host-policy.md) allows updates | None: the agent fetches the [signed build](host-policy.md#signed-agent-updates) and the host's updater installs it |
-    | **SSH** | The host has no updater yet, for example one installed before signed updates | SSH user (prefilled with the user of the last deploy), port, and an optional password; empty uses the server's admin key |
+    | **SSH** | The host has no updater yet, for example one installed before signed updates | SSH host, user (prefilled with the user of the last deploy), port, and an optional password; empty uses the server's admin key. Leave **Host** empty to connect to the host in the agent's power settings, or else its hostname; enter another name or address, such as `db-01.example.com`, for a host that is reached under a different name |
     | **Locked by host** | The host's policy sets `updates = "off"` | Cannot be selected: update it on the host |
 
 3. Choose how many hosts are upgraded at once: one, two, or all.
 4. Click **Upgrade N agents**.
 
-The dialog then follows the rollout host by host. A host that is backing up waits until the backup has finished. An offline host waits until it connects, for up to a day, and does not hold up the others. A host that fails does not stop the rollout: the others carry on, and **Retry** starts the failed one again, with new SSH details if it is upgraded over SSH. **Stop after current hosts** lets the hosts being upgraded finish and starts no others.
+The dialog then follows the rollout host by host. A host that is backing up waits until the backup has finished. An offline host waits until it connects, for up to a day, and does not hold up the others. A host that fails does not stop the rollout: the others carry on, and **Retry** starts the failed one again, with new SSH details, the host included, if it is upgraded over SSH. **Stop after current hosts** lets the hosts being upgraded finish and starts no others.
 
 An SSH upgrade is a regular [deploy](#ssh-deploy-from-dashboard): it also installs the updater, so the host's next upgrade is a self-update. The password is used for this rollout only and never stored.
 

@@ -7,15 +7,19 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 import type { UpgradeSshForm } from '../utils/agentUpgrade'
 
 /**
- * The SSH login for one host upgraded over SSH: user, password and port in a
- * row. Shared by the review step and a failed host's retry in the upgrade
- * dialog, so a retry can change what the first attempt used.
+ * The SSH login for one host upgraded over SSH: host, user, password and port
+ * in a row. Host is for a machine reached under another name than its
+ * hostname, such as a fully qualified domain name. Shared by the review step
+ * and a failed host's retry in the upgrade dialog, so a retry can change what
+ * the first attempt used.
  */
 defineProps<{
   /** Prefix for element ids, unique per host. */
   idPrefix: string
   /** The host the login is for, to tell the fields of several hosts apart. */
   host: string
+  /** Where the server connects when Host is left empty, shown as its placeholder. */
+  defaultHost: string
 }>()
 
 const form = defineModel<UpgradeSshForm>({ required: true })
@@ -23,6 +27,22 @@ const form = defineModel<UpgradeSshForm>({ required: true })
 
 <template>
   <div class="field-row upgrade-ssh-fields">
+    <div class="field">
+      <label
+        class="field-label"
+        :for="`${idPrefix}-host`"
+        >Host</label
+      >
+      <input
+        :id="`${idPrefix}-host`"
+        v-model="form.host"
+        class="input input-sm mono"
+        :placeholder="defaultHost"
+        autocomplete="off"
+        spellcheck="false"
+        :aria-label="`SSH host for ${host}`"
+      />
+    </div>
     <div class="field">
       <label
         class="field-label"

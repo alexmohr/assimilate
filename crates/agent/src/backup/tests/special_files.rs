@@ -94,7 +94,7 @@ async fn a_fifo_in_a_source_of_a_run_dumping_databases_does_not_hang_borg() {
     let result = tokio::time::timeout(
         NO_HANG,
         engine.run_backup_with_dumps(
-            &target(&[&source], Duration::from_secs(600)),
+            &target(&[&source], Duration::from_mins(10)),
             None,
             None,
             Some(&dumps),
@@ -143,7 +143,7 @@ async fn a_run_without_dumps_keeps_its_fifos_and_reads_none() {
 
     let result = tokio::time::timeout(
         NO_HANG,
-        engine.run_backup(&target(&[&source], Duration::from_secs(600)), None, None),
+        engine.run_backup(&target(&[&source], Duration::from_mins(10)), None, None),
     )
     .await
     .unwrap()
@@ -282,7 +282,7 @@ fn only_a_line_showing_a_change_counts_as_progress() {
 
 #[test]
 fn a_stall_names_what_borg_was_stuck_on() {
-    let limit = Duration::from_secs(3600);
+    let limit = Duration::from_hours(1);
     let reading = Stalled {
         limit,
         reading: Some(PathBuf::from("/srv/postfix/public/pickup")),

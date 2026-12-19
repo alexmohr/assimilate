@@ -14,7 +14,16 @@ test.describe('Profile theme', () => {
     await expect(html).toHaveClass(/\bdark\b/)
     await expect(html).toHaveClass(/\btheme-charcoal\b/)
 
+    // The choice is saved in the background, after the Charcoal save; wait
+    // for it, so the reload below reads what was chosen instead of racing it.
+    const warmSaved = page.waitForResponse(
+      (response) =>
+        response.url().endsWith('/api/auth/preferences') &&
+        response.request().method() === 'PUT' &&
+        response.request().postDataJSON()?.theme === 'warm',
+    )
     await appearance.getByRole('button', { name: 'Warm' }).click()
+    await warmSaved
     await expect(html).toHaveClass(/\btheme-warm\b/)
     await expect(html).not.toHaveClass(/\btheme-charcoal\b/)
 

@@ -129,6 +129,57 @@ async fn a_fifo_in_a_source_of_a_run_dumping_databases_does_not_hang_borg() {
     assert!(create.contains("--patterns-from"), "{create}");
 }
 
+/// A FIFO whose name a pattern file would mangle (trailing whitespace, a
+/// line break, bytes that are not UTF-8) is excluded by the regular
+/// expression written for it, as borg matches it, so borg does not block on
+/// it either.
+#[tokio::test]
+async fn a_fifo_borg_must_match_by_regex_is_excluded_too() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("odd-names");
+    let odd = [
+        source.join("trailing "),
+        source.join("new\nline"),
+        source.join(std::ffi::OsStr::from_bytes(b"latin1-\xe9")),
+    ];
+    for path in &odd {
+        fifo(path);
+    }
+    let dump_dir = root.path().join("dumps");
+    let dumps = dumps(&dump_dir).await;
+    let engine = engine(vec![
+        ("MOCK_BORG_WALK_SPECIAL", "1".to_owned()),
+        (
+            "MOCK_BORG_READ_FILE",
+            dump_dir.join("apps/pg/app.pgdump").display().to_string(),
+        ),
+    ]);
+
+    let result = tokio::time::timeout(
+        NO_HANG,
+        engine.run_backup_with_dumps(
+            &target(&[&source], Duration::from_mins(10)),
+            None,
+            None,
+            Some(&dumps),
+        ),
+    )
+    .await
+    .expect("borg create hung on a FIFO its regular expression did not exclude")
+    .unwrap();
+
+    assert_eq!(result.status, BackupStatus::Warning);
+    let warning = result
+        .warnings
+        .iter()
+        .find(|warning| warning.contains("special file"))
+        .unwrap();
+    assert!(
+        warning.starts_with("left 3 special file(s) out"),
+        "{warning}"
+    );
+}
+
 /// Without dumps borg reads no special file, so nothing is left out and the
 /// sources are not walked twice.
 #[tokio::test]

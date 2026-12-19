@@ -1803,3 +1803,18 @@ async fn a_local_hook_whose_script_is_gone_is_refused_when_it_would_run() {
         "{refused:?}"
     );
 }
+
+#[test]
+fn a_timed_out_or_unreadable_borg_names_the_command_it_ran() {
+    let command = "borg prune --keep-daily 7".to_owned();
+    let timeout = BackupError::Timeout {
+        seconds: 1,
+        command: command.clone(),
+    };
+    assert_eq!(timeout.borg_command(), Some(command.as_str()));
+    let io = BackupError::BorgIo {
+        command: command.clone(),
+        source: std::io::Error::other("pipe closed"),
+    };
+    assert_eq!(io.borg_command(), Some(command.as_str()));
+}

@@ -86,7 +86,7 @@ mod tests {
     async fn a_panicked_loop_is_logged_and_restarted_unless_shutting_down() {
         let logs = LogBuffer::default();
         let subscriber = tracing_subscriber::registry().with(LogBufferLayer::new(logs.clone()));
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let _guard = crate::test_support::set_test_default(subscriber);
         let starts = Arc::new(AtomicUsize::new(0));
 
         let started = Instant::now();

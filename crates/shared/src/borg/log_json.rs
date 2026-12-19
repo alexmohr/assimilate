@@ -97,12 +97,14 @@ pub fn is_exit_status_footer(message: &str) -> bool {
 }
 
 /// Truncates `line` to at most `max_chars` characters, appending `...` when
-/// it was cut short.
+/// it was cut short. A line that was cut also gives back the memory it no
+/// longer uses, so a cut string kept around costs only what it holds.
 #[must_use]
 pub fn truncate_chars(mut line: String, max_chars: usize) -> String {
     if let Some((idx, _)) = line.char_indices().nth(max_chars) {
         line.truncate(idx);
         line.push_str("...");
+        line.shrink_to_fit();
     }
     line
 }
@@ -345,5 +347,12 @@ mod tests {
     fn truncate_chars_appends_ellipsis_only_when_cut_short() {
         assert_eq!(truncate_chars("short".to_owned(), 10), "short");
         assert_eq!(truncate_chars("abcdefgh".to_owned(), 4), "abcd...");
+    }
+
+    #[test]
+    fn a_cut_line_gives_back_the_memory_it_no_longer_uses() {
+        let cut = truncate_chars("x".repeat(1024 * 1024), 4);
+        assert_eq!(cut, "xxxx...");
+        assert!(cut.capacity() < 1024, "kept {} bytes", cut.capacity());
     }
 }

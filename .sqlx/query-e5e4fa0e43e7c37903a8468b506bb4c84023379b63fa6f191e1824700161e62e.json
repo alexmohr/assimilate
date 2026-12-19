@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "ALTER TABLE backup_reports RENAME TO backup_reports_hidden",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "e5e4fa0e43e7c37903a8468b506bb4c84023379b63fa6f191e1824700161e62e"
+}

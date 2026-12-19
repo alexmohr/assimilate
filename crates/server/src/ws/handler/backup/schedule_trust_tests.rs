@@ -101,6 +101,8 @@ async fn report_completion(
     schedule_id: Option<i64>,
     repo_unique_csize: i64,
 ) {
+    let started_at = Timestamp::utc(2026, 6, 5, 12, 0, 0).unwrap();
+    crate::test_support::expect_backup_completion(&state.pool, agent.id, repo_id, started_at).await;
     let msg = completed_message(agent.id, repo_id, schedule_id, repo_unique_csize);
     handle_agent_message(&msg, &agent.hostname, agent.id, state).await;
     state

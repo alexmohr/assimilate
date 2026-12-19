@@ -38,8 +38,8 @@ pub(super) fn spawn_notification_dispatch(state: &AppState, event: NotificationE
     });
 }
 
-/// Context for [`dispatch_backup_completion_notification`], gathered by its caller from a
-/// `BackupReport` before that report is moved into `persist_backup_completed_report`.
+/// Context for [`dispatch_backup_completion_notification`], gathered by its caller from the
+/// `BackupReport` that settled its run.
 pub(super) struct BackupCompletionNotificationArgs<'a> {
     pub(super) status: shared::types::BackupStatus,
     pub(super) warning_kind: shared::types::BackupWarningKind,
@@ -104,7 +104,7 @@ pub(super) async fn dispatch_backup_completion_notification(
     let task_registry = state.task_registry.clone();
     // Spawned rather than awaited, because classifying a *failed* backup means
     // probing the repository's host, and that is a live SSH round-trip. Every
-    // path to here runs inside `handle_agent_message`, which the agent's
+    // path to here runs inside `handle_session_message`, which the agent's
     // websocket loop awaits inline, so waiting here would hold up both the
     // next inbound frame from that agent and anything already queued outbound
     // to it - on every failed backup, for a connection that has done nothing

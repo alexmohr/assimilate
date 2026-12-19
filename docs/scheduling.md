@@ -320,6 +320,8 @@ Come back with less time than this left and the pending miss is dropped instead 
 
 A pending catch-up is visible before it runs: the schedule's row on the Schedules list reads **Catch-up pending**, and the schedule's Overview tab names the agent or repository it is waiting on. When one runs, it is recorded in the [activity log](activity.md) as a **Schedule Catch Up** event, and produces a normal backup report. Like a manual **Run now**, a catch-up run also updates the schedule's **Last run** and **Next run**.
 
+A catch-up run that never reaches its agent — the agent disconnects again before the run is sent, or its configuration cannot be put together — is not queued for the next reconnect the way a **Run now** is. Its report is closed as **failed**, with *not run: agent '<host>' was not connected when the catch-up run was sent* (or the configuration reason) as the reason, rather than staying pending. A catch-up waiting on a [dependency host](dependency-hosts.md#catch-up-runs) goes back to waiting and is tried again with a report of its own.
+
 | Field | Where | Default | Description |
 |-------|-------|---------|-------------|
 | `intermittent` | Agent, repository host | `false` | Host is not always online: report an unreachable host as skipped and catch the run up, rather than as a failed backup |

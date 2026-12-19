@@ -146,6 +146,7 @@ A skipped target is caught up once its dependency answers, following the same ru
 - However many occurrences a dependency misses, at most one catch-up run follows.
 - A catch-up is dropped when the schedule's next run is closer than its **Catch-up cutoff**: that run does the same work.
 - **Stop waiting after** is measured from the occurrence that was skipped. A catch-up that finds the dependency away again goes back to waiting without moving that window.
+- A catch-up whose agent is gone by the time the run is sent also goes back to waiting. The attempt's own report is closed as **failed** with the reason, and the next attempt has a report of its own.
 - Any backup of the schedule that reaches the agent — the next scheduled run, or a **Run now** — ends the wait.
 
 A **Run now** checks dependencies but never wakes them. If one does not answer, the run fails at once with the reason, and nothing is caught up.

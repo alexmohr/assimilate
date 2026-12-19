@@ -65,8 +65,10 @@ NGINX
 
 # A locked-down host (docs/host-policy.md): build-runner-01 keeps a policy
 # file the server cannot change, runs only its own hook scripts, restores to
-# the staging folder, and refuses updates and deploys from the server. The
-# agent reads it at start, so it is written before every exec below.
+# the staging folder, refuses updates and deploys from the server, backs up
+# only to the demo's own repository hosts and only folders it lists, and
+# deletes archives only once an admin on the host approves. The agent reads
+# it at start, so it is written before every exec below.
 write_host_policy() {
     [ "$AGENT_HOST" = build-runner-01 ] || return 0
     install -d -m 755 -o root -g root /etc/assimilate /etc/assimilate/hooks.d
@@ -77,6 +79,16 @@ restore = "staging"
 database_dumps = false
 vms = false
 ssh_deploy = false
+sources = ["/etc", "/home", "/srv", "/var"]
+destructive = "approve"
+
+[[destinations]]
+host = "demo"
+user = "borg"
+
+[[destinations]]
+host = "localhost"
+user = "borg"
 POLICY
     chown root:root /etc/assimilate/policy.toml
     chmod 644 /etc/assimilate/policy.toml

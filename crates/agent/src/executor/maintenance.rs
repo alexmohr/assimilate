@@ -17,6 +17,13 @@ use crate::{
     borg::Borg,
 };
 
+/// The host key the host's policy pins for a repository's host.
+pub(super) struct PinnedHostKey {
+    pub(super) host: String,
+    pub(super) port: u16,
+    pub(super) key: String,
+}
+
 pub(super) async fn run_init_repo_task(
     repo_url: &str,
     passphrase: &str,
@@ -24,11 +31,19 @@ pub(super) async fn run_init_repo_task(
     hostname: &str,
     server: &ServerEndpoint,
     task_registry: TaskRegistry,
+    pinned_key: Option<PinnedHostKey>,
 ) -> Result<(), String> {
     let mut ssh_forward_target = BackupTarget {
         hostname: hostname.to_owned(),
         ..BackupTarget::default()
     };
+    // A host key the host pins is the only one borg accepts; without one,
+    // a new repository's host key is learnt on first contact, as before.
+    if let Some(PinnedHostKey { host, port, key }) = pinned_key {
+        ssh_forward_target.ssh_host = host;
+        ssh_forward_target.ssh_port = port;
+        ssh_forward_target.ssh_host_key = key;
+    }
 
     let _ssh_forward = setup_ssh_forward(&mut ssh_forward_target, hostname, server).await;
 

@@ -6,13 +6,16 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 <script setup lang="ts">
 import { computed } from 'vue'
 import {
+  DESTRUCTIVE_POLICY_LABELS,
   POLICY_FILE,
   RESTORE_POLICY_LABELS,
   SELF_UPDATE_LABELS,
   UPDATE_POLICY_LABELS,
+  destinationsLabel,
   hooksLabel,
   onOff,
   runsAsLabel,
+  sourcesLabel,
 } from '../utils/hostPolicy'
 import type { HostPolicyReport } from '../types/generated'
 
@@ -43,9 +46,6 @@ const lede = computed<string>(() => {
     class="pane-section"
     data-testid="host-policy"
   >
-    <div class="pane-section-head">
-      <span class="group-label">Host policy</span>
-    </div>
     <p
       v-if="!report"
       class="muted"
@@ -74,6 +74,12 @@ const lede = computed<string>(() => {
         <dd>{{ onOff(report.policy.vms) }}</dd>
         <dt>Deploy over SSH</dt>
         <dd>{{ onOff(report.policy.ssh_deploy) }}</dd>
+        <dt>Backs up to</dt>
+        <dd class="mono">{{ destinationsLabel(report.policy.destinations) }}</dd>
+        <dt>Backs up folders</dt>
+        <dd class="mono">{{ sourcesLabel(report.policy.sources) }}</dd>
+        <dt>Deleting archives</dt>
+        <dd>{{ DESTRUCTIVE_POLICY_LABELS[report.policy.destructive ?? 'allow'] }}</dd>
       </dl>
     </template>
   </section>

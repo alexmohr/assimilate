@@ -68,7 +68,7 @@ impl Update<'_> {
         request_id: String,
         version: &str,
     ) -> AgentToServer {
-        let status = status(self.host, self.policy, self.key.as_ref());
+        let status = status(self.host, &self.policy, self.key.as_ref());
         let staged = match (unavailable_reason(status), self.key) {
             (None, Some(key)) => stage_update(source, &key, &self.running, version, self.dir).await,
             // A host without a key is never ready, so it always has a reason.

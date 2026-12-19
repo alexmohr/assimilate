@@ -139,7 +139,10 @@ pub(super) async fn update<V: AgentVersions>(
     wait_for_new_version(agent, &before, target, timeouts, progress).await
 }
 
-/// Waits for the agent to come back as a new process running `target`.
+/// Waits for the agent to come back as a new process running `target`. The
+/// server records the version an agent reports before it registers the
+/// connection, so a new process that reports another version ends the wait at
+/// once: its version will not change until it restarts again.
 async fn wait_for_new_version<V: AgentVersions>(
     agent: &Agent<'_, V>,
     before: &Presence,
@@ -148,30 +151,25 @@ async fn wait_for_new_version<V: AgentVersions>(
     progress: &Progress,
 ) -> Result<(), SelfUpdateError> {
     let started = Instant::now();
-    let mut came_back_as = None;
     loop {
         let now = presence(agent.registry, agent.id).await;
         if now == Presence::Absent {
             progress.set(UpgradeHostState::Reconnecting);
         }
-        if is_restarted_agent(before, &now, started.elapsed()) {
-            let running = agent.versions.version(agent.id).await;
-            if running
-                .as_deref()
-                .is_some_and(|running| same_version(running, target))
-            {
-                return Ok(());
-            }
-            came_back_as = running;
-        }
-        if started.elapsed() >= timeouts.reconnect {
-            return Err(came_back_as.map_or(
-                SelfUpdateError::NotReconnected(timeouts.reconnect),
-                |running| SelfUpdateError::WrongVersion {
+        if is_restarted_agent(before, &now, started.elapsed())
+            && let Some(running) = agent.versions.version(agent.id).await
+        {
+            return if same_version(&running, target) {
+                Ok(())
+            } else {
+                Err(SelfUpdateError::WrongVersion {
                     running,
                     target: target.to_owned(),
-                },
-            ));
+                })
+            };
+        }
+        if started.elapsed() >= timeouts.reconnect {
+            return Err(SelfUpdateError::NotReconnected(timeouts.reconnect));
         }
         tokio::time::sleep(timeouts.poll).await;
     }

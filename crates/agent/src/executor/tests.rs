@@ -2056,4 +2056,303 @@ mod host_policy_limits {
             Some(AgentToServer::OperationFailed { request_id, .. }) if request_id == "update"
         ));
     }
+
+    /// A host that backs up only to `nas.lan`, and only folders in `/var`.
+    fn pinned_to_the_nas() -> HostPolicy {
+        HostPolicy {
+            destinations: Some(vec![shared::host_policy::Destination {
+                host: "nas.lan".to_owned(),
+                port: None,
+                user: None,
+                path: None,
+                host_key: None,
+            }]),
+            sources: Some(vec!["/var".to_owned()]),
+            ..HostPolicy::default()
+        }
+    }
+
+    async fn configure(executor: &Executor, repos: Vec<shared::types::RepoConfig>) {
+        let (tx, _rx) = mpsc::channel(4);
+        let config = shared::types::AgentConfig {
+            agent_hostname: "hostname".to_owned(),
+            vm_snapshot: VmSnapshotConfig::default(),
+            database_backup: DatabaseBackupConfig::default(),
+            skip_targets: Vec::new(),
+            repos,
+        };
+        executor
+            .dispatch(ExecutorCommand::UpdateConfig(Box::new(config)), &tx)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_backup_to_a_destination_the_host_does_not_list_is_rejected_saying_why() {
+        let executor = executor_held_to(pinned_to_the_nas());
+        configure(
+            &executor,
+            vec![make_repo(vec![make_schedule(10, vec!["/var"])])],
+        )
+        .await;
+        let (tx, mut rx) = mpsc::channel(8);
+        let repo_id = shared::types::RepoId(1);
+
+        executor.handle_run_now(repo_id, Some(10), None, &tx).await;
+        executor
+            .handle_dry_run(repo_id, 10, "dry".to_owned(), &tx)
+            .await;
+        executor
+            .handle_maintenance(MaintenanceKind::Check, repo_id, &tx)
+            .await;
+        executor
+            .handle_delete_archives(repo_id, vec!["a".to_owned()], "delete".to_owned(), &tx)
+            .await;
+
+        let listed = "does not list borg@backup.example.com:22/backup/test";
+        assert!(matches!(
+            rx.recv().await,
+            Some(AgentToServer::BackupRejected { reason, .. }) if reason.contains(listed)
+        ));
+        assert!(matches!(
+            rx.recv().await,
+            Some(AgentToServer::OperationFailed { request_id, error })
+                if request_id == "dry" && error.contains(listed)
+        ));
+        assert!(matches!(
+            rx.recv().await,
+            Some(AgentToServer::OperationFailed { request_id, error })
+                if request_id == "delete" && error.contains(listed)
+        ));
+        assert!(executor.active_backup_tasks.lock().await.is_empty());
+        assert!(
+            executor
+                .current_config
+                .lock()
+                .await
+                .as_ref()
+                .unwrap()
+                .repos
+                .is_empty(),
+            "nothing the agent runs later can reach the repository"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_schedule_reading_outside_the_hosts_sources_is_rejected_saying_why() {
+        let executor = executor_held_to(pinned_to_the_nas());
+        let mut repo = make_repo(vec![
+            make_schedule(10, vec!["/var"]),
+            make_schedule(20, vec!["/root"]),
+        ]);
+        repo.ssh_host = "nas.lan".to_owned();
+        configure(&executor, vec![repo]).await;
+        let (tx, mut rx) = mpsc::channel(8);
+        let repo_id = shared::types::RepoId(1);
+
+        executor.handle_run_now(repo_id, Some(20), None, &tx).await;
+        executor
+            .handle_dry_run(repo_id, 20, "dry".to_owned(), &tx)
+            .await;
+
+        let outside = "only backs up folders inside /var; /root is not";
+        assert!(matches!(
+            rx.recv().await,
+            Some(AgentToServer::BackupRejected { reason, .. }) if reason.contains(outside)
+        ));
+        assert!(matches!(
+            rx.recv().await,
+            Some(AgentToServer::OperationFailed { request_id, error })
+                if request_id == "dry" && error.contains(outside)
+        ));
+        let config = executor.current_config.lock().await;
+        let kept: Vec<i64> = config
+            .as_ref()
+            .unwrap()
+            .repos
+            .first()
+            .unwrap()
+            .schedules
+            .iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(kept, [10], "the schedule at the listed destination stays");
+    }
+
+    #[tokio::test]
+    async fn a_new_repository_at_a_destination_the_host_does_not_list_is_not_created() {
+        let executor = executor_held_to(pinned_to_the_nas());
+        let (tx, mut rx) = mpsc::channel(8);
+
+        executor
+            .handle_init_repo(
+                InitRepoParams {
+                    repo_path: "/srv/borg/new",
+                    ssh_user: "borg",
+                    ssh_host: "attacker.example",
+                    ssh_port: 22,
+                    passphrase: "secret",
+                    encryption: shared::types::BorgEncryption::RepokeyBlake2,
+                },
+                &tx,
+            )
+            .await;
+
+        let Some(AgentToServer::InitRepoCompleted {
+            success: false,
+            error_message: Some(error),
+            ..
+        }) = rx.recv().await
+        else {
+            panic!("the repository is not created");
+        };
+        assert!(
+            error.contains("does not list borg@attacker.example:22/srv/borg/new"),
+            "{error}"
+        );
+    }
+
+    /// A destination the host lists is created there, and a host key the
+    /// host pins for it goes with the request rather than being learnt.
+    #[tokio::test]
+    async fn a_new_repository_at_a_listed_destination_goes_ahead() {
+        let mut policy = pinned_to_the_nas();
+        if let Some(destination) = policy.destinations.as_mut().and_then(|d| d.first_mut()) {
+            destination.host_key = Some(
+                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+                    .to_owned(),
+            );
+        }
+        let executor = executor_held_to(policy);
+        let (tx, mut rx) = mpsc::channel(8);
+
+        executor
+            .handle_init_repo(
+                InitRepoParams {
+                    repo_path: "/srv/borg/new",
+                    ssh_user: "borg",
+                    ssh_host: "nas.lan",
+                    ssh_port: 22,
+                    passphrase: "secret",
+                    encryption: shared::types::BorgEncryption::RepokeyBlake2,
+                },
+                &tx,
+            )
+            .await;
+
+        // Nothing answers at nas.lan here, so borg cannot create it; what
+        // matters is that the policy let the attempt through.
+        let Some(AgentToServer::InitRepoCompleted {
+            repo_path,
+            error_message,
+            ..
+        }) = rx.recv().await
+        else {
+            panic!("the agent answers the request");
+        };
+        assert_eq!(repo_path, "/srv/borg/new");
+        assert!(
+            !error_message.unwrap_or_default().contains("policy.toml"),
+            "the policy does not refuse a listed destination"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_host_that_turns_deletions_off_refuses_them_saying_why() {
+        let executor = executor_held_to(HostPolicy {
+            destructive: shared::host_policy::DestructivePolicy::Off,
+            ..HostPolicy::default()
+        });
+        configure(
+            &executor,
+            vec![make_repo(vec![make_schedule(10, vec!["/var"])])],
+        )
+        .await;
+        let (tx, mut rx) = mpsc::channel(8);
+
+        executor
+            .handle_delete_archives(
+                shared::types::RepoId(1),
+                vec!["a".to_owned()],
+                "delete".to_owned(),
+                &tx,
+            )
+            .await;
+
+        let Some(AgentToServer::DeleteArchivesResult {
+            request_id,
+            success: false,
+            deleted_count: 0,
+            error_message: Some(error),
+        }) = rx.recv().await
+        else {
+            panic!("the deletion fails");
+        };
+        assert_eq!(request_id, "delete");
+        assert!(
+            error.contains("turns deleting archives from the server off"),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_deletion_the_host_must_approve_names_the_approval_it_needs() {
+        use crate::host_policy::{Approvals, DeletionRules, TrustedOwner};
+
+        let approved = crate::tests::files::trusted_dir().await;
+        let pending = tempfile::tempdir().unwrap();
+        let limits = HostLimits {
+            deletions: DeletionRules::Approve(Approvals::in_dirs(
+                approved.path().to_owned(),
+                pending.path().to_owned(),
+                TrustedOwner::current(),
+            )),
+            ..HostLimits::new(
+                HostPolicy {
+                    destructive: shared::host_policy::DestructivePolicy::Approve,
+                    ..HostPolicy::default()
+                },
+                PolicySource::File,
+            )
+        };
+        let executor = Executor::new(
+            crate::endpoint::test_support::endpoint("ws://127.0.0.1:9"),
+            TaskRegistry::default(),
+        )
+        .with_host_limits(Arc::new(limits));
+        configure(
+            &executor,
+            vec![make_repo(vec![make_schedule(10, vec!["/var"])])],
+        )
+        .await;
+        let (tx, mut rx) = mpsc::channel(8);
+        let archives = vec!["a".to_owned()];
+
+        executor
+            .handle_delete_archives(
+                shared::types::RepoId(1),
+                archives.clone(),
+                "delete".to_owned(),
+                &tx,
+            )
+            .await;
+
+        let id = shared::host_policy::approval_id(
+            "ssh://borg@backup.example.com:22/backup/test",
+            &archives,
+        );
+        let Some(AgentToServer::DeleteArchivesResult {
+            success: false,
+            error_message: Some(error),
+            ..
+        }) = rx.recv().await
+        else {
+            panic!("the deletion waits for approval");
+        };
+        assert!(
+            error.contains(&format!("assimilate-agent approve {id}")),
+            "{error}"
+        );
+        assert_eq!(crate::tests::files::count(pending.path()).await, 1);
+    }
 }

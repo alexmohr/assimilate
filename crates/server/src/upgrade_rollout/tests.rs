@@ -210,7 +210,7 @@ async fn a_host_over_ssh_does_not_wait_for_its_agent() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_agent_that_never_connects_fails_when_the_rollout_runs_out_of_time() {
+async fn an_agent_that_never_connects_fails_when_its_wait_runs_out() {
     let fake = Fake::online(&[]);
     let rollouts = UpgradeRollouts::default();
     rollouts
@@ -237,6 +237,55 @@ async fn an_agent_that_never_connects_fails_when_the_rollout_runs_out_of_time() 
     );
     assert_eq!(rollout.state, UpgradeRolloutState::Finished);
     assert_eq!(fake.started(), Vec::<i64>::new());
+}
+
+/// Each host waits for its own agent: retrying one host restarts its wait,
+/// and leaves the others' as they were.
+#[tokio::test(start_paused = true)]
+async fn a_retry_restarts_the_wait_of_that_host_only() {
+    let fake = Fake::online(&[1]);
+    fake.failing
+        .lock()
+        .unwrap()
+        .insert(1, "the updater refused".to_owned());
+    let rollouts = UpgradeRollouts::default();
+    rollouts
+        .start(
+            "2.0.0".to_owned(),
+            1,
+            self_updating(&[1, 2]),
+            Arc::clone(&fake),
+        )
+        .unwrap();
+    fake.release.add_permits(1);
+    settle().await;
+    assert_eq!(
+        states(&rollouts),
+        [
+            UpgradeHostState::Failed,
+            UpgradeHostState::WaitingForConnection
+        ]
+    );
+
+    tokio::time::sleep(LIFETIME / 2).await;
+    fake.connected.lock().unwrap().remove(&1);
+    rollouts.retry(1, None, Arc::clone(&fake)).unwrap();
+    tokio::time::sleep(LIFETIME / 2 + Duration::from_mins(1)).await;
+    assert_eq!(
+        states(&rollouts),
+        [
+            UpgradeHostState::WaitingForConnection,
+            UpgradeHostState::Failed
+        ],
+        "the first host was retried half way and still waits; the second ran out"
+    );
+
+    tokio::time::sleep(LIFETIME / 2).await;
+    assert_eq!(
+        states(&rollouts),
+        [UpgradeHostState::Failed, UpgradeHostState::Failed]
+    );
+    assert_eq!(rollout_state(&rollouts), UpgradeRolloutState::Finished);
 }
 
 #[tokio::test(start_paused = true)]

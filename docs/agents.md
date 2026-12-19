@@ -652,6 +652,7 @@ Everything that configures the agent lives here, as collapsible sections stacked
 | Section | Contents |
 |---------|----------|
 | **Identity** | Hostname, domain, display name, agent build details, registration and last-seen times, token regeneration, and hostname aliases — glob patterns for archive matching (see below) |
+| **Host policy** | What the host's own [policy file](host-policy.md) lets the server do, as the agent reported it, read-only. Not shown for an imported host |
 | **Power & dependencies** | Admins only. The host's [machine](power-management.md#machines) — waking it, shutting it down, whether it is always online — then starting the agent process before a backup, and the [dependency hosts](dependency-hosts.md#requiring-a-dependency) every schedule on this agent needs, for a share its commands mount — see [Power Management](power-management.md) |
 
 The chosen tab and the last section opened are both recorded in the URL (`?tab=settings&section=power`), so a specific section can be linked to directly; it starts open.

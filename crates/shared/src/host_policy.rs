@@ -13,6 +13,8 @@
 //! A host without the file gets [`HostPolicy::default`], which allows what
 //! agents have always allowed.
 
+use std::path::{Component, Path};
+
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use utoipa::ToSchema;
@@ -33,6 +35,18 @@ pub const RELEASE_KEY_FILE: &str = "/etc/assimilate/release.pub";
 
 /// The most local hook scripts an agent lists in its report.
 pub const MAX_REPORTED_HOOK_SCRIPTS: usize = 256;
+
+/// Where an admin's approvals of destructive operations live, one file per
+/// approval, named by its [`approval_id`]. Root-owned, like [`POLICY_FILE`].
+pub const APPROVALS_DIR: &str = "/etc/assimilate/approvals.d";
+
+/// Where the agent describes the destructive operations waiting for an
+/// admin's approval, one file per operation, for `assimilate-agent approve`
+/// to show.
+pub const PENDING_APPROVALS_DIR: &str = "/var/lib/assimilate/approvals";
+
+/// The most destinations or backup roots a policy may list.
+pub const MAX_POLICY_ENTRIES: usize = 256;
 
 /// Whether the server may update the agent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
@@ -78,12 +92,179 @@ pub enum RestorePolicy {
     Off,
 }
 
+/// Whether the agent deletes archives when the server asks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum DestructivePolicy {
+    /// It deletes them.
+    #[default]
+    Allow,
+    /// Only once an admin on the host has approved that exact deletion with
+    /// `assimilate-agent approve`; until then the request fails, naming the
+    /// approval it needs.
+    Approve,
+    /// Never: archives are deleted on the repository's host, or not at all.
+    Off,
+}
+
+/// A repository host the agent may back up to. A repository matches when
+/// its host is this one and every other field that is set matches too.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct Destination {
+    /// The SSH host, a name or an address, compared without regard to case.
+    pub host: String,
+    /// The SSH port; any when not set.
+    #[serde(default)]
+    pub port: Option<u16>,
+    /// The SSH user; any when not set.
+    #[serde(default)]
+    pub user: Option<String>,
+    /// The folder repositories must lie in, compared by whole path
+    /// components; any when not set.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The host's SSH public key (`ssh-ed25519 AAAA...`). When set, the agent
+    /// trusts this key for the host and ignores the one the server sends.
+    #[serde(default)]
+    pub host_key: Option<String>,
+}
+
+/// Where a repository is, as far as [`Destination`] matching goes.
+#[derive(Debug, Clone, Copy)]
+pub struct RepoLocation<'a> {
+    /// The SSH user.
+    pub user: &'a str,
+    /// The SSH host.
+    pub host: &'a str,
+    /// The SSH port.
+    pub port: u16,
+    /// The repository's path on the host.
+    pub path: &'a str,
+}
+
+impl Destination {
+    /// Whether the repository at `repo` is one this entry allows.
+    #[must_use]
+    pub fn allows(&self, repo: RepoLocation<'_>) -> bool {
+        same_host(&self.host, repo.host)
+            && self.port.is_none_or(|port| port == repo.port)
+            && self.user.as_deref().is_none_or(|user| user == repo.user)
+            && self
+                .path
+                .as_deref()
+                .is_none_or(|prefix| is_within(repo.path, prefix))
+    }
+
+    /// Why the entry cannot be used, if it cannot.
+    fn problem(&self) -> Option<String> {
+        let host = self.host.trim_start_matches('[').trim_end_matches(']');
+        if host.is_empty()
+            || !host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || ".-_:".contains(c))
+        {
+            return Some(format!(
+                "destination host {:?} is not a host name or address",
+                self.host
+            ));
+        }
+        if self
+            .path
+            .as_deref()
+            .is_some_and(|path| path.is_empty() || has_parent_component(path))
+        {
+            return Some(format!(
+                "destination path of {} must be a folder without \"..\"",
+                self.host
+            ));
+        }
+        if let Some(key) = &self.host_key
+            && !is_host_key(key)
+        {
+            return Some(format!(
+                "host_key of {} must be one public key line, such as \"ssh-ed25519 AAAA...\"",
+                self.host
+            ));
+        }
+        None
+    }
+}
+
+/// Whether `a` and `b` name the same host: without regard to case, and with
+/// an IPv6 address in brackets or without.
+fn same_host(a: &str, b: &str) -> bool {
+    let bare = |host: &str| {
+        host.trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase()
+    };
+    bare(a) == bare(b)
+}
+
+/// Whether `path` has a `..` component, which could lead it out of a folder
+/// it seems to be in.
+fn has_parent_component(path: &str) -> bool {
+    Path::new(path)
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+}
+
+/// The components of `p`, without `.` ones.
+fn components(p: &str) -> Vec<Component<'_>> {
+    Path::new(p)
+        .components()
+        .filter(|c| !matches!(c, Component::CurDir))
+        .collect()
+}
+
+/// Whether `path` is `folder` or lies inside it, comparing whole components:
+/// `/srv/borg-other` is not inside `/srv/borg`. A path with a `..` component
+/// is inside nothing.
+#[must_use]
+pub fn is_within(path: &str, folder: &str) -> bool {
+    if has_parent_component(path) {
+        return false;
+    }
+    // The root component keeps an absolute path from lying inside a
+    // relative folder and the other way round.
+    components(path).starts_with(&components(folder))
+}
+
+/// Whether `key` is one SSH public key: a known key type and its base64 blob,
+/// with an optional comment, on one line.
+fn is_host_key(key: &str) -> bool {
+    use base64::Engine as _;
+    const TYPES: [&str; 7] = [
+        "ssh-ed25519",
+        "ssh-rsa",
+        "ecdsa-sha2-nistp256",
+        "ecdsa-sha2-nistp384",
+        "ecdsa-sha2-nistp521",
+        "sk-ssh-ed25519@openssh.com",
+        "sk-ecdsa-sha2-nistp256@openssh.com",
+    ];
+    if key.chars().any(char::is_control) {
+        return false;
+    }
+    let mut fields = key.split_whitespace();
+    let (Some(kind), Some(blob)) = (fields.next(), fields.next()) else {
+        return false;
+    };
+    TYPES.contains(&kind)
+        && base64::engine::general_purpose::STANDARD
+            .decode(blob)
+            .is_ok_and(|bytes| !bytes.is_empty())
+}
+
 /// What the host lets the server make its agent do.
 ///
 /// The file format: every key is optional and defaults to what agents have
 /// always allowed, and an unknown key is an error, so a typo never silently
 /// leaves a feature on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
 #[serde(default, deny_unknown_fields)]
 #[ts(export)]
 pub struct HostPolicy {
@@ -101,6 +282,15 @@ pub struct HostPolicy {
     /// the server's admin key not being authorised on the host; this only
     /// makes the server refuse to try.
     pub ssh_deploy: bool,
+    /// The repository hosts the agent may back up to; any when not set, and
+    /// none when the list is empty.
+    #[serde(default)]
+    pub destinations: Option<Vec<Destination>>,
+    /// The folders a schedule may back up; any when not set.
+    #[serde(default)]
+    pub sources: Option<Vec<String>>,
+    /// Whether the agent deletes archives when the server asks.
+    pub destructive: DestructivePolicy,
 }
 
 impl Default for HostPolicy {
@@ -112,8 +302,36 @@ impl Default for HostPolicy {
             database_dumps: true,
             vms: true,
             ssh_deploy: true,
+            destinations: None,
+            sources: None,
+            destructive: DestructivePolicy::Allow,
         }
     }
+}
+
+/// Why a repository or a schedule is refused by the host's policy.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LocationRefusal {
+    #[error(
+        "this host's policy ({POLICY_FILE}) does not list {location} among the destinations it \
+         backs up to"
+    )]
+    /// The repository is not at a listed destination.
+    Destination {
+        /// Where the repository is, as `user@host:port/path`.
+        location: String,
+    },
+    #[error(
+        "this host's policy ({POLICY_FILE}) only backs up folders inside {allowed}; {folder} is \
+         not"
+    )]
+    /// A schedule backs up a folder outside the listed sources.
+    Source {
+        /// The folder the schedule backs up.
+        folder: String,
+        /// The folders the policy lists.
+        allowed: String,
+    },
 }
 
 impl HostPolicy {
@@ -122,6 +340,130 @@ impl HostPolicy {
     pub fn is_restricted(&self) -> bool {
         *self != Self::default()
     }
+
+    /// Why the policy cannot be used as written, if it cannot: a host must
+    /// not run with less than its admin meant.
+    ///
+    /// # Errors
+    ///
+    /// Returns what is wrong with the first entry that is.
+    pub fn validate(&self) -> Result<(), String> {
+        let destinations = self.destinations.as_deref().unwrap_or_default();
+        let sources = self.sources.as_deref().unwrap_or_default();
+        if destinations.len() > MAX_POLICY_ENTRIES || sources.len() > MAX_POLICY_ENTRIES {
+            return Err(format!(
+                "at most {MAX_POLICY_ENTRIES} destinations and sources may be listed"
+            ));
+        }
+        if let Some(problem) = destinations.iter().find_map(Destination::problem) {
+            return Err(problem);
+        }
+        if let Some(source) = sources
+            .iter()
+            .find(|source| !source.starts_with('/') || has_parent_component(source))
+        {
+            return Err(format!(
+                "source {source:?} must be an absolute folder without \"..\""
+            ));
+        }
+        Ok(())
+    }
+
+    /// The destination entry that allows `repo`: `Ok(None)` when the policy
+    /// lists none, so any is allowed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusal when the policy lists destinations and none of
+    /// them is `repo`'s.
+    pub fn destination_for(
+        &self,
+        repo: RepoLocation<'_>,
+    ) -> Result<Option<&Destination>, LocationRefusal> {
+        let Some(destinations) = &self.destinations else {
+            return Ok(None);
+        };
+        destinations
+            .iter()
+            .find(|destination| destination.allows(repo))
+            .map(Some)
+            .ok_or_else(|| LocationRefusal::Destination {
+                location: format!(
+                    "{}@{}:{}{}",
+                    repo.user,
+                    repo.host,
+                    repo.port,
+                    display_path(repo.path)
+                ),
+            })
+    }
+
+    /// Whether the policy lets a schedule back up `source`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusal when the policy lists sources and `source` is in
+    /// none of them.
+    pub fn check_source(&self, source: &str) -> Result<(), LocationRefusal> {
+        let Some(sources) = &self.sources else {
+            return Ok(());
+        };
+        if sources.iter().any(|allowed| is_within(source, allowed)) {
+            Ok(())
+        } else {
+            Err(LocationRefusal::Source {
+                folder: source.to_owned(),
+                allowed: if sources.is_empty() {
+                    "no folder".to_owned()
+                } else {
+                    sources.join(", ")
+                },
+            })
+        }
+    }
+}
+
+/// A repository path after the `:port` of a location: a relative path gets
+/// a `/` in front, as in an `ssh://` URL.
+fn display_path(path: &str) -> String {
+    if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        format!("/{path}")
+    }
+}
+
+/// The name of the approval an admin gives for deleting `archives` from the
+/// repository at `repo`: the same for the same deletion, whichever order the
+/// archives come in, so asking again after the approval finds it.
+#[must_use]
+pub fn approval_id(repo: &str, archives: &[String]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut sorted: Vec<&String> = archives.iter().collect();
+    sorted.sort();
+    sorted.dedup();
+    let mut hasher = Sha256::new();
+    hasher.update(b"delete-archives\0");
+    hasher.update(repo.as_bytes());
+    for archive in sorted {
+        hasher.update(b"\0");
+        hasher.update(archive.as_bytes());
+    }
+    hasher
+        .finalize()
+        .iter()
+        .take(6)
+        .fold(String::with_capacity(12), |mut id, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(id, "{byte:02x}");
+            id
+        })
+}
+
+/// Whether `id` can name an approval: twelve lowercase hex digits.
+#[must_use]
+pub fn is_approval_id(id: &str) -> bool {
+    id.len() == 12 && id.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
 }
 
 /// Where the agent's policy came from.
@@ -223,6 +565,192 @@ mod tests {
         assert!(!is_hook_script_name("a/b"));
         assert!(!is_hook_script_name("rm -rf /"));
         assert!(!is_hook_script_name(&"a".repeat(129)));
+    }
+
+    fn repo<'a>(user: &'a str, host: &'a str, port: u16, path: &'a str) -> RepoLocation<'a> {
+        RepoLocation {
+            user,
+            host,
+            port,
+            path,
+        }
+    }
+
+    fn pinned(toml_text: &str) -> HostPolicy {
+        let policy: HostPolicy = toml_from(toml_text);
+        policy.validate().unwrap();
+        policy
+    }
+
+    fn toml_from(text: &str) -> HostPolicy {
+        serde_json::from_value(toml_like(text)).unwrap()
+    }
+
+    /// The tests write policies as JSON; the agent's TOML maps onto the same
+    /// serde model.
+    fn toml_like(text: &str) -> serde_json::Value {
+        serde_json::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn without_destinations_any_repository_is_allowed() {
+        let policy = HostPolicy::default();
+        assert_eq!(
+            policy.destination_for(repo("borg", "anywhere.example", 22, "/x")),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn an_empty_destination_list_allows_none() {
+        let policy = pinned(r#"{"destinations": []}"#);
+        let refusal = policy
+            .destination_for(repo("borg", "nas.lan", 22, "srv/borg"))
+            .unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            "this host's policy (/etc/assimilate/policy.toml) does not list \
+             borg@nas.lan:22/srv/borg among the destinations it backs up to"
+        );
+    }
+
+    #[test]
+    fn a_destination_matches_on_every_field_it_sets() {
+        let policy = pinned(
+            r#"{"destinations": [
+                {"host": "Backup.Example", "port": 2222, "user": "borg", "path": "/srv/borg"},
+                {"host": "2001:db8::1"}
+            ]}"#,
+        );
+        let allowed = |location| policy.destination_for(location).is_ok();
+        assert!(allowed(repo(
+            "borg",
+            "backup.example",
+            2222,
+            "/srv/borg/web"
+        )));
+        assert!(allowed(repo("borg", "backup.example", 2222, "/srv/borg")));
+        assert!(!allowed(repo(
+            "borg",
+            "backup.example",
+            22,
+            "/srv/borg/web"
+        )));
+        assert!(!allowed(repo(
+            "root",
+            "backup.example",
+            2222,
+            "/srv/borg/web"
+        )));
+        assert!(!allowed(repo(
+            "borg",
+            "backup.example",
+            2222,
+            "/srv/borg-other"
+        )));
+        assert!(!allowed(repo(
+            "borg",
+            "backup.example",
+            2222,
+            "/srv/borg/../etc"
+        )));
+        assert!(!allowed(repo(
+            "borg",
+            "evil.example",
+            2222,
+            "/srv/borg/web"
+        )));
+        assert!(allowed(repo("anyone", "[2001:db8::1]", 2200, "anything")));
+    }
+
+    #[test]
+    fn relative_and_absolute_paths_are_not_mixed() {
+        assert!(is_within("srv/borg/web", "srv/borg"));
+        assert!(is_within("./srv/borg/web", "srv/borg"));
+        assert!(!is_within("srv/borg/web", "/srv/borg"));
+        assert!(!is_within("/srv/borg/web", "srv/borg"));
+        assert!(is_within("/srv/borg/", "/srv/borg"));
+        assert!(is_within("/anything", "/"));
+    }
+
+    #[test]
+    fn sources_must_lie_in_an_allowed_folder() {
+        assert_eq!(HostPolicy::default().check_source("/root"), Ok(()));
+        let policy = pinned(r#"{"sources": ["/etc", "/srv/www"]}"#);
+        assert_eq!(policy.check_source("/etc/nginx"), Ok(()));
+        assert_eq!(policy.check_source("/srv/www"), Ok(()));
+        assert_eq!(
+            policy
+                .check_source("/srv/www/../../root")
+                .unwrap_err()
+                .to_string(),
+            "this host's policy (/etc/assimilate/policy.toml) only backs up folders inside /etc, \
+             /srv/www; /srv/www/../../root is not"
+        );
+        let none = pinned(r#"{"sources": []}"#);
+        assert!(
+            none.check_source("/etc")
+                .unwrap_err()
+                .to_string()
+                .contains("inside no folder")
+        );
+    }
+
+    #[test]
+    fn a_policy_with_an_unusable_entry_is_rejected() {
+        let problem = |text: &str| toml_from(text).validate().unwrap_err();
+        assert!(problem(r#"{"destinations": [{"host": ""}]}"#).contains("not a host name"));
+        assert!(
+            problem(r#"{"destinations": [{"host": "-oProxyCommand=x"}]}"#)
+                .contains("not a host name")
+        );
+        assert!(problem(r#"{"destinations": [{"host": "a b"}]}"#).contains("not a host name"));
+        assert!(
+            problem(r#"{"destinations": [{"host": "nas", "path": "/srv/../etc"}]}"#)
+                .contains("without \"..\"")
+        );
+        assert!(
+            problem(r#"{"destinations": [{"host": "nas", "host_key": "nope"}]}"#)
+                .contains("host_key of nas")
+        );
+        assert!(
+            problem(concat!(
+                r#"{"destinations": [{"host": "nas", "host_key": "#,
+                r#""ssh-ed25519 AAAA\n@cert-authority * ssh-rsa AAAA"}]}"#
+            ))
+            .contains("host_key of nas")
+        );
+        assert!(problem(r#"{"sources": ["etc"]}"#).contains("absolute"));
+        let many = format!(
+            r#"{{"sources": [{}]}}"#,
+            vec![r#""/a""#; MAX_POLICY_ENTRIES + 1].join(",")
+        );
+        assert!(problem(&many).contains("at most"));
+        pinned(concat!(
+            r#"{"destinations": [{"host": "nas", "host_key": "ssh-ed25519 "#,
+            r#"AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl nas"}]}"#,
+        ));
+    }
+
+    #[test]
+    fn an_approval_names_one_deletion() {
+        let archives = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        let id = approval_id("ssh://borg@nas:22/srv/borg", &archives(&["a", "b"]));
+        assert!(is_approval_id(&id), "{id}");
+        assert_eq!(
+            id,
+            approval_id("ssh://borg@nas:22/srv/borg", &archives(&["b", "a", "a"]))
+        );
+        assert_ne!(
+            id,
+            approval_id("ssh://borg@nas:22/srv/borg", &archives(&["a"]))
+        );
+        assert_ne!(
+            id,
+            approval_id("ssh://borg@nas:22/srv/other", &archives(&["a", "b"]))
+        );
+        assert!(!is_approval_id("../etc/passwd"));
+        assert!(!is_approval_id("ABCDEF012345"));
     }
 
     #[test]

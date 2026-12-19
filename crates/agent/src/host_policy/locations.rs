@@ -162,6 +162,7 @@ mod tests {
             accept_relocation: false,
             append_only: false,
             remote_borg: None,
+            borg_stall_timeout_secs: None,
             schedules,
         }
     }

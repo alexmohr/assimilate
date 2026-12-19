@@ -11,6 +11,22 @@ use utoipa::ToSchema;
 /// connection that has not authenticated yet.
 pub const MAX_HELLO_DETAIL_CHARS: usize = 1024;
 
+/// The most bytes the list of held run ids takes in a `Hello`, as JSON: a
+/// hundred server-made run ids fit. Like [`MAX_HELLO_DETAIL_CHARS`], it keeps
+/// an honest `Hello` far below the size the server accepts before the agent
+/// authenticated, however many runs the agent holds.
+pub const MAX_HELLO_RUNNING_BACKUPS_BYTES: usize = 4096;
+
+/// The held run ids a `Hello` names: all of them, or `None` when they do not
+/// fit in [`MAX_HELLO_RUNNING_BACKUPS_BYTES`]. A partial list would make the
+/// server fail the runs left out; without one it fails none on reconnect and
+/// leaves a stuck run to the longest-run limit.
+#[must_use]
+pub fn running_backups_for_hello(run_ids: Vec<String>) -> Option<Vec<String>> {
+    let bytes = serde_json::to_vec(&run_ids).map_or(usize::MAX, |json| json.len());
+    (bytes <= MAX_HELLO_RUNNING_BACKUPS_BYTES).then_some(run_ids)
+}
+
 use crate::{
     time::Timestamp,
     types::{
@@ -1276,6 +1292,18 @@ mod tests {
             matches!(hello, AgentToServer::Hello { borg: None, .. }),
             "{hello:?}"
         );
+    }
+
+    /// A hundred server-made run ids are named; a list too long to fit is
+    /// left out whole rather than cut, so no held run goes unnamed.
+    #[test]
+    fn a_hello_names_the_held_runs_only_while_they_all_fit() {
+        let uuids = || vec!["4e0b5d6c-9a3f-4f0e-8a51-0c1d2e3f4a5b".to_owned(); 100];
+        assert_eq!(running_backups_for_hello(uuids()), Some(uuids()));
+        assert_eq!(running_backups_for_hello(Vec::new()), Some(Vec::new()));
+
+        let too_many = vec!["4e0b5d6c-9a3f-4f0e-8a51-0c1d2e3f4a5b".to_owned(); 200];
+        assert_eq!(running_backups_for_hello(too_many), None);
     }
 
     /// An agent too old to list the runs it holds sends none, which the

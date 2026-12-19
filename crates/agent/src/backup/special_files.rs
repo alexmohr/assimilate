@@ -74,7 +74,7 @@ pub fn find(sources: &[String], skip: &[PathBuf]) -> std::future::Ready<Vec<Path
 /// Whether `--read-special` reads a file of this type as a regular one.
 /// Sockets are never archived, with or without it.
 #[cfg(unix)]
-fn is_read_as_file(file_type: std::fs::FileType) -> bool {
+pub(super) fn is_read_as_file(file_type: std::fs::FileType) -> bool {
     use std::os::unix::fs::FileTypeExt as _;
     file_type.is_fifo() || file_type.is_char_device() || file_type.is_block_device()
 }

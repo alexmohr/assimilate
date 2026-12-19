@@ -54,13 +54,16 @@ case "$SUBCOMMAND" in
     fi
 
     # Walks the sources the way borg 1.4 does with `--read-special`: every
-    # FIFO no `- pf:` line of a --patterns-from file excludes is read as a
-    # file. A FIFO some other process holds open (Postfix's public/pickup)
+    # FIFO no `- pf:` or `- re:` line of a --patterns-from file excludes is
+    # read as a file. A `re:` pattern is matched the way borg matches it:
+    # with Python's `re.search`, against the path without its leading `/`,
+    # its bytes that are not UTF-8 decoded as surrogates. A FIFO some other process holds open (Postfix's public/pickup)
     # is opened at once and then never written to, so the read blocks for
     # good; the FIFO is opened read-write here to stand in for that writer.
     # Without `--read-special` a FIFO is stored as one and never read.
     if [[ "${MOCK_BORG_WALK_SPECIAL:-0}" == "1" && " $* " == *" --read-special "* ]]; then
       excluded=()
+      regexes=()
       sources=()
       after_separator=0
       previous=""
@@ -73,6 +76,8 @@ case "$SUBCOMMAND" in
           while IFS= read -r line; do
             if [[ "$line" == "- pf:"* ]]; then
               excluded+=("${line#- pf:}")
+            elif [[ "$line" == "- re:"* ]]; then
+              regexes+=("${line#- re:}")
             fi
           done < "$arg"
         fi
@@ -85,6 +90,11 @@ case "$SUBCOMMAND" in
             [[ "$fifo" == "$path" ]] && skip=1
           done
           [[ -n "${MOCK_BORG_READ_FILE:-}" && "$fifo" == "$MOCK_BORG_READ_FILE" ]] && skip=1
+          if [[ "$skip" == "0" && "${#regexes[@]}" -gt 0 ]]; then
+            python3 -c 'import os, re, sys
+path = os.fsdecode(os.fsencode(sys.argv[1]))
+sys.exit(0 if any(re.search(p, path) for p in sys.argv[2:]) else 1)' "${fifo#/}" "${regexes[@]}" && skip=1
+          fi
           [[ "$skip" == "1" ]] && continue
           printf '{"type": "archive_progress", "original_size": 1, "compressed_size": 1, "deduplicated_size": 1, "nfiles": 1, "path": "%s", "time": 1704067200, "finished": false}\n' "${source#/}" >&2
           exec 3<>"$fifo"

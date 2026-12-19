@@ -77,10 +77,11 @@ enum StopOnAgent {
 
 async fn settle(state: &AppState, runs: Vec<StaleRun>, stop: StopOnAgent) {
     for run in runs {
+        let run_id = run.run_id.as_deref().unwrap_or_default();
         tracing::warn!(
             hostname = %run.hostname,
             repo_id = run.repo_id,
-            run_id = run.run_id.as_deref().unwrap_or_default(),
+            run_id,
             "{}",
             run.error_message
         );

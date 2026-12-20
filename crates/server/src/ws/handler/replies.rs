@@ -6,7 +6,7 @@
 
 use shared::protocol::ServerToUi;
 
-use super::validate_agent_repo;
+use super::{agent_text, validate_agent_repo};
 use crate::{
     AppState,
     db::{self, restore_runs::RestoreOutcome},
@@ -31,7 +31,7 @@ pub(super) async fn handle_backup_log(
         agent_id,
         schedule_id,
         repo_id: repo_id.0,
-        line,
+        line: agent_text::bounded_log_line(line),
     });
 }
 

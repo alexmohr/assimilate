@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, VecDeque, hash_map::Entry},
+    sync::Arc,
+    time::Duration,
+};
 
 use shared::{
     borg::BorgStatus, host_policy::HostPolicyReport, protocol::ServerToAgent,
@@ -48,6 +52,7 @@ pub struct AgentConnection {
 struct Route {
     sender: mpsc::Sender<ServerToAgent>,
     stalled: CancellationToken,
+    instance_id: Option<String>,
 }
 
 impl Route {
@@ -55,6 +60,7 @@ impl Route {
         Self {
             sender: connection.sender.clone(),
             stalled: connection.stalled.clone(),
+            instance_id: connection.instance_id.clone(),
         }
     }
 }
@@ -132,6 +138,83 @@ pub struct AgentRegistry {
     /// same process (which carried on).
     last_instances: Arc<RwLock<HashMap<i64, String>>>,
     revocations: Arc<Mutex<Revocations>>,
+    /// The results the server is waiting on: `borg check`s and verifies sent,
+    /// and the canary results of backups that settled, which have not come
+    /// back yet. Kept across a reconnect of the same agent process, as a run
+    /// carries on when only the connection dropped, and forgotten when the
+    /// agent comes back as a new process. A result nobody is waiting on is
+    /// refused (see [`Self::take_awaited`]).
+    awaited: Arc<Mutex<AwaitedResults>>,
+}
+
+/// A result an agent reports only when the server asked for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum AwaitedResult {
+    /// A `CheckCompleted`, owed for each `RunCheckNow` sent.
+    Check,
+    /// A `VerifyCompleted`, owed for each `RunVerifyNow` sent.
+    Verify,
+    /// A `CanaryVerified`, which an agent sends right after the result of a
+    /// backup that wrote a canary file.
+    Canary,
+}
+
+impl AwaitedResult {
+    /// Most results of this kind one `(agent, repository)` pair can be owed
+    /// at once; recording one more forgets the oldest. A scheduled check or
+    /// verify and a "Run now" can overlap, so each one sent admits its own
+    /// result, but an agent runs them one at a time, so even an agent that
+    /// fell far behind owes few. An agent runs one backup of a repository at
+    /// a time and reports its canary before the next one starts, so only the
+    /// latest backup's canary is ever owed.
+    fn most_outstanding(self) -> usize {
+        match self {
+            Self::Check | Self::Verify => 64,
+            Self::Canary => 1,
+        }
+    }
+}
+
+/// One `(agent, repository)` pair's results of one kind.
+type AwaitedKey = (i64, i64, AwaitedResult);
+
+/// The results each `(agent, repository)` pair owes, oldest first, each
+/// tagged with the agent process it was asked of (`None` for an agent that
+/// names none).
+#[derive(Debug, Default)]
+struct AwaitedResults(HashMap<AwaitedKey, VecDeque<Option<String>>>);
+
+impl AwaitedResults {
+    fn record(&mut self, key: AwaitedKey, instance_id: Option<String>) {
+        let (_, _, kind) = key;
+        let outstanding = self.0.entry(key).or_default();
+        outstanding.push_back(instance_id);
+        let excess = outstanding.len().saturating_sub(kind.most_outstanding());
+        outstanding.drain(..excess);
+    }
+
+    /// Settles one outstanding result of `key`; whether there was one.
+    fn take(&mut self, key: AwaitedKey) -> bool {
+        let Entry::Occupied(mut outstanding) = self.0.entry(key) else {
+            return false;
+        };
+        outstanding.get_mut().pop_front();
+        if outstanding.get().is_empty() {
+            outstanding.remove();
+        }
+        true
+    }
+
+    /// Forgets every result `agent_id` owes that was asked of a process
+    /// other than `instance_id`.
+    fn forget_other_instances(&mut self, agent_id: i64, instance_id: Option<&str>) {
+        self.0.retain(|&(agent, _, _), outstanding| {
+            if agent == agent_id {
+                outstanding.retain(|asked_of| asked_of.as_deref() == instance_id);
+            }
+            !outstanding.is_empty()
+        });
+    }
 }
 
 impl AgentRegistry {
@@ -142,6 +225,7 @@ impl AgentRegistry {
             connections: Arc::new(RwLock::new(HashMap::new())),
             last_instances: Arc::new(RwLock::new(HashMap::new())),
             revocations: Arc::new(Mutex::new(Revocations::default())),
+            awaited: Arc::new(Mutex::new(AwaitedResults::default())),
         }
     }
 
@@ -371,6 +455,72 @@ impl AgentRegistry {
         let Some(route) = route else {
             return Err(Box::new(mpsc::error::SendError(msg)));
         };
+        // Recorded before the request goes out, so its result can never
+        // arrive ahead of the record.
+        let awaited = awaited_result(agent_id, &msg);
+        if let Some(key) = awaited {
+            self.awaited
+                .lock()
+                .await
+                .record(key, route.instance_id.clone());
+        }
+        let sent = self.send_on(agent_id, &route, msg).await;
+        if sent.is_err()
+            && let Some(key) = awaited
+        {
+            self.awaited.lock().await.take(key);
+        }
+        sent
+    }
+
+    /// Records that `agent_id` owes one more `kind` result for `repo_id`.
+    /// A check or verify sent is recorded on its way out; this is for a
+    /// result the server comes to expect otherwise, a backup's canary.
+    pub(crate) async fn expect_result(&self, agent_id: i64, repo_id: i64, kind: AwaitedResult) {
+        let instance_id = self
+            .connections
+            .read()
+            .await
+            .get(&agent_id)
+            .and_then(|connection| connection.instance_id.clone());
+        self.awaited
+            .lock()
+            .await
+            .record((agent_id, repo_id, kind), instance_id);
+    }
+
+    /// Forgets the results `agent_id` owes from any process other than
+    /// `instance_id`, the one it now runs as. A process that is gone never
+    /// reports what it was asked for; what the new process was already asked
+    /// for is kept.
+    pub(crate) async fn forget_results_of_other_instances(
+        &self,
+        agent_id: i64,
+        instance_id: Option<&str>,
+    ) {
+        self.awaited
+            .lock()
+            .await
+            .forget_other_instances(agent_id, instance_id);
+    }
+
+    /// Whether `agent_id` owes a `kind` result for `repo_id`; if so, it now
+    /// owes one fewer. Each request sent admits one result.
+    pub(crate) async fn take_awaited(
+        &self,
+        agent_id: i64,
+        repo_id: i64,
+        kind: AwaitedResult,
+    ) -> bool {
+        self.awaited.lock().await.take((agent_id, repo_id, kind))
+    }
+
+    async fn send_on(
+        &self,
+        agent_id: i64,
+        route: &Route,
+        msg: ServerToAgent,
+    ) -> Result<(), Box<mpsc::error::SendError<ServerToAgent>>> {
         match route.sender.send_timeout(msg, SEND_TIMEOUT).await {
             Ok(()) => Ok(()),
             Err(SendTimeoutError::Closed(msg)) => Err(Box::new(mpsc::error::SendError(msg))),
@@ -379,7 +529,7 @@ impl AgentRegistry {
                     agent_id,
                     "agent stopped taking messages, closing its connection"
                 );
-                self.give_up(agent_id, &route).await;
+                self.give_up(agent_id, route).await;
                 Err(Box::new(mpsc::error::SendError(msg)))
             }
         }
@@ -505,6 +655,17 @@ fn remove_if_current(
     is_current
 }
 
+/// The result `msg` asks `agent_id` for, if it asks for one.
+fn awaited_result(agent_id: i64, msg: &ServerToAgent) -> Option<AwaitedKey> {
+    if let ServerToAgent::RunCheckNow { repo_id, .. } = msg {
+        Some((agent_id, repo_id.0, AwaitedResult::Check))
+    } else if let ServerToAgent::RunVerifyNow { repo_id, .. } = msg {
+        Some((agent_id, repo_id.0, AwaitedResult::Verify))
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use shared::{borg::BorgStatus, protocol::ServerToAgent, snapshot::FsSnapshotKind};
@@ -513,7 +674,7 @@ mod tests {
         task::JoinHandle,
     };
 
-    use super::{AgentRegistry, Registration, Revoked, SEND_TIMEOUT};
+    use super::{AgentRegistry, AwaitedResult, Registration, Revoked, SEND_TIMEOUT};
 
     /// Lets every other task run until it parks.
     async fn settle() {
@@ -856,6 +1017,238 @@ mod tests {
 
         assert!(registry.is_connected(1).await);
         assert!(registry.is_connected(2).await);
+    }
+
+    /// The kinds of result the server asks for by sending a request.
+    const REQUESTED: [AwaitedResult; 2] = [AwaitedResult::Check, AwaitedResult::Verify];
+
+    fn request_of(kind: AwaitedResult, repo_id: i64) -> ServerToAgent {
+        let repo_id = shared::types::RepoId(repo_id);
+        match kind {
+            AwaitedResult::Check => ServerToAgent::RunCheckNow {
+                repo_id,
+                request_id: None,
+            },
+            AwaitedResult::Verify => ServerToAgent::RunVerifyNow {
+                repo_id,
+                request_id: None,
+            },
+            AwaitedResult::Canary => ServerToAgent::RunBackupNow {
+                repo_id,
+                schedule_id: None,
+                request_id: None,
+                run_id: None,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_sent_to_an_agent_admits_one_result() {
+        for kind in REQUESTED {
+            let registry = AgentRegistry::new();
+            let (tx, _rx) = mpsc::channel(4);
+            registry.register(1, tx, true, None, None).await;
+
+            registry.send_to(1, request_of(kind, 7)).await.unwrap();
+
+            assert!(!registry.take_awaited(2, 7, kind).await, "another agent's");
+            assert!(
+                !registry.take_awaited(1, 8, kind).await,
+                "another repository's"
+            );
+            assert!(registry.take_awaited(1, 7, kind).await, "{kind:?}");
+            assert!(!registry.take_awaited(1, 7, kind).await, "only once");
+        }
+    }
+
+    #[tokio::test]
+    async fn each_outstanding_request_admits_its_own_result() {
+        for kind in REQUESTED {
+            let registry = AgentRegistry::new();
+            let (tx, _rx) = mpsc::channel(4);
+            registry.register(1, tx, true, None, None).await;
+
+            registry.send_to(1, request_of(kind, 7)).await.unwrap();
+            registry.send_to(1, request_of(kind, 7)).await.unwrap();
+
+            assert!(registry.take_awaited(1, 7, kind).await);
+            assert!(registry.take_awaited(1, 7, kind).await);
+            assert!(
+                !registry.take_awaited(1, 7, kind).await,
+                "only as many results as requests sent"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_that_fails_to_go_out_leaves_the_others_outstanding() {
+        for kind in REQUESTED {
+            let registry = AgentRegistry::new();
+            let (tx, rx) = mpsc::channel(4);
+            registry.register(1, tx, true, None, None).await;
+            registry.send_to(1, request_of(kind, 7)).await.unwrap();
+            drop(rx);
+
+            assert!(registry.send_to(1, request_of(kind, 7)).await.is_err());
+
+            assert!(registry.take_awaited(1, 7, kind).await);
+            assert!(!registry.take_awaited(1, 7, kind).await);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_that_never_went_out_admits_no_result() {
+        for kind in REQUESTED {
+            let registry = AgentRegistry::new();
+            assert!(registry.send_to(1, request_of(kind, 7)).await.is_err());
+            assert!(!registry.take_awaited(1, 7, kind).await, "not connected");
+
+            let (tx, rx) = mpsc::channel(4);
+            registry.register(1, tx, true, None, None).await;
+            drop(rx);
+            assert!(registry.send_to(1, request_of(kind, 7)).await.is_err());
+            assert!(
+                !registry.take_awaited(1, 7, kind).await,
+                "connection closed"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_request_of_its_kind_admits_a_result() {
+        let kinds = [
+            AwaitedResult::Check,
+            AwaitedResult::Verify,
+            AwaitedResult::Canary,
+        ];
+        for sent in kinds {
+            let registry = AgentRegistry::new();
+            let (tx, _rx) = mpsc::channel(4);
+            registry.register(1, tx, true, None, None).await;
+
+            registry.send_to(1, request_of(sent, 7)).await.unwrap();
+
+            for asked in kinds.into_iter().filter(|kind| *kind != sent) {
+                assert!(
+                    !registry.take_awaited(1, 7, asked).await,
+                    "{sent:?} admitted {asked:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_backup_sent_admits_no_canary_result_before_it_settles() {
+        let registry = AgentRegistry::new();
+        let (tx, _rx) = mpsc::channel(4);
+        registry.register(1, tx, true, None, None).await;
+
+        registry
+            .send_to(1, request_of(AwaitedResult::Canary, 7))
+            .await
+            .unwrap();
+        assert!(!registry.take_awaited(1, 7, AwaitedResult::Canary).await);
+
+        registry.expect_result(1, 7, AwaitedResult::Canary).await;
+        assert!(
+            !registry.take_awaited(2, 7, AwaitedResult::Canary).await,
+            "another agent's"
+        );
+        assert!(
+            !registry.take_awaited(1, 8, AwaitedResult::Canary).await,
+            "another repository's"
+        );
+        assert!(registry.take_awaited(1, 7, AwaitedResult::Canary).await);
+        assert!(
+            !registry.take_awaited(1, 7, AwaitedResult::Canary).await,
+            "only once"
+        );
+    }
+
+    #[tokio::test]
+    async fn only_the_latest_backups_canary_is_owed() {
+        let registry = AgentRegistry::new();
+        registry.expect_result(1, 7, AwaitedResult::Canary).await;
+        registry.expect_result(1, 7, AwaitedResult::Canary).await;
+
+        assert!(registry.take_awaited(1, 7, AwaitedResult::Canary).await);
+        assert!(
+            !registry.take_awaited(1, 7, AwaitedResult::Canary).await,
+            "backups that wrote no canary must not pile up room for forged ones"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_process_owes_nothing_its_predecessor_was_asked() {
+        let registry = AgentRegistry::new();
+        let (old_tx, _old_rx) = mpsc::channel(4);
+        registry
+            .register(1, old_tx, true, None, Some("old".to_owned()))
+            .await;
+        registry
+            .send_to(1, request_of(AwaitedResult::Check, 7))
+            .await
+            .unwrap();
+        registry.expect_result(1, 7, AwaitedResult::Canary).await;
+        registry.expect_result(2, 7, AwaitedResult::Canary).await;
+        let (new_tx, _new_rx) = mpsc::channel(4);
+        registry
+            .register(1, new_tx, true, None, Some("new".to_owned()))
+            .await;
+        registry
+            .send_to(1, request_of(AwaitedResult::Verify, 7))
+            .await
+            .unwrap();
+
+        registry
+            .forget_results_of_other_instances(1, Some("new"))
+            .await;
+
+        assert!(!registry.take_awaited(1, 7, AwaitedResult::Check).await);
+        assert!(!registry.take_awaited(1, 7, AwaitedResult::Canary).await);
+        assert!(
+            registry.take_awaited(1, 7, AwaitedResult::Verify).await,
+            "what the new process was asked is kept"
+        );
+        assert!(
+            registry.take_awaited(2, 7, AwaitedResult::Canary).await,
+            "another agent's is kept"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_same_process_still_owes_what_it_was_asked() {
+        let registry = AgentRegistry::new();
+        let (tx, _rx) = mpsc::channel(4);
+        registry
+            .register(1, tx, true, None, Some("same".to_owned()))
+            .await;
+        registry
+            .send_to(1, request_of(AwaitedResult::Check, 7))
+            .await
+            .unwrap();
+
+        registry
+            .forget_results_of_other_instances(1, Some("same"))
+            .await;
+
+        assert!(registry.take_awaited(1, 7, AwaitedResult::Check).await);
+    }
+
+    #[tokio::test]
+    async fn only_so_many_requests_are_owed_at_once() {
+        let registry = AgentRegistry::new();
+        let most = AwaitedResult::Check.most_outstanding();
+        for _ in 0..=most {
+            registry.expect_result(1, 7, AwaitedResult::Check).await;
+        }
+        for _ in 0..most {
+            assert!(registry.take_awaited(1, 7, AwaitedResult::Check).await);
+        }
+        assert!(
+            !registry.take_awaited(1, 7, AwaitedResult::Check).await,
+            "the oldest is forgotten"
+        );
     }
 
     /// The policy a connected agent reported is kept for as long as it is

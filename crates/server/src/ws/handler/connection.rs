@@ -19,8 +19,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     close::{send_close, send_retry_later},
+    completion_budget::CompletionBudget,
     first_message::{FirstReadError, HelloFields, receive_hello},
-    handle_agent_message,
+    handle_session_message,
     session::{Session, SessionSignals, Step, write_frame},
 };
 use crate::{
@@ -242,8 +243,7 @@ pub(super) async fn serve_agent<Si, St, E>(
     };
 
     record_agent_seen(&state.pool, agent_id, &hello).await;
-    let instance_id = hello.instance_id.clone();
-    let running_backups = hello.running_backups.clone();
+    let (instance_id, running_backups) = (hello.instance_id.clone(), hello.running_backups.clone());
 
     let (outbound_tx, mut outbound_rx) = mpsc::channel::<ServerToAgent>(CHANNEL_BUFFER);
     let ping_tx = outbound_tx.clone();
@@ -268,24 +268,15 @@ pub(super) async fn serve_agent<Si, St, E>(
     // again.
     catch_up::run_catch_ups_on_reconnect(&state, agent_id, &hostname).await;
 
-    let previous_instance = state.registry.last_instance(agent_id).await;
-    let restarted = state
-        .registry
-        .record_instance(agent_id, instance_id.as_deref())
-        .await;
-    // The same process replacing a connection the server had not seen close
-    // yet (its socket was cut by a proxy restart) is still running its
-    // backups, and its reports arrive on this connection.
-    let same_process = instance_id.is_some() && previous_instance == instance_id;
-    if replaced_connection && !same_process {
-        abandon_stale_operations_on_reconnect(&state, agent_id, &hostname).await;
-    } else if restarted {
-        abandon_backups_of_previous_instance(&state, agent_id, &hostname).await;
-    } else if let Some(running) = &running_backups {
-        // The same process is back (or the server restarted and cannot tell
-        // which process it last saw): what it no longer holds is over.
-        crate::stale_runs::reconcile_on_reconnect(&state, agent_id, running).await;
-    }
+    settle_previous_connection(
+        &state,
+        agent_id,
+        &hostname,
+        replaced_connection,
+        instance_id.as_deref(),
+        running_backups.as_deref(),
+    )
+    .await;
 
     state.ui_broadcast.send(ServerToUi::AgentConnected {
         hostname: hostname.clone(),
@@ -307,10 +298,18 @@ pub(super) async fn serve_agent<Si, St, E>(
         },
         &hostname,
     );
+    let mut completions = CompletionBudget::new();
     let end = loop {
         match session.next().await {
             Step::Text(text) => {
-                handle_agent_message(text.as_str(), &hostname, agent_id, &state).await;
+                handle_session_message(
+                    text.as_str(),
+                    &hostname,
+                    agent_id,
+                    &state,
+                    &mut completions,
+                )
+                .await;
             }
             Step::End(end) => break end,
         }
@@ -439,6 +438,41 @@ async fn abandon_stale_operations_on_reconnect(state: &AppState, agent_id: i64, 
                 "failed to abandon stale in-flight backups on agent reconnect"
             );
         }
+    }
+}
+
+/// Settles what the agent's previous connection left in flight, from how this
+/// connection replaces it: a different process replacing a still-open
+/// connection, or one that restarted after it closed, leaves backups that will
+/// never report back.
+async fn settle_previous_connection(
+    state: &AppState,
+    agent_id: i64,
+    hostname: &str,
+    replaced_connection: bool,
+    instance_id: Option<&str>,
+    running_backups: Option<&[String]>,
+) {
+    let previous_instance = state.registry.last_instance(agent_id).await;
+    let restarted = state.registry.record_instance(agent_id, instance_id).await;
+    // The same process replacing a connection the server had not seen close
+    // yet (its socket was cut by a proxy restart) is still running its
+    // backups, and its reports arrive on this connection.
+    let same_process = instance_id.is_some() && previous_instance.as_deref() == instance_id;
+    if replaced_connection && !same_process {
+        abandon_stale_operations_on_reconnect(state, agent_id, hostname).await;
+    } else if restarted {
+        abandon_backups_of_previous_instance(state, agent_id, hostname).await;
+    } else if let Some(running) = running_backups {
+        // The same process is back (or the server restarted and cannot tell
+        // which process it last saw): what it no longer holds is over.
+        crate::stale_runs::reconcile_on_reconnect(state, agent_id, running).await;
+    }
+    if (replaced_connection && !same_process) || restarted {
+        state
+            .registry
+            .forget_results_of_other_instances(agent_id, instance_id)
+            .await;
     }
 }
 

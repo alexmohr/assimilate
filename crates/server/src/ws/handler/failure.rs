@@ -34,7 +34,7 @@ use crate::{db, notifications::EventType};
 ///
 /// Runs on a background task, never on the caller's thread of control: the
 /// probe is a live SSH round-trip, and every path here is reached from
-/// `handle_agent_message`, which the agent's websocket loop awaits inline.
+/// `handle_session_message`, which the agent's websocket loop awaits inline.
 pub(super) async fn classify_failed_backup(
     pool: &PgPool,
     repo_id: i64,

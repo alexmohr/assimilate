@@ -274,7 +274,7 @@ mod tests {
             .with_writer(|| tracing_subscriber::fmt::MakeWriter::make_writer(&LOGS))
             .with_ansi(false)
             .finish();
-        let guard = tracing::subscriber::set_default(subscriber);
+        let guard = crate::test_support::set_test_default(subscriber);
         record_system(
             &pool,
             None,
@@ -302,7 +302,7 @@ mod tests {
             .with_writer(|| tracing_subscriber::fmt::MakeWriter::make_writer(&LOGS))
             .with_ansi(false)
             .finish();
-        let guard = tracing::subscriber::set_default(subscriber);
+        let guard = crate::test_support::set_test_default(subscriber);
 
         record(
             &pool,

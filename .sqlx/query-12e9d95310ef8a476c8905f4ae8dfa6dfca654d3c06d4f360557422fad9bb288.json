@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE backup_reports SET status = 'success', finished_at = now() WHERE agent_id = $1 AND run_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "12e9d95310ef8a476c8905f4ae8dfa6dfca654d3c06d4f360557422fad9bb288"
+}

@@ -30,7 +30,7 @@ pub(super) fn quota_event_type(status: db::quota::QuotaStatus) -> EventType {
 }
 
 /// Dispatches the notification for a repo- or server-quota breach. Shared by both the
-/// per-repo and per-host (shared SSH host) quota checks in [`handle_agent_message`], which
+/// per-repo and per-host (shared SSH host) quota checks in [`handle_session_message`], which
 /// otherwise duplicate this status-to-label, status-to-`EventType`, and dispatch logic almost
 /// verbatim.
 fn dispatch_quota_breach_notification(

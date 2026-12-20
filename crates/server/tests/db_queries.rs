@@ -12133,6 +12133,45 @@ async fn assert_run_targets_settle_independently(
     assert_run_target_settled(&pool, agent.id, repo_a.id, first).await;
 }
 
+/// A report for a run that is no longer in flight is not written, and the
+/// caller is told so instead of reading it as stored (#781).
+#[sqlx::test(migrations = "./migrations")]
+async fn a_report_for_a_run_no_longer_in_flight_is_not_written(pool: PgPool) {
+    let (agent, repo, schedule) = create_test_schedule(&pool).await;
+    let now = Timestamp::now();
+    let report = InsertReportParams {
+        schedule_id: Some(schedule.id),
+        run_id: Some("run-gone".to_owned()),
+        ..test_report_params(agent.id, repo.id, now)
+    };
+
+    let unknown = db::insert_backup_report(&pool, &report).await;
+    assert!(
+        matches!(unknown, Err(server::error::ApiError::NotFound(_))),
+        "{unknown:?}"
+    );
+
+    db::insert_backup_pending(&pool, agent.id, repo.id, Some(schedule.id), "run-gone", now)
+        .await
+        .unwrap();
+    assert!(
+        db::backup_report_in_flight(&pool, agent.id, repo.id, Some("run-gone"), now)
+            .await
+            .unwrap()
+    );
+    db::insert_backup_report(&pool, &report).await.unwrap();
+    assert!(
+        !db::backup_report_in_flight(&pool, agent.id, repo.id, Some("run-gone"), now)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !db::settle_in_flight_backup_report(&pool, &report)
+            .await
+            .unwrap()
+    );
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn run_id_update_scoped_to_repo_when_first_fails(pool: PgPool) {
     assert_run_targets_settle_independently(pool, RUN_TARGET_FAILED, RUN_TARGET_SUCCEEDED).await;

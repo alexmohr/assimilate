@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status) VALUES ($1, $2, $3, $3, 'started') ON CONFLICT (repo_id, agent_id, started_at) WHERE archive_name IS NULL DO UPDATE SET status = 'started'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5e5fbf45bd6ce9da2b2ccb40e132b3db4ea057b378a97bdc3c43e474fcfab50f"
+}

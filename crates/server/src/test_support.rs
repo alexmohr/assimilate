@@ -225,6 +225,29 @@ pub(crate) async fn let_user_see_agent(
         .expect("insert schedule target");
 }
 
+/// Has `agent_id` running a backup of `repo_id` that it started at
+/// `started_at` without a run id, as its `BackupStarted` records one, so the
+/// server accepts the completion for it. A run already settled at that time
+/// is running again, so one test can report on it more than once.
+pub(crate) async fn expect_backup_completion(
+    pool: &sqlx::PgPool,
+    agent_id: i64,
+    repo_id: i64,
+    started_at: shared::time::Timestamp,
+) {
+    sqlx::query!(
+        "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status) VALUES \
+         ($1, $2, $3, $3, 'started') ON CONFLICT (repo_id, agent_id, started_at) WHERE \
+         archive_name IS NULL DO UPDATE SET status = 'started'",
+        agent_id,
+        repo_id,
+        started_at,
+    )
+    .execute(pool)
+    .await
+    .expect("record the backup the completion settles");
+}
+
 /// A schedule named `name` writing into `repo_id`, run by `agent_id` alone.
 pub(crate) async fn insert_agent_schedule(
     pool: &sqlx::PgPool,
@@ -837,6 +860,26 @@ impl Drop for TestSshKeyDir {
     }
 }
 
+/// Makes `subscriber` this thread's default for as long as the returned guard
+/// lives, like [`tracing::subscriber::set_default`], in a way that is safe
+/// while other tests run in parallel.
+///
+/// `tracing` caches each callsite's interest globally, the first time the
+/// callsite is hit. While exactly one dispatcher is registered, it takes that
+/// interest from the default dispatcher of whichever thread hits the callsite
+/// first - so another test's thread, which has no subscriber, caches "never"
+/// for every thread and this subscriber silently misses the event. A second
+/// dispatcher that lives for the whole process keeps the count above one
+/// whenever a test's subscriber is installed, and with more than one,
+/// `tracing` asks every live dispatcher instead.
+pub(crate) fn set_test_default(
+    subscriber: impl tracing::Subscriber + Send + Sync + 'static,
+) -> tracing::subscriber::DefaultGuard {
+    static ANCHOR: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+    ANCHOR.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
+    tracing::subscriber::set_default(subscriber)
+}
+
 /// Everything logged at warning level or above while `run` ran.
 pub(crate) async fn warnings_while<F: std::future::Future<Output = ()>>(
     run: F,
@@ -845,7 +888,7 @@ pub(crate) async fn warnings_while<F: std::future::Future<Output = ()>>(
     let logs = crate::log_buffer::LogBuffer::default();
     let subscriber =
         tracing_subscriber::registry().with(crate::log_buffer::LogBufferLayer::new(logs.clone()));
-    let _subscriber_guard = tracing::subscriber::set_default(subscriber);
+    let _subscriber_guard = set_test_default(subscriber);
     run.await;
     logs.entries(usize::MAX, Some("warn"), None)
 }
@@ -867,7 +910,7 @@ pub(crate) async fn formatted_logs_while<F: std::future::Future>(run: F) -> (F::
         .with_ansi(false)
         .with_writer(move || tracing_subscriber::fmt::MakeWriter::make_writer(logs))
         .finish();
-    let guard = tracing::subscriber::set_default(subscriber);
+    let guard = set_test_default(subscriber);
     let output = run.await;
     drop(guard);
     let text = String::from_utf8_lossy(&logs.lock().expect("log buffer lock")).into_owned();

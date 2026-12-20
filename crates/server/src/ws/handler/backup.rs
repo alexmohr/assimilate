@@ -7,7 +7,7 @@
 use shared::{protocol::ServerToUi, time::Timestamp};
 use sqlx::PgPool;
 
-use super::validate_agent_repo;
+use super::{agent_text, validate_agent_repo};
 use crate::{
     AppState, archive_growth, archive_index, db,
     ws::{
@@ -16,12 +16,15 @@ use crate::{
     },
 };
 
+/// The archive a `borg create` command line writes, unless its name is too
+/// long to keep (see [`agent_text::bounded_archive_name`]).
 fn extract_archive_name(borg_command: &str) -> Option<String> {
     borg_command
         .split_whitespace()
         .find(|s| s.starts_with("::"))
         .map(|s| s.trim_start_matches("::").to_owned())
         .filter(|s| !s.is_empty())
+        .and_then(agent_text::bounded_archive_name)
 }
 
 pub(super) struct BackupStartedArgs<'a> {
@@ -56,6 +59,7 @@ pub(super) async fn handle_backup_started(args: BackupStartedArgs<'_>) {
     if !validate_agent_repo(&state.pool, agent_id, repo_id.0, hostname, "BackupStarted").await {
         return;
     }
+    let borg_command = agent_text::bounded_borg_command(borg_command);
     let schedule_id = resolve_agent_schedule(
         &state.pool,
         agent_id,
@@ -89,6 +93,7 @@ pub(super) async fn handle_backup_started(args: BackupStartedArgs<'_>) {
         agent_id,
         repo_id.0,
         run_id.as_deref(),
+        started_at,
         hostname,
     )
     .await

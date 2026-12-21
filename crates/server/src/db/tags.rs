@@ -24,8 +24,14 @@ pub struct ArchiveTag {
     pub created_at: Timestamp,
 }
 
-/// Tags an archive, creating the archive's placeholder row first if it does
-/// not already exist (e.g. before the archive has been indexed).
+/// Tags archive `archive_name` of `repo_id`, or returns `None` when the server
+/// knows no such archive in that repository.
+///
+/// An archive is known once it has a row in `archives` (it was indexed, or
+/// its borg id was recorded) or a backup report names it (it was created by a
+/// backup or imported by a sync), which is also what the archive list shows.
+/// A reported archive that has not been indexed yet gets its `archives` row
+/// here; a name the server knows nothing about never does.
 ///
 /// # Errors
 ///
@@ -36,10 +42,11 @@ pub async fn add_tag(
     archive_name: &str,
     tag: &str,
     created_by: Option<i64>,
-) -> Result<ArchiveTag, sqlx::Error> {
-    // Ensure the archive row exists (created on first index or tag operation).
+) -> Result<Option<ArchiveTag>, sqlx::Error> {
     sqlx::query!(
-        "INSERT INTO archives (repo_id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        "INSERT INTO archives (repo_id, name) SELECT $1, $2 WHERE EXISTS (SELECT 1 FROM \
+         backup_reports WHERE repo_id = $1 AND archive_name = $2) ON CONFLICT (repo_id, name) DO \
+         NOTHING",
         repo_id,
         archive_name,
     )
@@ -60,7 +67,7 @@ pub async fn add_tag(
         tag,
         created_by,
     )
-    .fetch_one(pool)
+    .fetch_optional(pool)
     .await
 }
 

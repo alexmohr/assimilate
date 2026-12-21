@@ -49,7 +49,7 @@ Admins can create custom roles with any combination of these capabilities:
 | Create Schedule | Create backup schedules, on repositories where the user also holds `can_modify_schedules` |
 | Delete Schedule | Delete any schedule |
 | Delete Own Schedule | Delete only schedules the user created |
-| Manage Tags | Create and assign tags |
+| Manage Tags | List, add and remove [archive tags](archives.md#archive-tags), only in repositories the user may also view (`can_view`); in any other repository the archive tag endpoints answer `404 Not Found`, as for one that does not exist. Tags are labels that change nothing about an archive, so no other repository permission is needed |
 | View All Repos | See every repository, schedule, agent, report and statistic regardless of per-repo permissions |
 | Manage Tunnels | Configure SSH reverse tunnels |
 | Upgrade Agent | Deploy, upgrade and redeploy the agent binary on remote hosts via SSH. Includes **View All Agents**, since deploying to a host needs seeing it, but not a hidden agent, which stays the admin's alone. Only to the SSH host, port and user already recorded for the agent, keeping the server URL the host's agent service already uses, since a deploy uploads the agent's new token to that host and the agent hands it to that server; an agent's first deploy needs an admin. See [Who may deploy where](agents.md#who-may-deploy-where). The token itself is never shown. Every deploy is [audited](audit-log.md#agents) |

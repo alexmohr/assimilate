@@ -20393,6 +20393,11 @@ async fn test_archive_tags_are_limited_to_repositories_the_caller_may_read() {
     let hidden = insert_test_repo(&pool, "tagger-hidden-repo").await;
     let missing = hidden + 1000;
     grant_repo_view(&pool, "archive-tagger-user", readable).await;
+    // Only an archive the server knows can be tagged.
+    let agent_id = insert_test_agent(&pool, "archive-tagger-host").await;
+    for repo_id in [readable, hidden] {
+        insert_archive_report(&pool, agent_id, repo_id, "nightly").await;
+    }
 
     for repo_id in [readable, hidden] {
         let resp = oneshot(

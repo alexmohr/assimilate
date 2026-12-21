@@ -334,6 +334,8 @@ Tags are short labels you can attach to archives to mark significant snapshots (
 
 Using them needs the **Manage Tags** permission and read access to the archive's repository. A repository you may not read answers `404 Not Found`, as if it did not exist.
 
+Only an archive the server already knows can be tagged: one that a backup report names, the same archives the archive list shows, including one not yet indexed for browsing. Any other archive name answers `404 Not Found`; an archive created outside Assimilate appears once the repository is synced (**Sync now**). An archive name longer than 255 characters answers `400 Bad Request`.
+
 Deleting an archive deletes its tags too.
 
 ## Pruning Archives

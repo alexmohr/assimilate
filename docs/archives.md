@@ -344,6 +344,49 @@ Retention settings are per-schedule. See [Scheduling](scheduling.md) for how to 
 
 Manual pruning through the UI is not available. To prune outside of the normal schedule, run `borg prune` directly on the repository host or start a backup run (which includes pruning) with **Run now** on the [schedule](scheduling.md#manual-trigger).
 
+### Cleaning up archives with old names
+
+Archives named `{hostname}-{YYYY-MM-DDTHH:MM:SS}`, without a schedule id, are [pruned apart from the newer ones](scheduling.md#retention-policy). borg counts the archives it keeps, so the last of them stay forever once no more are written. `scripts/prune_legacy_archives.py` in the Assimilate source tree applies each schedule's retention to its old and new archives together, and deletes the old ones that retention does not keep.
+
+**Prerequisites:** Python 3.10 or later on any machine that reaches the server, and an [API token](profile.md#api-tokens) with `view` and `delete` on the repositories and the **Manage Tags** role permission.
+
+1. Run **Sync** on each repository, so the archive list matches what borg holds.
+2. List what the script would delete. Without `--apply` it changes nothing:
+
+    ```bash
+    read -rs ASSIMILATE_TOKEN && export ASSIMILATE_TOKEN
+    python3 scripts/prune_legacy_archives.py https://backup.example.com
+    ```
+
+3. Delete the archives of one repository. The script lists them again and asks you to type their number:
+
+    ```bash
+    python3 scripts/prune_legacy_archives.py https://backup.example.com --repo offsite --apply
+    ```
+
+Each old archive is listed as one of:
+
+| Outcome | Meaning |
+|---------|---------|
+| `delete` | The schedule's retention, counted over its old and new archives, does not keep it |
+| `keep` | The retention still needs it, for example as a monthly archive from before the new names. Run the script again later to remove it once newer archives take its place |
+| `held` | It is tagged, or no retention applies: its schedule is unknown, disabled, without retention, or no longer writes to the repository |
+
+The schedule is the one the server recorded for the run. For an archive without a record, the script assumes a schedule only if a single one ever backed the host up into that repository.
+
+| Option | Effect |
+|--------|--------|
+| `--repo NAME` | Only this repository. Repeat it for several |
+| `--all-repos` | With `--apply`, delete in every repository |
+| `--held-older-than DAYS` | Also delete `held` archives without a retention once they are older than this. A host's newest archive in a repository always stays |
+| `--ignore-tags` | Do not hold tagged archives. The token then needs no **Manage Tags** |
+| `--yes` | Do not ask before deleting |
+
+The script never deletes an archive with a schedule id in its name, or one whose name the host's agent did not give it. It deletes one archive at a time through the server, which compacts the repository after each, and stops at the first failure. In an [append-only](append-only.md) repository the deletions are queued for the next maintenance run.
+
+!!! warning
+    Deleted archives cannot be recovered. Check the list from step 2 before you use `--apply`.
+
 ## Archive Integrity
 
 Borg uses content-addressed, deduplicated chunk storage. Every chunk is identified by a cryptographic hash (BLAKE2b or SHA-256 depending on the encryption mode). This means:

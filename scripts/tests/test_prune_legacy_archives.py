@@ -14,7 +14,7 @@ import sys
 import threading
 import unittest
 import urllib.parse
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -31,7 +31,7 @@ pla = importlib.util.module_from_spec(_SPEC)
 sys.modules[_SPEC.name] = pla
 _SPEC.loader.exec_module(pla)
 
-NOW = datetime(2026, 12, 21, 12, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 21, 12, tzinfo=UTC)
 
 
 def schedule(schedule_id: int = 1, hosts: tuple[str, ...] = ("web",), **changes: Any) -> dict:

@@ -33,7 +33,7 @@ import urllib.request
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%S"
@@ -148,7 +148,7 @@ def parse_archive(entry: dict[str, Any]) -> Archive | None:
     if match is None:
         return None
     try:
-        written = datetime.strptime(match["time"], TIMESTAMP_FORMAT).replace(tzinfo=timezone.utc)
+        written = datetime.strptime(match["time"], TIMESTAMP_FORMAT).replace(tzinfo=UTC)
     except ValueError:
         return None
     return Archive(
@@ -298,7 +298,7 @@ def hold_tagged(api: Api, repo_id: int, plan: Plan) -> None:
 def load_plan(api: Api, repo_id: int, held_older_than: int | None) -> Plan:
     schedules = {s["id"]: s for s in api.request("GET", "repos", repo_id, "schedules")}
     entries = api.request("GET", "repos", repo_id, "archives")
-    return make_plan(entries, schedules, datetime.now(timezone.utc), held_older_than)
+    return make_plan(entries, schedules, datetime.now(UTC), held_older_than)
 
 
 def print_plan(repo_name: str, plan: Plan) -> None:

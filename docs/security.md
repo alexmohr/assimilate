@@ -209,7 +209,7 @@ Machines follow the same rule. A user who is not an admin reads a machine's **Po
 
 ## Session Idle Timeout
 
-An idle timeout can be configured as **Idle session** under **Timeouts** in **System → Settings**. Sessions that have no API activity for longer than the configured duration are automatically revoked on the next request.
+An idle timeout can be configured as **Idle session** under **Time out after** in **System → Settings**. Sessions that have no API activity for longer than the configured duration are automatically revoked on the next request.
 
 - **Default:** 480 minutes (8 hours).
 - When idle timeout is exceeded, the session is deleted from the database and the user receives a `401 Unauthorized` response with the message "session expired due to inactivity".

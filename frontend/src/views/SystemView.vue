@@ -21,9 +21,11 @@ import { useTimezone } from '../composables/useTimezone'
 import { useTimeout } from '../composables/useTimeout'
 import { extractError } from '../utils/error'
 import { badgeClass } from '../utils/badge'
+import type { TimeUnit } from '../utils/duration'
 import AgentChannelKey from '../components/AgentChannelKey.vue'
 import BaseSpinner from '../components/BaseSpinner.vue'
 import BorgbaseAccountPanel from '../components/BorgbaseAccountPanel.vue'
+import DurationSetting from '../components/DurationSetting.vue'
 import MetricsSettingsPanel from '../components/MetricsSettingsPanel.vue'
 import SettingsRail, { type SettingsSections } from '../components/SettingsRail.vue'
 import SshHostKeyScanPanel from '../components/SshHostKeyScanPanel.vue'
@@ -76,61 +78,172 @@ const settingsForm = reactive({
   public_url: '',
 })
 
-type RetentionKey =
-  | 'report_retention_days'
-  | 'failed_report_retention_days'
-  | 'system_event_retention_days'
-  | 'notification_delivery_retention_days'
-  | 'run_event_retention_days'
-  | 'archive_index_retention_days'
+/** The form as the server last reported it, to tell what is not saved yet. */
+const savedSettings = ref({ ...settingsForm })
 
-/**
- * The server's limit on every retention row, `RetentionDays::MAX_DAYS` in
- * `crates/server/src/settings.rs`: a hundred years.
- */
-const RETENTION_MAX_DAYS = 36500
+type SettingKey = keyof typeof settingsForm
 
-/**
- * The rows of the Keep for table, each a retention setting in days. The old
- * catch-all `retention_days` is not among them: the server falls back to it
- * only for a setting that was never saved, and saving this form saves every
- * one of them, so it would be a box that changes nothing. The form still
- * sends the value it loaded, which the server requires.
- */
-const RETENTION_ROWS: readonly {
-  key: RetentionKey
+const changedSettings = computed(
+  () =>
+    (Object.keys(settingsForm) as SettingKey[]).filter(
+      (key) => !Object.is(settingsForm[key], savedSettings.value[key]),
+    ).length,
+)
+
+/** `DurationSetting` hands back NaN while what is typed cannot be saved. */
+const settingsInvalid = computed(() =>
+  DURATION_GROUPS.some((group) => group.rows.some((row) => Number.isNaN(settingsForm[row.key]))),
+)
+
+const settingsStatus = computed(() => {
+  const count = changedSettings.value
+  if (count === 0) return ''
+  return count === 1 ? '1 unsaved change' : `${count} unsaved changes`
+})
+
+function discardSettings(): void {
+  Object.assign(settingsForm, savedSettings.value)
+  settingsError.value = ''
+}
+
+type DurationKey = Exclude<SettingKey, 'timezone' | 'public_url' | 'retention_days'>
+
+interface DurationRow {
+  key: DurationKey
+  /** The number input's id. */
+  id: string
   label: string
-  hint: string
-}[] = [
+  help: string
+  /** The unit the API counts the setting in. */
+  baseUnit: TimeUnit
+  units: readonly [TimeUnit, ...TimeUnit[]]
+  /** Limits in `baseUnit`, as `crates/server/src/settings.rs` has them. */
+  min: number
+  max?: number
+  /**
+   * What the server uses until the setting is saved, in `baseUnit`. Left out
+   * where that is the old catch-all `retention_days`, which every database
+   * starts out with.
+   */
+  defaultValue?: number
+  allowForever?: boolean
+}
+
+/** What every retention row shares: whole days, 0 for forever, a hundred years at most. */
+const RETENTION = {
+  baseUnit: 'days',
+  units: ['days', 'weeks', 'years'],
+  min: 1,
+  max: 36500,
+  allowForever: true,
+} as const
+
+/**
+ * The settings that are a length of time, by group. The old catch-all
+ * `retention_days` is not among them: the server falls back to it only for a
+ * setting that was never saved, and saving this form saves every one of them,
+ * so it would be a box that changes nothing. The form still sends the value it
+ * loaded, which the server requires.
+ */
+const DURATION_GROUPS: readonly { id: string; title: string; rows: readonly DurationRow[] }[] = [
   {
-    key: 'report_retention_days',
-    label: 'Reports',
-    hint: 'Successful and archived reports.',
+    id: 'settings-retention-label',
+    title: 'Keep history for',
+    rows: [
+      {
+        ...RETENTION,
+        key: 'report_retention_days',
+        id: 'settings-report_retention_days',
+        label: 'Reports',
+        help: 'Successful and archived reports.',
+        defaultValue: 0,
+      },
+      {
+        ...RETENTION,
+        key: 'failed_report_retention_days',
+        id: 'settings-failed_report_retention_days',
+        label: 'Failed reports',
+        help: 'Failed reports, and reports without an archive.',
+      },
+      {
+        ...RETENTION,
+        key: 'system_event_retention_days',
+        id: 'settings-system_event_retention_days',
+        label: 'System events',
+        help: 'The system event log, and finished restores in the Activity Log.',
+      },
+      {
+        ...RETENTION,
+        key: 'notification_delivery_retention_days',
+        id: 'settings-notification_delivery_retention_days',
+        label: 'Notification deliveries',
+        help: 'The history of notification delivery attempts.',
+      },
+      {
+        ...RETENTION,
+        key: 'run_event_retention_days',
+        id: 'settings-run_event_retention_days',
+        label: 'Run timelines',
+        help: "A run's power-management event timeline.",
+      },
+      {
+        ...RETENTION,
+        key: 'archive_index_retention_days',
+        id: 'settings-archive_index_retention_days',
+        label: 'Archive browse indexes',
+        help: "An archive's browse index, counted from when it was last browsed or indexed. The next browse rebuilds it.",
+        defaultValue: 0,
+      },
+    ],
   },
   {
-    key: 'failed_report_retention_days',
-    label: 'Failed reports',
-    hint: 'Failed reports, and reports without an archive.',
-  },
-  {
-    key: 'system_event_retention_days',
-    label: 'System events',
-    hint: 'System events.',
-  },
-  {
-    key: 'notification_delivery_retention_days',
-    label: 'Notification deliveries',
-    hint: 'The history of notification delivery attempts.',
-  },
-  {
-    key: 'run_event_retention_days',
-    label: 'Run timelines',
-    hint: "A run's power-management event timeline.",
-  },
-  {
-    key: 'archive_index_retention_days',
-    label: 'Archive browse indexes',
-    hint: "An archive's browse index, counted from when it was last browsed or indexed. The next browse rebuilds it.",
+    id: 'settings-timeouts-label',
+    title: 'Time out after',
+    rows: [
+      {
+        key: 'borg_query_timeout_secs',
+        id: 'settings-borg-timeout',
+        label: 'Borg queries',
+        help: 'The longest a single borg list or borg info may take. Applies to the next query, no restart needed.',
+        baseUnit: 'seconds',
+        units: ['seconds', 'minutes', 'hours', 'days'],
+        min: 1,
+        max: 604800,
+        defaultValue: 300,
+      },
+      {
+        key: 'backup_stall_timeout_secs',
+        id: 'settings-stall-timeout',
+        label: 'Stalled backup',
+        help: 'An agent stops a borg create that makes no progress for this long, fails the run naming the file it was stuck on, and frees the repository. Sent to every connected agent when saved.',
+        baseUnit: 'seconds',
+        units: ['seconds', 'minutes', 'hours', 'days'],
+        min: 900,
+        max: 604800,
+        defaultValue: 3600,
+      },
+      {
+        key: 'started_run_limit_hours',
+        id: 'settings-run-limit',
+        label: 'Longest backup',
+        help: 'The server stops a backup still running after this long and marks it failed, with an alert. Raise it if a first backup of a large host takes longer.',
+        baseUnit: 'hours',
+        units: ['hours', 'days'],
+        min: 1,
+        max: 720,
+        defaultValue: 48,
+      },
+      {
+        key: 'session_idle_timeout_minutes',
+        id: 'settings-idle-timeout',
+        label: 'Idle session',
+        help: 'How long a session may be inactive before it expires. Does not apply to Remember me sessions.',
+        baseUnit: 'minutes',
+        units: ['minutes', 'hours', 'days'],
+        min: 1,
+        defaultValue: 480,
+      },
+    ],
   },
 ]
 
@@ -277,6 +390,7 @@ function fillSettingsForm(res: SettingsResponse): void {
   settingsForm.started_run_limit_hours = Number(res.started_run_limit_hours)
   settingsForm.session_idle_timeout_minutes = res.session_idle_timeout_minutes ?? 480
   settingsForm.public_url = res.public_url ?? ''
+  savedSettings.value = { ...settingsForm }
   secureCookies.value = res.secure_cookies
 }
 
@@ -532,7 +646,7 @@ const section = ref<SystemSection>('version')
           </div>
 
           <form
-            class="form-stack"
+            class="form-stack settings-form"
             @submit.prevent="saveSettings"
           >
             <div class="field">
@@ -574,171 +688,54 @@ const section = ref<SystemSection>('version')
               >
             </div>
 
-            <!-- How long each kind of history is kept: one table, a name and
-                 a short box per row, and the note said once under it. -->
-            <div class="field">
-              <span
-                id="settings-retention-label"
-                class="field-label"
-                >Keep for</span
+            <div
+              v-for="group in DURATION_GROUPS"
+              :key="group.id"
+              role="group"
+              :aria-labelledby="group.id"
+            >
+              <h3
+                :id="group.id"
+                class="settings-group-title"
               >
-              <div class="table-wrap">
-                <table
-                  class="retention-table"
-                  aria-labelledby="settings-retention-label"
-                >
-                  <tbody>
-                    <tr
-                      v-for="row in RETENTION_ROWS"
-                      :key="row.key"
-                    >
-                      <td>
-                        <label
-                          :for="`settings-${row.key}`"
-                          :title="row.hint"
-                          >{{ row.label }}</label
-                        >
-                      </td>
-                      <td class="retention-value">
-                        <input
-                          :id="`settings-${row.key}`"
-                          v-model.number="settingsForm[row.key]"
-                          type="number"
-                          min="0"
-                          :max="RETENTION_MAX_DAYS"
-                          step="1"
-                          class="input retention-input"
-                        />
-                        <span class="retention-unit">days</span>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
+                {{ group.title }}
+              </h3>
+              <div class="pane-rows">
+                <DurationSetting
+                  v-for="{ key, ...row } in group.rows"
+                  :key="key"
+                  v-model="settingsForm[key]"
+                  v-bind="row"
+                  :default-value="row.defaultValue ?? settingsForm.retention_days"
+                />
               </div>
-              <span class="field-hint"
-                >0 keeps it forever. At most {{ RETENTION_MAX_DAYS }} days (100 years).</span
-              >
-            </div>
-
-            <!-- The timeouts, laid out like Keep for above them. -->
-            <div class="field">
-              <span
-                id="settings-timeouts-label"
-                class="field-label"
-                >Timeouts</span
-              >
-              <div class="table-wrap">
-                <table
-                  class="retention-table"
-                  aria-labelledby="settings-timeouts-label"
-                >
-                  <tbody>
-                    <tr>
-                      <td>
-                        <label
-                          for="settings-borg-timeout"
-                          title="The longest a single borg list or borg info may take, from 1 to 604800 seconds (a week). Applies to the next query, no restart needed."
-                          >Borg queries</label
-                        >
-                      </td>
-                      <td class="retention-value">
-                        <input
-                          id="settings-borg-timeout"
-                          v-model.number="settingsForm.borg_query_timeout_secs"
-                          type="number"
-                          min="1"
-                          max="604800"
-                          step="1"
-                          class="input retention-input"
-                        />
-                        <span class="retention-unit">seconds</span>
-                      </td>
-                    </tr>
-                    <tr>
-                      <td>
-                        <label
-                          for="settings-stall-timeout"
-                          title="An agent stops a borg create that makes no progress for this long, fails the run naming the file it was stuck on, and frees the repository. From 900 to 604800 seconds (a week). Sent to every connected agent when saved."
-                          >Stalled backup</label
-                        >
-                      </td>
-                      <td class="retention-value">
-                        <input
-                          id="settings-stall-timeout"
-                          v-model.number="settingsForm.backup_stall_timeout_secs"
-                          type="number"
-                          min="900"
-                          max="604800"
-                          step="1"
-                          class="input retention-input"
-                        />
-                        <span class="retention-unit">seconds</span>
-                      </td>
-                    </tr>
-                    <tr>
-                      <td>
-                        <label
-                          for="settings-run-limit"
-                          title="The server stops a backup still running after this long and marks it failed, with an alert. From 1 to 720 hours (30 days). Raise it if a first backup of a large host takes longer."
-                          >Longest backup</label
-                        >
-                      </td>
-                      <td class="retention-value">
-                        <input
-                          id="settings-run-limit"
-                          v-model.number="settingsForm.started_run_limit_hours"
-                          type="number"
-                          min="1"
-                          max="720"
-                          step="1"
-                          class="input retention-input"
-                        />
-                        <span class="retention-unit">hours</span>
-                      </td>
-                    </tr>
-                    <tr>
-                      <td>
-                        <label
-                          for="settings-idle-timeout"
-                          title="Minutes of inactivity before a session expires. Does not apply to Remember me sessions."
-                          >Idle session</label
-                        >
-                      </td>
-                      <td class="retention-value">
-                        <input
-                          id="settings-idle-timeout"
-                          v-model.number="settingsForm.session_idle_timeout_minutes"
-                          type="number"
-                          min="1"
-                          step="1"
-                          class="input retention-input"
-                        />
-                        <span class="retention-unit">minutes</span>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-              <span class="field-hint"
-                >Defaults: 300 seconds, 3600 seconds, 48 hours, 480 minutes. A "Remember me" sign-in
-                does not time out.</span
-              >
             </div>
 
             <div class="info-actions">
-              <button
-                class="btn btn-primary"
-                type="submit"
-                :disabled="settingsSaving"
-              >
-                {{ settingsSaving ? 'Saving...' : 'Save' }}
-              </button>
               <span
                 v-if="settingsSaved"
                 class="save-success"
               >
                 Settings saved
               </span>
+              <template v-else-if="changedSettings > 0">
+                <span class="field-hint">{{ settingsStatus }}</span>
+                <button
+                  class="btn btn-ghost"
+                  type="button"
+                  :disabled="settingsSaving"
+                  @click="discardSettings"
+                >
+                  Discard
+                </button>
+              </template>
+              <button
+                class="btn btn-primary"
+                type="submit"
+                :disabled="settingsSaving || settingsInvalid || changedSettings === 0"
+              >
+                {{ settingsSaving ? 'Saving...' : 'Save' }}
+              </button>
             </div>
           </form>
         </template>
@@ -1144,45 +1141,15 @@ const section = ref<SystemSection>('version')
     margin-bottom: var(--space-2);
   }
 }
-/* The Keep for table: a name per row, its value in a short box at the
-   right, rows split by hairlines like every other list in a card. */
-.retention-table {
-  width: 100%;
-  border-collapse: collapse;
+/* Every row ends at one edge, near enough to its label to read across. */
+.settings-form {
+  max-width: 40rem;
 }
 
-.retention-table td {
-  padding: var(--space-3) 0;
-  border-top: 1px solid var(--border-subtle);
-  font-size: var(--fs-sm);
-  vertical-align: middle;
-}
-
-.retention-table tr:first-child td {
-  border-top: none;
-}
-
-.retention-table label {
-  cursor: help;
-}
-
-.retention-value {
-  text-align: right;
-  white-space: nowrap;
-}
-
-.retention-input {
-  width: 5.5rem;
-  padding-block: var(--space-2);
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-
-.retention-unit {
-  display: inline-block;
-  min-width: 3.75rem;
-  margin-left: var(--space-3);
-  color: var(--text-muted);
-  font-size: var(--fs-xs);
+.settings-group-title {
+  margin: 0 0 var(--space-4);
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--text-primary);
 }
 </style>

@@ -6,12 +6,43 @@ import { expect, loginAsAdmin, mockSystemVersion, openSettingsSection, test } fr
 
 /**
  * Opens the System page's Settings section card (the page opens on Version),
- * where the form with the time zone, public URL, Keep for and Timeouts
- * tables lives.
+ * where the form with the time zone, the public URL and the duration settings
+ * lives.
  */
 async function openSystemSettings(page: Page): Promise<Locator> {
   await page.goto('/system')
   return openSettingsSection(page, 'Settings')
+}
+
+/** Sets a duration setting: the unit first, which shows the number if it was Forever. */
+async function setDuration(
+  settings: Locator,
+  label: string,
+  amount: string,
+  unit: string,
+): Promise<void> {
+  const row = settings
+    .locator('.pane-row')
+    .filter({ has: settings.page().getByText(label, { exact: true }) })
+  await row.getByRole('combobox').selectOption(unit)
+  await row.getByRole('spinbutton').fill(amount)
+}
+
+async function saveSettings(page: Page, settings: Locator): Promise<void> {
+  const saved = page.waitForResponse(
+    (resp) => resp.url().endsWith('/api/system/settings') && resp.request().method() === 'PUT',
+  )
+  await settings.getByRole('button', { name: 'Save', exact: true }).click()
+  expect((await saved).ok()).toBe(true)
+}
+
+/** Puts back a stored setting through the API, whatever unit the page shows it in. */
+async function restoreSettings(page: Page, original: Record<string, unknown>): Promise<void> {
+  expect((await page.request.put('/api/system/settings', { data: original })).ok()).toBe(true)
+}
+
+async function storedSettings(page: Page): Promise<Record<string, unknown>> {
+  return (await (await page.request.get('/api/system/settings')).json()) as Record<string, unknown>
 }
 
 async function interceptSystemApis(page: Page): Promise<void> {
@@ -38,6 +69,11 @@ async function interceptSystemApis(page: Page): Promise<void> {
             failed_report_retention_days: 365,
             system_event_retention_days: 90,
             notification_delivery_retention_days: 30,
+            run_event_retention_days: 90,
+            archive_index_retention_days: 0,
+            backup_stall_timeout_secs: 3600,
+            started_run_limit_hours: 48,
+            session_idle_timeout_minutes: 480,
             borg_query_timeout_secs: 300,
           }),
         })
@@ -48,28 +84,32 @@ async function interceptSystemApis(page: Page): Promise<void> {
   await mockSystemVersion(page)
 }
 
-test('system settings page renders the borg timeout in the Timeouts table', async ({ page }) => {
+test('system settings page renders each timeout in its natural unit', async ({ page }) => {
   await loginAsAdmin(page)
   await interceptSystemApis(page)
   const settings = await openSystemSettings(page)
-  const timeouts = settings.getByRole('table', { name: 'Timeouts' })
+  const timeouts = settings.getByRole('group', { name: 'Time out after' })
   await expect(timeouts).toBeVisible({ timeout: 10_000 })
-  await expect(timeouts.getByLabel('Borg queries')).toHaveValue('300')
-  await expect(timeouts.getByLabel('Idle session')).toBeVisible()
+  await expect(timeouts.getByLabel('Borg queries', { exact: true })).toHaveValue('5')
+  await expect(timeouts.getByLabel('Borg queries unit')).toHaveValue('minutes')
+  await expect(timeouts.getByLabel('Idle session', { exact: true })).toHaveValue('8')
 })
 
-test('system settings page renders report retention in the Keep for table', async ({ page }) => {
+test('system settings page renders report retention under Keep history for', async ({ page }) => {
   await loginAsAdmin(page)
   await interceptSystemApis(page)
   const settings = await openSystemSettings(page)
-  const keepFor = settings.getByRole('table', { name: 'Keep for' })
+  const keepFor = settings.getByRole('group', { name: 'Keep history for' })
   await expect(keepFor).toBeVisible({ timeout: 10_000 })
-  await expect(keepFor.getByLabel('Reports', { exact: true })).toHaveValue('365')
-  await expect(keepFor.getByLabel('Failed reports', { exact: true })).toHaveValue('365')
+  await expect(keepFor.getByLabel('Reports', { exact: true })).toHaveValue('1')
+  await expect(keepFor.getByLabel('Reports unit', { exact: true })).toHaveValue('years')
+  await expect(keepFor.getByLabel('Failed reports', { exact: true })).toHaveValue('1')
   await expect(keepFor.getByLabel('System events', { exact: true })).toHaveValue('90')
   await expect(keepFor.getByLabel('Notification deliveries', { exact: true })).toHaveValue('30')
-  // The legacy catch-all retention_days has no box of its own any more.
-  await expect(keepFor.getByRole('spinbutton')).toHaveCount(6)
+  // Kept forever: the unit alone, under the setting's own name.
+  await expect(keepFor.getByLabel('Archive browse indexes', { exact: true })).toHaveValue('forever')
+  // The legacy catch-all retention_days has no row of its own any more.
+  await expect(keepFor.getByRole('combobox')).toHaveCount(6)
 })
 
 test('admin can update borg timeout and save settings', async ({ page }) => {
@@ -92,6 +132,11 @@ test('admin can update borg timeout and save settings', async ({ page }) => {
             failed_report_retention_days: 365,
             system_event_retention_days: 90,
             notification_delivery_retention_days: 30,
+            run_event_retention_days: 90,
+            archive_index_retention_days: 0,
+            backup_stall_timeout_secs: 3600,
+            started_run_limit_hours: 48,
+            session_idle_timeout_minutes: 480,
             borg_query_timeout_secs: 600,
           }),
         })
@@ -104,7 +149,7 @@ test('admin can update borg timeout and save settings', async ({ page }) => {
   const input = page.locator('#settings-borg-timeout')
   await expect(input).toBeVisible({ timeout: 10_000 })
 
-  await input.fill('600')
+  await setDuration(settings, 'Borg queries', '10', 'minutes')
   await settings.getByRole('button', { name: 'Save', exact: true }).click()
 
   await expect(async () => {
@@ -115,26 +160,27 @@ test('admin can update borg timeout and save settings', async ({ page }) => {
 
 test('admin can set how long archive browse indexes are kept', async ({ page }) => {
   await loginAsAdmin(page)
+  const original = await storedSettings(page)
   const settings = await openSystemSettings(page)
-  const input = settings.getByLabel('Archive browse indexes', { exact: true })
-  await expect(input).toBeVisible({ timeout: 10_000 })
-  const original = await input.inputValue()
+  await expect(settings.getByLabel('Borg queries', { exact: true })).toBeVisible({
+    timeout: 10_000,
+  })
 
-  const save = async (days: string): Promise<void> => {
-    await input.fill(days)
-    const saved = page.waitForResponse(
-      (resp) => resp.url().endsWith('/api/system/settings') && resp.request().method() === 'PUT',
-    )
-    await settings.getByRole('button', { name: 'Save', exact: true }).click()
-    expect((await saved).ok()).toBe(true)
+  try {
+    await setDuration(settings, 'Archive browse indexes', '3', 'weeks')
+    await saveSettings(page, settings)
+    await page.reload()
+    await openSettingsSection(page, 'Settings')
+    const amount = settings.getByLabel('Archive browse indexes', { exact: true })
+    await expect(amount).toHaveValue('3', { timeout: 10_000 })
+    expect((await storedSettings(page)).archive_index_retention_days).toBe(21)
+
+    await settings.getByLabel('Archive browse indexes unit').selectOption('forever')
+    await saveSettings(page, settings)
+    expect((await storedSettings(page)).archive_index_retention_days).toBe(0)
+  } finally {
+    await restoreSettings(page, original)
   }
-
-  await save('30')
-  await page.reload()
-  await openSettingsSection(page, 'Settings')
-  await expect(input).toHaveValue('30', { timeout: 10_000 })
-
-  await save(original)
 })
 
 test('admin can set the public URL used in notification links', async ({ page }) => {
@@ -164,67 +210,67 @@ test('admin can set the public URL used in notification links', async ({ page })
 
 test('admin changes the borg timeout and it persists without a restart', async ({ page }) => {
   await loginAsAdmin(page)
+  const original = await storedSettings(page)
   const settings = await openSystemSettings(page)
   const input = page.locator('#settings-borg-timeout')
   await expect(input).toBeVisible({ timeout: 10_000 })
-  const original = await input.inputValue()
 
-  const save = async (secs: string): Promise<void> => {
-    await input.fill(secs)
-    const saved = page.waitForResponse(
-      (resp) => resp.url().endsWith('/api/system/settings') && resp.request().method() === 'PUT',
-    )
-    await settings.getByRole('button', { name: 'Save', exact: true }).click()
-    expect((await saved).ok()).toBe(true)
+  try {
+    await setDuration(settings, 'Borg queries', '15', 'minutes')
+    await saveSettings(page, settings)
+    await page.reload()
+    await openSettingsSection(page, 'Settings')
+    await expect(input).toHaveValue('15', { timeout: 10_000 })
+    expect((await storedSettings(page)).borg_query_timeout_secs).toBe(900)
+  } finally {
+    await restoreSettings(page, original)
   }
-
-  await save('900')
-  await page.reload()
-  await openSettingsSection(page, 'Settings')
-  await expect(input).toHaveValue('900', { timeout: 10_000 })
-  const stored = await page.request.get('/api/system/settings')
-  expect(
-    ((await stored.json()) as { borg_query_timeout_secs: number }).borg_query_timeout_secs,
-  ).toBe(900)
-
-  await save(original)
 })
 
 test('admin sets the stalled-backup and longest-backup limits and they persist', async ({
   page,
 }) => {
   await loginAsAdmin(page)
+  const original = await storedSettings(page)
   const settings = await openSystemSettings(page)
-  const timeouts = settings.getByRole('table', { name: 'Timeouts' })
+  const timeouts = settings.getByRole('group', { name: 'Time out after' })
   const stall = timeouts.getByLabel('Stalled backup', { exact: true })
   const limit = timeouts.getByLabel('Longest backup', { exact: true })
   await expect(stall).toBeVisible({ timeout: 10_000 })
-  const originalStall = await stall.inputValue()
-  const originalLimit = await limit.inputValue()
 
-  const save = async (secs: string, hours: string): Promise<void> => {
-    await stall.fill(secs)
-    await limit.fill(hours)
-    const saved = page.waitForResponse(
-      (resp) => resp.url().endsWith('/api/system/settings') && resp.request().method() === 'PUT',
-    )
-    await settings.getByRole('button', { name: 'Save', exact: true }).click()
-    expect((await saved).ok()).toBe(true)
+  try {
+    await setDuration(settings, 'Stalled backup', '30', 'minutes')
+    await setDuration(settings, 'Longest backup', '36', 'hours')
+    await saveSettings(page, settings)
+    await page.reload()
+    await openSettingsSection(page, 'Settings')
+    await expect(stall).toHaveValue('30', { timeout: 10_000 })
+    await expect(limit).toHaveValue('36')
+    const stored = await storedSettings(page)
+    expect(stored.backup_stall_timeout_secs).toBe(1800)
+    expect(stored.started_run_limit_hours).toBe(36)
+  } finally {
+    await restoreSettings(page, original)
   }
+})
 
-  await save('1800', '24')
-  await page.reload()
-  await openSettingsSection(page, 'Settings')
-  await expect(stall).toHaveValue('1800', { timeout: 10_000 })
-  await expect(limit).toHaveValue('24')
-  const stored = (await (await page.request.get('/api/system/settings')).json()) as {
-    backup_stall_timeout_secs: number
-    started_run_limit_hours: number
-  }
-  expect(stored.backup_stall_timeout_secs).toBe(1800)
-  expect(stored.started_run_limit_hours).toBe(24)
+test('a limit that is out of range cannot be saved and can be discarded', async ({ page }) => {
+  await loginAsAdmin(page)
+  await interceptSystemApis(page)
+  const settings = await openSystemSettings(page)
+  const save = settings.getByRole('button', { name: 'Save', exact: true })
+  const stall = settings.getByLabel('Stalled backup', { exact: true })
+  await expect(stall).toHaveValue('1', { timeout: 10_000 })
+  await expect(save).toBeDisabled()
 
-  await save(originalStall, originalLimit)
+  await setDuration(settings, 'Stalled backup', '5', 'minutes')
+  await expect(settings.getByRole('alert')).toHaveText('At least 15 minutes.')
+  await expect(save).toBeDisabled()
+
+  await settings.getByRole('button', { name: 'Discard' }).click()
+  await expect(stall).toHaveValue('1')
+  await expect(settings.getByLabel('Stalled backup unit')).toHaveValue('hours')
+  await expect(settings.getByRole('alert')).toHaveCount(0)
 })
 
 test('the deployment panel shows the secure cookies setting read-only', async ({ page }) => {

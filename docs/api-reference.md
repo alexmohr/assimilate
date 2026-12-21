@@ -244,8 +244,8 @@ An agent's host, a repository host and the dependencies on it share one [machine
 | `GET` | `/api/repos/{repo_id}/archives/{archive_name}/tree-search` | Search the archive's content index for entries anywhere in it: `q` (path contains, ignoring case), `kind` (`file` or `dir`), `min_size`/`max_size` in bytes, `modified_from`/`modified_to` (`YYYY-MM-DD`), `limit` (default 200, at most 1000); text or at least one filter is required, and the answer says whether more matched |
 | `POST` | `/api/repos/{repo_id}/archives/{archive_name}/tree-totals` | Count the files and bytes at or under each of up to 1000 `paths`, read from the archive's content index; empty `totals` until the index is `done` |
 | `POST` | `/api/repos/{repo_id}/archives/{archive_name}/restore` | Record a restore of selected paths to a target on the agent; returns `202 Accepted` with the restore, which runs in the background |
-| `GET` | `/api/repos/{repo_id}/archives/{archive_name}/search` | Search files within a single archive |
-| `GET` | `/api/repos/{repo_id}/search` | Search files across all archives in a repo |
+| `GET` | `/api/repos/{repo_id}/archives/{archive_name}/search` | Search files within a single archive by a borg `sh:` glob, `pattern` (no line breaks or other control characters); `path_prefix`, `limit` (default 100, at most 1000), `offset`. At most 10,000 matches are read, and `truncated` says when borg had more |
+| `GET` | `/api/repos/{repo_id}/search` | Search files across the newest `max_archives` archives of a repo (default 20, at most 100) by a borg `sh:` glob, `pattern`; each path once, from the newest archive holding it; `limit` (default 200, at most 1000), `offset`. `truncated` says when more paths match than the answer holds |
 | `GET` / `POST` | `/api/repos/{repo_id}/archives/{archive_name}/tags` | List or add archive tags (needs **Manage Tags** and read access to the repository) |
 | `DELETE` | `/api/repos/{repo_id}/archives/{archive_name}/tags/{tag}` | Remove an archive tag (needs **Manage Tags** and read access to the repository) |
 

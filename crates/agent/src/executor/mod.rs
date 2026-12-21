@@ -67,6 +67,9 @@ pub struct Executor {
     server_link: Option<crate::link::ServerLink>,
     /// The runs this process holds, which every `Hello` names.
     running_backups: crate::running::RunningBackups,
+    /// The operator's virtual machine requests, run one after another off
+    /// the command loop.
+    vm_queue: vms::VmQueue,
 }
 
 impl Executor {
@@ -83,6 +86,7 @@ impl Executor {
             limits: Arc::new(HostLimits::default()),
             server_link: None,
             running_backups: crate::running::RunningBackups::default(),
+            vm_queue: vms::VmQueue::default(),
         }
     }
 
@@ -187,7 +191,7 @@ impl Executor {
                     .await;
             }
             ExecutorCommand::ScanVms { request_id } => {
-                self.handle_scan_vms(request_id, outbound_tx).await;
+                self.handle_scan_vms(request_id, outbound_tx)
             }
             ExecutorCommand::ReadLiveFile(r) => self.handle_read_live_file(r, outbound_tx).await,
             ExecutorCommand::ScanDatabases(request) => {
@@ -196,12 +200,9 @@ impl Executor {
             ExecutorCommand::BuildVm {
                 request_id,
                 request,
-            } => {
-                self.handle_build_vm(request_id, &request, outbound_tx)
-                    .await;
-            }
+            } => self.handle_build_vm(request_id, &request, outbound_tx),
             ExecutorCommand::StageVm { request_id, domain } => {
-                self.handle_stage_vm(request_id, domain, outbound_tx).await;
+                self.handle_stage_vm(request_id, domain, outbound_tx);
             }
             ExecutorCommand::RunCheckNow { repo_id } => {
                 self.handle_maintenance(MaintenanceKind::Check, repo_id, outbound_tx)

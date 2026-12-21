@@ -571,6 +571,78 @@ async fn repo_operation_queue_serializes_tasks() {
     handle.await.unwrap();
 }
 
+/// A queued operation that ends while its borg is still stopping (a timeout
+/// dropping the borg call, an abort) keeps the repository's queue closed until
+/// that borg has exited: the next operation would otherwise take the
+/// repository lock the dying borg still holds, or have it broken under it.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_dropped_borg_keeps_the_repo_queue_closed_until_it_has_exited() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use tokio::io::AsyncBufReadExt as _;
+
+    let executor = Executor::new(
+        crate::endpoint::test_support::endpoint("ws://localhost"),
+        TaskRegistry::default(),
+    );
+    let repo = make_repo(vec![make_schedule(10, vec!["/var"])]);
+    let repo_key = repo_key_for(&repo);
+    // A borg that does not stop on SIGTERM, as one stuck on a stalled
+    // connection does not, so only the SIGKILL after the escalation delay
+    // stops it.
+    let dir = tempfile::tempdir().unwrap();
+    let borg = dir.path().join("borg");
+    tokio::fs::write(
+        &borg,
+        "#!/bin/sh\ntrap '' TERM\necho ready\nexec sleep 600\n",
+    )
+    .await
+    .unwrap();
+    tokio::fs::set_permissions(&borg, std::fs::Permissions::from_mode(0o755))
+        .await
+        .unwrap();
+
+    let (pid_tx, pid_rx) = tokio::sync::oneshot::channel();
+    let registry = TaskRegistry::default();
+    executor
+        .spawn_queued(repo.repo_id, repo_key.clone(), async move {
+            let cmd = shared::borg::command(&borg, &["create"], &[], None);
+            let mut child = shared::borg::spawn_guarded(
+                cmd,
+                &borg,
+                &[],
+                shared::borg::ParentEnv::Inherited,
+                &registry,
+            )
+            .unwrap();
+            let stdout = child.take_stdout().unwrap();
+            let mut line = String::new();
+            tokio::io::BufReader::new(stdout)
+                .read_line(&mut line)
+                .await
+                .unwrap();
+            pid_tx.send(child.id().unwrap()).unwrap();
+            // The operation ends here, dropping its borg as a timeout would.
+        })
+        .await;
+    let pid = nix::unistd::Pid::from_raw(i32::try_from(pid_rx.await.unwrap()).unwrap());
+
+    let (next_tx, next_rx) = tokio::sync::oneshot::channel();
+    executor
+        .spawn_queued(repo.repo_id, repo_key, async move {
+            next_tx
+                .send(nix::sys::signal::kill(pid, None).is_ok())
+                .unwrap();
+        })
+        .await;
+
+    assert!(
+        !next_rx.await.unwrap(),
+        "the next operation ran while the dropped borg was still there"
+    );
+}
+
 #[tokio::test]
 async fn a_request_without_a_config_is_reported_as_failed() {
     let executor = Executor::new(

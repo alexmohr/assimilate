@@ -348,7 +348,7 @@ Manual pruning through the UI is not available. To prune outside of the normal s
 
 Archives named `{hostname}-{YYYY-MM-DDTHH:MM:SS}`, without a schedule id, are [pruned apart from the newer ones](scheduling.md#retention-policy). borg counts the archives it keeps, so the last of them stay forever once no more are written. `scripts/prune_legacy_archives.py` in the Assimilate source tree applies each schedule's retention to its old and new archives together, and deletes the old ones that retention does not keep.
 
-**Prerequisites:** Python 3.10 or later on any machine that reaches the server, and an [API token](profile.md#api-tokens) with `view` and `delete` on the repositories and the **Manage Tags** role permission.
+**Prerequisites:** Python 3.11 or later on any machine that reaches the server, and an [API token](profile.md#api-tokens) with `view` and `delete` on the repositories and the **Manage Tags** role permission.
 
 1. Run **Sync** on each repository, so the archive list matches what borg holds.
 2. List what the script would delete. Without `--apply` it changes nothing:

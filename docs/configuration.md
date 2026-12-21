@@ -218,7 +218,7 @@ Each schedule is associated with a repository and controls when and how backups 
 |-------|-------------|
 | `schedule_type` | Operation type: `backup`, `check`, or `verify`. |
 | `cron_expression` | Standard 5-field cron expression defining when the schedule fires (e.g. `0 2 * * *`). |
-| `enabled` | Whether the schedule is active. |
+| `enabled` | Whether the schedule is active. An update that leaves it out keeps the current state (see [Updating a Schedule](api-reference.md#updating-a-schedule)). |
 | `keep_daily` | Number of daily archives to retain during pruning. |
 | `keep_weekly` | Number of weekly archives to retain during pruning. |
 | `keep_monthly` | Number of monthly archives to retain during pruning. |

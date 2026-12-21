@@ -42,7 +42,7 @@ use super::{
 use crate::{
     backup::BackupTarget,
     borg::{Borg, StreamingBorg},
-    database::{RuntimeClients, SourceCandidate, find_all, read_tail, restore_dump},
+    database::{RestoreError, RuntimeClients, SourceCandidate, find_all, read_tail, restore_dump},
 };
 
 /// What a queued database restore runs with.
@@ -213,6 +213,11 @@ pub(super) async fn run_database_restore_task(
             "borg extract failed (exit {code}): {}",
             borg_stderr.trim()
         )),
+        // An empty dump is most often one borg never matched; its warning
+        // says so in its own words.
+        (_, Err(e @ RestoreError::EmptyDump { .. })) if !borg_stderr.trim().is_empty() => {
+            Some(format!("{e} (borg: {})", borg_stderr.trim()))
+        }
         (_, Err(e)) => Some(e.to_string()),
         (_, Ok(())) => None,
     };

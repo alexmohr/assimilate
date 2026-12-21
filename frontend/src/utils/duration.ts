@@ -73,3 +73,33 @@ export function humanizeMinutes(minutes: number): string {
   const value = inUnit(minutes, unit)
   return value === 1 ? `1 ${unit.slice(0, -1)}` : `${value} ${unit}`
 }
+
+/** The units a system setting is typed in: `DurationUnit`'s, and one either side. */
+export type TimeUnit = 'seconds' | DurationUnit | 'years'
+
+/** A year is 365 days, as the server's own limits count it. */
+export const SECONDS_IN: Record<TimeUnit, number> = {
+  seconds: 1,
+  minutes: 60,
+  hours: 60 * MINUTES_PER_HOUR,
+  days: 60 * MINUTES_PER_DAY,
+  weeks: 60 * MINUTES_PER_WEEK,
+  years: 60 * MINUTES_PER_DAY * 365,
+}
+
+/**
+ * The coarsest of `allowed` (finest first) that `seconds` divides into
+ * exactly, or the finest when none does: `naturalUnit` for `TimeUnit`.
+ */
+export function naturalTimeUnit(
+  seconds: number,
+  allowed: readonly [TimeUnit, ...TimeUnit[]],
+): TimeUnit {
+  const fits = allowed.filter((u) => seconds >= SECONDS_IN[u] && seconds % SECONDS_IN[u] === 0)
+  return fits.at(-1) ?? allowed[0]
+}
+
+/** `unit` as it reads after `amount`: "1 day", "2 days". */
+export function timeUnitLabel(unit: TimeUnit, amount: number | null): string {
+  return amount === 1 ? unit.slice(0, -1) : unit
+}

@@ -1287,7 +1287,7 @@ mod tests {
 
         stop_or_kill(
             child,
-            Duration::from_secs(600),
+            Duration::from_mins(10),
             PathBuf::from("/nonexistent/borg"),
             Some("/nonexistent/repo".to_owned()),
             BreakLockEnv::default(),

@@ -49,6 +49,9 @@ struct Host {
     /// Counts the host's upgrades, so a report from an earlier one is
     /// ignored.
     attempt: u64,
+    /// Until when its agent is waited for if it is offline: the rollout's
+    /// start, or the host's last retry, plus [`LIFETIME`].
+    deadline: Instant,
 }
 
 struct Rollout {
@@ -57,8 +60,6 @@ struct Rollout {
     target_version: String,
     concurrency: u8,
     started_at: Timestamp,
-    /// Until when an offline agent is waited for.
-    deadline: Instant,
     hosts: Vec<Host>,
     /// Whether a scheduler task drives the rollout.
     scheduler_running: bool,
@@ -164,7 +165,6 @@ impl UpgradeRollouts {
             target_version,
             concurrency,
             started_at: Timestamp::now(),
-            deadline: deadline_from(Instant::now()),
             hosts: hosts.into_iter().map(Host::from).collect(),
             scheduler_running: true,
         };
@@ -247,11 +247,11 @@ impl UpgradeRollouts {
         check_retryable(state, host)?;
         host.status.state = UpgradeHostState::Queued;
         host.status.error = None;
+        host.deadline = deadline_from(Instant::now());
         if ssh.is_some() {
             host.ssh = ssh;
         }
         rollout.state = UpgradeRolloutState::Running;
-        rollout.deadline = deadline_from(Instant::now());
         let spawn = !rollout.scheduler_running;
         rollout.scheduler_running = true;
         let (id, response) = (rollout.id, rollout.response());
@@ -322,7 +322,6 @@ impl UpgradeRollouts {
         match rollout.state {
             UpgradeRolloutState::Running => {
                 let mut free = usize::from(rollout.concurrency).saturating_sub(rollout.active());
-                let expired = now >= rollout.deadline;
                 let target_version = rollout.target_version.clone();
                 for (index, seen) in observed {
                     let Some(host) = rollout.hosts.get_mut(*index) else {
@@ -331,6 +330,7 @@ impl UpgradeRollouts {
                     if host.status.state.is_settled() || is_active(host.status.state) {
                         continue;
                     }
+                    let expired = now >= host.deadline;
                     let next = next_state(host.status.method, *seen, expired, free > 0);
                     host.status.state = next;
                     match next {
@@ -417,7 +417,7 @@ fn check_retryable(state: UpgradeRolloutState, host: &Host) -> Result<(), Rollou
 }
 
 /// Where a waiting host goes next: an offline agent that updates itself
-/// waits for its connection until the rollout's lifetime ends, a busy one
+/// waits for its connection until its own wait ends, a busy one
 /// for its backup, and any other starts if there is a free slot.
 fn next_state(
     method: UpgradeMethod,
@@ -478,6 +478,7 @@ impl From<PlannedHost> for Host {
             },
             ssh: planned.ssh,
             attempt: 0,
+            deadline: deadline_from(Instant::now()),
         }
     }
 }

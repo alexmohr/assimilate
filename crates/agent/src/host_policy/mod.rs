@@ -14,16 +14,24 @@ use shared::{borg::log_json::truncate_chars, hooks::HookPhase};
 
 use crate::backup::BackupTarget;
 
+mod approvals;
 mod hooks;
+mod locations;
 mod restore;
 #[cfg(unix)]
 mod trust;
 
+#[cfg(all(unix, any(target_os = "linux", test)))]
+pub use self::approvals::Approvals;
+#[cfg(target_os = "linux")]
+pub use self::approvals::{ApproveError, approve_command};
 #[cfg(all(unix, test))]
 pub use self::hooks::LocalHooks;
 #[cfg(unix)]
 pub use self::trust::{TrustError, TrustedOwner, read_trusted};
-pub use self::{hooks::HookRules, restore::RestoreRules};
+pub use self::{
+    approvals::DeletionRules, hooks::HookRules, locations::Refusals, restore::RestoreRules,
+};
 
 /// The largest policy file the agent reads.
 #[cfg(unix)]
@@ -40,6 +48,7 @@ pub struct HostLimits {
     pub source: PolicySource,
     pub hooks: HookRules,
     pub restore: RestoreRules,
+    pub deletions: DeletionRules,
 }
 
 impl HostLimits {
@@ -47,6 +56,7 @@ impl HostLimits {
         Self {
             hooks: HookRules::new(policy.hooks),
             restore: RestoreRules::new(policy.restore),
+            deletions: DeletionRules::new(policy.destructive),
             policy,
             source,
         }
@@ -122,12 +132,12 @@ impl HostLimits {
         let host = crate::self_update::Host::probe().await;
         let (runs_as_root, user) = whoami().await;
         HostPolicyReport {
-            policy: self.policy,
+            policy: self.policy.clone(),
             source: self.source,
             hook_scripts: self.hook_scripts().await,
             runs_as_root,
             user,
-            self_update: crate::self_update::status(host, self.policy, key.as_ref()),
+            self_update: crate::self_update::status(host, &self.policy, key.as_ref()),
             release_key: key.map(|key| key.fingerprint().to_owned()),
         }
     }
@@ -222,6 +232,9 @@ pub enum PolicyLoadError {
         path: PathBuf,
         source: toml::de::Error,
     },
+    #[cfg(unix)]
+    #[error("the host's policy file {} cannot be used: {reason}", path.display())]
+    Unusable { path: PathBuf, reason: String },
 }
 
 /// Reads the host's policy. A host without a policy file gets the defaults;
@@ -254,9 +267,38 @@ pub(crate) async fn load_from(
         return Ok(HostLimits::default());
     };
     let text = String::from_utf8(bytes).map_err(|_| PolicyLoadError::NotText(path.clone()))?;
-    let policy =
-        toml::from_str(&text).map_err(|source| PolicyLoadError::Invalid { path, source })?;
+    let policy: HostPolicy = toml::from_str(&text).map_err(|source| PolicyLoadError::Invalid {
+        path: path.clone(),
+        source,
+    })?;
+    policy
+        .validate()
+        .and_then(|()| honoured_here(&policy, CAN_APPROVE))
+        .map_err(|reason| PolicyLoadError::Unusable { path, reason })?;
     Ok(HostLimits::new(policy, PolicySource::File))
+}
+
+/// Whether this build has `assimilate-agent approve`: without it, a
+/// deletion the host holds back for approval could never be approved.
+#[cfg(unix)]
+const CAN_APPROVE: bool = cfg!(target_os = "linux");
+
+/// Refuses what `policy` asks that this build cannot do, rather than
+/// enforce a limit nobody can ever lift.
+#[cfg(unix)]
+fn honoured_here(policy: &HostPolicy, can_approve: bool) -> Result<(), String> {
+    if matches!(
+        policy.destructive,
+        shared::host_policy::DestructivePolicy::Approve
+    ) && !can_approve
+    {
+        return Err(
+            "destructive = \"approve\" needs `assimilate-agent approve`, which only Linux agents \
+             have; use \"off\" or \"allow\" on this host"
+                .to_owned(),
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

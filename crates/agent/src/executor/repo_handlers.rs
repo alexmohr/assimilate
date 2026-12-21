@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 use shared::{
+    host_policy::RepoLocation,
     protocol::AgentToServer,
     types::{RepoId, build_repo_url},
 };
@@ -13,7 +14,7 @@ use super::{
     RestoreTaskParams,
     archives::{run_delete_archives_task, run_restore_task},
     dry_run::run_dry_run_task,
-    maintenance::run_init_repo_task,
+    maintenance::{PinnedHostKey, run_init_repo_task},
     queue::ConfigLookupError,
     send_operation_failed, send_outbound,
     transport::backup_target_from_repo,
@@ -42,6 +43,29 @@ impl Executor {
                 .map_or_else(|| "unknown".to_owned(), |c| c.agent_hostname.clone())
         };
 
+        let location = RepoLocation {
+            user: ssh_user,
+            host: ssh_host,
+            port: ssh_port,
+            path: repo_path,
+        };
+        let pinned_key = match self.limits.check_destination(location) {
+            Ok(pinned) => pinned.map(|key| PinnedHostKey {
+                host: ssh_host.to_owned(),
+                port: ssh_port,
+                key,
+            }),
+            Err(refusal) => {
+                warn!(%refusal, "the host's policy refuses to create a repository");
+                let msg = AgentToServer::InitRepoCompleted {
+                    repo_path: repo_path.to_owned(),
+                    success: false,
+                    error_message: Some(refusal.to_string()),
+                };
+                send_outbound(outbound_tx, msg).await;
+                return;
+            }
+        };
         let repo_url = build_repo_url(ssh_user, ssh_host, ssh_port, repo_path);
         info!(repo_url = %repo_url, "initializing repository");
 
@@ -59,6 +83,7 @@ impl Executor {
                 &hostname,
                 &server,
                 task_registry,
+                pinned_key,
             )
             .await;
 
@@ -84,6 +109,17 @@ impl Executor {
         request_id: String,
         outbound_tx: &mpsc::Sender<AgentToServer>,
     ) {
+        let refusal = self
+            .refusals
+            .lock()
+            .await
+            .run(repo_id, Some(schedule_id))
+            .map(str::to_owned);
+        if let Some(refusal) = refusal {
+            warn!(repo_id = ?repo_id, %refusal, "the host's policy refuses a dry-run");
+            send_operation_failed(outbound_tx, request_id, refusal).await;
+            return;
+        }
         let config_guard = self.current_config.lock().await;
         let Some(config) = config_guard.as_ref() else {
             warn!(repo_id = ?repo_id, "no config available for dry-run");
@@ -218,6 +254,22 @@ impl Executor {
             return;
         };
         let repo_key = RepoOperationKey::from_backup_target(&target);
+        if let Err(refusal) = self
+            .limits
+            .deletions
+            .check(&repo_key.repo_url(), &archive_names)
+            .await
+        {
+            warn!(repo_id = ?repo_id, %refusal, "the host's policy refuses a deletion");
+            let msg = AgentToServer::DeleteArchivesResult {
+                request_id,
+                success: false,
+                deleted_count: 0,
+                error_message: Some(refusal.to_string()),
+            };
+            send_outbound(outbound_tx, msg).await;
+            return;
+        }
         let ctx = self.owned_task_context(hostname, outbound_tx);
 
         info!(repo_id = ?repo_id, repo = %repo_key.repo_url(), "queued borg delete");
@@ -249,14 +301,18 @@ impl Executor {
             Ok(found) => return Some(found),
             Err(ConfigLookupError::NoConfig) => {
                 warn!(repo_id = ?repo_id, "no config available for {operation}");
-                "agent has no config yet"
+                "agent has no config yet".to_owned()
             }
             Err(ConfigLookupError::UnknownRepo) => {
                 warn!(repo_id = ?repo_id, "repo not found in config for {operation}");
-                "repo not found in agent config"
+                "repo not found in agent config".to_owned()
+            }
+            Err(ConfigLookupError::Refused(refusal)) => {
+                warn!(repo_id = ?repo_id, %refusal, "the host's policy refuses {operation}");
+                refusal
             }
         };
-        send_operation_failed(outbound_tx, request_id.to_owned(), error.to_owned()).await;
+        send_operation_failed(outbound_tx, request_id.to_owned(), error).await;
         None
     }
 }

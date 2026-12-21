@@ -6,6 +6,12 @@
  */
 export type UpgradeSshCredentials = {
   /**
+   * SSH host to connect to, for a host reached under another name than
+   * its hostname (a fully qualified name, an IP address); defaults to the
+   * host in the agent's power settings, else its hostname.
+   */
+  host?: string;
+  /**
    * SSH user; defaults to the one last used to deploy the agent.
    */
   user: string | null;

@@ -38,6 +38,8 @@ export interface UpdateSettingsRequest {
   archive_index_retention_days: number
   timezone: string | undefined
   borg_query_timeout_secs: number
+  backup_stall_timeout_secs?: number
+  started_run_limit_hours?: number
   session_idle_timeout_minutes: number
   /** Empty clears the setting. */
   public_url: string

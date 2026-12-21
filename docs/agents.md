@@ -414,13 +414,13 @@ An agent reached through an enabled [SSH tunnel](ssh-tunnels.md) is always told 
     | Method | When | Credentials |
     |---|---|---|
     | **Self-update** | The host has the updater and a release key, and its [host policy](host-policy.md) allows updates | None: the agent fetches the [signed build](host-policy.md#signed-agent-updates) and the host's updater installs it |
-    | **SSH** | The host has no updater yet, for example one installed before signed updates | SSH user (prefilled with the user of the last deploy), port, and an optional password; empty uses the server's admin key |
+    | **SSH** | The host has no updater yet, for example one installed before signed updates | SSH host, user (prefilled with the user of the last deploy), port, and an optional password; empty uses the server's admin key. Leave **Host** empty to connect to the host in the agent's power settings, or else its hostname; enter another name or address, such as `db-01.example.com`, for a host that is reached under a different name |
     | **Locked by host** | The host's policy sets `updates = "off"` | Cannot be selected: update it on the host |
 
 3. Choose how many hosts are upgraded at once: one, two, or all.
 4. Click **Upgrade N agents**.
 
-The dialog then follows the rollout host by host. A host that is backing up waits until the backup has finished. An offline host waits until it connects, for up to a day, and does not hold up the others. A host that fails does not stop the rollout: the others carry on, and **Retry** starts the failed one again, with new SSH details if it is upgraded over SSH. **Stop after current hosts** lets the hosts being upgraded finish and starts no others.
+The dialog then follows the rollout host by host. A host that is backing up waits until the backup has finished. An offline host waits until it connects, for up to a day, and does not hold up the others. A host that fails does not stop the rollout: the others carry on, and **Retry** starts the failed one again, with new SSH details, the host included, if it is upgraded over SSH. **Stop after current hosts** lets the hosts being upgraded finish and starts no others.
 
 An SSH upgrade is a regular [deploy](#ssh-deploy-from-dashboard): it also installs the updater, so the host's next upgrade is a self-update. The password is used for this rollout only and never stored.
 
@@ -483,6 +483,32 @@ Once an agent is already running the latest version, the header no longer offers
 1. Open the agent detail page and choose **Redeploy agent** from the header's **...** menu.
 2. Fill in the SSH connection fields as for a normal deploy.
 3. Click **Redeploy agent**. The server reinstalls the binary and systemd unit and regenerates the token, exactly as an upgrade would — the only difference is that it proceeds even though the agent already reports the current version.
+
+### Upgrading by Hand
+
+Use this for a Linux host the server cannot reach over SSH, or that you would rather not give the server's admin key. The **Upgrade agent** and **Redeploy agent** dialogs carry the command under **Manual command**. It names the agent version the server ships, so the host ends up on the same build an SSH deploy installs.
+
+1. Open the dialog and expand **Manual command**.
+2. Copy the command and run it on the host as a user who can use `sudo`.
+
+The command downloads `assimilate-agent-<version>-linux-<arch>` for the host's architecture from the [GitHub release](https://github.com/alexmohr/assimilate/releases) `v<version>`. A build of `main` has no version release of its own, so the command falls back to the [Nightly](https://github.com/alexmohr/assimilate/releases/tag/nightly) prerelease. It checks the file against the release's `SHA256SUMS` and installs it to `/usr/local/bin/assimilate-agent` only if the checksum matches, then restarts `assimilate-agent`.
+
+```bash
+VERSION=<version>
+NAME="assimilate-agent-$VERSION-linux-$(uname -m)"
+BASE=https://github.com/alexmohr/assimilate/releases/download
+cd "$(mktemp -d)"
+for TAG in "v$VERSION" nightly; do
+  curl -fsLO "$BASE/$TAG/$NAME" && curl -fsLO "$BASE/$TAG/SHA256SUMS" && break
+done
+grep " $NAME\$" SHA256SUMS | sha256sum -c - \
+  && sudo install -m 755 "$NAME" /usr/local/bin/assimilate-agent \
+  && sudo systemctl restart assimilate-agent
+```
+
+The agent keeps its token, its unit and the server it connects to: only the binary changes. A unit whose `ExecStart=` starts the agent from another path needs the binary there instead; `systemctl cat assimilate-agent` shows it. A first install needs an enrollment token, so the dialog does not offer the command for an agent that was never deployed: use [Install with one command](#install-with-one-command) instead.
+
+The nightly prerelease holds only the latest build of `main`. Once `main` moves on, the build a nightly server ships is no longer there, and the command fails at the checksum without installing anything.
 
 ## Token Management
 
@@ -626,6 +652,7 @@ Everything that configures the agent lives here, as collapsible sections stacked
 | Section | Contents |
 |---------|----------|
 | **Identity** | Hostname, domain, display name, agent build details, registration and last-seen times, token regeneration, and hostname aliases — glob patterns for archive matching (see below) |
+| **Host policy** | What the host's own [policy file](host-policy.md) lets the server do, as the agent reported it, read-only. Not shown for an imported host |
 | **Power & dependencies** | Admins only. The host's [machine](power-management.md#machines) — waking it, shutting it down, whether it is always online — then starting the agent process before a backup, and the [dependency hosts](dependency-hosts.md#requiring-a-dependency) every schedule on this agent needs, for a share its commands mount — see [Power Management](power-management.md) |
 
 The chosen tab and the last section opened are both recorded in the URL (`?tab=settings&section=power`), so a specific section can be linked to directly; it starts open.

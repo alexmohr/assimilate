@@ -243,6 +243,7 @@ pub(super) async fn serve_agent<Si, St, E>(
 
     record_agent_seen(&state.pool, agent_id, &hello).await;
     let instance_id = hello.instance_id.clone();
+    let running_backups = hello.running_backups.clone();
 
     let (outbound_tx, mut outbound_rx) = mpsc::channel::<ServerToAgent>(CHANNEL_BUFFER);
     let ping_tx = outbound_tx.clone();
@@ -280,6 +281,10 @@ pub(super) async fn serve_agent<Si, St, E>(
         abandon_stale_operations_on_reconnect(&state, agent_id, &hostname).await;
     } else if restarted {
         abandon_backups_of_previous_instance(&state, agent_id, &hostname).await;
+    } else if let Some(running) = &running_backups {
+        // The same process is back (or the server restarted and cannot tell
+        // which process it last saw): what it no longer holds is over.
+        crate::stale_runs::reconcile_on_reconnect(&state, agent_id, running).await;
     }
 
     state.ui_broadcast.send(ServerToUi::AgentConnected {

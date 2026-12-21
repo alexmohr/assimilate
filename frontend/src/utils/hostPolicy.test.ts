@@ -7,10 +7,14 @@ import {
   hookCommandWarnings,
   hookRestrictions,
   hookScriptProblem,
+  destinationsLabel,
   hooksLabel,
   isInStagingDir,
   isLockedDown,
+  isWithin,
   runsAsLabel,
+  sourceWarnings,
+  sourcesLabel,
 } from './hostPolicy'
 import { policyReport } from '../test-utils/hostPolicyFixtures'
 
@@ -27,6 +31,9 @@ describe('isLockedDown', () => {
     { database_dumps: false },
     { vms: false },
     { ssh_deploy: false },
+    { destinations: [] },
+    { sources: ['/etc'] },
+    { destructive: 'approve' as const },
   ])('is true when the host narrows %o', (narrowed) => {
     expect(isLockedDown(policyReport({}, { ...DEFAULT_HOST_POLICY, ...narrowed }))).toBe(true)
   })
@@ -88,5 +95,40 @@ describe('isInStagingDir', () => {
     expect(isInStagingDir('/var/lib/assimilate/restore/archive-1/')).toBe(true)
     expect(isInStagingDir('/var/lib/assimilate/restorex')).toBe(false)
     expect(isInStagingDir('/srv/restore')).toBe(false)
+  })
+})
+
+describe('destinations and sources', () => {
+  it('names where a host backs up to, and what', () => {
+    expect(destinationsLabel(null)).toBe('Any')
+    expect(destinationsLabel(undefined)).toBe('Any')
+    expect(destinationsLabel([])).toBe('None')
+    expect(sourcesLabel(null)).toBe('Any')
+    expect(sourcesLabel([])).toBe('None')
+    expect(sourcesLabel(['/etc', '/srv'])).toBe('/etc, /srv')
+  })
+
+  it('compares paths by whole components, as the agent does', () => {
+    expect(isWithin('/srv/www', '/srv')).toBe(true)
+    expect(isWithin('/srv', '/srv')).toBe(true)
+    expect(isWithin('/srv/', '/srv')).toBe(true)
+    expect(isWithin('/srv-other', '/srv')).toBe(false)
+    expect(isWithin('/srv/../root', '/srv')).toBe(false)
+    expect(isWithin('srv/www', '/srv')).toBe(false)
+    expect(isWithin('/anything', '/')).toBe(true)
+  })
+
+  it('warns about a path a host that backs up only some folders refuses', () => {
+    const targets = [
+      { host: 'vps-mail', report: policyReport({}, { sources: ['/etc', '/var/mail'] }) },
+      { host: 'web-01', report: policyReport() },
+      { host: 'old', report: null },
+      { host: 'locked', report: policyReport({}, { sources: [] }) },
+    ]
+    expect(sourceWarnings(['/etc/postfix', '', '/root'], targets)).toEqual([
+      'vps-mail backs up only folders inside /etc, /var/mail, so it refuses backups of /root.',
+      'locked backs up no folders, so it refuses backups of /etc/postfix.',
+      'locked backs up no folders, so it refuses backups of /root.',
+    ])
   })
 })

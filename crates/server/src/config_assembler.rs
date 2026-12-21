@@ -24,6 +24,7 @@ pub async fn assemble_config(
     let agent = db::get_agent_by_id(pool, agent_id).await?;
 
     let global_excludes = parse_raw_pattern_lines(&db::get_global_excludes_raw(pool).await?);
+    let stall_timeout_secs = crate::settings::BackupStallTimeout::load(pool).await?.get();
 
     let mut repo_map: std::collections::HashMap<
         i64,
@@ -56,7 +57,9 @@ pub async fn assemble_config(
 
     let mut repos = Vec::with_capacity(repo_map.len());
     for (_, (repo, schedules)) in repo_map {
-        repos.push(build_repo_config(pool, encryption_key, repo, schedules).await?);
+        repos.push(
+            build_repo_config(pool, encryption_key, repo, schedules, stall_timeout_secs).await?,
+        );
     }
 
     let vm_snapshot = db::vms::load_config(pool, agent.id).await?;
@@ -241,6 +244,7 @@ async fn build_repo_config(
     encryption_key: &[u8; 32],
     repo: db::RepoWithPassphraseRow,
     schedules: Vec<ScheduleConfig>,
+    stall_timeout_secs: u64,
 ) -> Result<RepoConfig, ApiError> {
     let passphrase = shared::crypto::decrypt_passphrase(&repo.passphrase_encrypted, encryption_key)
         .map_err(|e| ApiError::Internal(format!("failed to decrypt passphrase: {e}")))?;
@@ -281,6 +285,7 @@ async fn build_repo_config(
         accept_relocation: repo.relocation_pending,
         append_only,
         remote_borg: repo.provider.defaults().remote_borg,
+        borg_stall_timeout_secs: Some(stall_timeout_secs),
         schedules,
     })
 }

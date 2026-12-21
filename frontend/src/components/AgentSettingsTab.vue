@@ -60,9 +60,14 @@ const isImported = computed(() => props.agent.is_imported)
 const systemMode = useSystemModeStore()
 const offersTokenRegeneration = computed(() => !isImported.value && !systemMode.isDesktop)
 
-/** The admin-only sections are absent rather than disabled. */
+/**
+ * The admin-only sections are absent rather than disabled. The host policy
+ * is for everyone, since what a host refuses explains failures anyone can
+ * see; an imported agent has no host to report one.
+ */
 const sections = computed<SettingsSections<SettingsSection>>(() => [
   { id: 'identity', label: 'Identity' },
+  ...(isImported.value ? [] : [{ id: 'policy', label: 'Host policy' } as const]),
   ...(props.isAdmin ? [{ id: 'power', label: 'Power & dependencies' } as const] : []),
 ])
 </script>
@@ -133,13 +138,6 @@ const sections = computed<SettingsSections<SettingsSection>>(() => [
         </div>
       </section>
 
-      <!-- What the host lets the server do: read-only, and for everyone, since
-           what a host refuses explains failures anyone can see. -->
-      <HostPolicyPane
-        v-if="!isImported"
-        :report="agent.host_policy"
-      />
-
       <AgentHostnameAliases
         ref="aliases"
         :hostname="agent.hostname"
@@ -147,6 +145,12 @@ const sections = computed<SettingsSections<SettingsSection>>(() => [
         :can-edit="!isImported"
       />
     </template>
+
+    <!-- What the host lets the server do: read-only. -->
+    <HostPolicyPane
+      v-else-if="currentSection === 'policy'"
+      :report="agent.host_policy"
+    />
 
     <MachinePane
       v-else-if="currentSection === 'power'"

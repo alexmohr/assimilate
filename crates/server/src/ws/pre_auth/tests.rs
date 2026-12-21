@@ -5,7 +5,10 @@ use std::net::Ipv4Addr;
 
 use shared::{
     borg::BorgStatus,
-    protocol::{AgentToServer, MAX_HELLO_DETAIL_CHARS},
+    protocol::{
+        AgentToServer, MAX_HELLO_DETAIL_CHARS, MAX_HELLO_RUNNING_BACKUPS_BYTES,
+        running_backups_for_hello,
+    },
     snapshot::FsSnapshotKind,
 };
 use sqlx::PgPool;
@@ -259,8 +262,9 @@ async fn failures_without_an_address_are_counted_together(pool: PgPool) {
 /// The largest `Hello` an agent can send without being refused for its
 /// hostname fits the pre-auth limit with room to spare: every free-text field
 /// at [`MAX_HELLO_DETAIL_CHARS`] of the character that grows most in JSON,
-/// the longest hostname in four-byte characters, and generous build details
-/// (the agent's own are compiled in, and a few dozen characters each).
+/// the longest hostname in four-byte characters, generous build details (the
+/// agent's own are compiled in, and a few dozen characters each), and as many
+/// held run ids as the agent names.
 #[test]
 fn the_largest_hello_an_agent_builds_fits_the_pre_auth_limit() {
     let detail = || "\u{1}".repeat(MAX_HELLO_DETAIL_CHARS);
@@ -281,7 +285,14 @@ fn the_largest_hello_an_agent_builds_fits_the_pre_auth_limit() {
             FsSnapshotKind::Lvm,
         ],
         borg: Some(BorgStatus::broken(detail(), detail())),
+        running_backups: running_backups_for_hello(vec![
+            "\u{1}".repeat(MAX_HELLO_RUNNING_BACKUPS_BYTES.saturating_sub(4) / 6),
+        ]),
     };
+    assert!(
+        matches!(&hello, AgentToServer::Hello { running_backups: Some(ids), .. } if ids.len() == 1),
+        "the run ids fit in what a Hello names"
+    );
 
     let size = serde_json::to_string(&hello).expect("serialize").len();
 

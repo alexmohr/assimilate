@@ -87,6 +87,8 @@ export function upgradeNote(agent: AgentRow, plan: UpgradePlan, backingUp: boole
 
 /** The SSH login typed for one host. The password lives only as long as the dialog. */
 export interface UpgradeSshForm {
+  /** Where to connect; empty or absent uses the power settings' host, else the hostname. */
+  host?: string
   user: string
   password: string
   port: number
@@ -101,13 +103,17 @@ export function defaultSshForm(agent: Pick<AgentRow, 'last_ssh_user'>): UpgradeS
 
 /** The form as the request carries it: blanks mean the server's defaults. */
 export function sshCredentials(form: UpgradeSshForm): UpgradeSshCredentials {
+  const host = form.host?.trim() ?? ''
   const user = form.user.trim()
   const port = Number.isInteger(form.port) && form.port > 0 ? form.port : null
-  return {
+  const credentials: UpgradeSshCredentials = {
     user: user === '' ? null : user,
     port,
     password: form.password === '' ? null : form.password,
   }
+  // Only a host typed in is sent: an empty one leaves the server's default.
+  if (host !== '') credentials.host = host
+  return credentials
 }
 
 /** How many hosts the rollout upgrades at once. */

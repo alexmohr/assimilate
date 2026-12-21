@@ -70,6 +70,8 @@ const settingsForm = reactive({
   run_event_retention_days: 90,
   archive_index_retention_days: 0,
   borg_query_timeout_secs: 300,
+  backup_stall_timeout_secs: 3600,
+  started_run_limit_hours: 48,
   session_idle_timeout_minutes: 480,
   public_url: '',
 })
@@ -271,6 +273,8 @@ function fillSettingsForm(res: SettingsResponse): void {
   settingsForm.run_event_retention_days = Number(res.run_event_retention_days)
   settingsForm.archive_index_retention_days = Number(res.archive_index_retention_days)
   settingsForm.borg_query_timeout_secs = Number(res.borg_query_timeout_secs)
+  settingsForm.backup_stall_timeout_secs = Number(res.backup_stall_timeout_secs)
+  settingsForm.started_run_limit_hours = Number(res.started_run_limit_hours)
   settingsForm.session_idle_timeout_minutes = res.session_idle_timeout_minutes ?? 480
   settingsForm.public_url = res.public_url ?? ''
   secureCookies.value = res.secure_cookies
@@ -291,6 +295,8 @@ async function saveSettings(): Promise<void> {
       archive_index_retention_days: settingsForm.archive_index_retention_days,
       timezone: settingsForm.timezone || undefined,
       borg_query_timeout_secs: settingsForm.borg_query_timeout_secs,
+      backup_stall_timeout_secs: settingsForm.backup_stall_timeout_secs,
+      started_run_limit_hours: settingsForm.started_run_limit_hours,
       session_idle_timeout_minutes: settingsForm.session_idle_timeout_minutes,
       public_url: settingsForm.public_url.trim(),
     })
@@ -614,7 +620,7 @@ const section = ref<SystemSection>('version')
               >
             </div>
 
-            <!-- The two timeouts, laid out like Keep for above them. -->
+            <!-- The timeouts, laid out like Keep for above them. -->
             <div class="field">
               <span
                 id="settings-timeouts-label"
@@ -651,6 +657,48 @@ const section = ref<SystemSection>('version')
                     <tr>
                       <td>
                         <label
+                          for="settings-stall-timeout"
+                          title="An agent stops a borg create that makes no progress for this long, fails the run naming the file it was stuck on, and frees the repository. From 900 to 604800 seconds (a week). Sent to every connected agent when saved."
+                          >Stalled backup</label
+                        >
+                      </td>
+                      <td class="retention-value">
+                        <input
+                          id="settings-stall-timeout"
+                          v-model.number="settingsForm.backup_stall_timeout_secs"
+                          type="number"
+                          min="900"
+                          max="604800"
+                          step="1"
+                          class="input retention-input"
+                        />
+                        <span class="retention-unit">seconds</span>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>
+                        <label
+                          for="settings-run-limit"
+                          title="The server stops a backup still running after this long and marks it failed, with an alert. From 1 to 720 hours (30 days). Raise it if a first backup of a large host takes longer."
+                          >Longest backup</label
+                        >
+                      </td>
+                      <td class="retention-value">
+                        <input
+                          id="settings-run-limit"
+                          v-model.number="settingsForm.started_run_limit_hours"
+                          type="number"
+                          min="1"
+                          max="720"
+                          step="1"
+                          class="input retention-input"
+                        />
+                        <span class="retention-unit">hours</span>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>
+                        <label
                           for="settings-idle-timeout"
                           title="Minutes of inactivity before a session expires. Does not apply to Remember me sessions."
                           >Idle session</label
@@ -672,8 +720,8 @@ const section = ref<SystemSection>('version')
                 </table>
               </div>
               <span class="field-hint"
-                >Defaults: 300 seconds, 480 minutes. A "Remember me" sign-in does not time
-                out.</span
+                >Defaults: 300 seconds, 3600 seconds, 48 hours, 480 minutes. A "Remember me" sign-in
+                does not time out.</span
               >
             </div>
 

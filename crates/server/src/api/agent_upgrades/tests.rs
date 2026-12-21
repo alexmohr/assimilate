@@ -168,6 +168,7 @@ async fn an_ssh_host_defaults_to_where_the_agent_was_deployed(pool: PgPool) {
     assert_eq!(target.password, None);
 
     let given = UpgradeSshCredentials {
+        host: None,
         user: Some("root".to_owned()),
         port: Some(2222),
         password: Some(String::new()),
@@ -178,6 +179,48 @@ async fn an_ssh_host_defaults_to_where_the_agent_was_deployed(pool: PgPool) {
         target.password, None,
         "an empty password means the admin key"
     );
+}
+
+/// An SSH upgrade goes to the host given, for a machine reached under
+/// another name than its hostname; the power settings' port only follows
+/// their host, and a value that is not a host name is refused.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn an_ssh_host_given_overrides_the_hostname(pool: PgPool) {
+    let mut agent = agent_with_policy(&pool, "web-01", None).await;
+    agent.last_ssh_user = Some("borg".to_owned());
+    let at = |host: &str| UpgradeSshCredentials {
+        host: Some(host.to_owned()),
+        user: None,
+        port: None,
+        password: None,
+    };
+
+    let target = plan::ssh_target(&agent, Some(&at(" web-01.example.com "))).unwrap();
+    assert_eq!(
+        (target.host.as_str(), target.user.as_str(), target.port),
+        ("web-01.example.com", "borg", 22)
+    );
+    let blank = plan::ssh_target(&agent, Some(&at("  "))).unwrap();
+    assert_eq!(blank.host, "web-01", "a blank host keeps the hostname");
+
+    agent.ssh_host = Some("10.0.0.5".to_owned());
+    agent.ssh_port = 2222;
+    let power = plan::ssh_target(&agent, Some(&at("10.0.0.5"))).unwrap();
+    assert_eq!((power.host.as_str(), power.port), ("10.0.0.5", 2222));
+    let elsewhere = plan::ssh_target(&agent, Some(&at("web-01.lan"))).unwrap();
+    assert_eq!(
+        (elsewhere.host.as_str(), elsewhere.port),
+        ("web-01.lan", 22)
+    );
+
+    for bad in ["-oProxyCommand=x", "web 01", "web\n01", &"a".repeat(254)] {
+        let refused = plan::ssh_target(&agent, Some(&at(bad)));
+        assert!(
+            matches!(&refused, Err(ApiError::BadRequest(message)) if message.contains("ssh.host")),
+            "{bad}: {refused:?}"
+        );
+    }
 }
 
 /// A host whose policy turns deploy over SSH off is refused by the deploy

@@ -9,8 +9,11 @@ import { ArrowRight, Upload, KeyRound, CheckCircle } from '@lucide/vue'
 import type { DeployAgentRequest } from '../api/agents'
 import { useAgentDeploy } from '../composables/useAgentDeploy'
 import { useEscapeKey } from '../composables/useEscapeKey'
+import { manualUpgradeCommand } from '../utils/installCommand'
 import AgentDeployProgress from './AgentDeployProgress.vue'
+import BaseDisclosure from './BaseDisclosure.vue'
 import BaseModal from './BaseModal.vue'
+import CommandBlock from './CommandBlock.vue'
 import ModalFormActions from './ModalFormActions.vue'
 
 const props = defineProps<{
@@ -67,6 +70,18 @@ const {
   () => props.hostname,
   () => props.domain,
   (version) => emit('deployed', version),
+)
+
+/**
+ * The command that installs the server's agent build on the host by hand,
+ * downloading it from GitHub, for a host the server cannot reach over SSH.
+ * Only for an agent that is already installed: a first install needs a token,
+ * which the Add agent dialog's install command enrolls for.
+ */
+const manualCommand = computed(() =>
+  (isUpgrade.value || isRedeploy.value) && props.availableVersion
+    ? manualUpgradeCommand(props.availableVersion)
+    : null,
 )
 
 const deployForm = reactive({
@@ -328,6 +343,29 @@ function close(): void {
         the token file are set. A host without one gets the default unit, with the binary at
         <code>/usr/local/bin/assimilate-agent</code>.
       </p>
+      <BaseDisclosure
+        v-if="manualCommand"
+        title="Manual command"
+        class="deploy-manual"
+      >
+        <div class="deploy-manual-body">
+          <p class="field-hint">
+            Run this on the host instead, for example when the server cannot reach it over SSH. It
+            downloads agent <span class="mono">{{ availableVersion }}</span> for the host's
+            architecture from the GitHub release, checks it against the release's
+            <code>SHA256SUMS</code>, installs it to <code>/usr/local/bin/assimilate-agent</code> and
+            restarts the service. The agent keeps its token and its unit.
+          </p>
+          <CommandBlock
+            :text="manualCommand"
+            test-id="manual-upgrade-command"
+          />
+          <p class="field-hint">
+            A unit that starts the agent from another path needs the binary there instead:
+            <code>systemctl cat assimilate-agent</code> shows its <code>ExecStart=</code>.
+          </p>
+        </div>
+      </BaseDisclosure>
     </template>
 
     <template v-else-if="deployStatus.state === 'succeeded'">
@@ -500,6 +538,17 @@ function close(): void {
 
 .field-label-row .field-label {
   margin-bottom: 0;
+}
+
+.deploy-manual {
+  margin-top: var(--space-5);
+}
+
+.deploy-manual-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  padding: var(--space-5);
 }
 
 .deploy-success-msg {

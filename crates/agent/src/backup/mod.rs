@@ -32,7 +32,9 @@ mod hook;
 mod maintenance;
 mod parse;
 mod relay_retry;
+mod special_files;
 mod target;
+pub(crate) mod watchdog;
 
 pub use shared::prune::Retention;
 
@@ -82,12 +84,18 @@ pub enum BackupError {
     /// The host's policy refuses what the backup would run.
     #[error("{0}")]
     HostPolicy(String),
+    /// `borg create` made no progress for the stall limit and was stopped;
+    /// the message names what it was stuck on.
+    #[error("{message}")]
+    Stalled { message: String, command: String },
 }
 
 impl BackupError {
     pub fn borg_command(&self) -> Option<&str> {
         match self {
-            Self::Timeout { command, .. } | Self::BorgIo { command, .. } => Some(command.as_str()),
+            Self::Timeout { command, .. }
+            | Self::BorgIo { command, .. }
+            | Self::Stalled { command, .. } => Some(command.as_str()),
             Self::Skipped(_)
             | Self::BorgFailed(_)
             | Self::Io(_)
@@ -124,6 +132,10 @@ impl BackupError {
             Self::BorgIo { command, source } => Self::BorgIo {
                 command,
                 source: std::io::Error::new(source.kind(), noted(source.to_string())),
+            },
+            Self::Stalled { message, command } => Self::Stalled {
+                message: noted(message),
+                command,
             },
             kept @ (Self::Timeout { .. } | Self::RelayLost { .. }) => kept,
         }
@@ -293,6 +305,25 @@ impl BackupEngine {
             .await
     }
 
+    /// The `--patterns-from` file for `target`, and the scan of its sources
+    /// for the special files it leaves out. A run streaming dumps from
+    /// `dump_dir` reads special files, so every FIFO and device in its
+    /// sources is excluded; any other run excludes nothing.
+    async fn patterns_file_keeping_special_files_out(
+        target: &BackupTarget,
+        dump_dir: Option<&std::path::Path>,
+    ) -> Result<(Option<tempfile::NamedTempFile>, special_files::Scan), BackupError> {
+        let scan = match dump_dir {
+            Some(dir) => special_files::find(&target.backup_sources, &[dir.to_path_buf()]).await,
+            None => special_files::Scan::default(),
+        };
+        Self::write_patterns_file(
+            &special_files::exclusions(&scan.special),
+            &target.include_patterns,
+        )
+        .map(|file| (file, scan))
+    }
+
     /// Like [`Self::run_backup`], streaming `dumps` into the archive while
     /// `borg create` runs.
     pub async fn run_backup_with_dumps<E: CommandExec>(
@@ -327,7 +358,9 @@ impl BackupEngine {
         }
 
         let exclude_file = Self::write_exclude_file(&exclude_patterns(target, dumps.is_some()))?;
-        let include_file = Self::write_include_patterns_file(&target.include_patterns)?;
+        let (include_file, scan) =
+            Self::patterns_file_keeping_special_files_out(target, dumps.map(PreparedDumps::dir))
+                .await?;
 
         // After the pre-backup commands, which may have quiesced an
         // application, and right before borg reads.
@@ -357,6 +390,7 @@ impl BackupEngine {
         let mut create_result =
             created.map_err(|e| e.with_snapshot_warnings(&snapshot_warnings))?;
         create_result.note_warnings(snapshot_warnings);
+        create_result.note_warnings(scan.warnings());
 
         let canary_result = match canary {
             Some(canary) => {

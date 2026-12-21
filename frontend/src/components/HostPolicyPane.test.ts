@@ -30,6 +30,18 @@ describe('HostPolicyPane', () => {
           database_dumps: false,
           vms: false,
           ssh_deploy: false,
+          destinations: [
+            {
+              host: 'nas.lan',
+              port: 2222,
+              user: 'borg',
+              path: '/srv/borg',
+              host_key: 'ssh-ed25519 AAAA',
+            },
+            { host: 'backup.example', port: null, user: null, path: null, host_key: null },
+          ],
+          sources: ['/etc', '/srv'],
+          destructive: 'approve',
         },
       ),
     )
@@ -46,6 +58,10 @@ describe('HostPolicyPane', () => {
       'Database dumps': 'Off',
       'Virtual machines': 'Off',
       'Deploy over SSH': 'Off',
+      'Backs up to':
+        'borg @ nas.lan : 2222 · /srv/borg · host key pinned; any user @ backup.example : any port · any path',
+      'Backs up folders': '/etc, /srv',
+      'Deleting archives': 'Only once an admin on the host approves each deletion',
     })
   })
 
@@ -58,6 +74,9 @@ describe('HostPolicyPane', () => {
       Hooks: 'Any command',
       Restores: 'Anywhere',
       'Deploy over SSH': 'On',
+      'Backs up to': 'Any',
+      'Backs up folders': 'Any',
+      'Deleting archives': 'Allowed',
     })
   })
 
@@ -69,6 +88,15 @@ describe('HostPolicyPane', () => {
     expect(infoGridRows(wrapper)).toMatchObject({
       'Self-update': 'Not supported on this platform',
       'Release key': 'None',
+    })
+  })
+
+  it('says a host with empty lists backs up nowhere and nothing', () => {
+    const wrapper = render(policyReport({}, { destinations: [], sources: [], destructive: 'off' }))
+    expect(infoGridRows(wrapper)).toMatchObject({
+      'Backs up to': 'None',
+      'Backs up folders': 'None',
+      'Deleting archives': 'Off',
     })
   })
 

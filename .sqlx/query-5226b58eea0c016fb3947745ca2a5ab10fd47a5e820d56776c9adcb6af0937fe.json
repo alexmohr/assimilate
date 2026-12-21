@@ -1,0 +1,89 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE backup_reports br SET status = 'failed', finished_at = NOW(), error_message = 'Agent ''' || a.hostname || ''' reconnected without this backup: it is no longer running it, and its result never arrived' FROM agents a WHERE a.id = br.agent_id AND br.agent_id = $1 AND br.status = 'started' AND br.run_id IS NOT NULL AND NOT (br.run_id = ANY($2)) RETURNING br.agent_id, a.hostname, br.repo_id, br.schedule_id, br.run_id, br.error_message AS \"error_message!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "agent_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "backup_reports",
+            "name": "agent_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "hostname",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "hostname"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "repo_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "backup_reports",
+            "name": "repo_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "schedule_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "backup_reports",
+            "name": "schedule_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "run_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "backup_reports",
+            "name": "run_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "error_message!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "backup_reports",
+            "name": "error_message"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "5226b58eea0c016fb3947745ca2a5ab10fd47a5e820d56776c9adcb6af0937fe"
+}

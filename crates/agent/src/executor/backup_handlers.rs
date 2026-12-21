@@ -24,6 +24,18 @@ impl Executor {
         run_id: Option<String>,
         outbound_tx: &mpsc::Sender<AgentToServer>,
     ) {
+        let refusal = self
+            .refusals
+            .lock()
+            .await
+            .run(repo_id, schedule_id)
+            .map(str::to_owned);
+        if let Some(reason) = refusal {
+            warn!(repo_id = ?repo_id, %reason, "the host's policy refuses a backup");
+            let msg = AgentToServer::BackupRejected { repo_id, reason };
+            send_outbound(outbound_tx, msg).await;
+            return;
+        }
         let config_guard = self.current_config.lock().await;
         let Some(config) = config_guard.as_ref() else {
             warn!(repo_id = ?repo_id, "no config available, rejecting backup");
@@ -66,6 +78,11 @@ impl Executor {
 
         info!(repo_id = ?repo_id, repo = %repo_key.repo_url(), "queued borg backup");
 
+        // Held while queued too: the server shows the run as pending then,
+        // and as started once it runs.
+        let hold = run_id
+            .clone()
+            .map(|run_id| self.running_backups.hold(run_id));
         let handle = tokio::spawn(async move {
             let Ok(_permit) = repo_queue.acquire_owned().await else {
                 error!(
@@ -88,6 +105,10 @@ impl Executor {
                 &outbound,
             )
             .await;
+            // Its result is queued; the run stays held until it is sent.
+            if let Some(hold) = hold {
+                hold.await_delivery();
+            }
             Self::remove_backup_task(&active_backup_tasks_for_spawn, repo_id, task_id).await;
         });
         let abort_handle = handle.abort_handle();
@@ -144,6 +165,10 @@ impl Executor {
             }
             Err(ConfigLookupError::UnknownRepo) => {
                 warn!(repo_id = ?repo_id, "repo not found in config, rejecting {kind}");
+                return;
+            }
+            Err(ConfigLookupError::Refused(refusal)) => {
+                warn!(repo_id = ?repo_id, %refusal, "the host's policy refuses {kind}");
                 return;
             }
         };

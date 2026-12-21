@@ -67,6 +67,8 @@ function setupSuccessMocks(): void {
           run_event_retention_days: 90,
           archive_index_retention_days: 0,
           borg_query_timeout_secs: 600,
+          backup_stall_timeout_secs: 3600,
+          started_run_limit_hours: 48,
           session_idle_timeout_minutes: 480,
         },
       })
@@ -286,23 +288,45 @@ describe('SystemView', () => {
     expect(inputFor(wrapper, 'Run timelines').element.value).toBe('90')
   })
 
-  it('lists the two timeouts in a table of their own, each with its unit', async () => {
+  it('lists the four timeouts in a table of their own, each with its unit', async () => {
     setupSuccessMocks()
     const wrapper = await mountAll()
     expect(wrapper.find('#settings-timeouts-label').text()).toBe('Timeouts')
     expect(tableLabels(wrapper, 'settings-timeouts-label')).toEqual([
       'Borg queries',
+      'Stalled backup',
+      'Longest backup',
       'Idle session',
     ])
     const units = wrapper
       .find('table[aria-labelledby="settings-timeouts-label"]')
       .findAll('.retention-unit')
       .map((u) => u.text())
-    expect(units).toEqual(['seconds', 'minutes'])
+    expect(units).toEqual(['seconds', 'seconds', 'hours', 'minutes'])
     expect(inputFor(wrapper, 'Borg queries').attributes('id')).toBe('settings-borg-timeout')
+    expect(inputFor(wrapper, 'Stalled backup').attributes('id')).toBe('settings-stall-timeout')
+    expect(inputFor(wrapper, 'Stalled backup').attributes('min')).toBe('900')
+    expect(inputFor(wrapper, 'Longest backup').attributes('id')).toBe('settings-run-limit')
+    expect(inputFor(wrapper, 'Longest backup').attributes('max')).toBe('720')
     expect(inputFor(wrapper, 'Idle session').attributes('id')).toBe('settings-idle-timeout')
     expect(inputFor(wrapper, 'Idle session').attributes('min')).toBe('1')
-    expect(wrapper.text()).toContain('Defaults: 300 seconds, 480 minutes.')
+    expect(wrapper.text()).toContain('Defaults: 300 seconds, 3600 seconds, 48 hours, 480 minutes.')
+  })
+
+  it('explains what the stalled and longest backup limits stop', async () => {
+    setupSuccessMocks()
+    const wrapper = await mountAll()
+    const label = (text: string) => wrapper.findAll('table label').find((l) => l.text() === text)!
+    expect(label('Stalled backup').attributes('title')).toContain('no progress')
+    expect(label('Longest backup').attributes('title')).toContain('marks it failed')
+  })
+
+  it('loads the stalled and longest backup limits from the API', async () => {
+    setupSuccessMocks()
+    withSettings({ backup_stall_timeout_secs: 7200, started_run_limit_hours: 12 })
+    const wrapper = await mountAll()
+    expect(inputFor(wrapper, 'Stalled backup').element.value).toBe('7200')
+    expect(inputFor(wrapper, 'Longest backup').element.value).toBe('12')
   })
 
   it('explains the idle session timeout on its label', async () => {
@@ -486,6 +510,8 @@ describe('SystemView', () => {
         run_event_retention_days: 60,
         archive_index_retention_days: 30,
         borg_query_timeout_secs: 900,
+        backup_stall_timeout_secs: 1800,
+        started_run_limit_hours: 24,
         session_idle_timeout_minutes: 60,
       },
     })
@@ -499,6 +525,8 @@ describe('SystemView', () => {
       ['Run timelines', '60', 'run_event_retention_days', 60],
       ['Archive browse indexes', '30', 'archive_index_retention_days', 30],
       ['Borg queries', '900', 'borg_query_timeout_secs', 900],
+      ['Stalled backup', '1800', 'backup_stall_timeout_secs', 1800],
+      ['Longest backup', '24', 'started_run_limit_hours', 24],
       ['Idle session', '60', 'session_idle_timeout_minutes', 60],
     ]
 
@@ -851,6 +879,8 @@ describe('SystemView', () => {
       archive_index_retention_days: 0,
       timezone: 'Europe/Berlin',
       borg_query_timeout_secs: 600,
+      backup_stall_timeout_secs: 3600,
+      started_run_limit_hours: 48,
       session_idle_timeout_minutes: 480,
       public_url: '',
     })

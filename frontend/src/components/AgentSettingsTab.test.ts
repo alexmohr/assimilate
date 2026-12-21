@@ -91,12 +91,21 @@ describe('AgentSettingsTab', () => {
   // Files) moved to the Sources tab and tags into the page header, so
   // Settings holds only what configures the agent.
   it('lists every settings section for an admin', () => {
-    expect(sectionTitles(mount())).toEqual(['Identity', 'Power & dependencies'])
+    expect(sectionTitles(mount())).toEqual(['Identity', 'Host policy', 'Power & dependencies'])
   })
 
   // Power is admin-only, so it is absent rather than present-and-disabled.
+  // The host policy is for everyone: what a host refuses explains failures
+  // anyone can see.
   it('hides the admin-only sections from everyone else', () => {
-    expect(sectionTitles(mount({ isAdmin: false }))).toEqual(['Identity'])
+    expect(sectionTitles(mount({ isAdmin: false }))).toEqual(['Identity', 'Host policy'])
+  })
+
+  it('shows the host policy in a section of its own', () => {
+    const wrapper = mount({ section: 'policy' })
+    expect(openSections(wrapper)).toEqual(['Host policy'])
+    expect(wrapper.findComponent({ name: 'HostPolicyPane' }).exists()).toBe(true)
+    expect(mount().findComponent({ name: 'HostPolicyPane' }).exists()).toBe(false)
   })
 
   // Hiding the nav button is not gating: `?section=` comes straight from the

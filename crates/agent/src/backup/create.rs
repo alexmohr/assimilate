@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use std::{ffi::OsStr, path::Path};
+use std::{ffi::OsStr, io::Write as _, path::Path};
 
 use shared::{
     borg::log_json::{BorgDiagnostics, parse_diagnostics},
@@ -20,7 +20,7 @@ use super::{
     },
 };
 use crate::{
-    borg::Borg,
+    borg::{Borg, WatchedError},
     database::{CommandExec, PreparedDumps},
 };
 
@@ -68,6 +68,32 @@ impl BackupEngine {
         Ok(shared::borg::env::write_include_patterns_file(patterns)?)
     }
 
+    /// Writes the `--patterns-from` file: the include patterns, surrounded
+    /// by `exclusions` so that those win (see [`super::special_files`]).
+    /// `None` when there is neither.
+    pub(super) fn write_patterns_file(
+        exclusions: &super::special_files::Exclusions,
+        include_patterns: &[String],
+    ) -> Result<Option<tempfile::NamedTempFile>, BackupError> {
+        if exclusions.is_empty() {
+            return Self::write_include_patterns_file(include_patterns);
+        }
+        let mut file = tempfile::NamedTempFile::new()?;
+        exclusions
+            .before_includes
+            .iter()
+            .cloned()
+            .chain(
+                include_patterns
+                    .iter()
+                    .map(|pattern| format!("+ {pattern}")),
+            )
+            .chain(exclusions.after_includes.iter().cloned())
+            .try_for_each(|line| writeln!(file, "{line}"))?;
+        file.flush()?;
+        Ok(Some(file))
+    }
+
     pub(super) fn compression_arg(compression: &Compression) -> String {
         compression.to_string()
     }
@@ -92,8 +118,9 @@ impl BackupEngine {
             Self::borg_create_args(target, &sources, exclude_file, include_file, &archive_name);
         if dumps.is_some() {
             // Reads every FIFO and device below the sources as a regular file,
-            // which is how the dump pipes get archived. The directories that
-            // would hang it are excluded for these runs (see `run_backup`).
+            // which is how the dump pipes get archived. The directories and
+            // special files of the sources that would hang it are excluded
+            // for these runs (see `run_backup` and `special_files`).
             args.insert(1, "--read-special".to_owned());
         }
         let borg_command = Self::format_command_string(target, &args);
@@ -113,21 +140,22 @@ impl BackupEngine {
             let _ = snapshots;
             self.borg.clone()
         };
-        let run = async {
-            if let Some(tx) = log_tx {
-                borg.run_with_log_channel(&args, &env_vars, tx).await
-            } else {
-                borg.run(&args, &env_vars).await
-            }
+        let run = borg.run_watched(&args, &env_vars, log_tx, target.stall_timeout);
+        let watched = |result: Result<std::process::Output, WatchedError>| match result {
+            Ok(output) => Ok(output),
+            Err(WatchedError::Io(source)) => Err(BackupError::BorgIo {
+                command: borg_command.clone(),
+                source,
+            }),
+            Err(WatchedError::Stalled(stalled)) => Err(BackupError::Stalled {
+                message: stalled.to_string(),
+                command: borg_command.clone(),
+            }),
         };
-        let borg_io = |source| BackupError::BorgIo {
-            command: borg_command.clone(),
-            source,
-        };
-        let (output, unread) = match dumps {
-            None => (run.await.map_err(borg_io)?, Vec::new()),
+        let (borg, unread) = match dumps {
+            None => (run.await, Vec::new()),
             Some(dumps) => match dumps.stream(run, self.dump_abort_hold).await {
-                Ok(outcome) => (outcome.borg.map_err(borg_io)?, outcome.unread),
+                Ok(outcome) => (outcome.borg, outcome.unread),
                 Err(failure) => {
                     self.delete_checkpoint(target, &archive_name).await;
                     return Err(BackupError::DumpFailed(format!(
@@ -135,6 +163,17 @@ impl BackupEngine {
                     )));
                 }
             },
+        };
+        let output = match watched(borg) {
+            Ok(output) => output,
+            Err(e) => {
+                if matches!(e, BackupError::Stalled { .. }) {
+                    // Also waits, up to borg's lock wait, for the stopped
+                    // borg to have let go of the repository.
+                    self.delete_checkpoint(target, &archive_name).await;
+                }
+                return Err(e);
+            }
         };
 
         let mut result =

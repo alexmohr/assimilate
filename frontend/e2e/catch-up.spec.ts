@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-import { expect, loginAsAdmin, openSettingsSection, test } from './fixtures'
+import { expect, loginAsAdmin, openSettingsSection, scheduleIdByName, test } from './fixtures'
 import type { Locator, Page } from '@playwright/test'
 
 /**
@@ -136,5 +136,34 @@ test.describe('catch-up on the host', () => {
 
     const section = availability(page)
     await expect(section).toContainText('fails like any other error')
+  })
+})
+
+/**
+ * A catch-up whose agent is gone again by the time the run is sent closes its
+ * report as failed, with the reason, rather than leaving it pending. The seed
+ * leaves one behind on "Media share nightly", ten days back, so the page that
+ * shows it can be checked without timing a disconnect against a real one.
+ */
+test.describe('a catch-up that never reaches its agent', () => {
+  test('is settled as failed with its reason on the schedule page', async ({ page }) => {
+    await loginAsAdmin(page)
+    const id = await scheduleIdByName(page, 'Media share nightly')
+    await page.goto(`/schedules/${id}`)
+    await page.waitForLoadState('networkidle')
+
+    // Two runs of the seeded fortnight failed: the unsent catch-up ten days
+    // back and the lock timeout four days back. The strip reads oldest
+    // first, so the catch-up is the first failed pill.
+    const runs = page.locator('.runs-section')
+    const failed = runs.locator('.run-pill.run-tone--failed')
+    await expect(failed).toHaveCount(2)
+    await failed.first().click()
+
+    const detail = runs.locator('.run-detail')
+    await expect(detail.locator('.badge', { hasText: 'Failed' })).toBeVisible()
+    await expect(detail).toContainText(
+      "not run: agent 'media-store-01' was not connected when the catch-up run was sent",
+    )
   })
 })

@@ -29,7 +29,8 @@ mod tests;
 pub use live::LiveDriver;
 pub use store::{Progress, RolloutError, UpgradeRollouts};
 
-/// How long a rollout waits for an offline agent to connect.
+/// How long a rollout waits for an offline agent to connect, counted for each
+/// host from the rollout's start or the host's last retry.
 pub const LIFETIME: Duration = Duration::from_hours(24);
 /// The most hosts a rollout upgrades at once.
 pub const MAX_CONCURRENCY: u8 = 16;

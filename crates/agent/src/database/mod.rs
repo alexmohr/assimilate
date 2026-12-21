@@ -52,7 +52,7 @@ pub use self::{
     docker::{DockerExec, find_containers},
     exec::{ExecError, KubeExec, read_tail},
     host::{HostExec, host_sources},
-    restore::restore_dump,
+    restore::{RestoreError, restore_dump},
     stdin::Stdin,
     target::{CommandExec, DumpTarget, RuntimeClients},
 };

@@ -324,7 +324,7 @@ mod tests {
             Some(LockHolder {
                 host_id: "box.example.org@1234".to_owned(),
                 pid: 42,
-                _thread: 0x1f,
+                _thread: 0x1F,
             })
         );
         for bad in ["nodot", "h@1.notapid-0", "h@1.42-nothex", "h@1.42"] {

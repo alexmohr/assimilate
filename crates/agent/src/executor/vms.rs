@@ -1,8 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use shared::{protocol::AgentToServer, vm::VmSnapshotConfig};
-use tokio::sync::mpsc;
+use std::{
+    future::Future,
+    sync::{Arc, PoisonError},
+};
+
+use shared::{
+    protocol::AgentToServer,
+    task_registry::TaskRegistry,
+    types::AgentConfig,
+    vm::{VmBuildRequest, VmSnapshotConfig},
+};
+use tokio::sync::{Mutex, mpsc, oneshot};
 use tracing::{info, warn};
 
 use super::{Executor, send_outbound};
@@ -78,180 +88,365 @@ async fn stage_virtual_machines(
     }
 }
 
-impl Executor {
-    /// Why the host's policy refuses virtual machine work, when it does.
-    fn vms_refused(&self) -> Option<String> {
-        (!self.limits.policy.vms).then(|| crate::host_policy::PolicyRefusal::VmsOff.to_string())
-    }
+/// Runs the operator's virtual machine requests - scans, builds and manual
+/// snapshots - one after another, each on a task of its own.
+///
+/// On their own task so the executor keeps taking commands: a build that
+/// merges and copies images, or a snapshot waiting for a scheduled run to give
+/// the staging directory up, can take hours, and a cancellation or a config
+/// update must not wait behind it.
+///
+/// One after another because that is how they always ran, and running them at
+/// once is not safe: two builds of the same name write the same image files
+/// and race `virsh define`, two builds from the same restore commit the same
+/// increments into the same base, and a build reading a domain that a manual
+/// snapshot is staging would read it half-written. A queue keeps each of these
+/// apart without the executor having to know which two requests touch the
+/// same files, and answers the requests in the order they came.
+#[derive(Default)]
+pub(super) struct VmQueue {
+    /// Resolves once the operation queued last has finished, or its task is
+    /// gone.
+    tail: std::sync::Mutex<Option<oneshot::Receiver<()>>>,
+}
 
-    /// Answers a scan request, unless the host's policy turns virtual
-    /// machines off.
-    pub(super) async fn handle_scan_vms(
+impl VmQueue {
+    /// Runs `operation` on a task registered with `task_registry`, once every
+    /// operation queued before it has finished.
+    fn enqueue(
         &self,
-        request_id: Option<String>,
-        outbound_tx: &mpsc::Sender<AgentToServer>,
+        task_registry: &TaskRegistry,
+        operation: impl Future<Output = ()> + Send + 'static,
     ) {
-        match self.vms_refused() {
-            Some(error) => {
-                let refused = AgentToServer::VmScanResult {
-                    request_id,
-                    vms: Vec::new(),
-                    error: Some(error),
-                };
-                send_outbound(outbound_tx, refused).await;
+        let (done, finished) = oneshot::channel::<()>();
+        let previous = self
+            .tail
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(finished);
+        task_registry.register(tokio::spawn(async move {
+            if let Some(previous) = previous {
+                // An error means the previous task is gone without finishing
+                // - it panicked - which leaves nothing to wait for either.
+                let _ = previous.await;
             }
-            None => self.scan_vms(request_id, outbound_tx).await,
-        }
+            operation.await;
+            drop(done);
+        }));
     }
+}
 
-    /// Answers a build request, unless the host's policy turns virtual
-    /// machines off.
-    pub(super) async fn handle_build_vm(
-        &self,
-        request_id: String,
-        request: &shared::vm::VmBuildRequest,
-        outbound_tx: &mpsc::Sender<AgentToServer>,
-    ) {
-        match self.vms_refused() {
-            Some(error) => {
-                let refused = AgentToServer::VmBuildResult {
-                    request_id,
-                    outcome: None,
-                    error: Some(error),
-                };
-                send_outbound(outbound_tx, refused).await;
-            }
-            None => self.build_vm(request_id, request, outbound_tx).await,
-        }
-    }
+/// What a queued virtual machine operation needs of the executor.
+struct VmWork {
+    current_config: Arc<Mutex<Option<AgentConfig>>>,
+    engine: Arc<BackupEngine>,
+}
 
-    /// Answers a "snapshot now" request, unless the host's policy turns
-    /// virtual machines off.
-    pub(super) async fn handle_stage_vm(
-        &self,
-        request_id: Option<String>,
-        domain: String,
-        outbound_tx: &mpsc::Sender<AgentToServer>,
-    ) {
-        match self.vms_refused() {
-            Some(error) => {
-                let outcome = shared::vm::VmSnapshotOutcome {
-                    name: domain,
-                    action: shared::vm::VmRunAction::Skipped,
-                    mode: shared::vm::VmSnapshotMode::default(),
-                    staged_bytes: 0,
-                    chain_length: 0,
-                    error: Some(error),
-                };
-                let refused = AgentToServer::VmStageResult {
-                    request_id,
-                    outcome,
-                };
-                send_outbound(outbound_tx, refused).await;
-            }
-            None => self.stage_vm(request_id, domain, outbound_tx).await,
-        }
-    }
-
-    /// Reports which domains this host has, in answer to a scan request. A
-    /// host with staging switched off still answers: the operator is usually
-    /// scanning precisely because they are about to switch it on.
-    async fn scan_vms(
-        &self,
-        request_id: Option<String>,
-        outbound_tx: &mpsc::Sender<AgentToServer>,
-    ) {
-        let config = self
-            .current_config
+impl VmWork {
+    /// The host's staging settings as they are when the operation runs.
+    async fn host_settings(&self) -> VmSnapshotConfig {
+        self.current_config
             .lock()
             .await
             .as_ref()
             .map_or_else(VmSnapshotConfig::default, |config| {
                 config.vm_snapshot.clone()
-            });
+            })
+    }
 
-        let (vms, error) = match VmStager::new(config, self.task_registry.clone())
-            .scan()
-            .await
-        {
+    /// Reports which domains this host has, in answer to a scan request. A
+    /// host with staging switched off still answers: the operator is usually
+    /// scanning precisely because they are about to switch it on.
+    async fn scan(&self, request_id: Option<String>) -> AgentToServer {
+        let stager = self.engine.vm_stager(self.host_settings().await);
+        let (vms, error) = match stager.scan().await {
             Ok(vms) => (vms, None),
             Err(e) => {
                 warn!("Virtual machine scan failed: {e}");
                 (Vec::new(), Some(e.to_string()))
             }
         };
-
-        let _ = outbound_tx
-            .send(AgentToServer::VmScanResult {
-                request_id,
-                vms,
-                error,
-            })
-            .await;
+        AgentToServer::VmScanResult {
+            request_id,
+            vms,
+            error,
+        }
     }
 
     /// Builds a domain out of files a restore put back on disk. The host's
     /// own staging settings do not apply: the request says where to read from
     /// and where the images go.
-    async fn build_vm(
-        &self,
-        request_id: String,
-        request: &shared::vm::VmBuildRequest,
-        outbound_tx: &mpsc::Sender<AgentToServer>,
-    ) {
+    async fn build(&self, request_id: String, request: &VmBuildRequest) -> AgentToServer {
         info!(
             "Building virtual machine {} from {}",
             request.name, request.source_dir
         );
-        let (outcome, error) =
-            match VmStager::new(VmSnapshotConfig::default(), self.task_registry.clone())
-                .build(request)
-                .await
-            {
-                Ok(outcome) => (Some(outcome), None),
-                Err(e) => {
-                    warn!("Virtual machine build failed: {e}");
-                    (None, Some(e.to_string()))
-                }
-            };
-
-        let _ = outbound_tx
-            .send(AgentToServer::VmBuildResult {
-                request_id,
-                outcome,
-                error,
-            })
-            .await;
+        let stager = self.engine.vm_stager(VmSnapshotConfig::default());
+        let (outcome, error) = match stager.build(request).await {
+            Ok(outcome) => (Some(outcome), None),
+            Err(e) => {
+                warn!("Virtual machine build failed: {e}");
+                (None, Some(e.to_string()))
+            }
+        };
+        AgentToServer::VmBuildResult {
+            request_id,
+            outcome,
+            error,
+        }
     }
 
     /// Stages one domain right now, in answer to a manual "snapshot now"
     /// request. Uses the host's own staging settings, the same as a
     /// schedule's backup would, so the domain lands wherever the operator
     /// configured.
-    async fn stage_vm(
+    async fn stage(&self, request_id: Option<String>, domain: &str) -> AgentToServer {
+        let stager = self.engine.vm_stager(self.host_settings().await);
+        AgentToServer::VmStageResult {
+            request_id,
+            outcome: stager.stage_one(domain).await,
+        }
+    }
+}
+
+impl Executor {
+    /// Why the host's policy refuses virtual machine work, when it does.
+    fn vms_refused(&self) -> Option<String> {
+        (!self.limits.policy.vms).then(|| crate::host_policy::PolicyRefusal::VmsOff.to_string())
+    }
+
+    /// Queues a virtual machine operation, whose answer `reply` gives, and
+    /// sends that answer to the server once it has run. A refusal by the
+    /// host's policy is queued too, so requests are answered in order.
+    fn queue_vm_operation<Reply>(
+        &self,
+        outbound_tx: &mpsc::Sender<AgentToServer>,
+        reply: impl FnOnce(VmWork, Option<String>) -> Reply,
+    ) where
+        Reply: Future<Output = AgentToServer> + Send + 'static,
+    {
+        let work = VmWork {
+            current_config: Arc::clone(&self.current_config),
+            engine: Arc::clone(&self.engine),
+        };
+        let reply = reply(work, self.vms_refused());
+        let outbound_tx = outbound_tx.clone();
+        self.vm_queue.enqueue(&self.task_registry, async move {
+            send_outbound(&outbound_tx, reply.await).await;
+        });
+    }
+
+    /// Queues a scan request, answered with a refusal when the host's policy
+    /// turns virtual machines off.
+    pub(super) fn handle_scan_vms(
+        &self,
+        request_id: Option<String>,
+        outbound_tx: &mpsc::Sender<AgentToServer>,
+    ) {
+        self.queue_vm_operation(outbound_tx, |work, refused| async move {
+            match refused {
+                Some(error) => AgentToServer::VmScanResult {
+                    request_id,
+                    vms: Vec::new(),
+                    error: Some(error),
+                },
+                None => work.scan(request_id).await,
+            }
+        });
+    }
+
+    /// Queues a build request, answered with a refusal when the host's policy
+    /// turns virtual machines off.
+    pub(super) fn handle_build_vm(
+        &self,
+        request_id: String,
+        request: &VmBuildRequest,
+        outbound_tx: &mpsc::Sender<AgentToServer>,
+    ) {
+        let request = request.clone();
+        self.queue_vm_operation(outbound_tx, |work, refused| async move {
+            match refused {
+                Some(error) => AgentToServer::VmBuildResult {
+                    request_id,
+                    outcome: None,
+                    error: Some(error),
+                },
+                None => work.build(request_id, &request).await,
+            }
+        });
+    }
+
+    /// Queues a "snapshot now" request, answered with a refusal when the
+    /// host's policy turns virtual machines off.
+    pub(super) fn handle_stage_vm(
         &self,
         request_id: Option<String>,
         domain: String,
         outbound_tx: &mpsc::Sender<AgentToServer>,
     ) {
-        let config = self
-            .current_config
-            .lock()
+        self.queue_vm_operation(outbound_tx, |work, refused| async move {
+            match refused {
+                Some(error) => AgentToServer::VmStageResult {
+                    request_id,
+                    outcome: shared::vm::VmSnapshotOutcome {
+                        name: domain,
+                        action: shared::vm::VmRunAction::Skipped,
+                        mode: shared::vm::VmSnapshotMode::default(),
+                        staged_bytes: 0,
+                        chain_length: 0,
+                        error: Some(error),
+                    },
+                },
+                None => work.stage(request_id, &domain).await,
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use shared::{
+        database::DatabaseBackupConfig,
+        protocol::AgentToServer,
+        task_registry::TaskRegistry,
+        types::{AgentConfig, RepoId},
+        vm::{VmBuildAction, VmBuildRequest, VmSnapshotConfig},
+    };
+    use tokio::sync::mpsc;
+
+    use crate::executor::{Executor, ExecutorCommand};
+
+    const DOMAIN: &str = "assimilate-test-no-such-domain";
+
+    /// An executor whose host stages virtual machines into `staging_dir`.
+    async fn executor_staging_into(
+        staging_dir: &std::path::Path,
+        task_registry: TaskRegistry,
+    ) -> Executor {
+        let executor = Executor::new(
+            crate::endpoint::test_support::endpoint("ws://127.0.0.1:9"),
+            task_registry,
+        );
+        *executor.current_config.lock().await = Some(AgentConfig {
+            agent_hostname: "hostname".to_owned(),
+            vm_snapshot: VmSnapshotConfig {
+                staging_dir: staging_dir.display().to_string(),
+                ..VmSnapshotConfig::default()
+            },
+            database_backup: DatabaseBackupConfig::default(),
+            skip_targets: Vec::new(),
+            repos: Vec::new(),
+        });
+        executor
+    }
+
+    /// A build that fails at once: its source holds no staged domain.
+    fn failing_build(dir: &std::path::Path) -> ExecutorCommand {
+        ExecutorCommand::BuildVm {
+            request_id: "build".to_owned(),
+            request: VmBuildRequest {
+                source_dir: dir.join("missing").display().to_string(),
+                name: DOMAIN.to_owned(),
+                image_dir: dir.join("images").display().to_string(),
+                action: VmBuildAction::Define,
+            },
+        }
+    }
+
+    async fn next(rx: &mut mpsc::Receiver<AgentToServer>) -> AgentToServer {
+        tokio::time::timeout(Duration::from_secs(30), rx.recv())
             .await
-            .as_ref()
-            .map_or_else(VmSnapshotConfig::default, |config| {
-                config.vm_snapshot.clone()
-            });
+            .expect("the agent answers")
+            .expect("the outbound channel stays open")
+    }
 
-        let outcome = VmStager::new(config, self.task_registry.clone())
-            .stage_one(&domain)
-            .await;
+    /// A manual snapshot waiting for the staging directory - held here as a
+    /// scheduled run would hold it - does not stop the executor taking the
+    /// next command, and the requests queued behind it are answered after it,
+    /// in the order they came.
+    #[tokio::test]
+    async fn commands_are_handled_while_a_manual_snapshot_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path().join("staging");
+        let held = crate::vm::hold_staging_dir(&staging).await;
+        let executor = executor_staging_into(&staging, TaskRegistry::default()).await;
+        let (cmd_tx, cmd_rx) = mpsc::channel(16);
+        let (out_tx, mut out_rx) = mpsc::channel(16);
+        let running = tokio::spawn(executor.run(cmd_rx, out_tx));
 
-        let _ = outbound_tx
-            .send(AgentToServer::VmStageResult {
-                request_id,
-                outcome,
-            })
-            .await;
+        let stage = ExecutorCommand::StageVm {
+            request_id: Some("stage".to_owned()),
+            domain: DOMAIN.to_owned(),
+        };
+        cmd_tx.send(stage).await.unwrap();
+        cmd_tx.send(failing_build(dir.path())).await.unwrap();
+        let repo_id = RepoId(4);
+        cmd_tx
+            .send(ExecutorCommand::CancelBackup { repo_id })
+            .await
+            .unwrap();
+
+        // The snapshot cannot have answered: the directory is still held.
+        assert!(matches!(
+            next(&mut out_rx).await,
+            AgentToServer::BackupNotRunning { repo_id: r } if r == repo_id
+        ));
+
+        drop(held);
+        assert!(matches!(
+            next(&mut out_rx).await,
+            AgentToServer::VmStageResult { request_id: Some(id), outcome }
+                if id == "stage" && outcome.name == DOMAIN
+        ));
+        assert!(matches!(
+            next(&mut out_rx).await,
+            AgentToServer::VmBuildResult { request_id, outcome: None, error: Some(_) }
+                if request_id == "build"
+        ));
+
+        drop(cmd_tx);
+        running.await.unwrap();
+    }
+
+    /// A queued operation is registered with the task registry, so shutdown
+    /// joins it rather than dropping it mid-run.
+    #[tokio::test]
+    async fn shutdown_joins_a_queued_operation() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path().join("staging");
+        let held = crate::vm::hold_staging_dir(&staging).await;
+        let task_registry = TaskRegistry::default();
+        let executor = executor_staging_into(&staging, task_registry.clone()).await;
+        let (tx, mut rx) = mpsc::channel(4);
+
+        executor.handle_stage_vm(Some("stage".to_owned()), DOMAIN.to_owned(), &tx);
+        assert_eq!(task_registry.pending_count(), 1);
+
+        drop(held);
+        assert_eq!(task_registry.shutdown(Duration::from_secs(30)).await, 0);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(AgentToServer::VmStageResult { request_id: Some(id), .. }) if id == "stage"
+        ));
+    }
+
+    /// An operation whose predecessor's task died still runs.
+    #[tokio::test]
+    async fn an_operation_runs_after_its_predecessor_panics() {
+        let queue = super::VmQueue::default();
+        let task_registry = TaskRegistry::default();
+        let (ran_tx, ran_rx) = tokio::sync::oneshot::channel();
+
+        queue.enqueue(&task_registry, async { panic!("the first operation dies") });
+        queue.enqueue(&task_registry, async move {
+            ran_tx.send(()).unwrap();
+        });
+
+        tokio::time::timeout(Duration::from_secs(30), ran_rx)
+            .await
+            .expect("the second operation runs")
+            .unwrap();
     }
 }

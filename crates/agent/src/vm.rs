@@ -153,6 +153,13 @@ async fn staging_lock(dir: &Path) -> Arc<TokioMutex<()>> {
     Arc::clone(locks.entry(dir.to_path_buf()).or_default())
 }
 
+/// Holds `dir` the way a run staging into it does, so a test elsewhere in the
+/// crate can stand in for a scheduled run that has the directory.
+#[cfg(test)]
+pub(crate) async fn hold_staging_dir(dir: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+    staging_lock(dir).await.lock_owned().await
+}
+
 /// Holds a staging directory for the length of a run, and keeps holding it
 /// past a cancellation until whatever the run had spawned is certainly gone.
 ///

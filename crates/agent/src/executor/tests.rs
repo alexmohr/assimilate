@@ -1877,7 +1877,7 @@ mod host_policy_limits {
                 &tx,
             )
             .await;
-        executor.handle_scan_vms(Some("vms".to_owned()), &tx).await;
+        executor.handle_scan_vms(Some("vms".to_owned()), &tx);
 
         let mut answers = Vec::new();
         answers.push(rx.recv().await.unwrap());
@@ -1920,17 +1920,13 @@ mod host_policy_limits {
         };
         let policy_refusal = crate::host_policy::PolicyRefusal::VmsOff.to_string();
 
-        executor.handle_scan_vms(Some("scan".to_owned()), &tx).await;
-        executor
-            .handle_build_vm("build".to_owned(), &build, &tx)
-            .await;
-        executor
-            .handle_stage_vm(
-                Some("stage".to_owned()),
-                "assimilate-test-no-such-domain".to_owned(),
-                &tx,
-            )
-            .await;
+        executor.handle_scan_vms(Some("scan".to_owned()), &tx);
+        executor.handle_build_vm("build".to_owned(), &build, &tx);
+        executor.handle_stage_vm(
+            Some("stage".to_owned()),
+            "assimilate-test-no-such-domain".to_owned(),
+            &tx,
+        );
 
         let Some(AgentToServer::VmScanResult {
             request_id: scanned,
@@ -1978,12 +1974,8 @@ mod host_policy_limits {
             action: shared::vm::VmBuildAction::Define,
         };
 
-        executor
-            .handle_build_vm("build".to_owned(), &build, &tx)
-            .await;
-        executor
-            .handle_stage_vm(Some("stage".to_owned()), "web-01".to_owned(), &tx)
-            .await;
+        executor.handle_build_vm("build".to_owned(), &build, &tx);
+        executor.handle_stage_vm(Some("stage".to_owned()), "web-01".to_owned(), &tx);
 
         assert!(matches!(
             rx.recv().await,

@@ -195,7 +195,9 @@ Each schedule prunes only its own archives. New archives are named `<hostname>-s
 A prune also matches only names that start with the agent's own hostname (`db-s12-*`, never `*db-s12-*`), so when several agents share a schedule and a repository, one whose hostname ends with another's (`db` and `web-db`) never prunes the other's archives. Glob characters in a hostname (`*`, `?`, `[`, `]`) are matched as themselves.
 
 !!! note "Archives created before this naming"
-    Older archives are named `<hostname>-<timestamp>` and do not say which schedule made them. They are pruned separately, using for each bucket the largest value across all of the repository's schedules for that host, so they are never kept for less time than any of those schedules would have kept them. They age out under that policy, and new archives are unaffected.
+    Older archives are named `<hostname>-<timestamp>` and do not say which schedule made them. They are pruned separately, using for each bucket the largest value across all of the repository's schedules for that host, so they are never kept for less time than any of those schedules would have kept them. New archives are unaffected.
+
+    borg counts the archives it keeps, not their age. Once every schedule writes the new names, no newer archive pushes the last old ones out, and they stay until you delete them. See [Cleaning up archives with old names](archives.md#cleaning-up-archives-with-old-names).
 
 | Field | Default | Description |
 |-------|---------|-------------|

@@ -44,8 +44,8 @@ function hit(path: string, archiveName: string, overrides: Record<string, unknow
   }
 }
 
-function answer(items: unknown[], searched = 2) {
-  return { data: { items, total_archives_searched: searched, limit: 200, offset: 0 } }
+function answer(items: unknown[], searched = 2, truncated = false) {
+  return { data: { items, total_archives_searched: searched, limit: 200, offset: 0, truncated } }
 }
 
 async function mountSearch(query = 'nginx', archives: RepoArchive[] = ARCHIVES) {
@@ -173,6 +173,22 @@ describe('FileSearch', () => {
 
     await wrapper.get('[data-testid="file-search-hit"]').trigger('click')
     expect(wrapper.emitted('open')).toEqual([[NEWER, entry]])
+  })
+
+  it('says nothing more matches when every answer holds all its paths', async () => {
+    mockGet.mockResolvedValue(answer([hit('etc/hosts', NEWER.name)]))
+    const wrapper = await mountSearch()
+
+    expect(wrapper.find('[data-testid="file-search-truncated"]').exists()).toBe(false)
+  })
+
+  it('says more files match when a repository found more than it answered with', async () => {
+    mockGet.mockResolvedValue(answer([hit('etc/hosts', NEWER.name)], 2, true))
+    const wrapper = await mountSearch()
+
+    expect(wrapper.get('[data-testid="file-search-truncated"]').text()).toBe(
+      'More files match than are shown. Narrow the search to see them.',
+    )
   })
 
   it('says when no file name matches', async () => {

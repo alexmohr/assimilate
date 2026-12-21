@@ -125,8 +125,9 @@ impl ClientIpResolver {
     /// The walk met a hop it cannot read. The header can no longer be told
     /// apart from what the client wrote, so only the socket peer is used.
     fn unparseable_hop(hop: &str, peer_ip: IpAddr) -> IpAddr {
+        let hop: String = hop.chars().take(64).collect();
         tracing::warn!(
-            hop = %hop.chars().take(64).collect::<String>(),
+            %hop,
             %peer_ip,
             "unparseable X-Forwarded-For hop, ignoring the header and using the peer IP"
         );

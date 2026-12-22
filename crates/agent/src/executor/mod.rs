@@ -191,7 +191,7 @@ impl Executor {
                     .await;
             }
             ExecutorCommand::ScanVms { request_id } => {
-                self.handle_scan_vms(request_id, outbound_tx)
+                self.handle_scan_vms(request_id, outbound_tx);
             }
             ExecutorCommand::ReadLiveFile(r) => self.handle_read_live_file(r, outbound_tx).await,
             ExecutorCommand::ScanDatabases(request) => {

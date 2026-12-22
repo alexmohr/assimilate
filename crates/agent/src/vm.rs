@@ -153,6 +153,13 @@ async fn staging_lock(dir: &Path) -> Arc<TokioMutex<()>> {
     Arc::clone(locks.entry(dir.to_path_buf()).or_default())
 }
 
+/// Holds `dir` the way a run staging into it does, so a test elsewhere in the
+/// crate can stand in for a scheduled run that has the directory.
+#[cfg(test)]
+pub(crate) async fn hold_staging_dir(dir: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+    staging_lock(dir).await.lock_owned().await
+}
+
 /// Holds a staging directory for the length of a run, and keeps holding it
 /// past a cancellation until whatever the run had spawned is certainly gone.
 ///
@@ -5145,13 +5152,10 @@ mod tests {
         vec![("MOCK_VIRT_BACKUP_KIB".to_owned(), kib.to_string())]
     }
 
-    /// A chain that can only be replaced by giving its space back first is
-    /// replaced, rather than kept beside a new full image that runs the disk
-    /// full. Keeping both is what left old backups in place, filled the
-    /// staging disk and failed every run after.
+    /// A host with plenty of room whose one 64 KiB domain has been staged
+    /// twice, so its chain holds a full image and one increment.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn a_full_image_that_only_fits_in_place_of_the_chain_replaces_it() {
+    async fn host_with_a_chain_of_two() -> FakeHost {
         let host = FakeHost::new().await;
         host.define("truenas", "running", "truenas.qcow2", 64).await;
         host.set_free(10 * 1024 * 1024).await;
@@ -5159,6 +5163,17 @@ mod tests {
         stager.stage_all().await.unwrap();
         stager.stage_all().await.unwrap();
         assert_eq!(host.chain("truenas").await.lines().count(), 2);
+        host
+    }
+
+    /// A chain that can only be replaced by giving its space back first is
+    /// replaced, rather than kept beside a new full image that runs the disk
+    /// full. Keeping both is what left old backups in place, filled the
+    /// staging disk and failed every run after.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_full_image_that_only_fits_in_place_of_the_chain_replaces_it() {
+        let host = host_with_a_chain_of_two().await;
 
         // Room for neither the chain and a new 64 KiB full image beside it,
         // nor the new image alone, only for the new image in its place.
@@ -5187,13 +5202,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_failed_job_after_the_chain_made_room_recovers_with_a_full_image() {
-        let host = FakeHost::new().await;
-        host.define("truenas", "running", "truenas.qcow2", 64).await;
-        host.set_free(10 * 1024 * 1024).await;
-        let stager = host.measured_stager(host.config(), backup_kib(96));
-        stager.stage_all().await.unwrap();
-        stager.stage_all().await.unwrap();
-        assert_eq!(host.chain("truenas").await.lines().count(), 2);
+        let host = host_with_a_chain_of_two().await;
 
         // Room for the new full only in place of the chain, and libvirt then
         // refuses to start the job.

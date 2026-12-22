@@ -16,6 +16,12 @@ on:
         type: boolean
         required: false
         default: false
+      packages:
+        description: >-
+          Also build the standalone Windows and macOS agent packages. A pull request that changes nothing in them turns this off.
+        type: boolean
+        required: false
+        default: true
     secrets:
       AGENT_SIGNING_KEY:
         description: >-
@@ -108,6 +114,7 @@ jobs:
   # isn't bundled into the server image, which only deploys to Linux hosts.
   build-windows:
     name: Build Agent (x86_64 Windows)
+    if: inputs.packages
     runs-on: windows-latest
     defaults:
       run:
@@ -206,6 +213,7 @@ jobs:
   # cross-compiled and checked for its architecture.
   build-macos:
     name: Build Agent (${{ matrix.arch }} macOS)
+    if: inputs.packages
     runs-on: macos-latest
     strategy:
       fail-fast: false

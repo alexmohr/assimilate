@@ -357,6 +357,8 @@ The restore runs on the host the archive came from unless you name another one u
 
 The agent streams the dump straight out of the archive into the engine's restore client, without writing it to disk, as the same database user the backup dumped as.
 
+A dump the archive holds no data for fails the restore before the engine's restore client runs: the original database is never touched, and a new database created for the restore is dropped again. This happens when the archive lists a dump borg never read while it was created (that backup run ended with a warning naming the missing dump), so borg finds nothing to extract for it. The restore is reported as failed with *the archive holds no data for the dump …: it is empty, so nothing was restored*, followed by borg's own warning when it gave one. For SQLite this means an empty scratch file is never copied over the live database.
+
 For PostgreSQL:
 
 ```bash

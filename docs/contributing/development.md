@@ -228,6 +228,23 @@ reaches, so bumping the stable pin leaves this one alone. Move it in a pull
 request of its own, and expect that one pull request's Coverage Diff Check to
 report the lines the new compiler attributes differently.
 
+## CI runs and runner capacity
+
+GitHub runs a limited number of jobs at a time, and few of them on macOS. Three
+things keep that capacity for runs that matter:
+
+- a pull request starts the macOS, Windows and desktop installer jobs only when
+  it changes a file they depend on. The `Select platform jobs` job decides that
+  from the lists in `.github/scripts/select-platform-jobs.js`; a new input of
+  one of those jobs belongs there. Runs on `main` and in the merge queue start
+  all of them, so a problem on one of these systems that a pull request did not
+  look affected by shows up there;
+- a push to a pull request cancels the CI run of its previous commit. Runs on
+  `main` and in the merge queue are never cancelled this way;
+- a job that GitHub never gave a runner is cancelled and turns the run red.
+  `rerun-unacquired-jobs.yml` re-runs such jobs, up to three attempts in total,
+  if no other job failed and the pull request has no newer run.
+
 ## Merge queue
 
 `main` merges through GitHub's merge queue. Before `main` moves, the queue
@@ -321,26 +338,22 @@ app:
 - `Screenshot capture`
 - `CI Scripts (node --test)`
 - `Desktop app (fmt + clippy + test + deny)`
-- `Windows (clippy + test)`
-- `macOS (clippy + agent service tests)`
-- `Desktop installers / Desktop installer (x86_64-unknown-linux-gnu)`
-- `Desktop installers / Desktop installer (aarch64-unknown-linux-gnu)`
-- `Desktop installers / Desktop installer (x86_64-pc-windows-msvc)`
-- `Desktop installers / Desktop installer (x86_64-apple-darwin)`
-- `Desktop installers / Desktop installer (aarch64-apple-darwin)`
 - `Rust Dependency Audit (cargo-deny)`
 - `Code Coverage`
 - `Playwright E2E`
 - `Coveralls Finish`
 - `Build Agent / Build Agent (x86_64)`
 - `Build Agent / Build Agent (aarch64)`
-- `Build Agent / Build Agent (x86_64 Windows)`
-- `Build Agent / Build Agent (x86_64 macOS)`
-- `Build Agent / Build Agent (aarch64 macOS)`
+- `Platform jobs`
 - `Docker Compose (build + start)`
 - `Install script (Debian 13)`
 - `pre-commit`
 - `No AI Banners`
+
+`Platform jobs` stands for the macOS, Windows and desktop installer jobs and
+the agent builds: it fails when one of them fails. They are not listed
+themselves, because a pull request that skips them never reports some of their
+names.
 
 A new job in one of these three workflows needs adding to this list, and a
 renamed job needs renaming here and in the ruleset. Until then the old name

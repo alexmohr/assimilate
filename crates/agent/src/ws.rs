@@ -515,9 +515,7 @@ where
         }
         ServerToAgent::Ping => {
             let pong = serde_json::to_string(&AgentToServer::Pong).map_err(WsError::Serialize)?;
-            sink.send(Message::Text(pong.into()))
-                .await
-                .map_err(|e| WsError::Send(Box::new(e)))?;
+            send_text(sink, pong).await?;
         }
         ServerToAgent::CheckBorg => {
             if exec_cmd_tx.send(ExecutorCommand::CheckBorg).await.is_err() {
@@ -682,9 +680,7 @@ where
         message_type: msg.message_type,
     };
     let json = serde_json::to_string(&reply).map_err(WsError::Serialize)?;
-    sink.send(Message::Text(json.into()))
-        .await
-        .map_err(|e| WsError::Send(Box::new(e)))
+    send_text(sink, json).await
 }
 
 #[derive(Debug, thiserror::Error)]

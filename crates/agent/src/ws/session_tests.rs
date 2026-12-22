@@ -219,6 +219,34 @@ async fn a_frame_that_does_not_go_out_ends_the_connection_and_is_kept() {
     );
 }
 
+/// A reply to something the server sent is given up after the write timeout
+/// too: while it waits, nothing checks whether the server went silent.
+#[tokio::test(start_paused = true)]
+async fn a_reply_that_does_not_go_out_ends_the_connection() {
+    for asked in [
+        r#"{"type":"Ping"}"#,
+        r#"{"type":"SomeFutureRequest","payload":{"request_id":"req-1"}}"#,
+    ] {
+        let (exec_cmd_tx, _exec_cmd_rx) = mpsc::channel(1);
+        let (_outbound_tx, outbound_rx) = mpsc::channel(1);
+        let (server, mut stream) = inbound();
+        server.send(Ok(Message::Text(asked.into()))).unwrap();
+
+        let started = Instant::now();
+        let ended = run_session(
+            &mut stalled(),
+            &mut stream,
+            &mut Outbox::new(outbound_rx),
+            &exec_cmd_tx,
+            &RunningBackups::default(),
+        )
+        .await;
+
+        assert!(matches!(ended, Err(WsError::WriteTimedOut)), "{asked}");
+        assert_eq!(started.elapsed(), WRITE_TIMEOUT, "{asked}");
+    }
+}
+
 /// A WebSocket ping is answered with a pong carrying the same payload.
 #[tokio::test(start_paused = true)]
 async fn a_websocket_ping_is_answered_with_its_payload() {

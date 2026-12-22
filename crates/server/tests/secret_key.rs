@@ -58,18 +58,32 @@ mod tests {
             .env("ASSIMILATE_BIND_ADDR", format!("127.0.0.1:{port}"))
             .spawn()
             .unwrap();
+        let health = format!("http://127.0.0.1:{port}/api/health");
         let answers = async {
-            while tokio::net::TcpStream::connect(("127.0.0.1", port))
-                .await
-                .is_err()
-            {
+            while reqwest::get(&health).await.is_err() {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         };
         tokio::time::timeout(Duration::from_mins(1), answers)
             .await
-            .expect("the server starts listening");
+            .expect("the server answers");
         child
+    }
+
+    /// Asks a server that [`start`] started to shut down, and waits until it has.
+    async fn stop(mut child: Child) {
+        let pid = child.id().unwrap();
+        let asked = Command::new("sh")
+            .args(["-c", &format!("kill -TERM {pid}")])
+            .status()
+            .await
+            .unwrap();
+        assert!(asked.success(), "{asked:?}");
+        let status = tokio::time::timeout(Duration::from_mins(1), child.wait())
+            .await
+            .expect("the server stops")
+            .unwrap();
+        assert!(status.success(), "{status:?}");
     }
 
     /// Runs `command`, which must exit by itself with a failure.
@@ -125,14 +139,14 @@ mod tests {
             ("ASSIMILATE_SECRET_KEY", NEW_SECRET),
             ("ASSIMILATE_PREVIOUS_SECRET_KEY", SHORT_SECRET),
         ];
-        let mut running = start(&mut server(
+        let running = start(&mut server(
             dir.path(),
             "rotate.log",
             &database_url,
             &rotating,
         ))
         .await;
-        running.kill().await.unwrap();
+        stop(running).await;
         let rotated = api_token(&pool).await;
         assert_eq!(decrypt_passphrase(&rotated, &new_key).unwrap(), "bb-token");
         let log = read_log(dir.path(), "rotate.log").await;
@@ -146,8 +160,8 @@ mod tests {
         assert!(!log.contains(NEW_SECRET), "{log}");
 
         let done = [("ASSIMILATE_SECRET_KEY", NEW_SECRET)];
-        let mut running = start(&mut server(dir.path(), "done.log", &database_url, &done)).await;
-        running.kill().await.unwrap();
+        let running = start(&mut server(dir.path(), "done.log", &database_url, &done)).await;
+        stop(running).await;
         assert_eq!(api_token(&pool).await, rotated);
     }
 

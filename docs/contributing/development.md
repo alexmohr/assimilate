@@ -228,6 +228,17 @@ reaches, so bumping the stable pin leaves this one alone. Move it in a pull
 request of its own, and expect that one pull request's Coverage Diff Check to
 report the lines the new compiler attributes differently.
 
+## CI runs and runner capacity
+
+GitHub runs a limited number of jobs at a time, and few of them on macOS. Two
+things keep that capacity for runs that matter:
+
+- a push to a pull request cancels the CI run of its previous commit. Runs on
+  `main` and in the merge queue are never cancelled this way;
+- a job that GitHub never gave a runner is cancelled and turns the run red.
+  `rerun-unacquired-jobs.yml` re-runs such jobs, up to three attempts in total,
+  if no other job failed and the pull request has no newer run.
+
 ## Merge queue
 
 `main` merges through GitHub's merge queue. Before `main` moves, the queue

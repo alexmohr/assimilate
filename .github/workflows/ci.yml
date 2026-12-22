@@ -13,6 +13,13 @@ on:
   # for it until it times out; see docs/contributing/development.md.
   merge_group:
     types: [checks_requested]
+# A push to a pull request cancels the run of its previous commit, whose result
+# no longer matters but whose jobs would keep holding runners. Runs on `main`
+# and in the merge queue each get a group of their own, so none of them is ever
+# cancelled or replaced.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   # Pinned stable compiler for release builds and coverage. Every job in this

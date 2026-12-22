@@ -7,6 +7,7 @@ use std::{
 };
 
 use shared::{
+    borg::RepoHold,
     protocol::AgentToServer,
     types::{RepoId, build_repo_url},
 };
@@ -85,7 +86,7 @@ impl Executor {
     ) {
         let repo_queue = self.repo_operation_queue(&repo_key).await;
         let handle = tokio::spawn(async move {
-            let Ok(_permit) = repo_queue.acquire_owned().await else {
+            let Ok(permit) = repo_queue.acquire_owned().await else {
                 error!(
                     repo_id = ?repo_id,
                     repo = %repo_key.repo_url(),
@@ -94,7 +95,9 @@ impl Executor {
                 return;
             };
 
-            task.await;
+            // A borg the task started keeps the queue closed until it has exited, even
+            // when the task itself ends first (a timeout, an abort).
+            RepoHold::new(permit).scope(task).await;
         });
         self.task_registry.register(handle);
     }

@@ -323,9 +323,10 @@ pub struct UpdateScheduleRequest {
     /// Replacement list of repositories this schedule writes into, in write
     /// order. Takes precedence over `repo_id`.
     pub repo_targets: Option<Vec<ScheduleRepoInput>>,
-    /// Whether the schedule is enabled.
+    /// Whether the schedule is enabled. Left unchanged when omitted.
     pub enabled: Option<bool>,
-    /// The settings creating and updating a schedule both take.
+    /// The settings creating and updating a schedule both take. Each one
+    /// omitted keeps the schedule's current value.
     #[serde(flatten)]
     pub settings: ScheduleSettingsRequest,
     /// How many consecutive missed backups this schedule tolerates before it
@@ -344,7 +345,8 @@ pub struct UpdateScheduleRequest {
     pub include_patterns_per_agent: Option<Vec<AgentIncludePatterns>>,
     /// Per-agent pre/post commands (replaces all).
     pub commands_per_agent: Option<Vec<AgentCommands>>,
-    /// Raw file change pattern text (schedule-level).
+    /// Raw file change pattern text (schedule-level). Left unchanged when
+    /// omitted; send an empty string to clear it.
     pub file_change_patterns_raw: Option<String>,
     /// Per-agent file change patterns (replaces all).
     pub file_change_patterns_per_agent: Option<Vec<AgentFileChangePatterns>>,
@@ -377,6 +379,7 @@ struct EffectiveScheduleValues {
     missed_backup_threshold: i32,
     catch_up_min_lead_minutes: i32,
     on_failure: OnFailure,
+    file_change_patterns_raw: String,
 }
 
 fn resolve_effective_schedule_values(
@@ -422,6 +425,10 @@ fn resolve_effective_schedule_values(
                 .unwrap_or(existing.catch_up_min_lead_minutes),
         )?,
         on_failure: req.on_failure.unwrap_or(existing.on_failure),
+        file_change_patterns_raw: effective_raw(
+            req.file_change_patterns_raw.as_ref(),
+            &existing.file_change_patterns_raw,
+        ),
     })
 }
 
@@ -1069,7 +1076,10 @@ pub async fn update_schedule(
     check_cron_expression(&req.cron_expression)?;
     let values = resolve_effective_schedule_values(&req, &existing)?;
     ensure_updated_backup_sources_available(&state, &req, &existing).await?;
-    let enabled = req.enabled.unwrap_or(true);
+    // An omitted `enabled` keeps the schedule's own state: defaulting it to
+    // `true` would quietly re-enable a schedule a user or quota enforcement
+    // disabled, and clear its failure bookkeeping, on an unrelated rename.
+    let enabled = req.enabled.unwrap_or(existing.enabled);
     // Re-checking reachability on every save - a rename, a retention tweak, a
     // cron change - would make an otherwise unrelated edit fail whenever a
     // target happens to be down. Only the transitions that could actually
@@ -1113,7 +1123,10 @@ pub async fn update_schedule(
             .unwrap_or(existing.run_host_commands),
         exclude_patterns_raw: &values.exclude_patterns_raw,
         include_patterns_raw: &values.include_patterns_raw,
-        ignore_global_excludes: req.settings.ignore_global_excludes.unwrap_or(false),
+        ignore_global_excludes: req
+            .settings
+            .ignore_global_excludes
+            .unwrap_or(existing.ignore_global_excludes),
         keep_hourly: req.settings.keep_hourly.unwrap_or(existing.keep_hourly),
         keep_daily: req.settings.keep_daily.unwrap_or(existing.keep_daily),
         keep_weekly: req.settings.keep_weekly.unwrap_or(existing.keep_weekly),
@@ -1127,7 +1140,7 @@ pub async fn update_schedule(
             Some(v) => Some(v),
             None => existing.rate_limit_kbps,
         },
-        file_change_patterns_raw: req.file_change_patterns_raw.as_deref().unwrap_or(""),
+        file_change_patterns_raw: &values.file_change_patterns_raw,
         pre_backup_commands: &values.pre_backup_commands,
         post_backup_commands: &values.post_backup_commands,
         hook_timeout_seconds: values.hook_timeout_seconds,
@@ -1150,15 +1163,31 @@ pub async fn update_schedule(
 
     apply_schedule_target_overrides(&state.pool, schedule.id, &req).await?;
 
-    if enabled {
-        refresh_next_run(&state.pool, schedule.id, &req.cron_expression).await?;
-    } else {
-        db::set_next_run_at(&state.pool, schedule.id, Timestamp::now()).await?;
+    if next_run_needs_recompute(&existing, &req.cron_expression, enabled) {
+        if enabled {
+            refresh_next_run(&state.pool, schedule.id, &req.cron_expression).await?;
+        } else {
+            db::set_next_run_at(&state.pool, schedule.id, Timestamp::now()).await?;
+        }
     }
 
     config_assembler::push_config_to_all_schedule_targets(&state, schedule.id).await;
 
     Ok(Json(schedule.into()))
+}
+
+/// Whether an update has to move the schedule's `next_run_at`.
+///
+/// Only a change to when the schedule fires does: a new cron expression, or
+/// `enabled` flipping. Recomputing on every save would push an occurrence that
+/// is already due but not yet dispatched past `now`, so a save at the wrong
+/// moment silently skips a run. An enabled schedule with no `next_run_at` at
+/// all is given one, as it would never fire otherwise. The schedule timezone is
+/// a server-wide setting, not part of this request, so it cannot change here.
+fn next_run_needs_recompute(existing: &ScheduleRow, cron_expression: &str, enabled: bool) -> bool {
+    enabled != existing.enabled
+        || cron_expression != existing.cron_expression
+        || (enabled && existing.next_run_at.is_none())
 }
 
 /// Checks the caller can see every agent an update adds to the schedule.

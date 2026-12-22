@@ -24,8 +24,9 @@ const MAX_ERROR_BODY: usize = 500;
 /// Why a push service refused a push.
 #[derive(Debug, thiserror::Error)]
 pub enum PushRejected {
-    /// `410 Gone`: the subscription has expired and takes no more pushes.
-    #[error("the subscription is gone (410)")]
+    /// `404 Not Found` or `410 Gone`: the subscription has expired or was removed by its
+    /// browser, and takes no more pushes.
+    #[error("the subscription is gone (404 or 410)")]
     Gone,
     /// Any other answer outside `2xx`.
     #[error("push service answered {status}: {body}")]
@@ -110,7 +111,7 @@ pub async fn send(
     if status.is_success() {
         return Ok(());
     }
-    if status == StatusCode::GONE {
+    if matches!(status, StatusCode::NOT_FOUND | StatusCode::GONE) {
         return Err(PushRejected::Gone.into());
     }
     let body = response.text().await.unwrap_or_default();

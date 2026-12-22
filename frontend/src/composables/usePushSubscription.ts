@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
+import axios from 'axios'
 import { ref, type Ref } from 'vue'
 import { getVapidPublicKey, subscribePush } from '../api/notifications'
 
@@ -12,14 +13,45 @@ import { getVapidPublicKey, subscribePush } from '../api/notifications'
 export interface PushSubscriptionState {
   /** Whether this browser can receive web push at all. */
   isPushSupported: () => boolean
-  /** The subscription this browser holds, once one is known. */
+  /**
+   * The subscription this browser holds for the signed-in user, once the
+   * server has confirmed it. Null while it belongs to someone else.
+   */
   subscription: Ref<PushSubscription | null>
+  /**
+   * Registers the subscription this browser already holds, if any, with the
+   * server. One that belongs to another user of this browser is left alone:
+   * opening a page must not cost them their notifications.
+   */
+  restorePushSubscription: () => Promise<void>
   /**
    * Asks for notification permission if needed and (re)subscribes this
    * browser with the server's VAPID key. Throws with a message for the user
    * when it cannot.
    */
   ensurePushSubscription: () => Promise<void>
+}
+
+const HTTP_CONFLICT = 409
+
+/** Whether the server refused a subscription because another user holds it. */
+function isHeldByAnotherUser(e: unknown): boolean {
+  return axios.isAxiosError(e) && e.response?.status === HTTP_CONFLICT
+}
+
+/** Drops the subscription this browser holds, if any, and creates a new one. */
+async function replaceSubscription(
+  registration: ServiceWorkerRegistration,
+  vapidKey: string,
+): Promise<PushSubscription> {
+  const existing = await registration.pushManager.getSubscription()
+  if (existing) {
+    await existing.unsubscribe()
+  }
+  return registration.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: urlBase64ToUint8Array(vapidKey),
+  })
 }
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
@@ -38,6 +70,23 @@ export function usePushSubscription(): PushSubscriptionState {
 
   function isPushSupported(): boolean {
     return 'serviceWorker' in navigator && 'PushManager' in window
+  }
+
+  async function restorePushSubscription(): Promise<void> {
+    subscription.value = null
+    const vapidStatus = await getVapidPublicKey()
+    if (!isPushSupported() || !vapidStatus.configured) return
+
+    const registration = await navigator.serviceWorker.ready
+    const existing = await registration.pushManager.getSubscription()
+    if (!existing) return
+    try {
+      await subscribePush(existing.toJSON())
+    } catch (e: unknown) {
+      if (isHeldByAnotherUser(e)) return
+      throw e
+    }
+    subscription.value = existing
   }
 
   async function ensurePushSubscription(): Promise<void> {
@@ -65,19 +114,19 @@ export function usePushSubscription(): PushSubscriptionState {
     }
 
     const registration = await navigator.serviceWorker.ready
+    subscription.value = null
 
-    const existing = await registration.pushManager.getSubscription()
-    if (existing) {
-      await existing.unsubscribe()
+    let created = await replaceSubscription(registration, vapidStatus.key)
+    try {
+      await subscribePush(created.toJSON())
+    } catch (e: unknown) {
+      if (!isHeldByAnotherUser(e)) throw e
+      // The browser kept the other user's subscription: replace it once more.
+      created = await replaceSubscription(registration, vapidStatus.key)
+      await subscribePush(created.toJSON())
     }
-
-    const created = await registration.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(vapidStatus.key),
-    })
-    await subscribePush(created.toJSON())
     subscription.value = created
   }
 
-  return { isPushSupported, subscription, ensurePushSubscription }
+  return { isPushSupported, subscription, restorePushSubscription, ensurePushSubscription }
 }

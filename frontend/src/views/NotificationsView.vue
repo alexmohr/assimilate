@@ -10,13 +10,7 @@ import { useWebSocket } from '../composables/useWebSocket'
 import { usePushSubscription } from '../composables/usePushSubscription'
 import { useAsyncAction } from '../composables/useAsyncAction'
 import { logger } from '../utils/logger'
-import {
-  listChannels,
-  listRules,
-  getVapidPublicKey,
-  subscribePush,
-  listDeliveries,
-} from '../api/notifications'
+import { listChannels, listRules, listDeliveries } from '../api/notifications'
 import { Plus, Bell } from '@lucide/vue'
 import BaseSpinner from '../components/BaseSpinner.vue'
 import EmptyState from '../components/EmptyState.vue'
@@ -73,7 +67,7 @@ const tabs = computed((): TabOption<TabId>[] => [
 const rules = ref<NotificationRuleResponse[]>([])
 const deliveries = ref<NotificationDeliveryResponse[]>([])
 const { loading, error, run } = useAsyncAction()
-const { isPushSupported, subscription } = usePushSubscription()
+const { restorePushSubscription } = usePushSubscription()
 
 function eventsLabel(channelId: number): string {
   return channelEventsLabel(rules.value, channelId)
@@ -96,15 +90,7 @@ async function loadDeliveries(): Promise<void> {
 
 async function loadPushStatus(): Promise<void> {
   try {
-    const vapidStatus = await getVapidPublicKey()
-    if (isPushSupported() && vapidStatus.configured) {
-      const registration = await navigator.serviceWorker.ready
-      const existing = await registration.pushManager.getSubscription()
-      subscription.value = existing
-      if (existing) {
-        await subscribePush(existing.toJSON())
-      }
-    }
+    await restorePushSubscription()
   } catch (e: unknown) {
     logger.error('loadPushStatus failed', e)
   }

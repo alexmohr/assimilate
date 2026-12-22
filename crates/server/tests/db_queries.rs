@@ -19782,7 +19782,7 @@ async fn the_delivery_error_url_migration_redacts_only_the_url(pool: PgPool) {
     }
 
     sqlx::raw_sql(include_str!(
-        "../migrations/20261222120000_redact_delivery_error_urls.sql"
+        "../migrations/20261222160000_redact_delivery_error_urls.sql"
     ))
     .execute(&pool)
     .await

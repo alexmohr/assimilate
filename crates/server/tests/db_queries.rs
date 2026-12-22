@@ -14502,6 +14502,11 @@ async fn enum_columns_read_their_stored_names_and_reject_unknown_values(pool: Pg
 #[sqlx::test(migrations = "./migrations")]
 async fn repo_with_an_unknown_stored_compression_fails_to_load(pool: PgPool) {
     let repo = create_test_repo(&pool).await;
+    // The database refuses such a value itself; this is a row from before it did.
+    sqlx::query("ALTER TABLE repos DROP CONSTRAINT repos_compression_known")
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query("UPDATE repos SET compression = 'bogus' WHERE id = $1")
         .bind(repo.id)
         .execute(&pool)
@@ -14517,6 +14522,11 @@ async fn repo_with_an_unknown_stored_compression_fails_to_load(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn repo_with_an_unknown_stored_encryption_fails_to_load(pool: PgPool) {
     let repo = create_test_repo(&pool).await;
+    // The database refuses such a value itself; this is a row from before it did.
+    sqlx::query("ALTER TABLE repos DROP CONSTRAINT repos_encryption_known")
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query("UPDATE repos SET encryption = 'bogus' WHERE id = $1")
         .bind(repo.id)
         .execute(&pool)

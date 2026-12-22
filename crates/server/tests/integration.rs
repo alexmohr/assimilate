@@ -8997,7 +8997,7 @@ async fn test_import_repo_updates_existing(pool: sqlx::PgPool) {
     assert_eq!(repo_path, "/backups/updated");
     assert_eq!(ssh_host, "new-host");
     assert_eq!(ssh_port, 2222);
-    assert_eq!(compression, "zstd");
+    assert_eq!(compression, "zstd,3");
     assert_eq!(sync_schedule.as_deref(), Some("0 */6 * * *"));
 
     // Verify SSH host key was updated

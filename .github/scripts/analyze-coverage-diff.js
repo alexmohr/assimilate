@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 // Deterministic "new/changed code must be covered" + "coverage must not
-// regress" checks (no line present on both sides loses coverage, no more
-// lines go uncovered), so the review workflow doesn't have to spend a Claude
+// regress" checks (unless the aggregate percentage rises: no line present on
+// both sides loses coverage, no more lines go uncovered), so the review workflow doesn't have to spend a Claude
 // turn re-deriving facts an lcov report already answers.
 //
 // Runs solely in coverage-diff-check.yml, which owns the PR comment, the
@@ -172,13 +172,39 @@ function counterpartIn(files) {
   };
 }
 
+// What `main` changed between the commit the baseline was measured on and the
+// one the PR's CI merged onto, as `counterpartIn` reads it. Empty when they
+// are the same commit or either is unknown. Without it, a line `main` itself
+// moved in between would be compared with a different line of the PR's report.
+async function mainChangesSinceBaseline({ github, owner, repo, baselineSha, baseSha }) {
+  if (!baselineSha || !baseSha || baselineSha === baseSha) return [];
+  const { data } = await github.rest.repos.compareCommitsWithBasehead({
+    owner,
+    repo,
+    basehead: `${baselineSha}...${baseSha}`,
+  });
+  return data.files ?? [];
+}
+
 // Pure report analysis, kept separate from the GitHub orchestration below so
 // it's independently reusable/testable (also used directly by
 // pre-review-checks.js's predecessor logic - see git history).
 //
 // `workspaceRoot` is the directory CI checked the repository out into; the
 // Rust reports' absolute paths are made relative to it (see lib/lcov.js).
-async function analyzeDiff({ github, owner, repo, prNumber, prLcovPath, baseLcovPath, workspaceRoot }) {
+// `baselineSha` is the commit `baseLcovPath` was measured on, `baseSha` the
+// one the PR's CI merged onto; they differ when the baseline is a fallback.
+async function analyzeDiff({
+  github,
+  owner,
+  repo,
+  prNumber,
+  prLcovPath,
+  baseLcovPath,
+  workspaceRoot,
+  baselineSha,
+  baseSha,
+}) {
   const findings = [];
 
   // Either artifact can be legitimately missing: the PR's own CI run may
@@ -219,11 +245,13 @@ async function analyzeDiff({ github, owner, repo, prNumber, prLcovPath, baseLcov
     per_page: 100,
   });
 
-  // Raw percentages are not compared: with coverage below 100%, deleting a
-  // covered line always lowers the percentage, so a PR removing tested dead
-  // code would fail although no test lost any reach. What does regress is a
-  // line present on both sides that a test reached on main and none reaches
-  // now, or more lines no test reaches at all. Both are zero tolerance.
+  // A PR that raises the aggregate percentage never regresses. A lower
+  // percentage alone is not a regression either: with coverage below 100%,
+  // deleting a covered line always lowers it, so a PR removing tested dead
+  // code would fail although no test lost any reach. Without a rise, what does
+  // regress is a line present on both sides that a test reached on main and
+  // none reaches now, or more lines no test reaches at all. Both are zero
+  // tolerance.
   // Tests, e2e specs and generated code are left out of both, as they are of
   // the new-line check below: a removed test shows up as lost coverage in the
   // source it exercised, not in its own helpers. A file renamed across that
@@ -241,13 +269,20 @@ async function analyzeDiff({ github, owner, repo, prNumber, prLcovPath, baseLcov
   const uncovered = (t) => t.totalLines - t.coveredLines;
 
   const changedPaths = new Set(files.map((file) => file.filename));
-  const lost = lostLines(base.files, pr.files, counterpartIn(files)).filter(({ file }) => counted(file, renamedFrom));
+  const throughMain = counterpartIn(await mainChangesSinceBaseline({ github, owner, repo, baselineSha, baseSha }));
+  const throughPr = counterpartIn(files);
+  const counterpart = (path, lineNo) => {
+    const onBase = throughMain(path, lineNo);
+    return onBase && throughPr(onBase.file, onBase.lineNo);
+  };
+  const lost = lostLines(base.files, pr.files, counterpart).filter(({ file }) => counted(file, renamedFrom));
   const regression = {
     lostOutsideDiff: lost.filter(({ file }) => !changedPaths.has(file)),
     lostInDiff: lost.filter(({ file }) => changedPaths.has(file)),
     uncoveredDelta: uncovered(prCounted) - uncovered(baseCounted),
   };
-  if (lost.length > 0 || regression.uncoveredDelta > 0) {
+  const rose = prCounted.percent > baseCounted.percent;
+  if (!rose && (lost.length > 0 || regression.uncoveredDelta > 0)) {
     // Quoted over the same files the verdict is reached on, so the numbers
     // match the reason the gate failed.
     const from = `${baseCounted.percent.toFixed(2)}% (main)`;
@@ -255,7 +290,7 @@ async function analyzeDiff({ github, owner, repo, prNumber, prLcovPath, baseLcov
     const headline =
       prCounted.percent < baseCounted.percent
         ? `Aggregate line coverage decreased from ${from} to ${to}`
-        : `Line coverage regressed although aggregate coverage went from ${from} to ${to}`;
+        : `Line coverage regressed although aggregate coverage stayed at ${to}`;
     findings.push(
       `${headline} - check for removed or weakened tests, even if no specific uncovered line is flagged below.` +
         describeRegression(regression),
@@ -283,7 +318,7 @@ async function analyzeDiff({ github, owner, repo, prNumber, prLcovPath, baseLcov
 // the latest-`main` fallback.
 async function publishCheckRun(github, owner, repo, headSha, ok, findings, baselineNote) {
   const verdict = ok
-    ? "No new/changed lines are uncovered, no line lost coverage, and no uncovered lines were added."
+    ? "No new/changed lines are uncovered, and coverage did not regress."
     : findings.join("\n");
   await github.rest.checks.create({
     owner,
@@ -309,6 +344,8 @@ module.exports = async ({
   baseLcovPath,
   workspaceRoot,
   baselineNote,
+  baselineSha,
+  baseSha,
 }) => {
   const owner = context.repo.owner;
   const repo = context.repo.repo;
@@ -321,6 +358,8 @@ module.exports = async ({
     prLcovPath,
     baseLcovPath,
     workspaceRoot,
+    baselineSha,
+    baseSha,
   });
 
   // Published first and unconditionally: this is the signal

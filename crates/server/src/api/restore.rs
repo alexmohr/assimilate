@@ -492,6 +492,28 @@ mod tests {
         );
     }
 
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_download_of_no_paths_is_refused(pool: PgPool) {
+        let state = crate::test_support::build_test_state(pool, b"restore-test-secret-key");
+        let (user, repo_id) = crate::test_support::insert_extractor(&state, "downloader").await;
+
+        let refused = download_files(
+            State(state),
+            user,
+            crate::test_support::TEST_CLIENT_IP,
+            AxumPath((repo_id, "nightly".to_string())),
+            Json(DownloadFilesRequest { paths: Vec::new() }),
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(
+            refused.to_string(),
+            "bad request: paths array must not be empty"
+        );
+    }
+
     #[test]
     fn restore_request_deserializes_selected_paths() {
         let request: RestoreFilesRequest = serde_json::from_value(serde_json::json!({

@@ -7938,6 +7938,52 @@ async fn test_import_config_updates_existing_host(pool: sqlx::PgPool) {
     assert_eq!(body.get("hosts_updated").unwrap(), 1);
 }
 
+/// The hostname patterns of the agent called `hostname`, in order.
+#[cfg(test)]
+async fn patterns_of(pool: &PgPool, hostname: &str) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT p.pattern FROM agent_hostname_patterns p JOIN agents a ON a.id = p.agent_id WHERE \
+         a.hostname = $1 ORDER BY p.pattern",
+    )
+    .bind(hostname)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_import_adds_the_hostname_patterns_a_host_does_not_have_yet(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+    let web = insert_test_agent(&pool, "web").await;
+    server::db::patterns::add_hostname_pattern(&pool, web, "web-*")
+        .await
+        .unwrap();
+    let host = |hostname: &str, patterns: [&str; 2]| {
+        json!({
+            "hostname": hostname,
+            "display_name": null,
+            "default_backup_paths": [],
+            "default_exclude_patterns": [],
+            "default_pre_backup_commands": [],
+            "default_post_backup_commands": [],
+            "hostname_patterns": patterns,
+        })
+    };
+    let payload = json!({
+        "version": 1,
+        "exported_at": "2026-01-01T00:00:00Z",
+        "hosts": [host("web", ["web-*", "www-*"]), host("mail", ["mail-*", "mx-*"])],
+        "schedules": [],
+    });
+
+    let body = import_config(&mut app, payload).await;
+
+    assert_eq!(body.get("hosts_updated").unwrap(), 1);
+    assert_eq!(body.get("hosts_created").unwrap(), 1);
+    assert_eq!(patterns_of(&pool, "web").await, ["web-*", "www-*"]);
+    assert_eq!(patterns_of(&pool, "mail").await, ["mail-*", "mx-*"]);
+}
+
 /// Regression test: two agents sharing a hostname but distinguished by
 /// domain used to collide during an export/import round trip, because the
 /// import matched existing hosts by hostname alone. Both agents' domains
@@ -9648,6 +9694,46 @@ async fn importing_a_repository_without_a_quota_gives_it_none(pool: sqlx::PgPool
     assert_eq!(
         row_count(&pool, "SELECT COUNT(*) FROM repo_quotas").await,
         0
+    );
+}
+
+/// A quota action this server does not know does not fail the import: it is
+/// warned about, and the quota only notifies.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_import_with_an_unknown_quota_action_warns_and_only_notifies(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+    insert_test_repo(&pool, "kept").await;
+
+    let body = import_config(
+        &mut app,
+        existing_repo_import(
+            "kept",
+            json!({
+                "quota_warn_bytes": 100,
+                "quota_warn_action": "explode",
+                "quota_critical_action": "block_backups",
+            }),
+        ),
+    )
+    .await;
+
+    let warnings = body.get("warnings").unwrap().as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let warning = warnings.first().unwrap().as_str().unwrap();
+    assert!(
+        warning.starts_with(
+            "repo \"kept\": invalid quota_warn_action \"explode\", falling back to default: "
+        ),
+        "{warning}"
+    );
+    let actions: (String, String) =
+        sqlx::query_as("SELECT warn_action, critical_action FROM repo_quotas")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        actions,
+        ("notify_only".to_owned(), "block_backups".to_owned())
     );
 }
 

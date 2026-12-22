@@ -1606,6 +1606,89 @@ mod tests {
         );
     }
 
+    /// An import moves repositories on two append-only logins, and the second
+    /// login's host does not answer: nothing is stored, and the first login's
+    /// new path, already let in, is taken back out.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_import_that_cannot_let_every_move_in_leaves_no_path_reachable(pool: sqlx::PgPool) {
+        let host = Fixture::start(HostOptions::default()).await;
+        let (state, existing) = existing_on_append_only_login(pool, &host).await;
+        // Another name, sorted after the first, with nothing on its port.
+        let away = db::insert_repo(
+            &state.pool,
+            &db::InsertRepoParams {
+                name: "away",
+                repo_path: "/srv/borg/away",
+                ssh_user: LOGIN_USER,
+                ssh_host: "localhost",
+                ssh_port: 1,
+                passphrase_encrypted: b"encrypted_data",
+                compression: "lz4",
+                encryption: "repokey",
+                owner_id: None,
+                sync_schedule: None,
+            },
+        )
+        .await
+        .unwrap();
+        db::append_only::upsert_login(&state.pool, away.repo_host_id, LOGIN_USER)
+            .await
+            .unwrap();
+        let moved = |repo: &db::RepoRow| {
+            serde_json::json!({
+                "name": repo.name,
+                "repo_path": format!("{}-moved", repo.repo_path),
+                "ssh_user": repo.ssh_user,
+                "ssh_host": repo.ssh_host,
+                "ssh_port": repo.ssh_port,
+                "compression": "lz4",
+                "encryption": "repokey",
+                "enabled": true,
+                "sync_schedule": null,
+                "ssh_host_key": null,
+            })
+        };
+        let payload = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "exported_at": Timestamp::now(),
+            "hosts": [],
+            "schedules": [],
+            "repos": [moved(&existing), moved(&away)],
+        }))
+        .unwrap();
+        host.fault(|f| f.drop_keys_write = Some(usize::MAX));
+
+        let refused = host
+            .scoped(Box::pin(crate::api::config_io::import_config(
+                State(state.clone()),
+                admin(),
+                crate::test_support::TEST_CLIENT_IP,
+                ApiJson(payload),
+            )))
+            .await
+            .unwrap_err();
+
+        assert!(
+            refused
+                .to_string()
+                .starts_with("bad gateway: localhost is append-only"),
+            "{refused}"
+        );
+        assert_eq!(
+            host.keys_writes(),
+            2,
+            "the first login's path was let in, then taken back out"
+        );
+        let file = host.authorized_keys();
+        assert!(file.contains("/srv/borg/existing"), "{file}");
+        assert!(!file.contains("/srv/borg/existing-moved"), "{file}");
+        for repo in [existing, away] {
+            let stored = db::get_repo_by_id(&state.pool, repo.id).await.unwrap();
+            assert_eq!(stored.repo_path, repo.repo_path);
+        }
+    }
+
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn a_failed_attempt_to_take_the_grant_back_is_reported_but_not_fatal(pool: sqlx::PgPool) {

@@ -286,6 +286,33 @@ async fn agent_update(pool: PgPool) {
     assert_eq!(updated.default_file_change_patterns_raw, "*/tmp/* ignore");
 }
 
+/// Two agents may not share a hostname and domain, so taking another agent's
+/// fails, as the database error an API caller sees as a conflict, and leaves
+/// the agent as it was.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_agent_cannot_be_renamed_to_another_agents_hostname(pool: PgPool) {
+    db::insert_agent(&pool, "taken", None, "hash", None, None)
+        .await
+        .unwrap();
+    let agent = db::insert_agent(&pool, "renamed", None, "hash", None, None)
+        .await
+        .unwrap();
+
+    let refused = db::update_agent(&pool, agent.id, "taken", unchanged_agent_defaults())
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(
+            &refused,
+            server::error::ApiError::Database(sqlx::Error::Database(e)) if e.is_unique_violation()
+        ),
+        "{refused:?}"
+    );
+    let kept = db::get_agent_by_id(&pool, agent.id).await.unwrap();
+    assert_eq!(kept.hostname, "renamed");
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn agent_regenerate_token(pool: PgPool) {
     let agent = db::insert_agent(&pool, "regen-host", None, "old_hash", None, None)

@@ -2795,4 +2795,43 @@ mod tests {
             "{result:?}"
         );
     }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_edit_sets_keeps_or_clears_the_sync_schedule(pool: PgPool) {
+        let state = crate::test_support::build_test_state(pool.clone(), b"sync-schedule-edit");
+        let admin = crate::test_support::insert_auth_user(&pool, "editor").await;
+        let repo_id = crate::test_support::insert_test_repo(&state, "synced").await;
+        let nightly = Some("0 5 * * *".to_owned());
+
+        for (sync_schedule, stored) in [
+            (Some(nightly.clone()), nightly.clone()),
+            (None, nightly),
+            (Some(None), None),
+        ] {
+            let Json(updated) = update_repo(
+                State(state.clone()),
+                RequireAdmin(admin.clone()),
+                crate::test_support::TEST_CLIENT_IP,
+                Path(repo_id),
+                ApiJson(UpdateRepoRequest {
+                    name: None,
+                    repo_path: "/backups/synced".to_owned(),
+                    ssh_user: "backup".to_owned(),
+                    ssh_host: "storage.local".to_owned(),
+                    ssh_port: None,
+                    compression: None,
+                    encryption: None,
+                    enabled: None,
+                    sync_schedule,
+                }),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(updated.sync_schedule, stored);
+            let row = db::get_repo_by_id(&pool, repo_id).await.unwrap();
+            assert_eq!(row.sync_schedule, stored);
+        }
+    }
 }

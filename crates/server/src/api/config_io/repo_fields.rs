@@ -116,19 +116,20 @@ mod tests {
     }
 
     fn refusal(repos: &[RepoExport]) -> String {
-        match parse(repos) {
-            Err(ApiError::BadRequest(message)) => message,
-            other => panic!("expected a bad request, got {other:?}"),
-        }
+        parse(repos)
+            .unwrap_err()
+            .to_string()
+            .strip_prefix("bad request: ")
+            .expect("the refusal is a bad request")
+            .to_owned()
     }
 
     #[test]
     fn settings_are_read_into_their_types() {
         let repos = [repo("a")];
         let parsed = parse(&repos).unwrap();
-        let [parsed] = parsed.as_slice() else {
-            panic!("expected one repository");
-        };
+        assert_eq!(parsed.len(), 1);
+        let parsed = parsed.first().unwrap();
         assert_eq!(parsed.at, "repos[0]");
         assert_eq!(parsed.compression, Compression::Zstd { level: 3 });
         assert_eq!(parsed.encryption, BorgEncryption::RepokeyBlake2);

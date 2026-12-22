@@ -363,3 +363,30 @@ async fn sync_repo_tags(
     db::set_repo_tags_in(tx, repo_id, &tag_ids).await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A refusal of what the upload says is told apart by its position; any
+    /// other error is not about that repository and reads as it did.
+    #[test]
+    fn a_refusal_names_the_repositorys_position_and_other_errors_are_kept() {
+        let message = || "why".to_owned();
+        for (error, reported) in [
+            (
+                ApiError::BadRequest(message()),
+                "bad request: repos[1]: why",
+            ),
+            (ApiError::Conflict(message()), "conflict: repos[1]: why"),
+            (
+                ApiError::BadGateway(message()),
+                "bad gateway: repos[1]: why",
+            ),
+            (ApiError::NotFound(message()), "not found: why"),
+            (ApiError::Internal(message()), "internal error: why"),
+        ] {
+            assert_eq!(naming(error, "repos[1]").to_string(), reported);
+        }
+    }
+}

@@ -133,7 +133,7 @@ migrating between servers or creating backups of the configuration.
 |--------|----------|-------|
 | **Hosts** | Connection details, display name, domain, default backup paths, exclude patterns, pre/post-backup commands, file change patterns, hostname patterns | Agent authentication tokens are **not** exported; imported hosts receive a placeholder token. Import matches existing hosts by hostname *and* domain, so two hosts sharing a hostname import as distinct agents. |
 | **Schedules** | Name, cron expression, enabled state, retention settings, backup sources, targets, exclude patterns, per-agent overrides | Only schedules with at least one valid target are imported. |
-| **Repositories** | SSH connection details, compression, encryption mode, enabled state, sync schedule, SSH host key (of the repository's [host](repository-hosts.md), applied to every repository on it when imported), the host's [provider](repository-hosts.md#provider), quota (warn/critical thresholds and actions), tags | **Passphrases are never exported** (see below). |
+| **Repositories** | SSH connection details, compression, encryption mode, enabled state, sync schedule, SSH host key (of the repository's [host](repository-hosts.md); see [Host keys](#host-keys) for when an import applies it), the host's [provider](repository-hosts.md#provider), quota (warn/critical thresholds, actions and whether it is enabled), tags | **Passphrases are never exported** (see below). |
 
 ### Repository Passphrase Handling
 
@@ -192,23 +192,62 @@ The import is additive:
 * No entities are **deleted** (the import never removes existing hosts,
   schedules, or repositories not present in the payload).
 
+The import is all or nothing: it is written in one transaction, so an import
+that fails, for whatever reason, changes nothing, and is recorded in the
+[audit log](audit-log.md) as having created and updated nothing.
+
 Before anything is written, each repository's SSH user, SSH host and path are
 checked against the [same rules](repositories.md#allowed-ssh-user-host-and-path)
-as a repository added in the UI, and its SSH host key must be one OpenSSH public
-key of a known algorithm, under the [same rules](repository-hosts.md#ssh-host-key)
-as a key accepted on the host's page. The first one that breaks a rule fails the
-whole import with a message naming its position, for example
-`repos[2].ssh_user may only contain ...` or `repos[0].ssh_host_key uses an SSH
-key algorithm that is not supported`.
+as a repository added in the UI, its name and path must not be empty, its SSH
+port must be between 1 and 65535, and no two repositories may share a name. Its
+`compression` must be one borg knows (`none`, `lz4`, `zstd`, `zstd,<level>`,
+`zlib` or `zlib,<level>`) and its `encryption` one of `repokey`,
+`repokey-blake2`, `keyfile`, `keyfile-blake2`, `authenticated`,
+`authenticated-blake2` or `none`; a bare `zstd` or `zlib` is stored with its
+default level, as `zstd,3` or `zlib,6`, as in the UI. Its SSH host key must be
+one OpenSSH public key of a known algorithm, under the [same
+rules](repository-hosts.md#ssh-host-key) as a key accepted on the host's page.
+The first one that breaks a rule fails the whole import with a message naming
+its position, for example `invalid repos[1].compression: unknown compression:
+bogus`, `repos[2].ssh_user may only contain ...` or `repos[0].ssh_host_key uses
+an SSH key algorithm that is not supported`.
 
-An imported host key is stored normalised, as the algorithm and the base64 key
-without a comment, and is [pinned for the host's address and
-port](ssh-host-keys.md), as accepting it on the host's page does. An export from
-an older version whose key still carries a comment, such as `ssh-ed25519 AAAA...
-root@nas`, imports unchanged apart from the dropped comment. Earlier versions
-stored any single-line key as given; a key that is not a valid OpenSSH key now
-fails the import, so fix or remove it (set `ssh_host_key` to `null`) in the
-export first.
+A repository that already exists is then changed only as
+[editing it](repositories.md#editing-and-deleting) would change it: moving it onto a known
+repository host that has a key pinned connects to the host and refuses the
+import if the host presents another key, moving an
+[append-only](append-only.md) repository off its append-only login is refused
+while it has deletions queued or archives marked vanished, and a repository
+whose host, port or path changes is marked as
+[relocated](repositories.md#repository-relocation-safety), so borg accepts the
+new location once, on its next backup. Such a refusal names
+the repository's position too, as `repos[0]: ...`.
+
+### Quotas
+
+Each repository's quota is exported with its thresholds, its actions and
+`quota_enabled`, so a quota that is turned off is imported turned off. An
+export made before `quota_enabled` was exported does not carry it: importing
+it keeps whether the repository's existing quota is enabled, and enables a quota
+the repository did not have.
+
+### Host keys
+
+A repository host's SSH host key is shared by every repository on the host, so
+an import only gives a key to a host that has none yet: the key is stored
+normalised, as the algorithm and the base64 key without a comment, and is
+[pinned for the host's address and port](ssh-host-keys.md), as accepting it on
+the host's page does. When the host already has another key, or another key is
+already pinned for its address and port, the import keeps that key and says so
+in its warnings; re-trusting a host whose key really changed is done on the
+[repository host's page](repository-hosts.md#ssh-host-key), after looking at the
+key it presents.
+
+An export from an older version whose key still carries a comment, such as
+`ssh-ed25519 AAAA... root@nas`, imports unchanged apart from the dropped
+comment. Earlier versions stored any single-line key as given; a key that is
+not a valid OpenSSH key now fails the import, so fix or remove it (set
+`ssh_host_key` to `null`) in the export first.
 
 ## Schedule Configuration
 

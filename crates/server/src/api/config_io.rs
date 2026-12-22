@@ -13,20 +13,24 @@ pub use shared::responses::{
 };
 use shared::{
     audit::AuditEvent,
-    crypto::encrypt_passphrase,
     hooks::{HookCommand, MAX_HOOK_COMMAND_TIMEOUT_SECONDS},
     provider::HostProvider,
     responses::{ScheduleBackupPolicy, ScheduleCaptureOptions},
     time::Timestamp,
     types::ScheduleFilesMode,
 };
+use sqlx::PgConnection;
 
+mod import_repos;
+mod repo_fields;
 mod text_limits;
 
+use self::{import_repos::PinnedKey, repo_fields::ImportedRepo};
 use super::{
+    append_only,
     audit_trail::{self, Actor, ClientIp},
     auth::RequireAdmin,
-    helpers,
+    repos::CheckedRepoEdit,
 };
 use crate::{
     AppState,
@@ -157,6 +161,7 @@ pub async fn export_config(
             quota_critical_action: quota
                 .as_ref()
                 .map_or(String::new(), |q| q.critical_action.to_string()),
+            quota_enabled: quota.as_ref().map(|q| q.enabled),
             tags,
         });
     }
@@ -345,248 +350,106 @@ pub async fn import_config(
         )));
     }
     text_limits::validate(&payload)?;
+    let repos = repo_fields::parse(&payload.repos)?;
 
-    let mut result = ImportResult {
-        hosts_created: 0,
-        hosts_updated: 0,
-        schedules_created: 0,
-        repos_created: 0,
-        repos_updated: 0,
-        warnings: Vec::new(),
-    };
-    // Each phase commits as it goes, so an import that fails part way has
-    // still changed what it got to; it is recorded either way.
-    let imported = import_phases(&state, &payload, &mut result).await;
+    let imported = import_all(&state, &payload, &repos).await;
+    // The import is one transaction, so one that failed changed nothing; it
+    // is recorded either way.
+    let counts = imported
+        .as_ref()
+        .map_or_else(|_| ImportResult::default(), Clone::clone);
     audit_trail::record(
         &state.pool,
         Actor::new(&admin, ip),
         None,
         AuditEvent::ImportConfig {
-            hosts_created: result.hosts_created,
-            hosts_updated: result.hosts_updated,
-            schedules_created: result.schedules_created,
-            repos_created: result.repos_created,
-            repos_updated: result.repos_updated,
+            hosts_created: counts.hosts_created,
+            hosts_updated: counts.hosts_updated,
+            schedules_created: counts.schedules_created,
+            repos_created: counts.repos_created,
+            repos_updated: counts.repos_updated,
         },
     )
     .await;
-    imported?;
-    Ok(Json(result))
+    imported.map(Json)
 }
 
-/// Imports `payload`'s repositories, then its hosts, then its schedules,
-/// counting what changed in `result`.
-async fn import_phases(
+/// Checks every change to an existing repository, then writes the whole
+/// import in one transaction, with the paths of the repositories that move
+/// let through their append-only logins first, as an admin's edit does.
+async fn import_all(
     state: &AppState,
     payload: &ConfigExport,
+    repos: &[ImportedRepo<'_>],
+) -> Result<ImportResult, ApiError> {
+    let existing = db::list_all_repos(&state.pool).await?;
+    let edits = import_repos::check_updates(state, repos, &existing).await?;
+    let new_paths: Vec<_> = edits
+        .values()
+        .filter_map(CheckedRepoEdit::new_path)
+        .collect();
+    let write = async {
+        let mut tx = state.pool.begin().await.map_err(ApiError::Database)?;
+        let mut result = ImportResult::default();
+        let mut pins = Vec::new();
+        let repo_name_to_id = import_repos::import_repos(
+            &mut tx,
+            repos,
+            &existing,
+            &edits,
+            &state.encryption_key,
+            &mut result,
+            &mut pins,
+        )
+        .await?;
+        import_hosts_and_schedules(&mut tx, payload, &repo_name_to_id, &mut result).await?;
+        tx.commit().await.map_err(ApiError::Database)?;
+        Ok((result, pins))
+    };
+    let (result, pins) =
+        append_only::with_new_repositories_allowed(state, &new_paths, write).await?;
+    drop(new_paths);
+
+    pins.iter().for_each(PinnedKey::remember);
+    for edit in edits.into_values() {
+        edit.follow(state).await?;
+    }
+    Ok(result)
+}
+
+/// Imports `payload`'s hosts, then its schedules, which name the hosts they
+/// run on and the repositories they write to, counting what changed in
+/// `result`.
+async fn import_hosts_and_schedules(
+    tx: &mut PgConnection,
+    payload: &ConfigExport,
+    repo_name_to_id: &HashMap<String, i64>,
     result: &mut ImportResult,
 ) -> Result<(), ApiError> {
-    // Phase 1: Import repositories (before schedules, which reference them by name)
-    let repo_name_to_id_owned: HashMap<String, i64> =
-        import_repos(&state.pool, &payload.repos, &state.encryption_key, result).await?;
-
-    // Phase 2: Import hosts
-    let existing_agents = db::list_agents(&state.pool, true).await?;
+    let existing_agents = db::list_agents(&mut *tx, true).await?;
     let mut hostname_to_id: HashMap<(String, Option<String>), i64> = existing_agents
         .iter()
         .map(|a| ((a.hostname.clone(), a.domain.clone()), a.id))
         .collect();
 
     for host in &payload.hosts {
-        import_host(&state.pool, host, &mut hostname_to_id, result).await?;
+        import_host(tx, host, &mut hostname_to_id, result).await?;
     }
 
-    // Phase 3: Import schedules (repo_name_to_id now includes newly created repos)
-    let repo_name_to_id: HashMap<&str, i64> = repo_name_to_id_owned
+    let repo_name_to_id: HashMap<&str, i64> = repo_name_to_id
         .iter()
         .map(|(k, v)| (k.as_str(), *v))
         .collect();
 
     for sched in &payload.schedules {
-        import_schedule(
-            &state.pool,
-            sched,
-            &mut hostname_to_id,
-            &repo_name_to_id,
-            result,
-        )
-        .await?;
+        import_schedule(tx, sched, &mut hostname_to_id, &repo_name_to_id, result).await?;
     }
 
     Ok(())
-}
-
-/// Import all repos from the export payload, creating or updating as needed.
-async fn import_repos(
-    pool: &sqlx::PgPool,
-    repos: &[RepoExport],
-    encryption_key: &[u8; 32],
-    result: &mut ImportResult,
-) -> Result<HashMap<String, i64>, ApiError> {
-    let existing_repos = db::list_all_repos(pool).await?;
-    let mut repo_name_to_id: HashMap<String, i64> = existing_repos
-        .iter()
-        .map(|r| (r.name.clone(), r.id))
-        .collect();
-
-    for repo_export in repos {
-        let passphrase_encrypted = encrypt_passphrase("", encryption_key)?;
-
-        if let Some(&existing_id) = repo_name_to_id.get(&repo_export.name) {
-            // Update existing repo -- skip passphrase change. sync_schedule
-            // from the export is always applied (null or a value).
-            let repo = db::update_repo(
-                pool,
-                &db::UpdateRepoParams {
-                    repo_id: existing_id,
-                    name: &repo_export.name,
-                    repo_path: &repo_export.repo_path,
-                    ssh_user: &repo_export.ssh_user,
-                    ssh_host: &repo_export.ssh_host,
-                    ssh_port: repo_export.ssh_port,
-                    compression: &repo_export.compression,
-                    encryption: &repo_export.encryption,
-                    enabled: repo_export.enabled,
-                    sync_schedule: Some(repo_export.sync_schedule.as_deref()),
-                },
-            )
-            .await?;
-
-            import_host_key(pool, &repo, repo_export).await?;
-
-            // Upsert quota
-            upsert_repo_quota(pool, existing_id, repo_export, result).await;
-
-            // Sync tags
-            sync_repo_tags(pool, existing_id, &repo_export.tags).await?;
-
-            result.repos_updated = result.repos_updated.saturating_add(1);
-        } else {
-            result.warnings.push(format!(
-                "repo {:?}: passphrase must be set manually after import (passphrases are not \
-                 exported for security)",
-                repo_export.name,
-            ));
-
-            // A generic host is whatever it already is; any other provider is
-            // written with the repository, in one transaction, so a failed
-            // import leaves no host behind.
-            let requested_provider = (!matches!(repo_export.provider, HostProvider::Generic))
-                .then_some(repo_export.provider);
-
-            // Create new repo
-            let new_repo = db::insert_repo_for_provider(
-                pool,
-                &db::InsertRepoParams {
-                    name: &repo_export.name,
-                    repo_path: &repo_export.repo_path,
-                    ssh_user: &repo_export.ssh_user,
-                    ssh_host: &repo_export.ssh_host,
-                    ssh_port: repo_export.ssh_port,
-                    passphrase_encrypted: &passphrase_encrypted,
-                    compression: &repo_export.compression,
-                    encryption: &repo_export.encryption,
-                    owner_id: None,
-                    sync_schedule: Some(repo_export.sync_schedule.as_deref()),
-                },
-                requested_provider,
-            )
-            .await?;
-
-            import_host_key(pool, &new_repo, repo_export).await?;
-
-            // Upsert quota
-            upsert_repo_quota(pool, new_repo.id, repo_export, result).await;
-
-            // Hold it until its passphrase is set, so neither the scheduler
-            // nor startup's import resume tries the placeholder (empty) one.
-            db::hold_repo_for_passphrase(pool, new_repo.id).await?;
-
-            // Sync tags
-            sync_repo_tags(pool, new_repo.id, &repo_export.tags).await?;
-
-            repo_name_to_id.insert(repo_export.name.clone(), new_repo.id);
-            result.repos_created = result.repos_created.saturating_add(1);
-        }
-    }
-
-    Ok(repo_name_to_id)
-}
-
-/// Stores the SSH host key `repo_export` carries, if any, for the host `repo`
-/// now lives on, in its normalised `algorithm base64` form, and pins it for
-/// that host's address and port, as accepting the key over the API does.
-/// [`text_limits::validate`] has already refused a key that does not parse.
-async fn import_host_key(
-    pool: &sqlx::PgPool,
-    repo: &db::RepoRow,
-    repo_export: &RepoExport,
-) -> Result<(), ApiError> {
-    let Some(key) = repo_export.ssh_host_key.as_deref() else {
-        return Ok(());
-    };
-    let host_key = helpers::parse_host_key(key, "ssh_host_key")?;
-    db::update_repo_ssh_host_key(pool, repo.id, host_key.as_str()).await?;
-    let port = super::repo_hosts::validate_port(repo.ssh_port)?;
-    super::ssh_host_keys::store_pin(pool, &repo.ssh_host, port, &host_key).await?;
-    Ok(())
-}
-
-async fn upsert_repo_quota(
-    pool: &sqlx::PgPool,
-    repo_id: i64,
-    repo_export: &RepoExport,
-    result: &mut ImportResult,
-) {
-    let warn_action = if repo_export.quota_warn_action.is_empty() {
-        shared::types::QuotaAction::default()
-    } else {
-        match repo_export.quota_warn_action.parse() {
-            Ok(a) => a,
-            Err(e) => {
-                result.warnings.push(format!(
-                    "repo {:?}: invalid quota_warn_action {:?}, falling back to default: {e}",
-                    repo_export.name, repo_export.quota_warn_action,
-                ));
-                shared::types::QuotaAction::default()
-            }
-        }
-    };
-    let critical_action = if repo_export.quota_critical_action.is_empty() {
-        shared::types::QuotaAction::default()
-    } else {
-        match repo_export.quota_critical_action.parse() {
-            Ok(a) => a,
-            Err(e) => {
-                result.warnings.push(format!(
-                    "repo {:?}: invalid quota_critical_action {:?}, falling back to default: {e}",
-                    repo_export.name, repo_export.quota_critical_action,
-                ));
-                shared::types::QuotaAction::default()
-            }
-        }
-    };
-
-    if let Err(e) = db::quota::upsert_quota(
-        pool,
-        repo_id,
-        repo_export.quota_warn_bytes,
-        repo_export.quota_critical_bytes,
-        warn_action,
-        critical_action,
-        true,
-    )
-    .await
-    {
-        result.warnings.push(format!(
-            "repo {:?}: failed to upsert quota: {e}",
-            repo_export.name,
-        ));
-    }
 }
 
 async fn import_host(
-    pool: &sqlx::PgPool,
+    tx: &mut PgConnection,
     host: &HostExport,
     hostname_to_id: &mut HashMap<(String, Option<String>), i64>,
     result: &mut ImportResult,
@@ -607,26 +470,27 @@ async fn import_host(
         default_file_change_patterns_raw: &host.default_file_change_patterns_raw,
     };
     if let Some(&existing_id) = hostname_to_id.get(&key) {
-        db::update_agent(pool, existing_id, &host.hostname, defaults).await?;
+        db::update_agent_in(tx, existing_id, &host.hostname, defaults).await?;
 
-        let existing_patterns = db::patterns::list_patterns_for_agent(pool, existing_id).await?;
+        let existing_patterns =
+            db::patterns::list_patterns_for_agent(&mut *tx, existing_id).await?;
         let existing_set: HashSet<&str> = existing_patterns
             .iter()
             .map(|p| p.pattern.as_str())
             .collect();
         for pattern in &host.hostname_patterns {
             if !existing_set.contains(pattern.as_str()) {
-                db::patterns::add_hostname_pattern(pool, existing_id, pattern).await?;
+                db::patterns::add_hostname_pattern(&mut *tx, existing_id, pattern).await?;
             }
         }
 
         result.hosts_updated = result.hosts_updated.saturating_add(1);
     } else {
         let agent =
-            db::insert_agent_with_paths(pool, &host.hostname, IMPORTED_TOKEN_HASH, defaults)
+            db::insert_agent_with_paths_in(tx, &host.hostname, IMPORTED_TOKEN_HASH, defaults)
                 .await?;
         for pattern in &host.hostname_patterns {
-            db::patterns::add_hostname_pattern(pool, agent.id, pattern).await?;
+            db::patterns::add_hostname_pattern(&mut *tx, agent.id, pattern).await?;
         }
         hostname_to_id.insert(key, agent.id);
         result.hosts_created = result.hosts_created.saturating_add(1);
@@ -703,7 +567,7 @@ fn files_mode_of_older_export(sched: &ScheduleExport) -> ScheduleFilesMode {
 }
 
 async fn import_schedule(
-    pool: &sqlx::PgPool,
+    tx: &mut PgConnection,
     sched: &ScheduleExport,
     hostname_to_id: &mut HashMap<(String, Option<String>), i64>,
     repo_name_to_id: &HashMap<&str, i64>,
@@ -732,7 +596,8 @@ async fn import_schedule(
         return Ok(());
     }
 
-    let target_ids = resolve_schedule_target_agent_ids(pool, sched, hostname_to_id, result).await?;
+    let target_ids =
+        resolve_schedule_target_agent_ids(&mut *tx, sched, hostname_to_id, result).await?;
 
     let pre_backup_commands = clamp_hook_command_timeouts(&sched.policy.pre_backup_commands);
     let post_backup_commands = clamp_hook_command_timeouts(&sched.policy.post_backup_commands);
@@ -786,8 +651,8 @@ async fn import_schedule(
     };
 
     let older_own = sched.files_mode.is_none() && params.files_mode == ScheduleFilesMode::Own;
-    let new_sched = db::insert_schedule(pool, repo_id, &params, None).await?;
-    db::insert_schedule_targets(pool, new_sched.id, &target_ids).await?;
+    let new_sched = db::insert_schedule_in(tx, repo_id, &params, None).await?;
+    db::insert_schedule_targets_in(tx, new_sched.id, &target_ids).await?;
 
     // `insert_schedule` already recorded `repo_id` as the sole target, which
     // is right for an export written before a schedule could have several.
@@ -802,18 +667,18 @@ async fn import_schedule(
         resolve_imported_repo_targets(sched, repo_name_to_id);
     result.warnings.append(&mut target_warnings);
     if let Some(targets) = resolved_targets {
-        db::replace_schedule_repos(pool, new_sched.id, &targets).await?;
+        db::replace_schedule_repos_in(tx, new_sched.id, &targets).await?;
     }
 
     for (i, path) in sched.backup_sources.iter().enumerate() {
         let sort_order = i32::try_from(i).unwrap_or(0);
-        db::insert_backup_source_for_schedule(pool, new_sched.id, path, sort_order).await?;
+        db::insert_backup_source_for_schedule(&mut *tx, new_sched.id, path, sort_order).await?;
     }
 
-    insert_schedule_target_overrides(pool, new_sched.id, sched, hostname_to_id).await?;
+    insert_schedule_target_overrides(&mut *tx, new_sched.id, sched, hostname_to_id).await?;
     if older_own {
         bake_inherited_host_files(
-            pool,
+            &mut *tx,
             new_sched.id,
             sched,
             &pre_backup_commands,
@@ -838,7 +703,7 @@ async fn import_schedule(
 /// change patterns and commands where the host adds any. Include patterns
 /// were never inherited. Every imported backup reads what it read before.
 async fn bake_inherited_host_files(
-    pool: &sqlx::PgPool,
+    tx: &mut PgConnection,
     schedule_id: i64,
     sched: &ScheduleExport,
     pre_backup_commands: &[HookCommand],
@@ -854,13 +719,13 @@ async fn bake_inherited_host_files(
     }
     // `target_ids` holds each target's host, resolved in the same order.
     for (target, &(agent_id, _)) in sched.targets.iter().zip(target_ids) {
-        let host = db::get_agent_by_id(pool, agent_id).await?;
+        let host = db::get_agent_by_id(&mut *tx, agent_id).await?;
 
         if target.backup_sources.is_empty() && sched.backup_sources.is_empty() {
             for (i, path) in host.default_backup_paths.iter().enumerate() {
                 let sort_order = i32::try_from(i).unwrap_or(0);
                 db::insert_backup_source_for_schedule_agent(
-                    pool,
+                    &mut *tx,
                     schedule_id,
                     agent_id,
                     path,
@@ -877,8 +742,13 @@ async fn bake_inherited_host_files(
                 target.exclude_patterns.as_str()
             };
             let hosts = host.default_exclude_patterns.join("\n");
-            db::upsert_per_agent_excludes_raw(pool, schedule_id, agent_id, &joined([&hosts, own]))
-                .await?;
+            db::upsert_per_agent_excludes_raw(
+                &mut *tx,
+                schedule_id,
+                agent_id,
+                &joined([&hosts, own]),
+            )
+            .await?;
         }
 
         if !host.default_file_change_patterns_raw.is_empty() {
@@ -888,7 +758,7 @@ async fn bake_inherited_host_files(
                 target.file_change_patterns.as_str()
             };
             db::upsert_per_agent_file_change_patterns_raw(
-                pool,
+                &mut *tx,
                 schedule_id,
                 agent_id,
                 &joined([own, &host.default_file_change_patterns_raw]),
@@ -910,7 +780,7 @@ async fn bake_inherited_host_files(
                 .chain(host.default_post_backup_commands.iter())
                 .cloned()
                 .collect();
-            db::upsert_per_agent_commands(pool, schedule_id, agent_id, &pre, &post).await?;
+            db::upsert_per_agent_commands(&mut *tx, schedule_id, agent_id, &pre, &post).await?;
         }
     }
     Ok(())
@@ -919,7 +789,7 @@ async fn bake_inherited_host_files(
 /// Resolves each target's hostname to an agent ID, creating a placeholder
 /// agent (and recording a warning) for any hostname not already known.
 async fn resolve_schedule_target_agent_ids(
-    pool: &sqlx::PgPool,
+    tx: &mut PgConnection,
     sched: &ScheduleExport,
     hostname_to_id: &mut HashMap<(String, Option<String>), i64>,
     result: &mut ImportResult,
@@ -930,8 +800,8 @@ async fn resolve_schedule_target_agent_ids(
         let agent_id = if let Some(&cid) = hostname_to_id.get(&key) {
             cid
         } else {
-            let agent = db::insert_agent(
-                pool,
+            let agent = db::insert_agent_in(
+                tx,
                 &target.hostname,
                 None,
                 IMPORTED_TOKEN_HASH,
@@ -957,7 +827,7 @@ async fn resolve_schedule_target_agent_ids(
 /// resolution above failed to insert a placeholder, which itself returns an
 /// error, so in practice every target is present here).
 async fn insert_schedule_target_overrides(
-    pool: &sqlx::PgPool,
+    tx: &mut PgConnection,
     new_schedule_id: i64,
     sched: &ScheduleExport,
     hostname_to_id: &HashMap<(String, Option<String>), i64>,
@@ -970,7 +840,7 @@ async fn insert_schedule_target_overrides(
         for (i, path) in target.backup_sources.iter().enumerate() {
             let sort_order = i32::try_from(i).unwrap_or(0);
             db::insert_backup_source_for_schedule_agent(
-                pool,
+                &mut *tx,
                 new_schedule_id,
                 agent_id,
                 path,
@@ -980,7 +850,7 @@ async fn insert_schedule_target_overrides(
         }
         if !target.exclude_patterns.is_empty() {
             db::upsert_per_agent_excludes_raw(
-                pool,
+                &mut *tx,
                 new_schedule_id,
                 agent_id,
                 &target.exclude_patterns,
@@ -989,7 +859,7 @@ async fn insert_schedule_target_overrides(
         }
         if !target.include_patterns.is_empty() {
             db::upsert_per_agent_includes_raw(
-                pool,
+                &mut *tx,
                 new_schedule_id,
                 agent_id,
                 &target.include_patterns,
@@ -998,7 +868,7 @@ async fn insert_schedule_target_overrides(
         }
         if !target.file_change_patterns.is_empty() {
             db::upsert_per_agent_file_change_patterns_raw(
-                pool,
+                &mut *tx,
                 new_schedule_id,
                 agent_id,
                 &target.file_change_patterns,
@@ -1006,61 +876,6 @@ async fn insert_schedule_target_overrides(
             .await?;
         }
     }
-    Ok(())
-}
-
-/// Look up a tag by name in the given scope, creating it if it does not exist.
-async fn get_or_create_tag(
-    pool: &sqlx::PgPool,
-    name: &str,
-    scope: &str,
-) -> Result<db::TagRow, ApiError> {
-    let existing = sqlx::query_as!(
-        db::TagRow,
-        "SELECT id, name, color, scope FROM tags WHERE name = $1 AND scope = $2",
-        name,
-        scope,
-    )
-    .fetch_optional(pool)
-    .await
-    .map_err(ApiError::Database)?;
-
-    if let Some(tag) = existing {
-        return Ok(tag);
-    }
-
-    let color = tag_color_from_name(name);
-    db::insert_tag(pool, name, &color, scope).await
-}
-
-fn tag_color_from_name(name: &str) -> String {
-    const PALETTE: [&str; 12] = [
-        "#3B82F6", "#EF4444", "#10B981", "#F59E0B", "#8B5CF6", "#EC4899", "#06B6D4", "#84CC16",
-        "#F97316", "#6366F1", "#14B8A6", "#E11D48",
-    ];
-    let hash: u64 = name.bytes().fold(0u64, |acc, b| {
-        acc.wrapping_mul(31).wrapping_add(u64::from(b))
-    });
-    let palette_len = PALETTE.len();
-    let remainder = hash
-        .checked_rem(u64::try_from(palette_len).unwrap_or(12))
-        .unwrap_or(0);
-    let idx = usize::try_from(remainder).unwrap_or(0);
-    PALETTE.get(idx).unwrap_or(&"#6366F1").to_string()
-}
-
-/// Sync tags for a repo: set tags by name (creating tags as needed).
-async fn sync_repo_tags(
-    pool: &sqlx::PgPool,
-    repo_id: i64,
-    tag_names: &[String],
-) -> Result<(), ApiError> {
-    let mut tag_ids = Vec::new();
-    for name in tag_names {
-        let tag = get_or_create_tag(pool, name, "repo").await?;
-        tag_ids.push(tag.id);
-    }
-    db::set_repo_tags(pool, repo_id, &tag_ids).await?;
     Ok(())
 }
 

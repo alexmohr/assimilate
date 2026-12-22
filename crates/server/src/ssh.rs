@@ -454,7 +454,9 @@ static APPEND_ONLY_LOGINS: std::sync::LazyLock<
     std::sync::RwLock<std::collections::HashSet<(String, String)>>,
 > = std::sync::LazyLock::new(Default::default);
 
-fn login_key(host: &str, user: &str) -> (String, String) {
+/// The key a login is locked and recorded under: host names compare without
+/// case, user names exactly.
+pub(crate) fn login_key(host: &str, user: &str) -> (String, String) {
     (host.to_lowercase(), user.to_owned())
 }
 

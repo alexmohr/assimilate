@@ -9115,6 +9115,391 @@ async fn test_import_repo_clears_sync_schedule(pool: sqlx::PgPool) {
     );
 }
 
+/// A second host key, for a host that already trusts [`IMPORT_HOST_KEY`].
+const OTHER_IMPORT_HOST_KEY: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g";
+
+/// An import of the repository [`insert_test_repo`] created as `name`, at
+/// its own address and settings but for `fields`.
+#[cfg(test)]
+fn existing_repo_import(name: &str, fields: Value) -> Value {
+    let repo = merged(
+        json!({
+            "name": name,
+            "repo_path": "/backups/test",
+            "ssh_user": "backup",
+            "ssh_host": "storage.local",
+            "ssh_port": 22,
+            "compression": "lz4",
+            "encryption": "repokey",
+            "enabled": true,
+            "sync_schedule": null,
+            "ssh_host_key": null,
+        }),
+        fields,
+    );
+    json!({
+        "version": 1,
+        "exported_at": "2026-01-01T00:00:00Z",
+        "hosts": [],
+        "schedules": [],
+        "repos": [repo],
+    })
+}
+
+/// Posts the import `payload`, expecting it refused with `status`, and returns
+/// the refusal's message.
+#[cfg(test)]
+async fn refused_import(app: &mut Router, payload: Value, status: StatusCode) -> String {
+    let resp = oneshot(
+        app,
+        json_request("POST", "/api/config/import", Some(payload)),
+    )
+    .await;
+    assert_eq!(resp.status(), status);
+    body_json(resp).await.to_string()
+}
+
+/// The count the `SELECT COUNT(*) ...` statement `count` returns.
+#[cfg(test)]
+async fn row_count(pool: &PgPool, count: &'static str) -> i64 {
+    sqlx::query_scalar(count).fetch_one(pool).await.unwrap()
+}
+
+/// The stored compression, encryption, path and relocation flag of `name`.
+#[cfg(test)]
+async fn stored_repo(pool: &PgPool, name: &str) -> (String, String, String, bool) {
+    sqlx::query_as(
+        "SELECT compression, encryption, repo_path, relocation_pending FROM repos WHERE name = $1",
+    )
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_import_with_a_bogus_compression_or_encryption_writes_nothing(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+    insert_test_repo(&pool, "kept").await;
+
+    for (field, value) in [("compression", "bogus"), ("encryption", "rot13")] {
+        let mut payload = existing_repo_import("kept", json!({ "compression": "zstd,9" }));
+        let bogus = merged(
+            payload.pointer("/repos/0").unwrap().clone(),
+            json!({ "name": "new-one", field: value }),
+        );
+        payload
+            .get_mut("repos")
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .push(bogus);
+        payload["hosts"] = json!([{
+            "hostname": "imported-host",
+            "display_name": null,
+            "default_backup_paths": [],
+            "default_exclude_patterns": [],
+            "default_pre_backup_commands": [],
+            "default_post_backup_commands": [],
+            "hostname_patterns": [],
+        }]);
+
+        let message = refused_import(&mut app, payload, StatusCode::BAD_REQUEST).await;
+        assert!(message.contains(&format!("repos[1].{field}")), "{message}");
+    }
+
+    // Neither the valid repository before it nor the host was written.
+    assert_eq!(
+        stored_repo(&pool, "kept").await,
+        (
+            "lz4".to_owned(),
+            "repokey".to_owned(),
+            "/backups/test".to_owned(),
+            false
+        )
+    );
+    assert_eq!(row_count(&pool, "SELECT COUNT(*) FROM repos").await, 1);
+    assert_eq!(
+        row_count(
+            &pool,
+            "SELECT COUNT(*) FROM agents WHERE hostname = 'imported-host'"
+        )
+        .await,
+        0
+    );
+    // Every repository still reads back, so the repository pages work.
+    let resp = oneshot(&mut app, get_request("/api/repos")).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_imported_compression_is_stored_in_its_normal_form(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+    insert_test_repo(&pool, "kept").await;
+
+    let payload = existing_repo_import(
+        "kept",
+        json!({ "compression": " zlib ", "encryption": "keyfile-blake2" }),
+    );
+    import_config(&mut app, payload).await;
+
+    let (compression, encryption, _, _) = stored_repo(&pool, "kept").await;
+    assert_eq!(compression, "zlib,6");
+    assert_eq!(encryption, "keyfile-blake2");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_database_refuses_a_compression_or_encryption_it_cannot_read(pool: sqlx::PgPool) {
+    const COMPRESSION: &str = "UPDATE repos SET compression = $2 WHERE id = $1";
+    const ENCRYPTION: &str = "UPDATE repos SET encryption = $2 WHERE id = $1";
+    let repo_id = insert_test_repo(&pool, "kept").await;
+
+    for (update, value) in [
+        (COMPRESSION, "bogus"),
+        (COMPRESSION, "zstd,"),
+        (COMPRESSION, "zstd,99999999999"),
+        (ENCRYPTION, "rot13"),
+    ] {
+        let refused = sqlx::query(update)
+            .bind(repo_id)
+            .bind(value)
+            .execute(&pool)
+            .await;
+        assert!(refused.is_err(), "{update} with {value} was stored");
+    }
+    for (update, value) in [
+        (COMPRESSION, "none"),
+        (COMPRESSION, "zstd"),
+        (COMPRESSION, "zstd,22"),
+        (COMPRESSION, "zlib,-1"),
+        (ENCRYPTION, "authenticated-blake2"),
+        (ENCRYPTION, "none"),
+    ] {
+        sqlx::query(update)
+            .bind(repo_id)
+            .bind(value)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_failure_part_way_through_an_import_leaves_nothing_imported(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+
+    // The first repository is valid and would be created; the second names a
+    // provider that refuses its port, which only the write finds out.
+    let mut payload = repo_import_payload("first", "nas.lan", 22, None);
+    let second = repo_import_payload("second", "u1.your-storagebox.de", 22, Some("hetzner"));
+    payload
+        .get_mut("repos")
+        .unwrap()
+        .as_array_mut()
+        .unwrap()
+        .push(second.pointer("/repos/0").unwrap().clone());
+
+    refused_import(&mut app, payload, StatusCode::BAD_REQUEST).await;
+
+    assert_eq!(row_count(&pool, "SELECT COUNT(*) FROM repos").await, 0);
+    assert_eq!(row_count(&pool, "SELECT COUNT(*) FROM repo_hosts").await, 0);
+    assert_eq!(
+        row_count(&pool, "SELECT COUNT(*) FROM repo_import_state").await,
+        0
+    );
+    assert_eq!(
+        row_count(&pool, "SELECT COUNT(*) FROM repo_quotas").await,
+        0
+    );
+    let entry = sqlx::query_scalar::<_, Value>(
+        "SELECT details FROM audit_log WHERE action = 'import_config'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(entry.to_string().contains("\"repos_created\":0"), "{entry}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn importing_an_existing_repository_checks_it_like_an_edit(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+    insert_test_repo(&pool, "kept").await;
+
+    // A port out of range.
+    let message = refused_import(
+        &mut app,
+        existing_repo_import("kept", json!({ "ssh_port": 0 })),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert!(message.contains("repos[0].ssh_port"), "{message}");
+
+    // A move onto a known host that trusts a key: the host has to present it,
+    // and this one does not answer.
+    sqlx::query("INSERT INTO repo_hosts (ssh_host, ssh_port, ssh_host_key) VALUES ($1, 1, $2)")
+        .bind("127.0.0.1")
+        .bind(IMPORT_HOST_KEY)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let message = refused_import(
+        &mut app,
+        existing_repo_import("kept", json!({ "ssh_host": "127.0.0.1", "ssh_port": 1 })),
+        StatusCode::BAD_GATEWAY,
+    )
+    .await;
+    assert!(message.contains("repos[0]: "), "{message}");
+
+    assert_eq!(
+        stored_repo(&pool, "kept").await,
+        (
+            "lz4".to_owned(),
+            "repokey".to_owned(),
+            "/backups/test".to_owned(),
+            false
+        )
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn importing_a_repository_off_its_append_only_login_keeps_queued_deletions(
+    pool: sqlx::PgPool,
+) {
+    let mut app = authed_app_on(&pool).await;
+    let repo_id = insert_test_repo(&pool, "vault").await;
+    sqlx::query(
+        "INSERT INTO append_only_logins (repo_host_id, ssh_user) SELECT repo_host_id, ssh_user \
+         FROM repos WHERE id = $1",
+    )
+    .bind(repo_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO repo_pending_deletions (repo_id, archive_name) VALUES ($1, 'old')")
+        .bind(repo_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let message = refused_import(
+        &mut app,
+        existing_repo_import("vault", json!({ "ssh_user": "somebody-else" })),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert!(
+        message.contains("repos[0]: archive deletions are queued"),
+        "{message}"
+    );
+    let ssh_user: String = sqlx::query_scalar("SELECT ssh_user FROM repos WHERE id = $1")
+        .bind(repo_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(ssh_user, "backup");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn importing_a_repository_at_a_new_path_marks_it_relocated(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+    insert_test_repo(&pool, "kept").await;
+
+    let body = import_config(
+        &mut app,
+        existing_repo_import("kept", json!({ "repo_path": "/backups/moved" })),
+    )
+    .await;
+    assert_eq!(body.get("repos_updated").unwrap(), 1);
+
+    let (_, _, repo_path, relocation_pending) = stored_repo(&pool, "kept").await;
+    assert_eq!(repo_path, "/backups/moved");
+    assert!(relocation_pending);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_import_keeps_the_host_key_a_shared_host_already_trusts(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+
+    let payload = repo_import_payload_with_host_key(IMPORT_HOST_KEY);
+    import_config(&mut app, payload).await;
+
+    // Another repository on the same host, exported with another key.
+    let mut payload = repo_import_payload_with_host_key(OTHER_IMPORT_HOST_KEY);
+    *payload.pointer_mut("/repos/0/name").unwrap() = json!("neighbour");
+    let body = import_config(&mut app, payload).await;
+    assert_eq!(body.get("repos_created").unwrap(), 1);
+    let warnings = body.get("warnings").unwrap().to_string();
+    assert!(
+        warnings.contains("kept the SSH host key already trusted for nas.lan:2222"),
+        "{warnings}"
+    );
+
+    let host_key: Option<String> =
+        sqlx::query_scalar("SELECT ssh_host_key FROM repo_hosts WHERE ssh_host = 'nas.lan'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(host_key.as_deref(), Some(IMPORT_HOST_KEY));
+    let pinned = server::db::ssh_host_keys::get_pin(&pool, "nas.lan", 2222)
+        .await
+        .unwrap();
+    assert_eq!(pinned.as_deref(), Some(IMPORT_HOST_KEY));
+}
+
+/// Whether the quota of `name` is enabled.
+#[cfg(test)]
+async fn quota_enabled(pool: &PgPool, name: &str) -> bool {
+    sqlx::query_scalar(
+        "SELECT q.enabled FROM repo_quotas q JOIN repos r ON r.id = q.repo_id WHERE r.name = $1",
+    )
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_disabled_quota_stays_disabled_through_export_and_import(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+    let repo_id = insert_test_repo(&pool, "kept").await;
+    sqlx::query(
+        "INSERT INTO repo_quotas (repo_id, warn_bytes, warn_action, critical_action, enabled) \
+         VALUES ($1, 100, 'notify_only', 'block_backups', false)",
+    )
+    .bind(repo_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let export = export_config(&mut app).await;
+    assert_eq!(export.pointer("/repos/0/quota_enabled").unwrap(), false);
+    import_config(&mut app, export.clone()).await;
+    assert!(!quota_enabled(&pool, "kept").await);
+
+    // An export from before the flag was exported keeps the existing quota's.
+    let mut older = export.clone();
+    older
+        .pointer_mut("/repos/0")
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("quota_enabled");
+    import_config(&mut app, older.clone()).await;
+    assert!(!quota_enabled(&pool, "kept").await);
+
+    // ... and enables a quota the repository did not have.
+    *older.pointer_mut("/repos/0/name").unwrap() = json!("new-one");
+    import_config(&mut app, older).await;
+    assert!(quota_enabled(&pool, "new-one").await);
+
+    // The flag, when present, is applied.
+    let mut enabled = export;
+    *enabled.pointer_mut("/repos/0/quota_enabled").unwrap() = json!(true);
+    import_config(&mut app, enabled).await;
+    assert!(quota_enabled(&pool, "kept").await);
+}
+
 // -- admin-only enforcement on agent-mutating endpoints --
 
 const NON_ADMIN_SESSION_ID: &str = "non-admin-session-id-000000000000000";

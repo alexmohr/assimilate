@@ -34,13 +34,13 @@ mod archive_stats;
 mod audit_tests;
 mod borg_console;
 mod borg_ops;
+mod edit;
 mod indexing;
 mod sync;
 #[cfg(test)]
 pub(crate) mod test_helpers;
 mod text_limits;
 
-pub(super) use self::borg_ops::verify_repo_access;
 pub use self::sync::{
     clear_import_progress_state, finish_server_sync_task, set_server_sync_op,
     sync_existing_archives, sync_new_archives,
@@ -55,6 +55,10 @@ use self::{
     sync::clear_server_sync_op,
     text_limits::RepoTextFields,
 };
+pub(super) use self::{
+    borg_ops::verify_repo_access,
+    edit::{CheckedRepoEdit, RepoEdit, StoredAddress},
+};
 use super::{
     audit_trail::{self, Actor, AuditTarget, ClientIp},
     auth::{AuthUser, RequireAdmin},
@@ -65,7 +69,7 @@ use crate::{
     AppState, RepoLock,
     borg::Borg,
     config_assembler,
-    db::{self, InsertRepoParams, RepoRow, RepoWithStatsRow, UpdateRepoParams},
+    db::{self, InsertRepoParams, RepoRow, RepoWithStatsRow},
     error::{ApiError, ApiJson},
     ssh::shell_escape,
     ws::ui_broadcast::UiBroadcast,
@@ -766,88 +770,45 @@ pub async fn update_repo(
     ApiJson(req): ApiJson<UpdateRepoRequest>,
 ) -> Result<Json<RepoResponse>, ApiError> {
     helpers::validate_non_empty(&req.repo_path, "repo_path")?;
-    if let Some(ref n) = req.name {
-        helpers::validate_non_empty(n, "name")?;
-    }
     RepoTextFields::from(&req).validate()?;
     let location = RepoLocation::parse(&req.ssh_user, &req.ssh_host, &req.repo_path)?;
-
-    let compression = helpers::validate_compression(req.compression.as_deref())?;
+    let compression = helpers::parse_compression(req.compression.as_deref(), "compression")?;
 
     let existing = db::get_repo_with_passphrase(&state.pool, repo_id).await?;
-    let location_changed = existing.repo_path != req.repo_path
-        || existing.ssh_host != req.ssh_host
-        || existing.ssh_port != req.ssh_port.unwrap_or(22);
-
-    let encryption = req
-        .encryption
-        .map_or_else(|| "repokey-blake2".to_string(), |e| e.to_string());
-
-    let name = req.name.unwrap_or(existing.name);
-    let ssh_port = req.ssh_port.unwrap_or(22);
-    if existing.ssh_host != req.ssh_host {
-        let ssh_port_u16 = u16::try_from(ssh_port)
-            .map_err(|_| ApiError::BadRequest("ssh_port out of range".into()))?;
-        check_move_to_repo_host(&state.pool, &req.ssh_host, ssh_port, || async {
-            crate::ssh::scan_host_key(&req.ssh_host, ssh_port_u16)
-                .await
-                .map_err(|e| ApiError::BadGateway(e.to_string()))
-        })
-        .await?;
-    }
-
-    let update_params = UpdateRepoParams {
+    let name = req.name.as_deref().unwrap_or(&existing.name);
+    let stored = StoredAddress {
+        repo_path: &existing.repo_path,
+        ssh_user: &existing.ssh_user,
+        ssh_host: &existing.ssh_host,
+        ssh_port: existing.ssh_port,
+    };
+    let edit = RepoEdit {
         repo_id,
-        name: &name,
-        repo_path: location.repo_path.as_str(),
-        ssh_user: location.ssh_user.as_str(),
-        ssh_host: location.ssh_host.as_str(),
-        ssh_port,
-        compression: &compression,
-        encryption: &encryption,
+        name,
+        location,
+        ssh_port: req.ssh_port.unwrap_or(22),
+        compression,
+        encryption: req.encryption.unwrap_or(BorgEncryption::RepokeyBlake2),
         enabled: req.enabled.unwrap_or(true),
         sync_schedule: req.sync_schedule.as_ref().map(|v| v.as_deref()),
     };
-
-    // Where the repository lives decides which login's restriction names it.
-    let moved = existing.repo_path != req.repo_path
-        || existing.ssh_host != req.ssh_host
-        || existing.ssh_user != req.ssh_user;
-    let _move_guard = if moved {
-        super::append_only::check_repository_move(&state, repo_id, &req.ssh_host, &req.ssh_user)
-            .await?
-    } else {
-        None
-    };
-    let update = async {
-        if location_changed {
-            db::update_repo_and_set_relocation_pending(&state.pool, &update_params).await
-        } else {
-            db::update_repo(&state.pool, &update_params).await
-        }
-    };
-    let repo = if moved {
+    let edit = CheckedRepoEdit::check(&state, stored, edit).await?;
+    let mut conn = state.pool.acquire().await.map_err(ApiError::Database)?;
+    let repo = match edit.new_path() {
         // Let the new path through before it is stored, as when adding one.
-        super::append_only::with_new_repository_allowed(
-            &state,
-            &req.ssh_host,
-            &req.ssh_user,
-            &req.repo_path,
-            update,
-        )
-        .await?
-    } else {
-        update.await?
+        Some(path) => {
+            super::append_only::with_new_repository_allowed(
+                &state,
+                path.ssh_host,
+                path.ssh_user,
+                path.repo_path,
+                edit.store(&mut conn),
+            )
+            .await?
+        }
+        None => edit.store(&mut conn).await?,
     };
-    if moved {
-        super::append_only::follow_repository_move(
-            &state,
-            repo_id,
-            &existing.ssh_host,
-            &existing.ssh_user,
-        )
-        .await?;
-    }
+    edit.follow(&state).await?;
     audit_trail::record(
         &state.pool,
         Actor::new(&admin, ip),

@@ -220,15 +220,25 @@ pub fn parse_host_key(value: &str, field_name: &str) -> Result<HostKey, ApiError
 ///
 /// Returns [`ApiError::BadRequest`] if the request is invalid.
 pub fn validate_compression(value: Option<&str>) -> Result<String, ApiError> {
-    let s = value
+    parse_compression(value, "compression").map(|c| c.to_string())
+}
+
+/// Parses the compression a request or an upload names in `field_name`,
+/// `lz4` when it names none.
+///
+/// # Errors
+///
+/// Returns [`ApiError::BadRequest`] naming `field_name` if it is not a
+/// compression borg knows.
+pub fn parse_compression(value: Option<&str>, field_name: &str) -> Result<Compression, ApiError> {
+    value
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("lz4");
-    s.parse::<Compression>()
-        .map(|c| c.to_string())
+        .unwrap_or("lz4")
+        .parse::<Compression>()
         .map_err(|e| {
             ApiError::BadRequest(format!(
-                "invalid compression: {e}. Valid values: none, lz4, zstd, zstd,<level>, zlib, \
+                "invalid {field_name}: {e}. Valid values: none, lz4, zstd, zstd,<level>, zlib, \
                  zlib,<level>"
             ))
         })

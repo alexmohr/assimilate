@@ -30,7 +30,7 @@ pub async fn list_pins(pool: &PgPool) -> Result<Vec<(String, u16, String)>, sqlx
 ///
 /// Returns an error if the query fails.
 pub async fn get_pin(
-    pool: &PgPool,
+    pool: impl sqlx::PgExecutor<'_>,
     ssh_host: &str,
     ssh_port: u16,
 ) -> Result<Option<String>, sqlx::Error> {
@@ -55,7 +55,22 @@ pub async fn pin(
     ssh_port: u16,
     host_key: &str,
 ) -> Result<Option<String>, sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    pin_in(&mut conn, ssh_host, ssh_port, host_key).await
+}
+
+/// [`pin`] on `conn`: inside the transaction `conn` is in, if any.
+///
+/// # Errors
+///
+/// As [`pin`].
+pub async fn pin_in(
+    conn: &mut sqlx::PgConnection,
+    ssh_host: &str,
+    ssh_port: u16,
+    host_key: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    let mut tx = sqlx::Connection::begin(&mut *conn).await?;
     let previous = sqlx::query_scalar!(
         "SELECT host_key FROM ssh_host_keys
          WHERE LOWER(ssh_host) = LOWER($1) AND ssh_port = $2

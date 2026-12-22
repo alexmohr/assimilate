@@ -178,7 +178,10 @@ pub async fn is_repo_syncing(pool: &PgPool, repo_id: i64) -> Result<bool, ApiErr
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
-pub async fn hold_repo_for_passphrase(pool: &PgPool, repo_id: i64) -> Result<(), ApiError> {
+pub async fn hold_repo_for_passphrase(
+    pool: impl sqlx::PgExecutor<'_>,
+    repo_id: i64,
+) -> Result<(), ApiError> {
     sqlx::query!(
         "INSERT INTO repo_import_state (repo_id, importing, awaiting_passphrase) VALUES ($1, \
          true, true) ON CONFLICT (repo_id) DO UPDATE SET importing = true, awaiting_passphrase = \
@@ -628,10 +631,27 @@ pub async fn insert_repo_for_provider(
     params: &InsertRepoParams<'_>,
     provider: Option<HostProvider>,
 ) -> Result<RepoRow, ApiError> {
-    let mut tx = pool.begin().await.map_err(ApiError::Database)?;
+    let mut conn = pool.acquire().await.map_err(ApiError::Database)?;
+    insert_repo_for_provider_in(&mut conn, params, provider).await
+}
+
+/// [`insert_repo_for_provider`] on `conn`: inside the transaction `conn` is in, if any.
+///
+/// # Errors
+///
+/// As [`insert_repo_for_provider`].
+pub async fn insert_repo_for_provider_in(
+    conn: &mut sqlx::PgConnection,
+    params: &InsertRepoParams<'_>,
+    provider: Option<HostProvider>,
+) -> Result<RepoRow, ApiError> {
+    let mut tx = sqlx::Connection::begin(&mut *conn)
+        .await
+        .map_err(ApiError::Database)?;
     let (repo_id, _) = insert_repo_row(&mut tx, params, provider).await?;
+    let repo = get_repo_by_id(&mut *tx, repo_id).await?;
     tx.commit().await.map_err(ApiError::Database)?;
-    get_repo_by_id(pool, repo_id).await
+    Ok(repo)
 }
 
 /// Inserts a repository and pins the key its host presented, in one
@@ -744,7 +764,10 @@ pub async fn repo_exists(pool: &PgPool, repo_id: i64) -> Result<bool, ApiError> 
 /// Returns an error if:
 /// - [`ApiError::NotFound`]: the requested resource does not exist
 /// - [`ApiError::Database`]: the database query fails
-pub async fn get_repo_by_id(pool: &PgPool, repo_id: i64) -> Result<RepoRow, ApiError> {
+pub async fn get_repo_by_id(
+    pool: impl sqlx::PgExecutor<'_>,
+    repo_id: i64,
+) -> Result<RepoRow, ApiError> {
     sqlx::query_as!(
         RepoRow,
         "SELECT r.id, r.name, r.repo_path, r.ssh_user, h.ssh_host, h.ssh_port, r.compression AS \
@@ -796,7 +819,20 @@ pub async fn update_repo(
     pool: &PgPool,
     params: &UpdateRepoParams<'_>,
 ) -> Result<RepoRow, ApiError> {
-    write_repo(pool, params, Relocation::Unchanged).await
+    let mut conn = pool.acquire().await.map_err(ApiError::Database)?;
+    update_repo_in(&mut conn, params).await
+}
+
+/// [`update_repo`] on `conn`: inside the transaction `conn` is in, if any.
+///
+/// # Errors
+///
+/// As [`update_repo`].
+pub async fn update_repo_in(
+    conn: &mut sqlx::PgConnection,
+    params: &UpdateRepoParams<'_>,
+) -> Result<RepoRow, ApiError> {
+    write_repo(conn, params, Relocation::Unchanged).await
 }
 
 /// Whether an update moved the repository somewhere else.
@@ -810,7 +846,7 @@ enum Relocation {
 }
 
 async fn write_repo(
-    pool: &PgPool,
+    conn: &mut sqlx::PgConnection,
     params: &UpdateRepoParams<'_>,
     relocation: Relocation,
 ) -> Result<RepoRow, ApiError> {
@@ -820,7 +856,9 @@ async fn write_repo(
         }
         other => ApiError::Database(other),
     };
-    let mut tx = pool.begin().await.map_err(ApiError::Database)?;
+    let mut tx = sqlx::Connection::begin(&mut *conn)
+        .await
+        .map_err(ApiError::Database)?;
     let repo_host_id =
         repo_hosts::resolve_repo_host(&mut tx, params.ssh_host, params.ssh_port).await?;
     let relocated = relocation == Relocation::Moved;
@@ -876,8 +914,9 @@ async fn write_repo(
         .map_err(ApiError::Database)?;
     }
 
+    let repo = get_repo_by_id(&mut *tx, params.repo_id).await?;
     tx.commit().await.map_err(ApiError::Database)?;
-    get_repo_by_id(pool, params.repo_id).await
+    Ok(repo)
 }
 
 /// Like [`update_repo`] but atomically sets `relocation_pending = true` and registers all
@@ -894,7 +933,21 @@ pub async fn update_repo_and_set_relocation_pending(
     pool: &PgPool,
     params: &UpdateRepoParams<'_>,
 ) -> Result<RepoRow, ApiError> {
-    write_repo(pool, params, Relocation::Moved).await
+    let mut conn = pool.acquire().await.map_err(ApiError::Database)?;
+    update_repo_and_set_relocation_pending_in(&mut conn, params).await
+}
+
+/// [`update_repo_and_set_relocation_pending`] on `conn`: inside the
+/// transaction `conn` is in, if any.
+///
+/// # Errors
+///
+/// As [`update_repo_and_set_relocation_pending`].
+pub async fn update_repo_and_set_relocation_pending_in(
+    conn: &mut sqlx::PgConnection,
+    params: &UpdateRepoParams<'_>,
+) -> Result<RepoRow, ApiError> {
+    write_repo(conn, params, Relocation::Moved).await
 }
 
 /// # Errors
@@ -1044,7 +1097,7 @@ pub async fn get_repo_with_passphrase(
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn update_repo_ssh_host_key(
-    pool: &PgPool,
+    pool: impl sqlx::PgExecutor<'_>,
     repo_id: i64,
     ssh_host_key: &str,
 ) -> Result<(), ApiError> {
@@ -1111,7 +1164,7 @@ pub struct RepoWithPassphraseRow {
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
-pub async fn list_all_repos(pool: &PgPool) -> Result<Vec<RepoRow>, ApiError> {
+pub async fn list_all_repos(pool: impl sqlx::PgExecutor<'_>) -> Result<Vec<RepoRow>, ApiError> {
     sqlx::query_as!(
         RepoRow,
         "SELECT r.id, r.name, r.repo_path, r.ssh_user, h.ssh_host, h.ssh_port, r.compression AS \

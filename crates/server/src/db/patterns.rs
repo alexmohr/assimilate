@@ -30,7 +30,7 @@ pub struct HostnamePatternRow {
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn list_patterns_for_agent(
-    pool: &PgPool,
+    pool: impl sqlx::PgExecutor<'_>,
     agent_id: i64,
 ) -> Result<Vec<HostnamePatternRow>, ApiError> {
     sqlx::query_as!(
@@ -50,7 +50,7 @@ pub async fn list_patterns_for_agent(
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn add_hostname_pattern(
-    pool: &PgPool,
+    pool: impl sqlx::PgExecutor<'_>,
     agent_id: i64,
     pattern: &str,
 ) -> Result<HostnamePatternRow, ApiError> {

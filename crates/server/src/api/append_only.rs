@@ -715,13 +715,14 @@ pub async fn cancel_archive_deletion(
 ///
 /// Returns [`ApiError::BadGateway`] if the host's `authorized_keys` could not
 /// be updated, since borg would be refused there.
+#[cfg(test)]
 pub(super) async fn allow_new_repository(
     state: &AppState,
     ssh_host: &str,
     ssh_user: &str,
     repo_path: &str,
 ) -> Result<(), ApiError> {
-    write_login_paths(state, ssh_host, ssh_user, Some(repo_path)).await
+    write_login_paths(state, ssh_host, ssh_user, &[repo_path]).await
 }
 
 /// Waits for, then holds, the lock of the login the repository is on. The
@@ -746,13 +747,25 @@ pub(super) async fn lock_repo_login(
 /// gone, and re-applying append-only rewrites the list.
 pub(super) async fn forget_repository_path(state: &AppState, ssh_host: &str, ssh_user: &str) {
     let _login = ssh::lock_login(ssh_host, ssh_user).await;
-    if let Err(e) = write_login_paths(state, ssh_host, ssh_user, None).await {
+    if let Err(e) = write_login_paths(state, ssh_host, ssh_user, &[]).await {
         tracing::warn!(
             ssh_host,
             error = %e,
             "could not take a removed repository out of authorized_keys"
         );
     }
+}
+
+/// Where a repository is about to be stored: the login it is reached
+/// through, and its path there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct NewRepositoryPath<'a> {
+    /// The repository host.
+    pub ssh_host: &'a str,
+    /// The login on that host.
+    pub ssh_user: &'a str,
+    /// The repository's path on the host.
+    pub repo_path: &'a str,
 }
 
 /// Runs `work`, which adds the repository at `repo_path`, with that path let
@@ -771,18 +784,69 @@ pub(super) async fn with_new_repository_allowed<T>(
     repo_path: &str,
     work: impl std::future::Future<Output = Result<T, ApiError>>,
 ) -> Result<T, ApiError> {
-    let _login = ssh::lock_login(ssh_host, ssh_user).await;
-    allow_new_repository(state, ssh_host, ssh_user, repo_path).await?;
-    let result = work.await;
-    if result.is_err()
-        && let Err(e) = write_login_paths(state, ssh_host, ssh_user, None).await
-    {
-        tracing::warn!(
-            ssh_host,
-            error = %e,
-            "could not take a repository that was not added back out of authorized_keys"
-        );
+    let path = NewRepositoryPath {
+        ssh_host,
+        ssh_user,
+        repo_path,
+    };
+    with_new_repositories_allowed(state, &[path], work).await
+}
+
+/// [`with_new_repository_allowed`] for any number of repositories, which may
+/// share a login: `work` stores them all, so every path is let through first,
+/// and taken back out of each login again if `work` fails.
+///
+/// The logins' locks are taken in one fixed order, so two callers that need
+/// some of the same logins never each hold one the other waits for.
+///
+/// # Errors
+///
+/// Returns [`ApiError::BadGateway`] if a path could not be let in, or what
+/// `work` returns.
+pub(super) async fn with_new_repositories_allowed<T>(
+    state: &AppState,
+    paths: &[NewRepositoryPath<'_>],
+    work: impl std::future::Future<Output = Result<T, ApiError>>,
+) -> Result<T, ApiError> {
+    let mut logins: std::collections::BTreeMap<(String, String), (&str, &str, Vec<&str>)> =
+        std::collections::BTreeMap::new();
+    for path in paths {
+        logins
+            .entry(ssh::login_key(path.ssh_host, path.ssh_user))
+            .or_insert_with(|| (path.ssh_host, path.ssh_user, Vec::new()))
+            .2
+            .push(path.repo_path);
     }
+    let mut guards = Vec::with_capacity(logins.len());
+    for (ssh_host, ssh_user, _) in logins.values() {
+        guards.push(ssh::lock_login(ssh_host, ssh_user).await);
+    }
+
+    let mut allowed = Vec::with_capacity(logins.len());
+    let mut result = Ok(());
+    for (ssh_host, ssh_user, extra) in logins.values() {
+        result = write_login_paths(state, ssh_host, ssh_user, extra).await;
+        if result.is_err() {
+            break;
+        }
+        allowed.push((*ssh_host, *ssh_user));
+    }
+    let result = match result {
+        Ok(()) => work.await,
+        Err(e) => Err(e),
+    };
+    if result.is_err() {
+        for (ssh_host, ssh_user) in allowed {
+            if let Err(e) = write_login_paths(state, ssh_host, ssh_user, &[]).await {
+                tracing::warn!(
+                    ssh_host,
+                    error = %e,
+                    "could not take a repository that was not added back out of authorized_keys"
+                );
+            }
+        }
+    }
+    drop(guards);
     result
 }
 
@@ -917,7 +981,7 @@ async fn write_login_paths(
     state: &AppState,
     ssh_host: &str,
     ssh_user: &str,
-    extra: Option<&str>,
+    extra: &[&str],
 ) -> Result<(), ApiError> {
     let Some(host) = db::repo_hosts::find_repo_host_by_name(&state.pool, ssh_host).await? else {
         return Ok(());
@@ -933,7 +997,7 @@ async fn write_login_paths(
         .await?
         .into_iter()
         .map(|r| r.repo_path)
-        .chain(extra.map(str::to_owned))
+        .chain(extra.iter().map(|path| (*path).to_owned()))
         .collect();
     paths.sort();
     paths.dedup();

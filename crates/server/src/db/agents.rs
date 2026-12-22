@@ -343,7 +343,10 @@ pub async fn get_agent_by_hostname(
 /// Returns an error if:
 /// - [`ApiError::NotFound`]: the requested resource does not exist
 /// - [`ApiError::Database`]: the database query fails
-pub async fn get_agent_by_id(pool: &PgPool, agent_id: i64) -> Result<AgentRow, ApiError> {
+pub async fn get_agent_by_id(
+    pool: impl sqlx::PgExecutor<'_>,
+    agent_id: i64,
+) -> Result<AgentRow, ApiError> {
     query_agent_rows!("WHERE a.id = $1", agent_id,)
         .fetch_one(pool)
         .await
@@ -507,7 +510,10 @@ pub async fn update_last_seen_by_hostname(pool: &PgPool, hostname: &str) -> Resu
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
-pub async fn list_agents(pool: &PgPool, include_hidden: bool) -> Result<Vec<AgentRow>, ApiError> {
+pub async fn list_agents(
+    pool: impl sqlx::PgExecutor<'_>,
+    include_hidden: bool,
+) -> Result<Vec<AgentRow>, ApiError> {
     if include_hidden {
         query_agent_rows!("ORDER BY hostname",)
             .fetch_all(pool)
@@ -593,6 +599,31 @@ pub async fn insert_agent(
     owner_id: Option<i64>,
     domain: Option<&str>,
 ) -> Result<AgentRow, ApiError> {
+    let mut conn = pool.acquire().await.map_err(ApiError::Database)?;
+    insert_agent_in(
+        &mut conn,
+        hostname,
+        display_name,
+        token_hash,
+        owner_id,
+        domain,
+    )
+    .await
+}
+
+/// [`insert_agent`] on `conn`: inside the transaction `conn` is in, if any.
+///
+/// # Errors
+///
+/// As [`insert_agent`].
+pub async fn insert_agent_in(
+    conn: &mut sqlx::PgConnection,
+    hostname: &str,
+    display_name: Option<&str>,
+    token_hash: &str,
+    owner_id: Option<i64>,
+    domain: Option<&str>,
+) -> Result<AgentRow, ApiError> {
     let agent_id = sqlx::query_scalar!(
         "INSERT INTO agents (hostname, display_name, agent_token_hash, owner_id, domain) VALUES \
          ($1, $2, $3, $4, $5) RETURNING id",
@@ -602,10 +633,10 @@ pub async fn insert_agent(
         owner_id,
         domain,
     )
-    .fetch_one(pool)
+    .fetch_one(&mut *conn)
     .await
     .map_err(ApiError::Database)?;
-    get_agent_by_id(pool, agent_id).await
+    get_agent_by_id(&mut *conn, agent_id).await
 }
 
 /// Default configuration values for an agent.
@@ -637,6 +668,21 @@ pub async fn insert_agent_with_paths(
     token_hash: &str,
     defaults: AgentDefaults<'_>,
 ) -> Result<AgentRow, ApiError> {
+    let mut conn = pool.acquire().await.map_err(ApiError::Database)?;
+    insert_agent_with_paths_in(&mut conn, hostname, token_hash, defaults).await
+}
+
+/// [`insert_agent_with_paths`] on `conn`: inside the transaction `conn` is in, if any.
+///
+/// # Errors
+///
+/// As [`insert_agent_with_paths`].
+pub async fn insert_agent_with_paths_in(
+    conn: &mut sqlx::PgConnection,
+    hostname: &str,
+    token_hash: &str,
+    defaults: AgentDefaults<'_>,
+) -> Result<AgentRow, ApiError> {
     let agent_id = sqlx::query_scalar!(
         "INSERT INTO agents (hostname, display_name, agent_token_hash, default_backup_paths, \
          default_exclude_patterns, default_pre_backup_commands, default_post_backup_commands, \
@@ -653,10 +699,10 @@ pub async fn insert_agent_with_paths(
         defaults.domain,
         defaults.default_include_patterns,
     )
-    .fetch_one(pool)
+    .fetch_one(&mut *conn)
     .await
     .map_err(ApiError::Database)?;
-    get_agent_by_id(pool, agent_id).await
+    get_agent_by_id(&mut *conn, agent_id).await
 }
 
 /// # Errors
@@ -666,6 +712,21 @@ pub async fn insert_agent_with_paths(
 /// - [`ApiError::Database`]: the database query fails
 pub async fn update_agent(
     pool: &PgPool,
+    agent_id: i64,
+    new_hostname: &str,
+    defaults: AgentDefaults<'_>,
+) -> Result<AgentRow, ApiError> {
+    let mut conn = pool.acquire().await.map_err(ApiError::Database)?;
+    update_agent_in(&mut conn, agent_id, new_hostname, defaults).await
+}
+
+/// [`update_agent`] on `conn`: inside the transaction `conn` is in, if any.
+///
+/// # Errors
+///
+/// As [`update_agent`].
+pub async fn update_agent_in(
+    conn: &mut sqlx::PgConnection,
     agent_id: i64,
     new_hostname: &str,
     defaults: AgentDefaults<'_>,
@@ -686,13 +747,13 @@ pub async fn update_agent(
         defaults.domain,
         defaults.default_include_patterns,
     )
-    .fetch_one(pool)
+    .fetch_one(&mut *conn)
     .await
     .map_err(|e| match e {
         sqlx::Error::RowNotFound => ApiError::NotFound(format!("agent id '{agent_id}' not found")),
         other => ApiError::Database(other),
     })?;
-    get_agent_by_id(pool, agent_id).await
+    get_agent_by_id(&mut *conn, agent_id).await
 }
 
 /// How the agent process is started and stopped around a backup, and the SSH

@@ -28,8 +28,8 @@ Use when:
 Every executable line a PR adds or changes must be run by at least one test. The "Coverage Diff Check" (`.github/scripts/analyze-coverage-diff.js`) enforces this with zero tolerance, and the PR cannot merge while it fails. It fails when:
 
 * **any** added or changed line has no coverage. One line is enough, and a high overall percentage does not offset it. Moved or re-indented lines count as added.
-* a line that `main` covers is no longer covered, even in a file the PR does not touch.
-* the PR has more uncovered lines than `main`.
+* the overall percentage does not go up, and a line that `main` covers is no longer covered, even in a file the PR does not touch.
+* the overall percentage does not go up, and the PR has more uncovered lines than `main`.
 
 A line counts as covered when Rust tests, Vitest or the Playwright e2e run reaches it. Test files, e2e specs and generated types are exempt; a `#[cfg(test)]` module inside a source file is not.
 
@@ -108,5 +108,5 @@ In CI the e2e job runs these steps automatically and uploads the LCOV to Coveral
 * [ ] New feature has a Playwright e2e happy-path test
 * [ ] New feature has unit tests (Vitest and/or Rust `#[cfg(test)]`) covering edge cases
 * [ ] Every new or changed executable line is covered by a test, error branches included
-* [ ] No existing line lost coverage
+* [ ] No test that covered an existing line was removed or weakened
 * [ ] All CI jobs pass, with no tests skipped or excluded

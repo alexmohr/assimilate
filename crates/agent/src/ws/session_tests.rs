@@ -218,3 +218,31 @@ async fn a_frame_that_does_not_go_out_ends_the_connection_and_is_kept() {
         Some(("BackupCompleted".to_owned(), Some("run-b".to_owned())))
     );
 }
+
+/// A WebSocket ping is answered with a pong carrying the same payload.
+#[tokio::test(start_paused = true)]
+async fn a_websocket_ping_is_answered_with_its_payload() {
+    let (exec_cmd_tx, _exec_cmd_rx) = mpsc::channel(1);
+    let (_outbound_tx, outbound_rx) = mpsc::channel(1);
+    let (frames_tx, mut frames) = mpsc::unbounded_channel();
+    let (server, mut stream) = inbound();
+    server
+        .send(Ok(Message::Ping(b"still there".to_vec().into())))
+        .unwrap();
+    drop(server);
+
+    let ended = run_session(
+        &mut delivering(frames_tx),
+        &mut stream,
+        &mut Outbox::new(outbound_rx),
+        &exec_cmd_tx,
+        &RunningBackups::default(),
+    )
+    .await;
+
+    assert!(ended.is_ok(), "{ended:?}");
+    assert_eq!(
+        frames.try_recv().ok(),
+        Some(Message::Pong(b"still there".to_vec().into()))
+    );
+}

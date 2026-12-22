@@ -10,6 +10,10 @@
 /// Builds the environment and exclude/include pattern files borg needs to
 /// run a command against a repository.
 pub mod env;
+/// A repository's operation-queue permit, kept until borg has exited.
+mod hold;
+/// Whether a killed borg provably holds its repository's lock.
+mod lock;
 /// Typed parsing for borg's `--log-json` stderr format.
 pub mod log_json;
 /// Whether a host can run borg, as its agent reports it.
@@ -43,6 +47,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub use hold::RepoHold;
 pub use status::BorgStatus;
 use tokio::{
     io::AsyncReadExt as _,
@@ -141,8 +146,10 @@ impl ParentEnv {
 
 /// Wraps a borg child process and sends SIGTERM (not SIGKILL) on drop, giving borg time
 /// to release its repository lock. Escalates to SIGKILL after [`kill_escalation_delay`]
-/// if borg does not exit, then runs `borg break-lock` to remove the stale lock that
-/// SIGKILL leaves behind. The escalation/break-lock step normally runs as a `tokio::spawn`
+/// if borg does not exit, then runs `borg break-lock` if the lock left behind is provably
+/// the killed borg's own (see [`lock`]); any other lock is left in place and reported.
+/// A [`RepoHold`] current when the child was wrapped is kept until the child has exited.
+/// The escalation/break-lock step normally runs as a `tokio::spawn`
 /// task registered with `TaskRegistry` (rather than a detached `std::thread`) so shutdown
 /// can join it instead of racing it: a detached thread sleeping through the escalation
 /// delay gets killed along with the rest of the process on exit, meaning the cleanup it
@@ -167,6 +174,8 @@ pub struct GracefulChild {
     /// The environment break-lock runs with: the child's own.
     env: BreakLockEnv,
     task_registry: TaskRegistry,
+    /// The queue permit of the operation that started the child, kept until it exits.
+    hold: Option<RepoHold>,
 }
 
 impl GracefulChild {
@@ -189,6 +198,7 @@ impl GracefulChild {
                 parent: ParentEnv::Inherited,
             },
             task_registry,
+            hold: RepoHold::current(),
         }
     }
 
@@ -285,7 +295,7 @@ impl GracefulChild {
 
 impl Drop for GracefulChild {
     fn drop(&mut self) {
-        let Some(ref mut child) = self.child else {
+        let Some(mut child) = self.child.take() else {
             return;
         };
         // id() returns None once the process has been successfully waited on, meaning it has
@@ -295,7 +305,7 @@ impl Drop for GracefulChild {
         }
 
         // Non-blocking check: if the child has already exited there is nothing to kill and
-        // no lock to break. Skipping the reaper avoids sending a signal to a recycled PID.
+        // no lock to break.
         match child.try_wait() {
             Ok(Some(_)) => return,
             Ok(None) => {}
@@ -304,90 +314,45 @@ impl Drop for GracefulChild {
             }
         }
 
+        // SIGTERM now, while the caller still waits on this drop. The child is not reaped
+        // until the reaper below sees it exit, so its process id cannot name another
+        // process in the meantime.
         #[cfg(unix)]
-        {
-            // child.id() was Some above and try_wait() just confirmed it hasn't exited, so
-            // this can't fail.
-            let Some(pid) = child.id() else { return };
-            if let Ok(pid) = i32::try_from(pid) {
-                let nix_pid = nix::unistd::Pid::from_raw(pid);
-                let _ = nix::sys::signal::kill(nix_pid, nix::sys::signal::Signal::SIGTERM);
-
-                let binary = self.binary.clone();
-                let repo = self.repo.clone();
-                let env = self.env.clone();
-
-                // Escalate to SIGKILL if borg has not responded to SIGTERM within
-                // kill_escalation_delay(). SIGKILL leaves lock.exclusive on the repository,
-                // so break-lock is run immediately after to remove the stale lock.
-                let escalation_delay = kill_escalation_delay();
-
-                // GracefulChild::drop can itself run with no live tokio runtime on the
-                // current thread - e.g. dropped as part of Runtime::drop's own forced
-                // cancellation of a still-running task during process shutdown. Guard the
-                // spawn with try_current() and fall back to a detached OS thread (with
-                // blocking equivalents) in that case rather than risking a panic from
-                // tokio::spawn.
-                match tokio::runtime::Handle::try_current() {
-                    Ok(rt_handle) => {
-                        let handle = rt_handle.spawn(escalate_to_sigkill(
-                            escalation_delay,
-                            nix_pid,
-                            binary,
-                            repo,
-                            env,
-                        ));
-                        self.task_registry.register(handle);
-                    }
-                    Err(_) => {
-                        std::thread::spawn(move || {
-                            std::thread::sleep(escalation_delay);
-
-                            if nix::sys::signal::kill(nix_pid, None).is_err() {
-                                return;
-                            }
-
-                            let _ =
-                                nix::sys::signal::kill(nix_pid, nix::sys::signal::Signal::SIGKILL);
-
-                            run_break_lock_blocking(&binary, repo, &env, "SIGKILL");
-                        });
-                    }
-                }
-            }
+        if let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) {
+            let _ = nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(pid),
+                nix::sys::signal::Signal::SIGTERM,
+            );
         }
 
         // Windows has no SIGTERM: borg there stops cleanly on a second Ctrl+C (SIGINT,
         // see `SECOND_INTERRUPT_DELAY`), which reaches it on its own console (see
         // `crate::console`). Spawn sites start borg with `console::isolate` for that.
-        // The child is owned from here on: holding its handle keeps the process id from
-        // being reused, so the interrupts and the forced kill after
-        // `kill_escalation_delay()` can't hit another process.
-        // break-lock only runs after a forced kill, never while borg may still hold the
-        // lock it is releasing.
-        #[cfg(windows)]
-        {
-            let Some(owned_child) = self.child.take() else {
-                return;
-            };
-            let stop = stop_or_kill(
-                owned_child,
-                kill_escalation_delay(),
-                self.binary.clone(),
-                self.repo.clone(),
-                self.env.clone(),
-            );
+        // Either way the reaper owns the child from here on and escalates to a forced kill
+        // after `kill_escalation_delay()`; the hold goes with it, so the repository's queue
+        // stays closed until borg is gone.
+        let stop = stop_or_kill(
+            child,
+            kill_escalation_delay(),
+            self.binary.clone(),
+            self.repo.clone(),
+            self.env.clone(),
+            self.hold.take(),
+        );
 
-            // See the Unix branch above: guard against dropping with no live tokio runtime
-            // on this thread (e.g. during Runtime::drop's own forced task cancellation).
-            // Without one, the same stop runs on a runtime of its own.
-            match tokio::runtime::Handle::try_current() {
-                Ok(rt_handle) => {
-                    let handle = rt_handle.spawn(stop);
-                    self.task_registry.register(handle);
-                }
-                Err(_) => {
-                    std::thread::spawn(move || match tokio::runtime::Builder::new_current_thread()
+        // GracefulChild::drop can itself run with no live tokio runtime on the current
+        // thread - e.g. dropped as part of Runtime::drop's own forced cancellation of a
+        // still-running task during process shutdown. Guard the spawn with try_current()
+        // and run the same stop on a runtime of its own, on a thread of its own, in that
+        // case rather than risking a panic from tokio::spawn.
+        match tokio::runtime::Handle::try_current() {
+            Ok(rt_handle) => {
+                let handle = rt_handle.spawn(stop);
+                self.task_registry.register(handle);
+            }
+            Err(_) => {
+                std::thread::spawn(move || {
+                    match tokio::runtime::Builder::new_current_thread()
                         .enable_all()
                         .build()
                     {
@@ -395,11 +360,68 @@ impl Drop for GracefulChild {
                         Err(e) => {
                             tracing::warn!(error = %e, "borg: no runtime to stop borg on");
                         }
-                    });
-                }
+                    }
+                });
             }
         }
     }
+}
+
+/// How often a reaper looks whether the borg it stops has exited.
+#[cfg(unix)]
+const EXIT_POLL: Duration = Duration::from_millis(100);
+
+/// Waits up to `limit` (forever if `None`) for `child` to exit, reaping it, and returns
+/// whether it did. It polls `try_wait` instead of awaiting `Child::wait`: the reaper can
+/// run on a runtime other than the one that spawned `child` (see `GracefulChild::drop`),
+/// where nothing would wake `wait` once the spawning runtime's SIGCHLD listener is gone.
+#[cfg(unix)]
+async fn exits_within(child: &mut Child, limit: Option<Duration>) -> bool {
+    let deadline = limit.and_then(|limit| tokio::time::Instant::now().checked_add(limit));
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) => {}
+            Err(e) => {
+                // Not this process's child any more: nothing is left to signal.
+                tracing::warn!(error = %e, "borg: could not wait for the stopped borg");
+                return true;
+            }
+        }
+        let pause = deadline.map_or(EXIT_POLL, |deadline| {
+            deadline
+                .saturating_duration_since(tokio::time::Instant::now())
+                .min(EXIT_POLL)
+        });
+        if pause.is_zero() {
+            return false;
+        }
+        tokio::time::sleep(pause).await;
+    }
+}
+
+/// Waits `escalation_delay` for `child`, already sent SIGTERM, to exit. If it hasn't,
+/// SIGKILLs it, breaks the repository lock if it provably held it, and waits for it to
+/// exit. `hold` is released only then.
+#[cfg(unix)]
+async fn stop_or_kill(
+    mut child: Child,
+    escalation_delay: Duration,
+    binary: PathBuf,
+    repo: Option<String>,
+    env: BreakLockEnv,
+    hold: Option<RepoHold>,
+) {
+    if !exits_within(&mut child, Some(escalation_delay)).await
+        // Not reaped yet, so the process id still names this child.
+        && let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok())
+    {
+        let pid = nix::unistd::Pid::from_raw(pid);
+        escalate_to_sigkill(Duration::ZERO, pid, binary, repo, env).await;
+    }
+    // Returns at once for a child that already stopped.
+    exits_within(&mut child, None).await;
+    drop(hold);
 }
 
 /// Interrupts borg (see [`SECOND_INTERRUPT_DELAY`]) and returns whether it
@@ -428,7 +450,8 @@ async fn stop_after_interrupts(
 }
 
 /// Stops `child` with Ctrl+C, or, if it hasn't stopped within
-/// `escalation_delay`, kills it and breaks `repo`'s lock.
+/// `escalation_delay`, kills it and breaks `repo`'s lock if it provably held
+/// it. `hold` is released once `child` has exited.
 #[cfg(windows)]
 async fn stop_or_kill(
     mut child: Child,
@@ -436,12 +459,17 @@ async fn stop_or_kill(
     binary: PathBuf,
     repo: Option<String>,
     env: BreakLockEnv,
+    hold: Option<RepoHold>,
 ) {
     let pid = child.id();
     if !stop_after_interrupts(&mut child, pid, escalation_delay).await {
         let _ = child.kill().await;
-        run_break_lock(&binary, repo, &env, "termination").await;
+        // `child` still holds the process handle, so `pid` names no other process.
+        if let Some(pid) = pid {
+            break_lock_if_the_killed_borgs(&binary, repo, &env, pid, "termination").await;
+        }
     }
+    drop(hold);
 }
 
 /// How long borg gets after its first Ctrl+C before the second.
@@ -505,9 +533,37 @@ async fn run_break_lock(binary: &Path, repo: Option<String>, env: &BreakLockEnv,
     }
 }
 
+/// Runs `borg break-lock` on `repo` after borg process `pid` was forcibly
+/// terminated, but only if the lock is provably that process's own (see
+/// [`lock::LockOwner`]): a borg that was still waiting for the lock, held by
+/// another host or another process, leaves that lock alone. A lock left in
+/// place is logged with why.
+async fn break_lock_if_the_killed_borgs(
+    binary: &Path,
+    repo: Option<String>,
+    env: &BreakLockEnv,
+    pid: u32,
+    reason: &str,
+) {
+    let Some(repo) = repo else {
+        return;
+    };
+    match lock::LockOwner::of(&repo, pid, env).await {
+        lock::LockOwner::Free => {}
+        lock::LockOwner::Killed => run_break_lock(binary, Some(repo), env, reason).await,
+        lock::LockOwner::Unproven(why) => tracing::warn!(
+            repo,
+            reason,
+            %why,
+            "borg: left the repository lock in place after stopping borg by force; if it \
+             turns out stale, break it once nothing uses the repository"
+        ),
+    }
+}
+
 /// Waits `delay` after a SIGTERM, then SIGKILLs `pid` if it is still there and breaks the
-/// lock the kill leaves on `repo`. A process already gone is left alone, so a recycled PID
-/// is never signalled.
+/// lock the kill leaves on `repo` if it is provably the killed process's own. `pid` must be
+/// a child of this process that has not been reaped, so it cannot name another process.
 #[cfg(unix)]
 async fn escalate_to_sigkill(
     delay: Duration,
@@ -525,18 +581,8 @@ async fn escalate_to_sigkill(
 
     let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
 
-    run_break_lock(&binary, repo, &env, "SIGKILL").await;
-}
-
-/// Blocking equivalent of [`run_break_lock`], for the detached-thread fallback
-/// `GracefulChild::drop` uses on Unix when it has no live tokio runtime to
-/// spawn onto.
-#[cfg(unix)]
-fn run_break_lock_blocking(binary: &Path, repo: Option<String>, env: &BreakLockEnv, reason: &str) {
-    if let Some(repo) = repo
-        && let Err(e) = env.command(binary, &repo).output()
-    {
-        tracing::warn!(error = %e, reason, "borg: break-lock failed");
+    if let Ok(raw) = u32::try_from(pid.as_raw()) {
+        break_lock_if_the_killed_borgs(&binary, repo, &env, raw, "SIGKILL").await;
     }
 }
 
@@ -1064,7 +1110,6 @@ mod tests {
         let env = BreakLockEnv::default();
 
         run_break_lock(&missing, repo(), &env, "termination").await;
-        run_break_lock_blocking(&missing, repo(), &env, "SIGKILL");
 
         assert!(!tokio::fs::try_exists(&missing).await.unwrap());
     }
@@ -1094,6 +1139,201 @@ mod tests {
         let status = child.wait().await.unwrap();
         let signal = nix::sys::signal::Signal::try_from(status.signal().unwrap()).unwrap();
         assert_eq!(signal, nix::sys::signal::Signal::SIGKILL);
+    }
+
+    /// A fake borg in a fresh directory, with a repository directory beside
+    /// it. Asked to `break-lock`, it records the repository it was given in
+    /// `broken`; otherwise it ignores SIGTERM, as a borg stuck on a stalled
+    /// connection does, runs `lock` and says `ready`.
+    #[cfg(unix)]
+    async fn stubborn_borg(lock: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let borg = dir.path().join("borg");
+        let repo = dir.path().join("repo");
+        tokio::fs::create_dir(&repo).await.unwrap();
+        let broken = dir.path().join("broken");
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = break-lock ]; then echo \"$2\" > '{}'; exit 0; fi\ntrap '' \
+             TERM\n{lock}\necho ready\nexec sleep 600\n",
+            broken.display()
+        );
+        tokio::fs::write(&borg, script).await.unwrap();
+        tokio::fs::set_permissions(&borg, std::fs::Permissions::from_mode(0o755))
+            .await
+            .unwrap();
+        (dir, borg, repo)
+    }
+
+    /// Starts `borg` on `repo` as `me` (`BORG_HOST_ID`), waits until it says
+    /// it is ready, and stops it with [`stop_or_kill`], with `hold` the only
+    /// hold of a one-permit queue. Returns whether borg was already gone when
+    /// the queue opened again.
+    #[cfg(unix)]
+    async fn stop_stubborn_borg(borg: &Path, repo: &Path) -> bool {
+        use tokio::io::AsyncBufReadExt as _;
+
+        let env = vec![
+            ("PATH".to_owned(), std::env::var("PATH").unwrap()),
+            (BORG_REPO_ENV_KEY.to_owned(), repo.display().to_string()),
+            ("BORG_HOST_ID".to_owned(), "me".to_owned()),
+        ];
+        let mut child = command(borg, &["create"], &env, None)
+            .env_clear()
+            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        tokio::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .await
+            .unwrap();
+        let pid = child.id().unwrap();
+
+        let queue = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+        let hold = RepoHold::new(std::sync::Arc::clone(&queue).acquire_owned().await.unwrap());
+        let stop = tokio::spawn(stop_or_kill(
+            child,
+            Duration::from_secs(30),
+            borg.to_path_buf(),
+            Some(repo.display().to_string()),
+            BreakLockEnv {
+                vars: env,
+                parent: ParentEnv::Cleared,
+            },
+            Some(hold),
+        ));
+        let _permit = queue.acquire().await.unwrap();
+        let gone = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(i32::try_from(pid).unwrap()),
+            None,
+        )
+        .is_err();
+        stop.await.unwrap();
+        gone
+    }
+
+    /// A borg that does not stop on SIGTERM is killed once the escalation
+    /// delay is over, and the lock it held, its own, is broken. The queue
+    /// stays closed until it has exited.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_killed_borgs_own_lock_is_broken() {
+        let (dir, borg, repo) = stubborn_borg(
+            "mkdir \"$BORG_REPO/lock.exclusive\" && : > \
+             \"$BORG_REPO/lock.exclusive/$BORG_HOST_ID.$$-0\"",
+        )
+        .await;
+
+        let gone = stop_stubborn_borg(&borg, &repo).await;
+
+        assert!(gone, "the queue opened before borg was gone");
+        let broken = tokio::fs::read_to_string(dir.path().join("broken"))
+            .await
+            .expect("break-lock ran");
+        assert_eq!(broken.trim(), repo.display().to_string());
+    }
+
+    /// A borg killed while it waited for a lock another host holds leaves that
+    /// lock alone: breaking it would let two writers into the repository.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_lock_another_host_holds_is_not_broken_after_a_kill() {
+        let (dir, borg, repo) = stubborn_borg(":").await;
+        let lock = repo.join("lock.exclusive");
+        tokio::fs::create_dir(&lock).await.unwrap();
+        tokio::fs::write(lock.join("other@1.7-0"), b"")
+            .await
+            .unwrap();
+
+        let gone = stop_stubborn_borg(&borg, &repo).await;
+
+        assert!(gone, "the queue opened before borg was gone");
+        assert!(
+            !tokio::fs::try_exists(dir.path().join("broken"))
+                .await
+                .unwrap(),
+            "break-lock ran on another host's lock"
+        );
+        assert!(
+            tokio::fs::try_exists(lock.join("other@1.7-0"))
+                .await
+                .unwrap()
+        );
+    }
+
+    /// A borg that stops on SIGTERM is neither killed nor followed by
+    /// break-lock, and its hold goes once it has exited.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_borg_that_stops_in_time_releases_its_hold() {
+        let child = Command::new("sleep")
+            .arg("600")
+            .kill_on_drop(false)
+            .spawn()
+            .unwrap();
+        let pid = nix::unistd::Pid::from_raw(i32::try_from(child.id().unwrap()).unwrap());
+        nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).unwrap();
+        let queue = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+        let hold = RepoHold::new(std::sync::Arc::clone(&queue).acquire_owned().await.unwrap());
+
+        stop_or_kill(
+            child,
+            Duration::from_mins(10),
+            PathBuf::from("/nonexistent/borg"),
+            Some("/nonexistent/repo".to_owned()),
+            BreakLockEnv::default(),
+            Some(hold),
+        )
+        .await;
+
+        assert_eq!(queue.available_permits(), 1);
+        assert!(nix::sys::signal::kill(pid, None).is_err());
+    }
+
+    /// A child something else already reaped counts as exited: there is
+    /// nothing left to signal.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_child_reaped_elsewhere_counts_as_exited() {
+        let mut child = Command::new("sh")
+            .arg("-c")
+            .arg("exit 0")
+            .kill_on_drop(false)
+            .spawn()
+            .unwrap();
+        let pid = nix::unistd::Pid::from_raw(i32::try_from(child.id().unwrap()).unwrap());
+        nix::sys::wait::waitpid(pid, None).unwrap();
+
+        assert!(exits_within(&mut child, Some(Duration::ZERO)).await);
+    }
+
+    /// Break-lock is not run for a repository without a lock, nor for one on
+    /// another host, nor when the repository is not known.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn break_lock_runs_only_for_a_lock_the_killed_borg_held() {
+        let (dir, borg, repo) = stubborn_borg(":").await;
+        let env = BreakLockEnv::default();
+        let local = Some(repo.display().to_string());
+
+        break_lock_if_the_killed_borgs(&borg, local, &env, 42, "SIGKILL").await;
+        break_lock_if_the_killed_borgs(
+            &borg,
+            Some("ssh://u@h:22/./r".to_owned()),
+            &env,
+            42,
+            "SIGKILL",
+        )
+        .await;
+        break_lock_if_the_killed_borgs(&borg, None, &env, 42, "SIGKILL").await;
+
+        assert!(
+            !tokio::fs::try_exists(dir.path().join("broken"))
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]

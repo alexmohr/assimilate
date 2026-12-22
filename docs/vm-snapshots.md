@@ -66,6 +66,8 @@ Click **Snapshot** on a domain's row to stage it right now, without waiting for 
 
 The button reports how long the run took, then updates the domain's row with the fresh staged size and chain length, the same way the row changes after a scheduled backup stages it. A failure - the disks no longer fit the domain's limit, libvirt refuses the snapshot, the domain vanished since the last scan - is reported against the row rather than the button, so it reads the same as a failure a schedule's run would have produced.
 
+A manual snapshot, a restore build and a scan run on the agent one at a time, in the order you asked for them, and are answered in that order. A build waits for a snapshot started before it, and the other way round, so the two never read and write the same domain's files at once. While one of them runs, or waits for a scheduled run to give the staging directory up, the agent goes on with everything else: backups start and can be cancelled, restores run, and configuration changes arrive as usual. A manual snapshot or build cannot be cancelled once asked for; it runs until it finishes or fails.
+
 ## Choosing which domains to stage
 
 **Which domains** decides what the **Backed up** switch means, and what happens to a machine nobody has decided about:

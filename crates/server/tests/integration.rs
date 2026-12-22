@@ -7107,7 +7107,10 @@ fn bare_schedule_update_request(schedule_id: i64, changes: Value) -> Request<Bod
 /// enforcement disabled) after a couple of failures looks.
 #[cfg(test)]
 async fn set_schedule_update_state(pool: &PgPool, schedule_id: i64, enabled: bool) -> Timestamp {
-    let due = Timestamp::from_unix_secs(Timestamp::now().unix_secs() - 3600).unwrap();
+    // Whole seconds, so it reads back from Postgres unchanged.
+    let due = Timestamp::now()
+        .saturating_sub(shared::time::SignedDuration::from_hours(1))
+        .trunc_subsecs(0);
     sqlx::query(
         "UPDATE schedules SET enabled = $2, ignore_global_excludes = true, \
          file_change_patterns_raw = '/etc/** warn', consecutive_failures = 2, next_run_at = $3 \

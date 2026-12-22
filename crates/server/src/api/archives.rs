@@ -7,7 +7,7 @@ use axum::{
     Json,
     body::{Body, Bytes},
     extract::{Path as AxumPath, Query, State},
-    http::{StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use futures_util::{StreamExt as _, stream::BoxStream};
@@ -1809,6 +1809,14 @@ pub async fn extract_file(
 
     let repo_archive = format!("{borg_repo}::{archive_name}");
 
+    let basename = Path::new(&query.path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("download");
+    let content_type = content_type_for_extension(basename);
+    // Built before borg starts, from a name the archive supplies.
+    let disposition = super::helpers::attachment_disposition(basename);
+
     let extract = stream_extract(
         &Borg::new().with_registry(state.task_registry.clone()),
         &repo_archive,
@@ -1831,17 +1839,9 @@ pub async fn extract_file(
     .await;
     let body = extract.into_body().await?;
 
-    let basename = Path::new(&query.path)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("download");
-
-    let content_type = content_type_for_extension(basename);
-    let disposition = format!("attachment; filename=\"{basename}\"");
-
     Ok((
         [
-            (header::CONTENT_TYPE, content_type.to_string()),
+            (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
             (header::CONTENT_DISPOSITION, disposition),
         ],
         body,
@@ -2814,6 +2814,42 @@ mod tests {
                 path_count: Some(1),
             }
         );
+    }
+
+    /// A backed-up file's name cannot change the download header's
+    /// parameters or make the header invalid, however odd it is.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_file_with_a_quote_and_a_control_character_in_its_name_downloads(pool: sqlx::PgPool) {
+        let state = crate::test_support::build_test_state(pool.clone(), b"extract-odd-name");
+        let (user, repo_id) = crate::test_support::insert_extractor(&state, "extractor").await;
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let (_borg_dir, _guard) =
+            crate::test_support::install_fake_borg("#!/bin/sh\nprintf 'file contents'\n").await;
+
+        let response = extract_file(
+            State(state),
+            user,
+            crate::test_support::TEST_CLIENT_IP,
+            AxumPath((repo_id, "nightly".to_owned())),
+            Query(ExtractQuery {
+                path: "home/me/a\"; filename=x.exe\x01.png".to_owned(),
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
+        assert_eq!(
+            response.headers()[header::CONTENT_DISPOSITION],
+            "attachment; filename=\"a__ filename=x.exe_.png\"; \
+             filename*=UTF-8''a%22%3B%20filename%3Dx.exe%01.png"
+        );
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"file contents");
     }
 
     /// A borg that cannot be started streams nothing, so nothing was

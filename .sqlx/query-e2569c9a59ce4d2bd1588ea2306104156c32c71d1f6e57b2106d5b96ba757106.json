@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE sessions SET previous_credential_expires_at = NOW() WHERE previous_credential_expires_at > NOW()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "e2569c9a59ce4d2bd1588ea2306104156c32c71d1f6e57b2106d5b96ba757106"
+}

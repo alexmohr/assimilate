@@ -215,7 +215,20 @@ An idle timeout can be configured as **Idle session** under **Timeouts** in **Sy
 - When idle timeout is exceeded, the session is deleted from the database and the user receives a `401 Unauthorized` response with the message "session expired due to inactivity".
 - The idle window slides forward on real activity, not just `/api/auth/me` and `/api/auth/refresh`: `AuthUser::from_request_parts` (which runs before every protected handler) writes `last_seen_at` on any authenticated request, throttled to at most once per 60 seconds per session to avoid a DB write on every single API call.
 - This is enforced in `AuthUser::from_request_parts`, which runs before every protected handler, so there is no gap between the timeout elapsing and access being denied.
-- **"Remember Me" sessions are exempt.** A session created by checking "Remember Me" at login is not subject to the idle timeout — it stays valid until its absolute 7-day expiry, which the frontend transparently extends by another 7 days as long as the session keeps being used before it lapses. Applying the (much shorter) idle timeout on top of `remember_me` would defeat the purpose of the checkbox.
+- **"Remember Me" sessions are exempt.** A session created by checking "Remember Me" at login is not subject to the idle timeout — it stays valid until it expires, as described in [Remember-Me Sessions](#remember-me-sessions). Applying the (much shorter) idle timeout on top of `remember_me` would defeat the purpose of the checkbox.
+
+## Remember-Me Sessions
+
+A session created with "Remember Me" lasts 7 days. The web UI renews it (`POST /api/auth/refresh`) during its last day, for another 7 days each time.
+
+- **At most 30 days.** No renewal moves the expiry past 30 days after login. The limit is part of the database statement that renews the session and cannot be configured. When it is reached, the user signs in again.
+- **A new cookie on every renewal.** Each renewal replaces the session cookie with one that carries a new random secret, so a copy taken earlier stops working. The replaced cookie is accepted for one more minute, for requests already under way.
+- **Several tabs.** When two tabs renew the session at the same moment, one of them replaces the cookie and the other leaves it alone. Both keep working with the new cookie.
+- **Same session.** The session keeps its creation time and its entry in the session list. Revoking it or signing out ends it whichever cookie is in use.
+- **Stolen cookies.** A copied cookie that is itself used to renew the session signs the owner's browser out, and the copy works until the 30-day limit at the latest. After an unexpected sign-out, sign in again and revoke unknown sessions, or change the password.
+
+!!! note
+    Upgrading from a version without this limit applies it to existing sessions too. A "Remember Me" session that began more than 30 days ago ends with the upgrade, and its user signs in again.
 
 ## Live Updates WebSocket
 
@@ -229,7 +242,7 @@ The web UI receives live events (agents connecting, backups starting and finishi
   - **Behind a reverse proxy** on a default port, list the proxy in `ASSIMILATE_TRUSTED_PROXIES` and have it send `X-Forwarded-Proto` (Caddy and Traefik do by default; for nginx add `proxy_set_header X-Forwarded-Proto $scheme;`), plus `X-Forwarded-Host` if it does not pass the browser's `Host` through, or list the public origin (`https://backup.example.com`) in `ASSIMILATE_ALLOWED_ORIGINS`. Forwarded headers are honoured only from a trusted proxy, so no other client can claim an origin with them; where a proxy appends to one, only the last value, the trusted proxy's own, counts. A proxy that keeps a non-default port in `Host` needs neither, as long as it passes the browser's `Host` through with its port (Caddy and Traefik do by default; for nginx add `proxy_set_header Host $http_host;`, since `$host` drops the port). A server reached directly on port 80 without a proxy also needs `ASSIMILATE_ALLOWED_ORIGINS` (`http://backup.example.com`).
   - **Other origins** that should be able to open the socket can be listed in `ASSIMILATE_ALLOWED_ORIGINS` (see [Configuration](configuration.md)). The Vite development server and the desktop app need no entry: both load the UI from the origin they connect to.
 - **Same checks as the API.** The upgrade runs every check `AuthUser` applies to a session cookie: the session must exist and not be expired, must not be idle past the idle timeout, must not be waiting for TOTP verification, and its user must not be required to change their password first. A failed check refuses the upgrade with `401` (or `403` for a pending password change). API tokens cannot open it.
-- **Re-checked while open.** An open socket re-checks its session every 30 seconds and closes (close code `1008`, "session ended") once the session has been logged out, revoked, has expired or gone idle. These re-checks do not count as activity: an open tab alone does not keep an idle session alive.
+- **Re-checked while open.** An open socket re-checks its session every 30 seconds and closes (close code `1008`, "session ended") once the session has been logged out, revoked, has expired or gone idle, or its cookie has been replaced (the web UI then reconnects with the new one). These re-checks do not count as activity: an open tab alone does not keep an idle session alive.
 - **Filtered per user.** Each socket only receives events for the agents and repositories its user can see in the agent and repository lists, under the rules in [What a User Can See](access-control.md#what-a-user-can-see): an admin (`can_delete_repo`) receives everything, anyone else only events whose repository they may read and whose agent backs up to one. Events that name no agent or repository (a generic "data changed" refresh signal, a restore's id and status) reach every signed-in user. The visible set is reloaded on every re-check, so a change to a user's roles or repository permissions applies to an open socket within 30 seconds.
   - **Agents are matched by id.** A hostname is unique only per domain, so two agents in different domains can share one, and a user may see one of them but not the other. Every event about an agent carries the agent's id next to its hostname, and the filter decides on the id: a user receives the events of the agent they can see and none of the other's, even when both back up into a repository the user may read. The web UI matches events to the agent on screen by the same id.
 
@@ -258,7 +271,7 @@ Users can view and manage their active sessions from the **Sessions** section of
 - Each session displays creation time, expiration, last activity, and the "Remember Me" flag.
 - Users can revoke any session **except** their current one.
 - Session revocation checks ownership at the database layer (`DELETE FROM sessions WHERE id = $1 AND user_id = $2`), preventing a user from revoking another user's session.
-- Session IDs are stored as SHA-256 hashes; the plaintext UUID is never persisted.
+- Session IDs are stored as SHA-256 hashes; the plaintext UUID is never persisted. The secret a renewal adds to the cookie is stored only as part of a SHA-256 hash too.
 
 ## Brute-Force Protection
 

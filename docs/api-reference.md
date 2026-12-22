@@ -50,7 +50,7 @@ Tokens are created and managed via the `/api/tokens` endpoints or the web UI. Cr
 
 ### Session Cookie
 
-Browser-based access uses a session cookie set after a successful login. The web UI handles this automatically. Cookies are `HttpOnly; SameSite=Lax` and last 24 hours (7 days when *remember me* is selected). They also carry the `Secure` flag unless the server runs with `ASSIMILATE_SECURE_COOKIES=false` (for local development without TLS); the System page shows which applies.
+Browser-based access uses a session cookie set after a successful login. The web UI handles this automatically. Cookies are `HttpOnly; SameSite=Lax` and last 24 hours (7 days when *remember me* is selected, renewable up to 30 days after login; see [Remember-Me Sessions](security.md#remember-me-sessions)). They also carry the `Secure` flag unless the server runs with `ASSIMILATE_SECURE_COOKIES=false` (for local development without TLS); the System page shows which applies.
 
 ### Login
 
@@ -123,7 +123,7 @@ For full request/response schemas, use the [interactive explorer](#interactive-a
 |--------|------|-------------|
 | `POST` | `/api/auth/login` | Authenticate and start a session |
 | `POST` | `/api/auth/logout` | End the current session |
-| `POST` | `/api/auth/refresh` | Refresh the current session cookie |
+| `POST` | `/api/auth/refresh` | Extend a *remember me* session by 7 days, at most to 30 days after login, and replace its cookie. A client must keep the cookie from the `Set-Cookie` header: the old one stops working after a minute |
 | `GET` | `/api/auth/me` | Return the currently authenticated user |
 | `POST` | `/api/auth/change-password` | Change the current user's password: needs `current_password` (except a forced change) and a signed-in session, not an API token; signs out the account's other sessions, and deletes its API tokens with `revoke_api_tokens` |
 | `GET` / `PUT` | `/api/auth/preferences` | Get or replace the current user's UI preferences (`{"theme": "light" \| "dark" \| "charcoal" \| "warm" \| "auto"}`) |

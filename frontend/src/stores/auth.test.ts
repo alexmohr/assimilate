@@ -362,4 +362,35 @@ describe('auth store - session lifecycle', () => {
 
     expect(apiClient.post).toHaveBeenCalledWith('/auth/refresh')
   })
+
+  it('stops refreshing once the server no longer extends the session', async () => {
+    const { apiClient } = await import('../api/client')
+    const cappedExpiry = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString()
+    vi.mocked(apiClient.get).mockResolvedValueOnce({
+      data: { ...defaultMeUser, remember_me: true, session_expires_at: cappedExpiry },
+    })
+    vi.mocked(apiClient.post).mockResolvedValue({ data: { session_expires_at: cappedExpiry } })
+
+    await useAuthStore().fetchMe()
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000)
+
+    expect(apiClient.post).toHaveBeenCalledTimes(1)
+  })
+
+  it('refreshes again a day before the extended session expires', async () => {
+    const { apiClient } = await import('../api/client')
+    const hour = 60 * 60 * 1000
+    const inHours = (hours: number) => new Date(Date.now() + hours * hour).toISOString()
+    vi.mocked(apiClient.get).mockResolvedValueOnce({
+      data: { ...defaultMeUser, remember_me: true, session_expires_at: inHours(2) },
+    })
+    vi.mocked(apiClient.post).mockResolvedValue({ data: { session_expires_at: inHours(26) } })
+
+    await useAuthStore().fetchMe()
+    await vi.advanceTimersByTimeAsync(hour)
+    expect(apiClient.post).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(2 * hour)
+    expect(apiClient.post).toHaveBeenCalledTimes(2)
+  })
 })

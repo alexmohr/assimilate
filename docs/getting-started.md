@@ -253,6 +253,8 @@ Open `http://localhost:8080` in your browser.
 !!! warning "Change the default password immediately"
     The server creates a default admin account with credentials `admin` / `admin`. You are required to change the password on first login. Do not skip this step on any internet-facing deployment.
 
+    To never have the default password at all, set `ASSIMILATE_INITIAL_ADMIN_PASSWORD` in the server's environment before its first start. See [Configuration](configuration.md#server-environment-variables).
+
 After changing the password, the dashboard loads and shows no agents yet.
 
 ![Dashboard](assets/screenshots/dashboard-full.png)

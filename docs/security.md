@@ -328,7 +328,7 @@ An [append-only repository](append-only.md) limits what a compromised backup mac
 
 ## Borg's Environment on the Server
 
-Every borg process the server starts begins with an empty environment. This covers checks, archive listing and sync, browsing, search, restores and downloads, diffs, key export and import, passphrase changes, maintenance, append-only deletes, the [Borg console](repositories.md#borg-console), and the `borg break-lock` that follows a borg the server had to kill. Secrets of the server, such as `ASSIMILATE_SECRET_KEY` and `DATABASE_URL`, never reach borg or the `ssh` it starts.
+Every borg process the server starts begins with an empty environment. This covers checks, archive listing and sync, browsing, search, restores and downloads, diffs, key export and import, passphrase changes, maintenance, append-only deletes, the [Borg console](repositories.md#borg-console), and the `borg break-lock` that follows a borg the server had to kill. Secrets of the server, such as `ASSIMILATE_SECRET_KEY`, `DATABASE_URL` and `ASSIMILATE_INITIAL_ADMIN_PASSWORD`, never reach borg or the `ssh` it starts.
 
 Borg gets the variables the operation sets for its repository:
 
@@ -402,8 +402,8 @@ A delivery to a blocked address fails with an error saying the URL resolves to a
 
 When you start Assimilate for the first time:
 
-1. **Default credentials** — the server creates an `admin` account with password `admin`.
-2. **Forced password change** — the UI requires you to set a new password before you can use the application.
+1. **Default credentials** — the server creates an `admin` account with password `admin`. Set `ASSIMILATE_INITIAL_ADMIN_PASSWORD` before the first start to create it with a password of your own instead.
+2. **Forced password change** — unless you set that variable, the UI requires you to set a new password before you can use the application.
 3. **Set `ASSIMILATE_SECRET_KEY`** — generate a strong random value and keep it stable. Without it, passphrase encryption cannot function.
 4. **Enable TOTP/2FA** — enroll two-factor authentication on the **Profile** page for all administrative accounts.
 5. **Configure idle timeout** — set a session idle timeout under **System Settings** to automatically revoke inactive sessions.

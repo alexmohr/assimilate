@@ -1,19 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use shared::agent_channel::ChannelPublicKey;
 
 use crate::{
     paths::DesktopPaths,
-    ports::free_loopback_port,
-    postgres::{EmbeddedPostgres, PostgresConfig, PostgresError},
+    ports::{announced_port, free_loopback_port},
+    postgres::{EmbeddedPostgres, PostgresConfig, PostgresError, remove_if_present},
     process::{ChildSpec, EnvValue, ProcessError, Supervised},
     provision::{AdminSession, LocalServer, ProvisionError},
     secrets::{Secret, SecretError, SecretName, SecretStore, load_or_create},
     status::BackupStatusSource,
 };
+
+/// The port asked for on the server's behalf: whichever one the system gives it.
+const ANY_PORT: u16 = 0;
 
 /// How long a child gets to stop after SIGTERM before it is killed. The
 /// server waits for in-flight borg operations during its own shutdown, so
@@ -62,7 +69,8 @@ pub enum RuntimeError {
     /// The agent channel key could not be derived from the server secret.
     #[error(transparent)]
     ChannelKey(#[from] shared::agent_channel::ChannelError),
-    /// No free port, or a blocking task panicked.
+    /// No free port, no usable address from the server, or a blocking task
+    /// panicked.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     /// The server process exited while the app was waiting for it.
@@ -134,6 +142,13 @@ impl DesktopRuntime {
     }
 
     /// Starts the server and, once it answers, signs in and starts the agent.
+    ///
+    /// The server picks its port and announces it in a file only this user can
+    /// write. A port picked here would be free again until the server binds
+    /// it, and another user's program taking it in between would be sent the
+    /// admin password. A leftover file is removed first: its port may be
+    /// someone else's by now.
+    ///
     /// A server that was spawned is stopped again if a later step fails.
     async fn start_server(
         config: &RuntimeConfig,
@@ -141,17 +156,20 @@ impl DesktopRuntime {
         secret_key: &Secret,
         admin_password: &Secret,
     ) -> Result<Started, RuntimeError> {
-        let port = free_loopback_port()?;
+        let addr_file = config.paths.server_addr_file();
+        remove_if_present(&addr_file).await?;
         let database_url = postgres.database_url();
         // The server derives its channel key from the same secret, so the
         // local agent can pin it without asking the server for it.
         let server_key =
             shared::agent_channel::ChannelPrivateKey::derive(secret_key.expose().as_bytes())?
                 .public_key()?;
-        let spec = server_spec(config, port, &database_url, secret_key);
+        let mut spec = server_spec(config, ANY_PORT, &database_url, secret_key);
+        spec.env
+            .extend(first_contact_env(admin_password, &addr_file));
         let mut server = Supervised::spawn(&spec).await?;
-        match Self::connect(&mut server, config, admin_password, port, server_key).await {
-            Ok((agent, session)) => Ok(Started {
+        match Self::connect(&mut server, config, admin_password, &addr_file, server_key).await {
+            Ok((port, agent, session)) => Ok(Started {
                 server,
                 agent,
                 port,
@@ -164,24 +182,35 @@ impl DesktopRuntime {
         }
     }
 
-    /// Waits for the server to answer (or exit), then signs in and starts the
-    /// agent.
+    /// Waits for the server to say where it listens and to answer there, then
+    /// signs in and starts the agent. All of it stops as soon as the server
+    /// exits, since its port is then anyone's.
     async fn connect(
         server: &mut Supervised,
         config: &RuntimeConfig,
         admin_password: &Secret,
-        port: u16,
+        addr_file: &Path,
         server_key: ChannelPublicKey,
-    ) -> Result<(Supervised, AdminSession), RuntimeError> {
-        let api = LocalServer::new(port)?;
-        let healthy = api.wait_until_healthy(config.startup_timeout);
+    ) -> Result<(u16, Supervised, AdminSession), RuntimeError> {
+        let start = async {
+            let began = tokio::time::Instant::now();
+            let port = tokio::time::timeout(config.startup_timeout, announced_port(addr_file))
+                .await
+                .map_err(|_| ProvisionError::NotHealthy(config.startup_timeout))??;
+            let api = LocalServer::new(port)?;
+            api.wait_until_healthy(config.startup_timeout.saturating_sub(began.elapsed()))
+                .await?;
+            let (agent, session) =
+                Self::finish_start(&api, config, admin_password, port, server_key).await?;
+            Ok((port, agent, session))
+        };
         tokio::select! {
-            ready = healthy => ready?,
-            exited = wait_for_exit(server) => {
-                return Err(exited.map_or_else(RuntimeError::from, RuntimeError::ServerExited));
+            biased;
+            exited = server.wait() => {
+                Err(exited.map_or_else(RuntimeError::from, RuntimeError::ServerExited))
             }
+            started = start => started,
         }
-        Self::finish_start(&api, config, admin_password, port, server_key).await
     }
 
     async fn finish_start(
@@ -257,16 +286,6 @@ async fn load_secret(
     Ok(secret)
 }
 
-/// Resolves once the child has exited, with its exit status.
-async fn wait_for_exit(child: &mut Supervised) -> Result<std::process::ExitStatus, ProcessError> {
-    loop {
-        if let Some(status) = child.exit_status()? {
-            return Ok(status);
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
 async fn stop_quietly(child: Supervised, grace: Duration) {
     let name = child.name();
     let _ = child
@@ -318,6 +337,19 @@ fn server_spec(
     }
 }
 
+/// What lets the app and the server it starts trust each other from the first
+/// request on: the password the server creates its admin with, so that the
+/// well-known default never exists, and where it says which port it got.
+fn first_contact_env(admin_password: &Secret, addr_file: &Path) -> [(&'static str, EnvValue); 2] {
+    [
+        (
+            "ASSIMILATE_INITIAL_ADMIN_PASSWORD",
+            EnvValue::Secret(admin_password.clone()),
+        ),
+        ("ASSIMILATE_LISTEN_ADDR_FILE", path(addr_file)),
+    ]
+}
+
 fn agent_spec(
     config: &RuntimeConfig,
     port: u16,
@@ -347,8 +379,6 @@ fn agent_spec(
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
 
     fn config() -> RuntimeConfig {
@@ -403,6 +433,21 @@ mod tests {
         assert_eq!(value(&spec, "BORG_BINARY"), Some("/bundle/borg"));
         assert_eq!(value(&spec, "ASSIMILATE_DOCS_DIR"), None);
         assert_eq!(spec.log_file, PathBuf::from("/app/logs/server.log"));
+    }
+
+    #[test]
+    fn the_server_is_handed_the_admin_password_as_a_secret() {
+        let password = Secret::from_stored("generated".to_owned());
+        let [(name, handed_over), (file, addr_file)] =
+            first_contact_env(&password, &config().paths.server_addr_file());
+
+        assert_eq!(name, "ASSIMILATE_INITIAL_ADMIN_PASSWORD");
+        assert!(matches!(handed_over, EnvValue::Secret(secret) if secret == password));
+        assert_eq!(file, "ASSIMILATE_LISTEN_ADDR_FILE");
+        assert_eq!(
+            Path::new(addr_file.expose()),
+            Path::new("/app").join("server.addr")
+        );
     }
 
     #[test]

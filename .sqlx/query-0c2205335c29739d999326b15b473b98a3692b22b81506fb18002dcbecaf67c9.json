@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO users (username, password_hash, must_change_password) VALUES ('admin', $1, true) RETURNING id",
+  "query": "INSERT INTO users (username, password_hash, must_change_password) VALUES ('admin', $1, $2) RETURNING id",
   "describe": {
     "columns": [
       {
@@ -17,12 +17,13 @@
     ],
     "parameters": {
       "Left": [
-        "Text"
+        "Text",
+        "Bool"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "bb067780a08ffbda49eee7fda7156287737deeeff8cbbe6c91f2cb47dd26adaa"
+  "hash": "0c2205335c29739d999326b15b473b98a3692b22b81506fb18002dcbecaf67c9"
 }

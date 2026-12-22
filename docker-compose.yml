@@ -27,6 +27,9 @@ services:
       ASSIMILATE_SECRET_KEY: ${ASSIMILATE_SECRET_KEY:?ASSIMILATE_SECRET_KEY must be set}
       # Set only while rotating ASSIMILATE_SECRET_KEY; see docs/configuration.md.
       ASSIMILATE_PREVIOUS_SECRET_KEY: ${ASSIMILATE_PREVIOUS_SECRET_KEY:-}
+      # The admin's first password. Without a value here, compose passes it on only
+      # if it is set in the shell or in .env; see docs/configuration.md.
+      ASSIMILATE_INITIAL_ADMIN_PASSWORD:
       ASSIMILATE_BIND_ADDR: "0.0.0.0:8080"
       ASSIMILATE_STATIC_DIR: /app/static
     volumes:

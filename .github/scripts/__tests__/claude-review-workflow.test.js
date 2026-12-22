@@ -301,7 +301,7 @@ test("the merging job runs no reviewer and loads only trusted scripts", () => {
   const job = jobs().resync;
   assert.doesNotMatch(job, /claude-code-action/, "no reviewer may run under the write token");
   assert.doesNotMatch(job, /review-input/, "no PR diff belongs in the merging job");
-  const checkouts = [...job.matchAll(/uses: actions\/checkout@\S+\n((?: {8,}.*\n)+)/g)];
+  const checkouts = [...job.matchAll(/uses: actions\/checkout@\S+(?: # \S+)?\n((?: {8,}.*\n)+)/g)];
   assert.equal(checkouts.length, 1, "expected exactly one checkout in the merging job");
   assert.match(checkouts[0][1], /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
   assert.match(job, /require\(`\$\{process\.env\.GITHUB_WORKSPACE\}\/\.github\/scripts\/sync-pr-labels\.js`\)/);
@@ -322,7 +322,7 @@ test("the merging job runs exactly when the post-review step it replaced did", (
 });
 
 test("no checkout leaves a token behind in .git/config", () => {
-  const checkouts = [...WORKFLOW.matchAll(/uses: actions\/checkout@\S+\n((?: {8,}.*\n)+)/g)];
+  const checkouts = [...WORKFLOW.matchAll(/uses: actions\/checkout@\S+(?: # \S+)?\n((?: {8,}.*\n)+)/g)];
   assert.ok(checkouts.length >= 3, "expected the review, restore and resync checkouts");
   for (const [, inputs] of checkouts) {
     assert.match(inputs, /persist-credentials: false/);

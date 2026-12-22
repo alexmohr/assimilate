@@ -86,8 +86,7 @@ jobs:
     steps:
       - name: Checkout scripts from default branch
         if: github.event_name == 'workflow_run' && github.event.workflow_run.name == 'PR Event'
-        # Same commit as the checkout in ci.yml, which names the version.
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |
@@ -208,8 +207,7 @@ jobs:
       # already trusts for `.github/scripts`. "Restore scripts from default
       # branch" repeats this list by hand; keep the two in step.
       - name: Checkout scripts from default branch
-        # Same commit as the checkout in ci.yml, which names the version.
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |
@@ -389,8 +387,7 @@ jobs:
       - name: Check out the PR head for the reviewer
         if: steps.precheck.outputs.run_claude == 'true'
         continue-on-error: true
-        # Same commit as the checkout in ci.yml, which names the version.
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ steps.head.outputs.sha }}
           path: pr-src
@@ -791,8 +788,7 @@ jobs:
       - name: Restore scripts from default branch
         id: restore
         if: always() && steps.precheck.outputs.run_claude == 'true'
-        # Same commit as the checkout in ci.yml, which names the version.
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |
@@ -1110,8 +1106,7 @@ jobs:
       actions: read
     steps:
       - name: Checkout scripts from default branch
-        # Same commit as the checkout in ci.yml, which names the version.
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |

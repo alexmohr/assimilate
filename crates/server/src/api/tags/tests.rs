@@ -319,6 +319,31 @@ async fn has_archive_row(state: &AppState, repo_id: i64, archive_name: &str) -> 
         .is_some()
 }
 
+/// An archive takes each tag once: adding it again is a conflict, and the
+/// archive keeps the tag it had.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn adding_a_tag_an_archive_already_has_is_a_conflict(pool: PgPool) {
+    let state = build_test_state(pool, b"archive-tags-duplicate");
+    let admin = insert_admin(&state).await;
+    let repo_id = insert_test_repo(&state, "duplicate-tag-repo").await;
+    report_archive(&state, repo_id, "nightly").await;
+    add_as(&state, &admin, repo_id, "nightly", "baseline")
+        .await
+        .unwrap();
+
+    let again = add_as(&state, &admin, repo_id, "nightly", "baseline").await;
+
+    assert!(matches!(
+        again,
+        Err(ApiError::Conflict(ref message)) if message == "tag already exists for archive"
+    ));
+    assert_eq!(
+        list_as(&state, &admin, repo_id, "nightly").await.unwrap(),
+        ["baseline"]
+    );
+}
+
 /// **Manage Tags** alone opens no repository: listing, adding and removing
 /// tags on a known archive in a repository the caller may not read are each
 /// refused exactly as for a repository that does not exist, even for an

@@ -62,16 +62,14 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |
+            .github/actions/download-pr-event
             .github/scripts
       - name: Download PR event
         if: github.event_name == 'workflow_run' && github.event.workflow_run.name == 'PR Event'
         continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        uses: ./.github/actions/download-pr-event
         with:
-          name: pr-event
           run-id: ${{ github.event.workflow_run.id }}
-          path: pr-event
-          github-token: ${{ github.token }}
       # The precheck-complete branch is why that trigger is a
       # repository_dispatch and not simply another `workflow_run` entry:
       # coverage-diff-check.yml is itself workflow_run-triggered, so its run
@@ -98,12 +96,7 @@ jobs:
             if (context.eventName === "repository_dispatch") {
               number = context.payload.client_payload.pr_number ?? null;
             } else if (context.eventName === "workflow_run" && context.payload.workflow_run.name === "PR Event") {
-              const event = await resolvePrEvent({
-                github,
-                context,
-                core,
-                eventPath: `${process.env.GITHUB_WORKSPACE}/pr-event/event.json`,
-              });
+              const event = await resolvePrEvent({ github, context, core });
               const labelChange =
                 event && (event.action === PR_EVENT_ACTIONS.LABELED || event.action === PR_EVENT_ACTIONS.UNLABELED);
               // Every status label this workflow adds or removes would

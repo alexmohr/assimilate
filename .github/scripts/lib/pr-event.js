@@ -23,6 +23,7 @@
 // Draft state, head repository and head sha always come from the API.
 
 const fs = require("node:fs");
+const path = require("node:path");
 
 const ARTIFACT_NAME = "pr-event";
 const EVENT_FILE = "event.json";
@@ -72,6 +73,11 @@ function parseEvent(text) {
   return { number, action, label: null };
 }
 
+/** Where .github/actions/download-pr-event puts the artifact's file. */
+function downloadedEventPath() {
+  return path.join(process.env.GITHUB_WORKSPACE, ARTIFACT_NAME, EVENT_FILE);
+}
+
 /**
  * Read and verify the downloaded artifact for the current `workflow_run`.
  *
@@ -83,7 +89,7 @@ function parseEvent(text) {
  * On success returns { number, action, label, labelPresent, pr }, where `pr`
  * is the live pulls.get response.
  */
-async function resolvePrEvent({ github, context, core, eventPath }) {
+async function resolvePrEvent({ github, context, core, eventPath = downloadedEventPath() }) {
   const run = context.payload.workflow_run;
   if (!run || run.event !== "pull_request") {
     core.info("Not a workflow_run of a pull_request-triggered workflow - nothing to do.");

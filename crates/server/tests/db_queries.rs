@@ -19129,8 +19129,10 @@ mod append_only_queries {
         };
 
         // A row from before ids were recorded has none, and is left out.
+        super::report_archives(&pool, repo.id, &["a-1"]).await;
         db::tags::add_tag(&pool, repo.id, "a-1", "keep", None)
             .await
+            .unwrap()
             .unwrap();
         assert_eq!(ids_of(pool.clone(), repo.id).await, Vec::new());
 

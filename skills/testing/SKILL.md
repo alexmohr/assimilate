@@ -8,7 +8,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 Use when:
 
 * writing or modifying any test
-* implementing any feature or behavioral change (every feature needs tests)
+* changing any Rust or frontend code: feature, bug fix or refactor (every new line needs coverage)
 * a test is failing
 
 ## Required — Test Change Policy
@@ -17,11 +17,50 @@ Use when:
 * If a test failure conflicts with task instructions, stop immediately and ask a human for clarification before proceeding.
 * Do not change, delete, or weaken tests to make CI pass without explicit human approval.
 * Changing test assertions requires human approval when the goal is unclear or test expectations conflict with task requirements.
-* New features must include tests, and test coverage must not decrease.
+* New features must include tests, and every new or changed line must be covered (see "Line coverage" below).
 * Every new feature **must** have at least one Playwright e2e test covering the happy path. In addition, unit tests for both frontend (Vitest) and backend (Rust `#[cfg(test)]`) must be added to cover edge cases and non-trivial logic.
 * If a legitimate refactor changes observable behavior, update the tests and explain why in the commit message.
 * When in doubt, stop and ask; never silently "fix" a test to unblock work.
 * All CI jobs MUST pass. Never exclude or skip tests to fix CI — fix the underlying issue or provide the required infrastructure (e.g. a PostgreSQL service; see `skills/database/SKILL.md`) instead.
+
+## Required — Line coverage
+
+Every executable line a PR adds or changes must be run by at least one test. The "Coverage Diff Check" (`.github/scripts/analyze-coverage-diff.js`) enforces this with zero tolerance, and the PR cannot merge while it fails. It fails when:
+
+* **any** added or changed line has no coverage. One line is enough, and a high overall percentage does not offset it. Moved or re-indented lines count as added.
+* a line that `main` covers is no longer covered, even in a file the PR does not touch.
+* the PR has more uncovered lines than `main`.
+
+A line counts as covered when Rust tests, Vitest or the Playwright e2e run reaches it. Test files, e2e specs and generated types are exempt; a `#[cfg(test)]` module inside a source file is not.
+
+A happy-path test is not enough. Go through the diff line by line and name the test that reaches each line. These are the ones usually missed:
+
+* the closure of a `.map_err(|e| ...)`, `.ok_or_else(...)`, `.unwrap_or_else(...)` or `.inspect_err(...)` that sits on its own line; it only counts when the error happens
+* `Err(e) => ...` arms, early returns, and `warn!`/`error!` calls on failure paths
+* a new `match` arm that only forwards to a handler, when the tests call the handler directly
+* frontend `catch` blocks, empty and error states, and event handlers
+
+When a line is hard to reach:
+
+* Make it testable: move the logic into a function that takes its inputs, or use a fake that returns the error.
+* Remove it if it cannot happen, by letting the types rule the case out.
+* Never exclude it from the report, and never fold it into a neighbouring line just to hide it. If it really cannot be tested, stop and ask a human.
+
+### Check before pushing
+
+Rust needs PostgreSQL running (see `skills/database/SKILL.md`). Use the toolchain that `RUST_COVERAGE_TOOLCHAIN` in `.github/workflows/ci.yml` names, because compilers attribute lines differently:
+
+```bash
+# Once: cargo install cargo-llvm-cov --locked
+TOOLCHAIN=$(sed -n 's/^ *RUST_COVERAGE_TOOLCHAIN: "\(.*\)"/\1/p' .github/workflows/ci.yml)
+rustup toolchain install "$TOOLCHAIN" --component llvm-tools-preview
+cargo "+$TOOLCHAIN" llvm-cov --workspace --lcov --output-path target/lcov.info -- --include-ignored --test-threads=1
+
+# Frontend: writes frontend/coverage/lcov.info
+(cd frontend && npm run test:coverage)
+```
+
+In either report, `DA:<line>,0` under a file's `SF:` entry is an uncovered line. Compare those with the lines in `git diff origin/main...HEAD`. If the full run is not possible locally, still do the line-by-line pass above, and say in the PR which lines you could not measure.
 
 ## E2E Tests
 
@@ -68,5 +107,6 @@ In CI the e2e job runs these steps automatically and uploads the LCOV to Coveral
 * [ ] No test assertion changed without human approval, where required
 * [ ] New feature has a Playwright e2e happy-path test
 * [ ] New feature has unit tests (Vitest and/or Rust `#[cfg(test)]`) covering edge cases
-* [ ] Coverage has not decreased
+* [ ] Every new or changed executable line is covered by a test, error branches included
+* [ ] No existing line lost coverage
 * [ ] All CI jobs pass, with no tests skipped or excluded

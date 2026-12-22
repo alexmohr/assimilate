@@ -256,9 +256,19 @@ fn quota_action(
     })
 }
 
+/// Whether the export carries a quota: one of a repository without any names
+/// no threshold and no action.
+fn exports_a_quota(repo_export: &RepoExport) -> bool {
+    repo_export.quota_warn_bytes.is_some()
+        || repo_export.quota_critical_bytes.is_some()
+        || !repo_export.quota_warn_action.is_empty()
+        || !repo_export.quota_critical_action.is_empty()
+}
+
 /// Stores the export's quota for the repository. An export without
 /// `quota_enabled`, from before it was exported, keeps whether the
-/// repository's quota is enabled, or enables a new one.
+/// repository's quota is enabled, or enables a new one. A repository exported
+/// without a quota gets none.
 async fn upsert_repo_quota(
     tx: &mut PgConnection,
     repo_id: i64,
@@ -277,11 +287,14 @@ async fn upsert_repo_quota(
         repo_export,
         result,
     );
-    let enabled = match repo_export.quota_enabled {
-        Some(enabled) => enabled,
-        None => db::quota::get_quota(&mut *tx, repo_id)
-            .await?
-            .is_none_or(|quota| quota.enabled),
+    let enabled = if let Some(enabled) = repo_export.quota_enabled {
+        enabled
+    } else if let Some(quota) = db::quota::get_quota(&mut *tx, repo_id).await? {
+        quota.enabled
+    } else if exports_a_quota(repo_export) {
+        true
+    } else {
+        return Ok(());
     };
     db::quota::upsert_quota(
         &mut *tx,

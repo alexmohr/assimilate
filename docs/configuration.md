@@ -229,7 +229,8 @@ Each repository's quota is exported with its thresholds, its actions and
 `quota_enabled`, so a quota that is turned off is imported turned off. An
 export made before `quota_enabled` was exported does not carry it: importing
 it keeps whether the repository's existing quota is enabled, and enables a quota
-the repository did not have.
+the repository did not have. Importing a repository that was exported without a
+quota does not give it one.
 
 ### Host keys
 

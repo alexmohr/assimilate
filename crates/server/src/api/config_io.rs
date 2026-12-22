@@ -406,13 +406,22 @@ async fn import_all(
         tx.commit().await.map_err(ApiError::Database)?;
         Ok((result, pins))
     };
-    let (result, pins) =
+    let (mut result, pins) =
         append_only::with_new_repositories_allowed(state, &new_paths, write).await?;
     drop(new_paths);
 
     pins.iter().for_each(PinnedKey::remember);
-    for edit in edits.into_values() {
-        edit.follow(state).await?;
+    // The import is stored by now, so a move that cannot be followed is
+    // reported beside it: failing here would report a stored import as failed,
+    // and leave the moves after this one unfollowed.
+    for (name, edit) in edits {
+        if let Err(e) = edit.follow(state).await {
+            tracing::error!(name, error = %e, "could not follow an imported move");
+            result.warnings.push(format!(
+                "repo {name:?}: imported, but its append-only state could not be brought in line \
+                 with its new location; check its append-only settings"
+            ));
+        }
     }
     Ok(result)
 }

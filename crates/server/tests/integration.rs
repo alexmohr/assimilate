@@ -9417,6 +9417,59 @@ async fn importing_a_repository_at_a_new_path_marks_it_relocated(pool: sqlx::PgP
     assert!(relocation_pending);
 }
 
+/// The import is stored before its moves are followed, so one that cannot be
+/// followed is a warning beside the counts, not a failed import.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_import_whose_move_cannot_be_followed_is_still_reported_as_stored(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+    insert_test_repo(&pool, "kept").await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION \
+         'refused'; END $$; CREATE TRIGGER refuse BEFORE DELETE ON repo_maintenance FOR EACH \
+         STATEMENT EXECUTE FUNCTION refuse()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let body = import_config(
+        &mut app,
+        existing_repo_import("kept", json!({ "repo_path": "/backups/moved" })),
+    )
+    .await;
+
+    assert_eq!(body.get("repos_updated").unwrap(), 1);
+    let warnings = body.get("warnings").unwrap().to_string();
+    assert!(warnings.contains("append-only state"), "{warnings}");
+    assert!(!warnings.contains("refused"), "{warnings}");
+    let (_, _, repo_path, _) = stored_repo(&pool, "kept").await;
+    assert_eq!(repo_path, "/backups/moved");
+    let entry = sqlx::query_scalar::<_, Value>(
+        "SELECT details FROM audit_log WHERE action = 'import_config'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(entry.to_string().contains("\"repos_updated\":1"), "{entry}");
+}
+
+/// A repository without a quota still has none after its own export, which
+/// names no quota, is imported back.
+#[sqlx::test(migrations = "./migrations")]
+async fn importing_a_repository_without_a_quota_gives_it_none(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+    insert_test_repo(&pool, "kept").await;
+    let export = body_json(oneshot(&mut app, get_request("/api/config/export")).await).await;
+    assert_eq!(export.pointer("/repos/0/quota_enabled"), Some(&Value::Null));
+
+    import_config(&mut app, export).await;
+
+    assert_eq!(
+        row_count(&pool, "SELECT COUNT(*) FROM repo_quotas").await,
+        0
+    );
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn an_import_keeps_the_host_key_a_shared_host_already_trusts(pool: sqlx::PgPool) {
     let mut app = authed_app_on(&pool).await;

@@ -157,13 +157,11 @@ async fn simultaneous_refreshes_replace_the_cookie_once(pool: PgPool) {
 
     assert_eq!(one.status(), StatusCode::OK);
     assert_eq!(other.status(), StatusCode::OK);
-    let set: Vec<_> = [&one, &other]
-        .into_iter()
-        .filter_map(cookie_set_by)
-        .collect();
-    assert_eq!(set.len(), 1);
+    let (one, other) = (cookie_set_by(&one), cookie_set_by(&other));
+    assert_ne!(one.is_some(), other.is_some());
+    let (new_cookie, _) = one.or(other).unwrap();
     end_grace_period(&pool).await;
-    assert_eq!(status_with(&app, &set[0].0).await, StatusCode::OK);
+    assert_eq!(status_with(&app, &new_cookie).await, StatusCode::OK);
 }
 
 /// A request that was under way while another one refreshed the session still
@@ -217,11 +215,14 @@ async fn a_refreshed_session_stays_the_same_entry_in_the_list(pool: PgPool) {
         .await
         .unwrap();
     let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    let sessions = body["sessions"].as_array().unwrap();
+    let sessions = body.get("sessions").unwrap().as_array().unwrap();
     assert_eq!(sessions.len(), 2);
-    let current: Vec<_> = sessions.iter().filter(|s| s["current"] == true).collect();
-    assert_eq!(current.len(), 1);
-    assert_eq!(current[0]["id"], id.as_str());
+    let current: Vec<_> = sessions
+        .iter()
+        .filter(|session| session.get("current").unwrap() == true)
+        .map(|session| session.get("id").unwrap().as_str().unwrap())
+        .collect();
+    assert_eq!(current, [id.as_str()]);
 
     let revoke = format!("/api/auth/sessions/{id}");
     let own = call(&app, Method::DELETE, &revoke, &cookie).await;

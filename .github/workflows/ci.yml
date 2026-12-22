@@ -37,6 +37,34 @@ env:
   # docs/contributing/development.md.
   RUST_COVERAGE_TOOLCHAIN: "1.98"
 jobs:
+  # Which macOS, Windows and installer jobs this run needs. A pull request
+  # starts only those whose inputs it changes; `main` and the merge queue
+  # start all of them. See .github/scripts/select-platform-jobs.js.
+  changes:
+    name: Select platform jobs
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      agent: ${{ steps.select.outputs.agent }}
+      windows: ${{ steps.select.outputs.windows }}
+      desktop: ${{ steps.select.outputs.desktop }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github/scripts
+      - name: Select the jobs
+        id: select
+        uses: actions/github-script@v9
+        with:
+          script: |
+            await require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/select-platform-jobs.js`).main({
+              github,
+              context,
+              core,
+            });
   rust:
     name: Rust (fmt + clippy + test)
     runs-on: ubuntu-26.04
@@ -569,6 +597,8 @@ jobs:
   # need the Linux services.
   windows:
     name: Windows (clippy + test)
+    needs: [changes]
+    if: needs.changes.outputs.windows == 'true'
     runs-on: windows-latest
     defaults:
       run:
@@ -602,6 +632,8 @@ jobs:
   # tests run on Linux.
   macos:
     name: macOS (clippy + agent service tests)
+    needs: [changes]
+    if: needs.changes.outputs.agent == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -619,6 +651,8 @@ jobs:
   # push to main, nightly-release publishes them.
   desktop-installers:
     name: Desktop installers
+    needs: [changes]
+    if: needs.changes.outputs.desktop == 'true'
     uses: ./.github/workflows/build-desktop.yml
   deps-audit:
     name: Rust Dependency Audit (cargo-deny)
@@ -970,10 +1004,12 @@ jobs:
         run: docker compose $COMPOSE_FILES down -v
   build-agent:
     name: Build Agent
+    needs: [changes]
     uses: ./.github/workflows/build-agent.yml
     # Only main's builds, which become the nightly images, are signed; a pull
     # request's build must never pass a host's signature check.
     with:
+      packages: ${{ needs.changes.outputs.agent == 'true' }}
       sign: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     secrets:
       AGENT_SIGNING_KEY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.AGENT_SIGNING_KEY || '' }}
@@ -981,6 +1017,9 @@ jobs:
     name: Docker Compose (build + start)
     runs-on: ubuntu-26.04
     needs: [build-agent]
+    # Spelled out so that skipped agent packages, which this job doesn't use,
+    # can't skip it too.
+    if: ${{ !cancelled() && needs.build-agent.result == 'success' }}
     env:
       ASSIMILATE_SECRET_KEY: ci_test_key_not_real
       POSTGRES_PASSWORD: ci_test_password_not_real
@@ -1024,6 +1063,9 @@ jobs:
     name: Install script (Debian 13)
     runs-on: ubuntu-26.04
     needs: [build-agent]
+    # Spelled out so that skipped agent packages, which this job doesn't use,
+    # can't skip it too.
+    if: ${{ !cancelled() && needs.build-agent.result == 'success' }}
     services:
       postgres: *postgres_service
     env:
@@ -1057,6 +1099,22 @@ jobs:
       - name: Show the server log on failure
         if: failure()
         run: cat "$RUNNER_TEMP/server.log"
+  # One check for all jobs above that a pull request may skip. A skipped
+  # matrix job never reports its checks, so this is the one to require.
+  # rerun-unacquired-jobs.js knows this job by its name.
+  platform-jobs:
+    name: Platform jobs
+    runs-on: ubuntu-26.04
+    needs: [changes, windows, macos, desktop-installers, build-agent]
+    # Not always(): that would keep a cancelled run waiting for a runner.
+    if: ${{ !cancelled() }}
+    steps:
+      - name: Check that every selected job passed
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+          SELECTED: ${{ needs.changes.result }}
+        run: |
+          [ "$FAILED" = "false" ] && [ "$SELECTED" = "success" ]
   nightly-version:
     name: Nightly Version
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

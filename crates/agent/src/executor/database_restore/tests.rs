@@ -367,6 +367,129 @@ async fn a_borg_that_cannot_start_is_an_operation_failure() {
     assert_eq!(pg.programs().await.len(), 0);
 }
 
+/// The mock borg's environment for an extract that writes nothing to stdout
+/// and exits with `code`.
+fn empty_extract(code: &str) -> Borg {
+    with_mock_borg(&[
+        ("MOCK_BORG_EXIT_SUBCOMMAND", "extract"),
+        ("MOCK_BORG_EXIT_CODE", code),
+    ])
+}
+
+/// What a restore of an empty dump at [`restoring`]'s path reports.
+const EMPTY_DUMP: &str = "the archive holds no data for the dump \
+                          var/lib/assimilate/database-dumps/schedule-1/orders.pgdump: it is \
+                          empty, so nothing was restored";
+
+#[tokio::test]
+async fn a_dump_borg_never_matched_fails_the_restore_with_borgs_warning() {
+    let pg = HostPostgres::install(&[]).await;
+
+    let reply = run_task(into_new(), pg.runtimes(), empty_extract("1")).await;
+
+    assert_eq!(kind(&reply), "RestoreCompleted");
+    assert_eq!(
+        reply.pointer("/payload/success"),
+        Some(&serde_json::json!(false))
+    );
+    assert_eq!(
+        reply.pointer("/payload/files_restored"),
+        Some(&serde_json::json!(0))
+    );
+    assert_eq!(
+        error(&reply),
+        format!("{EMPTY_DUMP} (borg: mock-borg: extract ended with status 1)")
+    );
+    assert_eq!(
+        pg.programs().await,
+        ["createdb", "dropdb"],
+        "the new database is dropped again, never restored into"
+    );
+}
+
+#[tokio::test]
+async fn an_empty_dump_fails_the_restore_even_when_borg_succeeded() {
+    let pg = HostPostgres::install(&[]).await;
+    let borg = empty_extract("0");
+
+    let reply = run_task(
+        restoring(host_source_id(), DatabaseRestoreTarget::Original),
+        pg.runtimes(),
+        borg,
+    )
+    .await;
+
+    assert_eq!(
+        reply.pointer("/payload/success"),
+        Some(&serde_json::json!(false))
+    );
+    assert!(error(&reply).starts_with(EMPTY_DUMP), "{reply}");
+    assert!(pg.programs().await.is_empty(), "pg_restore never ran");
+}
+
+/// A stand-in `sqlite3` in `dir` that logs its calls to `dir/log`, loads
+/// its stdin into the file it is given, and copies the file `.restore`
+/// names over it, the way the real one does.
+async fn install_sqlite3(dir: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let script = dir.join("sqlite3");
+    let body = format!(
+        "#!/bin/sh\necho \"sqlite3 $*\" >> {}\nif [ $# -eq 3 ]; then cp -- \"${{3#.restore }}\" \
+         \"$2\"; else cat > \"$2\"; fi\n",
+        dir.join("log").display()
+    );
+    tokio::fs::write(&script, body).await.unwrap();
+    tokio::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_empty_dump_never_replaces_a_live_sqlite_database() {
+    let bin = tempfile::tempdir().unwrap();
+    install_sqlite3(bin.path()).await;
+    let data = tempfile::tempdir().unwrap();
+    let live = data.path().join("app.db");
+    tokio::fs::write(&live, b"live database").await.unwrap();
+    let live_path = live.to_string_lossy().into_owned();
+    let me = nix::unistd::User::from_uid(nix::unistd::getuid())
+        .unwrap()
+        .unwrap()
+        .name;
+    let runtimes = DatabaseRuntimes {
+        host_sqlite: shared::database::HostSqlite {
+            enabled: true,
+            os_user: Some(me),
+            files: vec![live_path.clone()],
+            bin_dir: Some(bin.path().to_string_lossy().into_owned()),
+        },
+        ..DatabaseRuntimes::default()
+    };
+    let restore = DatabaseRestore {
+        source: DatabaseSourceId {
+            runtime: DatabaseRuntime::Host,
+            namespace: String::new(),
+            name: "sqlite".to_owned(),
+        },
+        database: live_path,
+        format: DumpFormat::SqliteSql,
+        ..restoring(host_source_id(), DatabaseRestoreTarget::Original)
+    };
+
+    let reply = run_task(restore, runtimes, empty_extract("1")).await;
+
+    assert_eq!(
+        reply.pointer("/payload/success"),
+        Some(&serde_json::json!(false))
+    );
+    assert!(error(&reply).starts_with(EMPTY_DUMP), "{reply}");
+    assert_eq!(tokio::fs::read(&live).await.unwrap(), b"live database");
+    assert!(
+        !tokio::fs::try_exists(bin.path().join("log")).await.unwrap(),
+        "sqlite3 never ran"
+    );
+}
+
 #[test]
 fn the_dump_is_extracted_to_stdout_by_its_path() {
     assert_eq!(

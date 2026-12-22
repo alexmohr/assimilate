@@ -28,7 +28,7 @@ Assimilate is configured in two places:
 | `RUST_LOG` | `info` | No | Log filter in [`tracing` `EnvFilter`](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html) syntax, e.g. `info,server=debug`. |
 | `BORG_KILL_ESCALATION_SECS` | `30` | No | Seconds a cancelled `borg` process gets after `SIGTERM` before it is killed with `SIGKILL`. Read by the server and by agents. |
 | `SCHEDULER_TICK_INTERVAL_SECS`, `SCHEDULER_RETENTION_INTERVAL_SECS`, `SCHEDULER_SYNC_CHECK_INTERVAL_SECS`, `SCHEDULER_SESSION_CLEANUP_INTERVAL_SECS` | `30`, `3600`, `60`, `3600` | No | How often the scheduler checks schedules, prunes old records, checks repository syncs, and removes expired sessions. Meant for tests; leave them unset in production. At least `1`. |
-| `ASSIMILATE_TRUSTED_PROXIES` | — | No | Comma-separated list of trusted proxy CIDR networks (e.g., `10.0.0.0/8,172.16.0.0/12`). When set, the server respects the `X-Forwarded-For` header from these proxies to determine the real client IP for rate limiting, and their `X-Forwarded-Host` and `X-Forwarded-Proto` headers to know the public origin the [live updates WebSocket](security.md#live-updates-websocket) is opened from. Leave empty to never trust forwarded headers. |
+| `ASSIMILATE_TRUSTED_PROXIES` | — | No | Comma-separated list of trusted proxy CIDR networks (e.g., `10.0.0.0/8,172.16.0.0/12`). When set, the server respects the `X-Forwarded-For` header from these proxies to determine the real client IP for rate limiting, and their `X-Forwarded-Host` and `X-Forwarded-Proto` headers to know the public origin the [live updates WebSocket](security.md#live-updates-websocket) is opened from. Leave empty to never trust forwarded headers. See [Trusted proxies](#trusted-proxies). |
 | `ASSIMILATE_ALLOWED_ORIGINS` | — | No | Comma- or space-separated list of extra web origins (`scheme://host[:port]`, e.g. `https://backup.example.com`) whose pages may open the [live updates WebSocket](security.md#live-updates-websocket), besides the origin the request was addressed to. Needed when the server is reached on a default port (80 or 443, so `Host` names no port) and no proxy listed in `ASSIMILATE_TRUSTED_PROXIES` sends `X-Forwarded-Proto`, or when a reverse proxy replaces the `Host` header; see [Same origin only](security.md#live-updates-websocket). Invalid entries are logged and skipped. Read once at startup. |
 | `ASSIMILATE_BORGBASE_API_URL` | `https://api.borgbase.com/graphql` | No | The GraphQL endpoint the server sends [BorgBase](provider-guides.md#borgbase) requests, with the stored API token, to. Only for a test or demo stand-in; leave it unset to use BorgBase. |
 
@@ -37,6 +37,22 @@ Assimilate is configured in two places:
 
 !!! warning "Security"
     `ASSIMILATE_SECRET_KEY` is used to derive the encryption key that protects all repository passphrases stored in the database. If you lose it, or replace it without [rotating it](#rotating-the-secret-key), every encrypted passphrase becomes **permanently unrecoverable**. Store it in a secrets manager. The server also derives its [agent channel key](agents.md#encrypted-connection) from it. Changing it changes that key, and every agent then needs the new `BORG_SERVER_KEY`.
+
+### Trusted proxies
+
+With `ASSIMILATE_TRUSTED_PROXIES` set, the server reads `X-Forwarded-For` only when the connection itself comes from one of the listed networks. It walks the header from right to left, past every hop that is a trusted proxy, and takes the first hop that is not one as the client address. That address is used for the per-IP login and two-factor rate limits, the IP recorded in the audit log, and the [`/metrics` allowed networks](metrics.md). If every hop is a trusted proxy, the rightmost hop is used.
+
+Each hop may be written in any of the forms proxies use; a port is ignored:
+
+| Form | Example |
+|------|---------|
+| IPv4 address | `203.0.113.7` |
+| IPv4 address and port | `203.0.113.7:51234` |
+| IPv6 address | `2001:db8::7` |
+| IPv6 address in brackets | `[2001:db8::7]` |
+| IPv6 address in brackets, and port | `[2001:db8::7]:51234` |
+
+A hop in any other form, such as `unknown`, an obfuscated identifier or an empty entry, stops the walk: the server ignores the whole header and uses the address of the proxy that connected, and logs a warning. It never looks at the hops to the left of one it cannot read, because a client can write those itself. If the warning appears for normal traffic, configure the proxy to write plain addresses. The standard `Forwarded` header is not used to find the client address.
 
 ### Rotating the secret key
 
@@ -258,7 +274,7 @@ Each schedule is associated with a repository and controls when and how backups 
 |-------|-------------|
 | `schedule_type` | Operation type: `backup`, `check`, or `verify`. |
 | `cron_expression` | Standard 5-field cron expression defining when the schedule fires (e.g. `0 2 * * *`). |
-| `enabled` | Whether the schedule is active. |
+| `enabled` | Whether the schedule is active. An update that leaves it out keeps the current state (see [Updating a Schedule](api-reference.md#updating-a-schedule)). |
 | `keep_daily` | Number of daily archives to retain during pruning. |
 | `keep_weekly` | Number of weekly archives to retain during pruning. |
 | `keep_monthly` | Number of monthly archives to retain during pruning. |

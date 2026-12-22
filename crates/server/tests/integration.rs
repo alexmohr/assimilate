@@ -7074,6 +7074,187 @@ async fn test_schedule_update_clears_bookkeeping_when_causing_agent_dropped_mult
     assert_eq!(row.3, 0);
 }
 
+/// A schedule's `enabled`, `ignore_global_excludes`, `file_change_patterns_raw`,
+/// `consecutive_failures` and `next_run_at`, as stored.
+#[cfg(test)]
+async fn schedule_update_state(
+    pool: &PgPool,
+    schedule_id: i64,
+) -> (bool, bool, String, i32, Option<Timestamp>) {
+    sqlx::query_as(
+        "SELECT enabled, ignore_global_excludes, file_change_patterns_raw, consecutive_failures, \
+         next_run_at FROM schedules WHERE id = $1",
+    )
+    .bind(schedule_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// A `PUT /api/schedules/{id}` with only `cron_expression` and the given
+/// fields - no `enabled`, unlike `schedule_update_request`.
+#[cfg(test)]
+fn bare_schedule_update_request(schedule_id: i64, changes: Value) -> Request<Body> {
+    json_request(
+        "PUT",
+        &format!("/api/schedules/{schedule_id}"),
+        Some(merged(json!({ "cron_expression": "0 3 * * *" }), changes)),
+    )
+}
+
+/// Gives `schedule_id` a disabled state, non-default settings and an
+/// occurrence that came due an hour ago, as a schedule a user paused (or quota
+/// enforcement disabled) after a couple of failures looks.
+#[cfg(test)]
+async fn set_schedule_update_state(pool: &PgPool, schedule_id: i64, enabled: bool) -> Timestamp {
+    // Whole seconds, so it reads back from Postgres unchanged.
+    let due = Timestamp::now()
+        .saturating_sub(shared::time::SignedDuration::from_hours(1))
+        .trunc_subsecs(0);
+    sqlx::query(
+        "UPDATE schedules SET enabled = $2, ignore_global_excludes = true, \
+         file_change_patterns_raw = '/etc/** warn', consecutive_failures = 2, next_run_at = $3 \
+         WHERE id = $1",
+    )
+    .bind(schedule_id)
+    .bind(enabled)
+    .bind(due)
+    .execute(pool)
+    .await
+    .unwrap();
+    due
+}
+
+/// An update that leaves out `enabled`, `ignore_global_excludes` and
+/// `file_change_patterns_raw` keeps what the schedule has: renaming a paused
+/// schedule must not re-enable it, clear its failure count, re-arm its next
+/// run or reset its other settings.
+#[sqlx::test(migrations = "./migrations")]
+async fn test_schedule_update_keeps_omitted_fields(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+    let agent_id = insert_test_agent(&pool, "omitted-fields-host").await;
+    let repo_id = insert_test_repo(&pool, "omitted-fields-repo").await;
+    let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
+    let due = set_schedule_update_state(&pool, schedule_id, false).await;
+
+    let req = bare_schedule_update_request(schedule_id, json!({ "name": "renamed" }));
+    let resp = oneshot(&mut app, req).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = body_json(resp).await;
+    assert_eq!(body.get("name").unwrap(), "renamed");
+
+    let (enabled, ignore_global_excludes, file_change_patterns_raw, failures, next_run_at) =
+        schedule_update_state(&pool, schedule_id).await;
+    assert!(
+        !enabled,
+        "an omitted `enabled` must not re-enable the schedule"
+    );
+    assert!(ignore_global_excludes);
+    assert_eq!(file_change_patterns_raw, "/etc/** warn");
+    assert_eq!(failures, 2, "failure bookkeeping must survive a rename");
+    assert_eq!(next_run_at, Some(due));
+}
+
+/// The same fields, when sent, are applied - including the values the old
+/// code fell back to, so they are not mistaken for "omitted".
+#[sqlx::test(migrations = "./migrations")]
+async fn test_schedule_update_applies_sent_fields(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+    let agent_id = insert_test_agent(&pool, "sent-fields-host").await;
+    let repo_id = insert_test_repo(&pool, "sent-fields-repo").await;
+    let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
+    let due = set_schedule_update_state(&pool, schedule_id, true).await;
+
+    let req = bare_schedule_update_request(
+        schedule_id,
+        json!({
+            "enabled": false,
+            "ignore_global_excludes": false,
+            "file_change_patterns_raw": "",
+        }),
+    );
+    let before = Timestamp::now();
+    let resp = oneshot(&mut app, req).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let (enabled, ignore_global_excludes, file_change_patterns_raw, failures, next_run_at) =
+        schedule_update_state(&pool, schedule_id).await;
+    assert!(!enabled);
+    assert!(!ignore_global_excludes);
+    assert_eq!(file_change_patterns_raw, "");
+    assert_eq!(
+        failures, 0,
+        "turning a schedule off resets its failure count"
+    );
+    let next_run_at = next_run_at.unwrap();
+    assert_ne!(
+        next_run_at, due,
+        "disabling the schedule moves its next run"
+    );
+    assert!(next_run_at >= before);
+}
+
+/// Saving an enabled schedule without changing its cron expression keeps an
+/// occurrence that is due but not yet dispatched; changing the expression
+/// recomputes it, and an enabled schedule with no next run is given one.
+#[sqlx::test(migrations = "./migrations")]
+async fn test_schedule_update_recomputes_next_run_only_when_timing_changes(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+    let agent_id = insert_test_agent(&pool, "next-run-host").await;
+    let repo_id = insert_test_repo(&pool, "next-run-repo").await;
+    let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
+    let due = set_schedule_update_state(&pool, schedule_id, true).await;
+
+    let unchanged = json!({ "name": "renamed", "enabled": true });
+    let resp = oneshot(
+        &mut app,
+        bare_schedule_update_request(schedule_id, unchanged.clone()),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let (enabled, _, _, failures, next_run_at) = schedule_update_state(&pool, schedule_id).await;
+    assert!(enabled);
+    assert_eq!(failures, 2);
+    assert_eq!(
+        next_run_at,
+        Some(due),
+        "a save that does not change the timing must keep the due occurrence"
+    );
+
+    let before = Timestamp::now();
+    let resp = oneshot(
+        &mut app,
+        bare_schedule_update_request(schedule_id, json!({ "cron_expression": "0 4 * * *" })),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let (_, _, _, _, next_run_at) = schedule_update_state(&pool, schedule_id).await;
+    assert!(
+        next_run_at.unwrap() > before,
+        "a new cron expression recomputes the next run"
+    );
+
+    sqlx::query("UPDATE schedules SET next_run_at = NULL WHERE id = $1")
+        .bind(schedule_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let resp = oneshot(
+        &mut app,
+        bare_schedule_update_request(
+            schedule_id,
+            merged(unchanged, json!({ "cron_expression": "0 4 * * *" })),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let (_, _, _, _, next_run_at) = schedule_update_state(&pool, schedule_id).await;
+    assert!(
+        next_run_at.unwrap() > before,
+        "an enabled schedule with no next run is given one"
+    );
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn test_global_excludes_get_initially_empty(pool: sqlx::PgPool) {
     let mut app = authed_app_on(&pool).await;

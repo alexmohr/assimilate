@@ -208,7 +208,7 @@ async fn post(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn config(title_template: Option<&str>, body_template: Option<&str>) -> WebhookConfig {
@@ -221,7 +221,10 @@ mod tests {
 
     /// Sends a payload to the local endpoint `addr` at `/{path}`, with the outbound URL
     /// check (which refuses a local address) standing aside for `addr`.
-    async fn post_to(addr: std::net::SocketAddr, path: &str) -> Result<(), NotificationError> {
+    pub(in crate::notifications) async fn post_to(
+        addr: std::net::SocketAddr,
+        path: &str,
+    ) -> Result<(), NotificationError> {
         use crate::notifications::net::tests::{HUNG_AFTER, SHORT_TIMEOUTS};
 
         let config = WebhookConfig {

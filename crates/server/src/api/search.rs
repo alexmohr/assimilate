@@ -561,10 +561,8 @@ done
                 "--json-lines",
                 "--lock-wait",
                 LOCK_WAIT_SECS,
-                "--pattern",
-                "+sh:**/*.conf",
-                "--pattern",
-                "-sh:**",
+                "--pattern=+sh:**/*.conf",
+                "--pattern=-sh:**",
                 "--",
                 "ssh://host/repo::daily-1",
             ]

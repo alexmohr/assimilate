@@ -1635,10 +1635,16 @@ impl BorgListing<'_> {
 
         let repo_archive = format!("{}::{}", self.borg_repo, self.archive_name);
 
+        // One argument each: on its own, a value such as `-sh:**` reads as
+        // another option, and borg refuses the command.
+        let patterns: Vec<String> = self
+            .patterns
+            .iter()
+            .map(|pattern| format!("--pattern={pattern}"))
+            .collect();
+
         let mut args: Vec<&str> = vec!["list", "--json-lines", "--lock-wait", LOCK_WAIT_SECS];
-        for p in self.patterns {
-            args.extend_from_slice(&["--pattern", p.as_str()]);
-        }
+        args.extend(patterns.iter().map(String::as_str));
         args.extend_from_slice(&["--", repo_archive.as_str()]);
 
         let mut child = Borg::new()

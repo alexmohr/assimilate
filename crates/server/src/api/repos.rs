@@ -57,7 +57,7 @@ use self::{
 };
 pub(super) use self::{
     borg_ops::verify_repo_access,
-    edit::{CheckedRepoEdit, RepoEdit, StoredAddress},
+    edit::{CheckedRepoEdit, RepoEdit, StoredAddress, SyncScheduleEdit},
 };
 use super::{
     audit_trail::{self, Actor, AuditTarget, ClientIp},
@@ -790,7 +790,12 @@ pub async fn update_repo(
         compression,
         encryption: req.encryption.unwrap_or(BorgEncryption::RepokeyBlake2),
         enabled: req.enabled.unwrap_or(true),
-        sync_schedule: req.sync_schedule.as_ref().map(|v| v.as_deref()),
+        sync_schedule: req
+            .sync_schedule
+            .as_ref()
+            .map_or(SyncScheduleEdit::Keep, |v| {
+                SyncScheduleEdit::Set(v.as_deref())
+            }),
     };
     let edit = CheckedRepoEdit::check(&state, stored, edit).await?;
     let mut conn = state.pool.acquire().await.map_err(ApiError::Database)?;

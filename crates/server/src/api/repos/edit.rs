@@ -51,8 +51,17 @@ pub(in crate::api) struct RepoEdit<'a> {
     pub encryption: BorgEncryption,
     /// Whether it is enabled.
     pub enabled: bool,
-    /// Its sync schedule: `None` keeps it, `Some(None)` clears it.
-    pub sync_schedule: Option<Option<&'a str>>,
+    /// What happens to its sync schedule.
+    pub sync_schedule: SyncScheduleEdit<'a>,
+}
+
+/// What an edit does to a repository's sync schedule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::api) enum SyncScheduleEdit<'a> {
+    /// Keeps the one it has.
+    Keep,
+    /// Sets this one, or none.
+    Set(Option<&'a str>),
 }
 
 /// An edit that passed every check, ready to be stored.
@@ -156,7 +165,10 @@ impl<'a> CheckedRepoEdit<'a> {
             compression: &self.compression,
             encryption: self.edit.encryption.as_borg_arg(),
             enabled: self.edit.enabled,
-            sync_schedule: self.edit.sync_schedule,
+            sync_schedule: match self.edit.sync_schedule {
+                SyncScheduleEdit::Keep => None,
+                SyncScheduleEdit::Set(sync_schedule) => Some(sync_schedule),
+            },
         };
         if self.location_changed {
             db::update_repo_and_set_relocation_pending_in(conn, &params).await

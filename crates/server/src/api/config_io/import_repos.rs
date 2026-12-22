@@ -15,7 +15,7 @@ use crate::{
     AppState,
     api::{
         helpers, repo_hosts,
-        repos::{CheckedRepoEdit, RepoEdit, StoredAddress},
+        repos::{CheckedRepoEdit, RepoEdit, StoredAddress, SyncScheduleEdit},
     },
     db,
     error::ApiError,
@@ -73,7 +73,7 @@ pub(super) async fn check_updates<'a>(
             encryption: repo.encryption,
             enabled: repo.export.enabled,
             // Always applied, a null in the export clearing it.
-            sync_schedule: Some(repo.export.sync_schedule.as_deref()),
+            sync_schedule: SyncScheduleEdit::Set(repo.export.sync_schedule.as_deref()),
         };
         let checked = CheckedRepoEdit::check(state, stored, edit)
             .await

@@ -388,16 +388,14 @@ async fn exits_within(child: &mut Child, limit: Option<Duration>) -> bool {
                 return true;
             }
         }
-        let pause = match deadline {
-            Some(deadline) => {
-                let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-                if left.is_zero() {
-                    return false;
-                }
-                left.min(EXIT_POLL)
-            }
-            None => EXIT_POLL,
-        };
+        let pause = deadline.map_or(EXIT_POLL, |deadline| {
+            deadline
+                .saturating_duration_since(tokio::time::Instant::now())
+                .min(EXIT_POLL)
+        });
+        if pause.is_zero() {
+            return false;
+        }
         tokio::time::sleep(pause).await;
     }
 }
@@ -414,20 +412,15 @@ async fn stop_or_kill(
     env: BreakLockEnv,
     hold: Option<RepoHold>,
 ) {
-    if !exits_within(&mut child, Some(escalation_delay)).await {
+    if !exits_within(&mut child, Some(escalation_delay)).await
         // Not reaped yet, so the process id still names this child.
-        if let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) {
-            escalate_to_sigkill(
-                Duration::ZERO,
-                nix::unistd::Pid::from_raw(pid),
-                binary,
-                repo,
-                env,
-            )
-            .await;
-        }
-        exits_within(&mut child, None).await;
+        && let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok())
+    {
+        let pid = nix::unistd::Pid::from_raw(pid);
+        escalate_to_sigkill(Duration::ZERO, pid, binary, repo, env).await;
     }
+    // Returns at once for a child that already stopped.
+    exits_within(&mut child, None).await;
     drop(hold);
 }
 

@@ -40,13 +40,22 @@ function isPublishedCheck(job) {
 }
 
 /**
+ * The ci.yml job that only sums up other jobs. It fails when one of them never
+ * got a runner; when one really failed, that job is in the list itself.
+ */
+const SUMMARY_JOB_NAME = "Platform jobs";
+
+/**
  * Whether `jobs` of a run on attempt `runAttempt` should be re-run: at least
  * one job never got a runner, no other job failed, and the attempt cap is not
  * reached.
  */
 function shouldRerun(jobs, runAttempt, maxAttempts = MAX_ATTEMPTS) {
   if (runAttempt >= maxAttempts) return false;
-  const bad = jobs.filter((job) => !isPublishedCheck(job) && !PASSING.has(job.conclusion));
+  const bad = jobs.filter(
+    (job) =>
+      !isPublishedCheck(job) && job.name !== SUMMARY_JOB_NAME && !PASSING.has(job.conclusion),
+  );
   return bad.length > 0 && bad.every(isUnacquired);
 }
 
@@ -93,4 +102,4 @@ async function main({ github, context, core }) {
   await github.rest.actions.reRunWorkflowFailedJobs({ owner, repo, run_id: run.id });
 }
 
-module.exports = { shouldRerun, isUnacquired, isPublishedCheck, main, MAX_ATTEMPTS };
+module.exports = { shouldRerun, isUnacquired, isPublishedCheck, main, MAX_ATTEMPTS, SUMMARY_JOB_NAME };

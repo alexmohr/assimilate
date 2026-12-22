@@ -3,7 +3,16 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { shouldRerun, isUnacquired, isPublishedCheck, main, MAX_ATTEMPTS } = require("../rerun-unacquired-jobs");
+const fs = require("node:fs");
+const path = require("node:path");
+const {
+  shouldRerun,
+  isUnacquired,
+  isPublishedCheck,
+  main,
+  MAX_ATTEMPTS,
+  SUMMARY_JOB_NAME,
+} = require("../rerun-unacquired-jobs");
 
 const ok = { conclusion: "success", steps: [{}], runner_name: "r1" };
 const skipped = { conclusion: "skipped", steps: [], runner_name: "" };
@@ -95,6 +104,18 @@ test("a published check alone starts no re-run", () => {
 
 test("a real failure still blocks a re-run next to a published check", () => {
   assert.equal(shouldRerun([unacquired, failedGate, { ...failed, html_url: RUN_URL }], 1), false);
+});
+
+test("the job that sums up others does not block a re-run, but starts none", () => {
+  const summary = { ...failed, name: SUMMARY_JOB_NAME };
+  assert.equal(shouldRerun([ok, unacquired, summary], 1), true);
+  assert.equal(shouldRerun([ok, summary], 1), false);
+  assert.equal(shouldRerun([unacquired, failed, summary], 1), false);
+});
+
+test("ci.yml has the summary job under that name", () => {
+  const ci = fs.readFileSync(path.join(__dirname, "../../workflows/ci.yml"), "utf8");
+  assert.ok(ci.includes(`\n    name: ${SUMMARY_JOB_NAME}\n`));
 });
 
 function pullRequestHarness(otherRuns) {

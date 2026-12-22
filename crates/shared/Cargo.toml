@@ -42,6 +42,9 @@ tempfile = { workspace = true }
 # Only the server stores these types in Postgres; the agent never enables it.
 sqlx = { workspace = true, optional = true }
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
 [features]
 # Lets domain enums be read from and written to Postgres TEXT columns.
 sqlx = ["dep:sqlx"]
@@ -50,7 +53,7 @@ sqlx = ["dep:sqlx"]
 # escalation is already #[cfg(unix)]-gated in borg.rs, so scope the dependency itself the
 # same way rather than making it an unconditional build requirement for every platform.
 [target.'cfg(unix)'.dependencies]
-nix = { workspace = true }
+nix = { workspace = true, features = ["hostname"] }
 
 # Win32 console calls that stop a borg child with Ctrl+C on Windows (see
 # console.rs); Windows has no signal to send a single process.

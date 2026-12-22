@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use shared::{protocol::AgentToServer, types::RepoId};
+use shared::{borg::RepoHold, protocol::AgentToServer, types::RepoId};
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 
@@ -84,7 +84,7 @@ impl Executor {
             .clone()
             .map(|run_id| self.running_backups.hold(run_id));
         let handle = tokio::spawn(async move {
-            let Ok(_permit) = repo_queue.acquire_owned().await else {
+            let Ok(permit) = repo_queue.acquire_owned().await else {
                 error!(
                     repo_id = ?repo_id,
                     repo = %repo_key.repo_url(),
@@ -93,18 +93,22 @@ impl Executor {
                 return;
             };
 
-            run_backup_task(
-                repo_id,
-                target,
-                BackupTaskContext {
-                    hostname,
-                    server,
-                    run_id,
-                },
-                &engine,
-                &outbound,
-            )
-            .await;
+            // A cancel aborts this task while borg may still be stopping: the borg keeps
+            // the queue closed until it has exited, so the next operation never races
+            // it for the repository lock.
+            RepoHold::new(permit)
+                .scope(Box::pin(run_backup_task(
+                    repo_id,
+                    target,
+                    BackupTaskContext {
+                        hostname,
+                        server,
+                        run_id,
+                    },
+                    &engine,
+                    &outbound,
+                )))
+                .await;
             // Its result is queued; the run stays held until it is sent.
             if let Some(hold) = hold {
                 hold.await_delivery();

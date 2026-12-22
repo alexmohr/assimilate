@@ -66,6 +66,7 @@ windows-sys = { workspace = true, features = ["Wdk_Foundation", "Wdk_Storage_Fil
 # tests make junctions.
 # The policy file's format is tested on every platform.
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 toml = { workspace = true }
 
 [target.'cfg(windows)'.dev-dependencies]

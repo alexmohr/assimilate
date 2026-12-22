@@ -19740,3 +19740,58 @@ async fn ssh_host_key_pins_are_upserted_per_host_regardless_of_case(pool: PgPool
         ]
     );
 }
+
+/// Failed deliveries used to be recorded with the full webhook URL or push endpoint, which
+/// is a credential. The migration takes it out of old rows and leaves the rest alone.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_delivery_error_url_migration_redacts_only_the_url(pool: PgPool) {
+    let channel_id: i64 = sqlx::query_scalar(
+        "INSERT INTO notification_channels (name, channel_type) VALUES ('old-errors', 'webhook') \
+         RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let cases = [
+        (
+            "http error: error sending request for url (https://hooks.example/a(b)c?k=MARKER)",
+            "http error: error sending request",
+        ),
+        (
+            "configuration error: web push transport error: error sending request for url \
+             (https://push.example/MARKER) -> client error (Connect) (raw TCP probe: 192.0.2.1:443 \
+             connected)",
+            "configuration error: web push transport error: error sending request -> client error \
+             (Connect) (raw TCP probe: 192.0.2.1:443 connected)",
+        ),
+        (
+            "configuration error: webhook returned status 500",
+            "configuration error: webhook returned status 500",
+        ),
+    ];
+    for (old, _) in cases {
+        sqlx::query(
+            "INSERT INTO notification_deliveries (channel_id, event_type, status, error_message) \
+             VALUES ($1, 'backup_success', 'failed', $2)",
+        )
+        .bind(channel_id)
+        .bind(old)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261222120000_redact_delivery_error_urls.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let stored: Vec<String> =
+        sqlx::query_scalar("SELECT error_message FROM notification_deliveries ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, cases.map(|(_, redacted)| redacted));
+}

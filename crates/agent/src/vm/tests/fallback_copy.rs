@@ -66,7 +66,7 @@ impl FakeHost {
     async fn settled(&self, images: &[PathBuf]) {
         let partial = async || {
             let mut staged = staged_names(self, "build01").await;
-            staged.retain(|name| name.ends_with(".part"));
+            staged.retain(|name| Path::new(name).extension().is_some_and(|ext| ext == "part"));
             staged
         };
         // A clean-up that does not happen within the bound fails the checks

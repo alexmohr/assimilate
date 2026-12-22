@@ -8,6 +8,7 @@ use sqlx::PgPool;
 use tracing::{error, warn};
 
 use super::sync::publish_import_progress;
+pub(super) use crate::borg_failure::is_lock_error;
 use crate::{
     RepoLock,
     api::{archives::LOCK_WAIT_SECS, helpers},
@@ -42,13 +43,6 @@ pub(super) fn extract_borg_error(stderr: &str) -> &str {
 
 pub(super) struct BorgInfoResult {
     pub(super) encryption: BorgEncryption,
-}
-
-pub(super) fn is_lock_error(stderr: &str) -> bool {
-    let lower = stderr.to_lowercase();
-    lower.contains("failed to create/acquire the lock")
-        || lower.contains("lock.exclusive")
-        || lower.contains("lockroster")
 }
 
 #[cfg(test)]

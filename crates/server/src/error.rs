@@ -52,6 +52,11 @@ pub enum ApiError {
     /// Unexpected internal error (500).
     #[error("internal error: {0}")]
     Internal(String),
+    /// An admin-only action failed (500) whose failure is what the admin
+    /// asked to see, such as a test notification. Never use it where a caller
+    /// may be anyone but an admin: the message is sent as it is.
+    #[error("{0}")]
+    AdminActionFailed(String),
     /// The SSH host is not pinned, or presents another key than the pinned
     /// one (409). The body carries the key it presents as `host_key`, for an
     /// admin to confirm and pin.
@@ -225,6 +230,11 @@ impl IntoResponse for ApiError {
                     format!("internal error: {msg}"),
                     Some(id),
                 )
+            }
+            Self::AdminActionFailed(msg) => {
+                let id = generate_error_id();
+                tracing::error!(error_id = %id, "admin action failed: {msg}");
+                (StatusCode::INTERNAL_SERVER_ERROR, msg.clone(), Some(id))
             }
             Self::HostKeyRefused(scan) => {
                 let message = crate::ssh::host_keys::refusal_message(scan);
@@ -403,6 +413,15 @@ mod tests {
         let (status, body) = status_and_body(ApiError::Internal("boom".into())).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(error_text(&body), "internal error: boom");
+        assert_error_id(&body);
+    }
+
+    #[tokio::test]
+    async fn a_failed_admin_action_shows_its_reason_and_an_error_id() {
+        let error = ApiError::AdminActionFailed("the webhook answered 404".into());
+        let (status, body) = status_and_body(error).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(error_text(&body), "the webhook answered 404");
         assert_error_id(&body);
     }
 

@@ -271,10 +271,8 @@ async fn main() -> Result<(), StartupError> {
     let channel_key = shared::agent_channel::ChannelPrivateKey::derive(secret_key.as_bytes())?;
     let channel_fingerprint = channel_key.public_key()?.fingerprint();
     tracing::info!(fingerprint = %channel_fingerprint, "agent channel key ready");
-    let previous = PreviousSecretKeys::derive(
-        server::secret_key::previous_from_env().as_deref(),
-        &encryption_key,
-    )?;
+    let previous = server::secret_key::previous_from_env();
+    let previous = PreviousSecretKeys::derive(previous.as_deref(), &encryption_key)?;
     let channel_keys = rotate_secret_key(&pool, encryption_key, channel_key, previous).await?;
     encrypt_legacy_channel_secrets(&pool, &encryption_key).await?;
     let addr = resolve_bind_addr()?;

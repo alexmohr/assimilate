@@ -109,13 +109,16 @@ docker compose up -d
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
-| `ASSIMILATE_SECRET_KEY` | **Yes** | — | 32-byte hex key used to encrypt repository passphrases at rest (AES-256-GCM) |
+| `ASSIMILATE_SECRET_KEY` | **Yes** | — | Secret used to encrypt repository passphrases at rest (AES-256-GCM), at least 32 bytes long. Generate it with `openssl rand -hex 32` |
 | `POSTGRES_PASSWORD` | **Yes** | — | Password for the PostgreSQL `borg` user. PostgreSQL stores it when the database volume is first created, so keep using the same value afterwards |
 | `BORG_AGENT_TOKEN` | Agent only | — | Token copied from the server UI after creating an agent |
 | `BORG_SERVER_KEY` | Agent only | — | The server key shown with the token, and on the **System** page |
 
 !!! warning "Upgrading from a compose file without `POSTGRES_PASSWORD`"
     Earlier compose files fell back to the password `borg_secret` when `POSTGRES_PASSWORD` was unset. The compose file now refuses to start without it. If your database was created with that fallback, set `POSTGRES_PASSWORD=borg_secret` in your `.env` to start it as before, then change the password with `ALTER USER borg PASSWORD '...'` inside the `postgres` container and update `.env` to match.
+
+!!! warning "Upgrading with a short `ASSIMILATE_SECRET_KEY`"
+    The server refuses to start with a secret shorter than 32 bytes. If yours is shorter, do not simply replace it: move it to `ASSIMILATE_PREVIOUS_SECRET_KEY` as described in [Upgrading with a short secret key](configuration.md#upgrading-with-a-short-secret-key).
 
 !!! warning "Protect `ASSIMILATE_SECRET_KEY`"
     This key derives the AES-256-GCM encryption key that protects all repository passphrases stored in the database. If you lose it, or replace it without [rotating it](configuration.md#rotating-the-secret-key), every encrypted passphrase becomes **permanently unrecoverable**. Store it in a secrets manager or a secure `.env` file that is never committed to version control.

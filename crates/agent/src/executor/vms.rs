@@ -449,4 +449,76 @@ mod tests {
             .expect("the second operation runs")
             .unwrap();
     }
+
+    /// A scan and a build taken from the command queue report what libvirt
+    /// said, here the doubles under `tests/mock-virt`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_scan_and_a_build_report_their_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let restored = dir.path().join("restored");
+        for made in [&state, &restored] {
+            tokio::fs::create_dir(made).await.unwrap();
+        }
+        let xml = "<domain>
+  <name>web01</name>
+  <devices>
+    <disk type='file' device='disk'>
+      <source file='/var/lib/libvirt/images/web01.img'/>
+      <target dev='vda' bus='virtio'/>
+    </disk>
+  </devices>
+</domain>
+";
+        for (path, content) in [
+            (state.join("domains"), "web01\n"),
+            (state.join("states"), "web01 running\n"),
+            (restored.join("domain.xml"), xml),
+            (restored.join("chain.txt"), "vda vda.img\n"),
+            (restored.join("vda.img"), "image"),
+        ] {
+            tokio::fs::write(path, content).await.unwrap();
+        }
+
+        let mut executor =
+            executor_staging_into(&dir.path().join("staging"), TaskRegistry::default()).await;
+        executor.engine = std::sync::Arc::new(
+            crate::backup::BackupEngine::new(TaskRegistry::default())
+                .with_vm_tools(crate::vm::MockVmTools { state }),
+        );
+        let (cmd_tx, cmd_rx) = mpsc::channel(4);
+        let (out_tx, mut out_rx) = mpsc::channel(4);
+        cmd_tx
+            .send(ExecutorCommand::ScanVms {
+                request_id: Some("scan".to_owned()),
+            })
+            .await
+            .unwrap();
+        cmd_tx
+            .send(ExecutorCommand::BuildVm {
+                request_id: "build".to_owned(),
+                request: VmBuildRequest {
+                    source_dir: restored.display().to_string(),
+                    name: DOMAIN.to_owned(),
+                    image_dir: dir.path().join("images").display().to_string(),
+                    action: VmBuildAction::FilesOnly,
+                },
+            })
+            .await
+            .unwrap();
+        drop(cmd_tx);
+        executor.run(cmd_rx, out_tx).await;
+
+        assert!(matches!(
+            next(&mut out_rx).await,
+            AgentToServer::VmScanResult { request_id: Some(id), vms, error: None }
+                if id == "scan" && matches!(vms.as_slice(), [vm] if vm.name == "web01")
+        ));
+        assert!(matches!(
+            next(&mut out_rx).await,
+            AgentToServer::VmBuildResult { request_id, outcome: Some(outcome), error: None }
+                if request_id == "build" && outcome.name == DOMAIN && !outcome.defined
+        ));
+    }
 }

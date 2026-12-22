@@ -332,13 +332,18 @@ def wait_until_deleted(api: Api, repo_id: int, name: str) -> None:
         api.sleep(POLL_SECS)
 
 
-def delete_archives(api: Api, repo_id: int, plan: Plan, held_older_than: int | None) -> int:
+def delete_archives(
+    api: Api, repo_id: int, plan: Plan, held_older_than: int | None, ignore_tags: bool
+) -> int:
     """Deletes one archive at a time and stops at the first failure."""
     done = 0
     for position, archive in enumerate(plan.delete, start=1):
         # Deleting takes a while, and backups go on: look again each time.
         current = load_plan(api, repo_id, held_older_than)
-        if archive.name not in {a.name for a in current.delete}:
+        current.delete = [a for a in current.delete if a.name == archive.name]
+        if not ignore_tags:
+            hold_tagged(api, repo_id, current)
+        if not current.delete:
             print(f"  skipped {archive.name}: no longer up for deletion")
             continue
         response = api.request("DELETE", "repos", repo_id, "archives", archive.name)
@@ -424,7 +429,7 @@ def run(args: argparse.Namespace, api: Api) -> None:
     for repo, plan in plans:
         if plan.delete:
             print(f"\n{repo['name']}")
-            done += delete_archives(api, repo["id"], plan, args.held_older_than)
+            done += delete_archives(api, repo["id"], plan, args.held_older_than, args.ignore_tags)
     print(f"\n{done} of {total} archives deleted or queued.")
 
 

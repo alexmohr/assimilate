@@ -188,6 +188,7 @@ class FakeServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), FakeHandler)
         self.entries: list[dict] = []
         self.tags: dict[str, list[dict]] = {}
+        self.tags_after_deletion: dict[str, list[dict]] = {}
         self.deleted: list[str] = []
         self.append_only = False
         self.deletion_fails = False
@@ -239,6 +240,7 @@ class FakeHandler(BaseHTTPRequestHandler):
             return
         name = urllib.parse.unquote(self.path.split("/")[-1])
         self.server.deleted.append(name)
+        self.server.tags.update(self.server.tags_after_deletion)
         if not self.server.append_only and not self.server.deletion_fails:
             self.server.entries = [e for e in self.server.entries if e["name"] != name]
         self.reply(202, {"archive_name": name, "queued": self.server.append_only})
@@ -298,6 +300,12 @@ class Run(unittest.TestCase):
         code, output = self.run_script("--apply", "--all-repos", "--yes")
         assert (code, self.server.deleted) == (0, self.OLD[1:])
         assert "it is tagged keep" in output
+
+    def test_an_archive_tagged_during_the_run_is_kept(self) -> None:
+        self.server.tags_after_deletion = {self.OLD[1]: [{"tag": "keep"}]}
+        code, output = self.run_script("--apply", "--all-repos", "--yes")
+        assert (code, self.server.deleted) == (0, [self.OLD[0], self.OLD[2]])
+        assert f"skipped {self.OLD[1]}" in output
 
     def test_unreadable_tags_stop_the_run_unless_ignored(self) -> None:
         self.server.tags_forbidden = True

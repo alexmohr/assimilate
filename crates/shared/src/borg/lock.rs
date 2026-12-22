@@ -298,6 +298,15 @@ mod tests {
         LockOwner::of(dir.path().to_str().unwrap(), pid, env).await
     }
 
+    /// Why `dir`'s lock is left in place after borg process 42 on host `me`
+    /// was killed, or `None` when it is free or that borg's own.
+    async fn kept_because(dir: &tempfile::TempDir) -> Option<String> {
+        match owner(dir, 42, &env_with_host_id("me")).await {
+            LockOwner::Unproven(why) => Some(why.to_string()),
+            LockOwner::Free | LockOwner::Killed => None,
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn only_an_absolute_path_is_a_repository_this_host_can_read() {
@@ -388,6 +397,7 @@ mod tests {
             owner(&dir, 42, &env_with_host_id("me")).await,
             LockOwner::Free
         ));
+        assert_eq!(kept_because(&dir).await, None);
     }
 
     #[tokio::test]
@@ -407,17 +417,19 @@ mod tests {
     async fn a_lock_with_another_holder_is_not_the_killed_borgs() {
         // Another host has the exclusive lock the killed borg was waiting for.
         let dir = repo_with_lock(&["other.7-0"], None).await;
-        let LockOwner::Unproven(why) = owner(&dir, 42, &env_with_host_id("me")).await else {
-            panic!("another host's lock must stay");
-        };
-        assert_eq!(why.to_string(), "the lock is held by process 7 on other");
+        let why = kept_because(&dir).await;
+        assert_eq!(
+            why.as_deref(),
+            Some("the lock is held by process 7 on other")
+        );
 
         // The same process id on another host is another process.
         let dir = repo_with_lock(&["me.42-0"], Some(r#"{"shared": [["other", 42, 0]]}"#)).await;
-        let LockOwner::Unproven(why) = owner(&dir, 42, &env_with_host_id("me")).await else {
-            panic!("a shared holder on another host must keep the lock");
-        };
-        assert_eq!(why.to_string(), "the lock is held by process 42 on other");
+        let why = kept_because(&dir).await;
+        assert_eq!(
+            why.as_deref(),
+            Some("the lock is held by process 42 on other")
+        );
 
         // Another process on this host.
         let dir = repo_with_lock(&["me.42-0", "me.43-0"], None).await;
@@ -425,34 +437,38 @@ mod tests {
             owner(&dir, 42, &env_with_host_id("me")).await,
             LockOwner::Unproven(Unproven::HeldByAnother(_))
         ));
+
+        // Every other holder is named.
+        let dir = repo_with_lock(&["me.43-0"], Some(r#"{"shared": [["other", 7, 0]]}"#)).await;
+        assert_eq!(
+            kept_because(&dir).await.as_deref(),
+            Some("the lock is held by process 43 on me, process 7 on other")
+        );
     }
 
     #[tokio::test]
     async fn a_shared_lock_alone_is_not_broken() {
         let dir = repo_with_lock(&[], Some(r#"{"shared": [["me", 42, 0]]}"#)).await;
-        let LockOwner::Unproven(why) = owner(&dir, 42, &env_with_host_id("me")).await else {
-            panic!("a shared lock must stay");
-        };
-        assert_eq!(why.to_string(), "the killed borg held a shared lock only");
+        let why = kept_because(&dir).await;
+        assert_eq!(
+            why.as_deref(),
+            Some("the killed borg held a shared lock only")
+        );
     }
 
     #[tokio::test]
     async fn lock_files_borg_did_not_write_leave_the_lock_alone() {
         let dir = repo_with_lock(&["not-a-holder"], None).await;
-        let LockOwner::Unproven(why) = owner(&dir, 42, &env_with_host_id("me")).await else {
-            panic!("an unknown entry must keep the lock");
-        };
+        let why = kept_because(&dir).await;
         assert_eq!(
-            why.to_string(),
-            "lock.exclusive holds an unknown entry not-a-holder"
+            why.as_deref(),
+            Some("lock.exclusive holds an unknown entry not-a-holder")
         );
 
         let dir = repo_with_lock(&["me.42-0"], Some("not json")).await;
-        let LockOwner::Unproven(why) = owner(&dir, 42, &env_with_host_id("me")).await else {
-            panic!("an unknown roster must keep the lock");
-        };
+        let why = kept_because(&dir).await;
         assert!(
-            why.to_string()
+            why.unwrap()
                 .starts_with("lock.roster could not be parsed: ")
         );
     }
@@ -465,10 +481,8 @@ mod tests {
         tokio::fs::write(dir.path().join("lock.exclusive"), b"")
             .await
             .unwrap();
-        let LockOwner::Unproven(why) = owner(&dir, 42, &env_with_host_id("me")).await else {
-            panic!("an unreadable lock must stay");
-        };
-        assert!(why.to_string().starts_with("the lock could not be read: "));
+        let why = kept_because(&dir).await;
+        assert!(why.unwrap().starts_with("the lock could not be read: "));
 
         // `lock.roster` as a directory, which cannot be read.
         let dir = tempfile::tempdir().unwrap();

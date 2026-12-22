@@ -694,12 +694,14 @@ const section = ref<SystemSection>('version')
               role="group"
               :aria-labelledby="group.id"
             >
-              <h3
-                :id="group.id"
-                class="settings-group-title"
-              >
-                {{ group.title }}
-              </h3>
+              <div class="pane-section-head">
+                <h3
+                  :id="group.id"
+                  class="group-label"
+                >
+                  {{ group.title }}
+                </h3>
+              </div>
               <div class="pane-rows">
                 <DurationSetting
                   v-for="{ key, ...row } in group.rows"
@@ -1144,12 +1146,5 @@ const section = ref<SystemSection>('version')
 /* Every row ends at one edge, near enough to its label to read across. */
 .settings-form {
   max-width: 40rem;
-}
-
-.settings-group-title {
-  margin: 0 0 var(--space-4);
-  font-size: var(--fs-md);
-  font-weight: 600;
-  color: var(--text-primary);
 }
 </style>

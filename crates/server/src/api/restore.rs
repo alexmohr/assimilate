@@ -4,7 +4,7 @@
 use axum::{
     Json,
     extract::{Path as AxumPath, Query, State},
-    http::{StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
@@ -16,6 +16,7 @@ use super::{
     archives::{get_repo_env, stream_export_tar_lz4, validate_path},
     audit_trail::{self, Actor, AuditTarget, ClientIp},
     auth::{AuthUser, RequireAdmin},
+    helpers::attachment_disposition,
     permissions::check_repo_permission,
 };
 use crate::{AppState, borg::Borg, db, error::ApiError, restore_runs};
@@ -101,6 +102,8 @@ pub async fn download_files(
 
     let (borg_repo, env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
     let repo_archive = format!("{borg_repo}::{archive_name}");
+    // Built before borg starts, from a name the caller supplies.
+    let disposition = attachment_disposition(&format!("{archive_name}.tar.lz4"));
 
     let export = stream_export_tar_lz4(
         &Borg::new().with_registry(state.task_registry.clone()),
@@ -109,7 +112,6 @@ pub async fn download_files(
         &env,
         &state.task_registry,
     )?;
-    let filename = format!("{archive_name}.tar.lz4");
 
     // Record the attempt before waiting on borg, so a download that fails early (wrong
     // passphrase, missing archive or path) is still audited.
@@ -126,11 +128,13 @@ pub async fn download_files(
     .await;
 
     let body_stream = export.into_body().await?;
-    let disposition = format!("attachment; filename=\"{filename}\"");
 
     Ok((
         [
-            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/octet-stream"),
+            ),
             (header::CONTENT_DISPOSITION, disposition),
         ],
         body_stream,
@@ -856,6 +860,38 @@ mod tests {
             [AuditEvent::DownloadFiles { archive, paths, path_count: Some(2) }]
                 if archive == "nightly" && paths == &["etc/hosts", "var/www"]
         ));
+    }
+
+    /// The archive name a download of files is saved under cannot change
+    /// the header's parameters.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_download_is_saved_under_its_escaped_archive_name(pool: PgPool) {
+        let state = crate::test_support::build_test_state(pool, b"download-odd-name");
+        let (user, repo_id) = crate::test_support::insert_extractor(&state, "odd-name").await;
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let (_borg_dir, _guard) =
+            crate::test_support::install_fake_borg("#!/bin/sh\nprintf 'tar contents'\n").await;
+        let request = DownloadFilesRequest {
+            paths: vec!["etc/hosts".to_owned()],
+        };
+        let archive = (repo_id, "a;b\u{7}".to_owned());
+
+        let response = download_files(
+            State(state),
+            user,
+            crate::test_support::TEST_CLIENT_IP,
+            AxumPath(archive),
+            Json(request),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_DISPOSITION],
+            "attachment; filename=\"a_b_.tar.lz4\"; filename*=UTF-8''a%3Bb%07.tar.lz4"
+        );
     }
 
     /// A download is recorded against its repository, with the address the

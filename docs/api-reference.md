@@ -107,6 +107,12 @@ Other list endpoints document their own bounds next to the endpoint. The `days` 
 
 A backup schedule's `files_mode` decides whose files it reads: `host` (each host's own **Sources › Files**), `own` (the schedule's `backup_sources`, excludes, patterns and commands) or `off`. `POST /api/schedules` without `files_mode` takes `own` when the request sends backup paths and `host` otherwise. Excludes, include patterns, file change patterns and commands are only used with `own`, so a request that leaves out `files_mode` and sends no paths but sends any of them returns `400` rather than storing values no backup reads. Turning per-host paths off means sending `backup_sources_per_agent: []`: per-host paths left in place are used instead of `backup_sources`. A `host` schedule is refused when any of its hosts lists no backup paths, an `own` one without a path, and an `off` one that takes neither virtual machines nor databases. See [Scheduling](scheduling.md#sources).
 
+### Updating a Schedule
+
+`PUT /api/schedules/{id}` takes `cron_expression` and changes only the fields the request sends. Every other field, `enabled`, `ignore_global_excludes` and `file_change_patterns_raw` included, keeps the schedule's current value when it is left out, so renaming a disabled schedule leaves it disabled. List fields such as `agent_ids`, `backup_sources` and the per-agent overrides replace the whole list when sent; send an empty string or list to clear one.
+
+A save moves the schedule's next run only when it changes when the schedule fires: a different `cron_expression`, or `enabled` turning on or off. Turning a schedule on or off this way also resets its failure count and auto-disable state. Any other edit keeps the next run where it was, so a run that is already due still starts.
+
 ## API Endpoints Summary
 
 For full request/response schemas, use the [interactive explorer](#interactive-api-explorer). Path parameters below use `{name}` placeholders matching the OpenAPI document.

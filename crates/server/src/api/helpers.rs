@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
+mod content_disposition;
 mod max_len;
 mod query_bounds;
 
@@ -16,6 +17,7 @@ use tracing::warn;
 #[cfg(test)]
 pub(crate) use self::max_len::rejection_message;
 pub use self::{
+    content_disposition::attachment_disposition,
     max_len::{
         MaxLen, validate_each_command_max_len, validate_each_max_len, validate_max_len,
         validate_opt_max_len,

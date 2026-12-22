@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
 use axum::http::HeaderMap;
 use ipnetwork::IpNetwork;
@@ -92,30 +92,46 @@ impl ClientIpResolver {
             return peer_ip;
         }
 
-        // Walk right-to-left: the rightmost IP is the most recent hop.
-        let hops: Vec<&str> = xff_value.split(',').map(str::trim).collect();
-
-        // Find the first hop that is *not* in the trusted set.
-        // If all hops are trusted, return the rightmost (the load balancer / proxy itself).
-        for hop in hops.iter().rev() {
-            let Ok(ip) = hop.parse::<IpAddr>() else {
-                tracing::warn!(hop = %hop, "skipping unparseable IP in X-Forwarded-For header");
-                continue;
+        // Walk right-to-left: the rightmost hop is the most recent one, written
+        // by the proxy that connected to us. Each hop to the left was written by
+        // the hop to its right, so a hop is only as trustworthy as the proxy
+        // that appended it: the walk stops at the first hop that is not a
+        // trusted proxy, which is the client.
+        let mut rightmost = None;
+        for hop in xff_value.split(',').map(str::trim).rev() {
+            // A hop that cannot be read stops the walk: everything to its left
+            // may have been written by the client, so skipping it would let a
+            // client-supplied entry be taken for the client's address.
+            let Some(ip) = parse_hop(hop) else {
+                return Self::unparseable_hop(hop, peer_ip);
             };
             if !self.is_trusted(&ip) {
                 tracing::info!(%ip, %peer_ip, "resolved client IP from X-Forwarded-For header");
                 return ip;
             }
+            rightmost.get_or_insert(ip);
         }
 
-        // All hops are trusted (or all unparseable) -- return the rightmost.
-        let result = hops.last().and_then(|h| h.parse().ok()).unwrap_or(peer_ip);
+        // Every hop is a trusted proxy -- return the rightmost.
+        let result = rightmost.unwrap_or(peer_ip);
         if result == peer_ip {
             tracing::debug!(%peer_ip, "all X-Forwarded-For hops trusted, returning peer IP");
         } else {
             tracing::info!(%result, %peer_ip, "resolved last X-Forwarded-For hop as client IP");
         }
         result
+    }
+
+    /// The walk met a hop it cannot read. The header can no longer be told
+    /// apart from what the client wrote, so only the socket peer is used.
+    fn unparseable_hop(hop: &str, peer_ip: IpAddr) -> IpAddr {
+        let hop: String = hop.chars().take(64).collect();
+        tracing::warn!(
+            %hop,
+            %peer_ip,
+            "unparseable X-Forwarded-For hop, ignoring the header and using the peer IP"
+        );
+        peer_ip
     }
 
     /// Whether `peer` is a configured trusted proxy, whose forwarded headers
@@ -131,6 +147,23 @@ impl ClientIpResolver {
         let normalized = ip.to_canonical();
         self.trusted.iter().any(|net| net.contains(normalized))
     }
+}
+
+/// Parses one `X-Forwarded-For` hop as the address a proxy wrote. Accepts a
+/// bare IPv4 or IPv6 address, `ip:port`, `[ipv6]` and `[ipv6]:port`; the port
+/// is dropped. Anything else (`unknown`, an obfuscated identifier, an empty
+/// entry) is `None`.
+fn parse_hop(hop: &str) -> Option<IpAddr> {
+    hop.parse::<IpAddr>()
+        .ok()
+        .or_else(|| hop.parse::<SocketAddr>().ok().map(|addr| addr.ip()))
+        .or_else(|| {
+            hop.strip_prefix('[')?
+                .strip_suffix(']')?
+                .parse::<Ipv6Addr>()
+                .ok()
+                .map(IpAddr::V6)
+        })
 }
 
 #[cfg(test)]
@@ -321,5 +354,124 @@ mod tests {
             resolver.resolve(peer_v4([10, 0, 0, 1]), &headers),
             peer_v4([203, 0, 113, 99])
         );
+    }
+
+    #[test]
+    fn every_hop_format_a_proxy_writes_is_understood() {
+        let v4 = peer_v4([203, 0, 113, 99]);
+        let v6 = IpAddr::V6(Ipv6Addr::new(0x2001, 0xDB8, 0, 0, 0, 0, 0, 1));
+        let cases: [(&str, Option<IpAddr>); 13] = [
+            ("203.0.113.99", Some(v4)),
+            ("203.0.113.99:51234", Some(v4)),
+            ("2001:db8::1", Some(v6)),
+            ("[2001:db8::1]", Some(v6)),
+            ("[2001:db8::1]:51234", Some(v6)),
+            (
+                "::ffff:203.0.113.99",
+                Some(ipv6_mapped_v4([203, 0, 113, 99])),
+            ),
+            ("", None),
+            ("unknown", None),
+            ("_hidden", None),
+            ("203.0.113.99:", None),
+            ("203.0.113.99:99999", None),
+            ("[203.0.113.99]", None),
+            ("[2001:db8::1", None),
+        ];
+        for (hop, expected) in cases {
+            assert_eq!(parse_hop(hop), expected, "hop {hop:?}");
+        }
+    }
+
+    #[test]
+    fn hops_with_ports_and_brackets_resolve_the_client() {
+        let resolver = ClientIpResolver::from_env(Some("10.0.0.0/8, fd00::/8".to_string()));
+        let v6_client = IpAddr::V6(Ipv6Addr::new(0x2001, 0xDB8, 0, 0, 0, 0, 0, 1));
+        let cases: [(&str, IpAddr); 5] = [
+            (
+                "203.0.113.99:51234, 10.0.0.1:443",
+                peer_v4([203, 0, 113, 99]),
+            ),
+            ("[2001:db8::1]:51234, 10.0.0.1", v6_client),
+            ("[2001:db8::1], [fd00::1]:443", v6_client),
+            // The issue's scenario: the client prepends its own entry, and the
+            // proxy appends the real client address with a port. The real
+            // address must win, not the prepended one.
+            ("1.2.3.4, 203.0.113.99:51234", peer_v4([203, 0, 113, 99])),
+            ("1.2.3.4, [2001:db8::1]:51234, [fd00::1]", v6_client),
+        ];
+        for (xff, expected) in cases {
+            assert_eq!(
+                resolver.resolve(peer_v4([10, 0, 0, 1]), &headers_with_xff(xff)),
+                expected,
+                "X-Forwarded-For {xff:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unparseable_hop_stops_the_walk_at_the_peer() {
+        let resolver = ClientIpResolver::from_env(Some("10.0.0.0/8".to_string()));
+        let peer = peer_v4([10, 0, 0, 1]);
+        let cases = [
+            // An unparseable hop between two trusted proxies: the entry to its
+            // left may be the client's own, so it is never reached.
+            "1.2.3.4, garbage, 10.0.0.2",
+            "1.2.3.4, unknown, 10.0.0.2, 10.0.0.3",
+            "1.2.3.4, , 10.0.0.2",
+            // The rightmost hop itself does not parse.
+            "1.2.3.4, 10.0.0.2, garbage",
+            "1.2.3.4, 203.0.113.99:",
+            ",",
+        ];
+        for xff in cases {
+            assert_eq!(
+                resolver.resolve(peer, &headers_with_xff(xff)),
+                peer,
+                "X-Forwarded-For {xff:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_client_hop_right_of_an_unparseable_one_still_wins() {
+        // The walk stops at the first untrusted hop before ever reaching the
+        // unparseable one further left.
+        let resolver = ClientIpResolver::from_env(Some("10.0.0.0/8".to_string()));
+        let headers = headers_with_xff("garbage, 203.0.113.99, 10.0.0.2");
+        assert_eq!(
+            resolver.resolve(peer_v4([10, 0, 0, 1]), &headers),
+            peer_v4([203, 0, 113, 99])
+        );
+    }
+
+    #[test]
+    fn a_prepended_entry_cannot_reach_the_metrics_allowed_networks() {
+        use crate::metrics::settings::{MetricsSettings, parse_networks};
+
+        let settings = MetricsSettings {
+            enabled: true,
+            allowed_networks: parse_networks(["192.168.50.0/24"]).unwrap(),
+        };
+        let resolver = ClientIpResolver::from_env(Some("10.0.0.0/8".to_string()));
+        let peer = peer_v4([10, 0, 0, 1]);
+
+        // An outside client claims an allowed address; the proxy appends the
+        // real one with a port, or something that cannot be read.
+        for xff in [
+            "192.168.50.7, 203.0.113.99:51234",
+            "192.168.50.7, garbage, 10.0.0.2",
+        ] {
+            let ip = resolver.resolve(peer, &headers_with_xff(xff));
+            assert!(
+                !settings.allows_without_token(ip),
+                "X-Forwarded-For {xff:?} resolved to {ip}"
+            );
+        }
+
+        // A real scraper inside the allowed network, behind the proxy, is
+        // still let in when the proxy writes a port.
+        let ip = resolver.resolve(peer, &headers_with_xff("192.168.50.7:40000"));
+        assert!(settings.allows_without_token(ip), "resolved to {ip}");
     }
 }

@@ -12,6 +12,8 @@
 /** The most attempts (the first run included) a run may reach by re-running. */
 const MAX_ATTEMPTS = 3;
 
+const PULL_REQUEST_EVENT = "pull_request";
+
 const JOB_CONCLUSIONS = Object.freeze({
   SUCCESS: "success",
   SKIPPED: "skipped",
@@ -27,14 +29,55 @@ function isUnacquired(job) {
 }
 
 /**
+ * True for a check that is not a job of the run at all. GitHub lists the
+ * checks a workflow publishes itself, such as "PR Merge Gate" and "Coverage
+ * Diff Check", among the jobs of the CI run on the same commit. The gate is
+ * red or pending because CI is, so counting it would block every re-run. Only
+ * a real job links to the run it belongs to.
+ */
+function isPublishedCheck(job) {
+  return typeof job.html_url === "string" && !job.html_url.includes("/actions/runs/");
+}
+
+/**
+ * The ci.yml job that only sums up other jobs. It fails when one of them never
+ * got a runner; when one really failed, that job is in the list itself.
+ */
+const SUMMARY_JOB_NAME = "Platform jobs";
+
+/**
  * Whether `jobs` of a run on attempt `runAttempt` should be re-run: at least
  * one job never got a runner, no other job failed, and the attempt cap is not
  * reached.
  */
 function shouldRerun(jobs, runAttempt, maxAttempts = MAX_ATTEMPTS) {
   if (runAttempt >= maxAttempts) return false;
-  const bad = jobs.filter((job) => !PASSING.has(job.conclusion));
+  const bad = jobs.filter(
+    (job) =>
+      !isPublishedCheck(job) && job.name !== SUMMARY_JOB_NAME && !PASSING.has(job.conclusion),
+  );
   return bad.length > 0 && bad.every(isUnacquired);
+}
+
+/**
+ * True when a pull request has a newer CI run than `run`. Re-running the older
+ * one would waste runners on a commit nobody waits for, and cancel the newer
+ * run, which shares its concurrency group (see ci.yml).
+ */
+async function isSuperseded({ github, owner, repo, run }) {
+  if (run.event !== PULL_REQUEST_EVENT) return false;
+  const { data } = await github.rest.actions.listWorkflowRuns({
+    owner,
+    repo,
+    workflow_id: run.workflow_id,
+    branch: run.head_branch,
+    event: PULL_REQUEST_EVENT,
+    per_page: 100,
+  });
+  // Two forks can use the same branch name.
+  return data.workflow_runs.some(
+    (other) => other.id > run.id && other.head_repository?.id === run.head_repository?.id,
+  );
 }
 
 async function main({ github, context, core }) {
@@ -51,8 +94,12 @@ async function main({ github, context, core }) {
     core.info(`Run ${run.id} (attempt ${run.run_attempt}) is not eligible for an automatic re-run.`);
     return;
   }
+  if (await isSuperseded({ github, owner, repo, run })) {
+    core.info(`Run ${run.id} is not re-run: its pull request has a newer CI run.`);
+    return;
+  }
   core.info(`Re-running failed jobs of run ${run.id}: no runner was acquired for them.`);
   await github.rest.actions.reRunWorkflowFailedJobs({ owner, repo, run_id: run.id });
 }
 
-module.exports = { shouldRerun, isUnacquired, main, MAX_ATTEMPTS };
+module.exports = { shouldRerun, isUnacquired, isPublishedCheck, main, MAX_ATTEMPTS, SUMMARY_JOB_NAME };

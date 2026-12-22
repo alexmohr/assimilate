@@ -3,7 +3,7 @@
 
 use axum::{
     extract::{Path as AxumPath, Query, State},
-    http::header,
+    http::{HeaderValue, header},
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
@@ -13,6 +13,7 @@ use super::{
     archives::{get_repo_env, stream_export_tar_lz4, validate_path},
     audit_trail::{self, Actor, AuditTarget, ClientIp},
     auth::AuthUser,
+    helpers::attachment_disposition,
     permissions::check_repo_permission,
 };
 use crate::{AppState, borg::Borg, error::ApiError};
@@ -81,6 +82,9 @@ pub async fn export_archive(
         None => &[],
     };
 
+    // Built before borg starts, from a name the caller supplies.
+    let disposition = attachment_disposition(&format!("{archive_name}.tar.lz4"));
+
     let export = stream_export_tar_lz4(
         &Borg::new().with_registry(state.task_registry.clone()),
         &repo_archive,
@@ -100,13 +104,13 @@ pub async fn export_archive(
     )
     .await;
     let body = export.into_body().await?;
-    let filename = format!("{archive_name}.tar.lz4");
-
-    let disposition = format!("attachment; filename=\"{filename}\"");
 
     Ok((
         [
-            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/octet-stream"),
+            ),
             (header::CONTENT_DISPOSITION, disposition),
         ],
         body,
@@ -174,6 +178,37 @@ mod tests {
                 archive: "nightly".to_owned(),
                 path: Some("etc".to_owned()),
             }
+        );
+    }
+
+    /// The archive name the download is saved under cannot change the
+    /// header's parameters.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_export_is_saved_under_its_escaped_archive_name(pool: sqlx::PgPool) {
+        let state = crate::test_support::build_test_state(pool.clone(), b"export-odd-name");
+        let (user, repo_id) = crate::test_support::insert_extractor(&state, "exporter").await;
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let (_borg_dir, _guard) =
+            crate::test_support::install_fake_borg("#!/bin/sh\nprintf 'tar contents'\n").await;
+
+        let response = export_archive(
+            State(state),
+            user,
+            crate::test_support::TEST_CLIENT_IP,
+            AxumPath((repo_id, "night\"ly".to_owned())),
+            Query(ExportQuery { path: None }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "application/octet-stream"
+        );
+        assert_eq!(
+            response.headers()[header::CONTENT_DISPOSITION],
+            "attachment; filename=\"night_ly.tar.lz4\"; filename*=UTF-8''night%22ly.tar.lz4"
         );
     }
 

@@ -9195,7 +9195,7 @@ async fn an_import_with_a_bogus_compression_or_encryption_writes_nothing(pool: s
             .as_array_mut()
             .unwrap()
             .push(bogus);
-        payload["hosts"] = json!([{
+        *payload.get_mut("hosts").unwrap() = json!([{
             "hostname": "imported-host",
             "display_name": null,
             "default_backup_paths": [],

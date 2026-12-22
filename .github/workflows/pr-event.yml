@@ -37,7 +37,7 @@ jobs:
             > pr-event/event.json
           cat pr-event/event.json
       - name: Upload event
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: pr-event
           path: pr-event/event.json

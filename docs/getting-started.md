@@ -34,7 +34,7 @@ Deploy this on the machine hosting the Assimilate server:
 ```yaml
 services:
   postgres:
-    image: postgres:latest
+    image: postgres:19
     environment:
       POSTGRES_DB: borg
       POSTGRES_USER: borg
@@ -116,6 +116,15 @@ docker compose up -d
 
 !!! warning "Upgrading from a compose file without `POSTGRES_PASSWORD`"
     Earlier compose files fell back to the password `borg_secret` when `POSTGRES_PASSWORD` was unset. The compose file now refuses to start without it. If your database was created with that fallback, set `POSTGRES_PASSWORD=borg_secret` in your `.env` to start it as before, then change the password with `ALTER USER borg PASSWORD '...'` inside the `postgres` container and update `.env` to match.
+
+!!! warning "Upgrading from a compose file with `postgres:latest`"
+    Earlier compose files used `postgres:latest`; they now name PostgreSQL 19. A new major version of PostgreSQL does not open the database of an older one: the `postgres` container stops with an error that lists the old data directory, and the data stays untouched. Before you update the compose file, run `docker compose exec postgres postgres --version`. If it reports 18, keep that version in a `docker-compose.override.yml` beside the compose file until you have moved the database to 19 with a dump and restore:
+
+    ```yaml
+    services:
+      postgres:
+        image: postgres:18
+    ```
 
 !!! warning "Protect `ASSIMILATE_SECRET_KEY`"
     This key derives the AES-256-GCM encryption key that protects all repository passphrases stored in the database. If you lose it, or replace it without [rotating it](configuration.md#rotating-the-secret-key), every encrypted passphrase becomes **permanently unrecoverable**. Store it in a secrets manager or a secure `.env` file that is never committed to version control.

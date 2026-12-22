@@ -5,7 +5,7 @@
 # Release binaries are built with a pinned stable compiler, not nightly, so a
 # shipped artifact never depends on an unstable toolchain. Keep this in sync
 # with the other stable pins - see docs/contributing/development.md.
-FROM rust:1.100-trixie AS rust-builder
+FROM rust:1.100-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS rust-builder
 ARG AGENT_VERSION
 ENV APP_VERSION_OVERRIDE=$AGENT_VERSION
 WORKDIR /app
@@ -17,7 +17,7 @@ COPY crates/ crates/
 RUN cargo build --release --locked -p agent
 
 # Stage 2: Runtime
-FROM debian:trixie-slim
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     libssl3 \

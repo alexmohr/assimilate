@@ -162,7 +162,7 @@ def _ensure_docker_postgres_running() -> bool:
                 "POSTGRES_PASSWORD=borg_secret",
                 "-p",
                 "5432:5432",
-                "postgres:latest",
+                "postgres:19",
             ],
             capture_output=True,
             timeout=60,

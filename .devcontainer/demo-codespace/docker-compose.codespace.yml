@@ -31,7 +31,7 @@ services:
   # forwards that port to the visitor's browser. The seed volume is mounted
   # read-only so wait-for-demo.sh can see when the seed has finished.
   workspace:
-    image: mcr.microsoft.com/devcontainers/base:trixie
+    image: mcr.microsoft.com/devcontainers/base:trixie@sha256:41ff7ce12ec45f2704f27a6e091831186ad922ec8112e6339425bfefdf5a70f9
     network_mode: service:demo
     volumes:
       - ../..:/workspaces/assimilate:cached

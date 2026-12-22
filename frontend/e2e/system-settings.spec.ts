@@ -141,7 +141,8 @@ test('admin can update borg timeout and save settings', async ({ page }) => {
           }),
         })
       }
-      return route.continue()
+      // The page loads the mocked settings, not whatever this server holds.
+      return route.fallback()
     },
   )
 

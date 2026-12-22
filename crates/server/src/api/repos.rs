@@ -28,6 +28,8 @@ use tracing::{error, info, warn};
 
 #[cfg(test)]
 mod address_tests;
+#[cfg(test)]
+mod admin_error_tests;
 mod archive_metadata;
 mod archive_stats;
 #[cfg(test)]
@@ -1412,7 +1414,7 @@ pub async fn break_lock(
         .ui_broadcast
         .send(shared::protocol::ServerToUi::RepoOpChanged { repo_id, op: None });
 
-    let borg_output = result?;
+    let borg_output = result.map_err(ApiError::shown_to_admin)?;
     audit_trail::record(
         &state.pool,
         Actor::new(&admin, ip),
@@ -1529,7 +1531,7 @@ pub async fn exec_borg(
         .with_registry(state.task_registry.clone())
         .run(&command.argv(), &env)
         .await
-        .map_err(|e| ApiError::Internal(format!("failed to execute borg: {e}")))?;
+        .map_err(ApiError::admin_action_failed("failed to execute borg"))?;
 
     let exit_code = output.status.code().unwrap_or(-1);
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();

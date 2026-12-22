@@ -581,7 +581,7 @@ See [Security](security.md) for hardening recommendations.
 | `404 Not Found` | Resource does not exist |
 | `409 Conflict` | Resource already exists or state conflict |
 | `429 Too Many Requests` | Login rate limit or account lockout triggered |
-| `500 Internal Server Error` | Unexpected server error; check server logs |
+| `500 Internal Server Error` | Unexpected server error, or an admin action that failed; check server logs |
 | `502 Bad Gateway` | The repository host, borg or an agent failed; the body names the cause |
 | `503 Service Unavailable` | A required service, such as the agent, is not available |
 
@@ -591,7 +591,7 @@ All error responses use the same envelope:
 {"error": "human-readable description of the problem"}
 ```
 
-A `500` or `502` also carries an `error_id`. The web UI shows it as `(ref: ...)` after the message. The server log holds the same id, so quote it when you report the problem. When a borg command failed for a known cause, its own output is logged right before that line:
+A `500` or `502` also carries an `error_id`. The web UI shows it as `(ref: ...)` after the message. The server log holds the same id, so quote it when you report the problem. An unexpected error answers only `internal error` with that id: its detail is in the server log and nowhere else. An action only an admin can take, such as a key export or a test notification, answers with the reason it failed. When a borg command failed for a known cause, its own output is logged right before that line:
 
 ```json
 {"error": "SSH connection failed: the repository host could not be reached", "error_id": "9f2c41d07be3a856"}

@@ -98,8 +98,8 @@ pub async fn export_key(
         .with_registry(state.task_registry.clone())
         .run(&["key", "export", "--stdout", borg_repo.as_str()], &env)
         .await
-        .map_err(|e| ApiError::Internal(format!("failed to execute borg: {e}")))?;
-    let stdout = ensure_borg_success(output)?;
+        .map_err(ApiError::admin_action_failed("failed to execute borg"))?;
+    let stdout = ensure_borg_success(output).map_err(ApiError::shown_to_admin)?;
 
     audit_trail::try_record(
         &state.pool,
@@ -109,8 +109,9 @@ pub async fn export_key(
     )
     .await?;
 
-    let key_text = String::from_utf8(stdout)
-        .map_err(|e| ApiError::Internal(format!("borg key output is not valid UTF-8: {e}")))?;
+    let key_text = String::from_utf8(stdout).map_err(ApiError::admin_action_failed(
+        "borg key output is not valid UTF-8",
+    ))?;
 
     Ok((
         [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
@@ -155,24 +156,24 @@ pub async fn import_key(
     let mut child = Borg::new()
         .with_registry(state.task_registry.clone())
         .spawn_with_stdin(&["key", "import", borg_repo.as_str(), "-"], &env)
-        .map_err(|e| ApiError::Internal(format!("failed to spawn borg: {e}")))?;
+        .map_err(ApiError::admin_action_failed("failed to spawn borg"))?;
 
     let mut stdin = child
         .take_stdin()
-        .ok_or_else(|| ApiError::Internal("failed to capture borg stdin".to_string()))?;
+        .ok_or_else(|| ApiError::AdminActionFailed("failed to capture borg stdin".to_string()))?;
 
     stdin
         .write_all(req.key_data.as_bytes())
         .await
-        .map_err(|e| ApiError::Internal(format!("failed to write key to borg stdin: {e}")))?;
+        .map_err(ApiError::admin_action_failed("failed to write key to borg"))?;
 
     drop(stdin);
 
     let output = child
         .wait_with_output()
         .await
-        .map_err(|e| ApiError::Internal(format!("failed to wait for borg: {e}")))?;
-    ensure_borg_success(output)?;
+        .map_err(ApiError::admin_action_failed("failed to wait for borg"))?;
+    ensure_borg_success(output).map_err(ApiError::shown_to_admin)?;
 
     audit_trail::try_record(
         &state.pool,
@@ -227,8 +228,8 @@ pub async fn change_passphrase(
         .with_registry(state.task_registry.clone())
         .run(&["key", "change-passphrase", borg_repo.as_str()], &env)
         .await
-        .map_err(|e| ApiError::Internal(format!("failed to execute borg: {e}")))?;
-    ensure_borg_success(output)?;
+        .map_err(ApiError::admin_action_failed("failed to execute borg"))?;
+    ensure_borg_success(output).map_err(ApiError::shown_to_admin)?;
 
     let encrypted = shared::crypto::encrypt_passphrase(&req.new_passphrase, &state.encryption_key)
         .map_err(|e| ApiError::Internal(format!("failed to encrypt passphrase: {e}")))?;
@@ -301,7 +302,9 @@ pub async fn set_passphrase(
 
     let (borg_repo, mut env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
     env.insert("BORG_PASSPHRASE".to_string(), req.passphrase.clone());
-    verify_repo_access(&state.pool, &borg_repo, &env, &state.task_registry).await?;
+    verify_repo_access(&state.pool, &borg_repo, &env, &state.task_registry)
+        .await
+        .map_err(ApiError::shown_to_admin)?;
     // borg can take as long as the query timeout, and a sync started meanwhile
     // (after a reset of the import state) would now own the importing flag.
     ensure_no_sync_running(&state, repo_id).await?;
@@ -755,5 +758,89 @@ exit 0
 
         assert!(!printed.contains("hunter2"));
         assert!(printed.contains("new_passphrase: \"[REDACTED]\""));
+    }
+
+    /// What an admin is told when each borg key command fails, in the order
+    /// export, import, change passphrase.
+    async fn key_command_failures(state: &AppState, repo_id: i64) -> [ApiError; 3] {
+        let user = insert_auth_user(&state.pool, "key-admin").await;
+        let admin = || RequireAdmin(user.clone());
+        let ip = crate::api::audit_trail::ClientIp::default();
+        let import = ImportKeyRequest {
+            key_data: "BORG_KEY".to_owned(),
+        };
+        let change = ChangePassphraseRequest {
+            new_passphrase: "new".to_owned(),
+        };
+        let path = || AxumPath(repo_id);
+        [
+            export_key(State(state.clone()), admin(), ip, path())
+                .await
+                .unwrap_err(),
+            import_key(State(state.clone()), admin(), ip, path(), Json(import))
+                .await
+                .unwrap_err(),
+            change_passphrase(State(state.clone()), admin(), ip, path(), Json(change))
+                .await
+                .unwrap_err(),
+        ]
+    }
+
+    fn assert_admin_sees(errors: &[ApiError], reason: &str) {
+        for error in errors {
+            assert!(
+                matches!(error, ApiError::AdminActionFailed(msg) if msg.contains(reason)),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires DATABASE_URL"]
+    async fn an_admin_sees_why_borg_failed_on_a_key(pool: PgPool) {
+        let state = build_test_state(pool, KEY_MATERIAL);
+        let repo_id = insert_imported_repo(&state).await;
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        // The import's key is read to the end, so writing it does not fail.
+        let (_borg_dir, _guard) = install_fake_borg(
+            "#!/bin/sh\nif [ \"$2\" = import ]; then cat >/dev/null; fi\necho 'no key found' \
+             >&2\nexit 2\n",
+        )
+        .await;
+
+        let errors = key_command_failures(&state, repo_id).await;
+
+        assert_admin_sees(&errors, "no key found");
+        assert_eq!(audit_events(&state.pool).await, Vec::<AuditEvent>::new());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires DATABASE_URL"]
+    async fn an_admin_sees_that_borg_cannot_be_started(pool: PgPool) {
+        let state = build_test_state(pool, KEY_MATERIAL);
+        let repo_id = insert_imported_repo(&state).await;
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let _guard = crate::borg::override_binary_for_tests("/nonexistent/borg".into());
+
+        let errors = key_command_failures(&state, repo_id).await;
+        let passphrase = set(&state, repo_id, "right").await.unwrap_err();
+
+        assert_admin_sees(&errors, "borg: ");
+        assert_admin_sees(&[passphrase], "failed to execute borg");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires DATABASE_URL"]
+    async fn an_admin_sees_that_an_exported_key_is_not_text(pool: PgPool) {
+        let state = build_test_state(pool, KEY_MATERIAL);
+        let repo_id = insert_imported_repo(&state).await;
+        let user = insert_auth_user(&state.pool, "key-admin").await;
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let (_borg_dir, _guard) = install_fake_borg("#!/bin/sh\nprintf '\\377'\n").await;
+
+        let ip = crate::api::audit_trail::ClientIp::default();
+        let result = export_key(State(state), RequireAdmin(user), ip, AxumPath(repo_id)).await;
+
+        assert_admin_sees(&[result.unwrap_err()], "not valid UTF-8");
     }
 }

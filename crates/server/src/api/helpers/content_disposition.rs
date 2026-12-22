@@ -174,7 +174,7 @@ mod tests {
     #[test]
     fn a_non_ascii_name_is_kept_whole_in_the_encoded_filename() {
         assert_eq!(
-            header("Grüße €.txt"),
+            header("Gr\u{fc}\u{df}e \u{20ac}.txt"),
             "attachment; filename=\"Gr__e _.txt\"; \
              filename*=UTF-8''Gr%C3%BC%C3%9Fe%20%E2%82%AC.txt"
         );
@@ -183,7 +183,7 @@ mod tests {
     #[test]
     fn a_name_with_nothing_printable_falls_back_to_download() {
         assert_eq!(
-            header("日本"),
+            header("\u{65e5}\u{672c}"),
             "attachment; filename=\"download\"; filename*=UTF-8''%E6%97%A5%E6%9C%AC"
         );
         assert_eq!(
@@ -212,12 +212,12 @@ mod tests {
 
     #[test]
     fn a_long_name_is_cut_at_a_character_boundary() {
-        // Each `é` is two bytes, so the cut cannot fall between the 255th and
+        // Each U+00E9 is two bytes in UTF-8, so the cut cannot fall between the 255th and
         // 256th byte.
-        let long = "é".repeat(200);
+        let long = "\u{e9}".repeat(200);
         let shortened = shorten(&long);
         assert_eq!(shortened.len(), MAX_FILENAME_BYTES.saturating_sub(1));
-        assert!(shortened.chars().all(|c| c == 'é'));
+        assert!(shortened.chars().all(|c| c == '\u{e9}'));
         assert!(HeaderValue::to_str(&attachment_disposition(&long)).is_ok());
     }
 

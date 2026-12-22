@@ -282,7 +282,9 @@ pub async fn create_repo(
     let client = account_client(&state.pool, &state.encryption_key, url).await?;
     let public_key = ssh::read_server_public_key()
         .await
-        .map_err(|e| ApiError::Internal(format!("failed to read the SSH public key: {e}")))?;
+        .map_err(ApiError::admin_action_failed(
+            "failed to read the SSH public key",
+        ))?;
     let created = create_repository(&client, &public_key, &req).await?;
     audit_trail::record(
         &state.pool,

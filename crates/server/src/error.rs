@@ -49,7 +49,8 @@ pub enum ApiError {
     /// Service temporarily unavailable (503).
     #[error("service unavailable: {0}")]
     ServiceUnavailable(String),
-    /// Unexpected internal error (500).
+    /// Unexpected internal error (500). The message goes to the server log; the
+    /// caller only gets the `error_id` to find it by.
     #[error("internal error: {0}")]
     Internal(String),
     /// An admin-only action failed (500) whose failure is what the admin
@@ -81,6 +82,23 @@ impl ApiError {
     /// the host key is why it failed, otherwise `other`'s error for it.
     pub fn from_ssh(error: crate::ssh::SshError, other: impl FnOnce(String) -> Self) -> Self {
         error.unless_refused(other).unwrap_or_else(Self::from)
+    }
+
+    /// Turns the error of an admin-only action into
+    /// [`Self::AdminActionFailed`]: `what` failed, and why.
+    pub fn admin_action_failed<E: std::fmt::Display>(what: &str) -> impl FnOnce(E) -> Self {
+        move |e| Self::AdminActionFailed(format!("{what}: {e}"))
+    }
+
+    /// This error for an admin-only action: the reason an [`Self::Internal`]
+    /// would hide is shown, as [`Self::AdminActionFailed`]. Any other error
+    /// is returned as it is.
+    #[must_use]
+    pub fn shown_to_admin(self) -> Self {
+        match self {
+            Self::Internal(reason) => Self::AdminActionFailed(reason),
+            other => other,
+        }
     }
 }
 
@@ -227,7 +245,7 @@ impl IntoResponse for ApiError {
                 tracing::error!(error_id = %id, "internal error: {msg}");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("internal error: {msg}"),
+                    "internal error".to_string(),
                     Some(id),
                 )
             }
@@ -409,10 +427,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn internal_errors_are_prefixed_and_carry_an_error_id() {
+    async fn internal_errors_hide_their_detail_and_carry_an_error_id() {
         let (status, body) = status_and_body(ApiError::Internal("boom".into())).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(error_text(&body), "internal error: boom");
+        assert_eq!(error_text(&body), "internal error");
         assert_error_id(&body);
     }
 
@@ -423,6 +441,17 @@ mod tests {
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(error_text(&body), "the webhook answered 404");
         assert_error_id(&body);
+    }
+
+    #[test]
+    fn an_admin_is_shown_the_reason_of_an_internal_error_only() {
+        let shown = ApiError::Internal("borg is not installed".into()).shown_to_admin();
+        assert!(
+            matches!(shown, ApiError::AdminActionFailed(ref msg) if msg == "borg is not installed"),
+            "{shown:?}"
+        );
+        let other = ApiError::BadGateway("unreachable".into()).shown_to_admin();
+        assert!(matches!(other, ApiError::BadGateway(_)), "{other:?}");
     }
 
     #[tokio::test]

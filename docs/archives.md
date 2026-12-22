@@ -198,7 +198,7 @@ To download a file from an archive:
 2. Click **Download** in the selection bar.
 3. The server streams the file directly from borg and your browser saves it with the original filename.
 
-If borg fails before it has sent much of the file (wrong passphrase, repository locked, archive or path not found, SSH connection refused), the download fails with borg's error instead of starting. If borg fails partway through, for example because the SSH connection drops, the server breaks off the transfer. The browser then reports the download as failed instead of saving a truncated or empty file that looks complete.
+If borg fails before it has sent much of the file (wrong passphrase, repository locked, archive or path not found, SSH connection refused), the download fails with the cause instead of starting. If borg fails partway through, for example because the SSH connection drops, the server breaks off the transfer. The browser then reports the download as failed instead of saving a truncated or empty file that looks complete.
 
 To download the whole archive as `tar.lz4`, choose **Download** in the archive's **...** menu. To restore files or directories, pick them and use **Restore...** in the selection bar; to restore the whole archive, use **Restore whole archive...** in the menu. Both ask [where to restore](#where-to-restore) first.
 
@@ -315,7 +315,7 @@ To download an entire archive or a subtree as a compressed tar archive:
 !!! note "Large exports"
     Exporting a full archive streams all data live from the borg repository and is not time-limited by the server. Exports of large archives (multi-GB) may take several minutes. For very large restores, run `borg export-tar` directly on the agent machine.
 
-If borg fails before the export produces much output (wrong passphrase, repository locked, archive or path not found), the download fails with borg's error instead of starting. If borg fails partway through, the server breaks off the transfer. The browser then reports the download as failed instead of saving a truncated file that looks complete.
+If borg fails before the export produces much output (wrong passphrase, repository locked, archive or path not found), the download fails with the cause instead of starting. If borg fails partway through, the server breaks off the transfer. The browser then reports the download as failed instead of saving a truncated file that looks complete.
 
 The exported file is named `<archive-name>.tar.lz4`. You can decompress it with:
 

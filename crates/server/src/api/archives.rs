@@ -35,9 +35,15 @@ use tokio_util::io::{ReaderStream, SyncIoBridge};
 use super::{
     audit_trail::{self, Actor, AuditTarget, ClientIp},
     auth::AuthUser,
-    permissions::check_repo_permission,
+    permissions::{administers_every_repo, check_repo_permission},
 };
-use crate::{AppState, borg::Borg, db, error::ApiError};
+use crate::{
+    AppState,
+    borg::Borg,
+    borg_failure::{self, BorgFailure},
+    db,
+    error::ApiError,
+};
 
 /// Number of seconds to wait for a lock before timing out.
 pub const LOCK_WAIT_SECS: &str = "60";
@@ -181,28 +187,19 @@ fn maintenance_rsh(rsh: &str, key_path: &std::path::Path) -> String {
     )
 }
 
-/// Classify a borg exit code and stderr into an [`ApiError`].
+/// Classify a borg exit code and stderr into an [`ApiError`]. A known cause
+/// becomes an error whose response never repeats `stderr`.
 #[must_use]
 pub fn classify_borg_error(exit_code: i32, stderr: &str) -> ApiError {
-    if exit_code == 1 && stderr.to_lowercase().contains("lock") {
-        return ApiError::Conflict("repository is locked by another operation".to_string());
-    }
-    if stderr.contains("Archive") && stderr.contains("does not exist") {
-        return ApiError::NotFound(format!("archive not found: {stderr}"));
-    }
-    // `borg extract` of a path the archive does not hold extracts nothing and
-    // exits with a warning instead of an error.
-    if stderr.contains("never matched") {
-        return ApiError::NotFound("path not found in archive".to_string());
-    }
-    if stderr.contains("Connection refused")
-        || stderr.contains("Connection timed out")
-        || stderr.contains("ssh: connect to host")
-        || stderr.contains("Could not resolve hostname")
-    {
-        return ApiError::BadGateway(format!("SSH connection failed: {stderr}"));
-    }
-    ApiError::Internal(format!("borg command failed (exit {exit_code}): {stderr}"))
+    let locked = || {
+        (exit_code == 1 && stderr.to_lowercase().contains("lock")).then_some(BorgFailure::Locked)
+    };
+    BorgFailure::from_stderr(stderr)
+        .or_else(locked)
+        .map_or_else(
+            || ApiError::Internal(format!("borg command failed (exit {exit_code}): {stderr}")),
+            |cause| cause.into_error(stderr),
+        )
 }
 
 /// Fails with a [`classify_borg_error`]-derived [`ApiError`] if `output`'s exit status
@@ -1653,7 +1650,9 @@ struct ArchiveIndexStatusRow {
         (status = 403, description = "Forbidden"),
     )
 )]
-/// Get the index status for an archive.
+/// Get the index status for an archive. Why indexing failed is told in full
+/// to a user who administers the repositories, and as a known cause without
+/// borg's output to anyone else.
 ///
 /// # Errors
 ///
@@ -1676,6 +1675,7 @@ pub async fn get_archive_index_status(
     .await
     .map_err(ApiError::Database)?;
 
+    let sees_detail = administers_every_repo(&state.pool, &auth).await?;
     let response = match row {
         None => ArchiveIndexStatusResponse {
             status: IndexStatus::Pending,
@@ -1688,7 +1688,9 @@ pub async fn get_archive_index_status(
                 .parse()
                 .map_err(|_| ApiError::Internal(format!("invalid index status: {}", r.status)))?,
             file_count: r.file_count,
-            error: r.error_message,
+            error: r
+                .error_message
+                .map(|error| borg_failure::for_reader(error, sees_detail)),
         },
     };
 

@@ -134,6 +134,12 @@ A resource the user cannot see is reported as not found, the same as one that do
 
 When a user sets a schedule's dependencies or its choice for each machine, a repository they hold `can_modify_schedules` on counts as one they can see, so an editor without `can_view` there can still save the schedule's own dependencies and machine choices. Everything they read stays limited to what `can_view` shows them.
 
+### What a User Sees of a Failure
+
+A failed borg command prints repository addresses, host paths and key files. Assimilate names the cause instead of repeating that output: the repository is locked, the stored passphrase does not open it, the archive or path does not exist, the repository host cannot be reached, its key cannot be verified, it refuses the server's key, or no repository is at the configured path.
+
+Assimilate stores a failed import, archive index, growth breakdown and repository sync. When such a failure has none of these causes, a user whose role holds **Delete Repo** reads it in full. Any other user who may view the repository reads that an administrator can see the details. The server log always holds the full text.
+
 ### Permission Resolution
 
 When evaluating whether a user can perform an action on a repository:

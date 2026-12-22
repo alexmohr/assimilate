@@ -1584,9 +1584,7 @@ pub(crate) async fn borg_list_raw_entries(
     let listed = listing
         .read_up_to(usize::MAX, |line| {
             serde_json::from_str::<serde_json::Value>(line)
-                .inspect_err(|e| {
-                    tracing::trace!(error = %e, "skipping unparseable borg output line");
-                })
+                .inspect_err(|e| tracing::trace!(error = %e, "skipping unparseable borg line"))
                 .ok()
                 .map(|v| content_entry_from_borg_json(&v))
         })
@@ -1648,9 +1646,8 @@ impl BorgListing<'_> {
             .spawn(&args, self.env)
             .map_err(|e| ApiError::Internal(format!("failed to spawn borg: {e}")))?;
 
-        let Some(stdout) = child.take_stdout() else {
-            return Err(ApiError::Internal("no stdout from borg".to_string()));
-        };
+        let no_stdout = || ApiError::Internal("no stdout from borg".to_string());
+        let stdout = child.take_stdout().ok_or_else(no_stdout)?;
 
         let mut lines = BufReader::new(stdout).lines();
         let mut entries: Vec<T> = Vec::new();
@@ -2131,6 +2128,23 @@ mod tests {
             "echo '{\"type\":\"-\",\"path\":\"etc/hosts\",\"size\":3}'\n",
             "echo\n",
             "echo '{\"type\":\"-\",\"path\":\"etc/fstab\",\"size\":5}'\n",
+        ))
+        .await
+        .unwrap();
+
+        let paths: Vec<&str> = entries.iter().map(|entry| entry.path.as_str()).collect();
+        assert_eq!(paths, ["etc/hosts", "etc/fstab"]);
+    }
+
+    /// A line that is not JSON is left out; the entries around it are still
+    /// listed.
+    #[tokio::test]
+    async fn an_unreadable_line_in_a_listing_is_skipped() {
+        let entries = list_with_fake_borg(concat!(
+            "#!/bin/sh\n",
+            "echo '{\"type\":\"-\",\"path\":\"etc/hosts\"}'\n",
+            "echo 'not json'\n",
+            "echo '{\"type\":\"-\",\"path\":\"etc/fstab\"}'\n",
         ))
         .await
         .unwrap();

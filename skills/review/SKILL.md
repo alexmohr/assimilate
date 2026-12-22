@@ -271,6 +271,14 @@ not invoke Claude either — the same "deny on any pipeline failure" bias
 applies to "we couldn't confirm it passed" as it does to "we confirmed it
 failed."
 
+It also exits immediately while `CI` itself has not finished on the commit.
+Waiting for it would hold a runner that CI's own jobs may be queued for, and
+the review is started again anyway: by CI's completion if the PR already has a
+review, and by the `needs review` label that follows a green CI. Only a review
+asked for with `/claude-review` waits for CI, because nothing would repeat it.
+The exit is limited to CI on purpose: a review started by CI's completion runs
+while the coverage check is still in flight, and nothing would restart it.
+
 Fix the findings and push: coverage-diff-check.yml and duplicate-code-check.yml
 each re-run automatically, clear their own label, and publish a fresh check
 run once clean. Rebase-behind-main and issue-linking-syntax checks also run
@@ -335,7 +343,9 @@ fresh check once it starts:
    this exact commit has already been reviewed — it stops (skip the wasted
    token spend), unless invoked via `/claude-review` (see below), which
    always forces a fresh run.
-3. It waits for every other check run on the commit to complete (see "How
+3. If CI has not finished on the commit, it stops; CI's completion starts it
+   again. A `/claude-review` waits instead.
+4. It waits for every other check run on the commit to complete (see "How
    Claude's gate uses them" above) and stops if any of them failed, or if
    they didn't all complete within the wait window.
 

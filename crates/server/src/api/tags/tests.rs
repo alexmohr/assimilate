@@ -55,13 +55,19 @@ async fn report_archive(state: &AppState, repo_id: i64, archive_name: &str) {
     )
     .await
     .unwrap();
-    sqlx::query(
-        "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, matched, \
-         archive_name) VALUES ($1, $2, NOW(), NOW(), 'success', true, $3)",
+    let started_at = shared::time::Timestamp::now();
+    sqlx::query!(
+        "INSERT INTO backup_reports (agent_id, repo_id, schedule_id, started_at, finished_at, \
+         status, original_size, compressed_size, deduplicated_size, repo_unique_csize, \
+         files_processed, duration_secs, error_message, warnings, borg_version, matched, \
+         archive_name, borg_command) VALUES ($1, $2, NULL, $3, $4, 'success', 10, 5, 5, 5, 1, \
+         300, NULL, '{}'::text[], NULL, true, $5, NULL)",
+        agent.id,
+        repo_id,
+        started_at,
+        started_at,
+        archive_name,
     )
-    .bind(agent.id)
-    .bind(repo_id)
-    .bind(archive_name)
     .execute(&state.pool)
     .await
     .unwrap();
@@ -226,14 +232,29 @@ async fn adding_and_removing_an_archive_tag_are_audited(pool: PgPool) {
 /// A user whose only role grants **Manage Tags**, and no repository.
 async fn insert_tag_manager(state: &AppState, username: &str) -> AuthUser {
     let auth = insert_auth_user(&state.pool, username).await;
-    let role_id: i64 = sqlx::query_scalar(
-        "INSERT INTO roles (name, can_manage_tags) VALUES ($1, true) RETURNING id",
+    let role = db::insert_role(
+        &state.pool,
+        &db::InsertRoleParams {
+            can_manage_tags: true,
+            name: username,
+            can_view_all_agents: false,
+            can_view_all_repos: false,
+            can_upgrade_agent: false,
+            can_manage_tunnels: false,
+            can_create_agent: false,
+            can_create_repo: false,
+            can_create_schedule: false,
+            can_delete_agent: false,
+            can_delete_repo: false,
+            can_delete_schedule: false,
+            can_delete_own_agent: false,
+            can_delete_own_repo: false,
+            can_delete_own_schedule: false,
+        },
     )
-    .bind(username)
-    .fetch_one(&state.pool)
     .await
     .unwrap();
-    db::set_user_roles(&state.pool, auth.user_id, &[role_id])
+    db::set_user_roles(&state.pool, auth.user_id, &[role.id])
         .await
         .unwrap();
     auth
@@ -290,14 +311,12 @@ async fn remove_as(
     .await
 }
 
-/// How many `archives` rows `repo_id` has under `archive_name`.
-async fn archive_rows(state: &AppState, repo_id: i64, archive_name: &str) -> i64 {
-    sqlx::query_scalar("SELECT COUNT(*) FROM archives WHERE repo_id = $1 AND name = $2")
-        .bind(repo_id)
-        .bind(archive_name)
-        .fetch_one(&state.pool)
+/// Whether `repo_id` has an `archives` row for `archive_name`.
+async fn has_archive_row(state: &AppState, repo_id: i64, archive_name: &str) -> bool {
+    crate::archive_index::archive_id(&state.pool, repo_id, archive_name)
         .await
         .unwrap()
+        .is_some()
 }
 
 /// **Manage Tags** alone opens no repository: listing, adding and removing
@@ -316,7 +335,7 @@ async fn a_tag_manager_without_repository_access_is_refused(pool: PgPool) {
         .await
         .unwrap();
 
-    let long_name = "n".repeat(MaxLen::Name.chars() + 1);
+    let long_name = "n".repeat(MaxLen::Name.chars().saturating_add(1));
     for archive in ["nightly", long_name.as_str()] {
         assert!(matches!(
             list_as(&state, &tagger, hidden, archive).await,
@@ -349,13 +368,13 @@ async fn a_tag_manager_who_may_read_the_repository_manages_its_tags(pool: PgPool
     let repo_id = insert_test_repo(&state, "tags-readable-repo").await;
     grant_repo_view(&state.pool, tagger.user_id, repo_id).await;
     report_archive(&state, repo_id, "nightly").await;
-    assert_eq!(archive_rows(&state, repo_id, "nightly").await, 0);
+    assert!(!has_archive_row(&state, repo_id, "nightly").await);
 
     let created = add_as(&state, &tagger, repo_id, "nightly", "baseline")
         .await
         .unwrap();
     assert_eq!(created.archive_name, "nightly");
-    assert_eq!(archive_rows(&state, repo_id, "nightly").await, 1);
+    assert!(has_archive_row(&state, repo_id, "nightly").await);
     add_as(&state, &tagger, repo_id, "nightly", "pre-upgrade")
         .await
         .unwrap();
@@ -393,10 +412,10 @@ async fn only_a_known_archive_can_be_tagged(pool: PgPool) {
             add_as(&state, &admin, repo_id, archive, "baseline").await,
             Err(ApiError::NotFound(_))
         ));
-        assert_eq!(archive_rows(&state, repo_id, archive).await, 0);
+        assert!(!has_archive_row(&state, repo_id, archive).await);
     }
 
-    let long_name = "n".repeat(MaxLen::Name.chars() + 1);
+    let long_name = "n".repeat(MaxLen::Name.chars().saturating_add(1));
     assert!(matches!(
         add_as(&state, &admin, repo_id, &long_name, "baseline").await,
         Err(ApiError::BadRequest(_))
@@ -414,7 +433,9 @@ async fn only_a_known_archive_can_be_tagged(pool: PgPool) {
 async fn archive_tags_in_a_missing_repository_are_not_found(pool: PgPool) {
     let state = build_test_state(pool, b"archive-tags-missing-repo");
     let admin = insert_admin(&state).await;
-    let missing = insert_test_repo(&state, "tags-neighbour-repo").await + 1000;
+    let missing = insert_test_repo(&state, "tags-neighbour-repo")
+        .await
+        .saturating_add(1000);
 
     assert!(matches!(
         list_as(&state, &admin, missing, "nightly").await,

@@ -12,7 +12,7 @@ The settings belong to the **host**, because the staging directory is shared by 
 ## Prerequisites
 
 - An [agent](agents.md) on the Linux virtualization host, running as a user that may talk to `qemu:///system` (normally `root`).
-- `libvirt` with the backup API (`virsh backup-begin`, libvirt 7.6 or newer) and `qemu-img` on that host.
+- `libvirt` with the backup API (`virsh backup-begin`, libvirt 7.6 or newer) and `qemu-img` on that host. `qemu-img` copies every disk that is not captured incrementally; without it such a domain is refused before anything is changed. It is in the package `qemu-utils` on Debian and Ubuntu and `qemu-img` on Fedora and RHEL; set [`QEMU_IMG_BINARY`](configuration.md) if it is not on the agent's `PATH`.
 - qcow2 disk images for the domains that should get incremental snapshots. Domains on raw disks still work, but each run copies the whole disk.
 - A staging directory the QEMU process may write to. `virsh backup-begin` writes the image from inside QEMU, not from the agent.
 
@@ -88,11 +88,25 @@ flowchart TD
     A[Domain] --> B{Running?}
     B -- No --> C[Copy each disk<br/>skip unchanged disks]
     B -- Yes --> D{backup-begin and<br/>all disks qcow2?}
-    D -- No --> E[External snapshot,<br/>copy, blockcommit]
+    D -- No --> E[Temporary external snapshot,<br/>copy, blockcommit]
     D -- Yes --> F{Newest checkpoint is the one<br/>the chain was recorded at,<br/>and below the full interval?}
     F -- No --> G[Full image<br/>plus a new checkpoint]
     F -- Yes --> H[Increment<br/>plus a new checkpoint]
 ```
+
+A copied disk always becomes one image that can be restored on its own. A disk without a backing file is copied byte for byte. A disk with one - a linked clone, or a domain with an external snapshot - is flattened: the copy holds the contents of the whole backing chain, in the disk's own format, so it can take more space than the disk's top file. The limit and the free-space check count the whole chain.
+
+### The temporary snapshot
+
+A running domain that falls back to a copy is moved onto a temporary overlay per disk, so its images stop changing while they are copied, and is merged back with `virsh blockcommit` afterwards.
+
+- The overlay of `/images/build01.raw` is `/images/build01.raw.assimilate-tmp-<time>`. The overlay of a block device goes into the domain's staging directory instead.
+- Read-only disks are copied without a snapshot. CD-ROMs, floppies and passed-through LUNs are neither snapshotted nor copied.
+- The merge goes one step, into the image the overlay was created on. A linked clone never changes its template.
+- The merge happens however the run ends: completed, failed, cancelled, timed out or because the agent stops. After a cancellation or a timeout it continues in the background, and the next run of that domain waits for it.
+- An overlay file is only deleted once libvirt reports that the domain neither runs on it nor would start from it.
+
+An agent that is killed cannot merge anything, and agents before this behaviour could leave a domain on its overlay after a cancelled or timed-out copy. The next run finds such a domain by the overlay's name, merges it back and then stages it as usual. When that fails, the domain is refused and its row names the overlay and the reason. A domain that is shut off in that state is copied whole, and merged back by the first run that finds it running.
 
 Every mode also writes `domain.xml` (the persistent domain definition) and, for UEFI domains, `nvram.fd`. `chain.txt` records which files belong to the current chain, in the order they must be merged to restore the domain. For a domain staged through checkpoints, `checkpoint.txt` names the libvirt checkpoint the chain's newest image was taken at; it is written only once that image is complete and recorded in `chain.txt`.
 
@@ -207,7 +221,8 @@ Cancelling a backup does not release the directory immediately. The agent asks t
 
 - Checkpoints live in libvirt, the chain lives in the staging directory. Deleting the staging directory by hand leaves stale checkpoints behind; the next run notices the missing `chain.txt`, drops those checkpoints and writes a new full image.
 - Domains that fall back to copies are captured crash consistent unless the QEMU guest agent is installed, in which case the file systems are frozen for the snapshot.
-- A domain killed by the snapshot timeout during a fallback copy keeps running on the snapshot overlay. Commit it manually with `virsh blockcommit <domain> <target> --active --pivot --wait`.
+- A domain that still runs on a [temporary snapshot](#the-temporary-snapshot) and cannot be moved back by the agent can be merged by hand with `virsh blockcommit <domain> <target> --active --pivot --wait --shallow`. Leave the `*.assimilate-tmp-*` file alone until that succeeded: it holds everything the guest wrote since the snapshot. Without `--shallow`, a linked clone would be merged into its template.
+- Older agents left the merged overlay files behind, one per disk and run, named `<image>.assimilate-tmp-<time>` without the image's extension. The agent does not delete files it did not just merge. To reclaim the space, check with `virsh domblklist <domain>`, `virsh domblklist <domain> --inactive` and `qemu-img info -U --backing-chain <image>` that no domain uses a file before deleting it.
 - A checkpoint whose bitmap is gone from the qcow2 image - typically after a host reboot or a domain that was not shut down cleanly - makes libvirt refuse the increment with `checkpoint inconsistent: missing or broken bitmap`. The run then drops the domain's checkpoints and writes a new full image instead, so the chain starts over rather than failing on every later run. The agent log records which checkpoint was abandoned. This needs room for the full image: when it would exceed the domain's limit, the run fails with the limit error and keeps the chain and its checkpoints, so raise the limit to let the domain recover. Any other failure to start an increment fails only that run and keeps the chain.
 - A domain whose run was refused for lack of space, or whose job was aborted to keep the disk from filling, is tried again on the next run. Free space on the staging filesystem, or move the staging directory to a larger one.
 - An increment holds only what changed since the checkpoint it is taken from, so the agent only takes one from the checkpoint recorded in `checkpoint.txt`. A run that stops after starting its job - a cancelled backup, the snapshot timeout, a failed job, an agent restart - would otherwise leave a newer checkpoint whose image never joined the chain, and an increment from it would leave a gap that a restore merges without any error.

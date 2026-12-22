@@ -313,7 +313,7 @@ async fn the_upgrade_caps_existing_remember_me_sessions(pool: PgPool) {
     .unwrap();
 
     sqlx::raw_sql(include_str!(
-        "../../../migrations/20261222100000_session_rotation.sql"
+        "../../../migrations/20261222150000_session_rotation.sql"
     ))
     .execute(&pool)
     .await

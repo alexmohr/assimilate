@@ -5749,12 +5749,17 @@ esac
     }
 
     /// Runs a due schedule with two required targets whose first one reports
-    /// that its backup failed. Returns what the second target's agent was sent
-    /// once the whole run is over.
-    async fn sent_after_the_first_target_reports_failure(
+    /// that its backup failed. Returns the fixture, the repository, and the
+    /// second target's agent with what it is sent.
+    async fn run_whose_first_target_reports_failure(
         pool: &sqlx::PgPool,
         on_failure: shared::types::OnFailure,
-    ) -> Vec<shared::protocol::ServerToAgent> {
+    ) -> (
+        TickFixture,
+        i64,
+        i64,
+        mpsc::Receiver<shared::protocol::ServerToAgent>,
+    ) {
         let fixture = TickFixture::new(pool);
         let first_id = db::insert_agent(pool, "reported-first", None, "hash", None, None)
             .await
@@ -5781,37 +5786,20 @@ esac
         .await;
         make_due(pool, schedule_id).await;
         let mut first_rx = register_fake_agent(&fixture.registry, first_id).await;
-        let mut second_rx = register_fake_agent(&fixture.registry, second_id).await;
+        let second_rx = register_fake_agent(&fixture.registry, second_id).await;
 
         fixture.run(pool).await;
         assert!(matches!(
             trigger_after_config(&mut first_rx).await,
             shared::protocol::ServerToAgent::RunBackupNow { .. }
         ));
-        let report = |agent_id, success| completion_bus::OperationOutcome {
-            agent_id,
+        fixture.bus.publish(completion_bus::OperationOutcome {
+            agent_id: first_id,
             repo_id: repo.id,
             kind: shared::types::ScheduleType::Backup,
-            success,
-        };
-        fixture.bus.publish(report(first_id, false));
-
-        let mut sent = Vec::new();
-        if on_failure == shared::types::OnFailure::Continue {
-            sent.push(trigger_after_config(&mut second_rx).await);
-            fixture.bus.publish(report(second_id, true));
-        }
-        assert!(
-            fixture
-                .background_task_tracker
-                .wait_until_idle(std::time::Duration::from_secs(5))
-                .await,
-            "the run must finish"
-        );
-        while let Ok(message) = second_rx.try_recv() {
-            sent.push(message);
-        }
-        sent
+            success: false,
+        });
+        (fixture, repo.id, second_id, second_rx)
     }
 
     /// With `on_failure = stop`, a required target that reports a failed backup
@@ -5819,16 +5807,19 @@ esac
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn a_reported_failure_stops_the_remaining_targets(pool: sqlx::PgPool) {
-        let sent =
-            sent_after_the_first_target_reports_failure(&pool, shared::types::OnFailure::Stop)
-                .await;
+        let (fixture, _, _, mut second_rx) =
+            run_whose_first_target_reports_failure(&pool, shared::types::OnFailure::Stop).await;
 
         assert!(
-            !sent.iter().any(|message| matches!(
-                message,
-                shared::protocol::ServerToAgent::RunBackupNow { .. }
-            )),
-            "the second target must not be started, got: {sent:?}"
+            fixture
+                .background_task_tracker
+                .wait_until_idle(std::time::Duration::from_secs(5))
+                .await,
+            "the run must end without waiting for the second target"
+        );
+        assert!(
+            second_rx.try_recv().is_err(),
+            "the second target must not be sent anything"
         );
     }
 
@@ -5837,16 +5828,25 @@ esac
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn a_reported_failure_leaves_the_rest_of_a_continuing_run_alone(pool: sqlx::PgPool) {
-        let sent =
-            sent_after_the_first_target_reports_failure(&pool, shared::types::OnFailure::Continue)
-                .await;
+        let (fixture, repo_id, second_id, mut second_rx) =
+            run_whose_first_target_reports_failure(&pool, shared::types::OnFailure::Continue).await;
 
+        assert!(matches!(
+            trigger_after_config(&mut second_rx).await,
+            shared::protocol::ServerToAgent::RunBackupNow { .. }
+        ));
+        fixture.bus.publish(completion_bus::OperationOutcome {
+            agent_id: second_id,
+            repo_id,
+            kind: shared::types::ScheduleType::Backup,
+            success: true,
+        });
         assert!(
-            matches!(
-                sent.first(),
-                Some(shared::protocol::ServerToAgent::RunBackupNow { .. })
-            ),
-            "the second target must still be started, got: {sent:?}"
+            fixture
+                .background_task_tracker
+                .wait_until_idle(std::time::Duration::from_secs(5))
+                .await,
+            "the run must finish once the second target has"
         );
     }
 

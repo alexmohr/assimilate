@@ -196,20 +196,20 @@ test.describe('Session idle timeout', () => {
     await page.goto('/system')
     await page.waitForLoadState('networkidle')
 
-    // The Timeouts table in the System page's Settings section card.
+    // Time out after in the System page's Settings section card.
     const settings = await openSettingsSection(page, 'Settings')
-    const input = settings.getByLabel('Idle session')
+    const input = settings.getByLabel('Idle session', { exact: true })
     await expect(input).toBeVisible({ timeout: 10_000 })
-    await expect(input).toHaveValue('480')
+    await expect(input).toHaveValue('8')
 
-    await input.fill('60')
+    await input.fill('1')
     await settings.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(page.locator('text=Settings saved').first()).toBeVisible({
       timeout: 10_000,
     })
 
     // Reset to the default so later tests keep the standard 8-hour window.
-    await input.fill('480')
+    await input.fill('8')
     await settings.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(page.locator('text=Settings saved').first()).toBeVisible({
       timeout: 10_000,

@@ -3492,6 +3492,84 @@ async fn test_repo_update() {
     assert_eq!(body.get("compression").unwrap(), "zstd,3");
 }
 
+/// Saves a repository inserted by [`insert_test_repo`] with `changes` on top of
+/// its address, and returns the sync schedule the response reports, checked
+/// against the one the repository reads back with.
+#[cfg(test)]
+async fn save_sync_schedule(app: &mut Router, repo_id: i64, changes: Value) -> Value {
+    let uri = format!("/api/repos/{repo_id}");
+    let address = json!({ "repo_path": "/backups/test", "ssh_host": "storage.local" });
+    let resp = oneshot(
+        app,
+        json_request("PUT", &uri, Some(merged(address, changes))),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let saved = body_json(resp).await;
+    let read_back = body_json(oneshot(app, get_request(&uri)).await).await;
+    let sync_schedule = saved.get("sync_schedule").unwrap();
+    assert_eq!(read_back.get("sync_schedule"), Some(sync_schedule));
+    sync_schedule.clone()
+}
+
+/// A string sets the sync schedule, leaving the field out keeps it, and `null`
+/// clears it.
+#[sqlx::test(migrations = "./migrations")]
+async fn test_repo_update_sets_keeps_and_clears_sync_schedule(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+    let repo_id = insert_test_repo(&pool, "sync-schedule-repo").await;
+
+    let set = json!({ "sync_schedule": "0 5 * * *" });
+    assert_eq!(
+        save_sync_schedule(&mut app, repo_id, set).await,
+        "0 5 * * *"
+    );
+    assert_eq!(
+        save_sync_schedule(&mut app, repo_id, json!({ "name": "renamed" })).await,
+        "0 5 * * *",
+        "leaving the field out must keep the schedule"
+    );
+    assert_eq!(
+        save_sync_schedule(&mut app, repo_id, json!({ "sync_schedule": null })).await,
+        Value::Null,
+        "null must switch the schedule off"
+    );
+    assert_eq!(
+        save_sync_schedule(&mut app, repo_id, json!({ "name": "again" })).await,
+        Value::Null,
+        "a later save without the field must leave it off"
+    );
+}
+
+/// A repository whose sync is overdue is left alone by the running scheduler
+/// once its sync schedule is switched off.
+#[sqlx::test(migrations = "./migrations")]
+async fn test_scheduler_skips_repo_after_sync_is_switched_off(pool: sqlx::PgPool) {
+    create_test_user_and_session(&pool).await;
+    let (mut app, state) = build_test_app_with_state(pool.clone());
+    let repo_id = insert_test_repo(&pool, "sync-off-repo").await;
+    // Never synced, so an every-minute schedule is due at once.
+    let due = json!({ "sync_schedule": "* * * * *" });
+    save_sync_schedule(&mut app, repo_id, due).await;
+    save_sync_schedule(&mut app, repo_id, json!({ "sync_schedule": null })).await;
+
+    server::scheduler::run_repo_sync(
+        &pool,
+        &state.encryption_key,
+        &state.ui_broadcast,
+        &state.repo_op_tracker,
+        &state.repo_lock,
+        &state.background_task_tracker,
+        &state.task_registry,
+    )
+    .await;
+
+    assert!(
+        !state.repo_op_tracker.any_active().await,
+        "a repository with sync switched off must not be synced"
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn test_repo_accept_ssh_host_key() {

@@ -1021,7 +1021,7 @@ jobs:
     # can't skip it too.
     if: ${{ !cancelled() && needs.build-agent.result == 'success' }}
     env:
-      ASSIMILATE_SECRET_KEY: ci_test_key_not_real
+      ASSIMILATE_SECRET_KEY: ci_test_key_not_real_padded_to_32_bytes
       POSTGRES_PASSWORD: ci_test_password_not_real
     steps:
       - uses: actions/checkout@v7
@@ -1089,7 +1089,7 @@ jobs:
         run: |
           mv "$RUNNER_TEMP/agents/agent" "$RUNNER_TEMP/agents/agent-x86_64"
           chmod +x "$RUNNER_TEMP/agents/agent-x86_64"
-          ASSIMILATE_SECRET_KEY=ci_test_key_not_real \
+          ASSIMILATE_SECRET_KEY=ci_test_key_not_real_padded_to_32_bytes \
           ASSIMILATE_BIND_ADDR=0.0.0.0:8080 \
           AGENT_BINARY_DIR="$RUNNER_TEMP/agents" \
             nohup target/debug/server > "$RUNNER_TEMP/server.log" 2>&1 &

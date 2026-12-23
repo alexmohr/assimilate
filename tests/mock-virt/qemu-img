@@ -7,6 +7,34 @@ if [[ -n "${MOCK_VIRT_STATE:-}" ]]; then
   printf 'qemu-img %s\n' "$*" >>"$MOCK_VIRT_STATE/calls.log"
 fi
 
+# The image directly below $1, if any; see "backing" in the README.
+backing_of() {
+  [[ -f "${MOCK_VIRT_STATE:-}/backing" ]] || return 0
+  awk -F '\t' -v top="$1" '$1 == top { print $2; exit }' "$MOCK_VIRT_STATE/backing"
+}
+
+if [[ "${1:-}" == "info" && "$*" == *--output=json* && "${MOCK_VIRT_FAIL_MERGE:-}" == "info" ]]; then
+  printf "qemu-img: Could not open '%s'\n" "${*: -1}" >&2
+  exit 1
+fi
+
+if [[ "${1:-}" == "info" && "$*" == *--output=json* ]]; then
+  image="${*: -1}"
+  printf '['
+  while [[ -n "$image" ]]; do
+    backing="$(backing_of "$image")"
+    printf '{"filename": "%s"' "$image"
+    if [[ -n "$backing" ]]; then
+      printf ', "backing-filename": "%s"}, ' "$backing"
+    else
+      printf '}'
+    fi
+    image="$backing"
+  done
+  printf ']\n'
+  exit 0
+fi
+
 if [[ "${1:-}" == "info" ]]; then
   image="${*: -1}"
   case "$image" in
@@ -22,6 +50,28 @@ fi
 if [[ "${MOCK_VIRT_FAIL_MERGE:-}" == "${1:-}" ]]; then
   printf 'qemu-img: %s failed\n' "${1:-}" >&2
   exit 1
+fi
+
+if [[ "${1:-}" == "convert" ]]; then
+  # Called as: convert -U -f <format> -O <format> <source> <target>
+  source="${*: -2:1}"
+  target="${*: -1}"
+  # Stands in for a copy that takes longer than the run does.
+  if [[ -n "${MOCK_VIRT_HANG_COPY:-}" ]]; then
+    printf 'partial' >"$target"
+    sleep "$MOCK_VIRT_HANG_COPY"
+  fi
+  # Raw is a copy of the bytes. Any other format reads the whole chain, which
+  # the double shows by writing every layer one after another.
+  if [[ "${4:-}" == "raw" ]]; then
+    cp "$source" "$target"
+  else
+    : >"$target"
+    while [[ -n "$source" ]]; do
+      cat "$source" >>"$target"
+      source="$(backing_of "$source")"
+    done
+  fi
 fi
 
 exit 0

@@ -209,7 +209,7 @@ Machines follow the same rule. A user who is not an admin reads a machine's **Po
 
 ## Session Idle Timeout
 
-An idle timeout can be configured as **Idle session** under **Timeouts** in **System → Settings**. Sessions that have no API activity for longer than the configured duration are automatically revoked on the next request.
+An idle timeout can be configured as **Idle session** under **Time out after** in **System → Settings**. Sessions that have no API activity for longer than the configured duration are automatically revoked on the next request.
 
 - **Default:** 480 minutes (8 hours).
 - When idle timeout is exceeded, the session is deleted from the database and the user receives a `401 Unauthorized` response with the message "session expired due to inactivity".
@@ -285,6 +285,8 @@ The same scheme protects the other secrets Assimilate stores: TOTP secrets, the 
 
 !!! warning "Security"
     If you lose `ASSIMILATE_SECRET_KEY`, or replace it without rotating it, all stored passphrases, TOTP secrets, SMTP passwords and webhook header values become unrecoverable. Back up this value. To replace it, follow [Rotating the secret key](configuration.md#rotating-the-secret-key), which re-encrypts every stored secret under the new one.
+
+The secret must be at least 32 bytes long. The server refuses to start with an empty or shorter one, because a guessable secret would let anyone who gets hold of the database decrypt all of this. A server that already runs with a shorter secret can [rotate it](configuration.md#upgrading-with-a-short-secret-key).
 
 Generate a strong key before first run:
 
@@ -396,6 +398,7 @@ A delivery to a blocked address fails with an error saying the URL resolves to a
 - Repository passphrases are never logged or transmitted in plaintext. They are decrypted in memory only when passed to the borg subprocess.
 - API tokens and agent tokens are stored as hashes. The plaintext is never written to the database or logs.
 - Debug and trace output uses `[REDACTED]` placeholders wherever sensitive values would otherwise appear, including the contents of a file read live from a host.
+- The URL of a webhook notification channel and the endpoint of a Web Push subscription let whoever knows them send to it. Server logs and the [delivery history](notifications.md#delivery-history) name only their host. Earlier versions wrote the full URL when a request failed. Upgrading removes it from the stored delivery history, but not from log files already written. If other people can read those, replace the webhook's URL at the service that issued it. Only administrators can read a channel's URL through the API.
 - A browser's Web Push subscription belongs to the user who registered it. Registering an endpoint another user already holds leaves that subscription and its keys untouched, so knowing someone's push endpoint URL is not enough to break or redirect their notifications. The request answers `204` either way, so it doesn't reveal whether the endpoint was someone else's. Removing a subscription only ever removes the caller's own.
 
 ## First-Run Security Checklist
@@ -404,7 +407,7 @@ When you start Assimilate for the first time:
 
 1. **Default credentials** — the server creates an `admin` account with password `admin`. Set `ASSIMILATE_INITIAL_ADMIN_PASSWORD` before the first start to create it with a password of your own instead.
 2. **Forced password change** — unless you set that variable, the UI requires you to set a new password before you can use the application.
-3. **Set `ASSIMILATE_SECRET_KEY`** — generate a strong random value and keep it stable. Without it, passphrase encryption cannot function.
+3. **Set `ASSIMILATE_SECRET_KEY`** — generate a strong random value and keep it stable. The server does not start without one of at least 32 bytes.
 4. **Enable TOTP/2FA** — enroll two-factor authentication on the **Profile** page for all administrative accounts.
 5. **Configure idle timeout** — set a session idle timeout under **System Settings** to automatically revoke inactive sessions.
 6. **Review user accounts** — create per-user accounts with the least privilege needed. Avoid sharing the admin account.

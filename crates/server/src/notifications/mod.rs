@@ -36,9 +36,9 @@ pub enum NotificationError {
     /// SMTP transport error.
     #[error("smtp error: {0}")]
     Smtp(#[from] lettre::transport::smtp::Error),
-    /// HTTP request error.
+    /// HTTP request error, naming at most the host the request went to.
     #[error("http error: {0}")]
-    Http(#[from] reqwest::Error),
+    Http(#[from] net::HttpError),
     /// The push service refused a web push.
     #[error("web push error: {0}")]
     WebPush(#[from] web_push::PushRejected),
@@ -55,6 +55,12 @@ pub enum NotificationError {
     /// decrypted or encrypted.
     #[error("channel secret error: {0}")]
     Crypto(#[from] shared::crypto::CryptoError),
+}
+
+impl From<reqwest::Error> for NotificationError {
+    fn from(error: reqwest::Error) -> Self {
+        Self::Http(error.into())
+    }
 }
 
 /// Service for dispatching notification events to configured channels.
@@ -356,37 +362,55 @@ pub async fn dispatch(
                 Err(e) => Err(e),
             };
 
-            let (status, error_message) = match &result {
-                Ok(()) => (DeliveryStatus::Sent, None),
-                Err(e) => {
-                    tracing::error!(channel_id, error = %e, "notification delivery failed");
-                    (DeliveryStatus::Failed, Some(e.to_string()))
-                }
-            };
-
-            if let Err(e) = sqlx::query!(
-                r#"
-                INSERT INTO notification_deliveries
-                    (channel_id, event_type, payload, status,
-                     error_message, attempted_at)
-                VALUES ($1, $2, $3, $4, $5, NOW())
-                "#,
+            record_delivery(
+                &service.pool,
                 channel_id,
                 &event_type_str,
                 &payload,
-                status.to_string(),
-                error_message,
+                &result,
             )
-            .execute(&service.pool)
-            .await
-            {
-                tracing::error!(channel_id, error = %e, "failed to record delivery attempt");
-            }
+            .await;
         });
         task_registry.register(handle);
     }
 
     Ok(())
+}
+
+/// Logs why a delivery failed and records the attempt in the delivery history.
+async fn record_delivery(
+    pool: &PgPool,
+    channel_id: i64,
+    event_type: &str,
+    payload: &serde_json::Value,
+    result: &Result<(), NotificationError>,
+) {
+    let (status, error_message) = match result {
+        Ok(()) => (DeliveryStatus::Sent, None),
+        Err(e) => {
+            tracing::error!(channel_id, error = %e, "notification delivery failed");
+            (DeliveryStatus::Failed, Some(e.to_string()))
+        }
+    };
+
+    if let Err(e) = sqlx::query!(
+        r#"
+                INSERT INTO notification_deliveries
+                    (channel_id, event_type, payload, status,
+                     error_message, attempted_at)
+                VALUES ($1, $2, $3, $4, $5, NOW())
+                "#,
+        channel_id,
+        event_type,
+        payload,
+        status.to_string(),
+        error_message,
+    )
+    .execute(pool)
+    .await
+    {
+        tracing::error!(channel_id, error = %e, "failed to record delivery attempt");
+    }
 }
 
 /// Parses a `notification_channels` row's `channel_type` and `config` columns into the
@@ -554,7 +578,7 @@ where
     Err(outcomes
         .into_iter()
         .filter_map(Result::err)
-        .last()
+        .next_back()
         .unwrap_or_else(|| {
             NotificationError::Config(
                 "all push subscriptions were stale and have been removed".to_owned(),
@@ -574,8 +598,14 @@ async fn validate_and_push(
     >,
     timeouts: net::HttpTimeouts,
 ) -> Result<PushOutcome, NotificationError> {
+    // The endpoint itself is never logged: whoever knows it can push to it.
+    let push_service = net::loggable_host(&sub.endpoint);
     let (url, addrs) = validated.await.inspect_err(|e| {
-        tracing::warn!(endpoint = %sub.endpoint, error = %e, "skipping push subscription with non-routable endpoint");
+        tracing::warn!(
+            push_service,
+            error = %e,
+            "skipping push subscription with non-routable endpoint"
+        );
     })?;
     let destination = net::Destination {
         url: &url,
@@ -585,7 +615,7 @@ async fn validate_and_push(
     push_to_subscription(pool, vapid_private_key, sub, payload, destination)
         .await
         .inspect_err(|e| {
-            tracing::error!(endpoint = %sub.endpoint, error = %e, "web push delivery failed");
+            tracing::error!(push_service, error = %e, "web push delivery failed");
         })
 }
 
@@ -620,7 +650,8 @@ async fn push_to_subscription(
     {
         Ok(()) => Ok(PushOutcome::Delivered),
         Err(NotificationError::WebPush(web_push::PushRejected::Gone)) => {
-            tracing::warn!(endpoint = %sub.endpoint, "removing stale push subscription (410 Gone)");
+            let push_service = net::loggable_host(&sub.endpoint);
+            tracing::warn!(push_service, "removing stale push subscription (410 Gone)");
             let _ = sqlx::query!(
                 "DELETE FROM push_subscriptions WHERE endpoint = $1",
                 &sub.endpoint,
@@ -1466,6 +1497,104 @@ mod tests {
             "{message}"
         );
         assert_eq!(left.len(), 0);
+    }
+
+    /// Records `run`'s result as a delivery on a fresh channel and returns everything
+    /// logged on the way along with the stored error message.
+    async fn logged_and_stored_failure(
+        pool: &sqlx::PgPool,
+        run: impl std::future::Future<Output = Result<(), NotificationError>>,
+    ) -> (String, String) {
+        let channel_id = insert_unreachable_webhook(pool, "secret-url").await;
+        let payload = serde_json::json!({});
+        let ((), logs) = crate::test_support::formatted_logs_while(async {
+            let result = run.await;
+            record_delivery(pool, channel_id, "backup_success", &payload, &result).await;
+        })
+        .await;
+        let recorded = recorded_delivery(pool, channel_id).await;
+        assert_eq!(recorded.status, DeliveryStatus::Failed.to_string());
+        (logs, recorded.error_message.unwrap())
+    }
+
+    /// A webhook's URL is a credential, so a failed delivery shows its host and the cause
+    /// in the log and the delivery history, but neither its path nor its query.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_failed_webhook_leaves_no_url_in_the_log_or_the_history(pool: sqlx::PgPool) {
+        let closed = std::net::SocketAddr::from(([127, 0, 0, 1], 1));
+        let failure = webhook::tests::post_to(closed, "hook-MARKER?key=MARKER");
+
+        let (logs, stored) = logged_and_stored_failure(&pool, failure).await;
+
+        assert!(logs.contains("notification delivery failed"), "{logs}");
+        assert!(!logs.contains("MARKER"), "{logs}");
+        assert!(!stored.contains("MARKER"), "{stored}");
+        assert!(stored.contains("request to 127.0.0.1 failed"), "{stored}");
+        assert!(stored.contains("Connection refused"), "{stored}");
+    }
+
+    /// A push endpoint is a credential too: whichever way a push fails, the log names only
+    /// the push service's host, even when the service's answer quotes the endpoint.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn failed_pushes_leave_no_endpoint_in_the_log_or_the_history(pool: sqlx::PgPool) {
+        use super::web_push::tests::push_service;
+
+        let (addr, server) = push_service(&[
+            ("gone-MARKER", "410 Gone", ""),
+            (
+                "refused-MARKER?key=key-MARKER",
+                "404 Not Found",
+                "nothing at /refused-MARKER?key=key-MARKER",
+            ),
+        ])
+        .await;
+        let failure = async {
+            let paths = [
+                "unroutable-MARKER",
+                "gone-MARKER",
+                "silent-MARKER",
+                "refused-MARKER?key=key-MARKER",
+            ];
+            push_to_all_of(&pool, addr, &paths).await.0
+        };
+
+        let (logs, stored) = logged_and_stored_failure(&pool, failure).await;
+
+        server.await.unwrap();
+        for logged in [
+            "skipping push subscription",
+            "removing stale push subscription",
+            "web push delivery failed",
+            "timed out",
+            "push_service=\"127.0.0.1\"",
+        ] {
+            assert!(logs.contains(logged), "{logged}: {logs}");
+        }
+        assert!(!logs.contains("MARKER"), "{logs}");
+        assert_eq!(
+            stored,
+            "web push error: push service answered 404 Not Found: nothing at \
+             /[REDACTED]?key=[REDACTED]"
+        );
+    }
+
+    /// A delivery that cannot be recorded, here because its channel was deleted meanwhile,
+    /// is at least logged.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_delivery_that_cannot_be_recorded_is_logged(pool: sqlx::PgPool) {
+        let payload = serde_json::json!({});
+        let ((), logs) = crate::test_support::formatted_logs_while(record_delivery(
+            &pool,
+            -1,
+            "backup_success",
+            &payload,
+            &Ok(()),
+        ))
+        .await;
+        assert!(logs.contains("failed to record delivery attempt"), "{logs}");
     }
 
     /// Regression test for a bug where a web-push channel with no subscribed

@@ -73,8 +73,11 @@ jobs:
     # deliberately NOT decided here, since synchronize fires on every push
     # an external PR author fully controls themselves; see the "check"
     # step below.
+    #
+    # A cancelled CI run is usually one a newer push replaced: nothing to
+    # review.
     if: >-
-      (github.event_name == 'repository_dispatch' && github.event.action == 'needs-review') || (github.event_name == 'workflow_run' && github.event.workflow_run.name == 'PR Event' && github.event.workflow_run.conclusion == 'success') || (github.event_name == 'workflow_run' && github.event.workflow_run.name != 'PR Event' && github.event.workflow_run.pull_requests[0] != null) || (github.event_name == 'issue_comment' &&
+      (github.event_name == 'repository_dispatch' && github.event.action == 'needs-review') || (github.event_name == 'workflow_run' && github.event.workflow_run.name == 'PR Event' && github.event.workflow_run.conclusion == 'success') || (github.event_name == 'workflow_run' && github.event.workflow_run.name != 'PR Event' && github.event.workflow_run.conclusion != 'cancelled' && github.event.workflow_run.pull_requests[0] != null) || (github.event_name == 'issue_comment' &&
         github.event.issue.pull_request != null &&
         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
         contains(github.event.comment.body, '/claude-review'))
@@ -187,9 +190,10 @@ jobs:
     needs: gate
     if: needs.gate.outputs.should_run == 'true'
     runs-on: ubuntu-26.04
-    # The pre-flight check step below can wait up to 4h for every other
-    # check run (a queued macOS job included) to complete - pad well past
-    # that so the job itself is never what times out.
+    # The pre-flight check step below stops at once while CI is unfinished,
+    # but can wait up to 4h for the checks that follow CI, or for CI itself
+    # when the review was asked for by hand - pad well past that so the job
+    # itself is never what times out.
     timeout-minutes: 300
     # Handed to the `resync` job below, which does the post-review label
     # sync and auto-merge under its own, wider token.

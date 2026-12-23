@@ -74,6 +74,8 @@ pub mod restore_runs;
 pub mod run_dispatch;
 /// Scheduler that ticks schedules, syncs, retention, and session cleanup.
 pub mod scheduler;
+/// Reading `ASSIMILATE_SECRET_KEY` and refusing one that is too weak.
+pub mod secret_key;
 /// Re-encrypting stored secrets when `ASSIMILATE_SECRET_KEY` is rotated.
 pub mod secret_rotation;
 /// Typed accessors for runtime-tunable `system_settings` values.

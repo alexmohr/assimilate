@@ -25,11 +25,20 @@ const MINUTES_IN: Record<DurationUnit, number> = {
   weeks: MINUTES_PER_WEEK,
 }
 
-/** Largest first, so `naturalUnit` finds the coarsest exact fit. */
-const COARSEST_FIRST: readonly DurationUnit[] = ['weeks', 'days', 'hours', 'minutes']
-
 /** Every unit, in the finest-first order `naturalUnit`'s `allowed` takes. */
-const FINEST_FIRST: readonly DurationUnit[] = [...COARSEST_FIRST].reverse()
+const FINEST_FIRST: readonly DurationUnit[] = ['minutes', 'hours', 'days', 'weeks']
+
+/**
+ * The coarsest of `allowed` (finest first) that `value` divides into exactly,
+ * given how much of `value`'s own unit each one holds.
+ */
+function coarsestExactUnit<U extends string>(
+  value: number,
+  sizes: Record<U, number>,
+  allowed: readonly U[],
+): U | undefined {
+  return allowed.filter((unit) => value >= sizes[unit] && value % sizes[unit] === 0).at(-1)
+}
 
 /**
  * The coarsest of `allowed` that `minutes` divides into exactly.
@@ -43,11 +52,7 @@ const FINEST_FIRST: readonly DurationUnit[] = [...COARSEST_FIRST].reverse()
  * and would otherwise be displayed as "0 weeks".
  */
 export function naturalUnit(minutes: number, allowed: readonly DurationUnit[]): DurationUnit {
-  const found = COARSEST_FIRST.find(
-    (unit) =>
-      allowed.includes(unit) && minutes >= MINUTES_IN[unit] && minutes % MINUTES_IN[unit] === 0,
-  )
-  return found ?? allowed[0] ?? 'minutes'
+  return coarsestExactUnit(minutes, MINUTES_IN, allowed) ?? allowed[0] ?? 'minutes'
 }
 
 /** How many whole `unit`s `minutes` is, unrounded. */
@@ -71,5 +76,34 @@ export function humanizeMinutes(minutes: number): string {
   // zero included, falls back to minutes rather than to "0 weeks".
   const unit = naturalUnit(minutes, FINEST_FIRST)
   const value = inUnit(minutes, unit)
-  return value === 1 ? `1 ${unit.slice(0, -1)}` : `${value} ${unit}`
+  return `${value} ${timeUnitLabel(unit, value)}`
+}
+
+/** The units a system setting is typed in: `DurationUnit`'s, and one either side. */
+export type TimeUnit = 'seconds' | DurationUnit | 'years'
+
+/** A year is 365 days, as the server's own limits count it. */
+export const SECONDS_IN: Record<TimeUnit, number> = {
+  seconds: 1,
+  minutes: 60,
+  hours: 60 * MINUTES_PER_HOUR,
+  days: 60 * MINUTES_PER_DAY,
+  weeks: 60 * MINUTES_PER_WEEK,
+  years: 60 * MINUTES_PER_DAY * 365,
+}
+
+/**
+ * The coarsest of `allowed` (finest first) that `seconds` divides into
+ * exactly, or the finest when none does: `naturalUnit` for `TimeUnit`.
+ */
+export function naturalTimeUnit(
+  seconds: number,
+  allowed: readonly [TimeUnit, ...TimeUnit[]],
+): TimeUnit {
+  return coarsestExactUnit(seconds, SECONDS_IN, allowed) ?? allowed[0]
+}
+
+/** `unit` as it reads after `amount`: "1 day", "2 days". */
+export function timeUnitLabel(unit: TimeUnit, amount: number | null): string {
+  return amount === 1 ? unit.slice(0, -1) : unit
 }

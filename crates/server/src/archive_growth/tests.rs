@@ -81,6 +81,11 @@ async fn fixture(pool: PgPool) -> Fixture {
     )
     .await
     .unwrap();
+    for archive in ["nightly-1", "nightly-2", "missing"] {
+        get_or_create_archive_id(&state.pool, repo_id, archive)
+            .await
+            .unwrap();
+    }
     Fixture {
         state,
         viewer,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use std::time::Duration;
+use std::{collections::BinaryHeap, time::Duration};
 
 use axum::{
     Json,
@@ -9,12 +9,13 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{auth::AuthUser, permissions::check_repo_permission};
+use super::{
+    auth::AuthUser,
+    helpers::{PageLimit, ResultOffset},
+    permissions::check_repo_permission,
+};
 use crate::{
-    AppState,
-    api::archives::{classify_borg_error, get_repo_env},
-    borg::Borg,
-    error::ApiError,
+    AppState, api::archives::get_repo_env, archive_index::read_borg_lines, error::ApiError,
 };
 
 const DIFF_TIMEOUT: Duration = Duration::from_mins(1);
@@ -45,12 +46,12 @@ pub struct DiffQuery {
     /// Second archive name (comparison).
     pub archive2: String,
     /// Max entries to return per category (default: 100).
-    pub limit: Option<usize>,
+    pub limit: Option<PageLimit>,
     /// Offset into the combined sorted change list (default: 0).
-    pub offset: Option<usize>,
+    pub offset: Option<ResultOffset>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum ChangeCategory {
     Added,
     Removed,
@@ -122,6 +123,32 @@ fn parse_diff_line(line: &str) -> Option<(String, ChangeCategory)> {
     Some((path, category))
 }
 
+/// The changes a page is cut from: every change is counted, but only the
+/// first ones by path, as many as the page reaches, are kept in memory.
+struct FirstChanges {
+    keep: usize,
+    total: usize,
+    first: BinaryHeap<(String, ChangeCategory)>,
+}
+
+impl FirstChanges {
+    fn new(keep: usize) -> Self {
+        Self {
+            keep,
+            total: 0,
+            first: BinaryHeap::new(),
+        }
+    }
+
+    fn add(&mut self, change: (String, ChangeCategory)) {
+        self.total = self.total.saturating_add(1);
+        self.first.push(change);
+        if self.first.len() > self.keep {
+            self.first.pop();
+        }
+    }
+}
+
 #[utoipa::path(
     get,
     path = "/api/repos/{repo_id}/archives/diff",
@@ -131,17 +158,19 @@ fn parse_diff_line(line: &str) -> Option<(String, ChangeCategory)> {
         ("repo_id" = i64, Path, description = "Repository ID"),
         ("archive1" = String, Query, description = "First archive name"),
         ("archive2" = String, Query, description = "Second archive name"),
-        ("limit" = Option<usize>, Query,
-            description = "Max entries to return per category (default: 100)"),
-        ("offset" = Option<usize>, Query,
-            description = "Offset into combined sorted change list (default: 0)"),
+        ("limit" = Option<i64>, Query,
+            description = "Max entries to return, 1 to 1000 (default: 100)"),
+        ("offset" = Option<i64>, Query,
+            description = "Offset into combined sorted change list, at most 10000 (default: 0)"),
     ),
     responses(
         (status = 200, description = "Diff result", body = DiffResponse),
-        (status = 400, description = "archive1 and archive2 are the same"),
+        (status = 400, description = "archive1 and archive2 are the same, or limit or offset is \
+            out of range"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Archive not found"),
+        (status = 429, description = "Too many archive reads are running already"),
         (status = 502, description = "Borg command failed"),
     )
 )]
@@ -151,6 +180,7 @@ fn parse_diff_line(line: &str) -> Option<(String, ChangeCategory)> {
 ///
 /// Returns an error if:
 /// - [`ApiError::BadRequest`]: the request is invalid
+/// - [`ApiError::TooManyRequests`]: too many archive reads are running
 /// - [`ApiError::Internal`]: an internal error occurs
 pub async fn diff_archives(
     State(state): State<AppState>,
@@ -166,53 +196,41 @@ pub async fn diff_archives(
         ));
     }
 
-    let limit = query.limit.unwrap_or(100);
-    let offset = query.offset.unwrap_or(0);
+    let limit = query.limit.map_or(100, PageLimit::count);
+    let offset = query.offset.map_or(0, ResultOffset::count);
 
+    let read = state.archive_reads.admit(auth.user_id, repo_id)?;
     let (borg_repo, env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
 
     let repo_archive1 = format!("{borg_repo}::{}", query.archive1);
 
-    let mut child = Borg::new()
-        .with_registry(state.task_registry.clone())
-        .spawn(
-            &[
-                "diff",
-                "--json-lines",
-                "--lock-wait",
-                LOCK_WAIT_SECS,
-                "--",
-                repo_archive1.as_str(),
-                query.archive2.as_str(),
-            ],
-            &env,
-        )
-        .map_err(|e| ApiError::Internal(format!("failed to spawn borg: {e}")))?;
-
-    let output = tokio::time::timeout(DIFF_TIMEOUT, child.wait_with_output())
+    let args = [
+        "diff",
+        "--json-lines",
+        "--lock-wait",
+        LOCK_WAIT_SECS,
+        "--",
+        repo_archive1.as_str(),
+        query.archive2.as_str(),
+    ];
+    let mut changes = FirstChanges::new(offset.saturating_add(limit));
+    let diff = read.scope(read_borg_lines(
+        &args,
+        &env,
+        &state.task_registry,
+        DIFF_TIMEOUT,
+        |line| {
+            if let Some(change) = parse_diff_line(line) {
+                changes.add(change);
+            }
+        },
+    ));
+    tokio::time::timeout(DIFF_TIMEOUT, diff)
         .await
-        .map_err(|_| ApiError::Internal("borg diff timed out".to_string()))?
-        .map_err(|e| ApiError::Internal(format!("failed to wait for borg: {e}")))?;
+        .map_err(|_| ApiError::Internal("borg diff timed out".to_string()))??;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let code = output.status.code().unwrap_or(1);
-        return Err(classify_borg_error(code, &stderr));
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-
-    let mut all_entries: Vec<(String, ChangeCategory)> = stdout
-        .lines()
-        .filter(|line| !line.is_empty())
-        .filter_map(parse_diff_line)
-        .collect();
-
-    all_entries.sort_by(|a, b| a.0.cmp(&b.0));
-
-    let total_changes = all_entries.len();
-
-    let page: Vec<_> = all_entries.into_iter().skip(offset).take(limit).collect();
+    let total_changes = changes.total;
+    let page = changes.first.into_sorted_vec().into_iter().skip(offset);
 
     let mut added = Vec::new();
     let mut removed = Vec::new();
@@ -263,8 +281,8 @@ printf '%s\n' \
 
     async fn diff_monday_against_tuesday(
         pool: PgPool,
-        limit: Option<usize>,
-        offset: Option<usize>,
+        limit: Option<i64>,
+        offset: Option<i64>,
     ) -> DiffResponse {
         diff_with_borg(pool, FAKE_BORG, limit, offset).await
     }
@@ -273,8 +291,8 @@ printf '%s\n' \
     async fn diff_with_borg(
         pool: PgPool,
         script: &str,
-        limit: Option<usize>,
-        offset: Option<usize>,
+        limit: Option<i64>,
+        offset: Option<i64>,
     ) -> DiffResponse {
         let state = build_test_state(pool, b"archive-diff-test-key");
         let repo_id = insert_test_repo(&state, "nightly").await;
@@ -290,8 +308,8 @@ printf '%s\n' \
             Query(DiffQuery {
                 archive1: "monday".to_owned(),
                 archive2: "tuesday".to_owned(),
-                limit,
-                offset,
+                limit: limit.map(|limit| PageLimit::try_from(limit).unwrap()),
+                offset: offset.map(|offset| ResultOffset::try_from(offset).unwrap()),
             }),
         )
         .await
@@ -340,6 +358,26 @@ printf '%s\n' \
         assert!(response.modified.is_empty(), "got {response:?}");
         assert_eq!(response.total_changes, 3);
         assert_eq!((response.limit, response.offset), (1, 1));
+    }
+
+    /// A page holds the first changes by path whatever order borg prints them
+    /// in, and keeps no more than those in memory while counting them all.
+    #[test]
+    fn only_the_changes_a_page_reaches_are_kept() {
+        let mut changes = FirstChanges::new(2);
+        for path in ["d", "a", "c", "b"] {
+            changes.add((path.to_owned(), ChangeCategory::Added));
+            assert!(changes.first.len() <= 2);
+        }
+
+        assert_eq!(changes.total, 4);
+        let kept: Vec<String> = changes
+            .first
+            .into_sorted_vec()
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        assert_eq!(kept, ["a", "b"]);
     }
 
     #[test]

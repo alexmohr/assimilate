@@ -244,10 +244,10 @@ An agent's host, a repository host and the dependencies on it share one [machine
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/repos/{repo_id}/archives` | List archives in a repository |
-| `GET` | `/api/repos/{repo_id}/archives/diff` | Diff two archives |
+| `GET` | `/api/repos/{repo_id}/archives/diff` | Diff two archives. `limit` is 1 to 1000 (default 100) and `offset` at most 10000; `total_changes` counts every change |
 | `GET` | `/api/repos/{repo_id}/archives/{archive_name}` | Get details for a specific archive |
 | `DELETE` | `/api/repos/{repo_id}/archives/{archive_name}` | Delete an archive. `?force=true` deletes one whose metadata borg cannot read (admin only) |
-| `GET` | `/api/repos/{repo_id}/archives/{archive_name}/contents` | Browse the archive file tree |
+| `GET` | `/api/repos/{repo_id}/archives/{archive_name}/contents` | Browse the archive file tree. `limit` is 1 to 10000 (default 100). `404` for an archive the server has no record of |
 | `GET` | `/api/repos/{repo_id}/archives/{archive_name}/index-status` | Check the file-index build status |
 | `GET` | `/api/repos/{repo_id}/archives/{archive_name}/extract` | Stream a single file from the archive |
 | `GET` | `/api/repos/{repo_id}/archives/{archive_name}/file-diff` | Compare one text file with the same path in another archive (`path`, `against`, optional `against_repo_id` and `whole_file`); a file that is not text or is over 1 MB is reported as `binary` or `too_large` |
@@ -569,7 +569,9 @@ The server applies two brute-force protections to the login endpoint:
 - **Per-address limit** — after 5 failed login attempts for a username from one address within a 15-minute rolling window, further attempts from that address receive `429 Too Many Requests` until the window elapses.
 - **Account lockout** — after 10 failed login attempts for a username from any addresses, the account is locked for an escalating time and logins from addresses that never logged in to it are refused with `401`. Addresses that logged in to it before can still log in. See [Brute-force protection](security.md#brute-force-protection).
 
-Other API routes are not rate-limited by the server. For production deployments:
+Requests that read an archive with borg (archive details, search, diff, extract, export, download, database dumps, and browsing an archive that has no index) are limited by how many run at once: 8 per user and 16 per repository. A download counts until borg has finished or stopped. Requests over the limit receive `429 Too Many Requests` right away; retry once one has finished.
+
+For production deployments:
 
 - Place the server behind a reverse proxy (nginx, Caddy, Traefik) and configure additional rate limiting there.
 - Restrict access to the admin API by IP allowlist at the proxy or firewall level.
@@ -590,7 +592,7 @@ See [Security](security.md) for hardening recommendations.
 | `403 Forbidden` | Authenticated but not permitted to perform this action |
 | `404 Not Found` | Resource does not exist |
 | `409 Conflict` | Resource already exists or state conflict |
-| `429 Too Many Requests` | Login rate limit or account lockout triggered |
+| `429 Too Many Requests` | Login rate limit or account lockout triggered, or too many archive reads running at once |
 | `500 Internal Server Error` | Unexpected server error, or an admin action that failed; check server logs |
 | `502 Bad Gateway` | The repository host, borg or an agent failed; the body names the cause |
 | `503 Service Unavailable` | A required service, such as the agent, is not available |

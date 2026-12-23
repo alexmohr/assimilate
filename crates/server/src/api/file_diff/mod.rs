@@ -14,6 +14,7 @@ use axum::{
 use serde::Deserialize;
 use shared::{
     audit::AuditEvent,
+    borg::RepoHold,
     live_file::{LiveFile, LiveReadRefusal},
     protocol::ServerToAgent,
     responses::{FileDiffResponse, FileDiffSide},
@@ -127,23 +128,29 @@ async fn compare(
     }
 }
 
+/// Reads one version of the file, counted as `read` until borg has exited.
 async fn read_version(
     state: &AppState,
+    read: RepoHold,
     repo_id: i64,
     archive_name: &str,
     path: &str,
 ) -> Result<Version, ApiError> {
     let (borg_repo, env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
     let repo_archive = format!("{borg_repo}::{archive_name}");
-    let contents = stream_extract(
-        &Borg::new().with_registry(state.task_registry.clone()),
-        &repo_archive,
-        path,
-        &env,
-        &state.task_registry,
-    )?
-    .read_capped(FILE_DIFF_MAX_BYTES)
-    .await?;
+    let contents = read
+        .scope(async {
+            stream_extract(
+                &Borg::new().with_registry(state.task_registry.clone()),
+                &repo_archive,
+                path,
+                &env,
+                &state.task_registry,
+            )?
+            .read_capped(FILE_DIFF_MAX_BYTES)
+            .await
+        })
+        .await?;
     Ok(contents.map_or(Version::TooLarge, Version::from))
 }
 
@@ -172,6 +179,7 @@ async fn read_version(
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Archive or file not found"),
         (status = 409, description = "Repository is locked by another operation"),
+        (status = 429, description = "Too many archive reads are running already"),
         (status = 502, description = "Borg command failed"),
     )
 )]
@@ -183,8 +191,9 @@ async fn read_version(
 /// # Errors
 ///
 /// Returns [`ApiError::BadRequest`] for an invalid path or a file compared
-/// with itself, the permission errors of either repository, and the
-/// classified borg error if reading a version failed.
+/// with itself, the permission errors of either repository,
+/// [`ApiError::TooManyRequests`] while too many archive reads are running,
+/// and the classified borg error if reading a version failed.
 pub async fn diff_file(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -204,9 +213,17 @@ pub async fn diff_file(
         ));
     }
 
+    let base_read = state.archive_reads.admit(auth.user_id, against_repo_id)?;
+    let target_read = state.archive_reads.admit(auth.user_id, repo_id)?;
     let (base, target) = tokio::try_join!(
-        read_version(&state, against_repo_id, &query.against, &query.path),
-        read_version(&state, repo_id, &archive_name, &query.path),
+        read_version(
+            &state,
+            base_read,
+            against_repo_id,
+            &query.against,
+            &query.path
+        ),
+        read_version(&state, target_read, repo_id, &archive_name, &query.path),
     )?;
     // Recorded once both versions are read: a read that failed returns
     // nothing, so it downloaded nothing.
@@ -299,6 +316,7 @@ async fn read_live(
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Archive or file not found"),
         (status = 409, description = "Repository is locked by another operation"),
+        (status = 429, description = "Too many archive reads are running already"),
         (status = 502, description = "Borg command failed"),
     )
 )]
@@ -315,7 +333,8 @@ async fn read_live(
 ///
 /// Returns [`ApiError::BadRequest`] for an invalid path, the repository's
 /// permission errors, [`ApiError::NotFound`] for an archive no backup
-/// recorded, and the classified borg error if reading the archived version
+/// recorded, [`ApiError::TooManyRequests`] while too many archive reads are
+/// running, and the classified borg error if reading the archived version
 /// failed.
 pub async fn diff_file_live(
     State(state): State<AppState>,
@@ -331,6 +350,7 @@ pub async fn diff_file_live(
         .parse()
         .map_err(|e: sources::NotASourcePath| ApiError::BadRequest(e.to_string()))?;
     let owner = archive_owner(&state.pool, repo_id, &archive_name).await?;
+    let read = state.archive_reads.admit(auth.user_id, repo_id)?;
 
     let actor = Actor::new(&auth, ip);
     audit_trail::record(
@@ -354,7 +374,7 @@ pub async fn diff_file_live(
     }
 
     let (base, live) = tokio::join!(
-        read_version(&state, repo_id, &archive_name, &query.path),
+        read_version(&state, read, repo_id, &archive_name, &query.path),
         read_live(&state, owner.agent_id, &query.path),
     );
     let base = base?;

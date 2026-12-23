@@ -613,17 +613,19 @@ async fn run_initial_import_work(work: InitialImportWork<'_>) {
         // background task was spawned, so - unlike the synchronous attempt in
         // create_repo, which runs before any repo exists to pin against - this
         // deferred retry can and should pin against the accepted host key.
-        let env = helpers::borg_env_for_repo(
-            bg_passphrase,
-            repo_id,
-            bg_ssh_host,
-            bg_ssh_port,
-            Some(bg_ssh_host_key),
-            bg_provider,
-        )
-        .await;
-        match run_borg_info_with_retry(bg_repo_url, &env, timeout, &task_state.task_registry).await
-        {
+        let info = async {
+            let env = helpers::borg_env_for_repo(
+                bg_passphrase,
+                repo_id,
+                bg_ssh_host,
+                bg_ssh_port,
+                Some(bg_ssh_host_key),
+                bg_provider,
+            )
+            .await?;
+            run_borg_info_with_retry(bg_repo_url, &env, timeout, &task_state.task_registry).await
+        };
+        match info.await {
             Ok(info) => {
                 if let Err(e) =
                     db::update_repo_encryption(pool, repo_id, &info.encryption.to_string()).await
@@ -635,13 +637,11 @@ async fn run_initial_import_work(work: InitialImportWork<'_>) {
                     );
                 }
             }
-            Err(e) => {
-                warn!(
-                    repo_id,
-                    error = %e,
-                    "deferred borg info failed, continuing to archive sync"
-                );
-            }
+            Err(e) => warn!(
+                repo_id,
+                error = %e,
+                "deferred borg info failed, continuing to archive sync"
+            ),
         }
     }
 
@@ -1358,6 +1358,16 @@ pub async fn break_lock(
     Path(repo_id): Path<i64>,
 ) -> Result<Json<BreakLockResponse>, ApiError> {
     let (repo, passphrase, repo_url) = repo_for_borg(&state, repo_id).await?;
+    let env = helpers::borg_env_for_repo(
+        &passphrase,
+        repo_id,
+        &repo.ssh_host,
+        u16::try_from(repo.ssh_port).unwrap_or(22),
+        repo.ssh_host_key.as_deref(),
+        repo.provider,
+    )
+    .await
+    .map_err(ApiError::shown_to_admin)?;
 
     state
         .repo_op_tracker
@@ -1378,8 +1388,7 @@ pub async fn break_lock(
     let result = run_borg_break_lock(
         repo_id,
         &repo_url,
-        &passphrase,
-        repo.provider,
+        &env,
         &state.task_registry,
         &state.repo_lock,
     )
@@ -1478,7 +1487,8 @@ pub async fn exec_borg(
         repo.ssh_host_key.as_deref(),
         repo.provider,
     )
-    .await;
+    .await
+    .map_err(ApiError::shown_to_admin)?;
     env.insert(BORG_REPO_ENV_KEY.to_owned(), repo_url);
 
     // Recorded before borg runs, so a command that hangs or is cut short is
@@ -1670,7 +1680,7 @@ async fn rename_and_reinit_repo(params: RenameAndReinitParams<'_>) -> Result<Str
         repo.ssh_host_key.as_deref(),
         repo.provider,
     )
-    .await;
+    .await?;
 
     let migrated_path = migrated_repo_path(&repo.repo_path, Timestamp::now());
 
@@ -2754,6 +2764,38 @@ mod tests {
         assert_eq!(out.stdout.trim(), "db=unset repo=set pass=pw path=set");
     }
 
+    /// Runs the import of a repository on `ssh_host` whose encryption is still
+    /// to be detected, with `key_dir` as `SSH_KEY_DIR`.
+    async fn run_deferred_import(
+        state: &AppState,
+        repo_id: i64,
+        key_dir: std::path::PathBuf,
+        ssh_host: &str,
+        ssh_port: u16,
+        provider: HostProvider,
+    ) {
+        let (task_id, _cancel) = state.import_tasks.start(repo_id).await;
+        let work = InitialImportWork {
+            pool: &state.pool,
+            encryption_key: state.encryption_key,
+            ui_broadcast: &state.ui_broadcast,
+            state_repo_lock: state.repo_lock.clone(),
+            task_state: state,
+            repo_id,
+            task_id,
+            need_borg_info: true,
+            bg_repo_url: &format!("ssh://u@{ssh_host}:{ssh_port}/backups/r"),
+            bg_passphrase: "pw",
+            bg_ssh_host: ssh_host,
+            bg_ssh_port: ssh_port,
+            bg_ssh_host_key: "ssh-ed25519 AAAA",
+            bg_provider: provider,
+        };
+        crate::ssh::TEST_KEY_DIR
+            .scope(key_dir, run_initial_import_work(work))
+            .await;
+    }
+
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn the_deferred_import_detects_encryption_with_the_providers_borg(pool: PgPool) {
@@ -2775,29 +2817,52 @@ mod tests {
             seen_file.display()
         );
         let (_dir, _guard) = test_helpers::install_fake_script(&script).await;
-        let (task_id, _cancel) = state.import_tasks.start(repo_id).await;
-
-        run_initial_import_work(InitialImportWork {
-            pool: &pool,
-            encryption_key: state.encryption_key,
-            ui_broadcast: &state.ui_broadcast,
-            state_repo_lock: state.repo_lock.clone(),
-            task_state: &state,
+        run_deferred_import(
+            &state,
             repo_id,
-            task_id,
-            need_borg_info: true,
-            bg_repo_url: "ssh://u@u1.your-storagebox.de:23/backups/r",
-            bg_passphrase: "pw",
-            bg_ssh_host: "u1.your-storagebox.de",
-            bg_ssh_port: 23,
-            bg_ssh_host_key: "ssh-ed25519 AAAA",
-            bg_provider: HostProvider::Hetzner,
-        })
+            seen.path().join("keys"),
+            "u1.your-storagebox.de",
+            23,
+            HostProvider::Hetzner,
+        )
         .await;
 
         assert_eq!(
             tokio::fs::read_to_string(&seen_file).await.unwrap(),
             "borg-1.4"
+        );
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_import_never_starts_borg_without_the_pinned_host_key(pool: PgPool) {
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let state = crate::test_support::build_test_state(pool.clone(), b"import-pinned-key");
+        let repo_id =
+            provider_repo(&pool, &state, "pinned.example", 22, HostProvider::Generic).await;
+        db::update_repo_ssh_host_key(&pool, repo_id, "ssh-ed25519 AAAA")
+            .await
+            .unwrap();
+        let (dir, _guard) =
+            test_helpers::install_fake_script("#!/bin/sh\n: > \"$0.started\"\n").await;
+        // No directory can be made below a file.
+        run_deferred_import(
+            &state,
+            repo_id,
+            dir.path().join("borg/keys"),
+            "pinned.example",
+            22,
+            HostProvider::Generic,
+        )
+        .await;
+
+        let started = tokio::fs::try_exists(dir.path().join("borg.started")).await;
+        assert!(!started.unwrap());
+        let repo = db::get_repo_with_stats(&pool, repo_id).await.unwrap();
+        let error = repo.import_error;
+        assert!(
+            error.as_ref().is_some_and(|e| e.contains("known_hosts")),
+            "{error:?}"
         );
     }
 

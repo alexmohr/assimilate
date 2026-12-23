@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM archives WHERE repo_id = $1 AND name = $2) OR EXISTS (SELECT 1 FROM backup_reports WHERE repo_id = $1 AND archive_name = $2) AS \"known!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "known!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "1c6a45b72f5539f5c6bcdc0213187a287d83baaf3891ddefcce3cfe32333e36f"
+}

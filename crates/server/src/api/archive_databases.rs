@@ -43,6 +43,11 @@ use crate::{AppState, borg::Borg, db, error::ApiError};
 /// buffer an arbitrary amount.
 const MANIFEST_READ_LIMIT: usize = 1024 * 1024;
 
+/// Most manifests read from an archive, each with a borg of its own. A backup
+/// writes one, so an archive holds more only when it also covers the dump
+/// directories of other schedules.
+const MAX_MANIFESTS: usize = 256;
+
 /// The directory a run's dumps and manifest sit in, below the dump directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DumpRunDir {
@@ -163,15 +168,25 @@ async fn archive_dumps(
     archive_name: &str,
 ) -> Result<Vec<ArchiveDatabaseDump>, ApiError> {
     let (borg_repo, env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
-    let entries = borg_list_raw_entries(
+    let listed = borg_list_raw_entries(
         &env,
         &borg_repo,
         archive_name,
         &manifest_patterns(),
+        MAX_MANIFESTS,
         &state.task_registry,
     )
     .await?;
-    let mut manifest_paths: Vec<String> = entries
+    if listed.truncated {
+        tracing::warn!(
+            repo_id,
+            archive_name,
+            limit = MAX_MANIFESTS,
+            "reading only the first database manifests of an archive that holds more"
+        );
+    }
+    let mut manifest_paths: Vec<String> = listed
+        .entries
         .into_iter()
         .map(|entry| entry.path)
         .filter(|path| manifest_dir(path).is_some())
@@ -215,6 +230,7 @@ async fn archive_dumps(
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Archive or repository not found"),
         (status = 409, description = "Repository is locked by another operation"),
+        (status = 429, description = "Too many archive reads are running already"),
         (status = 502, description = "Borg command failed"),
     )
 )]
@@ -229,6 +245,7 @@ async fn archive_dumps(
 /// Returns an error if:
 /// - [`ApiError::Forbidden`]: the user may not view the repository
 /// - [`ApiError::NotFound`]: the repository or archive does not exist
+/// - [`ApiError::TooManyRequests`]: too many archive reads are running
 /// - a borg-derived error if listing or reading the archive fails
 pub async fn list_archive_databases(
     State(state): State<AppState>,
@@ -236,7 +253,10 @@ pub async fn list_archive_databases(
     AxumPath((repo_id, archive_name)): AxumPath<(i64, String)>,
 ) -> Result<Json<ArchiveDatabasesResponse>, ApiError> {
     check_repo_permission(&state.pool, &auth, repo_id, |p| p.can_view).await?;
-    let dumps = archive_dumps(&state, repo_id, &archive_name).await?;
+    let read = state.archive_reads.admit(auth.user_id, repo_id)?;
+    let dumps = read
+        .scope(archive_dumps(&state, repo_id, &archive_name))
+        .await?;
     Ok(Json(ArchiveDatabasesResponse { dumps }))
 }
 

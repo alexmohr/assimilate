@@ -10,13 +10,8 @@ use tracing::{error, warn};
 use super::sync::publish_import_progress;
 pub(super) use crate::borg_failure::is_lock_error;
 use crate::{
-    RepoLock,
-    api::{archives::LOCK_WAIT_SECS, helpers},
-    borg::Borg,
-    borg_failure::BorgFailure,
-    db,
-    error::ApiError,
-    ws::ui_broadcast::UiBroadcast,
+    RepoLock, api::archives::LOCK_WAIT_SECS, borg::Borg, borg_failure::BorgFailure, db,
+    error::ApiError, ws::ui_broadcast::UiBroadcast,
 };
 
 /// Extracts a concise, user-facing error message from borg stderr.
@@ -52,7 +47,7 @@ pub(super) async fn run_borg_info(
     passphrase: &str,
     task_registry: &shared::task_registry::TaskRegistry,
 ) -> Result<BorgInfoResult, ApiError> {
-    let env = helpers::borg_base_env(passphrase);
+    let env = crate::api::helpers::borg_base_env(passphrase);
     run_borg_info_once(repo_url, &env, task_registry).await
 }
 
@@ -72,7 +67,7 @@ pub(super) async fn run_borg_info_if_available(
     task_registry: &shared::task_registry::TaskRegistry,
     timeout: Duration,
 ) -> Result<Option<BorgInfoResult>, ApiError> {
-    let env = helpers::borg_base_env(passphrase);
+    let env = crate::api::helpers::borg_base_env(passphrase);
     run_borg_info_with_env_if_available(repo_url, &env, task_registry, timeout).await
 }
 
@@ -371,13 +366,10 @@ pub(super) async fn clear_stale_cache_lock_if_present(
 pub(super) async fn run_borg_break_lock(
     repo_id: i64,
     repo_url: &str,
-    passphrase: &str,
-    provider: shared::provider::HostProvider,
+    env: &HashMap<String, String>,
     task_registry: &shared::task_registry::TaskRegistry,
     repo_lock: &RepoLock,
 ) -> Result<String, ApiError> {
-    let env = helpers::borg_base_env_for_provider(passphrase, provider);
-
     // Unlike the repository lock (which the unconditional `break-lock` call below has
     // always broken regardless of whether anything else is using it - a pre-existing,
     // documented risk this feature doesn't change), clearing the *local cache* lock
@@ -404,7 +396,7 @@ pub(super) async fn run_borg_break_lock(
     });
 
     let pre_note = if cache_lock_checked {
-        clear_stale_cache_lock_if_present(repo_url, &env, task_registry).await
+        clear_stale_cache_lock_if_present(repo_url, env, task_registry).await
     } else {
         None
     };
@@ -415,7 +407,7 @@ pub(super) async fn run_borg_break_lock(
         stderr,
     } = run_borg_command(
         &["break-lock", "--lock-wait", LOCK_WAIT_SECS, repo_url],
-        &env,
+        env,
         task_registry,
     )
     .await?;
@@ -444,7 +436,7 @@ pub(super) async fn run_borg_break_lock(
     // retrying if the pre-probe actually ran and genuinely found nothing (not if it was
     // skipped above, in which case `repo_lock` is still held by whatever's using it).
     let post_note = if cache_lock_checked && pre_note.is_none() {
-        clear_stale_cache_lock_if_present(repo_url, &env, task_registry).await
+        clear_stale_cache_lock_if_present(repo_url, env, task_registry).await
     } else {
         None
     };
@@ -718,8 +710,7 @@ mod tests {
         run_borg_break_lock(
             1,
             "ssh://user@host/repo",
-            "hunter2",
-            shared::provider::HostProvider::Generic,
+            &crate::api::helpers::borg_base_env("hunter2"),
             &shared::task_registry::TaskRegistry::default(),
             repo_lock,
         )

@@ -69,6 +69,7 @@ fn dedup_paths(paths: Vec<String>) -> Vec<String> {
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Archive not found"),
+        (status = 429, description = "Too many archive reads are running already"),
         (status = 502, description = "Borg command failed"),
     )
 )]
@@ -78,6 +79,7 @@ fn dedup_paths(paths: Vec<String>) -> Vec<String> {
 ///
 /// Returns an error if:
 /// - [`ApiError::BadRequest`]: the request is invalid
+/// - [`ApiError::TooManyRequests`]: too many archive reads are running
 /// - [`ApiError::Internal`]: an internal error occurs
 pub async fn download_files(
     State(state): State<AppState>,
@@ -99,19 +101,25 @@ pub async fn download_files(
     let paths = dedup_paths(body.paths);
 
     check_repo_permission(&state.pool, &auth, repo_id, |p| p.can_extract).await?;
+    let read = state.archive_reads.admit(auth.user_id, repo_id)?;
 
     let (borg_repo, env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
     let repo_archive = format!("{borg_repo}::{archive_name}");
     // Built before borg starts, from a name the caller supplies.
     let disposition = attachment_disposition(&format!("{archive_name}.tar.lz4"));
 
-    let export = stream_export_tar_lz4(
-        &Borg::new().with_registry(state.task_registry.clone()),
-        &repo_archive,
-        &paths,
-        &env,
-        &state.task_registry,
-    )?;
+    // borg keeps the read counted until it has written the whole export.
+    let export = read
+        .scope(async {
+            stream_export_tar_lz4(
+                &Borg::new().with_registry(state.task_registry.clone()),
+                &repo_archive,
+                &paths,
+                &env,
+                &state.task_registry,
+            )
+        })
+        .await?;
 
     // Record the attempt before waiting on borg, so a download that fails early (wrong
     // passphrase, missing archive or path) is still audited.

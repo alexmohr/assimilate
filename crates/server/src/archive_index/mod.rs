@@ -21,7 +21,7 @@ use crate::{
     RepoLock,
     api::archives::{
         ContentEntry, LOCK_WAIT_SECS, classify_borg_error, content_entry_from_borg_json,
-        get_repo_env,
+        get_repo_env, read_stderr_tail,
     },
     archive_index::codec::DirEntry,
     background_tasks::BackgroundTaskTracker,
@@ -65,6 +65,38 @@ pub(crate) async fn archive_id(
     .fetch_optional(pool)
     .await
     .map_err(ApiError::Database)
+}
+
+/// Fails unless the server knows archive `archive_name` of `repo_id`: it has
+/// a row in `archives`, or a backup or a sync reported it, which is also what
+/// the archive list shows. Checked before a request may have an archive
+/// indexed, so a made-up name never gets a row or a borg run.
+///
+/// # Errors
+///
+/// Returns [`ApiError::NotFound`] for any other name, or
+/// [`ApiError::Database`] if the database query fails.
+pub(crate) async fn ensure_known(
+    pool: &PgPool,
+    repo_id: i64,
+    archive_name: &str,
+) -> Result<(), ApiError> {
+    let known = sqlx::query_scalar!(
+        "SELECT EXISTS (SELECT 1 FROM archives WHERE repo_id = $1 AND name = $2) OR EXISTS \
+         (SELECT 1 FROM backup_reports WHERE repo_id = $1 AND archive_name = $2) AS \"known!\"",
+        repo_id,
+        archive_name,
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(ApiError::Database)?;
+    if known {
+        Ok(())
+    } else {
+        Err(ApiError::NotFound(format!(
+            "archive {archive_name} not found"
+        )))
+    }
 }
 
 /// One stored directory blob's entries.
@@ -537,13 +569,8 @@ pub(crate) async fn read_borg_lines(
     // Borg::spawn always pipes both; a missing one is a bug in it.
     let missing_pipe = || ApiError::Internal("borg was spawned without piped output".to_owned());
     let stdout = child.take_stdout().ok_or_else(missing_pipe)?;
-    let mut stderr = child.take_stderr().ok_or_else(missing_pipe)?;
-    let stderr_task = tokio::spawn(async move {
-        use tokio::io::AsyncReadExt;
-        let mut buf = String::new();
-        let _ = stderr.read_to_string(&mut buf).await;
-        buf
-    });
+    let stderr = child.take_stderr().ok_or_else(missing_pipe)?;
+    let stderr_task = tokio::spawn(read_stderr_tail(Some(stderr)));
 
     let mut lines = BufReader::new(stdout).lines();
     while let Some(line) = tokio::time::timeout(line_timeout, lines.next_line())

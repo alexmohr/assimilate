@@ -85,6 +85,7 @@ A host that presents a different key than the pinned one is refused the same way
 | Deploying, upgrading and redeploying an agent | The key pinned for the host. A deploy to a host that is not pinned is refused before it starts |
 | Starting and stopping an agent, shutting a host down | The key pinned for the host |
 | Adding or initializing a repository | The key pinned for the host. The repository is then pinned to the same key, so borg trusts only a key an admin confirmed |
+| Borg run by the server: archives, syncs, the Borg console, breaking a lock | The repository's pinned key. Borg is not started if the server cannot write that key to `SSH_KEY_DIR` |
 | Append-only setup, moving a repository's data | The [repository host](repository-hosts.md)'s own key where it has one, otherwise the key pinned for the host |
 | [Reverse SSH tunnels](ssh-tunnels.md#ssh-host-key) | The tunnel's own key, which is scanned and accepted on the tunnel's page |
 

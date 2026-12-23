@@ -131,6 +131,7 @@ fn parse_borg_list_json_line(line: &str) -> Option<serde_json::Value> {
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Archive not found"),
+        (status = 429, description = "Too many archive reads are running already"),
         (status = 502, description = "Borg command failed"),
     )
 )]
@@ -143,6 +144,7 @@ fn parse_borg_list_json_line(line: &str) -> Option<serde_json::Value> {
 /// - [`ApiError::BadGateway`]: the upstream operation (e.g. SSH or borg) fails
 /// - [`ApiError::Internal`]: an internal error occurs
 /// - [`ApiError::NotFound`]: the requested resource does not exist
+/// - [`ApiError::TooManyRequests`]: too many archive reads are running
 pub async fn search_archive(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -156,11 +158,12 @@ pub async fn search_archive(
     let limit = query.limit.unwrap_or(100).min(1000);
     let offset = query.offset.unwrap_or(0);
 
+    let read = state.archive_reads.admit(auth.user_id, repo_id)?;
     let (borg_repo, env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
 
     let listed = tokio::time::timeout(
         SEARCH_TIMEOUT,
-        list_matches(
+        read.scope(list_matches(
             &BorgListing {
                 env: &env,
                 borg_repo: &borg_repo,
@@ -169,7 +172,7 @@ pub async fn search_archive(
                 task_registry: &state.task_registry,
             },
             query.path_prefix.as_deref(),
-        ),
+        )),
     )
     .await
     .map_err(|_| ApiError::BadGateway("borg search timed out after 60s".to_string()))??;
@@ -274,6 +277,7 @@ pub struct CrossSearchResponse {
         (status = 400, description = "Invalid pattern"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
+        (status = 429, description = "Too many archive reads are running already"),
         (status = 502, description = "Borg command failed"),
     )
 )]
@@ -281,7 +285,8 @@ pub struct CrossSearchResponse {
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::BadRequest`] if the request is invalid.
+/// Returns [`ApiError::BadRequest`] if the request is invalid, or
+/// [`ApiError::TooManyRequests`] while too many archive reads are running.
 pub async fn cross_archive_search(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -298,9 +303,13 @@ pub async fn cross_archive_search(
     let offset = query.offset.unwrap_or(0);
 
     check_repo_permission(&state.pool, &auth, repo_id, |p| p.can_view).await?;
+    let read = state.archive_reads.admit(auth.user_id, repo_id)?;
     let (borg_repo, env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
 
-    let archives = list_archives_sorted(&borg_repo, &env, &state.task_registry).await?;
+    let archives = read
+        .clone()
+        .scope(list_archives_sorted(&borg_repo, &env, &state.task_registry))
+        .await?;
     let archives_to_search: Vec<&ArchiveEntryBrief> = archives.iter().take(max_archives).collect();
     let total_archives_searched = archives_to_search.len();
 
@@ -308,18 +317,19 @@ pub async fn cross_archive_search(
         .checked_add(OVERALL_TIMEOUT)
         .unwrap_or_else(tokio::time::Instant::now);
     let patterns = only_matching(&[glob.as_str()]);
-    let found = search_archives(
-        &archives_to_search,
-        BorgListing {
-            env: &env,
-            borg_repo: &borg_repo,
-            archive_name: "",
-            patterns: &patterns,
-            task_registry: &state.task_registry,
-        },
-        overall_deadline,
-    )
-    .await?;
+    let found = read
+        .scope(search_archives(
+            &archives_to_search,
+            BorgListing {
+                env: &env,
+                borg_repo: &borg_repo,
+                archive_name: "",
+                patterns: &patterns,
+                task_registry: &state.task_registry,
+            },
+            overall_deadline,
+        ))
+        .await?;
 
     let mut items = found.entries;
     items.sort_by(|a, b| a.path.cmp(&b.path));

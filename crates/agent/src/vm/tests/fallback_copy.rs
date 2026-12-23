@@ -241,6 +241,23 @@ async fn a_snapshot_taken_by_a_failing_virsh_is_merged() {
     assert_eq!(host.sources().await, [image]);
 }
 
+/// Without a definition of its next start, the one the domain runs with is
+/// what a restore can be built from.
+#[tokio::test]
+async fn a_domain_without_an_inactive_definition_is_staged_with_its_live_one() {
+    let host = FakeHost::new().await;
+    host.define("build01", "running", "build01.raw", 16).await;
+
+    let outcomes = host.stage_with(&[("MOCK_VIRT_NO_INACTIVE_XML", "1")]).await;
+
+    assert_staged(&outcomes, VmRunAction::Copy);
+    assert!(host.calls().await.contains("virsh dumpxml build01\n"));
+    let definition = tokio::fs::read_to_string(host.staged("build01").join("domain.xml"))
+        .await
+        .unwrap();
+    assert!(definition.contains("<name>build01</name>"), "{definition}");
+}
+
 /// What an older agent left behind. On the overlay the domain even looks like
 /// it could be backed up incrementally, because an overlay is always qcow2.
 #[tokio::test]

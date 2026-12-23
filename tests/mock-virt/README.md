@@ -23,6 +23,7 @@ Test doubles for `virsh` and `qemu-img`, used by the agent's tests in `crates/ag
 
 ## Environment variables
 
+- `MOCK_VIRT_NO_INACTIVE_XML=1` — makes `dumpxml --inactive` fail, leaving only the definition the domain runs with.
 - `MOCK_VIRT_NO_BACKUP_BEGIN=1` — pretends libvirt has no `backup-begin` command.
 - `MOCK_VIRT_FAIL_BACKUP=1` — makes `backup-begin` fail.
 - `MOCK_VIRT_JOB_FAILED=1` — reports the completed backup job as failed.

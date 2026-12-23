@@ -47,4 +47,9 @@ export type ArchiveEntryResponse = {
    * different folders, so they are not compared with each other.
    */
   schedule_id?: number;
+  /**
+   * `true` for an archive whose run lost a backup source, so it lacks
+   * files the source holds. Left out otherwise.
+   */
+  incomplete?: boolean;
 };

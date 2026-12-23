@@ -422,6 +422,12 @@ pub enum AgentToServer {
         /// agents, which reads as [`BackupWarningKind::General`].
         #[serde(default)]
         warning_kind: BackupWarningKind,
+        /// Whether a backup source went away while borg was reading it, so
+        /// the archive lacks files the source holds. A field of its own, as
+        /// an older server ignores a field it does not know but refuses a
+        /// `warning_kind` it does not know, and the report with it.
+        #[serde(default)]
+        incomplete: bool,
     },
     /// Report that a backup was rejected (e.g., repo locked).
     BackupRejected {
@@ -969,6 +975,21 @@ pub enum ServerToUi {
 mod tests {
     use super::*;
     use crate::types::{DryRunFile, SearchEntry};
+
+    /// An incomplete backup reaches a server that does not know the kind as a
+    /// general warning, and one that does as what it is.
+    #[test]
+    fn an_incomplete_backup_is_sent_without_a_kind_older_servers_refuse() {
+        for kind in [
+            BackupWarningKind::General,
+            BackupWarningKind::FileChanged,
+            BackupWarningKind::SourceUnreadable,
+        ] {
+            let (sent, incomplete) = kind.to_wire();
+            assert_ne!(sent, BackupWarningKind::SourceUnreadable);
+            assert_eq!(BackupWarningKind::from_wire(sent, incomplete), kind);
+        }
+    }
 
     /// Serializes `msg`, deserializes it back, re-serializes the result, and
     /// asserts the two JSON strings match - the round-trip check every

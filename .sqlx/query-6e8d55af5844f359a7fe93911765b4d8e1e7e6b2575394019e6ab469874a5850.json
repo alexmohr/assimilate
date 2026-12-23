@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT archive_name AS \"archive_name!\" FROM backup_reports WHERE repo_id = $1 AND incomplete AND archive_name IS NOT NULL ORDER BY 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "archive_name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "backup_reports",
+            "name": "archive_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "6e8d55af5844f359a7fe93911765b4d8e1e7e6b2575394019e6ab469874a5850"
+}

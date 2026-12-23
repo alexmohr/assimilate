@@ -24,6 +24,7 @@ use crate::ssh_forward::RelayLosses;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BorgStep {
     Create,
+    SetAside,
     CanaryCheck,
     Prune,
     Compact,
@@ -33,6 +34,7 @@ impl fmt::Display for BorgStep {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Create => "create",
+            Self::SetAside => "rename (incomplete archive)",
             Self::CanaryCheck => "extract (canary check)",
             Self::Prune => "prune",
             Self::Compact => "compact",

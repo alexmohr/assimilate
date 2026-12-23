@@ -245,6 +245,7 @@ async fn a_queued_run_given_up_too_early_runs_once_it_starts(pool: PgPool) {
                 ..report_in(&msg)
             },
             warning_kind: shared::types::BackupWarningKind::General,
+            incomplete: false,
         })
     };
     handle_agent_message(&finished("run-first"), &agent.hostname, agent.id, &state).await;

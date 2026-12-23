@@ -90,7 +90,7 @@ A run does these steps in order:
 1. **Look.** It lists the repository with the maintenance key and compares the archives with Assimilate's records, by borg's archive id as well as by name.
 2. **Check.** Unless it is turned off, it runs `borg check --repository-only`. A failed check ends the run as **Check failed**, with nothing pruned.
 3. **Delete** the archives users queued. Each deletion, each prune and the compact is preceded by another look (see below).
-4. **Prune** with the retention of every enabled backup schedule that writes to the repository, the way the agent would have after each backup: each schedule prunes only the archives it wrote for each agent, and archives named before schedule ids existed are pruned with the most any of that agent's schedules keeps.
+4. **Prune** with the retention of every enabled backup schedule that writes to the repository, the way the agent would have after each backup: each schedule prunes only the archives it wrote for each agent, and archives named before schedule ids existed are pruned with the most any of that agent's schedules keeps. [Incomplete archives](scheduling.md#when-a-source-goes-away-during-a-backup) are pruned separately; while one could not be renamed yet, this step is skipped and the run ends as **Failed**.
 5. **Compact**, and record how much space it freed.
 
 A run that does not end **OK** (**Stopped**, **Check failed** or **Failed**) sends the **Check failed** notification event to the channels that subscribe to it, with the outcome and its detail as the message, so a failing check or vanished archives do not wait to be found in the run history.

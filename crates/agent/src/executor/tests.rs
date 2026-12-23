@@ -236,6 +236,7 @@ fn make_repo(schedules: Vec<shared::types::ScheduleConfig>) -> shared::types::Re
         append_only: false,
         remote_borg: None,
         borg_stall_timeout_secs: None,
+        incomplete_archives: shared::types::IncompleteArchives::None,
         schedules,
     }
 }

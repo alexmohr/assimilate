@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE backup_reports SET status = 'failed', archive_name = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "065714dd7d1f2eb4e71dd5df820f1aa8606def8bed2a442f557c1813ca9818e7"
+}

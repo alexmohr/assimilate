@@ -8,9 +8,7 @@
 use std::time::Duration;
 
 use futures_util::{Sink, Stream, sink, stream};
-use shared::{
-    agent_channel::ws::WsChannelError, protocol::AgentToServer, time::Timestamp, types::RepoId,
-};
+use shared::{agent_channel::ws::WsChannelError, protocol::AgentToServer, types::RepoId};
 use tokio::{sync::mpsc, time::Instant};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -18,7 +16,7 @@ use super::{
     ChannelFailure, SERVER_SILENCE_LIMIT, WRITE_TIMEOUT, WsError, is_fatal, outbox::Outbox,
     run_session,
 };
-use crate::{executor::make_failed_report, running::RunningBackups};
+use crate::{running::RunningBackups, tests::messages::completed};
 
 /// A socket that takes every frame and hands it to `frames`.
 fn delivering(
@@ -51,20 +49,6 @@ fn inbound() -> (
 ) {
     let (tx, mut rx) = mpsc::unbounded_channel();
     (tx, stream::poll_fn(move |cx| rx.poll_recv(cx)))
-}
-
-fn completed(run_id: &str) -> AgentToServer {
-    AgentToServer::BackupCompleted {
-        report: make_failed_report(
-            RepoId(1),
-            None,
-            Timestamp::now(),
-            "failed".to_owned(),
-            Some(run_id.to_owned()),
-            None,
-        ),
-        warning_kind: shared::types::BackupWarningKind::General,
-    }
 }
 
 fn server_ping() -> Message {

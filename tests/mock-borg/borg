@@ -167,6 +167,12 @@ sys.exit(0 if any(re.search(p, path) for p in sys.argv[2:]) else 1)' "${fifo#/}"
       exit 1
     fi
 
+    # An rc 1 run that warned with the given message, as borg does for a file
+    # or directory it could not read.
+    if [[ -n "${MOCK_BORG_CREATE_WARNING:-}" ]]; then
+      printf '{"type": "log_message", "time": 1704067200, "levelname": "WARNING", "name": "borg.archiver", "message": "%s"}\n' "$MOCK_BORG_CREATE_WARNING" >&2
+    fi
+
     if [[ " $* " == *" --json "* ]]; then
       cat <<'JSON'
 {
@@ -199,12 +205,12 @@ sys.exit(0 if any(re.search(p, path) for p in sys.argv[2:]) else 1)' "${fifo#/}"
 JSON
     fi
 
-    if [[ "${MOCK_BORG_SIMULATE_WARNING:-0}" == "1" || "${MOCK_BORG_SIMULATE_UNEXPLAINED_WARNING:-0}" == "1" || "${MOCK_BORG_SIMULATE_IGNORED_ERROR:-0}" == "1" ]]; then
+    if [[ -n "${MOCK_BORG_CREATE_WARNING:-}" || "${MOCK_BORG_SIMULATE_WARNING:-0}" == "1" || "${MOCK_BORG_SIMULATE_UNEXPLAINED_WARNING:-0}" == "1" || "${MOCK_BORG_SIMULATE_IGNORED_ERROR:-0}" == "1" ]]; then
       # borg's --show-rc footer, emitted whenever it exits non-zero.
       if [[ " $* " == *" --log-json "* ]]; then
         printf '%s\n' '{"type": "log_message", "time": 1704067200, "levelname": "WARNING", "name": "borg.archiver", "message": "terminating with warning status, rc 1"}' >&2
       fi
-      exit 1
+      exit "${MOCK_BORG_CREATE_WARNING_EXIT:-1}"
     fi
 
     exit 0
@@ -216,6 +222,9 @@ JSON
     exit 0
     ;;
   compact)
+    exit 0
+    ;;
+  rename)
     exit 0
     ;;
   check)

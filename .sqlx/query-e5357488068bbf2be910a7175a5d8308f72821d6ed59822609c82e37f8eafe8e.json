@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "ALTER TABLE backup_reports DROP COLUMN incomplete",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "e5357488068bbf2be910a7175a5d8308f72821d6ed59822609c82e37f8eafe8e"
+}

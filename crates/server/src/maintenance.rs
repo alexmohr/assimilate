@@ -30,6 +30,7 @@ use shared::{
     protocol::RepoOpKind,
     prune::Retention,
     time::Timestamp,
+    types::IncompleteArchives,
 };
 use sqlx::PgPool;
 
@@ -540,6 +541,10 @@ async fn execute(state: &AppState, repo_id: i64) -> Result<Finished, ApiError> {
         env,
     };
 
+    // An archive to set aside is renamed over the append-only connection, so
+    // this makes no one's deletions permanent.
+    crate::incomplete::set_aside_unmarked(state, repo_id).await;
+
     // 1. Look before writing: borg makes deletions made over an append-only
     // connection permanent on the first full-access write.
     let listed = match look(state, &repo, repo_id).await? {
@@ -573,9 +578,19 @@ async fn execute(state: &AppState, repo_id: i64) -> Result<Finished, ApiError> {
 
     // 4. The retention every schedule writing here asks for. A schedule only
     // prunes its own archives, and archives named before schedule ids existed
-    // are pruned with the most any of the agent's schedules keeps.
+    // are pruned with the most any of the agent's schedules keeps. Incomplete
+    // archives are pruned on their own, and while one could be mistaken for a
+    // complete one, nothing is.
     let retention = db::append_only::list_retention(&state.pool, repo_id).await?;
-    let prunes = prune_commands(&retention, &repo.url);
+    let incomplete = crate::incomplete::archives_of(&state.pool, repo_id).await?;
+    let prunes = prune_commands(&retention, incomplete, &repo.url);
+    if incomplete == IncompleteArchives::Unmarked {
+        run.problems.push(
+            "nothing was pruned: the repository holds an incomplete archive that could not be set \
+             aside yet"
+                .to_owned(),
+        );
+    }
     for (hostname, args) in prunes {
         if let Some(stopped) = run.prune(&hostname, &args).await? {
             return Ok(stopped);
@@ -638,21 +653,43 @@ async fn execute(state: &AppState, repo_id: i64) -> Result<Finished, ApiError> {
 
 /// One `borg prune --list` per schedule writing to the repository, and one per
 /// agent for its archives named before schedule ids, each with the agent's
-/// hostname.
-fn prune_commands(retention: &[RetentionRow], borg_repo: &str) -> Vec<(String, Vec<String>)> {
-    let scheduled = retention.iter().filter_map(|row| {
+/// hostname. Archives set aside as incomplete get the same prunes on their
+/// own, so none is kept in place of a complete one. No prune at all while the
+/// repository holds an incomplete archive under an ordinary name.
+fn prune_commands(
+    retention: &[RetentionRow],
+    incomplete: IncompleteArchives,
+    borg_repo: &str,
+) -> Vec<(String, Vec<String>)> {
+    let scheduled = retention.iter().map(|row| {
         let glob = schedule_glob(&row.hostname, row.schedule_id);
-        prune_args(row.retention(), &glob, borg_repo)
-            .map(|args| (row.hostname.clone(), listing_what_it_prunes(args)))
+        (row.hostname.as_str(), glob, row.retention())
     });
     let hostnames: std::collections::BTreeSet<&str> =
         retention.iter().map(|row| row.hostname.as_str()).collect();
     let legacy = hostnames.into_iter().filter_map(|hostname| {
         let union = legacy_retention(retention.iter().filter(|row| row.hostname == hostname))?;
-        prune_args(union, &legacy_glob(hostname), borg_repo)
-            .map(|args| (hostname.to_owned(), listing_what_it_prunes(args)))
+        Some((hostname, legacy_glob(hostname), union))
     });
-    scheduled.chain(legacy).collect()
+    let complete: Vec<_> = scheduled.chain(legacy).collect();
+    let prunes: Vec<_> = match incomplete {
+        IncompleteArchives::None => complete,
+        IncompleteArchives::SetAside => {
+            let set_aside: Vec<_> = complete
+                .iter()
+                .map(|(hostname, glob, retention)| (*hostname, glob.set_aside(), *retention))
+                .collect();
+            complete.into_iter().chain(set_aside).collect()
+        }
+        IncompleteArchives::Unmarked => Vec::new(),
+    };
+    prunes
+        .into_iter()
+        .filter_map(|(hostname, glob, retention)| {
+            prune_args(retention, &glob, borg_repo)
+                .map(|args| (hostname.to_owned(), listing_what_it_prunes(args)))
+        })
+        .collect()
 }
 
 fn count(removed: &HashSet<String>) -> i64 {
@@ -931,6 +968,32 @@ mod tests {
                 "ssh://b@h:22/srv/r"
             ]
         );
+    }
+
+    #[test]
+    fn incomplete_archives_are_pruned_on_their_own_or_stop_the_prune() {
+        let rows = [retention("web-1", [0, 7, 0, 0, 0])];
+        let globs = |incomplete| -> Vec<String> {
+            prune_commands(&rows, incomplete, "repo")
+                .into_iter()
+                .filter_map(|(_, args)| {
+                    let at = args.iter().position(|arg| arg == "-a")?;
+                    args.get(at + 1).cloned()
+                })
+                .collect()
+        };
+        let complete = globs(IncompleteArchives::None);
+        assert_eq!(complete.len(), 2);
+        let set_aside = complete.iter().map(|glob| format!("incomplete:{glob}"));
+        assert_eq!(
+            globs(IncompleteArchives::SetAside),
+            complete
+                .iter()
+                .cloned()
+                .chain(set_aside)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(globs(IncompleteArchives::Unmarked), Vec::<String>::new());
     }
 
     #[test]

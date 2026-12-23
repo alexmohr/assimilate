@@ -441,6 +441,38 @@ async fn a_compact_failure_without_a_relay_loss_fails_the_run() {
     assert_eq!(h.calls_of("compact").len(), 1, "{:?}", h.calls());
 }
 
+/// An incomplete archive the relay kept from being set aside keeps its name,
+/// and the run still says that it is incomplete.
+#[tokio::test]
+async fn an_incomplete_archive_the_relay_keeps_from_being_renamed_is_reported() {
+    let h = harness(
+        Relay::Up,
+        &[(
+            "MOCK_BORG_CREATE_WARNING",
+            "/mnt/nas/a: read: [Errno 5] Input/output error",
+        )],
+    )
+    .await;
+    h.relay.after_next_answer(Relay::Refuses);
+    h.link.report(LinkState::Down);
+
+    let result = h.engine.run_backup(&h.target, None, None).await.unwrap();
+
+    assert_eq!(
+        result.warning_kind,
+        shared::types::BackupWarningKind::SourceUnreadable
+    );
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.contains("borg rename (incomplete archive)")),
+        "{:?}",
+        result.warnings
+    );
+    assert!(h.calls_of("prune").is_empty(), "{:?}", h.calls());
+}
+
 /// The canary check of a written archive is no different: a check the relay
 /// kept failing leaves the canary unchecked and the run a warning, instead
 /// of reporting a canary mismatch.

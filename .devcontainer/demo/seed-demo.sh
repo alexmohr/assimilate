@@ -1407,6 +1407,20 @@ SELECT $STALE_REPORT_ID, $STALE_REPORT_REPO_ID, s.id,
        'success', 'stale-report-01-backup-old'
 FROM schedules s WHERE s.name = 'Stale nightly report';
 
+-- The run before it lost its NAS mid-backup, so its archive was set aside as
+-- incomplete (docs/scheduling.md#when-a-source-goes-away-during-a-backup).
+INSERT INTO backup_reports
+    (agent_id, repo_id, schedule_id, started_at, finished_at, status, original_size,
+     compressed_size, deduplicated_size, files_processed, duration_secs, warnings,
+     error_message, archive_name, incomplete)
+SELECT $STALE_REPORT_ID, $STALE_REPORT_REPO_ID, s.id,
+       NOW() - interval '5 days' - interval '31 minutes', NOW() - interval '5 days',
+       'warning', 4310000000, 910000000, 120000000, 61204, 1840,
+       ARRAY['/mnt/nas/photos: scandir: [Errno 112] Host is down'],
+       '/mnt/nas/photos: scandir: [Errno 112] Host is down',
+       'incomplete:stale-report-01-backup', true
+FROM schedules s WHERE s.name = 'Stale nightly report';
+
 UPDATE schedules
 SET last_run_at = NOW() - interval '2 hours',
     next_run_at = NOW() + interval '10 hours'
@@ -1694,7 +1708,7 @@ PGPASSWORD=borg_demo psql -h postgres -U borg -d borg <<SQL
 INSERT INTO notification_rules (channel_id, event_type, enabled)
 SELECT c.id, e.event_type, true
 FROM notification_channels c,
-     (VALUES ('backup_failed'), ('backup_warning'), ('agent_disconnected'), ('schedule_auto_disabled'), ('backup_skipped_agent_offline'), ('backup_skipped_repo_offline'), ('backup_waiting_for_host'), ('backup_file_changed'), ('backup_catch_up_abandoned'))
+     (VALUES ('backup_failed'), ('backup_warning'), ('agent_disconnected'), ('schedule_auto_disabled'), ('backup_skipped_agent_offline'), ('backup_skipped_repo_offline'), ('backup_waiting_for_host'), ('backup_file_changed'), ('backup_catch_up_abandoned'), ('backup_incomplete'))
          AS e(event_type)
 WHERE c.name = 'Ops Webhook';
 
@@ -1761,6 +1775,14 @@ SELECT c.id, 'backup_catch_up_abandoned',
     'sent',
     NULL,
     NOW() - interval '2 hours'
+FROM notification_channels c WHERE c.name = 'Ops Webhook';
+
+INSERT INTO notification_deliveries (channel_id, event_type, payload, status, error_message, attempted_at)
+SELECT c.id, 'backup_incomplete',
+    '{"event_type":"backup_incomplete","hostname":"stale-report-01","repo_name":"stale-report-repo","status":"warning","timestamp":"2026-01-10T01:30:40Z","schedule_name":"Stale nightly report","duration_secs":1840,"original_size":4310000000,"compressed_size":910000000,"deduplicated_size":120000000,"files_processed":61204,"warnings":["/mnt/nas/photos: scandir: [Errno 112] Host is down"],"error_message":"/mnt/nas/photos: scandir: [Errno 112] Host is down"}',
+    'sent',
+    NULL,
+    NOW() - interval '5 days'
 FROM notification_channels c WHERE c.name = 'Ops Webhook';
 SQL
 

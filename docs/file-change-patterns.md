@@ -56,6 +56,8 @@ The **first matching pattern wins**, so put a narrower pattern above a broader o
 
 A run whose remaining warnings are _all_ file changes sends a **Backup File Changed** [notification](notifications.md#supported-events) instead of **Backup Warning**, so a channel can follow one without the other. If any other warning is in the mix, the run sends **Backup Warning** as before.
 
+No action applies to the errors of a source that [went away during the backup](scheduling.md#when-a-source-goes-away-during-a-backup): the run is always reported as incomplete.
+
 ## Pattern Syntax
 
 > **Not the same glob dialect as Exclude Patterns.** The exclude patterns configured elsewhere on the agent page are passed straight through to borg, where a single `*` matches across `/`. File change patterns are matched by Assimilate itself using a stricter, git-style glob where `*` does **not** cross `/`. A pattern that works as an exclude pattern will often need `**` here to have the same reach — see below.

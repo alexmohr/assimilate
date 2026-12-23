@@ -231,7 +231,8 @@ where
 ///
 /// Named for the repository half because that is where it started, but it also ends host
 /// waits that have run out of time - see `catch_up::expire_agent_catch_ups` - and asks
-/// dependency hosts whether they are back - see `dependencies::catch_up`.
+/// dependency hosts whether they are back - see `dependencies::catch_up` - and runs
+/// backups that lost a source once more - see `incomplete`.
 async fn run_repo_catch_up_ticks(
     state: AppState,
     shutdown_token: tokio_util::sync::CancellationToken,
@@ -249,6 +250,7 @@ async fn run_repo_catch_up_ticks(
         crate::catch_up::expire_agent_catch_ups(&state).await;
         crate::repo_catch_up::run_pending_repo_catch_ups(&state).await;
         crate::dependencies::catch_up::run_pending_dependency_catch_ups(&state).await;
+        crate::incomplete::run_due_catch_ups(&state, Timestamp::now()).await;
     }
 }
 

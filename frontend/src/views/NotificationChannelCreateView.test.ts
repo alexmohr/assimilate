@@ -4,6 +4,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { fieldByLabel, renderWithPlugins } from '../test-utils'
+import { buttonLabelled as button, clickButton as click } from '../test-utils/dom'
 import {
   EMAIL_CHANNEL,
   PUSH_CHANNEL,
@@ -70,17 +71,6 @@ async function mountWizard(): Promise<ViewWrapper> {
   await wrapper.vm.$router.push('/notifications/new')
   await flushPromises()
   return wrapper
-}
-
-function button(wrapper: ViewWrapper, label: string): ReturnType<ViewWrapper['find']> {
-  const match = wrapper.findAll('button').find((b) => b.text().trim() === label)
-  if (!match) throw new Error(`no button labelled "${label}"`)
-  return match
-}
-
-async function click(wrapper: ViewWrapper, label: string): Promise<void> {
-  await button(wrapper, label).trigger('click')
-  await flushPromises()
 }
 
 async function type(wrapper: ViewWrapper, label: string, value: string): Promise<void> {
@@ -299,7 +289,7 @@ describe('NotificationChannelCreateView', () => {
       await next(wrapper)
 
       const switches = wrapper.findAll('.event-item [role="switch"]')
-      expect(switches).toHaveLength(14)
+      expect(switches).toHaveLength(15)
       expect(switches.every((s) => s.attributes('aria-checked') === 'false')).toBe(true)
     })
 

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE backup_reports SET incomplete = true WHERE agent_id = $1 AND repo_id = $2 AND (run_id = $3 OR ($3::text IS NULL AND run_id IS NULL AND started_at = $4))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "291ccd4bf4ba73a817e5b7b06c8205fa443062a37687b923d191e3ea0e6f3d9b"
+}

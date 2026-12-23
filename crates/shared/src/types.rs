@@ -922,6 +922,52 @@ pub enum BackupWarningKind {
     /// Every warning left after the file change patterns ran was borg's
     /// `FileChangedWarning`: a file changed while borg was reading it.
     FileChanged,
+    /// A backup source went away while borg was reading it, whatever else
+    /// the run warned about: the archive lacks files the source holds.
+    ///
+    /// Never sent under this name, which an older server would refuse along
+    /// with the whole report: see [`BackupWarningKind::to_wire`].
+    SourceUnreadable,
+}
+
+impl BackupWarningKind {
+    /// The kind to send and whether the archive is incomplete. A server that
+    /// predates incomplete archives reads the first as a general warning and
+    /// ignores the second.
+    #[must_use]
+    pub const fn to_wire(self) -> (Self, bool) {
+        match self {
+            Self::General | Self::FileChanged => (self, false),
+            Self::SourceUnreadable => (Self::General, true),
+        }
+    }
+
+    /// The kind [`Self::to_wire`] sent.
+    #[must_use]
+    pub const fn from_wire(kind: Self, incomplete: bool) -> Self {
+        if incomplete {
+            Self::SourceUnreadable
+        } else {
+            kind
+        }
+    }
+}
+
+/// Which incomplete archives a repository holds: archives of runs that lost
+/// a backup source. Decides what a prune of the repository may do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IncompleteArchives {
+    /// None.
+    #[default]
+    None,
+    /// All of them were set aside under names no other archive's prune
+    /// matches (see [`crate::archive_names::set_aside_name`]). They are
+    /// pruned on their own.
+    SetAside,
+    /// At least one still carries an ordinary name, so a prune could keep it
+    /// in place of a complete archive: nothing may be pruned.
+    Unmarked,
 }
 
 impl BackupStatus {
@@ -1864,6 +1910,9 @@ pub struct RepoConfig {
     /// stops it, in seconds; `None` from a server that predates the setting.
     #[serde(default)]
     pub borg_stall_timeout_secs: Option<u64>,
+    /// Which incomplete archives the repository holds.
+    #[serde(default)]
+    pub incomplete_archives: IncompleteArchives,
     /// Backup schedules configured for this repository.
     pub schedules: Vec<ScheduleConfig>,
 }

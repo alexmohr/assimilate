@@ -4,7 +4,12 @@
 //! A finished backup run: persisting its report, its side effects and the
 //! final UI update.
 
-use shared::{protocol::ServerToUi, time::Timestamp, types::BackupStatus};
+use shared::{
+    archive_names,
+    protocol::ServerToUi,
+    time::Timestamp,
+    types::{BackupStatus, BackupWarningKind},
+};
 
 use super::{
     agent_text,
@@ -290,6 +295,48 @@ pub(super) fn refuse_unsolicited(agent_id: i64, hostname: &str, kind: Completion
     );
 }
 
+/// Notes on the run `report` settles that its archive is incomplete, before
+/// the run is settled: no prune may ever find the archive on record as a
+/// complete one. Returns whether the run may be settled now.
+async fn mark_incomplete(
+    state: &AppState,
+    hostname: &str,
+    agent_id: i64,
+    report: &shared::types::BackupReport,
+) -> bool {
+    let marked = db::incomplete_archives::mark_run_incomplete(
+        &state.pool,
+        agent_id,
+        report.repo_id.0,
+        report.run_id.as_deref(),
+        report.started_at,
+    )
+    .await;
+    if let Err(e) = &marked {
+        tracing::error!(
+            hostname = %hostname,
+            error = %e,
+            "failed to record that a backup is incomplete; not recording the backup"
+        );
+    }
+    marked.is_ok()
+}
+
+/// Writes `report` onto the run it settles. One that left an `incomplete`
+/// archive is not recorded unless that is noted on the run first.
+async fn settle_completion(
+    state: &AppState,
+    hostname: &str,
+    agent_id: i64,
+    report: &shared::types::BackupReport,
+    incomplete: bool,
+) -> BackupSettlement {
+    if incomplete && !mark_incomplete(state, hostname, agent_id, report).await {
+        return BackupSettlement::Unrecorded;
+    }
+    persist_backup_completed_report(state, hostname, agent_id, report.status, report.clone()).await
+}
+
 pub(super) async fn handle_backup_completed(
     hostname: &str,
     agent_id: i64,
@@ -310,11 +357,11 @@ pub(super) async fn handle_backup_completed(
     let schedule_id = report.schedule_id;
     let report_status = report.status;
 
+    let incomplete = warning_kind == BackupWarningKind::SourceUnreadable;
+
     // Settled first: of two copies of one result, only the one that settles
     // the run sets anything off.
-    let settlement =
-        persist_backup_completed_report(state, hostname, agent_id, report_status, report.clone())
-            .await;
+    let settlement = settle_completion(state, hostname, agent_id, &report, incomplete).await;
     let report_persisted = match settlement {
         BackupSettlement::Recorded | BackupSettlement::Corrected => true,
         BackupSettlement::Unrecorded => false,
@@ -326,6 +373,18 @@ pub(super) async fn handle_backup_completed(
         .registry
         .expect_result(agent_id, repo_id, AwaitedResult::Canary)
         .await;
+
+    if let Some(schedule_id) = schedule_id
+        && (incomplete || matches!(report_status, BackupStatus::Success | BackupStatus::Warning))
+    {
+        let target = crate::incomplete::FinishedTarget {
+            schedule_id,
+            agent_id,
+            repo_id,
+            started_at: report.started_at,
+        };
+        crate::incomplete::settle_run(&state.pool, target, incomplete).await;
+    }
 
     // Before the completion is published: that is what lets the run's own
     // power teardown go ahead, and it must not shut the host down first.
@@ -351,7 +410,12 @@ pub(super) async fn handle_backup_completed(
         repo_id,
         report_persisted,
         matches!(report_status, BackupStatus::Success | BackupStatus::Warning),
-        report.archive_name.clone(),
+        // One the agent could not set aside is about to be renamed, and is
+        // indexed under its new name then.
+        report
+            .archive_name
+            .clone()
+            .filter(|name| !incomplete || archive_names::is_set_aside(name)),
     )
     .await;
 

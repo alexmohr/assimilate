@@ -18871,6 +18871,17 @@ if [ -f "$D/corrupt" ]; then
 fi
 "#;
 
+    /// How [`FakeRepo`]'s borg renames an archive.
+    const FAKE_RENAME: &str = r#"
+  rename)
+    [ ! -f "$D/rename_exit" ] || exit "$(cat "$D/rename_exit")"
+    for a; do new="$a"; done
+    # The archive to rename is the argument before the last.
+    while [ "$#" -gt 2 ]; do shift; done
+    remove "${1##*::}"
+    echo "$new" >> "$D/archives"
+    ;;"#;
+
     /// A fake borg that keeps the repository's archives in a file, so a
     /// `delete` or a `prune` really removes them, and records every call with
     /// the SSH environment it was given.
@@ -18970,7 +18981,7 @@ id_of() {{
     fi
     # Somebody else deletes over the append-only connection meanwhile.
     [ ! -f "$D/prune_also_removes" ] || remove "$(cat "$D/prune_also_removes")"
-    ;;
+    ;;{FAKE_RENAME}
   compact)
     if [ -f "$D/compact_exit" ]; then
       echo "fake compact failure" >&2
@@ -18979,6 +18990,7 @@ id_of() {{
     echo "compaction freed about 1.00 GB repository space." >&2
     ;;
   info)
+    [ ! -f "$D/info_exit" ] || exit "$(cat "$D/info_exit")"
     # An archive's, or with the repository's name, as borg never would.
     for a; do n="${{a##*::}}"; done
     printf '{{"archives":[{{"name":"%s","id":"%s"}}],' "$n" "$(id_of "$n")"
@@ -19301,6 +19313,91 @@ esac
                 .await
                 .unwrap();
         assert!(next.is_some_and(|t| t > Timestamp::now()));
+    }
+
+    async fn mark_incomplete(pool: &PgPool, repo_id: i64, archive: &str) {
+        sqlx::query(
+            "UPDATE backup_reports SET incomplete = true WHERE repo_id = $1 AND archive_name = $2",
+        )
+        .bind(repo_id)
+        .bind(archive)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// The globs of the prunes among `calls`.
+    fn pruned_globs(calls: &[String]) -> Vec<&str> {
+        calls
+            .iter()
+            .filter(|call| call.starts_with("prune "))
+            .filter_map(|call| {
+                call.split_whitespace()
+                    .skip_while(|arg| *arg != "-a")
+                    .nth(1)
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn maintenance_sets_an_incomplete_archive_aside_and_prunes_it_on_its_own() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-incomplete", &["a-1", "a-2"]).await;
+        add_schedule(&pool, repo_id, "ao-incomplete-host").await;
+        mark_incomplete(&pool, repo_id, "a-2").await;
+        let borg = FakeRepo::new(&["a-1", "a-2"]).await;
+        let (_app, state) = build_test_app_with_state(pool.clone());
+
+        run_maintenance(&state, repo_id).await;
+
+        let (outcome, _, _, detail) = latest_run(&pool, repo_id).await;
+        assert_eq!(outcome, "ok", "{detail:?}");
+        assert_eq!(borg.archives().await, vec!["a-1", "incomplete:a-2"]);
+        assert_eq!(
+            report_names(&pool, repo_id).await,
+            vec!["a-1", "incomplete:a-2"]
+        );
+        let calls = borg.calls().await;
+        let (set_aside, complete): (Vec<&str>, Vec<&str>) = pruned_globs(&calls)
+            .into_iter()
+            .partition(|glob| glob.starts_with("incomplete:"));
+        assert_eq!(complete.len(), 2, "{calls:?}");
+        assert_eq!(set_aside.len(), 2, "{calls:?}");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn maintenance_prunes_nothing_while_an_incomplete_archive_looks_complete() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-unmarked", &["a-1", "a-2"]).await;
+        add_schedule(&pool, repo_id, "ao-unmarked-host").await;
+        mark_incomplete(&pool, repo_id, "a-2").await;
+        let borg = FakeRepo::new(&["a-1", "a-2"]).await;
+        tokio::fs::write(borg.dir.path().join("rename_exit"), "2")
+            .await
+            .unwrap();
+        // Nor is there an archive under the new name already.
+        tokio::fs::write(borg.dir.path().join("info_exit"), "2")
+            .await
+            .unwrap();
+        let (_app, state) = build_test_app_with_state(pool.clone());
+
+        run_maintenance(&state, repo_id).await;
+
+        let calls = borg.calls().await;
+        assert!(!FakeRepo::ran(&calls, "prune"), "{calls:?}");
+        let (outcome, removed, _, detail) = latest_run(&pool, repo_id).await;
+        assert_eq!(outcome, "failed");
+        assert_eq!(removed, 0);
+        assert!(detail.is_some_and(|d| d.contains("nothing was pruned")));
+        assert_eq!(borg.archives().await, vec!["a-1", "a-2"]);
     }
 
     #[tokio::test]

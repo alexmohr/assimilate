@@ -504,6 +504,7 @@ pub(super) async fn import_and_persist_archives(
         .filter_map(|params| params.archive_name.clone())
         .collect();
     db::bulk_insert_backup_reports(pool, &report_params).await?;
+    db::incomplete_archives::mark_imported_set_aside(pool, repo_id).await?;
     enrich_archive_stats_background(
         pool.clone(),
         borg_repo.to_owned(),

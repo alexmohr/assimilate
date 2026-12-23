@@ -25,6 +25,7 @@ fn sample_payload(event_type: EventType) -> Value {
     match event_type {
         EventType::BackupSuccess => backup_success_sample(),
         EventType::BackupWarning => backup_warning_sample(),
+        EventType::BackupIncomplete => backup_incomplete_sample(),
         EventType::BackupFailed => json!({
             "event_type": "backup_failed",
             "hostname": "db-server-02",
@@ -151,6 +152,23 @@ fn backup_warning_sample() -> Value {
         "files_processed": 184_310,
         "timestamp": "2026-09-17T03:05:01Z",
         "warnings": ["file changed while reading: /var/log/app.log"],
+    })
+}
+
+fn backup_incomplete_sample() -> Value {
+    json!({
+        "event_type": "backup_incomplete",
+        "hostname": "web-server-01",
+        "repo_name": "daily-backup",
+        "status": "warning",
+        "schedule_name": "Nightly Server Backup",
+        "duration_secs": 1_840,
+        "original_size": 4_310_000_000i64,
+        "compressed_size": 910_000_000,
+        "deduplicated_size": 120_000_000,
+        "files_processed": 61_204,
+        "timestamp": "2026-09-17T03:30:40Z",
+        "warnings": ["/mnt/nas/photos: scandir: [Errno 112] Host is down"],
     })
 }
 
@@ -286,6 +304,7 @@ mod tests {
             EventType::BackupCatchUpAbandoned,
             EventType::BackupSkippedDependencyOffline,
             EventType::BackupWaitingForHost,
+            EventType::BackupIncomplete,
         ];
         for event_type in all {
             let payload = sample_payload(event_type);

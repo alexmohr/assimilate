@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE incomplete_catch_ups SET expires_at = NOW() - INTERVAL '1 minute'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "a26c48d1f9645b3d0a32d6318f01c982220affe6797c8a58951030e695de7c14"
+}

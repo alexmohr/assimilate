@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-//! Taking apart the messages tests expect, failing the test on any other.
+//! Messages tests send, and taking apart those they expect, failing the test
+//! on any other.
 
 use shared::{
     database::{
@@ -9,9 +10,11 @@ use shared::{
         DiscoveredDatabaseSource, DumpFormat,
     },
     protocol::AgentToServer,
+    time::Timestamp,
+    types::{BackupWarningKind, RepoId},
 };
 
-use crate::executor::{ExecutorCommand, ScanDatabasesRequest};
+use crate::executor::{ExecutorCommand, ScanDatabasesRequest, make_failed_report};
 
 /// A restore of the `orders` database dumped from the `shop/db` Kubernetes
 /// source, back onto that source.
@@ -49,5 +52,21 @@ pub fn scan_databases_request(command: Option<ExecutorCommand>) -> ScanDatabases
     match command {
         Some(ExecutorCommand::ScanDatabases(request)) => request,
         _ => panic!("expected a database scan request for the executor"),
+    }
+}
+
+/// The completion of a backup run that failed.
+pub fn completed(run_id: &str) -> AgentToServer {
+    AgentToServer::BackupCompleted {
+        report: make_failed_report(
+            RepoId(1),
+            None,
+            Timestamp::now(),
+            "failed".to_owned(),
+            Some(run_id.to_owned()),
+            None,
+        ),
+        warning_kind: BackupWarningKind::General,
+        incomplete: false,
     }
 }

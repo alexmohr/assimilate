@@ -1,0 +1,136 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.id AS schedule_id, s.name AS schedule_name, s.schedule_type AS \"schedule_type: ScheduleType\", s.cron_expression, s.next_run_at, s.catch_up_min_lead_minutes AS min_lead_minutes, a.id AS agent_id, a.hostname, c.repo_id, c.run_started_at FROM incomplete_catch_ups c JOIN schedules s ON s.id = c.schedule_id JOIN agents a ON a.id = c.agent_id JOIN repos r ON r.id = c.repo_id JOIN schedule_repos sr ON sr.schedule_id = c.schedule_id AND sr.repo_id = c.repo_id JOIN schedule_targets st ON st.schedule_id = c.schedule_id AND st.agent_id = c.agent_id WHERE c.dispatched_at IS NULL AND c.not_before <= $1 AND s.enabled AND r.enabled AND NOT a.is_hidden ORDER BY s.id, a.id, sr.execution_order, c.repo_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "schedule_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "schedule_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "schedule_type: ScheduleType",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "schedule_type"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "cron_expression",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "cron_expression"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "next_run_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "next_run_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "min_lead_minutes",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "catch_up_min_lead_minutes"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "agent_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "hostname",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "hostname"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "repo_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "incomplete_catch_ups",
+            "name": "repo_id"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "run_started_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "incomplete_catch_ups",
+            "name": "run_started_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "ae4bfb9088848199e022d2f824879b59c201f993f5842d9f9b06bce1a32f1f6e"
+}

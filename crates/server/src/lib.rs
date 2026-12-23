@@ -37,6 +37,8 @@ pub mod deploy_jobs;
 pub mod error;
 /// Creating the built-in admin on a server that has no users yet.
 pub mod first_admin;
+/// Backups whose source went away while borg was reading it.
+pub mod incomplete;
 /// Binding the server's address and announcing it to whoever started it.
 pub mod listen;
 /// In-memory ring buffer for log entries.

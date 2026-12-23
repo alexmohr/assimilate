@@ -395,11 +395,29 @@ Pruning is automatic and runs as part of the backup lifecycle:
 3. Pruned archives are removed from the repository.
 4. If `compact_enabled` is set (default: true), `borg compact` runs to reclaim freed space.
 
+A backup that lost a source skips steps 2 to 4; see [below](#when-a-source-goes-away-during-a-backup).
+
 Pruning only removes archives whose names start with this agent's hostname and this schedule's id. Archives created outside Assimilate, and archives other agents wrote into the same repository, are not touched.
 
 A verify run checks the newest archive this agent wrote: it lists the archives that start with the agent's hostname and skips those of a host whose name merely continues it (`db-2` for `db`).
 
 An [append-only](append-only.md) repository is not pruned or compacted by the backup: the agent's key cannot delete from it. The server applies every schedule's retention, once per agent, during the repository's maintenance run. A schedule's retention settings table lists where retention runs for each target repository.
+
+### When a source goes away during a backup
+
+A file server that reboots, a mount that hangs or a disk that stops answering while borg is reading it leaves an archive without the files of that source. borg only warns about it, and the archive looks like any other. Assimilate recognises these errors in borg's warnings: *Host is down*, *No route to host*, *Transport endpoint is not connected*, *Stale file handle*, *Connection timed out* and *Input/output error*. A single file that is missing or may not be read is an ordinary warning.
+
+When a run reports one of them:
+
+- **The archive is set aside.** It is renamed to `incomplete:` followed by its name, and marked **Incomplete** in the [archive list](archives.md#viewing-archives). It can be browsed and restored like any other.
+- **Nothing is pruned or compacted** after the run, and its report says so.
+- **It never replaces a complete archive.** Later prunes, and the [maintenance](append-only.md#maintenance) of an append-only repository, apply the retention to the complete archives as if it were not there. Incomplete archives are pruned separately, with the same retention.
+- **The run is tried once more**, half an hour later. If the schedule needs a [dependency host](dependency-hosts.md#catch-up-runs) that is still away then, the run waits for it as any other catch-up does, for as long as its **Stop waiting after** allows. The run is dropped if a complete backup is written first, or if the next scheduled run is closer than the schedule's **Catch-up cutoff**. If it fares no better, the next scheduled run is the next try, so a source that is broken for good does not cause a loop.
+- **The Backup Incomplete [notification](notifications.md#supported-events) is sent**, instead of **Backup Warning**.
+
+If the archive cannot be renamed, because the repository cannot be reached for example, nothing in that repository is pruned until the server has renamed it. It tries again after every backup.
+
+A file on a damaged disk that can never be read makes every backup incomplete, and old archives are then never pruned. Repair the disk or [exclude](#exclude-and-include-patterns) the file. An `ignore` [file change pattern](file-change-patterns.md) does not silence these errors.
 
 ## Timezone Handling
 

@@ -89,24 +89,8 @@ impl Drop for RunHold {
 
 #[cfg(test)]
 mod tests {
-    use shared::{time::Timestamp, types::RepoId};
-
     use super::*;
-    use crate::executor::make_failed_report;
-
-    fn completed(run_id: &str) -> AgentToServer {
-        AgentToServer::BackupCompleted {
-            report: make_failed_report(
-                RepoId(1),
-                None,
-                Timestamp::now(),
-                "failed".to_owned(),
-                Some(run_id.to_owned()),
-                None,
-            ),
-            warning_kind: shared::types::BackupWarningKind::General,
-        }
-    }
+    use crate::tests::messages::completed;
 
     #[test]
     fn a_run_is_held_until_its_guard_drops_without_a_result() {

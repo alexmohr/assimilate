@@ -9,7 +9,7 @@ use tracing::{error, info, warn};
 
 use super::{
     ActiveBackupTask, BackupTaskContext, Executor, FreeTaskContext, RepoOperationKey,
-    backup_task::run_backup_task,
+    backup_task::{report_unknown_schedule, run_backup_task},
     maintenance::{MaintenanceKind, run_maintenance_task},
     queue::ConfigLookupError,
     send_outbound,
@@ -56,6 +56,13 @@ impl Executor {
             send_outbound(outbound_tx, msg).await;
             return;
         };
+
+        if let Some(schedule_id) = schedule_id
+            && !repo.schedules.iter().any(|s| s.id == schedule_id)
+        {
+            report_unknown_schedule(repo, schedule_id, run_id, outbound_tx).await;
+            return;
+        }
 
         let target = backup_target_from_repo(
             repo,

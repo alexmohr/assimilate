@@ -363,6 +363,97 @@ fn backup_target_falls_back_to_first_when_id_not_found() {
     assert_eq!(target.backup_sources, vec!["/var"]);
 }
 
+/// Nobody chose a retention for a repository without schedules, so a backup
+/// of it prunes nothing.
+#[test]
+fn backup_target_without_a_schedule_has_no_retention() {
+    let target = backup_target_from_repo(
+        &make_repo(Vec::new()),
+        "hostname",
+        None,
+        &VmSnapshotConfig::default(),
+        &DatabaseBackupConfig::default(),
+    );
+    assert_eq!(target.schedule_id, None);
+    assert!(target.retention().is_unset(), "{:?}", target.retention());
+    assert!(target.legacy_retention.is_unset());
+}
+
+const UNKNOWN_SCHEDULE: &str = "schedule 99 is not in this agent's configuration for repository \
+                                'test-repo', so nothing was run. It may have been changed or \
+                                deleted in the meantime.";
+
+/// What `executor` answers to a backup and a dry run of schedule 99, which
+/// its config does not hold.
+async fn answers_for_an_unknown_schedule(
+    schedules: Vec<shared::types::ScheduleConfig>,
+    run_id: Option<String>,
+) -> Vec<AgentToServer> {
+    let task_registry = TaskRegistry::default();
+    let executor = Executor::new(
+        crate::endpoint::test_support::endpoint("ws://localhost"),
+        task_registry.clone(),
+    );
+    let repo = make_repo(schedules);
+    configure_single_repo(&executor, &repo).await;
+    let (tx, mut rx) = mpsc::channel(8);
+
+    executor
+        .handle_run_now(repo.repo_id, Some(99), run_id, &tx)
+        .await;
+    executor
+        .handle_dry_run(repo.repo_id, 99, "dry".to_owned(), &tx)
+        .await;
+
+    assert_eq!(task_registry.pending_count(), 0, "nothing may be queued");
+    assert!(executor.active_backup_tasks.lock().await.is_empty());
+    std::iter::from_fn(|| rx.try_recv().ok()).collect()
+}
+
+#[tokio::test]
+async fn a_run_of_an_unknown_schedule_fails_instead_of_using_another_schedule() {
+    let answers = answers_for_an_unknown_schedule(
+        vec![make_schedule(10, vec!["/var"])],
+        Some("run-1".to_owned()),
+    )
+    .await;
+
+    let [
+        AgentToServer::BackupCompleted { report, .. },
+        AgentToServer::OperationFailed { request_id, error },
+    ] = answers.as_slice()
+    else {
+        panic!("expected a failed report and a failed dry run: {answers:?}");
+    };
+    assert_eq!(report.status, shared::types::BackupStatus::Failed);
+    assert_eq!(report.run_id.as_deref(), Some("run-1"));
+    assert_eq!(report.schedule_id, Some(99));
+    assert_eq!(report.archive_name, None);
+    assert_eq!(report.error_message.as_deref(), Some(UNKNOWN_SCHEDULE));
+    assert_eq!(
+        (request_id.as_str(), error.as_str()),
+        ("dry", UNKNOWN_SCHEDULE)
+    );
+}
+
+/// A server that names no run has no report to settle; a rejection ends its
+/// wait.
+#[tokio::test]
+async fn an_unnamed_run_of_an_unknown_schedule_is_rejected() {
+    let answers = answers_for_an_unknown_schedule(Vec::new(), None).await;
+
+    assert!(
+        matches!(
+            answers.as_slice(),
+            [
+                AgentToServer::BackupRejected { reason, .. },
+                AgentToServer::OperationFailed { .. },
+            ] if reason == UNKNOWN_SCHEDULE
+        ),
+        "{answers:?}"
+    );
+}
+
 #[test]
 fn backup_target_maps_include_patterns_from_schedule() {
     let repo = make_repo(vec![shared::types::ScheduleConfig {

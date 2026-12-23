@@ -229,19 +229,134 @@ async fn agent_update_last_seen_and_version(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn agent_update_last_seen_by_hostname(pool: PgPool) {
-    db::insert_agent(&pool, "hostname-seen", None, "hash", None, None)
+async fn agent_update_last_seen_leaves_a_same_named_agent_alone(pool: PgPool) {
+    let (here, elsewhere) = same_named_agents(&pool, "hostname-seen").await;
+
+    db::update_last_seen(&pool, here.id).await.unwrap();
+
+    let here = db::get_agent_by_id(&pool, here.id).await.unwrap();
+    assert!(here.last_seen_at.is_some());
+    let elsewhere = db::get_agent_by_id(&pool, elsewhere.id).await.unwrap();
+    assert!(elsewhere.last_seen_at.is_none());
+}
+
+/// Two agents that share `hostname`, in different domains.
+#[cfg(test)]
+async fn same_named_agents(pool: &PgPool, hostname: &str) -> (AgentRow, AgentRow) {
+    let insert = |domain| db::insert_agent(pool, hostname, None, "hash", None, Some(domain));
+    (
+        insert("one.example").await.unwrap(),
+        insert("two.example").await.unwrap(),
+    )
+}
+
+/// The agents `repo_id` still waits on to confirm its new location.
+#[cfg(test)]
+async fn relocation_pending_agents(pool: &PgPool, repo_id: i64) -> Vec<i64> {
+    sqlx::query_scalar(
+        "SELECT agent_id FROM repo_relocation_pending_hosts WHERE repo_id = $1 ORDER BY agent_id",
+    )
+    .bind(repo_id)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// One agent's backup confirms the new location for itself only, not for an
+/// agent of the same name in another domain.
+#[sqlx::test(migrations = "./migrations")]
+async fn relocation_is_confirmed_by_each_same_named_agent(pool: PgPool) {
+    let (here, elsewhere) = same_named_agents(&pool, "twin-host").await;
+    let repo = create_test_repo(&pool).await;
+    create_test_schedule_for(&pool, here.id, repo.id, "twin-one").await;
+    create_test_schedule_for(&pool, elsewhere.id, repo.id, "twin-two").await;
+    db::set_relocation_pending(&pool, repo.id).await.unwrap();
+    assert_eq!(
+        relocation_pending_agents(&pool, repo.id).await,
+        [here.id, elsewhere.id]
+    );
+
+    db::clear_relocation_for_agent(&pool, repo.id, here.id)
         .await
         .unwrap();
 
-    db::update_last_seen_by_hostname(&pool, "hostname-seen")
+    assert_eq!(
+        relocation_pending_agents(&pool, repo.id).await,
+        [elsewhere.id]
+    );
+    let row = db::get_repo_with_passphrase(&pool, repo.id).await.unwrap();
+    assert!(row.relocation_pending);
+}
+
+/// An imported placeholder merged into the real agent hands over the
+/// relocations it was still to confirm.
+#[sqlx::test(migrations = "./migrations")]
+async fn merging_an_agent_moves_its_pending_relocations(pool: PgPool) {
+    let placeholder = db::insert_agent(&pool, "merged", None, "imported:no-auth", None, None)
+        .await
+        .unwrap();
+    let target = db::insert_agent(&pool, "merged", None, "hash", None, Some("one.example"))
+        .await
+        .unwrap();
+    let repo = create_test_repo(&pool).await;
+    create_test_schedule_for(&pool, placeholder.id, repo.id, "merged-nightly").await;
+    db::set_relocation_pending(&pool, repo.id).await.unwrap();
+
+    db::merge_agent(&pool, placeholder.id, target.id)
         .await
         .unwrap();
 
-    let fetched = db::get_agent_by_hostname(&pool, "hostname-seen", None)
-        .await
-        .unwrap();
-    assert!(fetched.last_seen_at.is_some());
+    assert_eq!(relocation_pending_agents(&pool, repo.id).await, [target.id]);
+}
+
+/// The migration to agent IDs keeps every same-named agent that backs up into
+/// the repository waiting, and drops names no such agent has.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_relocation_pending_migration_resolves_hostnames(pool: PgPool) {
+    let (here, elsewhere) = same_named_agents(&pool, "twin-host").await;
+    db::insert_agent(
+        &pool,
+        "twin-host",
+        None,
+        "hash",
+        None,
+        Some("unused.example"),
+    )
+    .await
+    .unwrap();
+    let repo = create_test_repo(&pool).await;
+    create_test_schedule_for(&pool, here.id, repo.id, "twin-one").await;
+    create_test_schedule_for(&pool, here.id, repo.id, "twin-one-again").await;
+    create_test_schedule_for(&pool, elsewhere.id, repo.id, "twin-two").await;
+
+    // In one transaction, as sqlx runs a migration.
+    let mut tx = pool.begin().await.unwrap();
+    for step in [
+        "DROP TABLE repo_relocation_pending_hosts",
+        include_str!("../migrations/20260620100000_repo_relocation_pending_hosts.sql"),
+    ] {
+        sqlx::raw_sql(step).execute(&mut *tx).await.unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO repo_relocation_pending_hosts (repo_id, hostname) VALUES ($1, 'twin-host'), \
+         ($1, 'long-gone')",
+    )
+    .bind(repo.id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261224079200_relocation_pending_by_agent.sql"
+    ))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    assert_eq!(
+        relocation_pending_agents(&pool, repo.id).await,
+        [here.id, elsewhere.id]
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -2213,12 +2328,12 @@ async fn schedule_for_repo(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn schedule_for_hostname_repo(pool: PgPool) {
-    let (_, repo, _) = create_test_schedule(&pool).await;
+async fn schedule_for_agent_repo(pool: PgPool) {
+    let (agent, repo, _) = create_test_schedule(&pool).await;
 
-    let result = db::get_schedule_for_hostname_repo(
+    let result = db::get_schedule_for_agent_repo(
         &pool,
-        "sched-host",
+        agent.id,
         repo.id,
         shared::types::ScheduleType::Backup,
     )
@@ -2227,13 +2342,34 @@ async fn schedule_for_hostname_repo(pool: PgPool) {
     assert!(result.is_some());
 }
 
+/// A same-named agent in another domain has schedules of its own: its result
+/// must not be put down to this one's.
 #[sqlx::test(migrations = "./migrations")]
-async fn schedule_for_hostname_repo_filters_by_type(pool: PgPool) {
-    let (_, repo, _) = create_test_schedule(&pool).await;
+async fn schedule_for_agent_repo_ignores_a_same_named_agent(pool: PgPool) {
+    let (here, elsewhere) = same_named_agents(&pool, "twin-host").await;
+    let repo = create_test_repo(&pool).await;
+    create_test_schedule_for(&pool, here.id, repo.id, "twin-one").await;
+    let own = create_test_schedule_for(&pool, elsewhere.id, repo.id, "twin-two").await;
 
-    let result = db::get_schedule_for_hostname_repo(
+    let found = db::get_schedule_for_agent_repo(
         &pool,
-        "sched-host",
+        elsewhere.id,
+        repo.id,
+        shared::types::ScheduleType::Backup,
+    )
+    .await
+    .unwrap()
+    .map(|s| s.id);
+    assert_eq!(found, Some(own.id));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn schedule_for_agent_repo_filters_by_type(pool: PgPool) {
+    let (agent, repo, _) = create_test_schedule(&pool).await;
+
+    let result = db::get_schedule_for_agent_repo(
+        &pool,
+        agent.id,
         repo.id,
         shared::types::ScheduleType::Check,
     )
@@ -2249,16 +2385,16 @@ async fn schedule_for_hostname_repo_filters_by_type(pool: PgPool) {
 /// that copy's repo id; it must still be attributed to the schedule, which
 /// lists the copy in `schedule_repos` but not as its primary `repo_id`.
 #[sqlx::test(migrations = "./migrations")]
-async fn schedule_for_hostname_repo_matches_a_secondary_repository(pool: PgPool) {
-    let (_, repo, schedule) = create_test_schedule(&pool).await;
+async fn schedule_for_agent_repo_matches_a_secondary_repository(pool: PgPool) {
+    let (agent, repo, schedule) = create_test_schedule(&pool).await;
     let offsite = create_test_repo_with_host(&pool, "offsite", "offsite.local").await;
     db::replace_schedule_repos(&pool, schedule.id, &[(repo.id, true), (offsite.id, false)])
         .await
         .unwrap();
 
-    let found = db::get_schedule_for_hostname_repo(
+    let found = db::get_schedule_for_agent_repo(
         &pool,
-        "sched-host",
+        agent.id,
         offsite.id,
         shared::types::ScheduleType::Backup,
     )
@@ -2276,7 +2412,7 @@ async fn schedule_for_hostname_repo_matches_a_secondary_repository(pool: PgPool)
 /// writing it as a further copy, one as its primary - the primary owner wins,
 /// whatever the insertion order.
 #[sqlx::test(migrations = "./migrations")]
-async fn schedule_for_hostname_repo_prefers_the_schedule_whose_primary_it_is(pool: PgPool) {
+async fn schedule_for_agent_repo_prefers_the_schedule_whose_primary_it_is(pool: PgPool) {
     let (agent, repo, copying) = create_test_schedule(&pool).await;
     let offsite = create_test_repo_with_host(&pool, "offsite", "offsite.local").await;
     db::replace_schedule_repos(&pool, copying.id, &[(repo.id, true), (offsite.id, true)])
@@ -2284,9 +2420,9 @@ async fn schedule_for_hostname_repo_prefers_the_schedule_whose_primary_it_is(poo
         .unwrap();
     let owning = create_test_schedule_for(&pool, agent.id, offsite.id, "offsite-owner").await;
 
-    let found = db::get_schedule_for_hostname_repo(
+    let found = db::get_schedule_for_agent_repo(
         &pool,
-        "sched-host",
+        agent.id,
         offsite.id,
         shared::types::ScheduleType::Backup,
     )
@@ -9430,9 +9566,7 @@ async fn agent_last_seen_updates(pool: PgPool) {
     assert_eq!(fetched.agent_version.as_deref(), Some("1.5.0"));
     assert_eq!(fetched.agent_git_sha.as_deref(), Some("abc123"));
 
-    db::update_last_seen_by_hostname(&pool, "seen-host")
-        .await
-        .unwrap();
+    db::update_last_seen(&pool, agent.id).await.unwrap();
     let fetched = db::get_agent_by_id(&pool, agent.id).await.unwrap();
     assert!(fetched.last_seen_at.is_some());
 }
@@ -9624,14 +9758,14 @@ async fn repo_relocation_pending_test(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn repo_relocation_per_host_single_agent(pool: PgPool) {
     let (agent, repo, schedule) = create_test_schedule(&pool).await;
-    let _ = (agent, schedule);
+    let _ = schedule;
 
     db::set_relocation_pending(&pool, repo.id).await.unwrap();
     let row = db::get_repo_with_passphrase(&pool, repo.id).await.unwrap();
     assert!(row.relocation_pending);
 
     // Confirming the single agent clears the repo-level flag.
-    db::clear_relocation_for_host(&pool, repo.id, "sched-host")
+    db::clear_relocation_for_agent(&pool, repo.id, agent.id)
         .await
         .unwrap();
     let row = db::get_repo_with_passphrase(&pool, repo.id).await.unwrap();
@@ -9681,7 +9815,7 @@ async fn repo_relocation_per_host_multi_agent(pool: PgPool) {
     assert!(row.relocation_pending);
 
     // First agent confirms - flag must stay set while the second is still pending.
-    db::clear_relocation_for_host(&pool, repo.id, "host-a")
+    db::clear_relocation_for_agent(&pool, repo.id, agent_a.id)
         .await
         .unwrap();
     let row = db::get_repo_with_passphrase(&pool, repo.id).await.unwrap();
@@ -9691,7 +9825,7 @@ async fn repo_relocation_per_host_multi_agent(pool: PgPool) {
     );
 
     // Second agent confirms - now the flag should be cleared.
-    db::clear_relocation_for_host(&pool, repo.id, "host-b")
+    db::clear_relocation_for_agent(&pool, repo.id, agent_b.id)
         .await
         .unwrap();
     let row = db::get_repo_with_passphrase(&pool, repo.id).await.unwrap();
@@ -12413,10 +12547,10 @@ async fn update_repo_and_set_relocation_pending_is_atomic(pool: PgPool) {
 
     // The scheduled agent must appear in the pending-hosts table.
     let count: (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM repo_relocation_pending_hosts WHERE repo_id = $1 AND hostname = $2",
+        "SELECT COUNT(*) FROM repo_relocation_pending_hosts WHERE repo_id = $1 AND agent_id = $2",
     )
     .bind(repo.id)
-    .bind(&agent.hostname)
+    .bind(agent.id)
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -12426,11 +12560,11 @@ async fn update_repo_and_set_relocation_pending_is_atomic(pool: PgPool) {
     );
 }
 
-/// `clear_relocation_for_host` must NOT clear `relocation_pending` when the given hostname
+/// `clear_relocation_for_agent` must NOT clear `relocation_pending` when the given agent
 /// was never registered in `repo_relocation_pending_hosts`. This guards against a spurious
-/// flag clear when an unregistered host (e.g. added after `set_relocation_pending`) finishes.
+/// flag clear when an unregistered agent (e.g. added after `set_relocation_pending`) finishes.
 #[sqlx::test(migrations = "./migrations")]
-async fn clear_relocation_for_host_ignores_unregistered_host(pool: PgPool) {
+async fn clear_relocation_for_agent_ignores_unregistered_agent(pool: PgPool) {
     let (_agent, repo, _schedule) = create_test_schedule(&pool).await;
 
     // Set relocation pending - this registers "sched-host" in the pending table.
@@ -12438,8 +12572,11 @@ async fn clear_relocation_for_host_ignores_unregistered_host(pool: PgPool) {
     let row = db::get_repo_with_passphrase(&pool, repo.id).await.unwrap();
     assert!(row.relocation_pending);
 
-    // A different host that was NOT registered calls clear - must be a no-op.
-    db::clear_relocation_for_host(&pool, repo.id, "unknown-host")
+    // A different agent that was NOT registered calls clear - must be a no-op.
+    let unknown = db::insert_agent(&pool, "unknown-host", None, "hash", None, None)
+        .await
+        .unwrap();
+    db::clear_relocation_for_agent(&pool, repo.id, unknown.id)
         .await
         .unwrap();
 

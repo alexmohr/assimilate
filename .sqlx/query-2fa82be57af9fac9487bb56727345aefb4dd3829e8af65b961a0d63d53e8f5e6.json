@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO repo_relocation_pending_hosts (repo_id, agent_id) SELECT sr.repo_id, a.id FROM agents a JOIN schedule_targets st ON st.agent_id = a.id JOIN schedule_repos sr ON sr.schedule_id = st.schedule_id JOIN repos r ON r.id = sr.repo_id WHERE r.repo_host_id = $1 ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2fa82be57af9fac9487bb56727345aefb4dd3829e8af65b961a0d63d53e8f5e6"
+}

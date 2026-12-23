@@ -1578,6 +1578,21 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
     expect(wrapper.find('.live-log-card').exists()).toBe(false)
   })
 
+  /** A schedule can run on several hosts, whose backups end one by one. */
+  it("another host's backup ending leaves the live progress card alone", async () => {
+    const wrapper = await renderAndStartBackup()
+    const other = { hostname: 'db-server-01', agent_id: 11, target_name: 'server-daily' }
+
+    wsHandlers['BackupCompleted']?.({
+      ...other,
+      report: { schedule_id: 1, repo_id: mockSchedule.repo_id },
+    })
+    wsHandlers['BackupStopped']?.({ ...other, schedule_id: 1, repo_id: mockSchedule.repo_id })
+    await nextTick()
+
+    expect(wrapper.find('.live-log-card').exists()).toBe(true)
+  })
+
   it('BackupStopped without a schedule matches on the target repository', async () => {
     const wrapper = await renderAndStartBackup()
 

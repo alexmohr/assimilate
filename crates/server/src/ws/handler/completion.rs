@@ -45,24 +45,14 @@ async fn finalize_backup_completion(
         tracing::warn!(repo_id, error = %e, "failed to persist last_op for backup");
     }
     if owns_repo_progress(state, repo_id, settlement).await {
-        let op = match settlement {
-            BackupSettlement::Corrected => {
-                state
-                    .repo_op_tracker
-                    .clear_agent_backup(repo_id, agent_id)
-                    .await;
-                state.repo_op_tracker.get(repo_id).await
-            }
-            BackupSettlement::Recorded
-            | BackupSettlement::Superseded
-            | BackupSettlement::Unrecorded => {
-                state.repo_op_tracker.clear(repo_id).await;
-                None
-            }
-        };
         state
-            .ui_broadcast
-            .send(ServerToUi::RepoOpChanged { repo_id, op });
+            .repo_op_tracker
+            .clear_agent_backup(repo_id, agent_id)
+            .await;
+        state.ui_broadcast.send(ServerToUi::RepoOpChanged {
+            repo_id,
+            op: state.repo_op_tracker.get(repo_id).await,
+        });
         state.ui_broadcast.send(ServerToUi::BackupCompleted {
             hostname: hostname.to_owned(),
             agent_id,
@@ -188,10 +178,11 @@ fn unrecorded(hostname: &str, error: &crate::error::ApiError) -> BackupSettlemen
 
 /// Queues content indexing for the just-persisted archive (if the backup
 /// succeeded or warned and actually persisted), and clears any pending
-/// relocation flag for the host on the same condition.
+/// relocation flag for the agent on the same condition.
 async fn handle_post_backup_report_side_effects(
     state: &AppState,
     hostname: &str,
+    agent_id: i64,
     repo_id: i64,
     report_persisted: bool,
     succeeded_or_warned: bool,
@@ -205,7 +196,7 @@ async fn handle_post_backup_report_side_effects(
     }
 
     if succeeded_or_warned
-        && let Err(e) = db::clear_relocation_for_host(&state.pool, repo_id, hostname).await
+        && let Err(e) = db::clear_relocation_for_agent(&state.pool, repo_id, agent_id).await
     {
         tracing::error!(
             hostname = %hostname,
@@ -408,6 +399,7 @@ pub(super) async fn handle_backup_completed(
     handle_post_backup_report_side_effects(
         state,
         hostname,
+        agent_id,
         repo_id,
         report_persisted,
         matches!(report_status, BackupStatus::Success | BackupStatus::Warning),

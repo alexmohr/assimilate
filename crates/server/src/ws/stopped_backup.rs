@@ -156,7 +156,7 @@ pub async fn announce_stopped(
                 error = %e,
                 "failed to name a stopped backup for the UI; clearing it silently"
             );
-            state.ui_broadcast.clear_active_backup(repo_id);
+            state.ui_broadcast.clear_active_backup(repo_id, agent_id);
         }
     }
     state.ui_broadcast.send(ServerToUi::DataChanged);

@@ -272,7 +272,7 @@ When you change a repository's path, SSH host, or SSH port, borg needs to accept
 
 1. **On edit**: The server marks the repository as "relocation pending."
 2. **Next backup**: The agent sets `BORG_RELOCATED_REPO_ACCESS_IS_OK=yes` for that single backup run, allowing borg to accept the new location.
-3. **After success**: The relocation flag is cleared automatically. Subsequent backups no longer accept relocations.
+3. **After success**: The relocation flag is cleared automatically. When several hosts back up into the repository, it is cleared once each of them has succeeded, including hosts that share a hostname in different domains. Subsequent backups no longer accept relocations.
 
 This means borg will only accept a repository relocation **once**, immediately after an admin changes the connection details. If an attacker swaps the remote repository at any other time, borg will refuse to operate on it.
 

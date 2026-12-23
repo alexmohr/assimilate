@@ -183,7 +183,7 @@ async fn handle_agent_message_impl(
 
     match msg {
         AgentToServer::Pong => {
-            if let Err(e) = db::update_last_seen_by_hostname(&state.pool, hostname).await {
+            if let Err(e) = db::update_last_seen(&state.pool, agent_id).await {
                 tracing::error!(
                     hostname = %hostname,
                     error = %e,
@@ -590,6 +590,7 @@ mod tests {
     };
     mod abandoned_runs;
     mod awaited_results;
+    mod shared_repo;
 
     use crate::{
         catch_up,

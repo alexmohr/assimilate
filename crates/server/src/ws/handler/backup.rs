@@ -106,12 +106,7 @@ pub(super) async fn handle_backup_started(args: BackupStartedArgs<'_>) {
     }
     state
         .repo_op_tracker
-        .set(
-            repo_id.0,
-            shared::protocol::RepoOpKind::AgentBackup,
-            hostname.to_owned(),
-            Some(agent_id),
-        )
+        .start_agent_backup(repo_id.0, agent_id, hostname.to_owned())
         .await;
     state.ui_broadcast.send(ServerToUi::RepoOpChanged {
         repo_id: repo_id.0,

@@ -518,6 +518,20 @@ describe('ScheduleCreateView', () => {
     expect(button(wrapper, 'Continue')!.attributes('disabled')).toBeUndefined()
   })
 
+  it('reviews a cadence it has no words for as written', async () => {
+    const wrapper = await open()
+    await fillBasicsAndContinue(wrapper)
+    await selectFirstAgent(wrapper)
+    await continueTo(wrapper, 'Timing')
+    await wrapper
+      .findComponent({ name: 'CronBuilder' })
+      .vm.$emit('update:modelValue', '0 9-17 * * *')
+    await continueTo(wrapper, 'Review')
+    // Once as the cadence, once as the expression itself.
+    const values = wrapper.findAll('dd').map((dd) => dd.text())
+    expect(values.filter((value) => value === '0 9-17 * * *')).toHaveLength(2)
+  })
+
   it('steps back the way it came', async () => {
     const wrapper = await open()
     expect(button(wrapper, 'Back')!.attributes('disabled')).toBeDefined()

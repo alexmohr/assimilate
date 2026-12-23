@@ -341,7 +341,7 @@ const dumpHostsMissing = computed(() =>
 
 const headerTypeLabel = computed(() => scheduleTypeLabel(scheduleType.value))
 const headerCronSummary = computed(
-  () => cronToHuman(form.value.cron_expression) ?? form.value.cron_expression,
+  () => cronToHuman(form.value.cron_expression) || form.value.cron_expression,
 )
 const repoName = computed(() => repo.value?.name ?? null)
 /**

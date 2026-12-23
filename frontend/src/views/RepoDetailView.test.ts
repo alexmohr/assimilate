@@ -392,6 +392,13 @@ describe('RepoDetailView', () => {
     expect(wrapper.text()).toContain('Enabled')
   })
 
+  it('shows a sync schedule it has no words for as written', async () => {
+    setupApiSuccess({ ...mockRepo, sync_schedule: '0 0,12 * * *' })
+    const wrapper = await renderRepoDetail()
+    const values = wrapper.findAll('.stat-value--lg').map((value) => value.text())
+    expect(values).toContain('0 0,12 * * *')
+  })
+
   it('shows Disabled status badge when repo is disabled', async () => {
     setupApiSuccess({ ...mockRepo, enabled: false })
     const wrapper = await renderRepoDetail()

@@ -5,13 +5,12 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
-import { cronToHuman, CRON_ANY, CRON_TOP_OF_HOUR } from '../utils/cron'
+import { buildHelperCron, cronToHuman, parseHelperCron } from '../utils/cron'
+import type { HelperSchedule } from '../utils/cron'
 import { getConfiguredTimezone } from '../composables/useTimezone'
 import { useTimeout } from '../composables/useTimeout'
 import { previewCron } from '../api/schedules'
 import { logger } from '../utils/logger'
-
-type Frequency = 'hourly' | 'daily' | 'weekly' | 'monthly'
 
 const props = defineProps<{
   modelValue: string
@@ -22,7 +21,7 @@ const emit = defineEmits<{
 }>()
 
 const showHelper = ref(false)
-const frequency = ref<Frequency>('daily')
+const frequency = ref<HelperSchedule['kind']>('daily')
 const hourlyInterval = ref(6)
 const timeHour = ref(2)
 const timeMinute = ref(0)
@@ -49,80 +48,59 @@ const hourOptions = computed((): number[] => {
 })
 
 const minuteOptions = computed((): number[] => {
-  const opts: number[] = []
+  const opts = new Set<number>()
   for (let i = 0; i < 60; i += 5) {
-    opts.push(i)
+    opts.add(i)
   }
-  return opts
+  // An expression's own minute, such as 17, or the picker would show a blank.
+  opts.add(timeMinute.value)
+  return [...opts].sort((a, b) => a - b)
 })
 
 function pad(n: number): string {
   return n.toString().padStart(2, '0')
 }
 
-const helperExpression = computed((): string => {
+const helperSchedule = computed((): HelperSchedule => {
+  const time = { hourNum: timeHour.value, minNum: timeMinute.value }
   switch (frequency.value) {
     case 'hourly':
-      return `0 */${hourlyInterval.value} * * *`
+      return { kind: 'hourly', intervalHours: hourlyInterval.value }
     case 'daily':
-      return `${timeMinute.value} ${timeHour.value} * * *`
-    case 'weekly': {
-      const days = selectedDays.value.length > 0 ? selectedDays.value.join(',') : '1'
-      return `${timeMinute.value} ${timeHour.value} * * ${days}`
-    }
+      return { kind: 'daily', ...time }
+    case 'weekly':
+      return { kind: 'weekly', days: selectedDays.value, ...time }
     case 'monthly':
-      return `${timeMinute.value} ${timeHour.value} ${monthDay.value} * *`
-    default:
-      return `${timeMinute.value} ${timeHour.value} * * *`
+      return { kind: 'monthly', monthDay: monthDay.value, ...time }
   }
 })
 
-function parseExpressionToHelper(expr: string): boolean {
-  const parts = expr.trim().split(/\s+/)
-  if (parts.length !== 5) return false
+const helperExpression = computed((): string => buildHelperCron(helperSchedule.value))
 
-  const [min, hour, dom, month, dow] = parts
+/** False while a number field is empty or out of range. */
+const canApply = computed((): boolean => parseHelperCron(helperExpression.value) !== null)
 
-  if (month !== CRON_ANY) return false
+/**
+ * Whether the helper may offer to replace the expression: it shows all of it,
+ * or there is nothing to lose yet.
+ */
+const helperSupported = computed(
+  (): boolean => props.modelValue.trim().length === 0 || parseHelperCron(props.modelValue) !== null,
+)
 
-  const hourlyMatch = hour.match(/^\*\/(\d+)$/)
-  if (hourlyMatch && min === CRON_TOP_OF_HOUR && dom === CRON_ANY && dow === CRON_ANY) {
-    frequency.value = 'hourly'
-    hourlyInterval.value = parseInt(hourlyMatch[1], 10)
-    return true
+function loadHelper(expr: string): void {
+  const schedule = parseHelperCron(expr)
+  if (!schedule) return
+
+  frequency.value = schedule.kind
+  if (schedule.kind === 'hourly') {
+    hourlyInterval.value = schedule.intervalHours
+    return
   }
-
-  const minNum = parseInt(min, 10)
-  const hourNum = parseInt(hour, 10)
-  if (isNaN(minNum) || isNaN(hourNum)) return false
-  if (minNum < 0 || minNum > 59 || hourNum < 0 || hourNum > 23) return false
-
-  timeMinute.value = minNum
-  timeHour.value = hourNum
-
-  if (dom === CRON_ANY && dow === CRON_ANY) {
-    frequency.value = 'daily'
-    return true
-  }
-
-  if (dom === CRON_ANY && dow !== CRON_ANY) {
-    const dayParts = dow.split(',')
-    const days = dayParts.map((d) => parseInt(d, 10))
-    if (days.some((d) => isNaN(d) || d < 0 || d > 7)) return false
-    frequency.value = 'weekly'
-    selectedDays.value = days
-    return true
-  }
-
-  if (dow === CRON_ANY && dom !== CRON_ANY) {
-    const domNum = parseInt(dom, 10)
-    if (isNaN(domNum) || domNum < 1 || domNum > 31) return false
-    frequency.value = 'monthly'
-    monthDay.value = domNum
-    return true
-  }
-
-  return false
+  timeHour.value = schedule.hourNum
+  timeMinute.value = schedule.minNum
+  if (schedule.kind === 'weekly') selectedDays.value = schedule.days
+  if (schedule.kind === 'monthly') monthDay.value = schedule.monthDay
 }
 
 const nextRuns = ref<string[]>([])
@@ -205,14 +183,14 @@ function onInput(event: Event): void {
 }
 
 function toggleHelper(): void {
-  if (!showHelper.value) {
-    parseExpressionToHelper(props.modelValue)
-  }
   showHelper.value = !showHelper.value
 }
 
 void refreshPreview(props.modelValue)
 watch(() => props.modelValue, schedulePreview)
+// Keeps an open helper on the expression as it is typed, so Apply never puts
+// back an older one.
+watch(() => props.modelValue, loadHelper, { immediate: true })
 </script>
 
 <template>
@@ -246,8 +224,16 @@ watch(() => props.modelValue, schedulePreview)
     </span>
 
     <!-- Visual Helper -->
+    <p
+      v-if="showHelper && !helperSupported"
+      class="field-hint"
+      role="status"
+    >
+      The helper can't show this expression, so it is left as written. Edit it above, or clear it to
+      build a new one.
+    </p>
     <div
-      v-if="showHelper"
+      v-else-if="showHelper"
       class="helper-panel"
     >
       <div class="helper-row">
@@ -349,6 +335,7 @@ watch(() => props.modelValue, schedulePreview)
         <button
           type="button"
           class="helper-apply-btn"
+          :disabled="!canApply"
           @click="applyHelper"
         >
           Apply
@@ -590,8 +577,13 @@ watch(() => props.modelValue, schedulePreview)
   transition: background var(--duration-base);
 }
 
-.helper-apply-btn:hover {
+.helper-apply-btn:hover:not(:disabled) {
   background: var(--accent-hover);
+}
+
+.helper-apply-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .cron-preview {

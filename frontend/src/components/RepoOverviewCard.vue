@@ -316,7 +316,7 @@ onMounted(checkHostKey)
         <dt>Disk sync</dt>
         <dd>
           <template v-if="repo.sync_schedule">
-            {{ cronToHuman(repo.sync_schedule) ?? repo.sync_schedule }}
+            {{ cronToHuman(repo.sync_schedule) || repo.sync_schedule }}
           </template>
           <template v-else>Disabled</template>
         </dd>

@@ -3,9 +3,8 @@
 
 import { getConfiguredTimezone } from '../composables/useTimezone'
 
-// Cron field syntax tokens (POSIX cron format), not app-owned domain state.
-export const CRON_ANY = '*'
-export const CRON_TOP_OF_HOUR = '0'
+// Cron field syntax token (POSIX cron format), not app-owned domain state.
+const CRON_ANY = '*'
 
 function cronTimeToDisplay(hourNum: number, minNum: number): string {
   const displayTz = getConfiguredTimezone()
@@ -52,7 +51,11 @@ export function classifyCron(expr: string): CronShape | null {
   const parts = expr.trim().split(/\s+/)
   if (parts.length !== 5) return null
 
-  const [min = '', hour = '', dom, , dow] = parts
+  const [min = '', hour = '', dom, month, dow] = parts
+
+  // No shape carries a month, so `0 2 * 6 *` would be taken for one that runs
+  // all year round.
+  if (month !== CRON_ANY) return null
 
   const minNum = fixedValue(min, 59)
   if (minNum === null) return null
@@ -72,6 +75,68 @@ export function classifyCron(expr: string): CronShape | null {
   if (dow === CRON_ANY && dom !== CRON_ANY) return { kind: 'monthly', dom, hourNum, minNum }
 
   return null
+}
+
+/** What the visual cron helper can edit: exactly one interval, time and day choice. */
+export type HelperSchedule =
+  | { kind: 'hourly'; intervalHours: number }
+  | { kind: 'daily'; hourNum: number; minNum: number }
+  | { kind: 'weekly'; days: number[]; hourNum: number; minNum: number }
+  | { kind: 'monthly'; monthDay: number; hourNum: number; minNum: number }
+
+/** A day-of-week field that is a list of day numbers, 7 read as Sunday (0), or null. */
+function weekdayList(dow: string): number[] | null {
+  const days = new Set<number>()
+  for (const token of dow.split(',')) {
+    const day = fixedValue(token, 7)
+    if (day === null) return null
+    days.add(day % 7)
+  }
+  return [...days]
+}
+
+/**
+ * The helper's reading of an expression, or null when the helper has no
+ * controls for some part of it (a range, a step, a name, a month...). Whatever
+ * it does read, {@link buildHelperCron} turns back into an expression that
+ * runs at the same times.
+ */
+export function parseHelperCron(expr: string): HelperSchedule | null {
+  const shape = classifyCron(expr)
+  if (!shape) return null
+
+  switch (shape.kind) {
+    case 'hourly': {
+      const { intervalHours, minNum } = shape
+      if (minNum !== 0 || intervalHours < 1 || intervalHours > 23) return null
+      return { kind: 'hourly', intervalHours }
+    }
+    case 'daily':
+      return shape
+    case 'weekly': {
+      const days = weekdayList(shape.dow)
+      if (!days) return null
+      return { kind: 'weekly', days, hourNum: shape.hourNum, minNum: shape.minNum }
+    }
+    case 'monthly': {
+      const monthDay = fixedValue(shape.dom, 31)
+      if (monthDay === null || monthDay < 1) return null
+      return { kind: 'monthly', monthDay, hourNum: shape.hourNum, minNum: shape.minNum }
+    }
+  }
+}
+
+export function buildHelperCron(schedule: HelperSchedule): string {
+  switch (schedule.kind) {
+    case 'hourly':
+      return `0 */${schedule.intervalHours} * * *`
+    case 'daily':
+      return `${schedule.minNum} ${schedule.hourNum} * * *`
+    case 'weekly':
+      return `${schedule.minNum} ${schedule.hourNum} * * ${schedule.days.join(',')}`
+    case 'monthly':
+      return `${schedule.minNum} ${schedule.hourNum} ${schedule.monthDay} * *`
+  }
 }
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']

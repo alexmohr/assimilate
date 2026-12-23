@@ -692,7 +692,7 @@ function reposLabel(s: EnrichedSchedule): string {
 }
 
 function cadence(s: EnrichedSchedule): string {
-  return cronToHuman(s.cron_expression) ?? s.cron_expression
+  return cronToHuman(s.cron_expression) || s.cron_expression
 }
 
 /** Next run, or a dash for a schedule that will not run. */

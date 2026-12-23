@@ -231,9 +231,11 @@ A restore replaces every key. A restore that fails while the sync runs can leave
 
 ### InfluxDB
 
-InfluxDB writes its backup to a directory, not to stdout. The agent therefore runs the backup into a scratch directory in the container's temporary directory, streams it out as a tar, and removes the directory again whatever happens. Plan for free space in the container roughly the size of the data. Neither the tar nor the scratch directory is written anywhere on the agent's host.
+InfluxDB writes its backup to a directory, not to stdout. The agent therefore runs the backup into a scratch directory in the container's temporary directory, streams it out as a tar, and removes the directory again whatever happens. Plan for free space in the container roughly the size of the data on disk: an InfluxDB 2 backup is not compressed there. If the temporary directory is too small for it, mount a larger volume and point `TMPDIR` in the container at it. Neither the tar nor the scratch directory is written anywhere on the agent's host.
 
 **InfluxDB 2** (`influxdb`) dumps the whole instance with `influx backup`, so a source has a single database, `instance`. The `influx` client reads the operator token from `INFLUX_TOKEN`, which the agent sets from the first of `DOCKER_INFLUXDB_INIT_ADMIN_TOKEN`, `INFLUXDB_TOKEN` and `INFLUX_TOKEN` in the container's environment, or the variable `password-env` names. Assimilate never stores it, and it is on no command line. A restore runs `influx restore --full`, which replaces everything, users and tokens included, and needs the operator token.
+
+The agent turns gzip off for the backup (`--compression none --gzip-compression-level none`), because gzip on the server slows the dump down and borg compresses the data anyway. An `influx` client without `--gzip-compression-level` still writes an uncompressed backup, but the server gzips the data on its way to the client, which makes the dump slower.
 
 **InfluxDB 1** (`influxdb1`) dumps one database at a time with `influxd backup -portable -database <name>`, so a database can be restored next to the original. The databases are listed with `SHOW DATABASES`, without the server's own `_internal`. A server with authentication on is signed in as the account from the `user` label, or from `INFLUXDB_ADMIN_USER` and `INFLUX_USERNAME`, with the password from `INFLUXDB_ADMIN_PASSWORD`, `INFLUX_PASSWORD` or the variable `password-env` names. `influxd` backs up over its local RPC port (8088), which the official image binds to `127.0.0.1`.
 
@@ -283,7 +285,7 @@ Percent-encode any character of the password a connection string reserves, such 
 
 ## What a backup stores
 
-Each database becomes one file, left uncompressed so borg can deduplicate it against the previous night's dump and compress it itself:
+Each database becomes one file, left uncompressed so borg can deduplicate it against the previous night's dump and compress it itself with the [repository's compression](repositories.md#compression), such as `lz4`. The one exception is InfluxDB 1, whose `influxd backup -portable` always gzips the files in its backup:
 
 | Engine | Format | File |
 |--------|--------|------|

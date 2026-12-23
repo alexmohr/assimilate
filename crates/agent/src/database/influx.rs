@@ -45,8 +45,18 @@ trap 'rm -rf -- "$dir"' EXIT
 
 /// Backs the instance up into a scratch directory and writes it as a tar.
 /// The client's own output goes to stderr, which keeps stdout the tar.
+///
+/// The backup stays uncompressed because gzip is what makes it slow, and borg
+/// compresses it anyway. `--compression` only covers the files the client
+/// writes: the server still gzips what it sends, on one core, unless
+/// `--gzip-compression-level` stops it. Clients before 2.8 do not know that
+/// option and refuse to run with it.
 #[cfg(unix)]
-const V2_DUMP: &str = r#""$program" backup "$dir" >&2 || exit 1
+const V2_DUMP: &str = r#"set -- --compression none
+case $("$program" backup --help 2>&1) in
+*--gzip-compression-level*) set -- "$@" --gzip-compression-level none ;;
+esac
+"$program" backup "$@" "$dir" >&2 || exit 1
 tar -C "$dir" -cf - .
 "#;
 
@@ -76,7 +86,7 @@ printf '%s\n' "$found" | sed -n -e '/^databases,/!d' -e 's/^databases,//' -e '/^
 "#;
 
 /// Backs up the database in `$1` into a scratch directory and writes it as a
-/// tar.
+/// tar. `influxd` 1 always gzips the files of a portable backup.
 #[cfg(unix)]
 const V1_DUMP: &str = r#"dir=$(mktemp -d) || exit 1
 trap 'rm -rf -- "$dir"' EXIT
@@ -224,12 +234,17 @@ mod tests {
     use crate::database::script_tests::{install, run};
 
     /// A stand-in `influx`: logs its arguments and the credentials that
-    /// reached it. A backup writes one file, a restore logs what it finds.
+    /// reached it. A backup writes one file, a restore logs what it finds. Its
+    /// help names the option that turns the server's gzip off.
     const INFLUX: &str = r#"#!/bin/sh
+if [ "$*" = "backup --help" ]; then
+  echo "   --gzip-compression-level value  The level of gzip compression"
+  exit 0
+fi
 auth="token=${INFLUX_TOKEN-unset}:user=${INFLUX_USERNAME-unset}"
 printf 'influx:%s:%s:pw=%s\n' "$*" "$auth" "${INFLUX_PASSWORD-unset}" >> "$ASSIMILATE_LOG"
 case "$1" in
-backup) echo "data" > "$2/backup.file" ;;
+backup) for last; do :; done; echo "data" > "$last/backup.file" ;;
 restore) echo "restoring $(ls "$3")" >> "$ASSIMILATE_LOG" ;;
 -execute)
   case "$2" in
@@ -304,7 +319,12 @@ esac
         let run = run(dir.path(), &command, &[("INFLUXDB_TOKEN", "t0ken")], b"").await;
 
         assert!(run.status.success(), "{}", run.stderr);
-        assert!(run.log.starts_with("influx:backup /"), "{}", run.log);
+        assert!(
+            run.log
+                .starts_with("influx:backup --compression none --gzip-compression-level none /"),
+            "{}",
+            run.log
+        );
         assert!(run.log.contains(":token=t0ken:"), "{}", run.log);
         let listing = {
             use tokio::io::AsyncWriteExt as _;
@@ -320,6 +340,24 @@ esac
             String::from_utf8(tar.wait_with_output().await.unwrap().stdout).unwrap()
         };
         assert!(listing.contains("backup.file"), "{listing}");
+    }
+
+    #[tokio::test]
+    async fn a_v2_dump_leaves_out_the_server_option_an_older_client_lacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let older = INFLUX.replace("--gzip-compression-level value", "--compression value");
+        let influx = install(dir.path(), "influx", &older).await;
+        let command = standing_in(V2.dump("instance"), &influx, None);
+
+        let run = run(dir.path(), &command, &[], b"").await;
+
+        assert!(run.status.success(), "{}", run.stderr);
+        assert!(
+            run.log.starts_with("influx:backup --compression none /"),
+            "{}",
+            run.log
+        );
+        assert_ne!(run.bytes.len(), 0);
     }
 
     #[tokio::test]

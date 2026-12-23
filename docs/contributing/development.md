@@ -255,8 +255,28 @@ pins. It leaves these to be changed by hand:
   database volume.
 - The `postgres` service in `.github/workflows/ci.yml`, and the default of
   `RUST_TOOLCHAIN` in `.devcontainer/demo/Dockerfile.demo`.
+- The cargo-deny version in `.github/workflows/advisories.yml`.
 - Every action in `.github/workflows/duplicate-code-check.yml`: its checkout of
   the pull request has to stay on v6. Copy the other pins from another workflow.
+
+## Security advisories
+
+CI rejects a pull request while `cargo deny` reports an advisory. So that a new
+advisory also shows up between pull requests, `.github/workflows/advisories.yml`
+checks `Cargo.lock` and `desktop/Cargo.lock` on `main` every day and keeps one
+issue per advisory, labelled `advisory`:
+
+- a new advisory opens an issue with the affected crate, its versions, the
+  dependency paths and the known solution;
+- while it is still reported, the issue gets a reminder after 7 days without
+  activity, and is reopened if someone closes it;
+- once it is no longer reported, the issue is closed.
+
+Nobody is assigned or mentioned; people who watch the repository are notified as
+usual. Do not rename these issues: they are found by the advisory ID at the start
+of the title. The check fails, without changing any issue, if `cargo deny` could
+not finish. It also fails for a yanked crate, which has no advisory and so gets
+no issue. npm packages are not covered.
 
 ## CI runs and runner capacity
 

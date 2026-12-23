@@ -36,6 +36,8 @@ Every pull request runs these checks in CI:
 | Documentation | Project website and docs built together (`mkdocs build --strict`), unit tests for the website renderer |
 | Screenshots | A freshness check fails when the frontend, demo seed, or capture script changed without a fresh recapture; a capture job produces fresh screenshots from a seeded demo |
 
+`cargo-deny` also checks `main` for new advisories every day and opens an issue for each one.
+
 ## Strong typing
 
 Rust and the frontend both reject string comparisons as control flow. Values are parsed into enums or narrow union types at the boundary, and the compiler checks every branch. The rule is enforced by the `no_string_control_flow` lint in `lints/` and by frontend lint rules.

@@ -138,6 +138,14 @@ impl DesktopPaths {
         self.root.join("initdb.pw")
     }
 
+    /// Where the server writes the address it listens on
+    /// (`ASSIMILATE_LISTEN_ADDR_FILE`). Only this user can write here, which
+    /// is what makes the address in it trustworthy.
+    #[must_use]
+    pub fn server_addr_file(&self) -> PathBuf {
+        self.root.join("server.addr")
+    }
+
     /// The server's SSH key directory (`SSH_KEY_DIR`).
     #[must_use]
     pub fn ssh_keys(&self) -> PathBuf {

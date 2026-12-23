@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 use axum::{
     Json,
@@ -130,6 +130,9 @@ pub async fn query_available_agent_version(binary_dir: &std::path::Path) -> Opti
     let binary_path = preferred_agent_binary(binary_dir).await?;
     let output = tokio::process::Command::new(&binary_path)
         .arg("--version")
+        // Printing a version takes none of the server's secrets.
+        .env_clear()
+        .envs(crate::borg::isolated_env(&HashMap::new()))
         .output()
         .await
         .inspect_err(|e| {
@@ -831,6 +834,34 @@ mod tests {
             .await
             .unwrap();
         assert!(signed_agent_available(dir.path()).await);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_offered_agent_runs_without_the_servers_environment() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join(format!("agent-{}", std::env::consts::ARCH));
+        // Cargo sets this one for the test process, which stands in for the server.
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        let script = "#!/bin/sh\necho \"agent ${CARGO_MANIFEST_DIR:-1.2.0}\"\n";
+        tokio::fs::write(&binary, script).await.unwrap();
+        tokio::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))
+            .await
+            .unwrap();
+
+        // Tried again while another test's fork still holds the script open for writing.
+        let version = async {
+            let mut version = None;
+            while version.is_none() {
+                version = query_available_agent_version(dir.path()).await;
+            }
+            version
+        };
+        let version = tokio::time::timeout(std::time::Duration::from_secs(10), version).await;
+
+        assert_eq!(version.unwrap().as_deref(), Some("1.2.0"));
     }
 
     #[test]

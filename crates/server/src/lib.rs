@@ -35,6 +35,10 @@ pub mod dependencies;
 pub mod deploy_jobs;
 /// Error types for the API.
 pub mod error;
+/// Creating the built-in admin on a server that has no users yet.
+pub mod first_admin;
+/// Binding the server's address and announcing it to whoever started it.
+pub mod listen;
 /// In-memory ring buffer for log entries.
 pub mod log_buffer;
 /// Server-side prune and compact of append-only repositories.

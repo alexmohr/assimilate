@@ -28,6 +28,8 @@ use tracing::{error, info, warn};
 
 #[cfg(test)]
 mod address_tests;
+#[cfg(test)]
+mod admin_error_tests;
 mod archive_metadata;
 mod archive_stats;
 #[cfg(test)]
@@ -64,7 +66,7 @@ use super::{
 use crate::{
     AppState, RepoLock,
     borg::Borg,
-    config_assembler,
+    borg_failure, config_assembler,
     db::{self, InsertRepoParams, RepoRow, RepoWithStatsRow, UpdateRepoParams},
     error::{ApiError, ApiJson},
     ssh::shell_escape,
@@ -989,7 +991,7 @@ pub async fn destroy_repo(
     .await
     .map_err(|e| {
         error!(repo_id, error = %e, "failed to destroy repository on disk");
-        ApiError::Internal(format!("failed to delete repository from disk: {e}"))
+        ApiError::AdminActionFailed(format!("failed to delete repository from disk: {e}"))
     })?;
 
     db::delete_repo(&state.pool, repo_id).await?;
@@ -1066,11 +1068,13 @@ pub async fn list_repos_with_stats(
     // `require_operator_or_admin` in api/quota.rs) - strip it here too, so embedding it on the
     // list response doesn't leak it to a viewer who can see the repo but not its quota.
     let can_view_quota = crate::api::principal::reads_every_repo(auth.principal(), &effective);
+    let sees_detail = crate::api::principal::administers_repos(auth.principal(), &effective);
     let visible = repos
         .into_iter()
         .filter(|repo| readable.allows(repo.id))
         .map(|repo| {
             let mut response = RepoWithStatsResponse::from(repo);
+            limit_import_error(&mut response, sees_detail);
             if !can_view_quota {
                 response.quota = None;
                 // Wake-on-LAN's MAC/broadcast address let anyone who has
@@ -1119,12 +1123,23 @@ pub async fn get_repo(
     // response doesn't leak it to a viewer who can see the repo but not its quota.
     let effective =
         crate::api::principal::effective_permissions(&state.pool, auth.principal()).await?;
+    let sees_detail = crate::api::principal::administers_repos(auth.principal(), &effective);
+    limit_import_error(&mut res, sees_detail);
     if !crate::api::principal::reads_every_repo(auth.principal(), &effective) {
         res.quota = None;
         res.power.wake_mac_address = None;
         res.power.wake_broadcast_address = None;
     }
     Ok(Json(res))
+}
+
+/// Leaves only the cause of a failed import, without borg's output, for a user
+/// who does not administer the repositories.
+fn limit_import_error(response: &mut RepoWithStatsResponse, sees_detail: bool) {
+    response.import_error = response
+        .import_error
+        .take()
+        .map(|error| borg_failure::for_reader(error, sees_detail));
 }
 
 /// Request payload for initializing a new borg repository.
@@ -1409,7 +1424,7 @@ pub async fn break_lock(
         .ui_broadcast
         .send(shared::protocol::ServerToUi::RepoOpChanged { repo_id, op: None });
 
-    let borg_output = result?;
+    let borg_output = result.map_err(ApiError::shown_to_admin)?;
     audit_trail::record(
         &state.pool,
         Actor::new(&admin, ip),
@@ -1526,7 +1541,7 @@ pub async fn exec_borg(
         .with_registry(state.task_registry.clone())
         .run(&command.argv(), &env)
         .await
-        .map_err(|e| ApiError::Internal(format!("failed to execute borg: {e}")))?;
+        .map_err(ApiError::admin_action_failed("failed to execute borg"))?;
 
     let exit_code = output.status.code().unwrap_or(-1);
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();

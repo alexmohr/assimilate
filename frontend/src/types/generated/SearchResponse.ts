@@ -21,4 +21,9 @@ export type SearchResponse = {
    * Number of items to skip.
    */
   offset: number;
+  /**
+   * borg had more matches than the search reads from one archive, so
+   * `total_matched` counts only the ones read.
+   */
+  truncated: boolean;
 };

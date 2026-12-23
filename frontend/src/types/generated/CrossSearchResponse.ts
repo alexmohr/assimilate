@@ -21,4 +21,9 @@ export type CrossSearchResponse = {
    * Number of items to skip.
    */
   offset: number;
+  /**
+   * More paths match than `items` holds: the search stopped at its cap or
+   * its time limit, or `limit` left some out.
+   */
+  truncated: boolean;
 };

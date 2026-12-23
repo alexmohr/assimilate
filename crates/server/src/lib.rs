@@ -15,6 +15,8 @@ pub mod archive_index;
 pub mod background_tasks;
 /// Borg subprocess management.
 pub mod borg;
+/// What a failed borg command may tell a user.
+pub mod borg_failure;
 /// The BorgBase GraphQL API client.
 pub mod borgbase;
 /// Catching up runs missed while a host was unreachable.

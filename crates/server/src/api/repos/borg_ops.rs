@@ -8,10 +8,12 @@ use sqlx::PgPool;
 use tracing::{error, warn};
 
 use super::sync::publish_import_progress;
+pub(super) use crate::borg_failure::is_lock_error;
 use crate::{
     RepoLock,
     api::{archives::LOCK_WAIT_SECS, helpers},
     borg::Borg,
+    borg_failure::BorgFailure,
     db,
     error::ApiError,
     ws::ui_broadcast::UiBroadcast,
@@ -42,13 +44,6 @@ pub(super) fn extract_borg_error(stderr: &str) -> &str {
 
 pub(super) struct BorgInfoResult {
     pub(super) encryption: BorgEncryption,
-}
-
-pub(super) fn is_lock_error(stderr: &str) -> bool {
-    let lower = stderr.to_lowercase();
-    lower.contains("failed to create/acquire the lock")
-        || lower.contains("lock.exclusive")
-        || lower.contains("lockroster")
 }
 
 #[cfg(test)]
@@ -94,9 +89,8 @@ pub(super) async fn run_borg_info_with_env_if_available(
     timeout: Duration,
 ) -> Result<Option<BorgInfoResult>, ApiError> {
     match tokio::time::timeout(timeout, run_borg_info_once(repo_url, env, task_registry)).await {
-        Err(_) => Ok(None),
+        Err(_) | Ok(Err(ApiError::Conflict(_))) => Ok(None),
         Ok(Ok(info)) => Ok(Some(info)),
-        Ok(Err(ApiError::BadGateway(ref msg))) if is_lock_error(msg) => Ok(None),
         Ok(Err(e)) => Err(e),
     }
 }
@@ -130,8 +124,8 @@ pub(super) async fn get_borg_timeout(pool: &PgPool) -> Duration {
 ///
 /// Returns [`ApiError::BadRequest`] if borg rejects the passphrase or finds no
 /// repository there, [`ApiError::Conflict`] if another borg process holds the
-/// repository's lock, and [`ApiError::BadGateway`] if borg fails otherwise or
-/// times out.
+/// repository's lock, [`ApiError::BadGateway`] if borg names another known
+/// cause or times out, and [`ApiError::Internal`] if it fails otherwise.
 pub(in crate::api) async fn verify_repo_access(
     pool: &PgPool,
     repo_url: &str,
@@ -143,7 +137,7 @@ pub(in crate::api) async fn verify_repo_access(
     // locked repository is reported as such rather than as a borg failure.
     match run_borg_info_within(repo_url, env, timeout, task_registry, ApiError::BadGateway).await {
         Ok(_) => Ok(()),
-        Err(ApiError::BadGateway(msg)) if is_lock_error(&msg) => Err(ApiError::Conflict(
+        Err(ApiError::Conflict(_)) => Err(ApiError::Conflict(
             "the repository is locked by another borg process; try again once it finishes, or \
              break the lock if it is stale"
                 .to_string(),
@@ -198,7 +192,7 @@ pub(super) async fn run_borg_info_retrying_every(
     loop {
         let result =
             run_borg_info_within(repo_url, env, timeout, task_registry, ApiError::Internal).await;
-        let is_lock = matches!(&result, Err(ApiError::BadGateway(msg)) if is_lock_error(msg));
+        let is_lock = matches!(&result, Err(ApiError::Conflict(_)));
         if !is_lock || attempt == LOCK_RETRY_MAX_ATTEMPTS {
             return result;
         }
@@ -233,6 +227,15 @@ pub(super) async fn run_borg_info_within(
         })
 }
 
+/// Runs `borg info` once.
+///
+/// # Errors
+///
+/// Returns [`ApiError::BadRequest`] for a wrong passphrase or a path without a
+/// repository, since both are what the caller entered. Another cause borg
+/// names keeps the kind [`BorgFailure::into_error`] gives it, so a held lock
+/// is an [`ApiError::Conflict`]; any other failure is an
+/// [`ApiError::Internal`], which keeps borg's output from the caller.
 pub(super) async fn run_borg_info_once(
     repo_url: &str,
     env: &HashMap<String, String>,
@@ -247,6 +250,10 @@ pub(super) async fn run_borg_info_once(
     if exit_code != 0 {
         error!(exit_code, stderr = %stderr, "borg info failed");
 
+        let cause = BorgFailure::from_stderr(&stderr);
+        if let Some(BorgFailure::Locked) = cause {
+            return Err(BorgFailure::Locked.into_error(&stderr));
+        }
         let lower = stderr.to_lowercase();
         if lower.contains("passphrase") || lower.contains("decrypt") {
             return Err(ApiError::BadRequest(
@@ -261,11 +268,13 @@ pub(super) async fn run_borg_info_once(
                 "path does not contain a valid borg repository".to_string(),
             ));
         }
-
-        let summary = extract_borg_error(&stderr);
-        return Err(ApiError::BadGateway(format!(
-            "borg info failed (exit {exit_code}): {summary}"
-        )));
+        return Err(match cause {
+            Some(cause) => cause.into_error(&stderr),
+            None => ApiError::Internal(format!(
+                "borg info failed (exit {exit_code}): {}",
+                extract_borg_error(&stderr)
+            )),
+        });
     }
 
     let json: serde_json::Value = serde_json::from_str(&stdout)
@@ -1087,6 +1096,34 @@ mod tests {
         assert!(
             matches!(err, Some(ApiError::BadRequest(ref msg)) if msg == "path does not contain a valid borg repository"),
             "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn run_borg_info_tells_a_known_cause_and_keeps_any_other_output_to_the_log() {
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+
+        let unreachable = borg_info_error(
+            "#!/bin/sh\necho 'ssh: connect to host backup.lan port 22: No route' >&2\nexit 2\n",
+        )
+        .await;
+        assert!(
+            matches!(unreachable, Some(ApiError::BadGateway(ref msg)) if *msg == BorgFailure::HostUnreachable.to_string()),
+            "{unreachable:?}"
+        );
+
+        let locked = borg_info_error(LOCKED).await;
+        assert!(
+            matches!(locked, Some(ApiError::Conflict(ref msg)) if *msg == BorgFailure::Locked.to_string()),
+            "{locked:?}"
+        );
+
+        let unknown =
+            borg_info_error("#!/bin/sh\necho 'Data integrity error: /srv/borg' >&2\nexit 2\n")
+                .await;
+        assert!(
+            matches!(unknown, Some(ApiError::Internal(ref msg)) if msg == "borg info failed (exit 2): Data integrity error: /srv/borg"),
+            "{unknown:?}"
         );
     }
 

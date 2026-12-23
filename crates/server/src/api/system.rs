@@ -31,7 +31,9 @@ use crate::{
 async fn admin_public_key() -> Result<String, ApiError> {
     crate::ssh::keys::ensure_admin_line()
         .await
-        .map_err(|e| ApiError::Internal(format!("failed to load the admin SSH key: {e}")))
+        .map_err(ApiError::admin_action_failed(
+            "failed to load the admin SSH key",
+        ))
 }
 
 fn ssh_key_dir() -> PathBuf {
@@ -54,13 +56,13 @@ fn ssh_key_dir() -> PathBuf {
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::Internal`] if an internal error occurs.
+/// Returns [`ApiError::AdminActionFailed`] if a key cannot be read or stored.
 pub async fn ssh_public_key(_admin: RequireAdmin) -> Result<Json<SshPublicKeysResponse>, ApiError> {
     let pub_path = ssh_key_dir().join("id_ed25519.pub");
 
     let public_key = tokio::fs::read_to_string(&pub_path)
         .await
-        .map_err(|e| ApiError::Internal(format!("failed to read SSH public key: {e}")))?;
+        .map_err(ApiError::admin_action_failed("cannot read SSH public key"))?;
 
     Ok(Json(SshPublicKeysResponse {
         public_key: public_key.trim().to_string(),
@@ -125,8 +127,8 @@ pub fn agent_channel_key(
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::Internal`] if an internal error occurs. The old key is
-/// then left in place.
+/// Returns [`ApiError::AdminActionFailed`] if a key cannot be read or stored.
+/// The old key is then left in place.
 pub async fn ssh_regenerate_key(
     State(state): State<AppState>,
     _admin: RequireAdmin,
@@ -144,7 +146,9 @@ pub async fn ssh_regenerate_key(
     let (regenerated, ssh_agent) =
         crate::ssh::backup_key::regenerate_and_reload(&ssh_key_dir(), agent_socket.as_deref())
             .await
-            .map_err(|e| ApiError::Internal(format!("failed to regenerate the SSH key: {e}")))?;
+            .map_err(ApiError::admin_action_failed(
+                "failed to regenerate the SSH key",
+            ))?;
     let fingerprint = crate::ssh::keys::fingerprint(regenerated.public_key());
     tracing::info!(%fingerprint, "SSH keypair regenerated");
 
@@ -174,7 +178,7 @@ pub async fn ssh_regenerate_key(
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::Internal`] if an internal error occurs.
+/// Returns [`ApiError::AdminActionFailed`] if a key cannot be read or stored.
 pub async fn ssh_regenerate_admin_key(
     _admin: RequireAdmin,
 ) -> Result<Json<SshPublicKeysResponse>, ApiError> {
@@ -182,12 +186,12 @@ pub async fn ssh_regenerate_admin_key(
     // fail.
     let public_key = tokio::fs::read_to_string(ssh_key_dir().join("id_ed25519.pub"))
         .await
-        .map_err(|e| ApiError::Internal(format!("failed to read SSH public key: {e}")))?;
+        .map_err(ApiError::admin_action_failed("cannot read SSH public key"))?;
     let key = crate::ssh::keys::regenerate_admin_key()
         .await
-        .map_err(|e| ApiError::Internal(format!("failed to regenerate the admin SSH key: {e}")))?;
+        .map_err(ApiError::admin_action_failed("cannot renew admin SSH key"))?;
     let admin_public_key = crate::ssh::keys::admin_authorized_line(&key)
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        .map_err(|e| ApiError::AdminActionFailed(e.to_string()))?;
 
     let fingerprint = crate::ssh::keys::fingerprint(key.public_key());
     tracing::info!(%fingerprint, "admin SSH key regenerated");

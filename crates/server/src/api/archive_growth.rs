@@ -8,8 +8,11 @@ use axum::{
 };
 use shared::archive_growth::ArchiveGrowthResponse;
 
-use super::{auth::AuthUser, permissions::check_repo_permission};
-use crate::{AppState, archive_growth, error::ApiError};
+use super::{
+    auth::AuthUser,
+    permissions::{administers_every_repo, check_repo_permission},
+};
+use crate::{AppState, archive_growth, borg_failure, error::ApiError};
 
 #[utoipa::path(
     get,
@@ -46,9 +49,8 @@ pub async fn get_archive_growth(
     AxumPath((repo_id, archive_name)): AxumPath<(i64, String)>,
 ) -> Result<Json<ArchiveGrowthResponse>, ApiError> {
     check_repo_permission(&state.pool, &auth, repo_id, |p| p.can_view).await?;
-    archive_growth::ensure(&state, repo_id, &archive_name)
-        .await
-        .map(Json)
+    let growth = archive_growth::ensure(&state, repo_id, &archive_name).await?;
+    Ok(Json(for_caller(&state, &auth, growth).await?))
 }
 
 #[utoipa::path(
@@ -81,7 +83,23 @@ pub async fn recompute_archive_growth(
     AxumPath((repo_id, archive_name)): AxumPath<(i64, String)>,
 ) -> Result<(StatusCode, Json<ArchiveGrowthResponse>), ApiError> {
     check_repo_permission(&state.pool, &auth, repo_id, |p| p.can_view).await?;
-    archive_growth::recompute(&state, repo_id, &archive_name)
-        .await
-        .map(|response| (StatusCode::ACCEPTED, Json(response)))
+    let growth = archive_growth::recompute(&state, repo_id, &archive_name).await?;
+    let growth = for_caller(&state, &auth, growth).await?;
+    Ok((StatusCode::ACCEPTED, Json(growth)))
+}
+
+/// `growth` as the caller may read it: why it failed is told in full only to
+/// one who administers the repositories.
+async fn for_caller(
+    state: &AppState,
+    auth: &AuthUser,
+    growth: ArchiveGrowthResponse,
+) -> Result<ArchiveGrowthResponse, ApiError> {
+    let sees_detail = administers_every_repo(&state.pool, auth).await?;
+    Ok(ArchiveGrowthResponse {
+        error: growth
+            .error
+            .map(|error| borg_failure::for_reader(error, sees_detail)),
+        ..growth
+    })
 }

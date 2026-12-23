@@ -498,7 +498,7 @@ async fn an_archive_lists_the_dumps_of_its_readable_manifests(pool: PgPool) {
         .unwrap();
     assert!(
         calls.lines().next().is_some_and(|list| list.contains(
-            "--pattern +re:(^|/)(schedule-[0-9]+|manual)/databases\\.json$ --pattern -sh:**"
+            "--pattern=+re:(^|/)(schedule-[0-9]+|manual)/databases\\.json$ --pattern=-sh:**"
         )),
         "{calls}"
     );
@@ -784,5 +784,5 @@ async fn an_archive_whose_index_failed_is_browsed_with_borg_list(pool: PgPool) {
     let calls = tokio::fs::read_to_string(borg_dir.path().join("calls"))
         .await
         .unwrap();
-    assert!(calls.contains("--pattern +sh:etc/**"), "{calls}");
+    assert!(calls.contains("--pattern=+sh:etc/**"), "{calls}");
 }

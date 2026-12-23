@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 use shared::time::Timestamp;
 
 use super::{
-    archives::{LOCK_WAIT_SECS, classify_borg_error, ensure_borg_success, get_repo_env},
+    archives::{BorgListing, CappedListing, LOCK_WAIT_SECS, ensure_borg_success, get_repo_env},
     auth::AuthUser,
+    borg_patterns::{SearchGlob, only_matching},
     permissions::check_repo_permission,
 };
 use crate::{AppState, borg::Borg, error::ApiError};
@@ -51,6 +52,10 @@ const PER_ARCHIVE_TIMEOUT: Duration = Duration::from_mins(1);
 const OVERALL_TIMEOUT: Duration = Duration::from_mins(5);
 const DEFAULT_MAX_ARCHIVES: usize = 20;
 const MAX_ARCHIVES_CAP: usize = 100;
+/// The most matches one archive's search reads from borg; borg is stopped at the next one.
+const MAX_MATCHES_PER_ARCHIVE: usize = 10_000;
+/// The most distinct paths a search across archives collects before it stops.
+const MAX_CROSS_ARCHIVE_PATHS: usize = 10_000;
 
 /// Query parameters for searching files within an archive.
 #[derive(Debug, Deserialize)]
@@ -90,6 +95,9 @@ pub struct SearchResponse {
     pub limit: usize,
     /// Number of entries skipped.
     pub offset: usize,
+    /// borg had more matches than the search reads from one archive, so
+    /// `total_matched` counts only the ones read.
+    pub truncated: bool,
 }
 
 /// Parses one line of `borg list --json-lines` output, logging and skipping
@@ -143,84 +151,64 @@ pub async fn search_archive(
 ) -> Result<Json<SearchResponse>, ApiError> {
     check_repo_permission(&state.pool, &auth, repo_id, |p| p.can_view).await?;
 
-    if query.pattern.is_empty() {
-        return Err(ApiError::BadRequest(
-            "pattern must not be empty".to_string(),
-        ));
-    }
+    let glob = SearchGlob::parse(&query.pattern)?;
 
     let limit = query.limit.unwrap_or(100).min(1000);
     let offset = query.offset.unwrap_or(0);
 
     let (borg_repo, env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
-    let repo_archive = format!("{borg_repo}::{archive_name}");
 
-    let borg_pattern = format!("sh:{}", query.pattern);
-
-    let output = tokio::time::timeout(
+    let listed = tokio::time::timeout(
         SEARCH_TIMEOUT,
-        Borg::new().with_registry(state.task_registry.clone()).run(
-            &[
-                "list",
-                "--json-lines",
-                "--lock-wait",
-                LOCK_WAIT_SECS,
-                "--pattern",
-                borg_pattern.as_str(),
-                "--",
-                repo_archive.as_str(),
-            ],
-            &env,
+        list_matches(
+            &BorgListing {
+                env: &env,
+                borg_repo: &borg_repo,
+                archive_name: &archive_name,
+                patterns: &only_matching(&[glob.as_str()]),
+                task_registry: &state.task_registry,
+            },
+            query.path_prefix.as_deref(),
         ),
     )
     .await
-    .map_err(|_| ApiError::BadGateway("borg search timed out after 60s".to_string()))?
-    .map_err(|e| ApiError::Internal(format!("failed to execute borg: {e}")))?;
+    .map_err(|_| ApiError::BadGateway("borg search timed out after 60s".to_string()))??;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let code = output.status.code().unwrap_or(1);
-
-        if stderr.contains("Archive") && stderr.contains("does not exist") {
-            return Err(ApiError::NotFound(format!(
-                "archive '{archive_name}' not found"
-            )));
-        }
-
-        return Err(classify_borg_error(code, &stderr));
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let all_entries: Vec<SearchEntry> = stdout
-        .lines()
-        .filter(|line| !line.is_empty())
-        .filter_map(|line| {
-            let entry = listed_entry(line)?;
-
-            if let Some(ref prefix) = query.path_prefix
-                && !entry.path.starts_with(prefix.as_str())
-            {
-                return None;
-            }
-
-            Some(SearchEntry {
-                path: entry.path,
-                size: entry.size,
-                mtime: entry.mtime,
-                entry_type: entry.entry_type,
-            })
+    let total_matched = listed.entries.len();
+    let items: Vec<SearchEntry> = listed
+        .entries
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .map(|entry| SearchEntry {
+            path: entry.path,
+            size: entry.size,
+            mtime: entry.mtime,
+            entry_type: entry.entry_type,
         })
         .collect();
-
-    let total_matched = all_entries.len();
-    let items: Vec<SearchEntry> = all_entries.into_iter().skip(offset).take(limit).collect();
 
     Ok(Json(SearchResponse {
         items,
         total_matched,
         limit,
         offset,
+        truncated: listed.truncated,
     }))
+}
+
+/// Lists the entries of `listing` under `path_prefix` (everything, without
+/// one), reading at most [`MAX_MATCHES_PER_ARCHIVE`] of them.
+async fn list_matches(
+    listing: &BorgListing<'_>,
+    path_prefix: Option<&str>,
+) -> Result<CappedListing<ListedEntry>, ApiError> {
+    listing
+        .read_up_to(MAX_MATCHES_PER_ARCHIVE, |line| {
+            listed_entry(line)
+                .filter(|entry| path_prefix.is_none_or(|prefix| entry.path.starts_with(prefix)))
+        })
+        .await
 }
 
 /// Query parameters for cross-archive search.
@@ -263,6 +251,9 @@ pub struct CrossSearchResponse {
     pub limit: usize,
     /// Number of entries skipped.
     pub offset: usize,
+    /// More paths match than `items` holds: the search stopped at its cap or
+    /// its time limit, or `limit` left some out.
+    pub truncated: bool,
 }
 
 #[utoipa::path(
@@ -297,11 +288,7 @@ pub async fn cross_archive_search(
     AxumPath(repo_id): AxumPath<i64>,
     Query(query): Query<CrossSearchQuery>,
 ) -> Result<Json<CrossSearchResponse>, ApiError> {
-    if query.pattern.is_empty() {
-        return Err(ApiError::BadRequest(
-            "pattern must not be empty".to_string(),
-        ));
-    }
+    let glob = SearchGlob::parse(&query.pattern)?;
 
     let max_archives = query
         .max_archives
@@ -320,31 +307,23 @@ pub async fn cross_archive_search(
     let overall_deadline = tokio::time::Instant::now()
         .checked_add(OVERALL_TIMEOUT)
         .unwrap_or_else(tokio::time::Instant::now);
-    let mut seen: HashMap<String, CrossSearchEntry> = HashMap::new();
+    let patterns = only_matching(&[glob.as_str()]);
+    let found = search_archives(
+        &archives_to_search,
+        BorgListing {
+            env: &env,
+            borg_repo: &borg_repo,
+            archive_name: "",
+            patterns: &patterns,
+            task_registry: &state.task_registry,
+        },
+        overall_deadline,
+    )
+    .await?;
 
-    let borg_pattern = format!("sh:{}", query.pattern);
-
-    for archive in &archives_to_search {
-        if tokio::time::Instant::now() >= overall_deadline {
-            break;
-        }
-
-        let entries = search_in_archive(
-            &borg_repo,
-            &archive.name,
-            &borg_pattern,
-            &env,
-            &state.task_registry,
-        )
-        .await?;
-
-        for entry in entries {
-            seen.entry(entry.path.clone()).or_insert(entry);
-        }
-    }
-
-    let mut items: Vec<CrossSearchEntry> = seen.into_values().collect();
+    let mut items = found.entries;
     items.sort_by(|a, b| a.path.cmp(&b.path));
+    let truncated = found.truncated || items.len() > offset.saturating_add(limit);
 
     let items: Vec<CrossSearchEntry> = items.into_iter().skip(offset).take(limit).collect();
 
@@ -353,7 +332,45 @@ pub async fn cross_archive_search(
         total_archives_searched,
         limit,
         offset,
+        truncated,
     }))
+}
+
+/// Searches `archives`, newest first, with `listing`'s repository and
+/// patterns, keeping each path once, from the first archive that lists it.
+/// It stops, and the answer is [`CappedListing::truncated`], once
+/// [`MAX_CROSS_ARCHIVE_PATHS`] paths are found, `deadline` passes, or an
+/// archive has more matches than its search reads.
+async fn search_archives(
+    archives: &[&ArchiveEntryBrief],
+    listing: BorgListing<'_>,
+    deadline: tokio::time::Instant,
+) -> Result<CappedListing<CrossSearchEntry>, ApiError> {
+    let mut seen: HashMap<String, CrossSearchEntry> = HashMap::new();
+    let mut truncated = false;
+
+    for archive in archives {
+        if tokio::time::Instant::now() >= deadline || seen.len() >= MAX_CROSS_ARCHIVE_PATHS {
+            truncated = true;
+            break;
+        }
+
+        let listed = search_in_archive(&BorgListing {
+            archive_name: &archive.name,
+            ..listing
+        })
+        .await?;
+        truncated |= listed.truncated;
+
+        for entry in listed.entries {
+            seen.entry(entry.path.clone()).or_insert(entry);
+        }
+    }
+
+    Ok(CappedListing {
+        entries: seen.into_values().collect(),
+        truncated,
+    })
 }
 
 #[derive(Debug)]
@@ -413,54 +430,16 @@ async fn list_archives_sorted(
     Ok(archives)
 }
 
+/// Lists the matches of `listing`'s patterns in its archive, reading at most
+/// [`MAX_MATCHES_PER_ARCHIVE`] of them.
 async fn search_in_archive(
-    borg_repo: &str,
-    archive_name: &str,
-    borg_pattern: &str,
-    env: &HashMap<String, String>,
-    task_registry: &shared::task_registry::TaskRegistry,
-) -> Result<Vec<CrossSearchEntry>, ApiError> {
-    let repo_archive = format!("{borg_repo}::{archive_name}");
-
-    let result = tokio::time::timeout(
+    listing: &BorgListing<'_>,
+) -> Result<CappedListing<CrossSearchEntry>, ApiError> {
+    let archive_name = listing.archive_name;
+    tokio::time::timeout(
         PER_ARCHIVE_TIMEOUT,
-        Borg::new().with_registry(task_registry.clone()).run(
-            &[
-                "list",
-                "--json-lines",
-                "--lock-wait",
-                LOCK_WAIT_SECS,
-                "--pattern",
-                borg_pattern,
-                "--",
-                repo_archive.as_str(),
-            ],
-            env,
-        ),
-    )
-    .await;
-
-    let output = match result {
-        Ok(Ok(output)) => output,
-        Ok(Err(e)) => {
-            return Err(ApiError::Internal(format!("failed to execute borg: {e}")));
-        }
-        Err(_) => {
-            return Err(ApiError::BadGateway(format!(
-                "search timed out for archive '{archive_name}'"
-            )));
-        }
-    };
-
-    let stdout_bytes = ensure_borg_success(output)?;
-
-    let stdout = String::from_utf8_lossy(&stdout_bytes);
-    let entries: Vec<CrossSearchEntry> = stdout
-        .lines()
-        .filter(|line| !line.is_empty())
-        .filter_map(|line| {
+        listing.read_up_to(MAX_MATCHES_PER_ARCHIVE, |line| {
             let entry = listed_entry(line)?;
-
             Some(CrossSearchEntry {
                 path: entry.path,
                 size: entry.size,
@@ -468,10 +447,10 @@ async fn search_in_archive(
                 entry_type: entry.entry_type,
                 archive_name: archive_name.to_string(),
             })
-        })
-        .collect();
-
-    Ok(entries)
+        }),
+    )
+    .await
+    .map_err(|_| ApiError::BadGateway(format!("search timed out for archive '{archive_name}'")))?
 }
 
 #[cfg(test)]
@@ -504,6 +483,204 @@ mod tests {
         assert_eq!(entry.mtime, Timestamp::UNIX_EPOCH);
         assert_eq!(listed_entry("{}").unwrap().mtime, Timestamp::UNIX_EPOCH);
         assert!(listed_entry("not json").is_none());
+    }
+
+    /// A fake borg that records its arguments, one per line, in `args.log`
+    /// beside it, and lists entries `etc/f0`, `etc/f1`, ... as matches of
+    /// the glob `**/*.conf`.
+    struct RecordingBorg {
+        dir: tempfile::TempDir,
+        patterns: Vec<String>,
+        env: HashMap<String, String>,
+        registry: shared::task_registry::TaskRegistry,
+        _guard: crate::borg::TestBinaryOverrideGuard,
+        _gate: tokio::sync::MutexGuard<'static, ()>,
+    }
+
+    impl RecordingBorg {
+        /// Installs the fake borg, listing `lines` entries.
+        async fn install(lines: usize) -> Self {
+            let gate = crate::borg::acquire_test_binary_gate().await;
+            let script = format!(
+                r#"#!/bin/sh
+printf '%s\n' "$@" > "$(dirname "$0")/args.log"
+i=0
+while [ "$i" -lt {lines} ]; do
+  printf '{{"path":"etc/f%s","type":"-","size":1}}\n' "$i"
+  i=$((i + 1))
+done
+"#
+            );
+            let (dir, guard) = crate::test_support::install_fake_borg(&script).await;
+            let glob = SearchGlob::parse("**/*.conf").unwrap();
+            Self {
+                dir,
+                patterns: only_matching(&[glob.as_str()]),
+                env: HashMap::new(),
+                registry: shared::task_registry::TaskRegistry::default(),
+                _guard: guard,
+                _gate: gate,
+            }
+        }
+
+        /// The listing of archive `daily-1` a search runs.
+        fn listing(&self) -> BorgListing<'_> {
+            BorgListing {
+                env: &self.env,
+                borg_repo: "ssh://host/repo",
+                archive_name: "daily-1",
+                patterns: &self.patterns,
+                task_registry: &self.registry,
+            }
+        }
+
+        /// The arguments the fake borg last ran with.
+        async fn args(&self) -> Vec<String> {
+            tokio::fs::read_to_string(self.dir.path().join("args.log"))
+                .await
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+    }
+
+    /// borg reads each `--pattern` as a pattern-file line that must start
+    /// with a command, and lists a path no pattern matches anyway, so a
+    /// search includes the glob and then excludes everything else.
+    #[tokio::test]
+    async fn a_search_lists_only_the_globs_matches_from_borg() {
+        let borg = RecordingBorg::install(2).await;
+        let listed = search_in_archive(&borg.listing()).await.unwrap();
+        let args = borg.args().await;
+
+        assert_eq!(
+            args,
+            [
+                "list",
+                "--json-lines",
+                "--lock-wait",
+                LOCK_WAIT_SECS,
+                "--pattern=+sh:**/*.conf",
+                "--pattern=-sh:**",
+                "--",
+                "ssh://host/repo::daily-1",
+            ]
+        );
+        assert!(!listed.truncated);
+        let names: Vec<(&str, &str)> = listed
+            .entries
+            .iter()
+            .map(|e| (e.path.as_str(), e.archive_name.as_str()))
+            .collect();
+        assert_eq!(names, [("etc/f0", "daily-1"), ("etc/f1", "daily-1")]);
+    }
+
+    /// A glob that matches more than a search reads stops borg there, rather
+    /// than holding the whole archive in memory, and says so.
+    #[tokio::test]
+    async fn a_search_stops_reading_at_its_cap_and_says_it_was_truncated() {
+        let borg = RecordingBorg::install(MAX_MATCHES_PER_ARCHIVE + 1).await;
+        let listed = search_in_archive(&borg.listing()).await.unwrap();
+
+        assert!(listed.truncated);
+        assert_eq!(listed.entries.len(), MAX_MATCHES_PER_ARCHIVE);
+    }
+
+    /// Exactly as many matches as the cap fit, so nothing is left out.
+    #[tokio::test]
+    async fn a_search_with_exactly_the_cap_of_matches_is_whole() {
+        let borg = RecordingBorg::install(MAX_MATCHES_PER_ARCHIVE).await;
+        let listed = search_in_archive(&borg.listing()).await.unwrap();
+
+        assert!(!listed.truncated);
+        assert_eq!(listed.entries.len(), MAX_MATCHES_PER_ARCHIVE);
+    }
+
+    /// Entries outside the requested prefix are dropped as they are read, so
+    /// they never count towards the cap.
+    #[tokio::test]
+    async fn entries_outside_the_prefix_do_not_count_towards_the_cap() {
+        let many = RecordingBorg::install(MAX_MATCHES_PER_ARCHIVE + 1).await;
+        let outside = list_matches(&many.listing(), Some("srv/")).await.unwrap();
+        drop(many);
+        assert!(!outside.truncated);
+        assert!(outside.entries.is_empty());
+
+        let few = RecordingBorg::install(3).await;
+        let inside = list_matches(&few.listing(), Some("etc/f1")).await.unwrap();
+        let paths: Vec<&str> = inside.entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["etc/f1"]);
+    }
+
+    /// Archives named `names`, newest first.
+    fn briefs(names: &[&str]) -> Vec<ArchiveEntryBrief> {
+        names
+            .iter()
+            .map(|name| ArchiveEntryBrief {
+                name: (*name).to_owned(),
+                start: String::new(),
+            })
+            .collect()
+    }
+
+    /// An hour from now: a deadline a test never reaches.
+    fn far_deadline() -> tokio::time::Instant {
+        tokio::time::Instant::now()
+            .checked_add(Duration::from_hours(1))
+            .unwrap()
+    }
+
+    /// A path several archives hold is kept once, from the newest of them.
+    #[tokio::test]
+    async fn a_search_across_archives_keeps_each_path_once_from_the_newest() {
+        let borg = RecordingBorg::install(2).await;
+        let archives = briefs(&["daily-2", "daily-1"]);
+        let refs: Vec<&ArchiveEntryBrief> = archives.iter().collect();
+
+        let found = search_archives(&refs, borg.listing(), far_deadline())
+            .await
+            .unwrap();
+
+        assert!(!found.truncated);
+        let mut names: Vec<(&str, &str)> = found
+            .entries
+            .iter()
+            .map(|e| (e.path.as_str(), e.archive_name.as_str()))
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, [("etc/f0", "daily-2"), ("etc/f1", "daily-2")]);
+    }
+
+    /// Once the search holds as many paths as it collects, it searches no
+    /// further archive and says it stopped early.
+    #[tokio::test]
+    async fn a_search_across_archives_stops_once_it_holds_its_cap_of_paths() {
+        let borg = RecordingBorg::install(MAX_CROSS_ARCHIVE_PATHS).await;
+        let archives = briefs(&["daily-2", "daily-1"]);
+        let refs: Vec<&ArchiveEntryBrief> = archives.iter().collect();
+
+        let found = search_archives(&refs, borg.listing(), far_deadline())
+            .await
+            .unwrap();
+
+        assert!(found.truncated);
+        assert_eq!(found.entries.len(), MAX_CROSS_ARCHIVE_PATHS);
+    }
+
+    /// A search whose time is up searches no further archive and says so.
+    #[tokio::test]
+    async fn a_search_across_archives_past_its_deadline_stops_early() {
+        let borg = RecordingBorg::install(2).await;
+        let archives = briefs(&["daily-1"]);
+        let refs: Vec<&ArchiveEntryBrief> = archives.iter().collect();
+
+        let found = search_archives(&refs, borg.listing(), tokio::time::Instant::now())
+            .await
+            .unwrap();
+
+        assert!(found.truncated);
+        assert!(found.entries.is_empty());
     }
 
     #[test]

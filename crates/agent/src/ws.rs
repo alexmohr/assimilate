@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use futures_util::{Sink, SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use shared::{
     agent_channel::ws::{
         DecryptedStream, EncryptedSink, TungsteniteCodec, WsChannelError, initiate,
@@ -16,7 +16,10 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::{self, Message, protocol::frame::coding::CloseCode};
 use tracing::{error, info, warn};
 
-use self::inbound::{Inbound, UnrecognisedMessage};
+use self::{
+    inbound::{Inbound, UnrecognisedMessage},
+    outbox::Outbox,
+};
 use crate::{
     ServerEndpoint,
     executor::{
@@ -30,10 +33,21 @@ use crate::{
 };
 
 mod inbound;
+mod outbox;
+#[cfg(test)]
+mod session_tests;
 
 const BACKOFF_BASE: Duration = Duration::from_secs(1);
 const BACKOFF_CAP: Duration = Duration::from_mins(1);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
+/// How long the agent waits to hear from the server before it gives the
+/// connection up and reconnects. The server pings every 30 seconds, so this
+/// is three missed pings: a link that died without a close (a half-open TCP
+/// connection) is noticed in minutes, not when TCP gives up retransmitting.
+const SERVER_SILENCE_LIMIT: Duration = Duration::from_secs(90);
+/// How long one frame may take to go out before the connection is given up
+/// as stalled.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 const CLOSE_CODE_AUTH_FAILED: u16 = 4001;
 
 /// The error the encrypted channel's sink and stream report.
@@ -42,13 +56,16 @@ pub type ChannelFailure = WsChannelError<tungstenite::Error>;
 pub async fn run_ws_client(
     args: &ServerEndpoint,
     exec_cmd_tx: mpsc::Sender<ExecutorCommand>,
-    mut outbound_rx: mpsc::Receiver<AgentToServer>,
+    outbound_rx: mpsc::Receiver<AgentToServer>,
     restart_capability: &RestartCapability,
     link: &LinkReporter,
     limits: &HostLimits,
     running_backups: RunningBackups,
 ) -> Result<(), WsError> {
     let mut backoff = BACKOFF_BASE;
+    // Outlives each connection: a message whose send failed is sent first on
+    // the next one.
+    let mut outbox = Outbox::new(outbound_rx);
     // Identifies this process to the server across reconnects, so it can
     // tell a reconnect, after which answers to operations it handed over
     // still arrive (they wait in `outbound_rx`), from a restart, which lost
@@ -59,7 +76,7 @@ pub async fn run_ws_client(
         let ended = connect_and_run(
             args,
             &exec_cmd_tx,
-            &mut outbound_rx,
+            &mut outbox,
             restart_capability,
             limits,
             ThisProcess {
@@ -117,7 +134,7 @@ struct ThisProcess<'a> {
 async fn connect_and_run(
     args: &ServerEndpoint,
     exec_cmd_tx: &mpsc::Sender<ExecutorCommand>,
-    outbound_rx: &mut mpsc::Receiver<AgentToServer>,
+    outbox: &mut Outbox,
     restart_capability: &RestartCapability,
     limits: &HostLimits,
     process: ThisProcess<'_>,
@@ -153,9 +170,7 @@ async fn connect_and_run(
         running_backups.snapshot(),
     );
     let hello_json = serde_json::to_string(&hello).map_err(WsError::Serialize)?;
-    sink.send(Message::Text(hello_json.into()))
-        .await
-        .map_err(|e| WsError::Send(Box::new(e)))?;
+    send_text(&mut sink, hello_json).await?;
 
     info!("Sent Hello message");
     link.report(LinkState::Up);
@@ -166,40 +181,77 @@ async fn connect_and_run(
         report: limits.report().await,
     };
     let report_json = serde_json::to_string(&report).map_err(WsError::Serialize)?;
-    sink.send(Message::Text(report_json.into()))
-        .await
-        .map_err(|e| WsError::Send(Box::new(e)))?;
+    send_text(&mut sink, report_json).await?;
 
+    run_session(&mut sink, &mut stream, outbox, exec_cmd_tx, running_backups).await
+}
+
+/// Writes `json` as a text frame, giving up after [`WRITE_TIMEOUT`].
+async fn send_text<S>(sink: &mut S, json: String) -> Result<(), WsError>
+where
+    S: Sink<Message, Error = ChannelFailure> + Unpin,
+{
+    send_frame(sink, Message::Text(json.into())).await
+}
+
+/// Writes `frame`, giving up after [`WRITE_TIMEOUT`].
+async fn send_frame<S>(sink: &mut S, frame: Message) -> Result<(), WsError>
+where
+    S: Sink<Message, Error = ChannelFailure> + Unpin,
+{
+    tokio::time::timeout(WRITE_TIMEOUT, sink.send(frame))
+        .await
+        .map_err(|_elapsed| WsError::WriteTimedOut)?
+        .map_err(|e| WsError::Send(Box::new(e)))
+}
+
+/// The connection after its Hello: sends the outbox and heartbeats, and
+/// handles what the server sends, until either side ends it or the server
+/// stays silent for [`SERVER_SILENCE_LIMIT`].
+async fn run_session<Si, St>(
+    sink: &mut Si,
+    stream: &mut St,
+    outbox: &mut Outbox,
+    exec_cmd_tx: &mpsc::Sender<ExecutorCommand>,
+    running_backups: &RunningBackups,
+) -> Result<(), WsError>
+where
+    Si: Sink<Message, Error = ChannelFailure> + Unpin,
+    St: Stream<Item = Result<Message, ChannelFailure>> + Unpin,
+{
     let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
     heartbeat.tick().await; // consume the immediate first tick
+    let silence = tokio::time::sleep(SERVER_SILENCE_LIMIT);
+    tokio::pin!(silence);
 
     loop {
         tokio::select! {
+            () = &mut silence => return Err(WsError::ServerSilent),
             _ = heartbeat.tick() => {
                 let pong = serde_json::to_string(&AgentToServer::Pong).map_err(WsError::Serialize)?;
-                sink.send(Message::Text(pong.into()))
-                    .await
-                    .map_err(|e| WsError::Send(Box::new(e)))?;
+                send_text(sink, pong).await?;
             }
-            Some(msg) = outbound_rx.recv() => {
-                let json = serde_json::to_string(&msg).map_err(WsError::Serialize)?;
-                sink.send(Message::Text(json.into()))
-                    .await
-                    .map_err(|e| WsError::Send(Box::new(e)))?;
-                running_backups.sent(&msg);
+            Some(msg) = outbox.next() => {
+                let json = serde_json::to_string(msg);
+                let json = json.map_err(|e| outbox.unserializable(e))?;
+                // A failed send keeps the message for the next connection.
+                send_text(sink, json).await?;
+                if let Some(msg) = outbox.sent() {
+                    running_backups.sent(&msg);
+                }
             }
             inbound = stream.next() => {
                 let Some(msg_result) = inbound else {
                     return Ok(());
                 };
                 let msg = msg_result.map_err(|e| WsError::Receive(Box::new(e)))?;
+                let heard = tokio::time::Instant::now();
+                if let Some(deadline) = heard.checked_add(SERVER_SILENCE_LIMIT) {
+                    silence.as_mut().reset(deadline);
+                }
                 match msg {
                     Message::Text(text) => {
-                        handle_text_message(
-                            &text,
-                            exec_cmd_tx,
-                            &mut sink,
-                        ).await?;
+                        handle_text_message(&text, exec_cmd_tx, sink).await?;
                     }
                     Message::Close(frame) => {
                         if let Some(ref f) = frame
@@ -215,9 +267,7 @@ async fn connect_and_run(
                         return Ok(());
                     }
                     Message::Ping(data) => {
-                        sink.send(Message::Pong(data))
-                            .await
-                            .map_err(|e| WsError::Send(Box::new(e)))?;
+                        send_frame(sink, Message::Pong(data)).await?;
                     }
                     Message::Pong(_) | Message::Binary(_) | Message::Frame(_) => {}
                 }
@@ -465,9 +515,7 @@ where
         }
         ServerToAgent::Ping => {
             let pong = serde_json::to_string(&AgentToServer::Pong).map_err(WsError::Serialize)?;
-            sink.send(Message::Text(pong.into()))
-                .await
-                .map_err(|e| WsError::Send(Box::new(e)))?;
+            send_text(sink, pong).await?;
         }
         ServerToAgent::CheckBorg => {
             if exec_cmd_tx.send(ExecutorCommand::CheckBorg).await.is_err() {
@@ -632,9 +680,7 @@ where
         message_type: msg.message_type,
     };
     let json = serde_json::to_string(&reply).map_err(WsError::Serialize)?;
-    sink.send(Message::Text(json.into()))
-        .await
-        .map_err(|e| WsError::Send(Box::new(e)))
+    send_text(sink, json).await
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -661,6 +707,13 @@ pub enum WsError {
     AuthRejected(String),
     #[error("server is shutting down")]
     ServerShutdown,
+    /// Nothing came from the server for [`SERVER_SILENCE_LIMIT`], though it
+    /// pings every 30 seconds: the link is dead without having closed.
+    #[error("the server sent nothing for {SERVER_SILENCE_LIMIT:?}")]
+    ServerSilent,
+    /// A frame did not go out within [`WRITE_TIMEOUT`].
+    #[error("a frame did not go out within {WRITE_TIMEOUT:?}")]
+    WriteTimedOut,
     /// The server asked the agent to restart: it shuts down like on a stop
     /// request, then exits for its service manager to start it again.
     #[error("the server asked the agent to restart")]
@@ -688,7 +741,7 @@ pub(crate) mod tests {
     async fn connect_once(
         args: &ServerEndpoint,
         exec_cmd_tx: &mpsc::Sender<ExecutorCommand>,
-        outbound_rx: &mut mpsc::Receiver<AgentToServer>,
+        outbound_rx: mpsc::Receiver<AgentToServer>,
         capability: &RestartCapability,
     ) -> Result<(), WsError> {
         let (link, _) = crate::link::channel();
@@ -696,7 +749,7 @@ pub(crate) mod tests {
         connect_and_run(
             args,
             exec_cmd_tx,
-            outbound_rx,
+            &mut Outbox::new(outbound_rx),
             capability,
             &HostLimits::default(),
             ThisProcess {
@@ -1383,14 +1436,15 @@ pub(crate) mod tests {
     /// without an error, and the agent reconnects on its usual backoff.
     #[tokio::test]
     async fn a_plain_close_ends_the_connection_without_an_error() {
+        // Nothing is queued for the server, and no command reaches the
+        // executor: the rest of the client is not needed.
         let Client {
             listener,
             args,
             exec_cmd_tx,
-            exec_cmd_rx: _exec_cmd_rx,
-            outbound_tx: _outbound_tx,
-            mut outbound_rx,
+            outbound_rx,
             capability,
+            ..
         } = client().await;
 
         let server = async {
@@ -1406,7 +1460,7 @@ pub(crate) mod tests {
             (sink, stream)
         };
 
-        let client = connect_once(&args, &exec_cmd_tx, &mut outbound_rx, &capability);
+        let client = connect_once(&args, &exec_cmd_tx, outbound_rx, &capability);
         let (result, _server) = Box::pin(tokio::time::timeout(Duration::from_secs(10), async {
             tokio::join!(client, server)
         }))
@@ -1515,7 +1569,7 @@ pub(crate) mod tests {
             exec_cmd_tx,
             exec_cmd_rx: _exec_cmd_rx,
             outbound_tx: _outbound_tx,
-            mut outbound_rx,
+            outbound_rx,
             capability,
         } = client().await;
         args.key = shared::agent_channel::ChannelPrivateKey::derive(b"some other server")
@@ -1538,7 +1592,7 @@ pub(crate) mod tests {
             (refused, rest)
         };
 
-        let client = connect_once(&args, &exec_cmd_tx, &mut outbound_rx, &capability);
+        let client = connect_once(&args, &exec_cmd_tx, outbound_rx, &capability);
         let (result, (refused, rest)) = tokio::join!(client, server);
 
         assert!(refused);
@@ -1561,7 +1615,7 @@ pub(crate) mod tests {
             exec_cmd_tx,
             exec_cmd_rx: _exec_cmd_rx,
             outbound_tx: _outbound_tx,
-            mut outbound_rx,
+            outbound_rx,
             capability,
         } = client().await;
 
@@ -1576,7 +1630,7 @@ pub(crate) mod tests {
             first.is_binary()
         };
 
-        let client = connect_once(&args, &exec_cmd_tx, &mut outbound_rx, &capability);
+        let client = connect_once(&args, &exec_cmd_tx, outbound_rx, &capability);
         let (result, first_was_binary) = tokio::join!(client, server);
 
         assert!(first_was_binary);

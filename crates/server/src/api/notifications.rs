@@ -620,7 +620,7 @@ pub async fn test_channel(
         &payload,
     )
     .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    .map_err(|e| ApiError::AdminActionFailed(e.to_string()))?;
 
     Ok(StatusCode::NO_CONTENT)
 }

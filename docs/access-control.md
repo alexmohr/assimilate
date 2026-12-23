@@ -49,7 +49,7 @@ Admins can create custom roles with any combination of these capabilities:
 | Create Schedule | Create backup schedules, on repositories where the user also holds `can_modify_schedules` |
 | Delete Schedule | Delete any schedule |
 | Delete Own Schedule | Delete only schedules the user created |
-| Manage Tags | Create and assign tags |
+| Manage Tags | List, add and remove [archive tags](archives.md#archive-tags), only in repositories the user may also view (`can_view`); in any other repository the archive tag endpoints answer `404 Not Found`, as for one that does not exist. Tags are labels that change nothing about an archive, so no other repository permission is needed |
 | View All Repos | See every repository, schedule, agent, report and statistic regardless of per-repo permissions |
 | Manage Tunnels | Configure SSH reverse tunnels |
 | Upgrade Agent | Deploy, upgrade and redeploy the agent binary on remote hosts via SSH. Includes **View All Agents**, since deploying to a host needs seeing it, but not a hidden agent, which stays the admin's alone. Only to the SSH host, port and user already recorded for the agent, keeping the server URL the host's agent service already uses, since a deploy uploads the agent's new token to that host and the agent hands it to that server; an agent's first deploy needs an admin. See [Who may deploy where](agents.md#who-may-deploy-where). The token itself is never shown. Every deploy is [audited](audit-log.md#agents) |
@@ -133,6 +133,12 @@ Everything a user who is not an admin can see follows from their `can_view` gran
 A resource the user cannot see is reported as not found, the same as one that does not exist, and is left out of every list, count and total. This covers single-item reads too: a repository's page, a schedule's settings and hook commands, an agent's page, virtual machines, hostname aliases and dependencies.
 
 When a user sets a schedule's dependencies or its choice for each machine, a repository they hold `can_modify_schedules` on counts as one they can see, so an editor without `can_view` there can still save the schedule's own dependencies and machine choices. Everything they read stays limited to what `can_view` shows them.
+
+### What a User Sees of a Failure
+
+A failed borg command prints repository addresses, host paths and key files. Assimilate names the cause instead of repeating that output: the repository is locked, the stored passphrase does not open it, the archive or path does not exist, the repository host cannot be reached, its key cannot be verified, it refuses the server's key, or no repository is at the configured path.
+
+Assimilate stores a failed import, archive index, growth breakdown and repository sync. When such a failure has none of these causes, a user whose role holds **Delete Repo** reads it in full. Any other user who may view the repository reads that an administrator can see the details. The server log always holds the full text.
 
 ### Permission Resolution
 

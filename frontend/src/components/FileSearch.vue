@@ -50,6 +50,8 @@ interface Hit {
 
 const hits = ref<Hit[]>([])
 const searched = ref(0)
+/** Some repository found more paths than its answer holds. */
+const truncated = ref(false)
 const loading = ref(false)
 const error = ref<string | null>(null)
 
@@ -67,6 +69,7 @@ async function run(): Promise<void> {
   controller = current
   hits.value = []
   searched.value = 0
+  truncated.value = false
   error.value = null
   loading.value = true
   const pattern = fileNameGlob(props.query)
@@ -87,6 +90,7 @@ async function run(): Promise<void> {
     const found = new Map<string, Hit>()
     for (const { repoId, own, response } of answers) {
       searched.value += response.total_archives_searched
+      truncated.value ||= response.truncated
       for (const entry of response.items) {
         // The server searches the repository's newest archives, which may
         // include another host's; only an archive this list holds can open.
@@ -173,6 +177,13 @@ function nameOf(path: string): string {
       description="Search matches part of a name, e.g. nginx or .pdf, or a glob such as *.sql."
     />
     <template v-else>
+      <p
+        v-if="truncated"
+        class="file-search-note file-search-note--top"
+        data-testid="file-search-truncated"
+      >
+        More files match than are shown. Narrow the search to see them.
+      </p>
       <div class="file-search-rows">
         <BrowserRow
           v-for="hit in hits"
@@ -271,5 +282,10 @@ function nameOf(path: string): string {
   border-top: 1px solid var(--border-subtle);
   font-size: var(--fs-xs);
   color: var(--text-muted);
+}
+
+.file-search-note--top {
+  border-top: none;
+  border-bottom: 1px solid var(--border-subtle);
 }
 </style>

@@ -143,7 +143,7 @@ Tick a result to pick it, the same as ticking it in its folder. The folder butto
 
 ### Finding files across archives
 
-Type at least two characters into the archive list's search box, and its first row offers **Find files named "..."** in every archive the list holds (or the ones the repository pills leave). Select it, or press Enter when no archive name matches, and the matches take the right-hand card: each path once, with its size, from the newest archive that holds it. The search matches part of a name, such as `nginx` or `.pdf`, or a glob such as `*.sql`. Open a result to browse it in that archive, at its folder, with it ticked. The close button returns to the archive.
+Type at least two characters into the archive list's search box, and its first row offers **Find files named "..."** in every archive the list holds (or the ones the repository pills leave). Select it, or press Enter when no archive name matches, and the matches take the right-hand card: each path once, with its size, from the newest archive that holds it. The search matches part of a name, such as `nginx` or `.pdf`, or a glob such as `*.sql`. A glob is matched against the whole path from the archive's root, so `*.sql` finds `.sql` files at the top of the archive and `**/*.sql` finds them at any depth; a glob may not contain line breaks. Each repository answers with up to 200 paths, and the search of one archive stops after 10,000 matches; when more files match than the card shows, it says so — narrow the search to see them. Open a result to browse it in that archive, at its folder, with it ticked. The close button returns to the archive.
 
 ### Picking files to restore or download
 
@@ -181,7 +181,7 @@ The index is stored one compressed record per directory rather than one row per 
 
 ### Index retention
 
-The content index is usually the largest thing in the database, and most of it belongs to old archives nobody opens again. **Archive index retention** in **System → Settings** (`archive_index_retention_days`) drops the index of any archive that has been neither browsed nor indexed for that many days. It is `0` (keep forever) by default, so nothing is dropped until you choose a value.
+The content index is usually the largest thing in the database, and most of it belongs to old archives nobody opens again. **Archive browse indexes** under **Keep history for** in **System → Settings** (`archive_index_retention_days`) drops the index of any archive that has been neither browsed nor indexed for that long. It is **Forever** (`0`) by default, so nothing is dropped until you choose a value.
 
 Dropping an index never touches the archive itself, its tags or its backup reports, only the cached file tree. An archive whose index was dropped behaves exactly like one that was never indexed: the next browse shows it as being indexed, rebuilds the index from borg in the background, and lists it from the index again once that finishes. **Sync now** also re-indexes such archives along with any others that are missing an index.
 
@@ -198,7 +198,7 @@ To download a file from an archive:
 2. Click **Download** in the selection bar.
 3. The server streams the file directly from borg and your browser saves it with the original filename.
 
-If borg fails before it has sent much of the file (wrong passphrase, repository locked, archive or path not found, SSH connection refused), the download fails with borg's error instead of starting. If borg fails partway through, for example because the SSH connection drops, the server breaks off the transfer. The browser then reports the download as failed instead of saving a truncated or empty file that looks complete.
+If borg fails before it has sent much of the file (wrong passphrase, repository locked, archive or path not found, SSH connection refused), the download fails with the cause instead of starting. If borg fails partway through, for example because the SSH connection drops, the server breaks off the transfer. The browser then reports the download as failed instead of saving a truncated or empty file that looks complete.
 
 To download the whole archive as `tar.lz4`, choose **Download** in the archive's **...** menu. To restore files or directories, pick them and use **Restore...** in the selection bar; to restore the whole archive, use **Restore whole archive...** in the menu. Both ask [where to restore](#where-to-restore) first.
 
@@ -315,7 +315,7 @@ To download an entire archive or a subtree as a compressed tar archive:
 !!! note "Large exports"
     Exporting a full archive streams all data live from the borg repository and is not time-limited by the server. Exports of large archives (multi-GB) may take several minutes. For very large restores, run `borg export-tar` directly on the agent machine.
 
-If borg fails before the export produces much output (wrong passphrase, repository locked, archive or path not found), the download fails with borg's error instead of starting. If borg fails partway through, the server breaks off the transfer. The browser then reports the download as failed instead of saving a truncated file that looks complete.
+If borg fails before the export produces much output (wrong passphrase, repository locked, archive or path not found), the download fails with the cause instead of starting. If borg fails partway through, the server breaks off the transfer. The browser then reports the download as failed instead of saving a truncated file that looks complete.
 
 The exported file is named `<archive-name>.tar.lz4`. You can decompress it with:
 
@@ -334,6 +334,8 @@ Tags are short labels you can attach to archives to mark significant snapshots (
 
 Using them needs the **Manage Tags** permission and read access to the archive's repository. A repository you may not read answers `404 Not Found`, as if it did not exist.
 
+Only an archive the server already knows can be tagged: one that a backup report names, the same archives the archive list shows, including one not yet indexed for browsing. Any other archive name answers `404 Not Found`; an archive created outside Assimilate appears once the repository is synced (**Sync now**). An archive name longer than 255 characters answers `400 Bad Request`.
+
 Deleting an archive deletes its tags too.
 
 ## Pruning Archives
@@ -343,6 +345,49 @@ Old archives are removed automatically after each successful backup run accordin
 Retention settings are per-schedule. See [Scheduling](scheduling.md) for how to configure `keep_daily`, `keep_weekly`, `keep_monthly`, and `keep_yearly`.
 
 Manual pruning through the UI is not available. To prune outside of the normal schedule, run `borg prune` directly on the repository host or start a backup run (which includes pruning) with **Run now** on the [schedule](scheduling.md#manual-trigger).
+
+### Cleaning up archives with old names
+
+Archives named `{hostname}-{YYYY-MM-DDTHH:MM:SS}`, without a schedule id, are [pruned apart from the newer ones](scheduling.md#retention-policy). borg counts the archives it keeps, so the last of them stay forever once no more are written. `scripts/prune_legacy_archives.py` in the Assimilate source tree applies each schedule's retention to its old and new archives together, and deletes the old ones that retention does not keep.
+
+**Prerequisites:** Python 3.11 or later on any machine that reaches the server, and an [API token](profile.md#api-tokens) with `view` and `delete` on the repositories and the **Manage Tags** role permission.
+
+1. Run **Sync** on each repository, so the archive list matches what borg holds.
+2. List what the script would delete. Without `--apply` it changes nothing:
+
+    ```bash
+    read -rs ASSIMILATE_TOKEN && export ASSIMILATE_TOKEN
+    python3 scripts/prune_legacy_archives.py https://backup.example.com
+    ```
+
+3. Delete the archives of one repository. The script lists them again and asks you to type their number:
+
+    ```bash
+    python3 scripts/prune_legacy_archives.py https://backup.example.com --repo offsite --apply
+    ```
+
+Each old archive is listed as one of:
+
+| Outcome | Meaning |
+|---------|---------|
+| `delete` | The schedule's retention, counted over its old and new archives, does not keep it |
+| `keep` | The retention still needs it, for example as a monthly archive from before the new names. Run the script again later to remove it once newer archives take its place |
+| `held` | It is tagged, or no retention applies: its schedule is unknown, disabled, without retention, or no longer writes to the repository |
+
+The schedule is the one the server recorded for the run. For an archive without a record, the script assumes a schedule only if a single one ever backed the host up into that repository.
+
+| Option | Effect |
+|--------|--------|
+| `--repo NAME` | Only this repository. Repeat it for several |
+| `--all-repos` | With `--apply`, delete in every repository |
+| `--held-older-than DAYS` | Also delete `held` archives without a retention once they are older than this. A host's newest archive in a repository always stays |
+| `--ignore-tags` | Do not hold tagged archives. The token then needs no **Manage Tags** |
+| `--yes` | Do not ask before deleting |
+
+The script never deletes an archive with a schedule id in its name, or one whose name the host's agent did not give it. It deletes one archive at a time through the server, which compacts the repository after each, and stops at the first failure. In an [append-only](append-only.md) repository the deletions are queued for the next maintenance run.
+
+!!! warning
+    Deleted archives cannot be recovered. Check the list from step 2 before you use `--apply`.
 
 ## Archive Integrity
 

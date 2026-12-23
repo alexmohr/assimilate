@@ -100,6 +100,7 @@ fn naming(error: ApiError, at: &str) -> ApiError {
         | ApiError::TooManyRequests(_)
         | ApiError::ServiceUnavailable(_)
         | ApiError::Internal(_)
+        | ApiError::AdminActionFailed(_)
         | ApiError::HostKeyRefused(_)) => error,
     }
 }

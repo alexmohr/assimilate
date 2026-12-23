@@ -26,13 +26,13 @@ use shared::{
 use super::{
     auth::{AuthUser, RequireAdmin},
     helpers::{Days, PageLimit},
-    permissions::check_repo_permission,
+    permissions::{administers_every_repo, check_repo_permission},
     read_scope::{
         readable_repos, require_readable_repo, visible_agent_hostnames, visible_agents,
         visible_schedules,
     },
 };
-use crate::{AppState, db, error::ApiError};
+use crate::{AppState, borg_failure, db, error::ApiError};
 
 /// Computes `(part / total) * 100.0` without using `as` casts.
 ///
@@ -174,9 +174,16 @@ pub async fn dashboard_overview(
         .into_iter()
         .filter(|u| repos.allows(u.repo_id))
         .collect();
+    let sees_detail = administers_every_repo(&state.pool, &auth).await?;
     let repositories: Vec<_> = repositories
         .into_iter()
         .filter(|r| repos.allows(r.repo_id))
+        .map(|r| db::dashboard::RepositoryRow {
+            import_error: r
+                .import_error
+                .map(|error| borg_failure::for_reader(error, sees_detail)),
+            ..r
+        })
         .collect();
     let connected: HashSet<i64> = state
         .registry
@@ -1296,7 +1303,15 @@ pub async fn system_events(
         hostnames: hostnames.as_deref(),
         repo_ids: repo_ids.as_deref(),
     };
-    let rows = db::get_system_events(&state.pool, limit, query.acknowledged, scope).await?;
+    let mut rows = db::get_system_events(&state.pool, limit, query.acknowledged, scope).await?;
+    if !administers_every_repo(&state.pool, &auth).await? {
+        for row in &mut rows {
+            row.message = borg_failure::event_without_detail(
+                row.event_type,
+                std::mem::take(&mut row.message),
+            );
+        }
+    }
     Ok(Json(rows))
 }
 

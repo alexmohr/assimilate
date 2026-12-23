@@ -308,6 +308,30 @@ describe('RepoOverviewCard', () => {
       expect(wrapper.findComponent({ name: 'CronBuilder' }).exists()).toBe(false)
     })
 
+    it('saves disk sync as off, and shows it as disabled afterwards', async () => {
+      const wrapper = mount({ repo: repo({ sync_schedule: '0 0,12 * * *' }) })
+      await flushPromises()
+      await findButton(wrapper, /^Edit$/).trigger('click')
+      const toggles = wrapper.findAllComponents({ name: 'ToggleSwitch' })
+      await toggles[toggles.length - 1].vm.$emit('update:modelValue', false)
+
+      vi.mocked(apiClient.post).mockResolvedValueOnce({
+        data: { ssh_ok: true, borg_installed: true },
+      } as never)
+      await findButton(wrapper, /^Save/).trigger('click')
+      await flushPromises()
+
+      expect(apiClient.put).toHaveBeenCalledWith(
+        '/repos/12',
+        expect.objectContaining({ sync_schedule: null }),
+      )
+      expect(wrapper.emitted('saved')).toHaveLength(1)
+
+      await wrapper.setProps({ repo: repo({ sync_schedule: null }) })
+      const label = wrapper.findAll('dt').find((dt) => dt.text() === 'Disk sync')
+      expect(label?.element.nextElementSibling?.textContent?.trim()).toBe('Disabled')
+    })
+
     // Saving an unreachable host would leave a repo that silently fails every
     // backup, so the connection test is a gate and not just a warning.
     it('refuses to save when the host is unreachable, and says why', async () => {

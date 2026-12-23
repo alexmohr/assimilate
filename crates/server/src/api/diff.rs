@@ -10,7 +10,12 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use super::{auth::AuthUser, permissions::check_repo_permission};
-use crate::{AppState, api::archives::get_repo_env, borg::Borg, error::ApiError};
+use crate::{
+    AppState,
+    api::archives::{classify_borg_error, get_repo_env},
+    borg::Borg,
+    error::ApiError,
+};
 
 const DIFF_TIMEOUT: Duration = Duration::from_mins(1);
 const LOCK_WAIT_SECS: &str = "60";
@@ -117,23 +122,6 @@ fn parse_diff_line(line: &str) -> Option<(String, ChangeCategory)> {
     Some((path, category))
 }
 
-fn classify_borg_diff_error(exit_code: i32, stderr: &str) -> ApiError {
-    if stderr.contains("Archive") && stderr.contains("does not exist") {
-        return ApiError::NotFound(format!("archive not found: {stderr}"));
-    }
-    if exit_code == 1 && stderr.to_lowercase().contains("lock") {
-        return ApiError::Conflict("repository is locked by another operation".to_string());
-    }
-    if stderr.contains("Connection refused")
-        || stderr.contains("Connection timed out")
-        || stderr.contains("ssh: connect to host")
-        || stderr.contains("Could not resolve hostname")
-    {
-        return ApiError::BadGateway(format!("SSH connection failed: {stderr}"));
-    }
-    ApiError::Internal(format!("borg diff failed (exit {exit_code}): {stderr}"))
-}
-
 #[utoipa::path(
     get,
     path = "/api/repos/{repo_id}/archives/diff",
@@ -209,7 +197,7 @@ pub async fn diff_archives(
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let code = output.status.code().unwrap_or(1);
-        return Err(classify_borg_diff_error(code, &stderr));
+        return Err(classify_borg_error(code, &stderr));
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);

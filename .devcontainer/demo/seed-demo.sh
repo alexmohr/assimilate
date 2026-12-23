@@ -1172,7 +1172,8 @@ SQL
 # Schedules page always has an overlap notice to show (see docs/scheduling.md).
 # Neither schedule has finished runs, so both are assumed to take five minutes:
 # 'Offline agent due soon' runs from +100 to +105 minutes, and this one starts
-# at +102. It has to be the same repository, not merely the same storage host,
+# at +102. Both move earlier together, below, when another schedule of the
+# repository starts around then. It has to be the same repository, not merely the same storage host,
 # and a different agent: two schedules on one agent are queued one after the
 # other and never contend for the repository lock.
 WEB01_COLLIDING_SCHEDULE_ID=$(api POST "/api/schedules" "{
@@ -1275,6 +1276,47 @@ api POST "/api/schedules" "{
         {\"agent_id\": $WEB01_ID, \"raw_text\": \"/var/log/nginx/error.log* ignore\"}
     ]
 }" > /dev/null
+
+# The overlap between 'Offline agent due soon' and 'Colliding daily window' has
+# to be the only one either of them is in, but the daily schedules above start
+# at fixed times of day: a demo seeded about 100 minutes before one of those
+# would show a second notice for the same agent. So now that they all exist,
+# move the pair to the latest start, 100 minutes from now at most, that is
+# clear of every other enabled run into the repository. Each of those is given
+# 15 minutes, longer than any of their finished runs takes; the pair needs
+# seven. The daily starts are half an hour apart or more, so a clear start is
+# always found well before 70 minutes. The check stops the seed if it is not.
+PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -v ON_ERROR_STOP=1 <<SQL
+DO \$\$
+DECLARE
+    pair CONSTANT text[] := ARRAY['Offline agent due soon', 'Colliding daily window'];
+    clear_start timestamptz;
+BEGIN
+    SELECT start INTO clear_start
+    FROM generate_series(NOW() + interval '100 minutes', NOW() + interval '70 minutes',
+                         interval '-1 minute') AS start
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM schedules other
+        JOIN schedule_repos target ON target.schedule_id = other.id
+        WHERE target.repo_id = $REPO_DAILY_ID
+          AND other.enabled
+          AND other.name <> ALL (pair)
+          AND other.next_run_at < start + interval '7 minutes'
+          AND other.next_run_at + interval '15 minutes' > start
+    )
+    ORDER BY start DESC
+    LIMIT 1;
+    IF clear_start IS NULL THEN
+        RAISE EXCEPTION 'no start for the overlap demo is clear of the other server-daily schedules';
+    END IF;
+    UPDATE schedules
+    SET next_run_at = clear_start
+        + CASE WHEN name = 'Colliding daily window' THEN interval '2 minutes' ELSE interval '0' END
+    WHERE name = ANY (pair);
+END
+\$\$;
+SQL
 
 # A databases-only schedule (Files: Off) on two hosts, only one of which has
 # database sources: web-server-01 includes none, so the schedule's page and its
@@ -1500,12 +1542,14 @@ SQL
 
 echo "==> Adding system events..."
 PGPASSWORD=borg_demo psql -h postgres -U borg -d borg <<SQL
+-- The failed sync of server-daily holds borg's own words, which an admin reads
+-- and viewer1 does not (docs/access-control.md, e2e/rbac.spec.ts).
 INSERT INTO system_events (created_at, event_type, hostname, message) VALUES
     (NOW() - interval '5 minutes', 'repo_sync', 'web-server-01', 'Repository sync completed'),
     (NOW() - interval '4 minutes', 'repo_sync', 'db-server-01', 'Repository sync completed'),
     (NOW() - interval '3 minutes', 'repo_sync', 'media-store-01', 'Repository sync completed'),
     (NOW() - interval '2 days', 'repo_sync_slow', 'media-store-01', 'Repository sync took longer than the warning threshold'),
-    (NOW() - interval '7 days', 'repo_sync_failed', 'web-server-01', 'Repository sync failed: repository lock could not be acquired'),
+    (NOW() - interval '7 days', 'repo_sync_failed', 'web-server-01', 'periodic sync failed for ''server-daily'' after 62.4s: internal error: borg list failed: Failed to create/acquire the lock /backup/repos/server-daily/lock.exclusive (timeout).'),
     (NOW() - interval '9 days', 'repo_sync_failed', 'db-server-01', 'Repository sync failed: connection refused'),
     (NOW() - interval '1 day', 'auth_failed', 'web-server-01', 'Agent authentication failed: invalid token'),
     (NOW() - interval '6 hours', 'backup_skipped_agent_offline', 'media-store-01', 'Backup for schedule ''Weekly media backup'' could not be started: agent ''media-store-01'' is offline'),

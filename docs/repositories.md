@@ -115,7 +115,7 @@ After saving, the server runs `borg info` and `borg list` in the background to s
 
 - The repository's row on the list shows an **Importing** status with its progress.
 - The repository detail page shows an importing indicator.
-- If the import fails (e.g. SSH timeout, wrong passphrase), the row reads **Import failed** (hover it for the error) and the detail page shows the error.
+- If the import fails (e.g. SSH timeout, wrong passphrase), the row reads **Import failed** (hover it for the error) and the detail page shows the error. [Borg's own output](access-control.md#what-a-user-sees-of-a-failure) is shown only to a user whose role may delete repositories.
 
 During a full repository sync, Assimilate also prunes archives that no longer exist in borg from the database. The scheduled disk sync uses the same full reimport path, so it refreshes the complete archive list instead of only adding new entries.
 
@@ -264,7 +264,7 @@ The **Host** picker lists the known [repository hosts](repository-hosts.md); a h
 
 Changing the host or path does not move or modify the remote repository. It only updates the connection details Assimilate uses to reach it.
 
-Toggling **Disk sync** on schedules a periodic `borg info`/`borg list` resync of this repository, independent of any backup schedule, using the same cron expression and visual [Cron Expression Builder](scheduling.md#cron-expression-builder) that backup schedules use.
+Toggling **Disk sync** on schedules a periodic `borg info`/`borg list` resync of this repository, independent of any backup schedule, using the same cron expression and visual [Cron Expression Builder](scheduling.md#cron-expression-builder) that backup schedules use. Toggling it off stops the scheduled resync; the repository is then synced after its backups and when you sync it by hand.
 
 ### Repository Relocation Safety
 

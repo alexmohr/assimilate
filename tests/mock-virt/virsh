@@ -10,6 +10,40 @@ printf 'virsh %s\n' "$*" >>"$STATE/calls.log"
 SUBCOMMAND="${1:-}"
 shift || true
 
+# Points disk $2 of domain $1 at the image $3.
+set_source() {
+  local disk_type disk_device disk_target disk_source
+  while read -r disk_type disk_device disk_target disk_source; do
+    [[ "$disk_target" == "$2" ]] && disk_source="$3"
+    printf '%s %s %s %s\n' "$disk_type" "$disk_device" "$disk_target" "$disk_source"
+  done <"$STATE/disks-$1" >"$STATE/disks-$1.tmp"
+  mv "$STATE/disks-$1.tmp" "$STATE/disks-$1"
+}
+
+# The image disk $2 of domain $1 is on.
+source_of() {
+  local disk_target disk_source
+  while read -r _ _ disk_target disk_source; do
+    if [[ "$disk_target" == "$2" ]]; then
+      printf '%s\n' "$disk_source"
+    fi
+  done <"$STATE/disks-$1"
+}
+
+# The format libvirt has for the image $1. An overlay is always qcow2.
+format_of() {
+  case "$1" in
+    *.qcow2 | *assimilate-tmp-*) printf 'qcow2' ;;
+    *) printf 'raw' ;;
+  esac
+}
+
+# The image directly below $1, if any; see "backing" in the README.
+backing_of() {
+  [[ -f "$STATE/backing" ]] || return 0
+  awk -F '\t' -v top="$1" '$1 == top { print $2; exit }' "$STATE/backing"
+}
+
 case "$SUBCOMMAND" in
   help)
     if [[ "${MOCK_VIRT_NO_BACKUP_BEGIN:-0}" == "1" && "${1:-}" == "backup-begin" ]]; then
@@ -29,26 +63,51 @@ case "$SUBCOMMAND" in
     ;;
 
   domblklist)
-    # Called as: domblklist --details <domain>
+    # Called as: domblklist --details <domain> [--inactive]
+    # A domain in "persistent-<domain>" would start from the disks listed
+    # there rather than the ones it runs on.
+    disks="$STATE/disks-$2"
+    if [[ "${3:-}" == "--inactive" && -f "$STATE/persistent-$2" ]]; then
+      disks="$STATE/persistent-$2"
+    fi
     printf ' Type   Device   Target   Source\n'
     printf ' ----------------------------------\n'
     while read -r disk_type disk_device disk_target disk_source; do
       printf ' %s   %s   %s   %s\n' "$disk_type" "$disk_device" "$disk_target" "$disk_source"
-    done <"$STATE/disks-$2"
+    done <"$disks"
     ;;
 
   dumpxml)
     domain="$1"
-    [[ "$domain" == "--inactive" ]] && domain="$2"
+    if [[ "$domain" == "--inactive" ]]; then
+      if [[ "${MOCK_VIRT_NO_INACTIVE_XML:-0}" == "1" ]]; then
+        echo "error: the domain has no inactive definition" >&2
+        exit 1
+      fi
+      domain="$2"
+    fi
+    printf '<domain type="kvm"><name>%s</name>' "$domain"
     # A UEFI domain carries an <nvram> element naming its variables file.
     # Written by a test that puts the path in nvram-<domain>; a domain without
     # that file dumps as a plain BIOS machine, which is the common case.
     if [[ -f "$STATE/nvram-$domain" ]]; then
-      printf '<domain type="kvm"><name>%s</name><os><nvram>%s</nvram></os></domain>\n' \
-        "$domain" "$(cat "$STATE/nvram-$domain")"
-    else
-      printf '<domain type="kvm"><name>%s</name></domain>\n' "$domain"
+      printf '<os><nvram>%s</nvram></os>' "$(cat "$STATE/nvram-$domain")"
     fi
+    printf '<devices>'
+    if [[ -f "$STATE/disks-$domain" ]]; then
+      while read -r disk_type disk_device disk_target disk_source; do
+        attribute="file"
+        [[ "$disk_type" == "block" ]] && attribute="dev"
+        printf "<disk type='%s' device='%s'><driver name='qemu' type='%s'/>" \
+          "$disk_type" "$disk_device" "$(format_of "$disk_source")"
+        printf "<source %s='%s'/><target dev='%s'/>" "$attribute" "$disk_source" "$disk_target"
+        if grep -qx "$disk_target" "$STATE/readonly-$domain" 2>/dev/null; then
+          printf '<readonly/>'
+        fi
+        printf '</disk>'
+      done <"$STATE/disks-$domain"
+    fi
+    printf '</devices></domain>\n'
     ;;
 
   checkpoint-list)
@@ -158,6 +217,12 @@ case "$SUBCOMMAND" in
     # Called as: snapshot-create-as --domain <domain> --name <name> ...
     domain="$2"
     snapshot="$4"
+    # Stands in for a guest agent that accepts the freeze and never answers.
+    # There is no libvirt job to poll on this path, so nothing but the
+    # staging deadline can end it.
+    if [[ -n "${MOCK_VIRT_HANG_SNAPSHOT:-}" ]]; then
+      sleep "$MOCK_VIRT_HANG_SNAPSHOT"
+    fi
     if [[ "${MOCK_VIRT_NO_QUIESCE:-0}" == "1" && "$*" == *--quiesce* ]]; then
       printf 'error: Guest agent is not responding\n' >&2
       exit 1
@@ -168,15 +233,32 @@ case "$SUBCOMMAND" in
       printf 'error: unable to create snapshot\n' >&2
       exit 1
     fi
-    # Stands in for a guest agent that accepts the freeze and never answers.
-    # There is no libvirt job to poll on this path, so nothing but the
-    # staging deadline can end it.
-    if [[ -n "${MOCK_VIRT_HANG_SNAPSHOT:-}" ]]; then
-      sleep "$MOCK_VIRT_HANG_SNAPSHOT"
+    # Each --diskspec names one disk: "<target>,snapshot=no" leaves it out,
+    # "<target>,snapshot=external,file=<path>" says where its overlay goes. A
+    # disk without one gets an overlay libvirt names itself, by replacing the
+    # image's extension.
+    while read -r _ _ disk_target disk_source; do
+      overlay="${disk_source%.*}.$snapshot"
+      for argument in "$@"; do
+        case "$argument" in
+          "$disk_target,snapshot=no") overlay="" ;;
+          "$disk_target,snapshot=external,file="*)
+            overlay="${argument#*,file=}"
+            overlay="${overlay//,,/,}"
+            ;;
+        esac
+      done
+      [[ -n "$overlay" && "$disk_source" != "-" ]] || continue
+      printf 'mock overlay\n' >"$overlay"
+      printf '%s\t%s\n' "$overlay" "$disk_source" >>"$STATE/backing"
+      set_source "$domain" "$disk_target" "$overlay"
+    done < <(cat "$STATE/disks-$domain")
+    # Stands in for a virsh that lost its connection after libvirt had taken
+    # the snapshot.
+    if [[ "${MOCK_VIRT_LOST_SNAPSHOT:-0}" == "1" ]]; then
+      printf 'error: End of file while reading data\n' >&2
+      exit 1
     fi
-    while read -r _ _ _ disk_source; do
-      printf 'mock overlay\n' >"$disk_source.$snapshot"
-    done <"$STATE/disks-$domain"
     ;;
 
   define)
@@ -202,6 +284,48 @@ case "$SUBCOMMAND" in
       printf 'error: block commit failed\n' >&2
       exit 1
     fi
+    # Called as: blockcommit <domain> <target> ... --shallow --top <overlay>
+    # A job an earlier blockcommit left behind keeps a new one from starting.
+    if [[ -f "$STATE/blockjob-$1-$2" ]]; then
+      printf "error: block copy still active: disk '%s' already in active block job\n" "$2" >&2
+      exit 1
+    fi
+    top="$(source_of "$1" "$2")"
+    if [[ "$*" == *--top* && "${*: -1}" != "$top" ]]; then
+      printf "error: invalid argument: could not find image '%s' in chain for '%s'\n" \
+        "${*: -1}" "$2" >&2
+      exit 1
+    fi
+    base="$(backing_of "$top")"
+    if [[ -z "$base" ]]; then
+      printf "error: invalid argument: top '%s' in chain for '%s' has no backing file\n" \
+        "$top" "$2" >&2
+      exit 1
+    fi
+    # Without --shallow libvirt merges all the way down the chain.
+    if [[ "$*" != *--shallow* ]]; then
+      while [[ -n "$(backing_of "$base")" ]]; do
+        base="$(backing_of "$base")"
+      done
+    fi
+    # Stands in for a commit that reports success with the disk not moved.
+    if [[ "${MOCK_VIRT_COMMIT_WITHOUT_PIVOT:-0}" != "1" ]]; then
+      set_source "$1" "$2" "$base"
+    fi
+    ;;
+
+  blockjob)
+    # Called as: blockjob <domain> <target> --raw|--abort
+    job="$STATE/blockjob-$1-$2"
+    case "${3:-}" in
+      --abort) rm -f "$job" ;;
+      *)
+        # Nothing at all without a job.
+        if [[ -f "$job" ]]; then
+          printf ' type=%s\n bandwidth=0\n cur=1\n end=1\n' "$(cat "$job")"
+        fi
+        ;;
+    esac
     ;;
 
   *)

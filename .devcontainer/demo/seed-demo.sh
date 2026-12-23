@@ -1542,12 +1542,14 @@ SQL
 
 echo "==> Adding system events..."
 PGPASSWORD=borg_demo psql -h postgres -U borg -d borg <<SQL
+-- The failed sync of server-daily holds borg's own words, which an admin reads
+-- and viewer1 does not (docs/access-control.md, e2e/rbac.spec.ts).
 INSERT INTO system_events (created_at, event_type, hostname, message) VALUES
     (NOW() - interval '5 minutes', 'repo_sync', 'web-server-01', 'Repository sync completed'),
     (NOW() - interval '4 minutes', 'repo_sync', 'db-server-01', 'Repository sync completed'),
     (NOW() - interval '3 minutes', 'repo_sync', 'media-store-01', 'Repository sync completed'),
     (NOW() - interval '2 days', 'repo_sync_slow', 'media-store-01', 'Repository sync took longer than the warning threshold'),
-    (NOW() - interval '7 days', 'repo_sync_failed', 'web-server-01', 'Repository sync failed: repository lock could not be acquired'),
+    (NOW() - interval '7 days', 'repo_sync_failed', 'web-server-01', 'periodic sync failed for ''server-daily'' after 62.4s: internal error: borg list failed: Failed to create/acquire the lock /backup/repos/server-daily/lock.exclusive (timeout).'),
     (NOW() - interval '9 days', 'repo_sync_failed', 'db-server-01', 'Repository sync failed: connection refused'),
     (NOW() - interval '1 day', 'auth_failed', 'web-server-01', 'Agent authentication failed: invalid token'),
     (NOW() - interval '6 hours', 'backup_skipped_agent_offline', 'media-store-01', 'Backup for schedule ''Weekly media backup'' could not be started: agent ''media-store-01'' is offline'),

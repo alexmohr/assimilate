@@ -524,6 +524,7 @@ async fn resume_single_import(
     // must not interleave with an indexing run or the content-index eviction
     // (both also start at boot) on the same repository.
     let sync = async {
+        server::api::repos::begin_server_sync_op(&broadcast, repo_id, &op_clear_guard).await;
         if let Err(e) = server::api::repos::sync_existing_archives(
             &pool,
             &key,

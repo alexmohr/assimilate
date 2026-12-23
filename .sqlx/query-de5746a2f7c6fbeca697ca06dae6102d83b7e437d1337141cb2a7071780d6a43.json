@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.id, r.name, r.repo_path, r.ssh_user, h.ssh_host, h.ssh_port, r.compression AS \"compression: Compression\", r.encryption AS \"encryption: BorgEncryption\", r.enabled, r.owner_id, r.visibility AS \"visibility: Visibility\", r.sync_schedule, rs.last_synced_at FROM repos r JOIN repo_hosts h ON h.id = r.repo_host_id LEFT JOIN repo_stats rs ON rs.repo_id = r.id ORDER BY r.name",
+  "query": "SELECT r.id, r.name, r.repo_path, r.ssh_user, h.ssh_host, h.ssh_port, r.compression AS \"compression: Compression\", r.encryption AS \"encryption: BorgEncryption\", r.enabled, r.owner_id, r.visibility AS \"visibility: Visibility\", r.sync_schedule, rs.last_synced_at, failed.at AS last_sync_failed_at FROM repos r JOIN repo_hosts h ON h.id = r.repo_host_id LEFT JOIN repo_stats rs ON rs.repo_id = r.id LEFT JOIN (SELECT repo_id, MAX(created_at) AS at FROM system_events WHERE event_type = $1 GROUP BY repo_id) failed ON failed.repo_id = r.id ORDER BY r.name",
   "describe": {
     "columns": [
       {
@@ -145,10 +145,18 @@
             "name": "last_synced_at"
           }
         }
+      },
+      {
+        "ordinal": 13,
+        "name": "last_sync_failed_at",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Text"
+      ]
     },
     "nullable": [
       false,
@@ -163,8 +171,9 @@
       true,
       false,
       true,
-      true
+      true,
+      null
     ]
   },
-  "hash": "2bd693ab6d2ec043cc706ee29a18b2317725ab746abf12a94826240376de4ad2"
+  "hash": "de5746a2f7c6fbeca697ca06dae6102d83b7e437d1337141cb2a7071780d6a43"
 }

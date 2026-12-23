@@ -266,6 +266,8 @@ Changing the host or path does not move or modify the remote repository. It only
 
 Toggling **Disk sync** on schedules a periodic `borg info`/`borg list` resync of this repository, independent of any backup schedule, using the same cron expression and visual [Cron Expression Builder](scheduling.md#cron-expression-builder) that backup schedules use. Toggling it off stops the scheduled resync; the repository is then synced after its backups and when you sync it by hand.
 
+A sync that fails, for example because the repository host cannot be reached, is recorded in the [Activity log](activity.md) and tried again at the next time on the disk sync schedule. Once the cause is fixed, use **Sync now** to sync without waiting for it. A disk sync that comes due while a backup is running on the repository waits for the backup to finish.
+
 ### Repository Relocation Safety
 
 When you change a repository's path, SSH host, or SSH port, borg needs to accept that the repository has moved. Assimilate handles this securely:

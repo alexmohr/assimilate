@@ -137,9 +137,12 @@ pub async fn clear_import_progress_state(pool: &PgPool, ui_broadcast: &UiBroadca
     let _ = db::set_import_status_message(pool, repo_id, None).await;
 }
 
-/// Mark a repository as being synced by the server, returning a guard that
-/// clears the marker when dropped (including on panic), so a cancelled or
-/// panicking task doesn't leave the entry permanently "active". Callers must
+/// Mark a repository as being synced by the server, or, while another
+/// operation such as a backup is running on it, as having a sync queued
+/// behind that one. Call [`begin_server_sync_op`] once the repository's lock
+/// is held. Returns a guard that clears the marker when dropped (including on
+/// panic), so a cancelled or panicking task doesn't leave the entry
+/// permanently "active". Callers must
 /// clear via the guard (`clear_now`), not [`clear_server_sync_op`]: the
 /// guard's token-checked clear can't clobber a *different* `ServerSync` op
 /// that's since claimed the same `repo_id` (e.g. a scheduled sync started
@@ -168,10 +171,37 @@ pub async fn set_server_sync_op(
     guard
 }
 
+/// Shows the sync `guard` stands for as the operation running on `repo_id`,
+/// and tells the UI. For a caller that has just acquired the repository's lock.
+pub async fn begin_server_sync_op(
+    ui_broadcast: &UiBroadcast,
+    repo_id: i64,
+    guard: &crate::repo_op_tracker::RepoOpGuard,
+) {
+    guard.begin().await;
+    ui_broadcast.send(shared::protocol::ServerToUi::RepoOpChanged {
+        repo_id,
+        op: guard.current_op().await,
+    });
+}
+
+/// Waits for `repo_id`'s lock, then shows the sync `guard` stands for as
+/// running - see [`begin_server_sync_op`].
+pub async fn lock_for_sync(
+    repo_lock: &RepoLock,
+    ui_broadcast: &UiBroadcast,
+    repo_id: i64,
+    guard: &crate::repo_op_tracker::RepoOpGuard,
+) -> tokio::sync::OwnedMutexGuard<()> {
+    let repo_guard = repo_lock.acquire(repo_id).await;
+    begin_server_sync_op(ui_broadcast, repo_id, guard).await;
+    repo_guard
+}
+
 /// Shared tail for every task that claimed [`set_server_sync_op`]'s guard:
 /// marks the import task finished, clears the guard's own entry (a no-op if
 /// a different operation already reclaimed this `repo_id`), and broadcasts
-/// the cleared state to the UI.
+/// what is left running, if anything, to the UI.
 pub async fn finish_server_sync_task(
     import_tasks: &crate::ImportTaskRegistry,
     ui_broadcast: &UiBroadcast,
@@ -181,7 +211,10 @@ pub async fn finish_server_sync_task(
 ) {
     import_tasks.finish(repo_id, task_id).await;
     op_clear_guard.clear_now().await;
-    ui_broadcast.send(shared::protocol::ServerToUi::RepoOpChanged { repo_id, op: None });
+    ui_broadcast.send(shared::protocol::ServerToUi::RepoOpChanged {
+        repo_id,
+        op: op_clear_guard.current_op().await,
+    });
 }
 
 /// Forcibly clear the server-sync operation marker for a repository,

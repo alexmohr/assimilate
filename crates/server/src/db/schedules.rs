@@ -922,7 +922,7 @@ pub async fn list_due_schedules(
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn mark_schedule_triggered(
-    pool: &PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     schedule_id: i64,
     now: Timestamp,
     next_run_at: Timestamp,
@@ -933,17 +933,43 @@ pub async fn mark_schedule_triggered(
         now,
         next_run_at,
     )
-    .execute(pool)
+    .execute(executor)
     .await
     .map_err(ApiError::Database)?;
     Ok(())
 }
 
-/// Advances `schedule_id`'s `last_run_at` to `now` and `next_run_at` to the
-/// next cron occurrence from it - the bookkeeping a successful dispatch
-/// performs, whether it came from a scheduled tick, a manual "Run now", or a
-/// caught-up run. The single implementation both `scheduler::mark_schedule_triggered_once`
-/// and `run_dispatch`'s manual/catch-up dispatch call, so the two paths can't
+/// Locks `schedule_id`'s row until the transaction `conn` is in ends, and
+/// returns its cron expression as it is now, or `None` if the schedule is
+/// gone. A run can wait for hours before it writes its schedule's
+/// `next_run_at`, so that write has to follow the expression as edited in the
+/// meantime, not the one the run started with, and an edit must not land
+/// between the two.
+pub(crate) async fn lock_schedule_cron(
+    conn: &mut sqlx::PgConnection,
+    schedule_id: i64,
+) -> Result<Option<String>, ApiError> {
+    sqlx::query_scalar!(
+        "SELECT cron_expression FROM schedules WHERE id = $1 FOR UPDATE",
+        schedule_id,
+    )
+    .fetch_optional(conn)
+    .await
+    .map_err(ApiError::Database)
+}
+
+/// Advances `schedule_id`'s `last_run_at` to `now`, the moment the run was
+/// asked for, and `next_run_at` to the next cron occurrence from the moment
+/// this is called, which is when the run was dispatched. The two can be hours
+/// apart when the run queued behind another one on its repository, and the
+/// occurrences in between are covered by this run: counted from `now`, the
+/// next one could already be past and run back to back with it. A cron
+/// expression edited while the run was queued replaces `cron_expression`.
+///
+/// This is the bookkeeping a successful dispatch performs, whether it came
+/// from a scheduled tick, a manual "Run now", or a caught-up run. The single
+/// implementation both `scheduler::mark_schedule_triggered_once` and
+/// `run_dispatch`'s manual/catch-up dispatch call, so the two paths can't
 /// drift out of sync with each other.
 ///
 /// Returns whether the write actually landed, so a caller that only wants to
@@ -958,25 +984,33 @@ pub async fn advance_schedule_run(
     tz: &jiff::tz::TimeZone,
     now: Timestamp,
 ) -> bool {
-    let next = match shared::schedule::calculate_next_run(cron_expression, now, tz) {
-        Ok(next) => next,
-        Err(e) => {
-            tracing::error!(
-                schedule_id,
-                cron = %cron_expression,
-                error = %e,
-                "invalid cron expression, not advancing schedule run"
-            );
-            return false;
-        }
-    };
-    match mark_schedule_triggered(pool, schedule_id, now, next).await {
+    match try_advance_schedule_run(pool, schedule_id, cron_expression, tz, now).await {
         Ok(()) => true,
         Err(e) => {
             tracing::error!(schedule_id, error = %e, "failed to advance schedule run");
             false
         }
     }
+}
+
+async fn try_advance_schedule_run(
+    pool: &PgPool,
+    schedule_id: i64,
+    cron_expression: &str,
+    tz: &jiff::tz::TimeZone,
+    now: Timestamp,
+) -> Result<(), ApiError> {
+    let dispatched_at = Timestamp::now();
+    // Only checked for being a cron expression at all: whether it has a next
+    // occurrence matters only for the one the schedule has now.
+    shared::schedule::validate_cron(cron_expression).map_err(ApiError::Internal)?;
+    let mut tx = pool.begin().await?;
+    let current = lock_schedule_cron(&mut tx, schedule_id).await?;
+    let cron = current.as_deref().unwrap_or(cron_expression);
+    let next = shared::schedule::calculate_next_run(cron, dispatched_at, tz)
+        .map_err(ApiError::Internal)?;
+    mark_schedule_triggered(&mut *tx, schedule_id, now, next).await?;
+    tx.commit().await.map_err(ApiError::Database)
 }
 
 /// Resets a schedule's consecutive-failure count - once a tick completes having
@@ -1053,7 +1087,7 @@ pub struct ScheduleFailureOutcome {
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn record_schedule_failure(
-    pool: &PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     schedule_id: i64,
     agent_id: i64,
     next_run_at: Timestamp,
@@ -1075,7 +1109,7 @@ pub async fn record_schedule_failure(
         agent_id,
         agent_unreachable,
     )
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await
     .map_err(ApiError::Database)?;
     Ok(ScheduleFailureOutcome {

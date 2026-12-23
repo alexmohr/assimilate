@@ -44,8 +44,8 @@ pub(crate) mod test_helpers;
 mod text_limits;
 
 pub use self::sync::{
-    clear_import_progress_state, finish_server_sync_task, set_server_sync_op,
-    sync_existing_archives, sync_new_archives,
+    begin_server_sync_op, clear_import_progress_state, finish_server_sync_task, lock_for_sync,
+    set_server_sync_op, sync_existing_archives, sync_new_archives,
 };
 use self::{
     borg_console::ConsoleCommand,
@@ -73,6 +73,7 @@ use crate::{
     borg_failure, config_assembler,
     db::{self, InsertRepoParams, RepoRow, RepoWithStatsRow},
     error::{ApiError, ApiJson},
+    repo_op_tracker::RepoOpGuard,
     ssh::shell_escape,
     ws::ui_broadcast::UiBroadcast,
 };
@@ -579,6 +580,7 @@ struct InitialImportWork<'a> {
     bg_ssh_port: u16,
     bg_ssh_host_key: &'a str,
     bg_provider: HostProvider,
+    op_guard: &'a RepoOpGuard,
 }
 
 /// The actual sync work `run_initial_import_task` races against
@@ -602,6 +604,7 @@ async fn run_initial_import_work(work: InitialImportWork<'_>) {
         bg_ssh_port,
         bg_ssh_host_key,
         bg_provider,
+        op_guard,
     } = work;
 
     // Detect encryption before syncing rather than concurrently: both borg
@@ -645,7 +648,7 @@ async fn run_initial_import_work(work: InitialImportWork<'_>) {
         }
     }
 
-    let _import_lock = state_repo_lock.acquire(repo_id).await;
+    let _import_lock = lock_for_sync(&state_repo_lock, ui_broadcast, repo_id, op_guard).await;
     let sync_ok = match sync_existing_archives(
         pool,
         &encryption_key,
@@ -740,6 +743,7 @@ async fn run_initial_import_task(task: InitialImportTask) {
             bg_ssh_port,
             bg_ssh_host_key: &bg_ssh_host_key,
             bg_provider,
+            op_guard: &op_clear_guard,
         }) => {}
     }
 
@@ -1962,6 +1966,7 @@ struct RepoSyncWork<'a> {
     task_id: u64,
     reset_first: bool,
     operation_label: &'static str,
+    op_guard: &'a RepoOpGuard,
 }
 
 /// The actual sync work `run_repo_sync_task` races against cancellation.
@@ -1979,9 +1984,10 @@ async fn run_repo_sync_work(work: RepoSyncWork<'_>) {
         task_id,
         reset_first,
         operation_label,
+        op_guard,
     } = work;
 
-    let _sync_guard = repo_lock.acquire(repo_id).await;
+    let _sync_guard = lock_for_sync(&repo_lock, ui_broadcast, repo_id, op_guard).await;
     let start = std::time::Instant::now();
 
     if reset_first {
@@ -2096,6 +2102,7 @@ async fn run_repo_sync_task(task: RepoSyncTask) {
             task_id,
             reset_first,
             operation_label,
+            op_guard: &op_clear_guard,
         }) => {}
     }
 
@@ -2775,6 +2782,7 @@ mod tests {
         provider: HostProvider,
     ) {
         let (task_id, _cancel) = state.import_tasks.start(repo_id).await;
+        let op_guard = set_server_sync_op(state, repo_id).await;
         let work = InitialImportWork {
             pool: &state.pool,
             encryption_key: state.encryption_key,
@@ -2790,6 +2798,7 @@ mod tests {
             bg_ssh_port: ssh_port,
             bg_ssh_host_key: "ssh-ed25519 AAAA",
             bg_provider: provider,
+            op_guard: &op_guard,
         };
         crate::ssh::TEST_KEY_DIR
             .scope(key_dir, run_initial_import_work(work))

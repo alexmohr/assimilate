@@ -9,7 +9,7 @@ use shared::{
     protocol::RepoOpKind,
     provider::HostProvider,
     time::Timestamp,
-    types::{BorgEncryption, Compression, QuotaAction, Visibility},
+    types::{BorgEncryption, Compression, QuotaAction, SystemEventType, Visibility},
 };
 use sqlx::PgPool;
 
@@ -1209,6 +1209,9 @@ pub struct RepoRowWithSync {
     pub sync_schedule: Option<String>,
     /// When the repo was last synced.
     pub last_synced_at: Option<Timestamp>,
+    /// When a sync of the repo last failed, as far back as system events are
+    /// kept.
+    pub last_sync_failed_at: Option<Timestamp>,
 }
 
 /// # Errors
@@ -1222,8 +1225,11 @@ pub async fn list_repos_with_sync_schedule(
         "SELECT r.id, r.name, r.repo_path, r.ssh_user, h.ssh_host, h.ssh_port, r.compression AS \
          \"compression: Compression\", r.encryption AS \"encryption: BorgEncryption\", r.enabled, \
          r.owner_id, r.visibility AS \"visibility: Visibility\", r.sync_schedule, \
-         rs.last_synced_at FROM repos r JOIN repo_hosts h ON h.id = r.repo_host_id LEFT JOIN \
-         repo_stats rs ON rs.repo_id = r.id ORDER BY r.name",
+         rs.last_synced_at, failed.at AS last_sync_failed_at FROM repos r JOIN repo_hosts h ON \
+         h.id = r.repo_host_id LEFT JOIN repo_stats rs ON rs.repo_id = r.id LEFT JOIN (SELECT \
+         repo_id, MAX(created_at) AS at FROM system_events WHERE event_type = $1 GROUP BY \
+         repo_id) failed ON failed.repo_id = r.id ORDER BY r.name",
+        SystemEventType::RepoSyncFailed.to_string(),
     )
     .fetch_all(pool)
     .await

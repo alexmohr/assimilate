@@ -22,7 +22,7 @@
 // `[skip ci]` commits to the nearest one CI ran on.
 //
 // When the base is missing (an artifact older than that step) or no such run
-// has finished with coverage yet, this falls back to the latest successful
+// has its coverage yet, this falls back to the latest successful
 // `main` run - the comparison this gate always made - and says so, so a
 // result against an approximate baseline is never mistaken for an exact one.
 
@@ -76,7 +76,7 @@ const RunEvent = Object.freeze({
   MERGE_GROUP: "merge_group",
 });
 
-async function finishedRunWithCoverage(github, owner, repo, baseSha, filters, belongs) {
+async function runWithCoverage(github, owner, repo, baseSha, filters, belongs) {
   const { data } = await github.rest.actions.listWorkflowRuns({
     owner,
     repo,
@@ -84,28 +84,26 @@ async function finishedRunWithCoverage(github, owner, repo, baseSha, filters, be
     head_sha: baseSha,
     ...filters,
   });
-  const finished = newestFirst(data.workflow_runs).filter(
-    (run) => run.head_sha === baseSha && run.status === "completed" && belongs(run),
-  );
-  for (const run of finished) {
+  const candidates = newestFirst(data.workflow_runs).filter((run) => run.head_sha === baseSha && belongs(run));
+  for (const run of candidates) {
     if (await hasCoverageArtifact(github, owner, repo, run.id)) return run;
   }
   return null;
 }
 
-// A run for the exact base commit is usable once it has finished and produced
-// the coverage artifact - whether or not some other job in it failed. The
-// artifact only exists if the coverage and e2e jobs themselves succeeded
+// A run for the exact base commit is usable once it has produced the coverage
+// artifact - whether or not some other job in it failed or is still waiting.
+// The artifact only exists if the coverage and e2e jobs themselves succeeded
 // (coveralls-finish needs both), so its presence is the real criterion;
-// requiring a green run overall would throw away a valid measurement over,
-// say, a clippy failure.
+// requiring a finished, green run would throw away a valid measurement over,
+// say, a clippy failure or a macOS job that waits hours for a runner.
 //
 // `main`'s push run is asked first. Failing that, the merge queue's run for
 // the same commit is just as exact: the queue moves `main` to the commit it
 // tested. Only a run whose event and branch say so counts - a PR's run never
 // does, whatever its head.
 async function exactBaseRun(github, owner, repo, defaultBranch, baseSha) {
-  const pushed = await finishedRunWithCoverage(
+  const pushed = await runWithCoverage(
     github,
     owner,
     repo,
@@ -115,7 +113,7 @@ async function exactBaseRun(github, owner, repo, defaultBranch, baseSha) {
   );
   if (pushed) return pushed;
   const queuePrefix = `gh-readonly-queue/${defaultBranch}/`;
-  return finishedRunWithCoverage(
+  return runWithCoverage(
     github,
     owner,
     repo,

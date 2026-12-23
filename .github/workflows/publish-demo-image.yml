@@ -8,6 +8,11 @@ on:
         description: docker/metadata-action tag rules for ghcr.io/<owner>/assimilate-demo.
         type: string
         required: true
+      rolling-tag:
+        description: >-
+          A tag to move to this build as well, such as "nightly", unless a newer CI run on main moved it already. "tags" must then name this commit alone.
+        type: string
+        default: ""
 # The image the "Open in GitHub Codespaces" live demo runs
 # (.devcontainer/demo-codespace). Prebuilt so a codespace starts in a couple of
 # minutes instead of compiling the server. amd64 only: codespaces run on amd64.
@@ -16,6 +21,7 @@ jobs:
     name: Publish assimilate-demo
     runs-on: ubuntu-26.04
     permissions:
+      actions: read
       contents: read
       packages: write
     steps:
@@ -41,3 +47,24 @@ jobs:
           cache-from: type=gha,scope=demo-release
           cache-to: type=gha,mode=max,scope=demo-release
           platforms: linux/amd64
+      # A run that finishes late must not replace a newer nightly.
+      - name: Check that no newer nightly is published
+        id: order
+        if: inputs.rolling-tag != ''
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            await require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/nightly-order.js`).main({
+              github,
+              context,
+              core,
+              publisher: "Nightly Demo Image Publish / Publish",
+            });
+      - name: Move the rolling tag to this build
+        if: inputs.rolling-tag != '' && steps.order.outputs.superseded != 'true'
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          ROLLING_TAG: ${{ inputs.rolling-tag }}
+        run: |
+          tag="${TAGS%%$'\n'*}"
+          docker buildx imagetools create -t "${tag%:*}:$ROLLING_TAG" "$tag"

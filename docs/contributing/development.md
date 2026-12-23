@@ -260,7 +260,7 @@ pins. It leaves these to be changed by hand:
 
 ## CI runs and runner capacity
 
-GitHub runs a limited number of jobs at a time, and few of them on macOS. Four
+GitHub runs a limited number of jobs at a time, and few of them on macOS. Five
 things keep that capacity for runs that matter:
 
 - a pull request starts the macOS, Windows and desktop installer jobs only when
@@ -269,6 +269,8 @@ things keep that capacity for runs that matter:
   one of those jobs belongs there. Runs on `main` and in the merge queue start
   all of them, so a problem on one of these systems that a pull request did not
   look affected by shows up there;
+- one macOS job, `Build Agent (macOS)`, lints and tests the agent and builds both
+  macOS packages; only the two desktop installers need further macOS runners;
 - a push to a pull request cancels the CI run of its previous commit. Runs on
   `main` and in the merge queue are never cancelled this way;
 - the workflows that follow a CI run do not pile up: a cancelled run starts no
@@ -277,6 +279,11 @@ things keep that capacity for runs that matter:
 - a job that GitHub never gave a runner is cancelled and turns the run red.
   `rerun-unacquired-jobs.yml` re-runs such jobs, up to three attempts in total,
   if no other job failed and the pull request has no newer run.
+
+Runs on `main` can therefore finish in another order than their commits. Each
+one publishes the images of its own commit (`sha-<commit>`), but moves the
+`nightly` image tags and the Nightly release only if no newer run has done so
+already (`.github/scripts/nightly-order.js`).
 
 ## Merge queue
 

@@ -9,6 +9,7 @@
 // not just human attentiveness. See skills/review/SKILL.md.
 
 const { waitForAllChecks, latestRunPerName } = require("./lib/wait-for-check");
+const { MERGEABILITY, resolveMergeability } = require("./lib/mergeability");
 
 const CI_WORKFLOW_FILE = "ci.yml";
 
@@ -51,6 +52,8 @@ const STATUS_LABELS = {
     color: "d73a4a",
     description: "CI is red on the latest commit — cannot be merged.",
   },
+  // The one member that can sit next to another: a conflict must stay visible
+  // on a PR whose CI also fails. Changed only through setMergeConflictLabel.
   MERGE_CONFLICT: {
     name: "merge conflict",
     color: "b60205",
@@ -244,15 +247,41 @@ async function resolveCiConclusion(github, owner, repo, headSha) {
   return latest ? latest.conclusion : null;
 }
 
-// GitHub computes mergeable_state asynchronously and may still report
-// "unknown" right after a push. One short retry (re-fetching the PR) covers
-// most cases; if it's still unknown we don't block on it - the next trigger
-// (another label sync, or CI completion) will re-check with a settled value.
-async function resolveMergeableState(github, owner, repo, prNumber, initialState) {
-  if (initialState !== "unknown") return initialState;
-  await new Promise((resolve) => setTimeout(resolve, 3000));
-  const { data } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
-  return data.mergeable_state;
+async function removeLabelIfPresent(github, owner, repo, prNumber, name) {
+  await github.rest.issues
+    .removeLabel({ owner, repo, issue_number: prNumber, name })
+    .catch((err) => {
+      if (err.status !== 404) throw err;
+    });
+}
+
+// Adds or removes `merge conflict` when `existingLabels` disagrees. Shared
+// with refresh-merge-conflict-labels.js.
+async function setMergeConflictLabel(github, owner, repo, prNumber, conflicting, existingLabels) {
+  const label = STATUS_LABELS.MERGE_CONFLICT;
+  if (existingLabels.includes(label.name) === conflicting) return;
+  if (!conflicting) {
+    await removeLabelIfPresent(github, owner, repo, prNumber, label.name);
+    return;
+  }
+  await ensureLabelExists(github, owner, repo, label);
+  await github.rest.issues.addLabels({
+    owner,
+    repo,
+    issue_number: prNumber,
+    labels: [label.name],
+  });
+}
+
+// Whether the PR conflicts with its base branch. While GitHub has no answer,
+// the label's last known one stands: reading "unknown" as "no conflict" would
+// take the label off a PR that still conflicts.
+async function resolveMergeConflict(github, owner, repo, prNumber, existingLabels) {
+  const results = await resolveMergeability(github, owner, repo, [prNumber]);
+  const { mergeability } = results.get(prNumber);
+  return mergeability === MERGEABILITY.UNKNOWN
+    ? existingLabels.includes(STATUS_LABELS.MERGE_CONFLICT.name)
+    : mergeability === MERGEABILITY.CONFLICTING;
 }
 
 async function resolveReviewDecision(github, owner, repo, prNumber) {
@@ -787,7 +816,7 @@ async function approvalCoversThisHead(github, owner, repo, prNumber, headSha, is
 // already being merged/closed or genuinely not mergeable right now (a
 // concurrent push, a race with another trigger) as a no-op rather than
 // failing the whole label-sync job over it - the next sync will simply
-// re-evaluate from scratch.
+// re-evaluate from scratch. Returns whether it merged.
 async function autoMergeIfApproved(github, core, owner, repo, prNumber, pr, approvalCoversHead) {
   // Deliberately `!== true` rather than a falsy check with a default: a future
   // caller that forgets this argument passes `undefined` and gets a refusal,
@@ -799,7 +828,7 @@ async function autoMergeIfApproved(github, core, owner, repo, prNumber, pr, appr
         "exact commit - auto-merge does not land code a reviewer has not seen. Merge it by " +
         "hand, or re-approve the current head.",
     );
-    return;
+    return false;
   }
 
   const files = await github.paginate(github.rest.pulls.listFiles, {
@@ -816,7 +845,7 @@ async function autoMergeIfApproved(github, core, owner, repo, prNumber, pr, appr
         "the lint and suppression configs, or this script itself). Merge it by hand once a " +
         "person has read the diff.",
     );
-    return;
+    return false;
   }
 
   // `sha` pins the merge to the head the guard above was computed against.
@@ -846,7 +875,7 @@ async function autoMergeIfApproved(github, core, owner, repo, prNumber, pr, appr
     // unaffected either way.
     if (err.status === 405 || err.status === 409 || err.status === 403) {
       core.info(`PR #${prNumber}: auto-merge attempt skipped (${err.status}): ${err.message}`);
-      return;
+      return false;
     }
     throw err;
   }
@@ -857,6 +886,18 @@ async function autoMergeIfApproved(github, core, owner, repo, prNumber, pr, appr
       .catch((err) => {
         if (err.status !== 422 && err.status !== 404) throw err;
       });
+  }
+  return true;
+}
+
+// Starts merge-conflict-labels.yml after an auto-merge: GitHub runs no `push`
+// workflow for a merge made with GITHUB_TOKEN. A failure must not fail the
+// sync, as that workflow's schedule catches up.
+async function announceMainUpdated(github, core, owner, repo) {
+  try {
+    await github.rest.repos.createDispatchEvent({ owner, repo, event_type: "main-updated" });
+  } catch (err) {
+    core.warning(`Failed to dispatch main-updated event: ${err.message}`);
   }
 }
 
@@ -959,12 +1000,14 @@ module.exports = async ({
     pull_number: prNumber,
   });
 
+  let existingLabels = pr.labels.map((l) => l.name);
+
   if (pr.draft) {
-    core.info(`PR #${prNumber} is a draft — skipping label sync.`);
+    core.info(`PR #${prNumber} is a draft — syncing only its merge conflict label.`);
+    const conflicting = await resolveMergeConflict(github, owner, repo, prNumber, existingLabels);
+    await setMergeConflictLabel(github, owner, repo, prNumber, conflicting, existingLabels);
     return;
   }
-
-  let existingLabels = pr.labels.map((l) => l.name);
 
   // New commits invalidate any prior verdict recorded via the fallback
   // labels, so they are cleared here explicitly.
@@ -1033,13 +1076,13 @@ module.exports = async ({
 
   const [
     ciConclusion,
-    mergeableState,
+    mergeConflict,
     nativeReviewDecision,
     coverageLabelCurrent,
     duplicateLabelCurrent,
   ] = await Promise.all([
     resolveCiConclusion(github, owner, repo, pr.head.sha),
-    resolveMergeableState(github, owner, repo, prNumber, pr.mergeable_state),
+    resolveMergeConflict(github, owner, repo, prNumber, existingLabels),
     resolveReviewDecision(github, owner, repo, prNumber),
     hasCoverageFailed
       ? labelReflectsCurrentCommit(github, owner, repo, pr.head.sha, COVERAGE_DIFF_CHECK_NAME)
@@ -1082,7 +1125,6 @@ module.exports = async ({
   );
 
   const ciFailed = ciConclusion !== null && !["success", "skipped", "neutral"].includes(ciConclusion);
-  const mergeConflict = mergeableState === "dirty";
 
   // Single-shot (timeoutMs: 0 - never polls/waits) look at every check run
   // on this commit, computed unconditionally and up front so a stage other
@@ -1265,16 +1307,19 @@ module.exports = async ({
   }
 
   core.info(
-    `PR #${prNumber}: ci=${ciConclusion} mergeable=${mergeableState} coverageFailed=${hasCoverageFailed} duplicateCode=${hasDuplicateCode} claudeReviewFailed=${hasClaudeReviewFailed} review=${reviewDecision} (native=${nativeReviewDecision}) -> ${status.name}`,
+    `PR #${prNumber}: ci=${ciConclusion} mergeConflict=${mergeConflict} coverageFailed=${hasCoverageFailed} duplicateCode=${hasDuplicateCode} claudeReviewFailed=${hasClaudeReviewFailed} review=${reviewDecision} (native=${nativeReviewDecision}) -> ${status.name}`,
   );
 
-  const desired = [status.name];
+  await setMergeConflictLabel(github, owner, repo, prNumber, mergeConflict, existingLabels);
 
-  const toAdd = desired.filter((name) => !existingLabels.includes(name));
-  const statusNames = Object.values(STATUS_LABELS).map((l) => l.name);
-  const toRemove = statusNames.filter(
-    (name) => name !== status.name && existingLabels.includes(name),
-  );
+  const toAdd =
+    status === STATUS_LABELS.MERGE_CONFLICT || existingLabels.includes(status.name)
+      ? []
+      : [status.name];
+  const toRemove = Object.values(STATUS_LABELS)
+    .filter((label) => label !== status && label !== STATUS_LABELS.MERGE_CONFLICT)
+    .map((label) => label.name)
+    .filter((name) => existingLabels.includes(name));
 
   for (const name of toAdd) {
     await ensureLabelExists(github, owner, repo, status);
@@ -1287,11 +1332,7 @@ module.exports = async ({
   }
 
   for (const name of toRemove) {
-    await github.rest.issues
-      .removeLabel({ owner, repo, issue_number: prNumber, name })
-      .catch((err) => {
-        if (err.status !== 404) throw err;
-      });
+    await removeLabelIfPresent(github, owner, repo, prNumber, name);
   }
 
   // Notify claude-review.yml directly rather than relying on it to notice
@@ -1348,7 +1389,16 @@ module.exports = async ({
         pr,
         nativeReviewDecision,
       );
-      await autoMergeIfApproved(github, core, owner, repo, prNumber, pr, approvalCoversHead);
+      const merged = await autoMergeIfApproved(
+        github,
+        core,
+        owner,
+        repo,
+        prNumber,
+        pr,
+        approvalCoversHead,
+      );
+      if (merged) await announceMainUpdated(github, core, owner, repo);
     }
   }
 };
@@ -1366,6 +1416,8 @@ module.exports.DUPLICATE_CODE_LABEL = DUPLICATE_CODE_LABEL;
 module.exports.COVERAGE_LABEL = COVERAGE_LABEL;
 module.exports.CLAUDE_REVIEW_FAILED_LABEL = CLAUDE_REVIEW_FAILED_LABEL;
 module.exports.ensureLabelExists = ensureLabelExists;
+module.exports.setMergeConflictLabel = setMergeConflictLabel;
+module.exports.announceMainUpdated = announceMainUpdated;
 // Exported so both workflow call sites turn the AUTO_MERGE_ENABLED variable
 // into the `autoMergeEnabled` boolean the same way - the parsing lives here,
 // not duplicated in two `script:` blocks that could drift apart.

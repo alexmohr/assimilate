@@ -55,18 +55,35 @@ reality — **agents must never add or remove the status labels themselves**
 `coverage failed`, `duplicate code`); only push a fix, submit a review, or
 set the verdict labels per the Workflow section to move them.
 
+`merge conflict` is the exception to "mutually exclusive": it can sit next to
+`ci failing`, so a conflict stays visible while CI is red. It is also the only
+status label kept up to date on drafts.
+
 | Label | Meaning | Set when |
 |---|---|---|
 | `pending` | Nothing to review yet | Default state — CI hasn't concluded on this commit yet (and no other check has already failed either), or CI is green but a precheck stage (coverage-diff, duplicate-code) hasn't finished |
 | `needs review` | CI (and every check/precheck stage) is green; no other blocking verdict yet, but not ready to merge either | Set once CI — and every other check on the commit — has actually concluded with nothing failing (see `pending`/`check failed` above) and nothing more specific below applies — including while a review verdict has gone stale, or the last automated review attempt errored. Never set while any stage (other than the derived `PR Merge Gate` check itself) has already failed |
 | `changes requested` | A reviewer requested changes | GitHub review decision is `CHANGES_REQUESTED` — fires regardless of whether CI has concluded on this exact commit yet, since a real, current review verdict is meaningful on its own |
 | `ci failing` | Latest commit's CI run did not succeed | `CI` workflow conclusion is not `success` — always wins, and strips `ready to merge` |
-| `merge conflict` | Real conflicts with the base branch | `mergeable_state == "dirty"` — checked continuously (it's a free API field), same precedence tier as `ci failing` |
+| `merge conflict` | Real conflicts with the base branch | GitHub reports `mergeable: false`. Checked on every sync, and for all open PRs whenever `main` moves (see "Merge conflict refresh" below). While GitHub has no answer yet the label stays as it is |
 | `check failed` | Some check on the commit other than CI itself, coverage-diff, or duplicate-code failed (e.g. `no-ai-check.yml`) | A single-shot look at every check run on the commit (excluding only the derived `PR Merge Gate` and the calling workflow's own in-progress job) finds one that's completed with a failing conclusion. Checked independently of whether CI itself has concluded yet — an already-failed check can never be un-failed by more waiting, so this settles the status immediately rather than reporting `pending` |
 | `precheck failed` | A deterministic pre-review stage failed | **Purely derived** — `sync-pr-labels.js` computes it fresh every run from `coverage failed` and/or `duplicate code`, never set directly by anything. This is the one label to look at if you just want "did any pre-flight stage fail" without caring which. See "Automated pre-flight checks" below |
 | `coverage failed` | The coverage-diff pre-review stage failed | Set only by `.github/scripts/analyze-coverage-diff.js` via the standalone `.github/workflows/coverage-diff-check.yml`. See "Automated pre-flight checks" below |
 | `duplicate code` | The duplicate-code-scan pre-review stage failed | Set only by `.github/scripts/analyze-duplication.js` via the standalone `.github/workflows/duplicate-code-check.yml`. See "Automated pre-flight checks" below |
 | `ready to merge` | Fully clear to merge | CI conclusion is `success` **and** neither `coverage failed` nor `duplicate code` is set **and** the review decision is not `CHANGES_REQUESTED` **and** a genuine approval is on record — see note below the table |
+
+### Merge conflict refresh
+
+A merge into `main` can make any other PR conflict, or stop conflicting,
+without an event on that PR. `.github/workflows/merge-conflict-labels.yml`
+therefore checks every open PR on each push to `main`, after an auto-merge (a
+`main-updated` dispatch, because GitHub runs no `push` workflow for a merge
+made with `GITHUB_TOKEN`), every six hours, and when started by hand. GitHub
+computes mergeability in the background, so the check asks again for up to 25
+seconds. Where the label is wrong it corrects it and requests a full label
+sync through `precheck-complete`, which also updates `PR Merge Gate`.
+
+### Genuine approval
 
 `ready to merge` requires a **genuine approval**, on top of every
 deterministic gate (CI, merge conflicts, coverage/duplication, an active

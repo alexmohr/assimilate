@@ -154,3 +154,23 @@ test("main re-runs the newest run of a pull request", async () => {
   await main(h);
   assert.deepEqual(h.calls.at(-1), ["rerun", 42]);
 });
+
+test("main leaves a run on the default branch alone once a newer commit has one", async () => {
+  const h = pullRequestHarness([
+    { id: 43, head_repository: { id: 1 } },
+    { id: 42, head_repository: { id: 1 } },
+  ]);
+  Object.assign(h.context.payload.workflow_run, { event: "push", head_branch: "main" });
+  await main(h);
+  assert.deepEqual(h.calls, [
+    ["list", "latest"],
+    ["runs", 5, "main", "push"],
+  ]);
+});
+
+test("main re-runs a merge queue run without looking for a newer one", async () => {
+  const h = pullRequestHarness([{ id: 43, head_repository: { id: 1 } }]);
+  Object.assign(h.context.payload.workflow_run, { event: "merge_group" });
+  await main(h);
+  assert.deepEqual(h.calls, [["list", "latest"], ["rerun", 42]]);
+});

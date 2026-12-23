@@ -12,7 +12,8 @@
 /** The most attempts (the first run included) a run may reach by re-running. */
 const MAX_ATTEMPTS = 3;
 
-const PULL_REQUEST_EVENT = "pull_request";
+/** The events whose runs a newer run on the same branch makes obsolete. */
+const SUPERSEDED_BY_NEWER = new Set(["pull_request", "push"]);
 
 const JOB_CONCLUSIONS = Object.freeze({
   SUCCESS: "success",
@@ -60,18 +61,19 @@ function shouldRerun(jobs, runAttempt, maxAttempts = MAX_ATTEMPTS) {
 }
 
 /**
- * True when a pull request has a newer CI run than `run`. Re-running the older
- * one would waste runners on a commit nobody waits for, and cancel the newer
- * run, which shares its concurrency group (see ci.yml).
+ * True when the pull request of `run`, or `main`, has a newer CI run.
+ * Re-running the older one would waste runners on a commit nobody waits for. On
+ * a pull request it would also cancel the newer run, which shares its
+ * concurrency group (see ci.yml).
  */
 async function isSuperseded({ github, owner, repo, run }) {
-  if (run.event !== PULL_REQUEST_EVENT) return false;
+  if (!SUPERSEDED_BY_NEWER.has(run.event)) return false;
   const { data } = await github.rest.actions.listWorkflowRuns({
     owner,
     repo,
     workflow_id: run.workflow_id,
     branch: run.head_branch,
-    event: PULL_REQUEST_EVENT,
+    event: run.event,
     per_page: 100,
   });
   // Two forks can use the same branch name.
@@ -95,7 +97,7 @@ async function main({ github, context, core }) {
     return;
   }
   if (await isSuperseded({ github, owner, repo, run })) {
-    core.info(`Run ${run.id} is not re-run: its pull request has a newer CI run.`);
+    core.info(`Run ${run.id} is not re-run: ${run.head_branch} has a newer CI run.`);
     return;
   }
   core.info(`Re-running failed jobs of run ${run.id}: no runner was acquired for them.`);

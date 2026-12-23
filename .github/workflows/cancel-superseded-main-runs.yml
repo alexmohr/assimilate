@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+name: Cancel superseded main runs
+# Every push to `main` starts a full CI run. This cancels the unfinished runs of
+# older commits, except one that is publishing or whose coverage an open pull
+# request still needs. See .github/scripts/cancel-superseded-main-runs.js.
+on:
+  push:
+    branches: ["main"]
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: read
+
+# It looks at every older run, so of several waiting ones the newest is enough.
+concurrency:
+  group: cancel-superseded-main-runs
+  cancel-in-progress: false
+
+jobs:
+  cancel:
+    name: Cancel superseded main runs
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: |
+            .github/scripts
+      - name: Cancel the runs
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            await require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/cancel-superseded-main-runs.js`).main({
+              github,
+              context,
+              core,
+            });

@@ -280,7 +280,7 @@ no issue. npm packages are not covered.
 
 ## CI runs and runner capacity
 
-GitHub runs a limited number of jobs at a time, and few of them on macOS. Four
+GitHub runs a limited number of jobs at a time, and few of them on macOS. Five
 things keep that capacity for runs that matter:
 
 - a pull request starts the macOS, Windows and desktop installer jobs only when
@@ -291,6 +291,11 @@ things keep that capacity for runs that matter:
   look affected by shows up there;
 - a push to a pull request cancels the CI run of its previous commit. Runs on
   `main` and in the merge queue are never cancelled this way;
+- a push to `main` cancels the unfinished CI runs of older `main` commits
+  (`cancel-superseded-main-runs.yml`), and an older run is no longer re-run. A
+  run that is publishing is left alone, and so is one whose coverage an open
+  pull request still needs to compare with. A cancelled run leaves its
+  commit without `sha-<commit>` images;
 - the workflows that follow a CI run do not pile up: a cancelled run starts no
   coverage check or review, and of the label syncs waiting for the same pull
   request only the newest is kept;

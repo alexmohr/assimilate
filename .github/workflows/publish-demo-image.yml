@@ -51,15 +51,9 @@ jobs:
       - name: Check that no newer nightly is published
         id: order
         if: inputs.rolling-tag != ''
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        uses: ./.github/actions/check-nightly-order
         with:
-          script: |
-            await require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/nightly-order.js`).main({
-              github,
-              context,
-              core,
-              publisher: "Nightly Demo Image Publish / Publish",
-            });
+          publisher: "Nightly Demo Image Publish / Publish"
       - name: Move the rolling tag to this build
         if: inputs.rolling-tag != '' && steps.order.outputs.superseded != 'true'
         env:

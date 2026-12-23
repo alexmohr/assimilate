@@ -40,6 +40,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           sparse-checkout: |
+            .github/actions
             .github/scripts
       - name: Download the desktop installers
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -96,15 +97,9 @@ jobs:
       - name: Check that no newer nightly is published
         id: order
         if: inputs.nightly
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        uses: ./.github/actions/check-nightly-order
         with:
-          script: |
-            await require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/nightly-order.js`).main({
-              github,
-              context,
-              core,
-              publisher: "Nightly Release / Publish",
-            });
+          publisher: "Nightly Release / Publish"
       - name: Point the nightly tag at this commit
         if: inputs.nightly && steps.order.outputs.superseded != 'true'
         env:

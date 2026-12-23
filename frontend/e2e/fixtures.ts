@@ -69,12 +69,18 @@ const LOGIN_RATE_LIMIT_DEADLINE_MS = 90_000
  * so a burst of short tests can trip it. A 429 is waited out here instead
  * of being mistaken for a slow server.
  */
-export async function submitLogin(page: Page, username: string, password: string): Promise<void> {
+export async function submitLogin(
+  page: Page,
+  username: string,
+  password: string,
+  rememberMe = false,
+): Promise<void> {
   const deadline = Date.now() + LOGIN_RATE_LIMIT_DEADLINE_MS
   for (;;) {
     await page.goto('/login')
     await page.locator('input[type="text"], input[name="username"]').fill(username)
     await page.locator('input[type="password"]').fill(password)
+    await page.locator('#remember-me').setChecked(rememberMe)
     const [response] = await Promise.all([
       page.waitForResponse((resp) => resp.url().includes('/api/auth/login'), {
         timeout: 60_000,
@@ -93,8 +99,13 @@ export async function submitLogin(page: Page, username: string, password: string
 }
 
 /** Logs in through the UI and waits until the app has left the login page. */
-export async function loginAs(page: Page, username: string, password: string): Promise<void> {
-  await submitLogin(page, username, password)
+export async function loginAs(
+  page: Page,
+  username: string,
+  password: string,
+  rememberMe = false,
+): Promise<void> {
+  await submitLogin(page, username, password, rememberMe)
   // 'commit' resolves as soon as the response headers arrive, without
   // waiting for the full dashboard to load. This avoids a race where a
   // slow CI runner can't load all dashboard API responses within the

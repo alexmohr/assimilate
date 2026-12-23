@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE sessions SET created_at = NOW() - make_interval(hours => $2) WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8a5d6075b46e1c1bcd784eac4f5221517f4a5cd3099f9ef65a9a8e6753bc1c7e"
+}

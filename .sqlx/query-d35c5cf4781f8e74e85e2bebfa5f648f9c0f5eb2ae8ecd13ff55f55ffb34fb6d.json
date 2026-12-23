@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE sessions SET expires_at = LEAST($1, created_at + make_interval(hours => $3)) WHERE id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d35c5cf4781f8e74e85e2bebfa5f648f9c0f5eb2ae8ecd13ff55f55ffb34fb6d"
+}

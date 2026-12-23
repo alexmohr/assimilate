@@ -135,8 +135,8 @@ The **Sessions** section lists every active session for your account. Use it to 
 |--------|-------------|
 | Created | When the session was established |
 | Last active | The most recent time the session made an API request |
-| Expires | When the session expires (remember-me sessions last 7 days) |
-| Type | `Remember Me` (7-day) or `Session` (24-hour) |
+| Expires | When the session expires (remember-me sessions last 7 days and are renewed while in use, up to 30 days after login) |
+| Type | `Remember Me` (7-day, renewable) or `Session` (24-hour) |
 | Status | `Current` for the session used by this browser, otherwise `Active` |
 
 Click the revoke button in the **Actions** column of any non-current session and confirm to revoke it immediately. Your current session cannot be revoked from here — sign out normally instead.

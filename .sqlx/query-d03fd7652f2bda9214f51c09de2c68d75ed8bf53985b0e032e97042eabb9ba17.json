@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE sessions SET expires_at = LEAST(NOW() + make_interval(hours => $4), created_at + make_interval(hours => $5)), credential_hash = $3, previous_credential_hash = $2, previous_credential_expires_at = NOW() + make_interval(mins => $6), last_seen_at = NOW() WHERE id = $1 AND COALESCE(credential_hash, id) = $2 AND remember_me AND expires_at > NOW() RETURNING expires_at, FLOOR(EXTRACT(EPOCH FROM expires_at - NOW()))::BIGINT AS \"remaining_secs!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "expires_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "expires_at"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "remaining_secs!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Int4",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "d03fd7652f2bda9214f51c09de2c68d75ed8bf53985b0e032e97042eabb9ba17"
+}

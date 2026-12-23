@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+name: Merge Conflict Labels
+# Re-checks every open PR for conflicts when `main` moves: that changes other
+# PRs' mergeability without an event on them. A push to the PR itself is
+# handled by pr-status-labels.yml. See
+# .github/scripts/refresh-merge-conflict-labels.js.
+on:
+  push:
+    branches: ["main"]
+  # An auto-merge is done with GITHUB_TOKEN, and GitHub starts no `push` run
+  # for it. sync-pr-labels.js sends this instead.
+  repository_dispatch:
+    types: [main-updated]
+  # Covers what neither trigger sees: a `[skip ci]` commit, a PR stacked on a
+  # branch other than `main`, or an answer GitHub took too long to give.
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  # write: createDispatchEvent, which re-runs the full label sync.
+  contents: write
+  pull-requests: write
+
+# A waiting run reads the state when it starts, so only the newest is kept.
+concurrency:
+  group: merge-conflict-labels
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    name: Refresh merge conflict labels
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout scripts from default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: |
+            .github/scripts
+      - name: Refresh labels
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            await require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/refresh-merge-conflict-labels.js`)({
+              github,
+              context,
+              core,
+            });

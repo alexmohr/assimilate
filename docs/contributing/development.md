@@ -309,6 +309,9 @@ and the label sync) never report on a queue commit, so none of them may be a
 required status check. A required check that never reports holds the queue
 until it times out.
 
+Once the queue has moved `main`, `merge-conflict-labels.yml` re-checks the open
+pull requests and corrects their `merge conflict` label.
+
 The auto-merge in `.github/scripts/sync-pr-labels.js` merges through the REST
 merge endpoint, which GitHub refuses once the merge queue is required. That
 refusal is logged and ignored, so a `ready to merge` pull request then needs a

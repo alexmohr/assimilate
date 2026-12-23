@@ -30,6 +30,8 @@ on:
   # Nothing re-ran the sync for that commit afterwards, so the gate stayed
   # stuck there indefinitely. See "Resolve PR number" below for why this is a
   # repository_dispatch rather than a workflow_run on that workflow.
+  # refresh-merge-conflict-labels.js sends it too, for a PR that started or
+  # stopped conflicting because `main` moved.
   repository_dispatch:
     types: [precheck-complete]
 

@@ -35,6 +35,7 @@ mod parse;
 mod relay_retry;
 mod special_files;
 mod target;
+mod user_excludes;
 pub(crate) mod watchdog;
 
 pub use shared::prune::Retention;
@@ -43,6 +44,7 @@ pub(crate) use self::parse::warning_status_log;
 use self::{
     parse::MAX_FAILURE_CHARS,
     relay_retry::{BorgStep, Next},
+    user_excludes::UserExcludes,
 };
 pub use self::{
     relay_retry::RelayRetry,
@@ -393,7 +395,10 @@ impl BackupEngine {
         self.set_aside_if_incomplete(target, &mut create_result)
             .await;
         create_result.note_warnings(snapshot_warnings);
-        create_result.note_warnings(scan.warnings());
+        create_result.note_warnings(scan.warnings(&UserExcludes::new(
+            &target.exclude_patterns,
+            &target.include_patterns,
+        )));
 
         let canary_result = match canary {
             Some(canary) => {

@@ -296,6 +296,13 @@ describe('RepoOverviewCard', () => {
       )
     })
 
+    it('shows a sync schedule it has no words for as written', async () => {
+      const wrapper = mount({ repo: repo({ sync_schedule: '0 0,12 * * *' }) })
+      await flushPromises()
+      const label = wrapper.findAll('dt').find((dt) => dt.text() === 'Disk sync')
+      expect(label?.element.nextElementSibling?.textContent?.trim()).toBe('0 0,12 * * *')
+    })
+
     it('clears the schedule again when disk sync is turned back off', async () => {
       const wrapper = mount({ repo: repo({ sync_schedule: '0 0,12 * * *' }) })
       await flushPromises()

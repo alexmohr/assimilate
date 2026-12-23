@@ -37,6 +37,11 @@ describe('ScheduleCard', () => {
     expect(wrapper.text()).toContain('2026-01-31T02:00:00Z')
   })
 
+  it('shows a cadence it has no words for as written', () => {
+    const wrapper = mount({ schedule: { ...SCHEDULE, cron_expression: '0,30 2 * 6 *' } })
+    expect(wrapper.text()).toContain('0,30 2 * 6 *')
+  })
+
   it('flags a schedule with a run waiting on a host to come back', () => {
     const wrapper = mount({ schedule: { ...SCHEDULE, catch_up_pending_count: 1 } })
     expect(wrapper.text()).toContain('Catch-up pending')

@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import type * as CronModule from '../utils/cron'
 
 vi.mock('../api/client', () => ({
   apiClient: {
@@ -50,9 +51,15 @@ vi.mock('../components/ArchiveFileBrowser.vue', () => ({
   },
 }))
 
-vi.mock('../utils/cron', () => ({
-  cronToHuman: (expr: string): string => `human(${expr})`,
-}))
+// Marks what is described, and like the real one has no words for some
+// expressions.
+vi.mock('../utils/cron', async (importOriginal) => {
+  const actual = await importOriginal<typeof CronModule>()
+  return {
+    ...actual,
+    cronToHuman: (expr: string): string => (actual.cronToHuman(expr) ? `human(${expr})` : ''),
+  }
+})
 
 vi.mock('../composables/useTimezone', () => ({
   getConfiguredTimezone: (): string | undefined => undefined,
@@ -387,6 +394,15 @@ describe('ScheduleDetailView - edit mode', () => {
     const wrapper = await createEditWrapper()
 
     expect(wrapper.text()).toContain('human(0 2 * * *)')
+  })
+
+  it('shows a cron expression it has no words for as written', async () => {
+    setupEditMode({ ...mockSchedule, cron_expression: '0 2 * 6 *' })
+    const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('0 2 * 6 *')
+    expect(wrapper.text()).not.toContain('human(')
   })
 
   it('shows an em dash for a null next_run_at', async () => {

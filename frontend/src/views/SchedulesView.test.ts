@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { mockApiClientRw, mockToast } from '../test-utils/sharedMocks'
+import type * as CronModule from '../utils/cron'
 
 vi.mock('../api/client', () => mockApiClientRw())
 
@@ -20,9 +21,15 @@ vi.mock('../composables/useMobile', () => ({
   useMobile: (): { isMobile: boolean } => ({ isMobile: false }),
 }))
 
-vi.mock('../utils/cron', () => ({
-  cronToHuman: (expr: string): string => `human(${expr})`,
-}))
+// Marks what is described, and like the real one has no words for some
+// expressions.
+vi.mock('../utils/cron', async (importOriginal) => {
+  const actual = await importOriginal<typeof CronModule>()
+  return {
+    ...actual,
+    cronToHuman: (expr: string): string => (actual.cronToHuman(expr) ? `human(${expr})` : ''),
+  }
+})
 
 vi.mock('../utils/logger', () => ({
   logger: { error: vi.fn() },
@@ -438,6 +445,16 @@ describe('SchedulesView', () => {
     expect(rowFor(wrapper, 'server-daily')!.find('.list-row-sub').text()).toContain(
       'human(0 2 * * *)',
     )
+  })
+
+  it('shows a cron expression it has no words for as written', async () => {
+    mockScheduleListing(mockSchedules.map((s) => ({ ...s, cron_expression: '0 2 * 6 *' })))
+    const wrapper = renderWithPlugins(SchedulesView)
+    await flushPromises()
+
+    const cadence = rowFor(wrapper, 'server-daily')!.find('.list-row-sub').text()
+    expect(cadence).toContain('0 2 * 6 *')
+    expect(cadence).not.toContain('human(')
   })
 
   it('shows one status dot per row and at most one health label, never a pill', async () => {

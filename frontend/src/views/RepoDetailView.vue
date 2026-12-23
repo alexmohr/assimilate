@@ -147,7 +147,7 @@ const isAdmin = computed(() => authStore.isAdmin)
 /** The disk-sync cadence in words, for the Overview tile. */
 const syncSummary = computed(() =>
   repo.value?.sync_schedule
-    ? (cronToHuman(repo.value.sync_schedule) ?? repo.value.sync_schedule)
+    ? cronToHuman(repo.value.sync_schedule) || repo.value.sync_schedule
     : 'Disabled',
 )
 

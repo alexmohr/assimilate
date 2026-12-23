@@ -6,6 +6,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import CronBuilder from './CronBuilder.vue'
 import { previewCron } from '../api/schedules'
 import { logger } from '../utils/logger'
+import type * as CronModule from '../utils/cron'
 import type { CronPreviewResponse } from '../types/generated'
 
 // Stands in for the server's validator: anything that is not five fields is
@@ -27,14 +28,13 @@ vi.mock('../composables/useTimezone', () => ({
   getConfiguredTimezone: () => 'UTC',
 }))
 
-vi.mock('../utils/cron', () => ({
+vi.mock('../utils/cron', async (importOriginal) => ({
+  ...(await importOriginal<typeof CronModule>()),
   cronToHuman: (expr: string): string => {
     if (expr === '0 2 * * *') return 'Daily at 02:00'
     if (expr === '0 */6 * * *') return 'Every 6 hours'
     return ''
   },
-  CRON_ANY: '*',
-  CRON_TOP_OF_HOUR: '0',
 }))
 
 function mountCronBuilder(modelValue: string): ReturnType<typeof mount> {
@@ -123,6 +123,93 @@ describe('CronBuilder', () => {
     await wrapper.find('button.helper-toggle').trigger('click')
     const select = wrapper.find('select.helper-select')
     expect((select.element as HTMLSelectElement).value).toBe('hourly')
+  })
+
+  describe('helper', () => {
+    async function openHelper(modelValue: string): Promise<ReturnType<typeof mount>> {
+      const wrapper = mountCronBuilder(modelValue)
+      await wrapper.find('button.helper-toggle').trigger('click')
+      return wrapper
+    }
+
+    const applyButton = 'button.helper-apply-btn'
+
+    it.each([
+      '0 2 * * 1-5',
+      '0,30 2 * * *',
+      '0 2 1,15 * *',
+      '0 2 1-7 * *',
+      '*/15 2 * * *',
+      '0 2 * * MON',
+      '0 2 * * 1,MON',
+      '0 2 * 6 *',
+      '0 2 1 * 1',
+      '30 */6 * * *',
+      '0 2 * * 8',
+      '60 2 * * *',
+      '0 2 * *',
+    ])('leaves %s alone and says so', async (expr) => {
+      const wrapper = await openHelper(expr)
+      expect(wrapper.find('[role="status"]').text()).toContain("can't show this expression")
+      expect(wrapper.find('.helper-panel').exists()).toBe(false)
+      expect(wrapper.find(applyButton).exists()).toBe(false)
+      expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    })
+
+    it.each([
+      ['0 */6 * * *', '0 */6 * * *'],
+      ['0 * * * *', '0 */1 * * *'],
+      ['17 2 * * *', '17 2 * * *'],
+      ['  05   02 * *  * ', '5 2 * * *'],
+      ['0 2 * * 1,3,5', '0 2 * * 1,3,5'],
+      ['0 2 * * 7', '0 2 * * 0'],
+      ['0 2 31 * *', '0 2 31 * *'],
+    ])('opens on %s without changing it, and applies %s', async (expr, applied) => {
+      const wrapper = await openHelper(expr)
+      expect(wrapper.find('[role="status"]').exists()).toBe(false)
+      expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+      await wrapper.find(applyButton).trigger('click')
+      expect(wrapper.emitted('update:modelValue')).toEqual([[applied]])
+    })
+
+    it('shows a minute that is not a multiple of five', async () => {
+      const wrapper = await openHelper('17 2 * * *')
+      const minute = wrapper.findAll('select.time-select')[1]?.element as HTMLSelectElement
+      expect(minute.value).toBe('17')
+      const minutes = [...minute.options].map((option) => Number(option.value))
+      expect(minutes).toEqual([0, 5, 10, 15, 17, 20, 25, 30, 35, 40, 45, 50, 55])
+    })
+
+    it('selects Sunday for day 7 and can deselect it', async () => {
+      const wrapper = await openHelper('0 2 * * 1,7')
+      const selected = (): string[] => wrapper.findAll('.day-btn.selected').map((b) => b.text())
+      expect(selected()).toEqual(['Mon', 'Sun'])
+      await wrapper.findAll('.day-btn')[6]?.trigger('click')
+      expect(selected()).toEqual(['Mon'])
+    })
+
+    it('follows the expression while it is open', async () => {
+      const wrapper = await openHelper('0 2 * * *')
+      await wrapper.setProps({ modelValue: '30 4 15 * *' })
+      expect(wrapper.find('.helper-preview').text()).toBe('30 4 15 * *')
+      await wrapper.setProps({ modelValue: '30 4 1,15 * *' })
+      expect(wrapper.find('.helper-panel').exists()).toBe(false)
+      await wrapper.setProps({ modelValue: '' })
+      expect(wrapper.find(applyButton).exists()).toBe(true)
+    })
+
+    it.each([
+      ['0 */6 * * *', ['', '0', '24', '1.5']],
+      ['0 2 1 * *', ['', '0', '32', '1.5']],
+    ])('does not apply an empty or out-of-range number to %s', async (expr, values) => {
+      const wrapper = await openHelper(expr)
+      for (const value of values) {
+        await wrapper.find('input.helper-input').setValue(value)
+        expect(wrapper.find(applyButton).attributes('disabled')).toBeDefined()
+      }
+      await wrapper.find('input.helper-input').setValue('12')
+      expect(wrapper.find(applyButton).attributes('disabled')).toBeUndefined()
+    })
   })
 
   describe('server-side preview', () => {

@@ -188,7 +188,7 @@ function keep(archiveName: string): Promise<void> {
           When the server prunes, compacts and applies deletions you queued. Server time.
         </template>
         <CronBuilder v-model="cron" />
-        <p class="field-hint">{{ cronToHuman(cron) }}</p>
+        <p class="field-hint">{{ cronToHuman(cron) || cron }}</p>
       </PaneRow>
       <PaneRow
         title="Check before pruning"

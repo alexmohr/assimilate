@@ -79,6 +79,12 @@ describe('RepoMaintenancePanel', () => {
     expect(wrapper.find('.callout--warning').exists()).toBe(false)
   })
 
+  it('shows a schedule it has no words for as the expression', async () => {
+    const wrapper = mount()
+    await wrapper.find('.cron-stub').setValue('0 2 * 6 *')
+    expect(wrapper.find('.field-hint').text()).toBe('0 2 * 6 *')
+  })
+
   it('starts a run in the background', async () => {
     const wrapper = mount()
     await findButton(wrapper, /Run maintenance now/).trigger('click')

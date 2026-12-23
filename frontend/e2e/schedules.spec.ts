@@ -610,6 +610,27 @@ test.describe('Schedules management', () => {
     await expect(page.locator('.next-runs')).toHaveCount(0)
   })
 
+  // The helper used to read `1-5` as Monday, so Apply dropped four runs a week.
+  test('the cron helper only edits an expression it can show in full', async ({ page }) => {
+    await loginAsAdmin(page)
+    await page.goto('/schedules/1')
+    await page.getByRole('tab', { name: 'Settings' }).click()
+    const cron = page.locator('.cron-input')
+    await expect(cron).toHaveValue('0 2 * * *')
+
+    await cron.fill('0 2 * * 1-5')
+    await page.getByRole('button', { name: 'Helper', exact: true }).click()
+    await expect(page.getByText("The helper can't show this expression")).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Apply', exact: true })).toHaveCount(0)
+    await expect(cron).toHaveValue('0 2 * * 1-5')
+
+    await cron.fill('17 2 * * 1,7')
+    await expect(page.locator('.day-btn.selected')).toHaveText(['Mon', 'Sun'])
+    await page.getByRole('button', { name: 'Tue', exact: true }).click()
+    await page.getByRole('button', { name: 'Apply', exact: true }).click()
+    await expect(cron).toHaveValue('17 2 * * 1,0,2')
+  })
+
   // This schedule's Backups tab is an archive browser, and a failed run
   // wrote no archive - so the run detail under Recent runs shows its output
   // in place, and hands the run to the Activity log, opened on it.

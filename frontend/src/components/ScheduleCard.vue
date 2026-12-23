@@ -74,7 +74,7 @@ defineEmits<{ select: [] }>()
       </span>
     </div>
     <div class="cc-facts">
-      <b>{{ cronToHuman(schedule.cron_expression) ?? schedule.cron_expression }}</b>
+      <b>{{ cronToHuman(schedule.cron_expression) || schedule.cron_expression }}</b>
       <span class="cc-sep">&middot;</span>
       next {{ formatRun(schedule.next_run_at) }}
       <span class="cc-sep">&middot;</span>

@@ -162,7 +162,7 @@ function blockers(step: StepId): string[] {
 }
 
 const cronSummary = computed(
-  () => cronToHuman(form.value.cron_expression) ?? form.value.cron_expression,
+  () => cronToHuman(form.value.cron_expression) || form.value.cron_expression,
 )
 
 const requiredTargetCount = computed(() => repoTargets.value.filter((t) => t.required).length)

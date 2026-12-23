@@ -1027,6 +1027,14 @@ jobs:
             fi
             sleep 2
           done
+      # A kill leaves the container's files behind, such as the socket of its
+      # ssh-agent. The check below then has to find the server up again.
+      - name: Kill the server and start the same container again
+        run: |
+          curl --retry 30 --retry-delay 2 --retry-all-errors -sf http://localhost:8080/ > /dev/null
+          docker compose exec -T server test -S /tmp/ssh-agent.sock
+          docker compose kill server
+          docker compose start server
       - name: Check server is running
         run: |
           sleep 5

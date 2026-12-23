@@ -26,7 +26,18 @@ echo ""
 # (id_ed25519_admin, for logging in to agent hosts) and maintenance key
 # (id_ed25519_maintenance) must never be added here: the server generates and
 # reads them itself.
-eval "$(gosu assimilate ssh-agent -a /tmp/ssh-agent.sock)" > /dev/null
+#
+# A killed container leaves the agent's socket behind, and ssh-agent refuses to
+# bind to a path that exists. No agent can be running yet, so the socket is
+# stale. Remove it as root: /tmp is sticky, and root may delete there whoever
+# owns the file.
+rm -f /tmp/ssh-agent.sock
+# Not eval "$(...)" in one go: that hides a failure of ssh-agent from set -e.
+if ! agent_env="$(gosu assimilate ssh-agent -a /tmp/ssh-agent.sock)"; then
+    echo "==> ERROR: could not start ssh-agent on /tmp/ssh-agent.sock" >&2
+    exit 1
+fi
+eval "$agent_env" > /dev/null
 gosu assimilate ssh-add "$SSH_KEY"
 
 export SSH_AUTH_SOCK=/tmp/ssh-agent.sock

@@ -390,6 +390,8 @@ mod tests {
         let added = dir.path().join("added");
         let stubs = [
             ("chown", "exit 0".to_owned()),
+            // Keeps the script away from a real /tmp/ssh-agent.sock on this host.
+            ("rm", "exit 0".to_owned()),
             (
                 "gosu",
                 "shift; case \"$1\" in /app/server) exit 0;; esac; exec \"$@\"".to_owned(),

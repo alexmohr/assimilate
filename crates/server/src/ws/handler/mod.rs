@@ -6614,6 +6614,66 @@ exit 0
         );
     }
 
+    /// A run queued with Run now whose schedule was deleted while the agent
+    /// was away is failed, not handed over: without its schedule the agent
+    /// would run it with another schedule's sources and retention. Whoever
+    /// waits on the repository hears of it, unless another backup is running
+    /// there.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_queued_run_of_a_deleted_schedule_is_failed_on_reconnect(pool: PgPool) {
+        let (agent, repo, schedule) = create_agent_repo_schedule(&pool).await;
+        let now = Timestamp::now();
+        let state = build_test_state(pool.clone());
+        let mut ui = state.ui_broadcast.subscribe();
+        for (run_id, other_running) in [("run-deleted", false), ("run-beside", true)] {
+            crate::db::insert_backup_pending(
+                &pool,
+                agent.id,
+                repo.id,
+                Some(schedule.id),
+                run_id,
+                now.checked_add(shared::time::hours(i64::from(other_running)))
+                    .unwrap(),
+            )
+            .await
+            .expect("queue run");
+            // What deleting the schedule leaves in its reports.
+            sqlx::query!(
+                "UPDATE backup_reports SET schedule_id = NULL WHERE run_id = $1",
+                run_id
+            )
+            .execute(&pool)
+            .await
+            .expect("detach run");
+            if other_running {
+                insert_running_backup(&pool, agent.id, repo.id).await;
+            }
+
+            let (mut sink, sent) = recording_sink();
+            send_reconnect_catchup(&state, &mut sink, &agent.hostname, agent.id, None).await;
+
+            let messages = sent_messages(&sent);
+            assert!(messages.is_empty(), "{messages:?}");
+            let row = sqlx::query!(
+                "SELECT status, error_message FROM backup_reports WHERE run_id = $1",
+                run_id
+            )
+            .fetch_one(&pool)
+            .await
+            .expect("load run");
+            assert_eq!(row.status, "failed");
+            assert_eq!(
+                row.error_message.as_deref(),
+                Some("not run: its schedule was deleted before the agent could start it")
+            );
+            let stopped = drain_ui(&mut ui)
+                .iter()
+                .any(|e| matches!(e, ServerToUi::BackupStopped { .. }));
+            assert_eq!(stopped, !other_running, "{run_id}");
+        }
+    }
+
     /// Catching up an agent that cannot be written to, or whose config cannot
     /// be assembled, logs each message it could not hand over.
     #[ignore = "requires DATABASE_URL"]
@@ -6659,6 +6719,10 @@ exit 0
         .await;
         assert!(
             logs.contains("failed to assemble config on connect"),
+            "{logs}"
+        );
+        assert!(
+            logs.contains("failed to close queued runs of deleted schedules on reconnect"),
             "{logs}"
         );
         assert!(sent_messages(&sent).is_empty());

@@ -157,10 +157,11 @@ pub fn backup_target_from_repo(
         compression: repo.compression.clone(),
         backup_sources,
         rate_limit_kbps: schedule.and_then(|s| s.rate_limit_kbps),
-        keep_hourly: schedule.map_or(24, |s| s.keep_hourly),
-        keep_daily: schedule.map_or(7, |s| s.keep_daily),
-        keep_weekly: schedule.map_or(4, |s| s.keep_weekly),
-        keep_monthly: schedule.map_or(6, |s| s.keep_monthly),
+        // Without a schedule nobody chose a retention: all zero skips the prune.
+        keep_hourly: schedule.map_or(0, |s| s.keep_hourly),
+        keep_daily: schedule.map_or(0, |s| s.keep_daily),
+        keep_weekly: schedule.map_or(0, |s| s.keep_weekly),
+        keep_monthly: schedule.map_or(0, |s| s.keep_monthly),
         keep_yearly: schedule.map_or(0, |s| s.keep_yearly),
         legacy_retention: repo
             .schedules

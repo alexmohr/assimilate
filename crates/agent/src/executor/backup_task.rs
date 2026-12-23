@@ -4,7 +4,7 @@
 use shared::{
     protocol::AgentToServer,
     time::Timestamp,
-    types::{BackupStatus, BackupWarningKind, RepoId, canary_failure_warning},
+    types::{BackupStatus, BackupWarningKind, RepoConfig, RepoId, canary_failure_warning},
 };
 use tokio::sync::mpsc;
 use tracing::{error, warn};
@@ -220,6 +220,46 @@ pub(super) async fn report_backup_failure(
         },
     )
     .await;
+}
+
+/// Why nothing runs for a schedule the agent's config does not hold.
+pub(super) fn unknown_schedule_reason(schedule_id: i64, repo_name: &str) -> String {
+    format!(
+        "schedule {schedule_id} is not in this agent's configuration for repository \
+         '{repo_name}', so nothing was run. It may have been changed or deleted in the meantime."
+    )
+}
+
+/// Fails a run of a schedule the agent's config does not hold. Another
+/// schedule's settings must never stand in for it: the run would back up the
+/// wrong files and prune with the wrong retention.
+///
+/// The run never started, so no `BackupStarted` goes out: the server takes one
+/// as the end of whatever else the agent runs on the repository.
+pub(super) async fn report_unknown_schedule(
+    repo: &RepoConfig,
+    schedule_id: i64,
+    run_id: Option<String>,
+    outbound_tx: &mpsc::Sender<AgentToServer>,
+) {
+    let repo_id = repo.repo_id;
+    let reason = unknown_schedule_reason(schedule_id, &repo.name);
+    error!(
+        ?repo_id,
+        schedule_id, "schedule not found in config, failing the backup"
+    );
+    if run_id.is_none() {
+        // A server that names no run has no report a completion could settle.
+        send_outbound(
+            outbound_tx,
+            AgentToServer::BackupRejected { repo_id, reason },
+        )
+        .await;
+        return;
+    }
+    let started_at = Timestamp::now();
+    let report = make_failed_report(repo_id, Some(schedule_id), started_at, reason, run_id, None);
+    report_backup_failure(report, outbound_tx).await;
 }
 
 pub(super) async fn send_canary_result(

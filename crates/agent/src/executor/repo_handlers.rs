@@ -13,6 +13,7 @@ use super::{
     DryRunTaskParams, Executor, InitRepoParams, RepoOperationKey, RestoreFilesParams,
     RestoreTaskParams,
     archives::{run_delete_archives_task, run_restore_task},
+    backup_task::unknown_schedule_reason,
     dry_run::run_dry_run_task,
     maintenance::{PinnedHostKey, run_init_repo_task},
     queue::ConfigLookupError,
@@ -143,18 +144,12 @@ impl Executor {
             return;
         };
 
-        let schedule = repo
-            .schedules
-            .iter()
-            .find(|s| s.id == schedule_id)
-            .or_else(|| repo.schedules.first());
-
-        let Some(schedule) = schedule else {
-            warn!(repo_id = ?repo_id, "no schedule found for dry-run");
+        let Some(schedule) = repo.schedules.iter().find(|s| s.id == schedule_id) else {
+            warn!(repo_id = ?repo_id, schedule_id, "schedule not found in config for dry-run");
             send_operation_failed(
                 outbound_tx,
                 request_id,
-                "no schedule configured for this repo".to_owned(),
+                unknown_schedule_reason(schedule_id, &repo.name),
             )
             .await;
             return;

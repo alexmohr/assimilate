@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     close::{send_close, send_retry_later},
+    completion::{BackupSettlement, owns_repo_progress},
     completion_budget::CompletionBudget,
     first_message::{FirstReadError, HelloFields, receive_hello},
     handle_session_message,
@@ -700,6 +701,8 @@ pub(super) async fn send_reconnect_catchup<Si>(
         }
     }
 
+    close_runs_of_deleted_schedules(state, hostname, agent_id).await;
+
     // Execute any pending backup runs a person asked for ("Run now") while
     // this agent was offline. The backup_report is already in the DB as 'pending'
     // and will be updated to 'started' when the agent reports BackupStarted.
@@ -709,7 +712,7 @@ pub(super) async fn send_reconnect_catchup<Si>(
     if let Ok(rows) = sqlx::query_as!(
         PendingBackupRow,
         "SELECT repo_id, schedule_id, run_id FROM backup_reports WHERE agent_id = $1 AND status = \
-         'pending' AND NOT automatic ORDER BY started_at ASC",
+         'pending' AND NOT automatic AND schedule_id IS NOT NULL ORDER BY started_at ASC",
         agent_id,
     )
     .fetch_all(&state.pool)
@@ -747,6 +750,35 @@ pub(super) async fn send_reconnect_catchup<Si>(
     // After the config push above: the agent needs the repo's config to run
     // a restore handed to it.
     spawn_restore_catchup(state, agent_id, hostname, instance_id);
+}
+
+/// Fails the runs a person queued whose schedule was deleted while the agent
+/// was away. Sent without a schedule, the agent would run them with the
+/// settings of whichever schedule its config lists first.
+async fn close_runs_of_deleted_schedules(state: &AppState, hostname: &str, agent_id: i64) {
+    let repo_ids = match db::fail_queued_backups_without_schedule(&state.pool, agent_id).await {
+        Ok(repo_ids) => repo_ids,
+        Err(e) => {
+            tracing::error!(
+                hostname = %hostname,
+                error = %e,
+                "failed to close queued runs of deleted schedules on reconnect"
+            );
+            return;
+        }
+    };
+    for repo_id in repo_ids {
+        tracing::warn!(
+            hostname = %hostname,
+            repo_id,
+            "not sending a queued backup on reconnect: its schedule was deleted"
+        );
+        // Not while another backup runs there: that one's progress and
+        // whoever waits on it would be told it had ended.
+        if owns_repo_progress(state, repo_id, BackupSettlement::Corrected).await {
+            stopped_backup::announce_stopped(state, agent_id, repo_id, None).await;
+        }
+    }
 }
 
 /// Catches a newly connected agent up on its restores, in the background:

@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE backup_reports SET status = 'failed', abandoned = true, finished_at = NOW(), error_message = $1 WHERE agent_id = $2 AND status = 'pending' AND NOT automatic AND schedule_id IS NULL RETURNING repo_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "repo_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "backup_reports",
+            "name": "repo_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "92f3bbd9fe40f44208b8ca6b254c2fce71b3da0938bd0e5629ee1ab8ce809cb7"
+}

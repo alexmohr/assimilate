@@ -608,6 +608,30 @@ pub async fn acknowledge_cancellation(
     Ok(())
 }
 
+/// Fails `agent_id`'s runs a person queued whose schedule has since been
+/// deleted, which leaves nothing to say what they should back up. Marked
+/// `abandoned`, so the agent's word still settles one that is dispatched at
+/// this very moment. Returns the repository of each run it failed.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn fail_queued_backups_without_schedule(
+    pool: &PgPool,
+    agent_id: i64,
+) -> Result<Vec<i64>, ApiError> {
+    sqlx::query_scalar!(
+        "UPDATE backup_reports SET status = 'failed', abandoned = true, finished_at = NOW(), \
+         error_message = $1 WHERE agent_id = $2 AND status = 'pending' AND NOT automatic AND \
+         schedule_id IS NULL RETURNING repo_id",
+        "not run: its schedule was deleted before the agent could start it",
+        agent_id,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::Database)
+}
+
 /// Marks every in-flight backup of `agent_id` on `repo_id` as failed except
 /// the one just started: the run `current_run_id` names, or for a start
 /// without a run id, the `started` row [`insert_backup_started`] recorded at

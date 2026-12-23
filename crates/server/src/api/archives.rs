@@ -1370,13 +1370,12 @@ fn list_patterns(path: Option<&str>) -> Vec<String> {
         None => vec!["+sh:**".to_string()],
         Some(p) => {
             let p = p.trim_end_matches('/');
-            vec![
-                format!("+sh:{p}"),
-                format!("+sh:{p}/**"),
-                format!("+sh:./{p}"),
-                format!("+sh:./{p}/**"),
-                "-sh:**".to_string(),
-            ]
+            super::borg_patterns::only_matching(&[
+                p.to_owned(),
+                format!("{p}/**"),
+                format!("./{p}"),
+                format!("./{p}/**"),
+            ])
         }
     }
 }
@@ -1575,60 +1574,132 @@ pub(crate) async fn borg_list_raw_entries(
     patterns: &[String],
     task_registry: &shared::task_registry::TaskRegistry,
 ) -> Result<Vec<ContentEntry>, ApiError> {
-    const LINE_READ_TIMEOUT: Duration = Duration::from_secs(30);
-
-    let repo_archive = format!("{borg_repo}::{archive_name}");
-
-    let mut args: Vec<&str> = vec!["list", "--json-lines", "--lock-wait", LOCK_WAIT_SECS];
-    for p in patterns {
-        args.extend_from_slice(&["--pattern", p.as_str()]);
-    }
-    args.push(repo_archive.as_str());
-
-    let mut child = Borg::new()
-        .with_registry(task_registry.clone())
-        .spawn(&args, env)
-        .map_err(|e| ApiError::Internal(format!("failed to spawn borg: {e}")))?;
-
-    let Some(stdout) = child.take_stdout() else {
-        return Err(ApiError::Internal("no stdout from borg".to_string()));
+    let listing = BorgListing {
+        env,
+        borg_repo,
+        archive_name,
+        patterns,
+        task_registry,
     };
+    let listed = listing
+        .read_up_to(usize::MAX, |line| {
+            serde_json::from_str::<serde_json::Value>(line)
+                .inspect_err(|e| tracing::trace!(error = %e, "skipping unparseable borg line"))
+                .ok()
+                .map(|v| content_entry_from_borg_json(&v))
+        })
+        .await?;
+    Ok(listed.entries)
+}
 
-    let mut lines = BufReader::new(stdout).lines();
-    let mut raw_entries: Vec<ContentEntry> = Vec::new();
+/// One archive's `borg list --json-lines`, limited by the borg `patterns`.
+#[derive(Clone, Copy)]
+pub(crate) struct BorgListing<'a> {
+    /// The repository's borg environment.
+    pub(crate) env: &'a HashMap<String, String>,
+    /// The repository borg lists from.
+    pub(crate) borg_repo: &'a str,
+    /// The archive to list.
+    pub(crate) archive_name: &'a str,
+    /// The `--pattern` values, e.g. from [`super::borg_patterns::only_matching`].
+    pub(crate) patterns: &'a [String],
+    /// Where the running borg is registered.
+    pub(crate) task_registry: &'a shared::task_registry::TaskRegistry,
+}
 
-    loop {
-        let line = tokio::time::timeout(LINE_READ_TIMEOUT, lines.next_line())
-            .await
-            .map_err(|_| ApiError::Internal("timed out reading borg output".to_string()))?
-            .map_err(|e| ApiError::Internal(format!("reading borg output: {e}")))?;
+/// The entries a [`BorgListing`] read, at most as many as it was asked for.
+pub(crate) struct CappedListing<T> {
+    /// The entries, in the order borg listed them.
+    pub(crate) entries: Vec<T>,
+    /// borg had more to list than the cap let in, and was stopped there.
+    pub(crate) truncated: bool,
+}
 
-        let Some(line) = line else { break };
+impl BorgListing<'_> {
+    /// Runs the listing and reads each non-empty line with `parse`, which
+    /// skips a line by answering `None`. Once `max_entries` entries are read
+    /// and borg lists another, borg is stopped and the listing is
+    /// [`CappedListing::truncated`], so a broad pattern never holds the whole
+    /// archive in memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ApiError`] if borg cannot be started, its output cannot
+    /// be read in time, or it fails.
+    pub(crate) async fn read_up_to<T>(
+        &self,
+        max_entries: usize,
+        parse: impl Fn(&str) -> Option<T>,
+    ) -> Result<CappedListing<T>, ApiError> {
+        const LINE_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
-        if line.is_empty() {
-            continue;
+        let repo_archive = format!("{}::{}", self.borg_repo, self.archive_name);
+
+        // One argument each: on its own, a value such as `-sh:**` reads as
+        // another option, and borg refuses the command.
+        let patterns: Vec<String> = self
+            .patterns
+            .iter()
+            .map(|pattern| format!("--pattern={pattern}"))
+            .collect();
+
+        let mut args: Vec<&str> = vec!["list", "--json-lines", "--lock-wait", LOCK_WAIT_SECS];
+        args.extend(patterns.iter().map(String::as_str));
+        args.extend_from_slice(&["--", repo_archive.as_str()]);
+
+        let mut child = Borg::new()
+            .with_registry(self.task_registry.clone())
+            .spawn(&args, self.env)
+            .map_err(|e| ApiError::Internal(format!("failed to spawn borg: {e}")))?;
+
+        let no_stdout = || ApiError::Internal("no stdout from borg".to_string());
+        let stdout = child.take_stdout().ok_or_else(no_stdout)?;
+
+        let mut lines = BufReader::new(stdout).lines();
+        let mut entries: Vec<T> = Vec::new();
+
+        loop {
+            let line = tokio::time::timeout(LINE_READ_TIMEOUT, lines.next_line())
+                .await
+                .map_err(|_| ApiError::Internal("timed out reading borg output".to_string()))?
+                .map_err(|e| ApiError::Internal(format!("reading borg output: {e}")))?;
+
+            let Some(line) = line else { break };
+
+            if line.is_empty() {
+                continue;
+            }
+            let Some(entry) = parse(&line) else {
+                continue;
+            };
+            if entries.len() >= max_entries {
+                // Dropping the child stops borg; what it has not listed yet
+                // is never read.
+                return Ok(CappedListing {
+                    entries,
+                    truncated: true,
+                });
+            }
+            entries.push(entry);
         }
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line).inspect_err(|e| {
-            tracing::trace!(error = %e, "skipping unparseable borg output line");
-        }) else {
-            continue;
-        };
-        raw_entries.push(content_entry_from_borg_json(&v));
-    }
 
-    let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
-        .await
-        .map_err(|_| ApiError::Internal("borg wait timed out".to_string()))?
-        .map_err(|e| ApiError::Internal(format!("borg wait failed: {e}")))?;
-    if !status.success() {
-        // The fatal error lands at the end of stderr, so the tail the export
-        // and extract paths keep is what this needs too.
-        let stderr_str = read_stderr_tail(child.take_stderr()).await;
-        let code = status.code().unwrap_or(1);
-        return Err(classify_borg_error(code, &stderr_str));
-    }
+        let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
+            .await
+            .map_err(|_| ApiError::Internal("borg wait timed out".to_string()))?
+            .map_err(|e| ApiError::Internal(format!("borg wait failed: {e}")))?;
+        if !status.success() {
+            // The fatal error lands at the end of stderr, so the tail the export
+            // and extract paths keep is what this needs too.
+            let stderr_str = read_stderr_tail(child.take_stderr()).await;
+            let code = status.code().unwrap_or(1);
+            return Err(classify_borg_error(code, &stderr_str));
+        }
 
-    Ok(raw_entries)
+        Ok(CappedListing {
+            entries,
+            truncated: false,
+        })
+    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -2063,6 +2134,23 @@ mod tests {
             "echo '{\"type\":\"-\",\"path\":\"etc/hosts\",\"size\":3}'\n",
             "echo\n",
             "echo '{\"type\":\"-\",\"path\":\"etc/fstab\",\"size\":5}'\n",
+        ))
+        .await
+        .unwrap();
+
+        let paths: Vec<&str> = entries.iter().map(|entry| entry.path.as_str()).collect();
+        assert_eq!(paths, ["etc/hosts", "etc/fstab"]);
+    }
+
+    /// A line that is not JSON is left out; the entries around it are still
+    /// listed.
+    #[tokio::test]
+    async fn an_unreadable_line_in_a_listing_is_skipped() {
+        let entries = list_with_fake_borg(concat!(
+            "#!/bin/sh\n",
+            "echo '{\"type\":\"-\",\"path\":\"etc/hosts\"}'\n",
+            "echo 'not json'\n",
+            "echo '{\"type\":\"-\",\"path\":\"etc/fstab\"}'\n",
         ))
         .await
         .unwrap();

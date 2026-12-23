@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO archives (repo_id, name) SELECT $1, $2 WHERE EXISTS (SELECT 1 FROM backup_reports WHERE repo_id = $1 AND archive_name = $2) ON CONFLICT (repo_id, name) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9c1f580fc13d4098e5b8eb251c96986204cd486a60d2452b01925b7f6e716f3a"
+}

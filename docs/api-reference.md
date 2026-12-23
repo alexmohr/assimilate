@@ -254,8 +254,8 @@ An agent's host, a repository host and the dependencies on it share one [machine
 | `GET` | `/api/repos/{repo_id}/archives/{archive_name}/tree-search` | Search the archive's content index for entries anywhere in it: `q` (path contains, ignoring case), `kind` (`file` or `dir`), `min_size`/`max_size` in bytes, `modified_from`/`modified_to` (`YYYY-MM-DD`), `limit` (default 200, at most 1000); text or at least one filter is required, and the answer says whether more matched |
 | `POST` | `/api/repos/{repo_id}/archives/{archive_name}/tree-totals` | Count the files and bytes at or under each of up to 1000 `paths`, read from the archive's content index; empty `totals` until the index is `done` |
 | `POST` | `/api/repos/{repo_id}/archives/{archive_name}/restore` | Record a restore of selected paths to a target on the agent; returns `202 Accepted` with the restore, which runs in the background |
-| `GET` | `/api/repos/{repo_id}/archives/{archive_name}/search` | Search files within a single archive |
-| `GET` | `/api/repos/{repo_id}/search` | Search files across all archives in a repo |
+| `GET` | `/api/repos/{repo_id}/archives/{archive_name}/search` | Search files within a single archive by a borg `sh:` glob, `pattern` (no line breaks or other control characters); `path_prefix`, `limit` (default 100, at most 1000), `offset`. At most 10,000 matches are read, and `truncated` says when borg had more |
+| `GET` | `/api/repos/{repo_id}/search` | Search files across the newest `max_archives` archives of a repo (default 20, at most 100) by a borg `sh:` glob, `pattern`; each path once, from the newest archive holding it; `limit` (default 200, at most 1000), `offset`. `truncated` says when more paths match than the answer holds |
 | `GET` / `POST` | `/api/repos/{repo_id}/archives/{archive_name}/tags` | List or add archive tags (needs **Manage Tags** and read access to the repository) |
 | `DELETE` | `/api/repos/{repo_id}/archives/{archive_name}/tags/{tag}` | Remove an archive tag (needs **Manage Tags** and read access to the repository) |
 
@@ -522,12 +522,14 @@ Authentication is performed via the `Hello` message immediately after connection
 
 1. Agent opens the WebSocket to `/ws/agent` and immediately sends a `Hello` message with its hostname and token.
 2. Server validates the token, sends a `ConfigUpdate` with the agent's full configuration, and begins sending periodic `Ping` messages.
-3. Agent responds to each `Ping` with `Pong`. The server pings every 30 seconds and closes the connection of an agent it has heard nothing from for 90 seconds (three missed pings).
+3. Agent responds to each `Ping` with `Pong`. The server pings every 30 seconds and closes the connection of an agent it has heard nothing from for 90 seconds (three missed pings). The agent does the same in the other direction: a server it has heard nothing from for 90 seconds is given up, so a connection that died without closing (a half-open TCP connection) is noticed within minutes and the agent reconnects.
 4. Server sends `RunBackupNow` (or `RunCheckNow` / `RunVerifyNow`) when a scheduled or manual operation is due.
 5. Agent streams `BackupLog` messages during the run, then sends `BackupCompleted`.
 6. Either side may close the connection; the agent reconnects automatically, backing off from 1 second up to 1 minute while attempts fail in a row. A server that shuts down closes each connection with close code `1012` (service restart), and the agent reconnects at once.
 
 An agent that stops reading its connection is disconnected rather than left to hold up the server: a frame that cannot be written to it within 30 seconds, or a message for it that waits more than 10 seconds for room in its outbound queue, closes the connection. Other agents are not affected, and the agent shows as disconnected until it reconnects.
+
+The agent likewise gives up a connection when a frame it writes does not go out within 30 seconds. A message the agent could not write, because the send failed or timed out, is not lost: the agent keeps it and sends it first on the next connection, ahead of anything queued after it. A `BackupCompleted` for a backup that finished just as the connection dropped therefore still reaches the server, and until it is written its run stays listed in the agent's `Hello`, so the server does not fail a run whose result is on its way. A message that was written but lost in a connection that then died is not sent again; for a backup the server fails that run when the agent reconnects without listing it.
 
 Neither side drops the connection over a message it cannot parse. The server logs and ignores an agent message it does not know. The agent logs the `type` of a server message it does not know (never the payload, which can carry passphrases), keeps the connection open, and, when the payload has a `request_id`, answers `UnsupportedMessage` so the waiting request fails instead of timing out.
 

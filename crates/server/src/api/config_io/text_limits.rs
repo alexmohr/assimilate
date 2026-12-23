@@ -2,9 +2,10 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 //! Length caps on the strings an imported configuration carries, the
-//! character rules of a repository's address, and the rule that its host key
-//! is one OpenSSH public key of a known algorithm, applied before anything is
-//! written so an upload cannot store what the REST paths would refuse.
+//! character rules of a repository's address, the rule that its host key is
+//! one OpenSSH public key of a known algorithm, and the range of a schedule's
+//! retention counts, applied before anything is written so an upload cannot
+//! store what the REST paths would refuse.
 
 use shared::repo_address::RepoLocation;
 
@@ -12,14 +13,18 @@ use super::{
     ConfigExport, HostExport, RepoExport, ScheduleExport, ScheduleRepoExport, ScheduleTargetExport,
 };
 use crate::{
-    api::helpers::{self, MaxLen},
+    api::{
+        helpers::{self, MaxLen},
+        schedules::retention::KeepCounts,
+    },
     error::ApiError,
 };
 
 /// Rejects the first string in `config` that exceeds its [`MaxLen`] cap, a
-/// repository whose address breaks its character rules, or one whose host key
-/// is not a single OpenSSH public key of a known algorithm, naming
-/// it by its position in the upload (e.g. `repos[2].ssh_host`).
+/// repository whose address breaks its character rules, one whose host key is
+/// not a single OpenSSH public key of a known algorithm, or a schedule whose
+/// retention counts are out of range, naming it by its position in the upload
+/// (e.g. `repos[2].ssh_host`).
 ///
 /// # Errors
 ///
@@ -114,6 +119,7 @@ fn validate_schedule(schedule: &ScheduleExport, at: &str) -> Result<(), ApiError
         &format!("{at}.cron_expression"),
         MaxLen::Name,
     )?;
+    KeepCounts::from(&schedule.policy).validate(&format!("{at}."))?;
     helpers::validate_max_len(
         &schedule.exclude_patterns_raw,
         &format!("{at}.exclude_patterns_raw"),
@@ -557,6 +563,23 @@ mod tests {
             assert!(
                 message.starts_with("repos[0].ssh_host_key "),
                 "{key}: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_retention_count_out_of_range_is_rejected_by_its_position() {
+        for field in [
+            "keep_hourly",
+            "keep_daily",
+            "keep_weekly",
+            "keep_monthly",
+            "keep_yearly",
+        ] {
+            let schedule = with(schedule(), &[field], json!(-1));
+            assert_eq!(
+                rejection_message(validate(&config(&repo(), &host(), &schedule))),
+                format!("schedules[0].{field} must be between 0 and 1000000")
             );
         }
     }

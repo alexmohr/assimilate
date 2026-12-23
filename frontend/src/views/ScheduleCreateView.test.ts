@@ -393,6 +393,19 @@ describe('ScheduleCreateView', () => {
     expect(wrapper.text()).not.toContain('an LVM snapshot size')
   })
 
+  it('asks for a retention count in range', async () => {
+    const wrapper = await open()
+    const vm = wrapper.vm as unknown as { form: { keep_yearly: number } }
+    vm.form.keep_yearly = -1
+    await wrapper.findAll('.wizard-step').at(-1)!.trigger('click')
+
+    expect(wrapper.text()).toContain('a whole number from 0 to 1000000 for Yearly (Retention)')
+
+    vm.form.keep_yearly = 0
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('a whole number from 0 to 1000000')
+  })
+
   // The server refuses a schedule that could never back anything up; the
   // wizard says so on the Sources step instead of failing at the end.
   it('holds the Sources step until the schedule has something to back up', async () => {

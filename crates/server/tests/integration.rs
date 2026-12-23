@@ -6646,6 +6646,113 @@ async fn test_schedule_update_rejects_invalid_hook_timeout_seconds(pool: sqlx::P
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
+/// A `keep_*` count outside 0 to 1000000 is refused by create, update and
+/// config import alike, naming the field, and nothing is stored: a negative
+/// one used to break config assembly for every agent the schedule targets.
+#[sqlx::test(migrations = "./migrations")]
+async fn test_schedule_writes_reject_out_of_range_keep_counts(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+
+    let agent_id = insert_test_agent(&pool, "bad-keep-host").await;
+    let repo_id = insert_test_repo(&pool, "bad-keep-repo").await;
+    let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
+    let schedule_uri = format!("/api/schedules/{schedule_id}");
+
+    for (field, count) in [
+        ("keep_hourly", -1),
+        ("keep_daily", -1),
+        ("keep_weekly", 1_000_001),
+        ("keep_monthly", -7),
+        ("keep_yearly", 1_000_001),
+    ] {
+        let body = merged(
+            json!({
+                "cron_expression": "0 3 * * *",
+                "enabled": false,
+                "agent_ids": [agent_id],
+                "repo_id": repo_id,
+                "backup_sources": ["/etc"],
+            }),
+            json!({ field: count }),
+        );
+        let import = json!({
+            "version": 1,
+            "exported_at": "2026-01-01T00:00:00Z",
+            "repos": [],
+            "hosts": [{
+                "hostname": "bad-keep-imported-host",
+                "default_backup_paths": [],
+                "default_exclude_patterns": [],
+                "default_pre_backup_commands": [],
+                "default_post_backup_commands": [],
+                "hostname_patterns": [],
+            }],
+            "schedules": [exported_schedule(merged(
+                json!({
+                    "name": "bad-keep-import",
+                    "repo_name": "bad-keep-repo",
+                    "backup_sources": ["/etc"],
+                    "targets": [],
+                }),
+                json!({ field: count }),
+            ))],
+        });
+        for (method, uri, body, at) in [
+            ("POST", "/api/schedules", body.clone(), ""),
+            ("PUT", schedule_uri.as_str(), body, ""),
+            ("POST", "/api/config/import", import, "schedules[0]."),
+        ] {
+            let resp = oneshot(&mut app, json_request(method, uri, Some(body))).await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{method} {uri}");
+            let error = body_json(resp).await.to_string();
+            assert!(
+                error.contains(&format!("{at}{field} must be between 0 and 1000000")),
+                "{method} {uri}: {error}"
+            );
+        }
+    }
+
+    let schedules: Vec<(i64, i32, i32)> =
+        sqlx::query_as("SELECT id, keep_daily, keep_yearly FROM schedules")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(schedules, [(schedule_id, 7, 0)]);
+    let imported_hosts: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM agents WHERE hostname = 'bad-keep-imported-host'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(imported_hosts, 0);
+}
+
+/// Both ends of the range are stored as sent.
+#[sqlx::test(migrations = "./migrations")]
+async fn test_schedule_update_accepts_keep_count_bounds(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+
+    let agent_id = insert_test_agent(&pool, "keep-bounds-host").await;
+    let repo_id = insert_test_repo(&pool, "keep-bounds-repo").await;
+    let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
+
+    let req = json_request(
+        "PUT",
+        &format!("/api/schedules/{schedule_id}"),
+        Some(json!({
+            "cron_expression": "0 3 * * *",
+            "enabled": false,
+            "agent_ids": [agent_id],
+            "keep_daily": 0,
+            "keep_yearly": 1_000_000,
+        })),
+    );
+    let resp = oneshot(&mut app, req).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = body_json(resp).await;
+    assert_eq!(body.get("keep_daily").unwrap(), 0);
+    assert_eq!(body.get("keep_yearly").unwrap(), 1_000_000);
+}
+
 /// A hook command may carry its own `timeout_seconds`, overriding the
 /// schedule-wide default for that one command. It must survive the handler and
 /// land in the stored JSONB, since that value is the whole point of the field:

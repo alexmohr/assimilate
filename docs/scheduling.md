@@ -205,6 +205,11 @@ A prune also matches only names that start with the agent's own hostname (`db-s1
 | `keep_monthly` | 6 | Keep the most recent N monthly archives |
 | `keep_yearly` | 0 | Keep the most recent N yearly archives (0 = disabled) |
 
+Each count is a whole number from `0` to `1000000`; anything else is rejected, by the form, the API and a configuration import. `0` keeps none of that interval, and with every count at `0` the schedule never prunes. borg's `-1` for "no limit" is not accepted: enter `1000000` to keep every archive of an interval.
+
+!!! note "Counts saved before the limits"
+    Earlier versions accepted a negative count, which then stopped every backup of every host the schedule targets. The upgrade repairs such a schedule without letting it prune more than it did: a negative count becomes `1000000` (no limit, as in borg), or `0` when no other count is above zero, so a schedule that never pruned still does not. A count above `1000000` becomes `1000000`. Check the retention of such a schedule after upgrading, and enable it again if it had been disabled after its failed runs.
+
 !!! tip "Sensible defaults"
     The defaults (24 hourly, 7 daily, 4 weekly, 6 monthly) give you roughly six months of recovery points without consuming excessive repository space. For critical data, increase `keep_monthly` or enable `keep_yearly`. For high-frequency backups, reduce `keep_hourly` or `keep_daily` to avoid accumulating too many archives.
 

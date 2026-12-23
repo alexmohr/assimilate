@@ -23,9 +23,10 @@ use shared::{
 };
 use sqlx::PgPool;
 
+pub(crate) mod retention;
 mod text_limits;
 
-use self::text_limits::ScheduleTextFields;
+use self::{retention::KeepCounts, text_limits::ScheduleTextFields};
 use super::reports::row_to_report_response;
 
 /// A schedule as the API serves it: the stored row, plus whether its cron
@@ -223,15 +224,20 @@ pub struct ScheduleSettingsRequest {
     pub include_patterns_raw: Option<String>,
     /// Whether to ignore global excludes.
     pub ignore_global_excludes: Option<bool>,
-    /// Number of hourly backups to keep.
+    /// Number of hourly backups to keep, 0 to 1000000.
+    #[schema(minimum = 0, maximum = 1_000_000)]
     pub keep_hourly: Option<i32>,
-    /// Number of daily backups to keep.
+    /// Number of daily backups to keep, 0 to 1000000.
+    #[schema(minimum = 0, maximum = 1_000_000)]
     pub keep_daily: Option<i32>,
-    /// Number of weekly backups to keep.
+    /// Number of weekly backups to keep, 0 to 1000000.
+    #[schema(minimum = 0, maximum = 1_000_000)]
     pub keep_weekly: Option<i32>,
-    /// Number of monthly backups to keep.
+    /// Number of monthly backups to keep, 0 to 1000000.
+    #[schema(minimum = 0, maximum = 1_000_000)]
     pub keep_monthly: Option<i32>,
-    /// Number of yearly backups to keep.
+    /// Number of yearly backups to keep, 0 to 1000000.
+    #[schema(minimum = 0, maximum = 1_000_000)]
     pub keep_yearly: Option<i32>,
     /// Whether compaction is enabled.
     pub compact_enabled: Option<bool>,
@@ -757,6 +763,7 @@ pub async fn create_schedule(
         ));
     }
     ScheduleTextFields::from(&req).validate()?;
+    KeepCounts::from(&req.settings).validate("")?;
     let repo_targets = resolve_repo_targets(req.repo_targets.as_deref(), Some(req.repo_id))?;
     for (repo_id, _) in &repo_targets {
         check_repo_permission(&state.pool, &auth, *repo_id, |p| p.can_modify_schedules).await?;
@@ -1069,6 +1076,7 @@ pub async fn update_schedule(
     ApiJson(req): ApiJson<UpdateScheduleRequest>,
 ) -> Result<Json<ScheduleView>, ApiError> {
     ScheduleTextFields::from(&req).validate()?;
+    KeepCounts::from(&req.settings).validate("")?;
     let existing = db::get_schedule_by_id(&state.pool, id).await?;
     check_schedule_edit_permission(&state, &auth, &existing).await?;
     let target_plan = authorize_repo_targets(&state, &auth, &req, &existing).await?;

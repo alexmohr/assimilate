@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+name: Advisories
+# Checks the dependencies on `main` for new security advisories every day and
+# keeps one issue per advisory. CI only looks when something is pushed. See
+# .github/scripts/advisory-issues.js.
+on:
+  schedule:
+    - cron: "41 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: advisories
+  cancel-in-progress: false
+
+env:
+  CARGO_DENY_VERSION: "0.20.2"
+
+jobs:
+  advisories:
+    name: Sync advisory issues
+    # A fork's schedule would file the same issues there.
+    if: github.repository == 'alexmohr/assimilate'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Cache cargo-deny
+        id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-${{ env.CARGO_DENY_VERSION }}
+      - name: Install cargo-deny
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: cargo install --locked --version "$CARGO_DENY_VERSION" cargo-deny
+      # Exits non-zero when it finds an advisory. Whether it finished at all is
+      # decided from the report by advisory-issues.js.
+      - name: Check advisories
+        run: |
+          cargo deny --format json --manifest-path Cargo.toml check advisories \
+            2> "$RUNNER_TEMP/advisories-root.jsonl" || true
+          cargo deny --format json --manifest-path desktop/Cargo.toml check advisories \
+            2> "$RUNNER_TEMP/advisories-desktop.jsonl" || true
+          cat "$RUNNER_TEMP"/advisories-*.jsonl
+      - name: Sync issues
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const { syncAdvisoryIssues } = require(
+              `${process.env.GITHUB_WORKSPACE}/.github/scripts/advisory-issues.js`,
+            );
+            await syncAdvisoryIssues({
+              github,
+              context,
+              core,
+              reports: [
+                { lockfile: "Cargo.lock", path: `${process.env.RUNNER_TEMP}/advisories-root.jsonl` },
+                { lockfile: "desktop/Cargo.lock", path: `${process.env.RUNNER_TEMP}/advisories-desktop.jsonl` },
+              ],
+            });

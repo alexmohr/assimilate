@@ -8,6 +8,7 @@
 // isn't `ready to merge` then requires an explicit branch-protection bypass,
 // not just human attentiveness. See skills/review/SKILL.md.
 
+const { ensureLabelExists } = require("./lib/labels");
 const { waitForAllChecks, latestRunPerName } = require("./lib/wait-for-check");
 const { MERGEABILITY, resolveMergeability } = require("./lib/mergeability");
 
@@ -218,20 +219,6 @@ async function labelReflectsCurrentCommit(github, owner, repo, headSha, checkNam
   });
   const [latest] = latestRunPerName(runs);
   return latest !== undefined && latest.status === "completed";
-}
-
-async function ensureLabelExists(github, owner, repo, label) {
-  try {
-    await github.rest.issues.createLabel({
-      owner,
-      repo,
-      name: label.name,
-      color: label.color,
-      description: label.description,
-    });
-  } catch (err) {
-    if (err.status !== 422) throw err; // 422 = label already exists
-  }
 }
 
 async function resolveCiConclusion(github, owner, repo, headSha) {

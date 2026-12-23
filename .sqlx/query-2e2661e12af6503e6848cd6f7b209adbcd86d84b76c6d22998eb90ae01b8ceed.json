@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "ALTER TABLE users ADD CHECK (password_hash NOT LIKE '$2b$12$%') NOT VALID",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "2e2661e12af6503e6848cd6f7b209adbcd86d84b76c6d22998eb90ae01b8ceed"
+}

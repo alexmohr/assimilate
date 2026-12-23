@@ -30,9 +30,20 @@ Set-Cookie: session=<uuid>; HttpOnly; SameSite=Lax; Path=/; Max-Age=86400
 Key properties:
 
 - **HttpOnly** — the cookie is not accessible from JavaScript.
-- **SameSite=Lax** — mitigates CSRF for cross-site navigations.
+- **SameSite=Lax** — browsers leave the cookie out of requests that pages of other sites send in the background. Pages on the same site are covered by the check [below](#changes-from-other-origins).
 - **Max-Age=86400** — sessions expire after 24 hours.
 - The session ID is a random UUID stored in the database. Logging out deletes the session record immediately.
+
+### Changes from other origins
+
+To a browser, a sibling subdomain (`wiki.example.com` next to `backup.example.com`) and another port of the same host are the *same site*, so requests from their pages carry the session cookie despite `SameSite=Lax`. The server therefore refuses any change (`POST`, `PUT`, `PATCH` or `DELETE`) made with a session cookie when the browser says, in its `Sec-Fetch-Site` header, that a page of another origin sent it (`same-site` or `cross-site`). Such a request gets `403 Forbidden`, and does not count as activity on the session. A page can neither set nor change that header.
+
+- **Reverse proxies** need no configuration for this, even one that rewrites `Host`: the browser compares the addresses it sees itself.
+- **API tokens** are exempt, because a browser never adds one on its own. Scripts and other clients that send a session cookie without the header are not affected either.
+- **The live updates WebSocket** checks the page's origin [its own way](#live-updates-websocket).
+
+!!! warning "Not on plain HTTP"
+    Browsers send `Sec-Fetch-Site` only to HTTPS addresses and to `localhost`. On a server reached over plain HTTP, such as `http://192.168.1.10:8080`, nothing tells the server where a change came from, so it lets the change through and only `SameSite=Lax` protects the session. A page on the same host at another port, or on a sibling subdomain, can then trigger changes that need no request body, such as starting a schedule or logging you out. The same goes for browsers too old to send the header. Serve the UI over HTTPS to close this gap.
 
 ## API Tokens
 
@@ -74,6 +85,8 @@ Because several admin endpoints read or change repository content without a per-
 A restricted token cannot manage its owner's account: it cannot create, list or delete API tokens, change the password, set up or turn off two-factor authentication, or list and revoke sessions. Each of those answers `403`, so a leaked restricted token can never mint itself a broader one. The token list marks restricted tokens with a **Restricted** badge and says what each holds.
 
 Every token can be given an expiry, restricted ones included; see [Profile](profile.md#creating-a-token). The [audit log](audit-log.md) records the permissions a restricted token was created with.
+
+A token is held to a pending password change like a session is. While its owner has to change their password, it only reaches the endpoints for that and for the account itself, such as `/api/auth/me`; every other one answers `403`.
 
 To authenticate with a token:
 
@@ -259,7 +272,7 @@ Security properties:
 - **Temp tokens** are stored in the same `sessions` table but with `pending_totp = true`. The `AuthUser` middleware **rejects** pending sessions, so a temp token cannot be used to access any API endpoint except TOTP verification/recovery. The live-update WebSocket (`/ws/ui`) applies the same check, so a temp token cannot open it either.
 - **TOTP codes** use RFC 6238 (SHA-1, 30-second period, 6 digits).
 - **Replay protection** — each successful login records the exact 30-second time-step its code belonged to. A later login is rejected as "TOTP code already used" only if its code maps to that same step or an earlier one; a different, currently-valid code from a later step (e.g. a second device logging in shortly after the first) is accepted.
-- **Recovery codes** — 10 codes are generated at enrollment using 8 bytes of cryptographic randomness, formatted as hex groups. They are hashed with **bcrypt** before storage. Each code is single-use: after verification it is removed from the stored set.
+- **Recovery codes** — 10 codes are generated at enrollment using 8 bytes of cryptographic randomness, formatted as hex groups. They are hashed with **bcrypt** (cost 12) before storage. Each code is single-use: after verification it is removed from the stored set. They work only while TOTP is enabled.
 - **Secret encryption** — the TOTP secret is encrypted with AES-256-GCM using the same key derivation as repository passphrases.
 - Enrollment can be cancelled; TOTP is only activated after a successful verification code confirms the user can generate valid codes.
 - Setup (`/api/auth/totp/setup`) is rejected with `400 Bad Request` while TOTP is already enabled, so an authenticated-but-compromised session (e.g. via XSS) cannot silently overwrite a legitimate secret; disabling first requires the current password.
@@ -276,14 +289,15 @@ Users can view and manage their active sessions from the **Sessions** section of
 
 ## Brute-Force Protection
 
-- **Password login** additionally tracks failed attempts per username and client IP address in the database: **5 failed attempts** within a **15-minute window** trigger a `429 Too Many Requests` lockout for that username/IP pair, and all attempts (successful and failed) are recorded.
+- **Password login** additionally tracks failed attempts per username and client IP address in the database: **5 failed attempts** within a **15-minute window** trigger a `429 Too Many Requests` lockout for that username/IP pair, and all attempts (successful and failed) are recorded. A username longer than the 255 characters an account name may have is refused with `400 Bad Request` before anything is looked up or recorded.
 - **Account-wide lockout**, independent of source IP: after **10 consecutive failed login attempts** for a username (since its last successful login, unbounded window), the account itself is locked via `users.locked_until` and further attempts from unknown addresses return `401 Unauthorized` regardless of whether the password is later correct. This closes the gap the per-(username, IP) limiter above leaves open — an attacker who rotates source IPs can't bypass a per-account limit the way they can bypass a per-IP one.
   - **A lock can't keep the owner out.** The lock still lets the right password in from an IP address that has logged in to that account before (within the 90 days of kept login records), as long as that address isn't itself over its 5-in-15-minutes limit. Anyone who knows the username can lock the account against new addresses, even the only admin's, but not against the addresses its owner already uses. That login clears the lock. On a new address the owner waits for the lock to run out. If the server sits behind a reverse proxy, set `ASSIMILATE_TRUSTED_PROXIES` so every client doesn't share the proxy's address.
   - **Concurrent requests can't get past the limits.** Each attempt is checked and recorded as a failure in one step, before its password is checked, under a per-username database lock. A burst of parallel requests therefore gets exactly 5 password checks per address and at most 10 per lockout cycle from unknown addresses, no matter how the requests overlap. A right password turns the recorded attempt into a success; when the login still waits for a TOTP code, the attempt is dropped instead. An attempt that a server error stops before its password is judged is dropped too, so it never counts toward either limit.
   - Lockout duration escalates with each consecutive lockout *cycle* (a threshold-crossing failure while the account isn't already locked): **1 minute → 5 minutes → 15 minutes → 1 hour → 24 hours**, capped at 24 hours, tracked via `users.lockout_escalation_level`.
   - A successful login clears the lockout and resets the escalation counter back to the shortest tier; a lockout that merely expires with time (no successful login in between) does not reset it, so an attacker can't reset the escalation clock just by waiting out each lockout.
-  - Login response timing is uniform across the nonexistent-username, wrong-password, and locked-account cases (a dummy bcrypt hash is used when the username doesn't exist, and the locked-account branch performs the same database work as the wrong-password branch), preventing both username enumeration and lockout-state detection by response time.
+  - Login response timing is uniform across the nonexistent-username, wrong-password, and locked-account cases (a dummy bcrypt hash is used when the username doesn't exist, and the locked-account branch performs the same database work as the wrong-password branch, and a password hash made at a lower bcrypt cost takes as long to check as a new one), preventing both username enumeration and lockout-state detection by response time.
 - **TOTP code and recovery-code verification** (`/api/auth/totp/verify-login`, `/api/auth/totp/recovery`, and `/api/auth/totp/disable`) track failed attempts per **user account** the same way: **5 failed attempts** within a **15-minute window** lock out further attempts for that account with `429 Too Many Requests`, regardless of source IP. Each guess is counted before it is checked, under a per-account database lock, so parallel requests (with one temp token or many) get no more than 5 guesses between them; a right guess gives its slot back, and so does a guess that a server error stops before it is judged. This closes the gap an IP-only cap leaves open — an attacker who already has a valid password (or a hijacked authenticated session, for the disable endpoint) could otherwise distribute code/recovery-code/password guesses across many source IPs.
+  - Completing a login with a second factor clears the account's earlier failures from the same IP address, so mistyped codes don't add up across logins. Failures from other addresses keep counting: someone guessing elsewhere gets no fresh attempts when the owner logs in.
 - **`/api/auth/login`** and **`/api/auth/totp/verify-login` + `/api/auth/totp/recovery`** (which share a bucket with each other, separate from plain login) are each capped at **30 requests per minute per IP**, as a coarser backstop on top of the per-account lockouts above. When `ASSIMILATE_TRUSTED_PROXIES` is configured, this per-IP resolution honors `X-Forwarded-For` only from those trusted proxies; otherwise the direct peer address is used.
 - **Per-user API rate limiting**: once authenticated, mutating requests (`POST`/`PUT`/`PATCH`/`DELETE`) to any authenticated route are capped at **60 requests per minute per user**, independent of the login-specific limits above. Read requests (`GET`/`HEAD`/`OPTIONS`) are not throttled, so UI polling and automated test suites aren't affected. Instead, every `days` window and row `limit` a read endpoint takes is bounded (see [Query Parameter Limits](api-reference.md#query-parameter-limits)), so a single read cannot make the server build or return an unbounded result; an out-of-range value is refused with `400`.
 - **Agent token authentication** on `/ws/agent` and `/ws/ssh-agent/{hostname}` is limited per client IP address: after **10 failed authentications** within a **minute**, further connections from that address are closed without their token being checked, logged or recorded, until the oldest failure is a minute old. Each attempt is counted as a failure before its token is checked, so attempts made at the same time are bounded too: at most 10 from one address are checked at once, and the rest are closed like those after 10 failures. A successful authentication gives its count back once it is through, so it never counts against the limit. On the main connection the close carries code `1013` (try again later), so an agent sharing the address reconnects later instead of stopping. The client IP is resolved as for the login limit above. See [Before an agent authenticates](#before-an-agent-authenticates).
@@ -313,7 +327,8 @@ See [Configuration](configuration.md) for how to set this environment variable.
 ## Password Policy
 
 - Passwords must be **at least 8 characters**.
-- Passwords are hashed with bcrypt before storage. The plaintext is never persisted.
+- Passwords are hashed with bcrypt at cost 12 before storage. The plaintext is never persisted.
+- A password hashed at a lower cost by an earlier version keeps working, and is hashed again at the current cost the next time its owner logs in.
 - The API rejects change-password requests that do not meet the minimum length.
 
 ## Repository Relocation Protection

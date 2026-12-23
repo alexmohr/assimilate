@@ -131,7 +131,7 @@ fn normalize_recovery_code(code: &str) -> String {
 async fn hash_recovery_code(code: &str) -> Result<String, ApiError> {
     let normalized = normalize_recovery_code(code);
     tokio::task::spawn_blocking(move || {
-        bcrypt::hash(&normalized, bcrypt::DEFAULT_COST)
+        bcrypt::hash(&normalized, super::helpers::BCRYPT_COST)
             .map_err(|e| ApiError::Internal(format!("failed to hash recovery code: {e}")))
     })
     .await
@@ -665,7 +665,7 @@ pub(crate) async fn verify_current_password(
 /// # Errors
 ///
 /// Returns [`ApiError::Unauthorized`] if the temp token or recovery code
-/// is invalid. Returns [`ApiError::BadRequest`] if TOTP is not configured.
+/// is invalid. Returns [`ApiError::BadRequest`] if TOTP is not enabled.
 /// Returns [`ApiError::Internal`] if session creation fails.
 /// Returns [`ApiError::Database`] if the DB query fails.
 pub async fn totp_recovery(
@@ -699,6 +699,9 @@ pub async fn totp_recovery(
             let totp_fields = db::get_user_totp_fields(&state.pool, session.user_id)
                 .await?
                 .ok_or_else(|| ApiError::BadRequest("TOTP not set up".to_string()))?;
+            if !totp_fields.enabled {
+                return Err(ApiError::BadRequest("TOTP not enabled".to_string()));
+            }
             verify_recovery_code(&req.code, &totp_fields.recovery_codes).await
         },
     )

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM totp_attempts WHERE user_id = (SELECT id FROM users WHERE username = $1) AND ip = $2 AND NOT success",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3d6749168b8633012ce1b7266fe62250b2f29eeed539101223ceece2279a7434"
+}

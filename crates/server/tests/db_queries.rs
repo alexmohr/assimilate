@@ -6528,6 +6528,69 @@ async fn concurrent_totp_attempts_cannot_exceed_the_account_limit(pool: PgPool) 
     );
 }
 
+/// A finished second-factor login forgives the mistakes made from its own
+/// address only: guesses from elsewhere, and other accounts', keep counting.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_completed_login_clears_the_second_factor_failures_of_its_own_address(pool: PgPool) {
+    let owner = db::insert_user(&pool, "second-factor-owner", "hash")
+        .await
+        .unwrap();
+    let other = db::insert_user(&pool, "second-factor-other", "hash")
+        .await
+        .unwrap();
+    for (user_id, ip) in [
+        (owner.id, "192.0.2.70"),
+        (owner.id, "192.0.2.70"),
+        (owner.id, "203.0.113.70"),
+        (other.id, "192.0.2.70"),
+    ] {
+        db::begin_totp_attempt(&pool, user_id, ip, 5, 15)
+            .await
+            .unwrap();
+    }
+
+    db::record_successful_login(&pool, "second-factor-owner", "192.0.2.70")
+        .await
+        .unwrap();
+
+    let left: Vec<(i64, String)> =
+        sqlx::query!("SELECT user_id, ip FROM totp_attempts ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.user_id, row.ip))
+            .collect();
+    assert_eq!(
+        left,
+        [
+            (owner.id, "203.0.113.70".to_owned()),
+            (other.id, "192.0.2.70".to_owned())
+        ]
+    );
+}
+
+/// A password changed while its old hash was being upgraded must win.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_password_hash_is_replaced_only_while_it_is_the_stored_one(pool: PgPool) {
+    let user = db::insert_user(&pool, "rehash-user", "old").await.unwrap();
+    let stored = || async {
+        db::get_user_password_hash_by_id(&pool, user.id)
+            .await
+            .unwrap()
+    };
+
+    db::replace_password_hash(&pool, user.id, "old", "stronger")
+        .await
+        .unwrap();
+    assert_eq!(stored().await, "stronger");
+
+    db::replace_password_hash(&pool, user.id, "old", "stale")
+        .await
+        .unwrap();
+    assert_eq!(stored().await, "stronger");
+}
+
 /// An attempt that an error stopped before its outcome was known is dropped,
 /// and the caller gets that error back.
 #[sqlx::test(migrations = "./migrations")]

@@ -52,6 +52,8 @@ Tokens are created and managed via the `/api/tokens` endpoints or the web UI. Cr
 
 Browser-based access uses a session cookie set after a successful login. The web UI handles this automatically. Cookies are `HttpOnly; SameSite=Lax` and last 24 hours (7 days when *remember me* is selected, renewable up to 30 days after login; see [Remember-Me Sessions](security.md#remember-me-sessions)). They also carry the `Secure` flag unless the server runs with `ASSIMILATE_SECURE_COOKIES=false` (for local development without TLS); the System page shows which applies.
 
+A `POST`, `PUT`, `PATCH` or `DELETE` made with the cookie by a page of another origin is refused with `403`; see [Changes from other origins](security.md#changes-from-other-origins). Integrations use a bearer token, which this does not affect.
+
 ### Login
 
 ```http

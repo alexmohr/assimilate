@@ -12819,6 +12819,320 @@ async fn runs_started_before_the_limit_are_failed_on_every_agent(pool: PgPool) {
     );
 }
 
+/// How the server gives up on a started run without the agent's word.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy)]
+enum GivenUp {
+    Reconnected,
+    Restarted,
+    OtherStarted,
+    NotHeld,
+    PastTheLimit,
+}
+
+#[cfg(test)]
+async fn give_up(pool: &PgPool, how: GivenUp, agent_id: i64, repo_id: i64) {
+    let now = Timestamp::now();
+    let failed = match how {
+        GivenUp::Reconnected => {
+            db::fail_started_backups_for_agent_reconnect(pool, agent_id, "late-host")
+                .await
+                .map(|repos| repos.len())
+        }
+        GivenUp::Restarted => {
+            db::fail_started_backups_for_agent_restart(pool, agent_id, "late-host")
+                .await
+                .map(|runs| runs.len())
+        }
+        GivenUp::OtherStarted => db::fail_other_started_backups(
+            pool,
+            agent_id,
+            repo_id,
+            Some("run-next"),
+            now,
+            "late-host",
+        )
+        .await
+        .map(|failed| usize::try_from(failed).unwrap()),
+        GivenUp::NotHeld => db::fail_started_backups_not_running(pool, agent_id, &[])
+            .await
+            .map(|runs| runs.len()),
+        GivenUp::PastTheLimit => {
+            let cutoff = now.checked_add(shared::time::hours(1)).unwrap();
+            db::fail_started_backups_older_than(pool, cutoff, 48)
+                .await
+                .map(|runs| runs.len())
+        }
+    };
+    assert_eq!(failed.unwrap(), 1, "{how:?}");
+}
+
+/// Whichever way the server gave up on a run, its real result corrects the
+/// report exactly once; a repeat, or a later result that contradicts it,
+/// changes nothing (#781).
+#[sqlx::test(migrations = "./migrations")]
+async fn a_run_given_up_on_is_corrected_once_by_its_result(pool: PgPool) {
+    let agent = db::insert_agent(&pool, "late-host", None, "hash", None, None)
+        .await
+        .unwrap();
+    let repo = create_test_repo_with_host(&pool, "late-repo", "storage.local").await;
+    let start = Timestamp::now();
+    for (n, how) in [
+        GivenUp::Reconnected,
+        GivenUp::Restarted,
+        GivenUp::OtherStarted,
+        GivenUp::NotHeld,
+        GivenUp::PastTheLimit,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let run_id = format!("run-{n}");
+        let at = start
+            .checked_sub(shared::time::hours(i64::try_from(n).unwrap()))
+            .unwrap();
+        start_run(&pool, agent.id, repo.id, &run_id, at).await;
+        give_up(&pool, how, agent.id, repo.id).await;
+        sqlx::query!(
+            "UPDATE backup_reports SET acknowledged = true WHERE run_id = $1",
+            run_id
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let report = InsertReportParams {
+            run_id: Some(run_id.clone()),
+            ..test_report_params(agent.id, repo.id, at)
+        };
+        let started_at = report.started_at;
+        let awaited = async || {
+            db::backup_report_abandoned(&pool, agent.id, repo.id, Some(&run_id), started_at)
+                .await
+                .unwrap()
+        };
+
+        assert!(awaited().await, "{how:?}");
+        assert!(
+            !db::settle_in_flight_backup_report(&pool, &report)
+                .await
+                .unwrap(),
+            "{how:?}: the run is not in flight"
+        );
+        assert!(
+            db::settle_abandoned_backup_report(&pool, &report)
+                .await
+                .unwrap(),
+            "{how:?}"
+        );
+        assert!(!awaited().await, "{how:?}");
+        let contradicting = InsertReportParams {
+            status: shared::types::BackupStatus::Failed,
+            ..report
+        };
+        assert!(
+            !db::settle_abandoned_backup_report(&pool, &contradicting)
+                .await
+                .unwrap(),
+            "{how:?}: corrected once only"
+        );
+
+        let row = sqlx::query!(
+            "SELECT status, error_message, original_size, acknowledged FROM backup_reports WHERE \
+             run_id = $1",
+            run_id
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(row.status, "success", "{how:?}");
+        assert_eq!(row.error_message, None, "{how:?}");
+        assert_eq!(row.original_size, 1_000_000, "{how:?}");
+        assert!(
+            !row.acknowledged,
+            "{how:?}: it was the giving up that was acknowledged"
+        );
+    }
+}
+
+/// Only a report the server failed on its own can be corrected, and only by
+/// the result of that very run: not one the agent reported failed, one that
+/// was cancelled, or one of another agent or repository. Nothing else is
+/// touched either, such as an archive that was imported.
+#[sqlx::test(migrations = "./migrations")]
+async fn only_the_run_given_up_on_is_corrected(pool: PgPool) {
+    let agent = db::insert_agent(&pool, "late-host", None, "hash", None, None)
+        .await
+        .unwrap();
+    let other = db::insert_agent(&pool, "other-host", None, "hash", None, None)
+        .await
+        .unwrap();
+    let repo = create_test_repo_with_host(&pool, "late-repo-a", "storage.local").await;
+    let other_repo = create_test_repo_with_host(&pool, "late-repo-b", "storage.local").await;
+    let now = Timestamp::now();
+    let hours_ago = |hours| now.checked_sub(shared::time::hours(hours)).unwrap();
+    let result = |agent_id, repo_id, run_id: &str| InsertReportParams {
+        run_id: Some(run_id.to_owned()),
+        archive_name: Some("imported".to_owned()),
+        ..test_report_params(agent_id, repo_id, now)
+    };
+
+    start_run(&pool, agent.id, repo.id, "run-failed", hours_ago(3)).await;
+    let failed = InsertReportParams {
+        status: shared::types::BackupStatus::Failed,
+        archive_name: None,
+        started_at: hours_ago(3),
+        ..result(agent.id, repo.id, "run-failed")
+    };
+    db::insert_backup_report(&pool, &failed).await.unwrap();
+    start_run(&pool, agent.id, repo.id, "run-cancelled", hours_ago(2)).await;
+    db::cancel_backup_report(&pool, agent.id, repo.id)
+        .await
+        .unwrap();
+    start_run(&pool, agent.id, repo.id, "run-late", hours_ago(1)).await;
+    give_up(&pool, GivenUp::Reconnected, agent.id, repo.id).await;
+    let import = InsertReportParams {
+        run_id: None,
+        ..result(agent.id, repo.id, "")
+    };
+    db::bulk_insert_backup_reports(&pool, &[import])
+        .await
+        .unwrap();
+
+    for (report, why) in [
+        (result(agent.id, repo.id, "run-failed"), "reported failed"),
+        (result(agent.id, repo.id, "run-cancelled"), "cancelled"),
+        (result(agent.id, repo.id, "run-unknown"), "never sent"),
+        (result(other.id, repo.id, "run-late"), "another agent's"),
+        (
+            result(agent.id, other_repo.id, "run-late"),
+            "another repository's",
+        ),
+    ] {
+        let run_id = report.run_id.as_deref();
+        assert!(
+            !db::backup_report_abandoned(
+                &pool,
+                report.agent_id,
+                report.repo_id,
+                run_id,
+                report.started_at
+            )
+            .await
+            .unwrap(),
+            "{why}"
+        );
+        assert!(
+            !db::settle_abandoned_backup_report(&pool, &report)
+                .await
+                .unwrap(),
+            "{why}"
+        );
+    }
+
+    assert_eq!(run_status(&pool, "run-failed").await, "failed");
+    assert_eq!(run_status(&pool, "run-cancelled").await, "cancelled");
+    assert_eq!(run_status(&pool, "run-late").await, "failed");
+    let reports = db::list_reports_for_agent(&pool, agent.id, None, 10, 0, None)
+        .await
+        .unwrap();
+    assert_eq!(reports.len(), 4, "the import is still there: {reports:?}");
+}
+
+/// A repository sync may import the archive of a run that was given up on.
+/// The run's result takes the place of that import, so the archive is not
+/// counted twice; other archives stay.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_corrected_run_replaces_the_import_of_its_archive(pool: PgPool) {
+    let agent = db::insert_agent(&pool, "late-host", None, "hash", None, None)
+        .await
+        .unwrap();
+    let repo = create_test_repo_with_host(&pool, "late-repo", "storage.local").await;
+    let now = Timestamp::now();
+    start_run(&pool, agent.id, repo.id, "run-late", now).await;
+    give_up(&pool, GivenUp::Reconnected, agent.id, repo.id).await;
+    let report = InsertReportParams {
+        run_id: Some("run-late".to_owned()),
+        archive_name: Some("late-archive".to_owned()),
+        ..test_report_params(agent.id, repo.id, now)
+    };
+    let import = |name: &str| InsertReportParams {
+        run_id: None,
+        archive_name: Some(name.to_owned()),
+        ..report.clone()
+    };
+    db::bulk_insert_backup_reports(&pool, &[import("late-archive"), import("other-archive")])
+        .await
+        .unwrap();
+
+    assert!(
+        db::settle_abandoned_backup_report(&pool, &report)
+            .await
+            .unwrap()
+    );
+
+    let mut archives: Vec<_> = db::list_reports_for_agent(&pool, agent.id, None, 10, 0, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|report| (report.archive_name, report.run_id))
+        .collect();
+    archives.sort();
+    assert_eq!(
+        archives,
+        [
+            (Some("late-archive".to_owned()), Some("run-late".to_owned())),
+            (Some("other-archive".to_owned()), None),
+        ]
+    );
+}
+
+/// A reconnect gives up on a run the agent had only queued; when the agent
+/// starts it after all, the run is in flight again. A run that was cancelled
+/// or has its result is not brought back by a late start.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_late_start_revives_only_a_run_given_up_on(pool: PgPool) {
+    let agent = db::insert_agent(&pool, "late-host", None, "hash", None, None)
+        .await
+        .unwrap();
+    let repo = create_test_repo_with_host(&pool, "late-repo", "storage.local").await;
+    let now = Timestamp::now();
+    let hours_ago = |hours| now.checked_sub(shared::time::hours(hours)).unwrap();
+    start_run(&pool, agent.id, repo.id, "run-cancelled", hours_ago(3)).await;
+    db::cancel_backup_report(&pool, agent.id, repo.id)
+        .await
+        .unwrap();
+    db::insert_backup_pending(&pool, agent.id, repo.id, None, "run-queued", hours_ago(2))
+        .await
+        .unwrap();
+    give_up(&pool, GivenUp::Reconnected, agent.id, repo.id).await;
+
+    for (run_id, at) in [("run-cancelled", hours_ago(1)), ("run-queued", now)] {
+        db::insert_backup_started(&pool, agent.id, repo.id, None, at, None, Some(run_id))
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(run_status(&pool, "run-cancelled").await, "cancelled");
+    assert_eq!(run_status(&pool, "run-queued").await, "started");
+    assert!(db::repo_has_backup_running(&pool, repo.id).await.unwrap());
+    let queued = InsertReportParams {
+        run_id: Some("run-queued".to_owned()),
+        ..test_report_params(agent.id, repo.id, now)
+    };
+    assert!(
+        !db::settle_abandoned_backup_report(&pool, &queued)
+            .await
+            .unwrap(),
+        "it is in flight, not given up on"
+    );
+    assert!(
+        db::settle_in_flight_backup_report(&pool, &queued)
+            .await
+            .unwrap()
+    );
+    assert!(!db::repo_has_backup_running(&pool, repo.id).await.unwrap());
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn session_insert_and_get(pool: PgPool) {
     let user = db::insert_user(&pool, "session-user", "hash")

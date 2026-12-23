@@ -23,11 +23,11 @@ async fn finalize_backup_completion(
     state: &AppState,
     hostname: &str,
     agent_id: i64,
-    repo_id: i64,
     report_for_ui: shared::types::BackupReport,
     repo_name: String,
+    settlement: BackupSettlement,
 ) {
-    state.repo_op_tracker.clear(repo_id).await;
+    let repo_id = report_for_ui.repo_id.0;
     if let Err(e) = db::update_repo_last_op(
         &state.pool,
         repo_id,
@@ -39,16 +39,58 @@ async fn finalize_backup_completion(
     {
         tracing::warn!(repo_id, error = %e, "failed to persist last_op for backup");
     }
-    state
-        .ui_broadcast
-        .send(ServerToUi::RepoOpChanged { repo_id, op: None });
-    state.ui_broadcast.send(ServerToUi::BackupCompleted {
-        hostname: hostname.to_owned(),
-        agent_id,
-        target_name: repo_name,
-        report: Box::new(report_for_ui),
-    });
+    if owns_repo_progress(state, repo_id, settlement).await {
+        let op = match settlement {
+            BackupSettlement::Corrected => {
+                state
+                    .repo_op_tracker
+                    .clear_agent_backup(repo_id, agent_id)
+                    .await;
+                state.repo_op_tracker.get(repo_id).await
+            }
+            BackupSettlement::Recorded
+            | BackupSettlement::Superseded
+            | BackupSettlement::Unrecorded => {
+                state.repo_op_tracker.clear(repo_id).await;
+                None
+            }
+        };
+        state
+            .ui_broadcast
+            .send(ServerToUi::RepoOpChanged { repo_id, op });
+        state.ui_broadcast.send(ServerToUi::BackupCompleted {
+            hostname: hostname.to_owned(),
+            agent_id,
+            target_name: repo_name,
+            report: Box::new(report_for_ui),
+        });
+    }
     state.ui_broadcast.send(ServerToUi::DataChanged);
+}
+
+/// Whether what the server shows as going on in the repository is this run's
+/// to end. The late result of a run it had given up on may arrive while a
+/// later backup is running there, and must not take that one's progress down.
+pub(super) async fn owns_repo_progress(
+    state: &AppState,
+    repo_id: i64,
+    settlement: BackupSettlement,
+) -> bool {
+    match settlement {
+        BackupSettlement::Corrected => !db::repo_has_backup_running(&state.pool, repo_id)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::error!(
+                    repo_id,
+                    error = %e,
+                    "failed to look up whether a later backup is running; leaving its progress"
+                );
+                true
+            }),
+        BackupSettlement::Recorded
+        | BackupSettlement::Superseded
+        | BackupSettlement::Unrecorded => true,
+    }
 }
 
 /// What became of a backup completion the server set out to record.
@@ -56,6 +98,9 @@ async fn finalize_backup_completion(
 pub(super) enum BackupSettlement {
     /// It settled its run.
     Recorded,
+    /// It is the real result of a run the server had already marked failed
+    /// on its own, and replaced that.
+    Corrected,
     /// A repeat settled the run first, so this one is dropped with
     /// everything it would have set off.
     Superseded,
@@ -94,8 +139,31 @@ pub(super) async fn persist_backup_completed_report(
     };
     match db::settle_in_flight_backup_report(&state.pool, &params).await {
         Ok(true) => BackupSettlement::Recorded,
+        Ok(false) => correct_abandoned_report(state, hostname, &params).await,
+        Err(e) => unrecorded(hostname, &e),
+    }
+}
+
+/// Records a completion whose run is not in flight: the server may have given
+/// the run up while the agent was still running it.
+async fn correct_abandoned_report(
+    state: &AppState,
+    hostname: &str,
+    params: &db::InsertReportParams,
+) -> BackupSettlement {
+    let agent_id = params.agent_id;
+    match db::settle_abandoned_backup_report(&state.pool, params).await {
+        Ok(true) => {
+            tracing::info!(
+                agent_id,
+                hostname = %hostname,
+                repo_id = params.repo_id,
+                "a backup the server had given up on reported its result; report corrected"
+            );
+            BackupSettlement::Corrected
+        }
         Ok(false) => {
-            // Checked to be in flight on arrival, so only a duplicate that
+            // Checked to be expected on arrival, so only a duplicate that
             // raced its original here gets this far.
             tracing::warn!(
                 agent_id,
@@ -104,11 +172,13 @@ pub(super) async fn persist_backup_completed_report(
             );
             BackupSettlement::Superseded
         }
-        Err(e) => {
-            tracing::error!(hostname = %hostname, error = %e, "failed to persist backup report");
-            BackupSettlement::Unrecorded
-        }
+        Err(e) => unrecorded(hostname, &e),
     }
+}
+
+fn unrecorded(hostname: &str, error: &crate::error::ApiError) -> BackupSettlement {
+    tracing::error!(hostname = %hostname, error = %error, "failed to persist backup report");
+    BackupSettlement::Unrecorded
 }
 
 /// Queues content indexing for the just-persisted archive (if the backup
@@ -141,8 +211,8 @@ async fn handle_post_backup_report_side_effects(
 }
 
 /// The report as far as the server accepts it: `None` when the agent is not
-/// assigned to its repository or the report settles no run of the agent's
-/// that is in flight, and without its schedule when that schedule does not
+/// assigned to its repository or the report settles no run the server awaits
+/// a result of, and without its schedule when that schedule does not
 /// run on the agent and write into the repository. Its free text is cut to
 /// the limits in [`agent_text`].
 async fn accepted_report(
@@ -155,7 +225,7 @@ async fn accepted_report(
     if !validate_agent_repo(&state.pool, agent_id, repo_id, hostname, "BackupCompleted").await {
         return None;
     }
-    if !settles_run_in_flight(state, hostname, agent_id, &report).await {
+    if !settles_awaited_run(state, hostname, agent_id, &report).await {
         return None;
     }
     let mut report = agent_text::bounded_report(report);
@@ -171,26 +241,28 @@ async fn accepted_report(
     Some(report)
 }
 
-/// Whether `report` settles a backup of `agent_id`'s that is in flight: the
-/// run its `run_id` names, or for a report without one, the run its
-/// `BackupStarted` recorded. Anything else - a run that already finished,
-/// was cancelled or abandoned, or never existed - is refused and logged by
-/// agent and hostname only, never with the agent's own text.
-async fn settles_run_in_flight(
+/// Whether `report` settles a backup of `agent_id`'s the server awaits the
+/// result of: the run its `run_id` names, or for a report without one, the
+/// run its `BackupStarted` recorded. That run is in flight, or was marked
+/// failed by the server on its own, which the agent's word then corrects.
+/// Anything else - a run whose result is in, one that was cancelled, another
+/// agent's or repository's, or one that never existed - is refused and logged
+/// by agent and hostname only, never with the agent's own text.
+async fn settles_awaited_run(
     state: &AppState,
     hostname: &str,
     agent_id: i64,
     report: &shared::types::BackupReport,
 ) -> bool {
-    let in_flight = db::backup_report_in_flight(
-        &state.pool,
-        agent_id,
-        report.repo_id.0,
-        report.run_id.as_deref(),
-        report.started_at,
-    )
-    .await;
-    match in_flight {
+    let (pool, repo_id) = (&state.pool, report.repo_id.0);
+    let (run_id, started_at) = (report.run_id.as_deref(), report.started_at);
+    let awaited = match db::backup_report_in_flight(pool, agent_id, repo_id, run_id, started_at)
+        .await
+    {
+        Ok(false) => db::backup_report_abandoned(pool, agent_id, repo_id, run_id, started_at).await,
+        found => found,
+    };
+    match awaited {
         Ok(true) => true,
         Ok(false) => {
             refuse_unsolicited(agent_id, hostname, CompletionKind::Backup);
@@ -240,16 +312,11 @@ pub(super) async fn handle_backup_completed(
 
     // Settled first: of two copies of one result, only the one that settles
     // the run sets anything off.
-    let report_persisted = match persist_backup_completed_report(
-        state,
-        hostname,
-        agent_id,
-        report_status,
-        report.clone(),
-    )
-    .await
-    {
-        BackupSettlement::Recorded => true,
+    let settlement =
+        persist_backup_completed_report(state, hostname, agent_id, report_status, report.clone())
+            .await;
+    let report_persisted = match settlement {
+        BackupSettlement::Recorded | BackupSettlement::Corrected => true,
         BackupSettlement::Unrecorded => false,
         BackupSettlement::Superseded => return,
     };
@@ -264,12 +331,19 @@ pub(super) async fn handle_backup_completed(
     // power teardown go ahead, and it must not shut the host down first.
     let finished_run = post_backup_sync::prepare(state, agent_id, hostname, &report).await;
 
-    state.completion_bus.publish(OperationOutcome {
-        agent_id,
-        repo_id,
-        kind: shared::types::ScheduleType::Backup,
-        success: !matches!(report_status, BackupStatus::Failed),
-    });
+    // A run given up on had its end published then. Its result is published
+    // too, for a run given up on before it was even sent, whose dispatch is
+    // still waiting - but only under its run id, or it would end the wait for
+    // whichever backup came after it.
+    if settlement != BackupSettlement::Corrected || report.run_id.is_some() {
+        state.completion_bus.publish(OperationOutcome {
+            agent_id,
+            repo_id,
+            kind: shared::types::ScheduleType::Backup,
+            run_id: report.run_id.clone(),
+            success: !matches!(report_status, BackupStatus::Failed),
+        });
+    }
 
     handle_post_backup_report_side_effects(
         state,
@@ -324,5 +398,5 @@ pub(super) async fn handle_backup_completed(
     // changed the repository.
     post_backup_sync::spawn(state, finished_run);
 
-    finalize_backup_completion(state, hostname, agent_id, repo_id, report, repo_name).await;
+    finalize_backup_completion(state, hostname, agent_id, report, repo_name, settlement).await;
 }

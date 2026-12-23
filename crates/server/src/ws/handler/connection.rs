@@ -261,13 +261,9 @@ pub(super) async fn serve_agent<Si, St, E>(
 
     tracing::info!(hostname = %hostname, agent_version = %agent_version, "agent connected");
 
-    reenable_system_disabled_schedules_on_reconnect(&state, agent_id, &hostname).await;
-
-    // After the re-enable pass, never before it: a schedule this host's outage
-    // auto-disabled is only eligible for its pending catch-up once it is enabled
-    // again.
-    catch_up::run_catch_ups_on_reconnect(&state, agent_id, &hostname).await;
-
+    // First, before anything new is started for the agent: what this gives up
+    // on is what the previous connection left, not a catch-up run that is only
+    // just being sent on this one.
     settle_previous_connection(
         &state,
         agent_id,
@@ -277,6 +273,13 @@ pub(super) async fn serve_agent<Si, St, E>(
         running_backups.as_deref(),
     )
     .await;
+
+    reenable_system_disabled_schedules_on_reconnect(&state, agent_id, &hostname).await;
+
+    // After the re-enable pass, never before it: a schedule this host's outage
+    // auto-disabled is only eligible for its pending catch-up once it is enabled
+    // again.
+    catch_up::run_catch_ups_on_reconnect(&state, agent_id, &hostname).await;
 
     state.ui_broadcast.send(ServerToUi::AgentConnected {
         hostname: hostname.clone(),

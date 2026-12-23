@@ -42,6 +42,9 @@ pub struct OperationOutcome {
     /// stale backup announcement (a cancel, or an abandonment on reconnect)
     /// is never taken as the end of a check on the same agent and repository.
     pub kind: ScheduleType,
+    /// The run that finished, when the operation is a run the server
+    /// dispatched and the report of its end names it.
+    pub run_id: Option<String>,
     /// Whether the operation succeeded.
     pub success: bool,
 }
@@ -49,22 +52,33 @@ pub struct OperationOutcome {
 /// The operation a caller dispatched and now waits for: which agent runs it,
 /// on which repository, and what kind of operation it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AwaitedOperation {
+pub struct AwaitedOperation<'a> {
     /// ID of the agent the command was sent to.
     pub agent_id: i64,
     /// Repository the command runs against.
     pub repo_id: i64,
     /// The kind of operation the command started.
     pub kind: ScheduleType,
+    /// The run the command started, for a backup, whose result names it.
+    pub run_id: Option<&'a str>,
 }
 
 impl OperationOutcome {
-    /// Whether this outcome reports the end of `awaited`.
+    /// Whether this outcome reports the end of `awaited`. One that names
+    /// another run does not: the late result of a run the server had given up
+    /// on arrives while the next backup of the same agent and repository is
+    /// already awaited. An outcome that names no run (a cancel, a rejection,
+    /// an old agent) concludes whichever is.
     #[must_use]
-    pub fn concludes(&self, awaited: AwaitedOperation) -> bool {
+    pub fn concludes(&self, awaited: AwaitedOperation<'_>) -> bool {
         self.agent_id == awaited.agent_id
             && self.repo_id == awaited.repo_id
             && self.kind == awaited.kind
+            && self
+                .run_id
+                .as_deref()
+                .zip(awaited.run_id)
+                .is_none_or(|(finished, awaited)| finished == awaited)
     }
 }
 
@@ -134,7 +148,7 @@ pub enum CompletionOutcome {
 pub async fn wait_for_completion(
     registry: &AgentRegistry,
     rx: broadcast::Receiver<OperationOutcome>,
-    awaited: AwaitedOperation,
+    awaited: AwaitedOperation<'_>,
 ) -> CompletionOutcome {
     wait_for_completion_with_timing(
         registry,
@@ -177,7 +191,7 @@ async fn agent_presence(
 async fn wait_for_completion_with_timing(
     registry: &AgentRegistry,
     mut rx: broadcast::Receiver<OperationOutcome>,
-    awaited: AwaitedOperation,
+    awaited: AwaitedOperation<'_>,
     timing: WaitTiming,
 ) -> CompletionOutcome {
     let instance = registry.instance_id(awaited.agent_id).await.flatten();
@@ -221,10 +235,11 @@ mod tests {
 
     /// A backup by agent `1` of repository `1`: what every waiter below
     /// dispatched unless a test says otherwise.
-    const BACKUP: AwaitedOperation = AwaitedOperation {
+    const BACKUP: AwaitedOperation<'static> = AwaitedOperation {
         agent_id: 1,
         repo_id: 1,
         kind: ScheduleType::Backup,
+        run_id: None,
     };
 
     fn finished(
@@ -237,6 +252,7 @@ mod tests {
             agent_id,
             repo_id,
             kind,
+            run_id: None,
             success,
         }
     }
@@ -286,6 +302,43 @@ mod tests {
         };
         let outcome = wait_for_completion(&registry, rx, check).await;
         assert_eq!(outcome, CompletionOutcome::Success);
+    }
+
+    /// The late result of a run the server had given up on names that run, so
+    /// it does not end the wait for the backup dispatched after it.
+    #[tokio::test]
+    async fn wait_for_completion_ignores_the_result_of_another_run() {
+        let bus = CompletionBus::new();
+        let registry = AgentRegistry::new();
+        let rx = bus.subscribe();
+
+        bus.publish(OperationOutcome {
+            run_id: Some("run-late".to_owned()),
+            ..finished(1, 1, ScheduleType::Backup, true)
+        });
+        bus.publish(OperationOutcome {
+            run_id: Some("run-awaited".to_owned()),
+            ..finished(1, 1, ScheduleType::Backup, false)
+        });
+
+        let awaited = AwaitedOperation {
+            run_id: Some("run-awaited"),
+            ..BACKUP
+        };
+        let outcome = wait_for_completion(&registry, rx, awaited).await;
+        assert_eq!(outcome, CompletionOutcome::Failed);
+    }
+
+    /// An end that names no run - a cancel, or an agent too old to name it -
+    /// is that of whichever backup is awaited.
+    #[test]
+    fn an_outcome_without_a_run_id_concludes_any_awaited_run() {
+        let awaited = AwaitedOperation {
+            run_id: Some("run-awaited"),
+            ..BACKUP
+        };
+        assert!(finished(1, 1, ScheduleType::Backup, false).concludes(awaited));
+        assert!(!finished(1, 1, ScheduleType::Check, false).concludes(awaited));
     }
 
     /// Polls every 10ms, so disconnect-driven tests resolve quickly, and

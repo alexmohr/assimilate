@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM backup_reports WHERE agent_id = $1 AND repo_id = $2 AND archive_name = $3 AND run_id IS NULL AND borg_command IS NULL AND status = 'success'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "162e20a732645b2e96bb7c55f3d34fd6fb156a6831fe559d11746f0c9db4b0fe"
+}

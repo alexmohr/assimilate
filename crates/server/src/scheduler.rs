@@ -2431,6 +2431,7 @@ async fn await_target_completion(
         agent_id: target.agent_id,
         repo_id: repo_id_val,
         kind: target.schedule_type,
+        run_id: Some(ctx.run_id),
     };
     let outcome = completion_bus::wait_for_completion(ctx.registry, rx, awaited).await;
 
@@ -4707,6 +4708,7 @@ esac
             agent_id,
             repo_id,
             kind: shared::types::ScheduleType::Backup,
+            run_id: None,
             success: true,
         });
         assert!(
@@ -4758,6 +4760,7 @@ esac
             agent_id,
             repo_id,
             kind: shared::types::ScheduleType::Backup,
+            run_id: None,
             success: true,
         });
         assert!(
@@ -4811,6 +4814,7 @@ esac
             agent_id,
             repo_id,
             kind: shared::types::ScheduleType::Backup,
+            run_id: None,
             success: true,
         });
         assert!(
@@ -5460,6 +5464,7 @@ esac
                 agent_id: reachable_agent.id,
                 repo_id: repo.id,
                 kind: shared::types::ScheduleType::Backup,
+                run_id: None,
                 success: true,
             });
             assert!(
@@ -5712,6 +5717,7 @@ esac
             agent_id: agent1_id,
             repo_id,
             kind: shared::types::ScheduleType::Backup,
+            run_id: None,
             success: true,
         });
 
@@ -5736,6 +5742,7 @@ esac
             agent_id: agent2_id,
             repo_id,
             kind: shared::types::ScheduleType::Backup,
+            run_id: None,
             success: true,
         });
 
@@ -5797,6 +5804,7 @@ esac
             agent_id: first_id,
             repo_id: repo.id,
             kind: shared::types::ScheduleType::Backup,
+            run_id: None,
             success: false,
         });
         (fixture, repo.id, second_id, second_rx)
@@ -5839,6 +5847,7 @@ esac
             agent_id: second_id,
             repo_id,
             kind: shared::types::ScheduleType::Backup,
+            run_id: None,
             success: true,
         });
         assert!(
@@ -5962,6 +5971,7 @@ esac
                 agent_id,
                 repo_id,
                 kind: shared::types::ScheduleType::Backup,
+                run_id: None,
                 success: true,
             });
         }

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE backup_reports br SET status = 'failed', finished_at = NOW(), error_message = 'The backup was still running on ''' || a.hostname || ''' after ' || $2::BIGINT || ' hours, the limit set on the System page, so it was stopped and marked failed. borg may have been stuck on a file it could not read; the agent''s log names it' FROM agents a WHERE a.id = br.agent_id AND br.status = 'started' AND br.started_at < $1 RETURNING br.agent_id, a.hostname, br.repo_id, br.schedule_id, br.run_id, br.error_message AS \"error_message!\"",
+  "query": "UPDATE backup_reports br SET status = 'failed', abandoned = true, finished_at = NOW(), error_message = 'The backup was still running on ''' || a.hostname || ''' after ' || $2::BIGINT || ' hours, the limit set on the System page, so it was stopped and marked failed. borg may have been stuck on a file it could not read; the agent''s log names it' FROM agents a WHERE a.id = br.agent_id AND br.status = 'started' AND br.started_at < $1 RETURNING br.agent_id, a.hostname, br.repo_id, br.schedule_id, br.run_id, br.error_message AS \"error_message!\"",
   "describe": {
     "columns": [
       {
@@ -85,5 +85,5 @@
       true
     ]
   },
-  "hash": "40f5b323230b186067e7b93e244ee095ccee3eb75b06cf5373ee731863cd08fe"
+  "hash": "0273f2eade27b830866ee2f1f10abff16b4592da9f3ee257163a93b6ca4c680b"
 }

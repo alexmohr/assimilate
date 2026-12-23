@@ -739,6 +739,7 @@ mod tests {
                 agent_id: fx.agent.id,
                 repo_id: fx.repo.id,
                 kind: shared::types::ScheduleType::Backup,
+                run_id: None,
                 success: true,
             });
         }

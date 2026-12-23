@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE backup_reports SET status = 'failed', finished_at = NOW(), error_message = $1 WHERE agent_id = $2 AND status = 'started' RETURNING repo_id, schedule_id",
+  "query": "UPDATE backup_reports SET status = 'failed', abandoned = true, finished_at = NOW(), error_message = $1 WHERE agent_id = $2 AND status = 'started' RETURNING repo_id, schedule_id",
   "describe": {
     "columns": [
       {
@@ -37,5 +37,5 @@
       true
     ]
   },
-  "hash": "3ea03c3fd1efe244d2309e8199a43030fc513c3b8a4b408f49d72d3f5b82eef2"
+  "hash": "8467a285f6599f85b0c3dba6cc9ed2dcd5d7a6c1504d5d89c5a4f391a0809945"
 }

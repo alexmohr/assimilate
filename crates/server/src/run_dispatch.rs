@@ -253,17 +253,17 @@ async fn run_target(
 
     if command_sent {
         let hostname = target.hostname.clone();
-        let repo_id_val = repo_id.0;
         let awaited = completion_bus::AwaitedOperation {
             agent_id: target.agent_id,
-            repo_id: repo_id_val,
+            repo_id: repo_id.0,
             kind: request.schedule_type,
+            run_id: Some(&request.run_id),
         };
         let outcome = completion_bus::wait_for_completion(&state.registry, rx, awaited).await;
 
-        state.repo_op_tracker.clear(repo_id_val).await;
+        state.repo_op_tracker.clear(repo_id.0).await;
         state.ui_broadcast.send(ServerToUi::RepoOpChanged {
-            repo_id: repo_id_val,
+            repo_id: repo_id.0,
             op: None,
         });
 
@@ -1006,6 +1006,7 @@ mod tests {
                     agent_id,
                     repo_id,
                     kind: ScheduleType::Backup,
+                    run_id: None,
                     success: true,
                 });
                 return;
@@ -1136,6 +1137,7 @@ mod tests {
                     agent_id: agent.id,
                     repo_id: repo.id,
                     kind: ScheduleType::Backup,
+                    run_id: None,
                     success: true,
                 });
         };

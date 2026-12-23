@@ -1374,7 +1374,10 @@ mod restore_to_destination {
     use super::*;
     use crate::{
         backup::BackupTarget,
-        executor::{FreeTaskContext, RestoreTaskParams, archives::run_restore_task},
+        executor::{
+            FreeTaskContext, RestoreTaskParams,
+            archives::{run_delete_archives_task, run_restore_task},
+        },
     };
 
     fn mock_borg() -> std::path::PathBuf {
@@ -1425,6 +1428,69 @@ mod restore_to_destination {
             sent.push(msg);
         }
         sent
+    }
+
+    /// What the agent answers a request to delete `archive-1` with when borg
+    /// finds the item metadata unreadable, or fails otherwise.
+    async fn failed_delete(borg_env: (&str, &str)) -> AgentToServer {
+        let borg = Borg::with_extra_env(
+            mock_borg(),
+            vec![(borg_env.0.to_owned(), borg_env.1.to_owned())],
+        );
+        let (tx, mut rx) = mpsc::channel(8);
+        run_delete_archives_task(
+            BackupTarget {
+                hostname: "hostname".to_owned(),
+                ..BackupTarget::default()
+            },
+            vec!["archive-1".to_owned()],
+            (
+                "hostname",
+                &crate::endpoint::test_support::endpoint("ws://127.0.0.1:9"),
+            ),
+            "req-delete".to_owned(),
+            &borg,
+            &tx,
+        )
+        .await;
+        rx.recv().await.expect("the deletion is answered")
+    }
+
+    #[tokio::test]
+    async fn a_delete_that_crashes_on_item_metadata_says_how_to_remove_the_archive() {
+        let answer = failed_delete(("MOCK_BORG_CORRUPT_ARCHIVE", "archive-1")).await;
+        assert!(
+            matches!(
+                &answer,
+                AgentToServer::DeleteArchivesResult {
+                    success: false,
+                    deleted_count: 0,
+                    error_message: Some(error),
+                    ..
+                } if error.starts_with(
+                    "borg cannot read the item metadata of the archive 'archive-1'"
+                ) && error.contains("'Force delete'")
+                    && error.contains("UnpackException")
+            ),
+            "{answer:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_delete_that_fails_otherwise_reports_borgs_error_alone() {
+        let answer = failed_delete(("MOCK_BORG_EXIT_SUBCOMMAND", "delete")).await;
+        assert!(
+            matches!(
+                &answer,
+                AgentToServer::DeleteArchivesResult {
+                    success: false,
+                    deleted_count: 0,
+                    error_message: Some(error),
+                    ..
+                } if error.starts_with("borg delete failed for archive-1 (exit 2)")
+            ),
+            "{answer:?}"
+        );
     }
 
     /// A basket is one `borg extract` of every selected path, run inside the

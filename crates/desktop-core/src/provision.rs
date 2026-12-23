@@ -14,7 +14,9 @@ use crate::secrets::Secret;
 
 /// The built-in user every fresh server creates.
 const ADMIN_USERNAME: &str = "admin";
-/// The built-in user's password until it is first changed.
+/// The built-in user's password on an installation an older version of the app
+/// created but never got to rotate. A server the app creates now gets the
+/// generated password from the start.
 const BOOTSTRAP_ADMIN_PASSWORD: &str = "admin";
 /// How often to poll `/api/health` while waiting for the server.
 const HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -159,6 +161,8 @@ impl LocalServer {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none())
+            // A configured proxy must never see the admin password.
+            .no_proxy()
             .build()?;
         let base =
             reqwest::Url::parse(&base_url).map_err(|_| ProvisionError::InvalidBaseUrl(base_url))?;
@@ -206,8 +210,9 @@ impl LocalServer {
             .map_err(|_| ProvisionError::NotHealthy(timeout))
     }
 
-    /// Logs in as the built-in admin, rotating its bootstrap password on
-    /// first run.
+    /// Logs in as the built-in admin. An installation whose admin still has
+    /// the bootstrap password, from before the server was given the generated
+    /// one, has it rotated.
     ///
     /// `password` must already be in the keychain before this is called, so
     /// a crash between rotating it here and storing it can't lock the app

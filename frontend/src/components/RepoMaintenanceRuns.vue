@@ -50,7 +50,16 @@ const emit = defineEmits<{ keep: [archiveName: string] }>()
             v-for="item in pending"
             :key="item.archive_name"
           >
-            <td class="cell-mono">{{ item.archive_name }}</td>
+            <td class="cell-mono">
+              {{ item.archive_name }}
+              <span
+                v-if="item.forced"
+                class="badge badge--warning"
+                title="Deleted even if borg cannot read the archive's metadata"
+              >
+                Forced
+              </span>
+            </td>
             <td>{{ item.requested_by ?? 'Unknown' }}</td>
             <td class="cell-date">{{ formatDate(item.requested_at) }}</td>
             <td>

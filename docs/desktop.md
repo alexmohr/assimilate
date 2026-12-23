@@ -48,8 +48,8 @@ On start the app:
 
 1. Reads its secrets from the OS keychain, generating them on first run.
 2. Starts its PostgreSQL cluster. The cluster listens on a unix socket in the app's data folder only, never on TCP. Windows has no unix sockets for PostgreSQL, so there the cluster listens on `127.0.0.1` only and requires its superuser password.
-3. Starts the server on a free port on `127.0.0.1`, with `ASSIMILATE_DEPLOYMENT_MODE=desktop`.
-4. Signs in as the built-in `admin` user. On first run it replaces the default `admin` password with a generated one.
+3. Starts the server on `127.0.0.1`, with `ASSIMILATE_DEPLOYMENT_MODE=desktop`. The server takes a free port and writes it to `server.addr` in the app's data folder. The app contacts no other port, so a program of another user on the same computer can't pose as the server and collect the admin password.
+4. Signs in as the built-in `admin` user. The app hands the server a generated password for that user before the first start, so the default password `admin` never works. If an earlier version of the app left the default password in place, the app replaces it here.
 5. Registers the local agent, issues it a fresh token and starts it.
 6. Opens the web UI in the window, already signed in.
 

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT archive_name, requested_at, requested_by FROM repo_pending_deletions\n         WHERE repo_id = $1 ORDER BY requested_at, archive_name",
+  "query": "SELECT archive_name, requested_at, requested_by, forced FROM repo_pending_deletions\n         WHERE repo_id = $1 ORDER BY requested_at, archive_name",
   "describe": {
     "columns": [
       {
@@ -35,6 +35,17 @@
             "name": "requested_by"
           }
         }
+      },
+      {
+        "ordinal": 3,
+        "name": "forced",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "repo_pending_deletions",
+            "name": "forced"
+          }
+        }
       }
     ],
     "parameters": {
@@ -45,8 +56,9 @@
     "nullable": [
       false,
       false,
-      true
+      true,
+      false
     ]
   },
-  "hash": "fc59b5e11be387846e4668be2dc39bb98d2a670d2e10402ebdab4d050b1a7bfd"
+  "hash": "c95f2baf07a2d6e37da6cc00e7c2bf02d14205a1d4c96b15ae3f51dba1fdc4a9"
 }

@@ -175,6 +175,8 @@ pub struct PendingDeletionResponse {
     pub requested_by: Option<String>,
     /// When it was queued.
     pub requested_at: Timestamp,
+    /// Whether the archive is deleted even if borg cannot read its metadata.
+    pub forced: bool,
 }
 
 /// Why setting append-only up, or taking it away, did not work.

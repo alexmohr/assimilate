@@ -128,6 +128,16 @@ impl Supervised {
         self.child.try_wait().map_err(ProcessError::io(self.name))
     }
 
+    /// Waits until the child has exited by itself, and returns how. Dropping
+    /// the wait leaves the child running.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the child can't be waited on.
+    pub async fn wait(&mut self) -> Result<ExitStatus, ProcessError> {
+        self.child.wait().await.map_err(ProcessError::io(self.name))
+    }
+
     /// Asks the child to stop (SIGTERM, or Ctrl+C on Windows), so it can
     /// finish what it's doing, and kills it if it hasn't exited after `grace`.
     /// A stop request that can't be made is followed by the kill at once.

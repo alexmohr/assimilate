@@ -12,6 +12,8 @@
 pub mod env;
 /// A repository's operation-queue permit, kept until borg has exited.
 mod hold;
+/// Recognizing an archive whose corrupt item metadata stops a prune or delete.
+pub mod item_metadata;
 /// Whether a killed borg provably holds its repository's lock.
 mod lock;
 /// Typed parsing for borg's `--log-json` stderr format.

@@ -7,7 +7,8 @@
 
 /// Where the desktop app keeps its data on each platform.
 pub mod paths;
-/// A free loopback TCP port for the local server.
+/// Loopback TCP ports: a free one for the database, and the one the local
+/// server says it got.
 pub mod ports;
 /// The embedded `PostgreSQL` instance backing the local server.
 pub mod postgres;

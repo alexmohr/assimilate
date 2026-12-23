@@ -13,7 +13,12 @@ vi.mock('../api/client', () => ({
 }))
 
 import { apiClient } from '../api/client'
-import { useArchiveBrowser, type ArchiveEntry, type ContentEntry } from './useArchiveBrowser'
+import {
+  requestArchiveForceDelete,
+  useArchiveBrowser,
+  type ArchiveEntry,
+  type ContentEntry,
+} from './useArchiveBrowser'
 
 const ARCHIVE: ArchiveEntry = {
   name: 'web-server-01-backup-2026-06-05T02:00:00',
@@ -512,6 +517,16 @@ describe('useArchiveBrowser', () => {
     const browser = useArchiveBrowser(ref(5))
 
     await expect(browser.deleteArchiveByName(ARCHIVE)).rejects.toThrow('Archive delete failed')
+  })
+
+  it('requestArchiveForceDelete says whether the deletion was only queued', async () => {
+    vi.mocked(apiClient.delete).mockResolvedValue({ data: { success: true, queued: true } })
+    await expect(requestArchiveForceDelete(5, ARCHIVE.name)).resolves.toBe(true)
+
+    vi.mocked(apiClient.delete).mockResolvedValue({ data: { success: false, queued: false } })
+    await expect(requestArchiveForceDelete(5, ARCHIVE.name)).rejects.toThrow(
+      'Archive delete failed',
+    )
   })
 
   it('deleteArchive returns false when the entry is not a directory', async () => {

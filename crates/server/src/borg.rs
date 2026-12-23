@@ -235,10 +235,10 @@ const INHERITED_ENV: &[&str] = &[
     "ProgramData",
 ];
 
-/// The whole environment of a borg child the server starts:
+/// The whole environment of a borg child, or another program, the server starts:
 /// the inherited variables that are set, then `env`, which wins where both
 /// name a variable.
-fn isolated_env(env: &HashMap<String, String>) -> Vec<(String, String)> {
+pub(crate) fn isolated_env(env: &HashMap<String, String>) -> Vec<(String, String)> {
     INHERITED_ENV
         .iter()
         .filter(|name| !env.contains_key(**name))

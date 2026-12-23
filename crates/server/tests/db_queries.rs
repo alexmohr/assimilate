@@ -772,6 +772,7 @@ async fn test_audit_insert_and_list(pool: PgPool) {
             username: "admin",
             event: AuditEvent::DeleteArchive {
                 archive: "archive-1".to_owned(),
+                forced: false,
             },
             target_type: Some("repo"),
             target_id: Some(42),
@@ -802,7 +803,8 @@ async fn test_audit_insert_and_list(pool: PgPool) {
     assert_eq!(
         items.first().unwrap().event,
         AuditEvent::DeleteArchive {
-            archive: "archive-1".to_owned()
+            archive: "archive-1".to_owned(),
+            forced: false,
         }
     );
     assert_eq!(items.first().unwrap().target_type.as_deref(), Some("repo"));
@@ -818,6 +820,7 @@ async fn test_audit_list_pagination(pool: PgPool) {
                 username: "admin",
                 event: AuditEvent::DeleteArchive {
                     archive: format!("archive-{i}"),
+                    forced: false,
                 },
                 target_type: Some("repo"),
                 target_id: Some(i),
@@ -848,13 +851,15 @@ async fn test_audit_list_pagination(pool: PgPool) {
     assert_eq!(
         items.first().unwrap().event,
         AuditEvent::DeleteArchive {
-            archive: "archive-2".to_owned()
+            archive: "archive-2".to_owned(),
+            forced: false,
         }
     );
     assert_eq!(
         items.get(1).unwrap().event,
         AuditEvent::DeleteArchive {
-            archive: "archive-1".to_owned()
+            archive: "archive-1".to_owned(),
+            forced: false,
         }
     );
 }
@@ -19226,15 +19231,47 @@ mod append_only_queries {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn a_forced_deletion_replaces_an_ordinary_one_but_not_the_reverse(pool: PgPool) {
+        let repo = create_test_repo(&pool).await;
+        let mut seen = Vec::new();
+        for (user, forced) in [
+            ("operator", false),
+            ("admin", true),
+            ("operator", false),
+            ("other-admin", true),
+        ] {
+            db::append_only::queue_deletion(&pool, repo.id, "damaged", user, forced)
+                .await
+                .unwrap();
+            let pending = db::append_only::list_pending_deletions(&pool, repo.id)
+                .await
+                .unwrap();
+            let [only] = pending.as_slice() else {
+                panic!("one deletion is queued: {pending:?}");
+            };
+            seen.push((only.requested_by.clone().unwrap(), only.forced));
+        }
+        assert_eq!(
+            seen,
+            [
+                ("operator".to_owned(), false),
+                ("admin".to_owned(), true),
+                ("admin".to_owned(), true),
+                ("admin".to_owned(), true),
+            ]
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn a_queued_deletion_is_kept_once_and_can_be_cancelled(pool: PgPool) {
         let repo = create_test_repo(&pool).await;
-        db::append_only::queue_deletion(&pool, repo.id, "old-archive", "admin")
+        db::append_only::queue_deletion(&pool, repo.id, "old-archive", "admin", false)
             .await
             .unwrap();
-        db::append_only::queue_deletion(&pool, repo.id, "old-archive", "someone")
+        db::append_only::queue_deletion(&pool, repo.id, "old-archive", "someone", false)
             .await
             .unwrap();
-        db::append_only::queue_deletion(&pool, repo.id, "other", "admin")
+        db::append_only::queue_deletion(&pool, repo.id, "other", "admin", false)
             .await
             .unwrap();
 
@@ -19314,7 +19351,7 @@ mod append_only_queries {
         db::append_only::ensure_maintenance(&pool, repo.id, None)
             .await
             .unwrap();
-        db::append_only::queue_deletion(&pool, repo.id, "x", "admin")
+        db::append_only::queue_deletion(&pool, repo.id, "x", "admin", false)
             .await
             .unwrap();
         db::append_only::finish_maintenance(&pool, repo.id, Timestamp::now(), None, true)
@@ -19336,7 +19373,7 @@ mod append_only_queries {
         db::append_only::ensure_maintenance(&pool, repo.id, None)
             .await
             .unwrap();
-        db::append_only::queue_deletion(&pool, repo.id, "x", "admin")
+        db::append_only::queue_deletion(&pool, repo.id, "x", "admin", false)
             .await
             .unwrap();
         db::append_only::mark_vanished(&pool, repo.id, &["y".to_owned()])
@@ -19408,7 +19445,7 @@ mod append_only_queries {
     #[sqlx::test(migrations = "./migrations")]
     async fn reconciling_leaves_out_an_archive_whose_deletion_is_queued(pool: PgPool) {
         let repo = create_test_repo(&pool).await;
-        db::append_only::queue_deletion(&pool, repo.id, "deleted", "admin")
+        db::append_only::queue_deletion(&pool, repo.id, "deleted", "admin", false)
             .await
             .unwrap();
 
@@ -19435,7 +19472,7 @@ mod append_only_queries {
         use server::maintenance::listing::{Disappearance, Disappeared};
         let repo = create_test_repo(&pool).await;
         for name in ["deleted", "swapped"] {
-            db::append_only::queue_deletion(&pool, repo.id, name, "admin")
+            db::append_only::queue_deletion(&pool, repo.id, name, "admin", false)
                 .await
                 .unwrap();
         }

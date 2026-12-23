@@ -82,6 +82,11 @@ pub enum AuditEvent {
     DeleteArchive {
         /// The deleted archive.
         archive: String,
+        /// Whether it was a forced deletion, which skips metadata borg
+        /// cannot read. Absent for an ordinary one.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(optional, as = "Option<bool>")]
+        forced: bool,
     },
     /// Files from an archive were downloaded.
     DownloadFiles {
@@ -642,6 +647,27 @@ mod tests {
             AuditEvent::from_stored(&action, Some(details)).unwrap(),
             event
         );
+    }
+
+    #[test]
+    fn only_a_forced_archive_deletion_is_stored_as_one() {
+        let deletion = |forced| AuditEvent::DeleteArchive {
+            archive: "a-1".to_owned(),
+            forced,
+        };
+        // An ordinary deletion is stored as before `forced` was, and an entry
+        // from then reads back as one.
+        for (forced, stored) in [
+            (false, json!({ "archive": "a-1" })),
+            (true, json!({ "archive": "a-1", "forced": true })),
+        ] {
+            let (action, details) = deletion(forced).to_stored().unwrap();
+            assert_eq!(details, stored);
+            assert_eq!(
+                AuditEvent::from_stored(&action, Some(details)).unwrap(),
+                deletion(forced)
+            );
+        }
     }
 
     #[test]

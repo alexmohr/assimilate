@@ -33,6 +33,11 @@ function holdsRole(roles: string | undefined, role: string): boolean {
   return roles.split(',').some((name) => name.trim() === role)
 }
 
+// Negative once the session is close enough to its expiry to be refreshed now.
+function timeUntilRefresh(expiresAt: string): number {
+  return new Date(expiresAt).getTime() - Date.now() - REFRESH_THRESHOLD_MS
+}
+
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<CurrentUserResponse | null>(null)
   const isAdmin = computed(() => holdsRole(user.value?.role, ADMIN_ROLE_NAME))
@@ -60,11 +65,10 @@ export const useAuthStore = defineStore('auth', () => {
       clearTimeout(refreshTimer)
       refreshTimer = null
     }
-    const msUntilExpiry = new Date(expiresAt).getTime() - Date.now()
-    const delay = msUntilExpiry - REFRESH_THRESHOLD_MS
+    const delay = timeUntilRefresh(expiresAt)
     if (delay > 0) {
       refreshTimer = setTimeout(() => void doRefresh(), delay)
-    } else if (msUntilExpiry > 0) {
+    } else if (delay > -REFRESH_THRESHOLD_MS) {
       void doRefresh()
     }
   }
@@ -73,7 +77,12 @@ export const useAuthStore = defineStore('auth', () => {
     try {
       const data = await refreshSession()
       sessionExpiresAt.value = data.session_expires_at
-      scheduleRefresh(data.session_expires_at)
+      // The server never extends a session past its maximum lifetime. Near
+      // that end the new expiry is still within the threshold, and refreshing
+      // again at once could not move it: the session is left to run out.
+      if (timeUntilRefresh(data.session_expires_at) > 0) {
+        scheduleRefresh(data.session_expires_at)
+      }
     } catch (e: unknown) {
       logger.debug('session refresh failed', e)
     }

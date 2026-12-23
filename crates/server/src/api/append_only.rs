@@ -195,6 +195,7 @@ async fn status(
                 reason: shared::append_only::DeletionReason::Manual,
                 requested_by: row.requested_by,
                 requested_at: row.requested_at,
+                forced: row.forced,
             })
             .collect(),
         recent_runs: runs
@@ -1929,7 +1930,7 @@ mod tests {
         )
         .await
         .unwrap();
-        db::append_only::queue_deletion(&state.pool, moved.id, "a-1", "admin")
+        db::append_only::queue_deletion(&state.pool, moved.id, "a-1", "admin", false)
             .await
             .unwrap();
 
@@ -2018,7 +2019,7 @@ mod tests {
         let moved = add_repo(&pool, "moved", "/srv/borg/old", i32::from(host.port)).await;
         let state = state(pool);
         host.scoped(set(&state, moved.id, true)).await;
-        db::append_only::queue_deletion(&state.pool, moved.id, "a-1", "admin")
+        db::append_only::queue_deletion(&state.pool, moved.id, "a-1", "admin", false)
             .await
             .unwrap();
 

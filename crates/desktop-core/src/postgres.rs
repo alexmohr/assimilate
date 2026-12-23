@@ -210,7 +210,8 @@ async fn start_log_tail(path: &Path) -> String {
     }
 }
 
-async fn remove_if_present(path: &Path) -> Result<(), std::io::Error> {
+/// Deletes `path`; a file that was never there is not an error.
+pub(crate) async fn remove_if_present(path: &Path) -> Result<(), std::io::Error> {
     match tokio::fs::remove_file(path).await {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         other => other,

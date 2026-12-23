@@ -26,6 +26,11 @@ export type AuditEvent =
        * The deleted archive.
        */
       archive: string;
+      /**
+       * Whether it was a forced deletion, which skips metadata borg
+       * cannot read. Absent for an ordinary one.
+       */
+      forced?: boolean;
     };
   }
   | {

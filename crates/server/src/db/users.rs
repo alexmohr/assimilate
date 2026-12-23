@@ -49,6 +49,36 @@ pub struct SessionRow {
     pub pending_totp: bool,
 }
 
+/// How long after login a session can last at most, however often it is
+/// refreshed: 30 days.
+pub const MAX_SESSION_LIFETIME_HOURS: i32 = 30 * 24;
+
+/// How far a refresh moves a remember-me session's expiry: 7 days, the same as
+/// a remember-me login gets.
+const SESSION_REFRESH_HOURS: i32 = 7 * 24;
+
+/// How long the cookie a refresh replaced is still accepted, so requests that
+/// were already under way with it (another tab, say) are not refused.
+const REPLACED_CREDENTIAL_GRACE_MINUTES: i32 = 1;
+
+/// The hashes a session cookie is looked up and checked by.
+#[derive(Clone, Copy)]
+pub struct SessionCredential<'a> {
+    /// Hash of the session ID in the cookie: the key of its row.
+    pub session_id: &'a str,
+    /// Hash of the whole cookie value, which each refresh changes.
+    pub hash: &'a str,
+}
+
+/// What a refresh gave a session.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct RefreshedSession {
+    /// When the session now expires.
+    pub expires_at: Timestamp,
+    /// Seconds from now until then, by the database's clock.
+    pub remaining_secs: i64,
+}
+
 /// A session row returned for user-facing session listing.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct SessionForUser {
@@ -645,6 +675,72 @@ pub async fn get_session(pool: &PgPool, session_id: &str) -> Result<SessionRow, 
     })
 }
 
+/// Looks up the session a cookie belongs to. Unlike [`get_session`], this also
+/// checks the cookie itself: it must be the session's current one, or the one
+/// the last refresh replaced within its short grace period.
+///
+/// # Errors
+///
+/// Returns an error if:
+/// - [`ApiError::Unauthorized`]: no such session, it has expired, or the cookie was replaced
+/// - [`ApiError::Database`]: the database query fails
+pub async fn get_session_by_credential(
+    pool: &PgPool,
+    credential: SessionCredential<'_>,
+) -> Result<SessionRow, ApiError> {
+    sqlx::query_as!(
+        SessionRow,
+        "SELECT id, user_id, created_at, expires_at, remember_me, last_seen_at, pending_totp FROM \
+         sessions WHERE id = $1 AND expires_at > NOW() AND (COALESCE(credential_hash, id) = $2 OR \
+         (previous_credential_hash = $2 AND previous_credential_expires_at > NOW()))",
+        credential.session_id,
+        credential.hash,
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(ApiError::Database)?
+    .ok_or_else(|| ApiError::Unauthorized("session expired or invalid".to_string()))
+}
+
+/// Renews a remember-me session and replaces its cookie, in one statement:
+/// the expiry moves [`SESSION_REFRESH_HOURS`] out but never past
+/// [`MAX_SESSION_LIFETIME_HOURS`] after login, and from now on `new_hash` is
+/// the hash of its cookie.
+///
+/// Returns `None`, changing nothing, unless `current` is still the session's
+/// current cookie. Of two refreshes at the same moment exactly one succeeds.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn refresh_session(
+    pool: &PgPool,
+    current: SessionCredential<'_>,
+    new_hash: &str,
+) -> Result<Option<RefreshedSession>, ApiError> {
+    sqlx::query_as!(
+        RefreshedSession,
+        "UPDATE sessions SET expires_at = LEAST(NOW() + make_interval(hours => $4), created_at + \
+         make_interval(hours => $5)), credential_hash = $3, previous_credential_hash = $2, \
+         previous_credential_expires_at = NOW() + make_interval(mins => $6), last_seen_at = NOW() \
+         WHERE id = $1 AND COALESCE(credential_hash, id) = $2 AND remember_me AND expires_at > \
+         NOW() RETURNING expires_at, FLOOR(EXTRACT(EPOCH FROM expires_at - NOW()))::BIGINT AS \
+         \"remaining_secs!\"",
+        current.session_id,
+        current.hash,
+        new_hash,
+        SESSION_REFRESH_HOURS,
+        MAX_SESSION_LIFETIME_HOURS,
+        REPLACED_CREDENTIAL_GRACE_MINUTES,
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(ApiError::Database)
+}
+
+/// Moves a session's expiry to `new_expires_at`, but never past
+/// [`MAX_SESSION_LIFETIME_HOURS`] after login.
+///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
@@ -654,9 +750,11 @@ pub async fn extend_session(
     new_expires_at: Timestamp,
 ) -> Result<(), ApiError> {
     sqlx::query!(
-        "UPDATE sessions SET expires_at = $1 WHERE id = $2",
+        "UPDATE sessions SET expires_at = LEAST($1, created_at + make_interval(hours => $3)) \
+         WHERE id = $2",
         new_expires_at,
         session_id,
+        MAX_SESSION_LIFETIME_HOURS,
     )
     .execute(pool)
     .await

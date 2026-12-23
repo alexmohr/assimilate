@@ -10,6 +10,7 @@ import {
   getArchiveGrowth,
   recomputeArchiveGrowth,
   deleteArchive,
+  forceDeleteArchive,
   diffArchiveFile,
   diffArchives,
   downloadArchiveFiles,
@@ -346,5 +347,16 @@ describe('archives api', () => {
     await expect(deleteArchive(1, ARCHIVE_NAME)).resolves.toEqual(data)
 
     expect(apiClient.delete).toHaveBeenCalledWith(`/repos/1/archives/${ENCODED_ARCHIVE_NAME}`)
+  })
+
+  it('force deletes an archive', async () => {
+    const data = { success: true, archive_name: ARCHIVE_NAME }
+    vi.mocked(apiClient.delete).mockResolvedValue({ data })
+
+    await expect(forceDeleteArchive(1, ARCHIVE_NAME)).resolves.toEqual(data)
+
+    expect(apiClient.delete).toHaveBeenCalledWith(`/repos/1/archives/${ENCODED_ARCHIVE_NAME}`, {
+      params: { force: true },
+    })
   })
 })

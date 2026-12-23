@@ -68,7 +68,9 @@ pub struct AuthUser {
     pub user_id: i64,
     /// The user's username.
     pub username: String,
-    /// Session ID if authenticated via cookie, None if via bearer token.
+    /// Session ID if authenticated via cookie, None if via bearer token. The
+    /// part of the cookie that stays the same for the session's whole life;
+    /// after a refresh it is not enough to authenticate with.
     pub session_id: Option<String>,
     /// What the restricted API token the request came with limits it to;
     /// `None` for a session or a full token.
@@ -130,10 +132,21 @@ impl FromRequestParts<AppState> for AuthUser {
             return Ok(token_user);
         }
 
-        let session_id = cookies::session_cookie(&parts.headers)
+        let cookie = cookies::session_cookie(&parts.headers)
             .ok_or_else(|| ApiError::Unauthorized("not authenticated".to_string()))?;
-        authenticate_session(state, session_id, parts.uri.path(), SessionUse::Request).await
+        authenticate_session(state, cookie, parts.uri.path(), SessionUse::Request).await
     }
+}
+
+/// Separates the session ID in a session cookie from the secret a refresh adds.
+const SESSION_SECRET_SEPARATOR: char = '.';
+
+/// The session ID in a session cookie: all of it as set at login, or
+/// `<session ID>.<secret>` once the session has been refreshed.
+fn session_id_of(cookie: &str) -> &str {
+    cookie
+        .split_once(SESSION_SECRET_SEPARATOR)
+        .map_or(cookie, |(session_id, _)| session_id)
 }
 
 /// Whether checking a session counts as the user being active on it.
@@ -148,7 +161,8 @@ pub enum SessionUse {
 }
 
 /// Authenticates a session cookie value with every check a fully signed-in
-/// session has to pass: it exists and has not expired, it is not idle past
+/// session has to pass: it exists and has not expired, the cookie has not been
+/// replaced by a refresh (beyond a short grace period), it is not idle past
 /// `session_idle_timeout_minutes` (unless it is a remember-me session), it is
 /// not still waiting for TOTP verification, and its user is not required to
 /// change their password first (outside [`ALLOWED_PATHS_DURING_PASSWORD_CHANGE`]).
@@ -160,16 +174,21 @@ pub enum SessionUse {
 /// # Errors
 ///
 /// Returns [`ApiError::Unauthorized`] if the session is unknown, expired,
-/// idle or pending TOTP, and [`ApiError::Forbidden`] if the user must change
+/// refreshed since, idle or pending TOTP, and [`ApiError::Forbidden`] if the user must change
 /// their password before using `path`.
 pub async fn authenticate_session(
     state: &AppState,
-    session_id: String,
+    cookie: String,
     path: &str,
     session_use: SessionUse,
 ) -> Result<AuthUser, ApiError> {
-    let hashed_id = hash_token(&session_id);
-    let session = db::get_session(&state.pool, &hashed_id).await?;
+    let session_id = session_id_of(&cookie);
+    let hashed_id = hash_token(session_id);
+    let credential = db::SessionCredential {
+        session_id: &hashed_id,
+        hash: &hash_token(&cookie),
+    };
+    let session = db::get_session_by_credential(&state.pool, credential).await?;
     let user = db::get_user_by_id(&state.pool, session.user_id).await?;
 
     // Idle timeout check using the cached value from AppState. Remember-me
@@ -177,8 +196,9 @@ pub async fn authenticate_session(
     // in for the full `remember_me` duration (see `create_session_response`),
     // so cutting that short after a few hours of inactivity would defeat
     // the point of the checkbox. Those sessions are still bounded by their
-    // absolute `expires_at` (checked in `db::get_session`) and by the
-    // client-side refresh mechanism that extends it before it lapses.
+    // `expires_at` (checked in `db::get_session_by_credential`), which the
+    // client-side refresh moves out before it lapses, but never past
+    // `db::MAX_SESSION_LIFETIME_HOURS` after login.
     let idle_timeout_minutes = state
         .session_idle_timeout_minutes
         .load(std::sync::atomic::Ordering::Relaxed);
@@ -219,7 +239,7 @@ pub async fn authenticate_session(
     Ok(AuthUser {
         user_id: user.id,
         username: user.username,
-        session_id: Some(session_id),
+        session_id: Some(session_id.to_owned()),
         token: None,
     })
 }
@@ -293,14 +313,27 @@ impl FromRequestParts<AppState> for RequireAdmin {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let auth_user = AuthUser::from_request_parts(parts, state).await?;
-        let effective =
-            crate::api::principal::effective_permissions(&state.pool, auth_user.principal())
-                .await?;
-        if !crate::api::principal::administers_repos(auth_user.principal(), &effective) {
-            return Err(ApiError::Forbidden("admin access required".to_string()));
-        }
+        require_admin(&state.pool, &auth_user).await?;
         Ok(Self(auth_user))
     }
+}
+
+/// Fails unless `auth_user` passes [`RequireAdmin`], for a handler only some
+/// of whose requests are for admins.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Forbidden`] if the user is not an admin.
+pub(super) async fn require_admin(
+    pool: &sqlx::PgPool,
+    auth_user: &AuthUser,
+) -> Result<(), ApiError> {
+    let effective =
+        crate::api::principal::effective_permissions(pool, auth_user.principal()).await?;
+    if !crate::api::principal::administers_repos(auth_user.principal(), &effective) {
+        return Err(ApiError::Forbidden("admin access required".to_string()));
+    }
+    Ok(())
 }
 
 /// Login credentials.
@@ -694,6 +727,11 @@ pub async fn me(
 )]
 /// Extend a remember-me session before it expires.
 ///
+/// The session gets another 7 days, but never more than 30 days in all since
+/// login, and a new cookie; the one it replaces stops working after a minute.
+/// When another request has just refreshed the session, nothing changes and no
+/// cookie is set: the browser takes the one the other response carries.
+///
 /// # Errors
 ///
 /// Returns an error if:
@@ -702,14 +740,15 @@ pub async fn me(
 pub async fn refresh_session(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let Some(ref session_id) = auth.session_id else {
+    let Some((session_id, cookie)) = auth.session_id.zip(cookies::session_cookie(&headers)) else {
         return Err(ApiError::BadRequest(
             "cannot refresh with token auth".to_string(),
         ));
     };
 
-    let hashed_id = hash_token(session_id);
+    let hashed_id = hash_token(&session_id);
     let session = db::get_session(&state.pool, &hashed_id).await?;
     if !session.remember_me {
         return Err(ApiError::BadRequest(
@@ -717,23 +756,34 @@ pub async fn refresh_session(
         ));
     }
 
-    let new_expires_at = Timestamp::now()
-        .checked_add(shared::time::days(7))
-        .unwrap_or_else(Timestamp::now);
-    db::extend_session(&state.pool, &hashed_id, new_expires_at).await?;
-    // Update last_seen_at to slide idle window
-    db::update_session_last_seen(&state.pool, &hashed_id).await?;
-
-    let max_age_secs = 7 * 86400i64;
+    let secret = helpers::generate_random_hex(32);
+    let new_cookie = format!("{session_id}{SESSION_SECRET_SEPARATOR}{secret}");
+    let current = db::SessionCredential {
+        session_id: &hashed_id,
+        hash: &hash_token(&cookie),
+    };
+    let Some(refreshed) =
+        db::refresh_session(&state.pool, current, &hash_token(&new_cookie)).await?
+    else {
+        let session = db::get_session(&state.pool, &hashed_id).await?;
+        return Ok(Json(RefreshSessionResponse {
+            session_expires_at: session.expires_at,
+        })
+        .into_response());
+    };
 
     let mut response = Json(RefreshSessionResponse {
-        session_expires_at: new_expires_at,
+        session_expires_at: refreshed.expires_at,
     })
     .into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
-        cookies::session_set_cookie(Some(session_id), max_age_secs, state.cookie_security)
-            .map_err(|e| ApiError::Internal(format!("failed to build cookie header: {e}")))?,
+        cookies::session_set_cookie(
+            Some(&new_cookie),
+            refreshed.remaining_secs,
+            state.cookie_security,
+        )
+        .map_err(|e| ApiError::Internal(format!("failed to build cookie header: {e}")))?,
     );
     Ok(response)
 }
@@ -955,6 +1005,9 @@ pub async fn revoke_session(
 
     Ok(StatusCode::NO_CONTENT)
 }
+
+#[cfg(test)]
+mod refresh_tests;
 
 #[cfg(test)]
 mod tests {

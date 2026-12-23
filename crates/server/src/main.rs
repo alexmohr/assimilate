@@ -45,8 +45,8 @@ enum StartupError {
     Io(#[from] std::io::Error),
     #[error("missing env var: {0}")]
     EnvVar(#[from] std::env::VarError),
-    #[error("bcrypt error: {0}")]
-    Bcrypt(#[from] bcrypt::BcryptError),
+    #[error(transparent)]
+    FirstAdmin(#[from] server::first_admin::FirstAdminError),
     #[error("crypto error: {0}")]
     Crypto(#[from] shared::crypto::CryptoError),
     #[error("agent channel key error: {0}")]
@@ -275,7 +275,7 @@ async fn main() -> Result<(), StartupError> {
     let previous = PreviousSecretKeys::derive(previous.as_deref(), &encryption_key)?;
     let channel_keys = rotate_secret_key(&pool, encryption_key, channel_key, previous).await?;
     encrypt_legacy_channel_secrets(&pool, &encryption_key).await?;
-    let addr = resolve_bind_addr()?;
+    let (listener, addr) = listen().await?;
     let server_addr = server::tunnel::tunnel_target_addr(addr);
     let ui_broadcast = server::ws::ui_broadcast::UiBroadcast::new();
     let tunnel_manager = TunnelManager::new(pool.clone(), ui_broadcast.clone(), server_addr);
@@ -333,7 +333,6 @@ async fn main() -> Result<(), StartupError> {
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024));
 
     tracing::info!("listening on {addr}");
-    let listener = tokio::net::TcpListener::bind(addr).await?;
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 
@@ -1713,41 +1712,18 @@ async fn announce_shutdown(
 }
 
 async fn bootstrap_admin(pool: &PgPool) -> Result<(), StartupError> {
-    let count: i64 = sqlx::query_scalar!("SELECT COUNT(*) FROM users")
-        .fetch_one(pool)
-        .await?
-        .unwrap_or(0);
-
-    if count > 0 {
-        return Ok(());
-    }
-
-    let hash = bcrypt::hash("admin", 10)?;
-
-    let user_id: i64 = sqlx::query_scalar!(
-        "INSERT INTO users (username, password_hash, must_change_password) VALUES ('admin', $1, \
-         true) RETURNING id",
-        &hash,
-    )
-    .fetch_one(pool)
-    .await?;
-
-    let admin_role_id: i64 = sqlx::query_scalar!("SELECT id FROM roles WHERE name = 'admin'",)
-        .fetch_one(pool)
-        .await?;
-
-    sqlx::query!(
-        "INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-        user_id,
-        admin_role_id,
-    )
-    .execute(pool)
-    .await?;
-
-    tracing::info!(
-        "default admin user created (password: admin) -- password change required on first login"
-    );
+    let password = std::env::var_os(server::first_admin::PASSWORD_VAR);
+    server::first_admin::create_if_missing(pool, password)
+        .await
+        .inspect_err(|e| tracing::error!("{e}"))?;
     Ok(())
+}
+
+/// Binds the configured address. Done before anything that needs to know the
+/// port, since the system picks it when port 0 is configured.
+async fn listen() -> Result<(tokio::net::TcpListener, SocketAddr), StartupError> {
+    let addr_file = std::env::var_os(server::listen::ADDR_FILE_VAR);
+    Ok(server::listen::bind(resolve_bind_addr()?, addr_file).await?)
 }
 
 #[cfg(test)]

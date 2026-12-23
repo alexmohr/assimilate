@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO sessions (id, user_id, created_at, expires_at, remember_me) SELECT name, $1, NOW() - make_interval(days => age), NOW() + INTERVAL '5 days', remember FROM (VALUES ('old', 31, true), ('nearly', 28, true), ('young', 1, true), ('plain', 31, false)) AS s(name, age, remember)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6d1d317c9731194f1d1c8142dfb2b6917669acfb219bd7ed03bd126ca951db06"
+}

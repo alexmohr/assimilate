@@ -28,6 +28,44 @@ async function navigateToMediaWeeklyArchives(page: Page): Promise<void> {
   await page.waitForLoadState('networkidle')
 }
 
+/** Signs in and lists server-daily's archives, with every group open. */
+async function openArchivesTab(page: Page): Promise<void> {
+  await loginAsAdmin(page)
+  await page.goto('/repos/1?tab=archives')
+  await page.waitForLoadState('networkidle')
+  await expandAllArchiveGroups(page)
+}
+
+/** Opens the newest of web-server-01's archives. */
+async function openWebServerArchive(page: Page): Promise<void> {
+  await openArchivesTab(page)
+  await page
+    .getByText(/web-server-01-backup/)
+    .first()
+    .click()
+}
+
+/**
+ * Signs in and chooses "Delete archive..." on the first media-weekly archive,
+ * which opens the confirmation. Returns the archive's name.
+ */
+async function askToDeleteFirstMediaWeeklyArchive(page: Page): Promise<string> {
+  await loginAsAdmin(page)
+  await navigateToMediaWeeklyArchives(page)
+  await expandAllArchiveGroups(page)
+
+  const firstRow = archiveRows(page).first()
+  await expect(firstRow).toBeVisible({ timeout: 30_000 })
+  const archiveName = (await firstRow.locator('.browser-row-title').innerText()).trim()
+
+  // Deleting is in the open archive's menu, not on the row.
+  await firstRow.click()
+  const browserPanel = page.locator('.browser-panel').last()
+  await browserPanel.getByRole('button', { name: 'Archive actions' }).click()
+  await browserPanel.getByRole('menuitem', { name: 'Delete archive...' }).click()
+  return archiveName
+}
+
 test.describe('Archive browsing & diff journey', () => {
   test('archives tab loads showing archive entries with names, dates, and hosts', async ({
     page,
@@ -47,24 +85,13 @@ test.describe('Archive browsing & diff journey', () => {
   })
 
   test('archive list contains web-server-01 backup entries', async ({ page }) => {
-    await loginAsAdmin(page)
-    await page.goto('/repos/1?tab=archives')
-    await page.waitForLoadState('networkidle')
-    await expandAllArchiveGroups(page)
+    await openArchivesTab(page)
 
     await expect(page.getByText(/web-server-01-backup/).first()).toBeVisible()
   })
 
   test('clicking an archive shows file tree browser', async ({ page }) => {
-    await loginAsAdmin(page)
-    await page.goto('/repos/1?tab=archives')
-    await page.waitForLoadState('networkidle')
-    await expandAllArchiveGroups(page)
-
-    await page
-      .getByText(/web-server-01-backup/)
-      .first()
-      .click()
+    await openWebServerArchive(page)
 
     const browserPanel = page.locator('.browser-panel').last()
     await expect(browserPanel).toBeVisible()
@@ -76,15 +103,7 @@ test.describe('Archive browsing & diff journey', () => {
   })
 
   test('file browser shows directory entries with names and modified dates', async ({ page }) => {
-    await loginAsAdmin(page)
-    await page.goto('/repos/1?tab=archives')
-    await page.waitForLoadState('networkidle')
-    await expandAllArchiveGroups(page)
-
-    await page
-      .getByText(/web-server-01-backup/)
-      .first()
-      .click()
+    await openWebServerArchive(page)
 
     // Indexing an archive's contents on first access can take a while - allow
     // more time than the default 5s before the directory listing renders.
@@ -108,15 +127,7 @@ test.describe('Archive browsing & diff journey', () => {
   })
 
   test('file browser breadcrumb shows root path', async ({ page }) => {
-    await loginAsAdmin(page)
-    await page.goto('/repos/1?tab=archives')
-    await page.waitForLoadState('networkidle')
-    await expandAllArchiveGroups(page)
-
-    await page
-      .getByText(/web-server-01-backup/)
-      .first()
-      .click()
+    await openWebServerArchive(page)
 
     // The root crumb is the archive's "/".
     const crumbs = page.locator('.browser-panel').last().locator('.path-crumbs .crumb')
@@ -126,15 +137,7 @@ test.describe('Archive browsing & diff journey', () => {
   })
 
   test('clicking a directory in file browser navigates into it', async ({ page }) => {
-    await loginAsAdmin(page)
-    await page.goto('/repos/1?tab=archives')
-    await page.waitForLoadState('networkidle')
-    await expandAllArchiveGroups(page)
-
-    await page
-      .getByText(/web-server-01-backup/)
-      .first()
-      .click()
+    await openWebServerArchive(page)
 
     // The demo backs up a mktemp -d directory, so the archive root's sole entry is "tmp".
     const browserPanel = page.locator('.browser-panel').last()
@@ -273,14 +276,7 @@ test.describe('Archive browsing & diff journey', () => {
   })
 
   test('a link names the archive and the directory to open in it', async ({ page }) => {
-    await loginAsAdmin(page)
-    await page.goto('/repos/1?tab=archives')
-    await page.waitForLoadState('networkidle')
-    await expandAllArchiveGroups(page)
-    await page
-      .getByText(/web-server-01-backup/)
-      .first()
-      .click()
+    await openWebServerArchive(page)
     await expect.poll(() => new URL(page.url()).searchParams.get('browse')).not.toBeNull()
     const archiveName = new URL(page.url()).searchParams.get('browse')!
 
@@ -297,15 +293,7 @@ test.describe('Archive browsing & diff journey', () => {
     // These used to hang off the file table's "." row, with delete rendered at
     // zero opacity until the pointer happened to hover that row; the archive
     // card now keeps everything that acts on the whole archive in one menu.
-    await loginAsAdmin(page)
-    await page.goto('/repos/1?tab=archives')
-    await page.waitForLoadState('networkidle')
-    await expandAllArchiveGroups(page)
-
-    await page
-      .getByText(/web-server-01-backup/)
-      .first()
-      .click()
+    await openWebServerArchive(page)
 
     const browserPanel = page.locator('.browser-panel').last()
     const menuButton = browserPanel.getByRole('button', { name: 'Archive actions' })
@@ -401,19 +389,7 @@ test.describe('Archive browsing & diff journey', () => {
     // import.spec.ts's allowance for the same class of slow borg operation).
     test.setTimeout(180_000)
 
-    await loginAsAdmin(page)
-    await navigateToMediaWeeklyArchives(page)
-    await expandAllArchiveGroups(page)
-
-    const firstRow = archiveRows(page).first()
-    await expect(firstRow).toBeVisible({ timeout: 30_000 })
-    const archiveName = (await firstRow.locator('.browser-row-title').innerText()).trim()
-
-    // Deleting is in the open archive's menu, not on the row.
-    await firstRow.click()
-    const browserPanel = page.locator('.browser-panel').last()
-    await browserPanel.getByRole('button', { name: 'Archive actions' }).click()
-    await browserPanel.getByRole('menuitem', { name: 'Delete archive...' }).click()
+    const archiveName = await askToDeleteFirstMediaWeeklyArchive(page)
 
     // The confirm button is reached through the dialog's footer.
     await page
@@ -474,6 +450,26 @@ test.describe('Archive browsing & diff journey', () => {
 
     await page.getByRole('tab', { name: 'Archives', exact: true }).click()
     await expandAllArchiveGroups(page)
+    await expect(archiveRows(page).filter({ hasText: archiveName })).toHaveCount(0, {
+      timeout: 60_000,
+    })
+  })
+
+  test('an administrator can force delete an archive', async ({ page }) => {
+    // borg delete and the compact after it, as in the test above.
+    test.setTimeout(180_000)
+
+    const archiveName = await askToDeleteFirstMediaWeeklyArchive(page)
+
+    const dialog = page.locator('.modal-dialog')
+    await expect(dialog).toContainText('orphaned chunks')
+    await dialog.getByRole('checkbox', { name: 'Force delete' }).check()
+    const accepted = page.waitForResponse((response) => response.request().method() === 'DELETE')
+    await dialog.getByRole('button', { name: 'Force delete', exact: true }).click()
+    const response = await accepted
+    expect(new URL(response.url()).search).toBe('?force=true')
+    expect(response.status()).toBe(202)
+
     await expect(archiveRows(page).filter({ hasText: archiveName })).toHaveCount(0, {
       timeout: 60_000,
     })

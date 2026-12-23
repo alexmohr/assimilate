@@ -190,22 +190,24 @@ why a check run, not a label, is what's waited on.
   can't run any earlier than that). It locates the PR's own CI run and the
   `main` baseline, downloads both `coverage-final` lcov artifacts, and hands
   them to `.github/scripts/analyze-coverage-diff.js`: every new/changed line
-  must have test coverage and, outside generated code, tests and e2e specs,
-  no line present in both the PR and the `main` baseline may go from covered
+  must have test coverage and, unless the PR raises the aggregate percentage,
+  outside generated code, tests and e2e specs, no line present in both the PR and the `main` baseline may go from covered
   to uncovered, and the PR may not have more uncovered lines than the
   baseline (zero tolerance — this catches removed/weakened tests even when the
   source lines they used to cover weren't touched by the diff). Lines of
   changed files are lined up through the PR's patch, so a line that only
-  moved compares against itself. Raw aggregate percentages are deliberately
-  not compared: below 100% coverage, deleting a covered line always lowers
+  moved compares against itself. A lower percentage alone is deliberately
+  not a failure: below 100% coverage, deleting a covered line always lowers
   the percentage, so a PR removing tested dead code would fail with no test
   lost. The baseline is `main`'s own run for
   the exact commit the PR's CI merged onto (the test merge commit's first
   parent, which `ci.yml` records as `coverage-base.sha` beside the PR's lcov
   report), so a comparison measures the PR's change and nothing `main` did
-  since; only when that run hasn't finished or has no coverage artifact does
-  it fall back to the latest successful `main` run, and the check's summary
-  says which one it used (`.github/scripts/lib/coverage-baseline.js`). Both
+  since. That run counts as soon as its coverage artifact exists, even while
+  other jobs in it still wait; only without the artifact does the check fall
+  back to the latest successful `main` run, line the reports up through what
+  `main` changed in between as well, and say in its summary which run it used
+  (`.github/scripts/lib/coverage-baseline.js`). Both
   reports are read with repository-relative paths (`lib/lcov.js` strips the
   CI workspace from the Rust reports' absolute paths and drops toolchain
   sources outside it), and unit and e2e records of one file are merged, so
@@ -271,6 +273,14 @@ not invoke Claude either — the same "deny on any pipeline failure" bias
 applies to "we couldn't confirm it passed" as it does to "we confirmed it
 failed."
 
+It also exits immediately while `CI` itself has not finished on the commit.
+Waiting for it would hold a runner that CI's own jobs may be queued for, and
+the review is started again anyway: by CI's completion if the PR already has a
+review, and by the `needs review` label that follows a green CI. Only a review
+asked for with `/claude-review` waits for CI, because nothing would repeat it.
+The exit is limited to CI on purpose: a review started by CI's completion runs
+while the coverage check is still in flight, and nothing would restart it.
+
 Fix the findings and push: coverage-diff-check.yml and duplicate-code-check.yml
 each re-run automatically, clear their own label, and publish a fresh check
 run once clean. Rebase-behind-main and issue-linking-syntax checks also run
@@ -335,7 +345,9 @@ fresh check once it starts:
    this exact commit has already been reviewed — it stops (skip the wasted
    token spend), unless invoked via `/claude-review` (see below), which
    always forces a fresh run.
-3. It waits for every other check run on the commit to complete (see "How
+3. If CI has not finished on the commit, it stops; CI's completion starts it
+   again. A `/claude-review` waits instead.
+4. It waits for every other check run on the commit to complete (see "How
    Claude's gate uses them" above) and stops if any of them failed, or if
    they didn't all complete within the wait window.
 
@@ -694,7 +706,9 @@ defangs clippy workspace-wide; a `"lint"` script rewritten to `true` in
 reaches `ready to merge` and still gets its labels; it just waits for a person
 to press the button, with the offending path logged in the job.
 
-**The coverage regression gate is zero tolerance, and pinned as such.** A
+**The coverage regression gate is zero tolerance, and pinned as such.** Only
+a PR that raises the aggregate percentage passes it outright (its new lines
+must still all be covered). For any other PR, a
 single line that loses coverage, or a single extra uncovered line, fails —
 however little it moves the two-decimal percentage the finding prints. The
 only change that may lower the percentage is deleting covered lines, which

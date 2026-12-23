@@ -10,7 +10,11 @@
 //    skills/review/SKILL.md) so "ci failing" / "merge conflict" reflect the
 //    current commit, and exits immediately if either is set - a known-bad
 //    signal that already exists needs no further waiting.
-// 2. Otherwise, waits for every *other* check run on the commit to reach a
+// 2. Exits if CI has not finished on the commit. This job holds a runner
+//    that CI may be queued for, and it is started again once CI is done:
+//    by CI's completion, or by the "needs review" label that follows it.
+//    A review asked for by hand waits instead, since nothing repeats it.
+// 3. Otherwise, waits for every *other* check run on the commit to reach a
 //    conclusion (lib/wait-for-check.js), up to four hours, and decides from
 //    the actual results - not a fixed list of named checks, so any new
 //    pre-flight stage added to the pipeline later is covered automatically
@@ -108,6 +112,15 @@ module.exports = async ({ github, context, core, prNumber, headSha, force }) => 
     labels.includes(syncLabels.REVIEW_VERDICT_LABELS.CHANGES_REQUESTED.name);
   if (!force && alreadyReviewed) {
     core.info(`PR #${prNumber}: already has a Claude verdict for this commit - skipping.`);
+    core.setOutput("run_claude", "false");
+    return;
+  }
+
+  // Only CI, not the checks that follow it: some reviews are started by CI's
+  // completion itself, while the coverage check still runs, and nothing would
+  // start those again.
+  if (!force && (await syncLabels.resolveCiConclusion(github, owner, repo, headSha)) === null) {
+    core.info(`PR #${prNumber}: CI has not finished - not running Claude until it has.`);
     core.setOutput("run_claude", "false");
     return;
   }

@@ -3,9 +3,14 @@
 
 use std::{net::SocketAddr, time::Duration};
 
-pub(crate) use self::ip::is_private_ip;
+pub use self::http_error::HttpError;
+pub(crate) use self::{
+    http_error::{loggable_host, redact_url_parts},
+    ip::is_private_ip,
+};
 use super::NotificationError;
 
+mod http_error;
 mod ip;
 
 /// The URL schemes callers care about telling apart, parsed at this one boundary rather

@@ -265,6 +265,8 @@ async fn is_special(path: &std::path::Path) -> bool {
 mod tests {
     use std::process::Stdio;
 
+    use tokio::io::AsyncReadExt;
+
     use super::*;
 
     /// A process that has already exited has nothing to name.
@@ -286,8 +288,10 @@ mod tests {
     /// or device of the backup sources.
     #[tokio::test]
     async fn a_process_without_a_special_file_open_names_none() {
-        let mut child = tokio::process::Command::new("sleep")
-            .arg("30")
+        // A process still starting has its libraries open for a moment, so this
+        // one says when it is up, and then stops itself.
+        let mut child = tokio::process::Command::new("sh")
+            .args(["-c", "echo ready; kill -STOP $$"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -295,6 +299,9 @@ mod tests {
             .spawn()
             .unwrap();
         let pid = child.id().unwrap();
+        let mut ready = [0; 6];
+        let stdout = child.stdout.as_mut().unwrap();
+        stdout.read_exact(&mut ready).await.unwrap();
 
         assert_eq!(
             open_files(pid).await,

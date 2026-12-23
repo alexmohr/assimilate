@@ -79,7 +79,13 @@ case "$SUBCOMMAND" in
 
   dumpxml)
     domain="$1"
-    [[ "$domain" == "--inactive" ]] && domain="$2"
+    if [[ "$domain" == "--inactive" ]]; then
+      if [[ "${MOCK_VIRT_NO_INACTIVE_XML:-0}" == "1" ]]; then
+        echo "error: the domain has no inactive definition" >&2
+        exit 1
+      fi
+      domain="$2"
+    fi
     printf '<domain type="kvm"><name>%s</name>' "$domain"
     # A UEFI domain carries an <nvram> element naming its variables file.
     # Written by a test that puts the path in nvram-<domain>; a domain without

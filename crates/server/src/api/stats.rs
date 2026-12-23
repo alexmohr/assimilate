@@ -1306,7 +1306,10 @@ pub async fn system_events(
     let mut rows = db::get_system_events(&state.pool, limit, query.acknowledged, scope).await?;
     if !administers_every_repo(&state.pool, &auth).await? {
         for row in &mut rows {
-            row.message = borg_failure::message_without_detail(std::mem::take(&mut row.message));
+            row.message = borg_failure::event_without_detail(
+                row.event_type,
+                std::mem::take(&mut row.message),
+            );
         }
     }
     Ok(Json(rows))

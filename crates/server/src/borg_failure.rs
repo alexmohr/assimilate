@@ -7,6 +7,8 @@
 //! files. It belongs in the server log. A user gets one of the known causes
 //! below, worded by this server, or a text that says nothing about the cause.
 
+use shared::types::SystemEventType;
+
 use crate::error::ApiError;
 
 /// Shown for a stored failure whose cause is not one of [`BorgFailure`]'s.
@@ -169,6 +171,53 @@ pub fn message_without_detail(message: String) -> String {
     }
 }
 
+/// Whether an event of this type records a failed borg run, so that its
+/// message ends in what borg said. Lists every type: a new one has to say
+/// which it is.
+fn records_a_borg_failure(event: SystemEventType) -> bool {
+    match event {
+        SystemEventType::RepoSyncFailed
+        | SystemEventType::ArchiveDeleteFailed
+        | SystemEventType::ArchiveCompactFailed => true,
+        SystemEventType::AuthFailed
+        | SystemEventType::RepoSync
+        | SystemEventType::RepoSyncCancelled
+        | SystemEventType::RepoSyncSlow
+        | SystemEventType::SecurityViolation
+        | SystemEventType::AccountLocked
+        | SystemEventType::ScheduleAutoDisabled
+        | SystemEventType::ScheduleReenabled
+        | SystemEventType::ScheduleCatchUp
+        | SystemEventType::BackupSkippedAgentOffline
+        | SystemEventType::BackupSkippedRepoOffline
+        | SystemEventType::ScheduleCatchUpAbandoned
+        | SystemEventType::BackupFailedAgentOffline
+        | SystemEventType::RepoHostMigrated
+        | SystemEventType::BackupSkippedDependencyOffline
+        | SystemEventType::BackupFailedDependencyOffline
+        | SystemEventType::BackupWaitingForHost
+        | SystemEventType::MachineMigrated
+        | SystemEventType::PowerReleaseAbandoned
+        | SystemEventType::SshHostKeyRefused
+        | SystemEventType::SshHostKeyUnpinned => false,
+    }
+}
+
+/// The `message` of a system event for a user who does not administer the
+/// repositories. One that records a failed borg run loses everything after
+/// its first `": "`, whatever that looks like, and is replaced as a whole when
+/// it has none. The others go through [`message_without_detail`].
+#[must_use]
+pub fn event_without_detail(event: SystemEventType, message: String) -> String {
+    if !records_a_borg_failure(event) {
+        return message_without_detail(message);
+    }
+    message.split_once(": ").map_or_else(
+        || without_detail(&message),
+        |(what, reason)| format!("{what}: {}", without_detail(reason)),
+    )
+}
+
 #[cfg(test)]
 mod reader_tests;
 
@@ -278,6 +327,24 @@ mod tests {
         let stored = "internal error: /srv/borg broke".to_owned();
         assert_eq!(for_reader(stored.clone(), true), stored);
         assert_eq!(for_reader(stored, false), UNKNOWN_CAUSE);
+    }
+
+    #[test]
+    fn a_failure_event_hides_a_reason_it_does_not_recognise() {
+        let failed = SystemEventType::RepoSyncFailed;
+        assert_eq!(
+            event_without_detail(failed, "sync failed for 'web': /srv/borg broke".to_owned()),
+            format!("sync failed for 'web': {UNKNOWN_CAUSE}")
+        );
+        assert_eq!(
+            event_without_detail(failed, "/srv/borg broke".to_owned()),
+            UNKNOWN_CAUSE
+        );
+        let started = "Repository sync completed: 3 archives";
+        assert_eq!(
+            event_without_detail(SystemEventType::RepoSync, started.to_owned()),
+            started
+        );
     }
 
     #[test]

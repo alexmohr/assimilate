@@ -10,8 +10,8 @@ Assimilate is configured in two places:
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
 | `DATABASE_URL` | — | Yes | PostgreSQL connection string (e.g. `postgres://user:pass@host/db`). |
-| `ASSIMILATE_SECRET_KEY` | — | Yes | Secret used to derive the AES-256-GCM encryption key for repository passphrases. |
-| `ASSIMILATE_PREVIOUS_SECRET_KEY` | — | No | The `ASSIMILATE_SECRET_KEY` the server ran with before. Set only while [rotating the secret key](#rotating-the-secret-key): at startup the server re-encrypts every stored secret under the current key, and it keeps accepting agents pinned to the previous [agent channel key](agents.md#encrypted-connection). A blank value counts as unset. |
+| `ASSIMILATE_SECRET_KEY` | — | Yes | Secret used to derive the AES-256-GCM encryption key for repository passphrases and the other stored secrets. At least 32 bytes, without surrounding whitespace; the server refuses to start with an empty or shorter one. Generate it with `openssl rand -hex 32`. If yours is shorter, see [Upgrading with a short secret key](#upgrading-with-a-short-secret-key). |
+| `ASSIMILATE_PREVIOUS_SECRET_KEY` | — | No | The `ASSIMILATE_SECRET_KEY` the server ran with before. Set only while [rotating the secret key](#rotating-the-secret-key): at startup the server re-encrypts every stored secret under the current key, and it keeps accepting agents pinned to the previous [agent channel key](agents.md#encrypted-connection). It may be of any length; an empty value counts as unset. |
 | `ASSIMILATE_BIND_ADDR` | `0.0.0.0:8080` | No | TCP address and port the server listens on. |
 | `ASSIMILATE_STATIC_DIR` | `./static` | No | Directory containing the compiled Vue SPA, including the self-hosted API explorer served at `/api/docs`. If absent, the static file route and `/api/docs` are disabled. |
 | `ASSIMILATE_DOCS_DIR` | `./docs_html` | No | Directory containing the built MkDocs site served at `/docs`. If absent, the `/docs` route is disabled. |
@@ -31,6 +31,9 @@ Assimilate is configured in two places:
 | `ASSIMILATE_TRUSTED_PROXIES` | — | No | Comma-separated list of trusted proxy CIDR networks (e.g., `10.0.0.0/8,172.16.0.0/12`). When set, the server respects the `X-Forwarded-For` header from these proxies to determine the real client IP for rate limiting, and their `X-Forwarded-Host` and `X-Forwarded-Proto` headers to know the public origin the [live updates WebSocket](security.md#live-updates-websocket) is opened from. Leave empty to never trust forwarded headers. See [Trusted proxies](#trusted-proxies). |
 | `ASSIMILATE_ALLOWED_ORIGINS` | — | No | Comma- or space-separated list of extra web origins (`scheme://host[:port]`, e.g. `https://backup.example.com`) whose pages may open the [live updates WebSocket](security.md#live-updates-websocket), besides the origin the request was addressed to. Needed when the server is reached on a default port (80 or 443, so `Host` names no port) and no proxy listed in `ASSIMILATE_TRUSTED_PROXIES` sends `X-Forwarded-Proto`, or when a reverse proxy replaces the `Host` header; see [Same origin only](security.md#live-updates-websocket). Invalid entries are logged and skipped. Read once at startup. |
 | `ASSIMILATE_BORGBASE_API_URL` | `https://api.borgbase.com/graphql` | No | The GraphQL endpoint the server sends [BorgBase](provider-guides.md#borgbase) requests, with the stored API token, to. Only for a test or demo stand-in; leave it unset to use BorgBase. |
+
+!!! warning "Upgrading: `ASSIMILATE_SECRET_KEY` must be at least 32 bytes long"
+    Earlier versions accepted a secret of any length, even an empty one. The server now stops at startup with an error if the secret is shorter than 32 bytes. **Do not just replace a short secret with a longer one**: the stored passphrases would become unreadable. Follow [Upgrading with a short secret key](#upgrading-with-a-short-secret-key). A secret made with `openssl rand -hex 32`, as the installation guide shows, is long enough and needs nothing.
 
 !!! note "Variables meant for borg"
     Borg started by the server gets a cleared environment: the variables Assimilate sets for the repository, plus `PATH`, `HOME`, the locale, the temporary directory, the XDG directories and borg's directory settings (`BORG_BASE_DIR`, `BORG_CACHE_DIR`, `BORG_CONFIG_DIR`, `BORG_KEYS_DIR`, `BORG_SECURITY_DIR`) from the server's own. Other `BORG_*` variables set on the server, such as `BORG_RELOCATED_REPO_ACCESS_IS_OK`, and proxy variables such as `HTTPS_PROXY` have no effect on it. Configure a proxy or jump host for `ssh` in `~/.ssh/config` of the user the server runs as instead. The full list is in [Borg's environment on the server](security.md#borgs-environment-on-the-server). Agents pass their whole environment to borg.
@@ -78,6 +81,20 @@ If a stored value decrypts with neither secret, the server stops at startup with
     A database backup taken before the rotation still holds secrets encrypted under the old secret. Keep the old secret for as long as you keep those backups: restoring one needs it as `ASSIMILATE_PREVIOUS_SECRET_KEY`.
 
 The [desktop app](desktop.md) keeps its secret in the OS keychain and does not offer rotation.
+
+#### Upgrading with a short secret key
+
+If the server stops with *ASSIMILATE_SECRET_KEY is empty or too short*, nothing has been changed or lost: it stops before it opens the database. Keep the short secret and rotate away from it with the steps above:
+
+```bash
+# .env
+ASSIMILATE_SECRET_KEY=<output of openssl rand -hex 32>
+ASSIMILATE_PREVIOUS_SECRET_KEY=<the short secret, exactly as it was>
+```
+
+The length is checked only for `ASSIMILATE_SECRET_KEY`, so the short secret is accepted here. The server re-encrypts everything stored under it, and agents stay connected until you have given them the new `BORG_SERVER_KEY`. Then remove `ASSIMILATE_PREVIOUS_SECRET_KEY`.
+
+A completely **empty** secret cannot be rotated, because an empty `ASSIMILATE_PREVIOUS_SECRET_KEY` means that there is none. The bundled compose file never allowed one. If your server did run with an empty secret, make sure you know every repository passphrase and turn off two-factor authentication for all users before you upgrade. Then start the server with a new secret, enter the repository passphrases, SMTP passwords, webhook header values and BorgBase API token again, and give every agent the new `BORG_SERVER_KEY`.
 
 ## Agent Environment Variables
 

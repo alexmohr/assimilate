@@ -550,7 +550,7 @@ Each agent row and detail page shows a live connection indicator:
 | **Online** | Agent has an active WebSocket connection to the server |
 | **Offline** | No active connection; `last_seen` shows when the agent last disconnected |
 
-The server tracks liveness via WebSocket pings. If the agent stops responding to pings, the connection is closed and the agent transitions to **Offline**. `last_seen` is updated whenever the agent disconnects cleanly or times out.
+The server tracks liveness via WebSocket pings. If the agent stops responding to pings, the connection is closed and the agent transitions to **Offline**. `last_seen` is updated whenever the agent disconnects cleanly or times out. The agent watches the server the same way: when it has heard nothing for 90 seconds (three missed pings), it drops the connection and reconnects, so a link that died without closing does not leave it waiting for minutes. A result the agent could not send before the connection dropped, such as a finished backup's report, is kept and sent first once it is back. See [Connection Lifecycle](api-reference.md#connection-lifecycle).
 
 "Disconnected" does not mean the agent is deleted or its data is lost — it simply means the agent is not currently reachable. Scheduled backups for that agent will fail until the agent reconnects.
 

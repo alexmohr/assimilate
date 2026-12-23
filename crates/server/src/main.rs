@@ -51,6 +51,8 @@ enum StartupError {
     Crypto(#[from] shared::crypto::CryptoError),
     #[error("agent channel key error: {0}")]
     ChannelKey(#[from] shared::agent_channel::ChannelError),
+    #[error("{0}")]
+    SecretKey(#[from] server::secret_key::SecretKeyError),
     #[error("failed to rotate ASSIMILATE_SECRET_KEY: {0}")]
     SecretRotation(#[from] server::secret_rotation::SecretRotationError),
     #[error("failed to encrypt legacy notification channel secrets: {0}")]
@@ -173,14 +175,6 @@ async fn encrypt_legacy_channel_secrets(
     Ok(())
 }
 
-/// The secret the server ran with before `ASSIMILATE_SECRET_KEY` was rotated, from
-/// `ASSIMILATE_PREVIOUS_SECRET_KEY`; a blank value counts as unset.
-fn previous_secret_key() -> Option<String> {
-    std::env::var("ASSIMILATE_PREVIOUS_SECRET_KEY")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-}
-
 /// The keys derived from the previous secret during a rotation of `ASSIMILATE_SECRET_KEY`.
 struct PreviousSecretKeys {
     encryption_key: [u8; 32],
@@ -258,7 +252,7 @@ async fn main() -> Result<(), StartupError> {
     let log_buffer = init_logging();
 
     let database_url = std::env::var("DATABASE_URL")?;
-    let secret_key = std::env::var("ASSIMILATE_SECRET_KEY")?;
+    let secret_key = server::secret_key::SecretKey::from_env()?;
     let deployment_mode = std::env::var("ASSIMILATE_DEPLOYMENT_MODE").ok();
     let deployment_mode = DeploymentMode::from_env_value(deployment_mode.as_deref())?;
     let cookie_security = server::cookies::CookieSecurity::from_env();
@@ -277,7 +271,8 @@ async fn main() -> Result<(), StartupError> {
     let channel_key = shared::agent_channel::ChannelPrivateKey::derive(secret_key.as_bytes())?;
     let channel_fingerprint = channel_key.public_key()?.fingerprint();
     tracing::info!(fingerprint = %channel_fingerprint, "agent channel key ready");
-    let previous = PreviousSecretKeys::derive(previous_secret_key().as_deref(), &encryption_key)?;
+    let previous = server::secret_key::previous_from_env();
+    let previous = PreviousSecretKeys::derive(previous.as_deref(), &encryption_key)?;
     let channel_keys = rotate_secret_key(&pool, encryption_key, channel_key, previous).await?;
     encrypt_legacy_channel_secrets(&pool, &encryption_key).await?;
     let addr = resolve_bind_addr()?;

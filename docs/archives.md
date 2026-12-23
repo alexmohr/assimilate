@@ -143,7 +143,7 @@ Tick a result to pick it, the same as ticking it in its folder. The folder butto
 
 ### Finding files across archives
 
-Type at least two characters into the archive list's search box, and its first row offers **Find files named "..."** in every archive the list holds (or the ones the repository pills leave). Select it, or press Enter when no archive name matches, and the matches take the right-hand card: each path once, with its size, from the newest archive that holds it. The search matches part of a name, such as `nginx` or `.pdf`, or a glob such as `*.sql`. Open a result to browse it in that archive, at its folder, with it ticked. The close button returns to the archive.
+Type at least two characters into the archive list's search box, and its first row offers **Find files named "..."** in every archive the list holds (or the ones the repository pills leave). Select it, or press Enter when no archive name matches, and the matches take the right-hand card: each path once, with its size, from the newest archive that holds it. The search matches part of a name, such as `nginx` or `.pdf`, or a glob such as `*.sql`. A glob is matched against the whole path from the archive's root, so `*.sql` finds `.sql` files at the top of the archive and `**/*.sql` finds them at any depth; a glob may not contain line breaks. Each repository answers with up to 200 paths, and the search of one archive stops after 10,000 matches; when more files match than the card shows, it says so — narrow the search to see them. Open a result to browse it in that archive, at its folder, with it ticked. The close button returns to the archive.
 
 ### Picking files to restore or download
 
@@ -333,6 +333,8 @@ Tags are short labels you can attach to archives to mark significant snapshots (
 | `DELETE` | `/api/repos/{repo_id}/archives/{archive_name}/tags/{tag}` | Remove an archive tag |
 
 Using them needs the **Manage Tags** permission and read access to the archive's repository. A repository you may not read answers `404 Not Found`, as if it did not exist.
+
+Only an archive the server already knows can be tagged: one that a backup report names, the same archives the archive list shows, including one not yet indexed for browsing. Any other archive name answers `404 Not Found`; an archive created outside Assimilate appears once the repository is synced (**Sync now**). An archive name longer than 255 characters answers `400 Bad Request`.
 
 Deleting an archive deletes its tags too.
 

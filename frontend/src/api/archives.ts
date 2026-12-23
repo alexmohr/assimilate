@@ -39,6 +39,8 @@ export interface ArchiveSearchResponse {
   total_matched: number
   limit: number
   offset: number
+  /** borg had more matches than the server reads from one archive; `total_matched` counts the ones read. */
+  truncated: boolean
 }
 
 export async function listRepoArchives(repoId: number): Promise<ArchiveEntryResponse[]> {

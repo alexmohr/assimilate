@@ -6,7 +6,7 @@ description: >-
 inputs:
   publisher:
     description: >-
-      How the names of the publishing jobs begin, "<job of ci.yml> / <job of the workflow it calls>".
+      How the names of the publishing jobs begin, "<job of ci.yml> / <job of the workflow it calls>". Name one matrix job in full: each moves a tag of its own.
     required: true
 outputs:
   superseded:

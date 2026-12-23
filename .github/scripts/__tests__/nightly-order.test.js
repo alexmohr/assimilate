@@ -7,11 +7,11 @@ const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { hasPublished, main } = require("../nightly-order");
 
-const PUBLISHER = "Nightly Docker Publish / Multi-Arch Manifest";
-const published = { name: `${PUBLISHER} (assimilate)`, status: "completed", conclusion: "success" };
-const publishing = { name: `${PUBLISHER} (assimilate)`, status: "in_progress", conclusion: null };
-const queued = { name: `${PUBLISHER} (assimilate)`, status: "queued", conclusion: null };
-const failed = { name: `${PUBLISHER} (assimilate)`, status: "completed", conclusion: "failure" };
+const PUBLISHER = "Nightly Docker Publish / Multi-Arch Manifest (assimilate)";
+const published = { name: PUBLISHER, status: "completed", conclusion: "success" };
+const publishing = { name: PUBLISHER, status: "in_progress", conclusion: null };
+const queued = { name: PUBLISHER, status: "queued", conclusion: null };
+const failed = { name: PUBLISHER, status: "completed", conclusion: "failure" };
 const skipped = { name: "Nightly Docker Publish", status: "completed", conclusion: "skipped" };
 const building = {
   name: "Nightly Docker Publish / Publish assimilate (linux/amd64)",
@@ -25,6 +25,14 @@ test("a publish that started or passed counts, any other does not", () => {
   assert.equal(hasPublished([publishing], PUBLISHER), true);
   assert.equal(hasPublished([queued, failed, skipped, building, other], PUBLISHER), false);
   assert.equal(hasPublished([], PUBLISHER), false);
+});
+
+test("a newer publish of one image does not stand for the other", () => {
+  const agent = "Nightly Docker Publish / Multi-Arch Manifest (assimilate-agent)";
+  const agentFailed = { name: agent, status: "completed", conclusion: "failure" };
+  assert.equal(hasPublished([published, agentFailed], agent), false);
+  const agentPublished = { ...agentFailed, conclusion: "success" };
+  assert.equal(hasPublished([failed, agentPublished], PUBLISHER), false);
 });
 
 /** Runs `main` as run number 5; `newer` maps run numbers to their jobs. */
@@ -105,7 +113,10 @@ test("every publisher the workflows ask about is a job that exists", () => {
     assert.ok(publisher && more.length === 0, `${name} should check the nightly order once`);
     const [caller, job] = publisher.split(" / ");
     assert.ok(ci.includes(`\n    name: ${caller}\n`), `ci.yml has no job "${caller}"`);
-    assert.ok(called.includes(`\n    name: ${job} `), `${name} has no job "${job} ..."`);
+    const jobName = called.split("\n").find((line) => line.startsWith(`    name: ${job}`));
+    assert.ok(jobName, `${name} has no job "${job} ..."`);
+    // Each job of a matrix moves a tag of its own, so it must ask about itself.
+    assert.ok(!jobName.includes("matrix.") || jobName === `    name: ${job}`, jobName);
   }
 });
 

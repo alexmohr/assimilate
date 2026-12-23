@@ -123,7 +123,7 @@ jobs:
         if: inputs.rolling-tag != ''
         uses: ./.github/actions/check-nightly-order
         with:
-          publisher: "Nightly Docker Publish / Multi-Arch Manifest"
+          publisher: "Nightly Docker Publish / Multi-Arch Manifest (${{ matrix.image }})"
       - name: Move the rolling tag to this build
         if: inputs.rolling-tag != '' && steps.order.outputs.superseded != 'true'
         env:

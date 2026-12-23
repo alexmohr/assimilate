@@ -26,7 +26,7 @@ use tokio::net::TcpListener;
 
 use super::{
     TEST_KEY_DIR,
-    append_only::{Access, BACKUP_COPY, Login, SetupError, check, disable, enable},
+    append_only::{Access, BACKUP_COPY, KeysEdit, Login, SetupError, check, disable, enable, undo},
     authorized_keys::{self, MAINTENANCE_COMMENT, Restriction},
     keys,
 };
@@ -662,7 +662,7 @@ impl Fixture {
 
     /// Restricts the server's key on this host to the repositories `repos`,
     /// logging in with that key.
-    async fn enable_with_server_key(&self, repos: &[&str]) -> Result<(), SetupError> {
+    async fn enable_with_server_key(&self, repos: &[&str]) -> Result<KeysEdit, SetupError> {
         self.scoped(enable(self.login(), &paths(repos), Access::ServerKey))
             .await
     }
@@ -909,6 +909,76 @@ async fn turning_it_off_restores_the_plain_key_and_removes_the_maintenance_key()
     assert!(!text.contains(MAINTENANCE_COMMENT), "{text}");
     assert!(text.contains("bob"), "{text}");
     assert!(!text.contains("command="), "{text}");
+}
+
+#[tokio::test]
+async fn undoing_a_setup_puts_the_file_back_as_it_was() {
+    let host = Fixture::start(HostOptions::default()).await;
+    let before = host.authorized_keys();
+    let edit = host
+        .enable_with_server_key(&["/srv/borg/a"])
+        .await
+        .expect("enable");
+    assert_ne!(host.authorized_keys(), before);
+
+    let restriction = host.scoped(undo(host.login(), &edit)).await.expect("undo");
+
+    assert_eq!(host.authorized_keys(), before);
+    assert_eq!(restriction, Restriction::Unrestricted);
+}
+
+#[tokio::test]
+async fn undoing_a_removal_puts_the_restriction_back() {
+    let host = Fixture::start(HostOptions::default()).await;
+    host.enable_with_server_key(&["/srv/borg/a"])
+        .await
+        .expect("enable");
+    let restricted = host.authorized_keys();
+    let edit = host
+        .scoped(disable(host.login(), Access::ServerKey))
+        .await
+        .expect("disable");
+    assert_ne!(host.authorized_keys(), restricted);
+
+    let restriction = host.scoped(undo(host.login(), &edit)).await.expect("undo");
+
+    assert_eq!(host.authorized_keys(), restricted);
+    assert_eq!(restriction, Restriction::AppendOnly);
+}
+
+#[tokio::test]
+async fn undoing_leaves_a_file_someone_else_changed_alone() {
+    let host = Fixture::start(HostOptions::default()).await;
+    let edit = host
+        .enable_with_server_key(&["/srv/borg/a"])
+        .await
+        .expect("enable");
+    let changed = format!("{}ssh-ed25519 AAAA bob\n", host.authorized_keys());
+    host.set_authorized_keys(&changed);
+
+    let result = host.scoped(undo(host.login(), &edit)).await;
+
+    assert!(
+        matches!(result, Err(SetupError::ChangedMeanwhile)),
+        "{result:?}"
+    );
+    assert_eq!(host.authorized_keys(), changed);
+}
+
+#[tokio::test]
+async fn an_undo_the_host_does_not_keep_leaves_the_restriction_in_place() {
+    let host = Fixture::start(HostOptions::default()).await;
+    let edit = host
+        .enable_with_server_key(&["/srv/borg/a"])
+        .await
+        .expect("enable");
+    let restricted = host.authorized_keys();
+    host.fault(|faults| faults.drop_keys_write = Some(0));
+
+    let result = host.scoped(undo(host.login(), &edit)).await;
+
+    assert!(matches!(result, Err(SetupError::NotWritten)), "{result:?}");
+    assert_eq!(host.authorized_keys(), restricted);
 }
 
 #[tokio::test]

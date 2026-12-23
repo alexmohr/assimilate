@@ -1266,28 +1266,44 @@ async fn exec_sudo_command(
     .await
 }
 
-/// Execute a command with sudo. If sudo fails for any reason (not installed, not in sudoers,
-/// password required, etc.), automatically retry the command without sudo.
+/// Execute a command with sudo, or without it on a host where sudo cannot be
+/// used: not installed, the user not in sudoers, or a password required that
+/// was not given.
 ///
 /// This ensures the deploy works for both root users (where sudo is unnecessary but harmless),
-/// non-root users with passwordless sudo, non-root users connecting without a password where
-/// sudo prompts would otherwise hang, and machines where sudo is not installed at all.
-/// The only cost of a sudo failure + retry is one additional SSH round trip.
+/// non-root users with passwordless sudo, and machines where sudo is not installed at all.
+/// A command that sudo did run is never run again: its failure is the answer, and it may
+/// already have changed the host.
 async fn exec_with_sudo_fallback(
     session: &client::Handle<SshClientHandler>,
     command: &str,
     password: Option<&str>,
 ) -> Result<(u32, String, String), SshError> {
     let (exit_code, stdout, stderr) = exec_sudo_command(session, command, password).await?;
+    if exit_code != 0 && !sudo_is_unavailable(session, password).await {
+        return Ok((exit_code, stdout, stderr));
+    }
     resolve_fallback(exit_code, stdout, stderr, || exec_command(session, command)).await
 }
 
-/// If the command under sudo exited non-zero, retry the same command without sudo.
+/// Whether sudo refuses to run even `true`. A failed command does not say by
+/// itself whether sudo or the command failed: sudo passes the command's exit
+/// status on, exits 1 for its own refusals as many commands do, and words them
+/// in the host's language. A host that no longer answers counts as sudo
+/// working, so the failure already at hand is what gets reported.
+async fn sudo_is_unavailable(
+    session: &client::Handle<SshClientHandler>,
+    password: Option<&str>,
+) -> bool {
+    exec_sudo_command(session, "true", password)
+        .await
+        .is_ok_and(|(exit_code, _, _)| exit_code != 0)
+}
+
+/// If sudo could not run the command, run the same command without sudo.
 ///
-/// The common causes are: sudo not installed (exit 127), user not in sudoers, or
-/// sudo requiring a password when none was provided.  In all these cases the command
-/// should be re-run without sudo so that the actual command result (success or a
-/// meaningful error) is what the caller sees.
+/// When that fails as well, sudo's own error is added to the command's: the
+/// reason is often that the command needed the rights sudo did not give.
 async fn resolve_fallback<F, Fut>(
     exit_code: u32,
     stdout: String,
@@ -1299,10 +1315,18 @@ where
     Fut: std::future::Future<Output = Result<(u32, String, String), SshError>>,
 {
     if exit_code == 0 {
-        Ok((exit_code, stdout, stderr))
-    } else {
-        fallback().await
+        return Ok((exit_code, stdout, stderr));
     }
+    let (fallback_code, fallback_stdout, fallback_stderr) = fallback().await?;
+    if fallback_code == 0 {
+        return Ok((fallback_code, fallback_stdout, fallback_stderr));
+    }
+    let explained = format!(
+        "{} (run without sudo because sudo failed with exit {exit_code}: {})",
+        fallback_stderr.trim(),
+        stderr.trim()
+    );
+    Ok((fallback_code, fallback_stdout, explained))
 }
 
 /// Where the agent's systemd unit is installed.
@@ -2489,6 +2513,24 @@ mod tests {
         assert!(
             err.to_string().contains("fallback failed"),
             "error should propagate from fallback"
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_fallback_reports_sudos_error_with_the_commands() {
+        let (code, _, stderr) = resolve_fallback(
+            1,
+            String::new(),
+            "sudo: a password is required\n".to_string(),
+            || async { Ok((4, String::new(), "Access denied\n".to_string())) },
+        )
+        .await
+        .unwrap();
+        assert_eq!(code, 4);
+        assert_eq!(
+            stderr,
+            "Access denied (run without sudo because sudo failed with exit 1: sudo: a password is \
+             required)"
         );
     }
 

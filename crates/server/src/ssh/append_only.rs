@@ -57,6 +57,9 @@ pub enum SetupError {
     /// undone.
     #[error("the key the agents use stopped working after the change, so it was undone")]
     BackupKeyRejected,
+    /// Someone else changed the file after the change that was to be undone.
+    #[error("authorized_keys was changed by someone else meanwhile, so it was left as it is")]
+    ChangedMeanwhile,
     /// The server's own key is not on the host and no password was given.
     #[error(
         "the server's key is not accepted by the host, or gets no SFTP session there; the SSH \
@@ -110,6 +113,15 @@ impl std::fmt::Debug for Access<'_> {
             Self::Password(_) => f.write_str("Password([REDACTED])"),
         }
     }
+}
+
+/// A change made to a host's `authorized_keys`, for [`undo`].
+#[derive(Debug, Clone)]
+pub struct KeysEdit {
+    before: String,
+    after: String,
+    /// The key that can edit the file as the change left it.
+    editor: KeyRole,
 }
 
 /// What a connection check found.
@@ -305,6 +317,8 @@ async fn editor(
 /// Safe to run again: it brings the host's file in line with the current set
 /// of repositories, which is how a newly added repository is let in.
 ///
+/// Returns the change, so a caller that cannot record it can [`undo`] it.
+///
 /// # Errors
 ///
 /// Returns a [`SetupError`] naming the step that failed. A key the host turns
@@ -316,7 +330,7 @@ pub async fn enable(
     login: Login<'_>,
     repo_paths: &[String],
     access: Access<'_>,
-) -> Result<(), SetupError> {
+) -> Result<KeysEdit, SetupError> {
     // The steps hold russh's connection state across many awaits, which makes
     // the future large; boxing it keeps every caller's future small.
     Box::pin(enable_steps(login, repo_paths, access)).await
@@ -326,7 +340,7 @@ async fn enable_steps(
     login: Login<'_>,
     repo_paths: &[String],
     access: Access<'_>,
-) -> Result<(), SetupError> {
+) -> Result<KeysEdit, SetupError> {
     let maintenance = keys::ensure_maintenance_key().await?.public_key().clone();
     let backup = keys::read_backup_public_key().await?;
     // Refuse a path that cannot be put in a forced command before touching
@@ -384,36 +398,38 @@ async fn enable_steps(
         user = login.user,
         "append-only set up on the host"
     );
-    Ok(())
+    Ok(KeysEdit {
+        before: original,
+        after: restricted,
+        editor: KeyRole::Maintenance,
+    })
 }
 
 /// Takes append-only away: the agents' key is a plain line again and the
 /// maintenance key is removed from the host.
+///
+/// Returns the change, so a caller that cannot record it can [`undo`] it.
 ///
 /// # Errors
 ///
 /// Returns a [`SetupError`] naming the step that failed. A key the host
 /// refuses, or a write it does not keep, is undone by putting the file back as
 /// it was; if that fails as well, [`BACKUP_COPY`] holds its first state.
-pub async fn disable(login: Login<'_>, access: Access<'_>) -> Result<(), SetupError> {
+pub async fn disable(login: Login<'_>, access: Access<'_>) -> Result<KeysEdit, SetupError> {
     // The steps hold russh's connection state across many awaits, which makes
     // the future large; boxing it keeps every caller's future small.
     Box::pin(disable_steps(login, access)).await
 }
 
-async fn disable_steps(login: Login<'_>, access: Access<'_>) -> Result<(), SetupError> {
+async fn disable_steps(login: Login<'_>, access: Access<'_>) -> Result<KeysEdit, SetupError> {
     let maintenance = keys::ensure_maintenance_key().await?.public_key().clone();
     let backup = keys::read_backup_public_key().await?;
 
     let (session, sftp, _) = editor(login, access).await?;
     let current = read_authorized_keys(&sftp).await?;
     keep_first_copy(&sftp, &current).await;
-    if let Err(e) = write_authorized_keys(
-        &sftp,
-        &authorized_keys::without_append_only(&current, &backup, &maintenance),
-    )
-    .await
-    {
+    let plain = authorized_keys::without_append_only(&current, &backup, &maintenance);
+    if let Err(e) = write_authorized_keys(&sftp, &plain).await {
         put_back(&sftp, &current, "the plain key was not written").await;
         return Err(e);
     }
@@ -432,7 +448,43 @@ async fn disable_steps(login: Login<'_>, access: Access<'_>) -> Result<(), Setup
         user = login.user,
         "append-only removed from the host"
     );
-    Ok(())
+    Ok(KeysEdit {
+        before: current,
+        after: plain,
+        editor: KeyRole::Backup,
+    })
+}
+
+/// Puts a host's `authorized_keys` back as it was before `edit`, and returns
+/// how the agents' key is restricted again. A file that is no longer as `edit`
+/// left it is not touched: someone else's change would be lost.
+///
+/// # Errors
+///
+/// Returns a [`SetupError`] naming the step that failed. The file is then as
+/// `edit` left it, unless the host did not keep that either.
+pub async fn undo(login: Login<'_>, edit: &KeysEdit) -> Result<Restriction, SetupError> {
+    // Boxed for the same reason as `enable`: the connection state makes it large.
+    Box::pin(undo_steps(login, edit)).await
+}
+
+async fn undo_steps(login: Login<'_>, edit: &KeysEdit) -> Result<Restriction, SetupError> {
+    let backup = keys::read_backup_public_key().await?;
+    let session = connect_role(edit.editor, login).await?;
+    let sftp = timed(open_sftp(&session)).await?;
+    if read_authorized_keys(&sftp).await? != edit.after {
+        return Err(SetupError::ChangedMeanwhile);
+    }
+    if let Err(e) = write_authorized_keys(&sftp, &edit.before).await {
+        put_back(&sftp, &edit.after, "the change was not undone").await;
+        return Err(e);
+    }
+    info!(
+        host = login.host,
+        user = login.user,
+        "change to authorized_keys undone"
+    );
+    Ok(authorized_keys::restriction_of(&edit.before, &backup))
 }
 
 /// Tries both keys against the host and reads its `authorized_keys`.

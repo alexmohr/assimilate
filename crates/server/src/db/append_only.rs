@@ -166,7 +166,7 @@ pub async fn get_login(
 ///
 /// Returns [`ApiError::Database`] if the query fails.
 pub async fn upsert_login(
-    pool: &PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     repo_host_id: i64,
     ssh_user: &str,
 ) -> Result<(), ApiError> {
@@ -176,10 +176,56 @@ pub async fn upsert_login(
         repo_host_id,
         ssh_user,
     )
-    .execute(pool)
+    .execute(executor)
     .await
     .map_err(ApiError::Database)?;
     Ok(())
+}
+
+/// Why an append-only login could not be recorded.
+#[derive(Debug, thiserror::Error)]
+pub enum RecordLoginError {
+    /// The database holds what it did before.
+    #[error("not saved: {0}")]
+    NotSaved(ApiError),
+    /// Saving was asked for, but not confirmed: the database may hold it.
+    #[error("not confirmed: {0}")]
+    Unconfirmed(sqlx::Error),
+}
+
+/// Marks a login append-only and gives each of its repositories a maintenance
+/// schedule, or does neither.
+///
+/// # Errors
+///
+/// Returns a [`RecordLoginError`] saying whether the login may have been
+/// recorded all the same.
+pub async fn record_login(
+    pool: &PgPool,
+    repo_host_id: i64,
+    ssh_user: &str,
+    repos: &[LoginRepoRow],
+    next_run_at: Option<Timestamp>,
+) -> Result<(), RecordLoginError> {
+    let tx = record_login_uncommitted(pool, repo_host_id, ssh_user, repos, next_run_at)
+        .await
+        .map_err(RecordLoginError::NotSaved)?;
+    tx.commit().await.map_err(RecordLoginError::Unconfirmed)
+}
+
+async fn record_login_uncommitted(
+    pool: &PgPool,
+    repo_host_id: i64,
+    ssh_user: &str,
+    repos: &[LoginRepoRow],
+    next_run_at: Option<Timestamp>,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, ApiError> {
+    let mut tx = pool.begin().await?;
+    upsert_login(&mut *tx, repo_host_id, ssh_user).await?;
+    for repo in repos {
+        ensure_maintenance(&mut *tx, repo.id, next_run_at).await?;
+    }
+    Ok(tx)
 }
 
 /// Marks a login as not append-only.
@@ -274,7 +320,7 @@ pub async fn list_login_repos(
 ///
 /// Returns [`ApiError::Database`] if the query fails.
 pub async fn ensure_maintenance(
-    pool: &PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     repo_id: i64,
     next_run_at: Option<Timestamp>,
 ) -> Result<(), ApiError> {
@@ -285,7 +331,7 @@ pub async fn ensure_maintenance(
         DEFAULT_MAINTENANCE_CRON,
         next_run_at,
     )
-    .execute(pool)
+    .execute(executor)
     .await
     .map_err(ApiError::Database)?;
     Ok(())

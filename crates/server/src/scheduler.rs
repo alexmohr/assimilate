@@ -5748,6 +5748,108 @@ esac
         );
     }
 
+    /// Runs a due schedule with two required targets whose first one reports
+    /// that its backup failed. Returns what the second target's agent was sent
+    /// once the whole run is over.
+    async fn sent_after_the_first_target_reports_failure(
+        pool: &sqlx::PgPool,
+        on_failure: shared::types::OnFailure,
+    ) -> Vec<shared::protocol::ServerToAgent> {
+        let fixture = TickFixture::new(pool);
+        let first_id = db::insert_agent(pool, "reported-first", None, "hash", None, None)
+            .await
+            .unwrap()
+            .id;
+        let second_id = db::insert_agent(pool, "reported-second", None, "hash", None, None)
+            .await
+            .unwrap()
+            .id;
+        let repo = insert_tick_repo(
+            pool,
+            &fixture.key,
+            "reported-failure",
+            "ssh-ed25519 AAAAREPORTEDFAILURETEST",
+        )
+        .await;
+        let schedule_id = insert_tick_schedule(
+            pool,
+            repo.id,
+            "reported-failure-sched",
+            on_failure,
+            &[(first_id, 0), (second_id, 1)],
+        )
+        .await;
+        make_due(pool, schedule_id).await;
+        let mut first_rx = register_fake_agent(&fixture.registry, first_id).await;
+        let mut second_rx = register_fake_agent(&fixture.registry, second_id).await;
+
+        fixture.run(pool).await;
+        assert!(matches!(
+            trigger_after_config(&mut first_rx).await,
+            shared::protocol::ServerToAgent::RunBackupNow { .. }
+        ));
+        let report = |agent_id, success| completion_bus::OperationOutcome {
+            agent_id,
+            repo_id: repo.id,
+            kind: shared::types::ScheduleType::Backup,
+            success,
+        };
+        fixture.bus.publish(report(first_id, false));
+
+        let mut sent = Vec::new();
+        if on_failure == shared::types::OnFailure::Continue {
+            sent.push(trigger_after_config(&mut second_rx).await);
+            fixture.bus.publish(report(second_id, true));
+        }
+        assert!(
+            fixture
+                .background_task_tracker
+                .wait_until_idle(std::time::Duration::from_secs(5))
+                .await,
+            "the run must finish"
+        );
+        while let Ok(message) = second_rx.try_recv() {
+            sent.push(message);
+        }
+        sent
+    }
+
+    /// With `on_failure = stop`, a required target that reports a failed backup
+    /// ends the run: the next target is never told to start.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_reported_failure_stops_the_remaining_targets(pool: sqlx::PgPool) {
+        let sent =
+            sent_after_the_first_target_reports_failure(&pool, shared::types::OnFailure::Stop)
+                .await;
+
+        assert!(
+            !sent.iter().any(|message| matches!(
+                message,
+                shared::protocol::ServerToAgent::RunBackupNow { .. }
+            )),
+            "the second target must not be started, got: {sent:?}"
+        );
+    }
+
+    /// With `on_failure = continue`, the same report leaves the rest of the run
+    /// alone: the next target still gets its backup.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_reported_failure_leaves_the_rest_of_a_continuing_run_alone(pool: sqlx::PgPool) {
+        let sent =
+            sent_after_the_first_target_reports_failure(&pool, shared::types::OnFailure::Continue)
+                .await;
+
+        assert!(
+            matches!(
+                sent.first(),
+                Some(shared::protocol::ServerToAgent::RunBackupNow { .. })
+            ),
+            "the second target must still be started, got: {sent:?}"
+        );
+    }
+
     /// A due backup schedule on its own repository and agent, named `stem`,
     /// with that agent connected to `fixture`. Returns `(schedule_id, repo_id,
     /// agent_id, what the agent is sent)`.

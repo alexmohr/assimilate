@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM backup_reports WHERE agent_id = $1 AND repo_id = $2 AND abandoned AND (run_id = $3 OR ($3::text IS NULL AND run_id IS NULL AND started_at = $4))) AS \"abandoned!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "abandoned!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "0a2b00b98a732c6f1140c9b5137835693bb188d237a7aa2c980c9e707dbf1a71"
+}

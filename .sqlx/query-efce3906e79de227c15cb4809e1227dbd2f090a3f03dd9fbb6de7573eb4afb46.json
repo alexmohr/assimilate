@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE backup_reports br SET status = 'failed', finished_at = NOW(), error_message = 'Agent ''' || a.hostname || ''' reconnected without this backup: it is no longer running it, and its result never arrived' FROM agents a WHERE a.id = br.agent_id AND br.agent_id = $1 AND br.status = 'started' AND br.run_id IS NOT NULL AND NOT (br.run_id = ANY($2)) RETURNING br.agent_id, a.hostname, br.repo_id, br.schedule_id, br.run_id, br.error_message AS \"error_message!\"",
+  "query": "UPDATE backup_reports br SET status = 'failed', abandoned = true, finished_at = NOW(), error_message = 'Agent ''' || a.hostname || ''' reconnected without this backup: it is no longer running it, and its result never arrived' FROM agents a WHERE a.id = br.agent_id AND br.agent_id = $1 AND br.status = 'started' AND br.run_id IS NOT NULL AND NOT (br.run_id = ANY($2)) RETURNING br.agent_id, a.hostname, br.repo_id, br.schedule_id, br.run_id, br.error_message AS \"error_message!\"",
   "describe": {
     "columns": [
       {
@@ -85,5 +85,5 @@
       true
     ]
   },
-  "hash": "5226b58eea0c016fb3947745ca2a5ab10fd47a5e820d56776c9adcb6af0937fe"
+  "hash": "efce3906e79de227c15cb4809e1227dbd2f090a3f03dd9fbb6de7573eb4afb46"
 }

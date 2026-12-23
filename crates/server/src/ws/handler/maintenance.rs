@@ -72,6 +72,7 @@ pub(super) async fn handle_check_completed(args: CheckCompletedArgs<'_>) {
         agent_id,
         repo_id: repo_id.0,
         kind: ScheduleType::Check,
+        run_id: None,
         success,
     });
     let repo_name = db::get_repo_name(&state.pool, repo_id.0)
@@ -181,6 +182,7 @@ pub(super) async fn handle_verify_completed(args: VerifyCompletedArgs<'_>) {
         agent_id,
         repo_id: repo_id.0,
         kind: ScheduleType::Verify,
+        run_id: None,
         success,
     });
     if let Ok(target_name) = db::get_repo_name(&state.pool, repo_id.0).await {

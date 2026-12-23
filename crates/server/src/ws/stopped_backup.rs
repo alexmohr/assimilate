@@ -134,6 +134,7 @@ pub async fn announce_stopped(
         agent_id,
         repo_id,
         kind: shared::types::ScheduleType::Backup,
+        run_id: None,
         success: false,
     });
     if state
@@ -273,6 +274,7 @@ mod tests {
             agent_id: outcome_agent,
             repo_id: outcome_repo,
             kind,
+            run_id: _,
             success,
         } = outcomes.try_recv().unwrap();
         assert_eq!(

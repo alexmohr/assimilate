@@ -400,6 +400,11 @@ pub async fn settle_pending_report_for_target(
     Ok(())
 }
 
+/// Records that the agent began a backup. A run the server dispatched moves
+/// its report from `pending` to `started`; so does one the server had given up
+/// on (`abandoned`), since the agent is evidently running it. A backup without
+/// a `run_id` gets a report of its own.
+///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
@@ -414,8 +419,11 @@ pub async fn insert_backup_started(
 ) -> Result<(), ApiError> {
     if let Some(rid) = run_id {
         sqlx::query!(
-            "UPDATE backup_reports SET started_at = $1, status = 'started', borg_command = $2 \
-             WHERE run_id = $3 AND agent_id = $4 AND repo_id = $5 AND status = 'pending'",
+            "UPDATE backup_reports SET started_at = $1, status = 'started', borg_command = $2, \
+             finished_at = CASE WHEN abandoned THEN $1 ELSE finished_at END, error_message = CASE \
+             WHEN abandoned THEN NULL ELSE error_message END, acknowledged = acknowledged AND NOT \
+             abandoned, abandoned = false WHERE run_id = $3 AND agent_id = $4 AND repo_id = $5 \
+             AND (status = 'pending' OR abandoned)",
             started_at,
             borg_command,
             rid,
@@ -493,8 +501,9 @@ pub async fn fail_started_backups_for_agent_restart(
 ) -> Result<Vec<AbandonedBackup>, ApiError> {
     sqlx::query_as!(
         AbandonedBackup,
-        "UPDATE backup_reports SET status = 'failed', finished_at = NOW(), error_message = $1 \
-         WHERE agent_id = $2 AND status = 'started' RETURNING repo_id, schedule_id",
+        "UPDATE backup_reports SET status = 'failed', abandoned = true, finished_at = NOW(), \
+         error_message = $1 WHERE agent_id = $2 AND status = 'started' RETURNING repo_id, \
+         schedule_id",
         format!("Agent '{hostname}' restarted; backup abandoned"),
         agent_id,
     )
@@ -555,9 +564,10 @@ pub async fn fail_other_started_backups(
     hostname: &str,
 ) -> Result<u64, ApiError> {
     let result = sqlx::query!(
-        "UPDATE backup_reports SET status = 'failed', finished_at = NOW(), error_message = $1 \
-         WHERE agent_id = $2 AND repo_id = $3 AND status IN ('pending', 'started') AND NOT \
-         (run_id IS NOT DISTINCT FROM $4 AND ($4::text IS NOT NULL OR started_at = $5))",
+        "UPDATE backup_reports SET status = 'failed', abandoned = true, finished_at = NOW(), \
+         error_message = $1 WHERE agent_id = $2 AND repo_id = $3 AND status IN ('pending', \
+         'started') AND NOT (run_id IS NOT DISTINCT FROM $4 AND ($4::text IS NOT NULL OR \
+         started_at = $5))",
         format!("Agent '{hostname}' restarted; backup abandoned"),
         agent_id,
         repo_id,
@@ -579,6 +589,16 @@ pub async fn fail_other_started_backups(
 /// anything still waiting on those operations via the completion bus instead
 /// of leaving it blocked on a session that will never report back.
 ///
+/// `pending` rows are failed as well, on purpose. Whether their trigger got
+/// through the connection that was cut is unknown, and nothing else settles
+/// them: the agent never starts a run whose trigger was lost, and the task
+/// that sent it only waits, it does not touch the report. Left `pending`, a
+/// run a person asked for would also be handed over again by the reconnect
+/// catch-up, and run twice by an agent that did get it. Every row failed here
+/// is marked `abandoned`, so a run the agent has after all is put right by its
+/// `BackupStarted` ([`insert_backup_started`]) or its result
+/// ([`settle_abandoned_backup_report`]).
+///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
@@ -588,8 +608,9 @@ pub async fn fail_started_backups_for_agent_reconnect(
     hostname: &str,
 ) -> Result<Vec<i64>, ApiError> {
     let mut repo_ids: Vec<i64> = sqlx::query_scalar!(
-        "UPDATE backup_reports SET status = 'failed', finished_at = NOW(), error_message = $1 \
-         WHERE agent_id = $2 AND status IN ('pending', 'started') RETURNING repo_id",
+        "UPDATE backup_reports SET status = 'failed', abandoned = true, finished_at = NOW(), \
+         error_message = $1 WHERE agent_id = $2 AND status IN ('pending', 'started') RETURNING \
+         repo_id",
         format!("Agent '{hostname}' reconnected; previous backup abandoned"),
         agent_id,
     )
@@ -723,6 +744,60 @@ pub async fn backup_report_in_flight(
     .map_err(ApiError::Database)
 }
 
+/// Whether a completion for `run_id` corrects a report the server marked
+/// failed on its own (`abandoned`): `agent_id`'s row for that run on
+/// `repo_id`, or, for a completion without a `run_id`, the one its
+/// `BackupStarted` recorded at `started_at`.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn backup_report_abandoned(
+    pool: &PgPool,
+    agent_id: i64,
+    repo_id: i64,
+    run_id: Option<&str>,
+    started_at: Timestamp,
+) -> Result<bool, ApiError> {
+    sqlx::query_scalar!(
+        "SELECT EXISTS (SELECT 1 FROM backup_reports WHERE agent_id = $1 AND repo_id = $2 AND \
+         abandoned AND (run_id = $3 OR ($3::text IS NULL AND run_id IS NULL AND started_at = \
+         $4))) AS \"abandoned!\"",
+        agent_id,
+        repo_id,
+        run_id,
+        started_at,
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(ApiError::Database)
+}
+
+/// Whether any agent has a backup of `repo_id` running (`started`).
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn repo_has_backup_running(pool: &PgPool, repo_id: i64) -> Result<bool, ApiError> {
+    sqlx::query_scalar!(
+        "SELECT EXISTS (SELECT 1 FROM backup_reports WHERE repo_id = $1 AND status = 'started') \
+         AS \"running!\"",
+        repo_id,
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(ApiError::Database)
+}
+
+/// The report a completion is written onto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettledReport {
+    /// One that is `pending` or `started`.
+    InFlight,
+    /// One the server marked failed on its own.
+    Abandoned,
+}
+
 /// Writes a completion onto the in-flight report it settles, as
 /// [`backup_report_in_flight`] finds it. Returns whether there was one: a
 /// completion that matches no in-flight report changes nothing.
@@ -734,14 +809,60 @@ pub async fn settle_in_flight_backup_report(
     pool: &PgPool,
     params: &InsertReportParams,
 ) -> Result<bool, ApiError> {
+    settle_backup_report(pool, params, SettledReport::InFlight).await
+}
+
+/// Writes a completion onto the report the server had marked failed on its
+/// own, as [`backup_report_abandoned`] finds it. Returns whether there was
+/// one. The report is no longer `abandoned` afterwards, so a repeat of the
+/// completion finds nothing to correct, and neither does one for a run whose
+/// result the agent already gave.
+///
+/// The run's archive may have been imported by a repository sync in the
+/// meantime, as a report of its own. That one is dropped: the archive is
+/// counted once, on the run that wrote it.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn settle_abandoned_backup_report(
+    pool: &PgPool,
+    params: &InsertReportParams,
+) -> Result<bool, ApiError> {
+    let mut tx = pool.begin().await.map_err(ApiError::Database)?;
+    // Only rolled back, by dropping `tx`, when there is nothing to correct:
+    // the import must not go then.
+    sqlx::query!(
+        "DELETE FROM backup_reports WHERE agent_id = $1 AND repo_id = $2 AND archive_name = $3 \
+         AND run_id IS NULL AND borg_command IS NULL AND status = 'success'",
+        params.agent_id,
+        params.repo_id,
+        params.archive_name.as_deref(),
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
+    let settled = settle_backup_report(&mut *tx, params, SettledReport::Abandoned).await?;
+    if settled {
+        tx.commit().await.map_err(ApiError::Database)?;
+    }
+    Ok(settled)
+}
+
+async fn settle_backup_report<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    params: &InsertReportParams,
+    settled: SettledReport,
+) -> Result<bool, ApiError> {
     let result = sqlx::query!(
         "UPDATE backup_reports SET schedule_id = COALESCE($1, schedule_id), finished_at = $2, \
          status = $3, original_size = $4, compressed_size = $5, deduplicated_size = $6, \
          repo_unique_csize = $7, files_processed = $8, duration_secs = $9, error_message = $10, \
          warnings = $11, borg_version = $12, matched = $13, archive_name = $14, borg_command = \
-         COALESCE($15, borg_command), started_at = $16 WHERE agent_id = $18 AND repo_id = $19 AND \
-         status IN ('pending', 'started') AND (run_id = $17 OR ($17::text IS NULL AND run_id IS \
-         NULL AND status = 'started' AND started_at = $16))",
+         COALESCE($15, borg_command), started_at = $16, acknowledged = acknowledged AND NOT \
+         abandoned, abandoned = false WHERE agent_id = $18 AND repo_id = $19 AND CASE WHEN $20 \
+         THEN abandoned ELSE status IN ('pending', 'started') END AND (run_id = $17 OR ($17::text \
+         IS NULL AND run_id IS NULL AND (status = 'started' OR abandoned) AND started_at = $16))",
         params.schedule_id,
         params.finished_at,
         &params.status.to_string(),
@@ -761,8 +882,9 @@ pub async fn settle_in_flight_backup_report(
         params.run_id.as_deref(),
         params.agent_id,
         params.repo_id,
+        settled == SettledReport::Abandoned,
     )
-    .execute(pool)
+    .execute(executor)
     .await
     .map_err(ApiError::Database)?;
     Ok(result.rows_affected() > 0)

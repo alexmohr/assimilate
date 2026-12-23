@@ -293,6 +293,11 @@ things keep that capacity for runs that matter:
   macOS packages; only the two desktop installers need further macOS runners;
 - a push to a pull request cancels the CI run of its previous commit. Runs on
   `main` and in the merge queue are never cancelled this way;
+- a push to `main` cancels the unfinished CI runs of older `main` commits
+  (`cancel-superseded-main-runs.yml`), and an older run is no longer re-run. A
+  run that is publishing is left alone, and so is one whose coverage an open
+  pull request still needs to compare with. A cancelled run leaves its
+  commit without `sha-<commit>` images;
 - the workflows that follow a CI run do not pile up: a cancelled run starts no
   coverage check or review, and of the label syncs waiting for the same pull
   request only the newest is kept;

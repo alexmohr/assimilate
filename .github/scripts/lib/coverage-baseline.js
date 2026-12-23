@@ -192,4 +192,4 @@ async function selectBaselineRun({ github, owner, repo, defaultBranch, baseSha }
   };
 }
 
-module.exports = { BaselineKind, COVERAGE_ARTIFACT, MAX_SKIP_CI_HOPS, RunEvent, readBaseSha, selectBaselineRun };
+module.exports = { BaselineKind, COVERAGE_ARTIFACT, MAX_SKIP_CI_HOPS, RunEvent, hasCoverageArtifact, readBaseSha, selectBaselineRun };

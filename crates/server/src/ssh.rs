@@ -258,7 +258,21 @@ pub async fn scan_host_key(host: &str, port: u16) -> Result<String, SshError> {
 /// that shouldn't sit under a predictable name in a directory other
 /// principals on the host/container can read or write.
 fn pinned_known_hosts_dir() -> PathBuf {
+    #[cfg(test)]
+    if TEST_KEY_DIR.try_with(|_| ()).is_err() && std::env::var_os("SSH_KEY_DIR").is_none() {
+        return test_known_hosts_dir();
+    }
     ssh_key_dir().join("known-hosts")
+}
+
+/// Where the tests that name no key directory pin host keys: a server that
+/// cannot write a pinned key refuses to connect, and whoever runs the tests
+/// may not be allowed to write to the container's default directory.
+#[cfg(test)]
+fn test_known_hosts_dir() -> PathBuf {
+    static DIR: std::sync::LazyLock<tempfile::TempDir> =
+        std::sync::LazyLock::new(|| tempfile::tempdir().unwrap());
+    DIR.path().join("known-hosts")
 }
 
 /// Path of the pinned `known_hosts` file for `repo_id`, without writing it.
@@ -2719,7 +2733,8 @@ mod tests {
             Some("ssh-ed25519 AAAA"),
             shared::provider::HostProvider::Generic,
         )
-        .await;
+        .await
+        .unwrap();
 
         let rsh = env.get("BORG_RSH").unwrap();
         assert!(

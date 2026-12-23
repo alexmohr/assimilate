@@ -347,6 +347,8 @@ See [Repositories — Relocation Safety](repositories.md#repository-relocation-s
 
 Every SSH connection the server opens itself, besides [reverse tunnels](ssh-tunnels.md), checks the host's key before it sends a password, a token or a command. The key must be the one an admin pinned for the host and port, or the repository host's own pinned key. A host with no pinned key, or with a different one, is refused with `409 Conflict` and the fingerprint it presents, for an admin to compare and pin. See [SSH Host Keys](ssh-host-keys.md).
 
+Borg connections to a repository with a pinned host key check it too. If the server cannot write the pinned key to a file in `SSH_KEY_DIR` for `ssh` to read, it does not start borg, and the operation fails with an error that names the problem. It never connects without the check.
+
 ## Append-only Repositories
 
 An [append-only repository](append-only.md) limits what a compromised backup machine can do to its own history. The repository host enforces it: the SSH key the agents use is restricted in `authorized_keys` to `borg serve --append-only`, so no setting on the agent can lift it. A host that ignores forced commands offers no such protection; see [Limitations](append-only.md#limitations).

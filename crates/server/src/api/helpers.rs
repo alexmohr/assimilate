@@ -12,7 +12,6 @@ use shared::{
     ssh::{borg_rsh, borg_rsh_with_known_hosts},
     types::Compression,
 };
-use tracing::warn;
 
 #[cfg(test)]
 pub(crate) use self::max_len::rejection_message;
@@ -22,7 +21,7 @@ pub use self::{
         MaxLen, validate_each_command_max_len, validate_each_max_len, validate_max_len,
         validate_opt_max_len,
     },
-    query_bounds::{Bounded, Days, MAX_DAYS, OutOfRange, PageLimit},
+    query_bounds::{Bounded, Days, ListingLimit, MAX_DAYS, OutOfRange, PageLimit, ResultOffset},
 };
 use crate::{error::ApiError, ssh, ssh::host_keys::HostKey};
 
@@ -133,9 +132,10 @@ pub fn borg_base_env_for_provider(
 /// The provider's remote borg binary is part of every environment built here
 /// (see [`borg_base_env_for_provider`]), so a caller cannot forget it.
 ///
-/// If writing the pinned file fails, this falls back to the unpinned
-/// `accept-new` behavior (logging a warning) rather than failing the whole
-/// operation outright, matching the agent's equivalent fallback.
+/// # Errors
+///
+/// Returns [`ApiError::Internal`] if a host key is pinned but its file cannot
+/// be written: borg must not connect to a pinned host unchecked.
 pub async fn borg_env_for_repo(
     passphrase: &str,
     repo_id: i64,
@@ -143,27 +143,24 @@ pub async fn borg_env_for_repo(
     ssh_port: u16,
     ssh_host_key: Option<&str>,
     provider: shared::provider::HostProvider,
-) -> HashMap<String, String> {
+) -> Result<HashMap<String, String>, ApiError> {
     let mut env = borg_base_env_for_provider(passphrase, provider);
 
     let Some(host_key) = ssh_host_key else {
-        return env;
+        return Ok(env);
     };
 
-    match ssh::write_pinned_known_hosts(repo_id, ssh_host, ssh_port, host_key).await {
-        Ok(path) => {
-            env.insert("BORG_RSH".to_owned(), borg_rsh_with_known_hosts(&path));
-        }
-        Err(e) => {
-            warn!(
-                repo_id,
-                error = %e,
-                "failed to write pinned SSH known_hosts, falling back to unpinned SSH"
-            );
-        }
-    }
+    let path = ssh::write_pinned_known_hosts(repo_id, ssh_host, ssh_port, host_key)
+        .await
+        .map_err(|e| {
+            ApiError::Internal(format!(
+                "not connecting to repository {repo_id}: its pinned SSH host key cannot be \
+                 written to a known_hosts file in SSH_KEY_DIR: {e}"
+            ))
+        })?;
+    env.insert("BORG_RSH".to_owned(), borg_rsh_with_known_hosts(&path));
 
-    env
+    Ok(env)
 }
 
 /// Default SSH user for borg repository connections.
@@ -456,7 +453,8 @@ mod tests {
             None,
             HostProvider::RsyncNet,
         )
-        .await;
+        .await
+        .unwrap();
         assert_eq!(
             env.get("BORG_REMOTE_PATH").map(String::as_str),
             Some("borg14")
@@ -481,11 +479,36 @@ mod tests {
             None,
             HostProvider::Generic,
         )
-        .await;
+        .await
+        .unwrap();
 
         let rsh = env.get("BORG_RSH").unwrap();
         assert!(rsh.contains("StrictHostKeyChecking=accept-new"));
         assert!(!rsh.contains("UserKnownHostsFile="));
+    }
+
+    /// A pinned host key that cannot be handed to ssh is an error, never an
+    /// environment that would accept whatever key the host presents.
+    #[tokio::test]
+    async fn borg_env_for_repo_fails_when_the_pinned_key_cannot_be_written() {
+        let not_a_dir = tempfile::NamedTempFile::new().unwrap();
+        let env = borg_env_for_repo(
+            "hunter2",
+            555_000_004,
+            "repo.example.com",
+            22,
+            Some("ssh-ed25519 AAAA"),
+            HostProvider::Generic,
+        );
+
+        let env = crate::ssh::TEST_KEY_DIR
+            .scope(not_a_dir.path().join("keys"), env)
+            .await;
+
+        assert!(
+            matches!(&env, Err(ApiError::Internal(m)) if m.contains("known_hosts") && !m.contains("hunter2")),
+            "{env:?}"
+        );
     }
 
     #[test]

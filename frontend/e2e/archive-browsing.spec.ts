@@ -366,6 +366,20 @@ test.describe('Archive browsing & diff journey', () => {
     expect(diff).toBeDefined()
   })
 
+  test('contents API refuses an unknown archive and a limit out of range', async ({ page }) => {
+    await loginAsAdmin(page)
+
+    const unknown = await page.request.get('/api/repos/1/archives/no-such-archive/contents')
+    expect(unknown.status()).toBe(404)
+
+    const archivesRes = await page.request.get('/api/repos/1/archives')
+    const [archive]: { name: string }[] = await archivesRes.json()
+    const oversized = await page.request.get(
+      `/api/repos/1/archives/${encodeURIComponent(archive.name)}/contents?limit=10001`,
+    )
+    expect(oversized.status()).toBe(400)
+  })
+
   test('archives tab is accessible from repository detail overview tab', async ({ page }) => {
     await loginAsAdmin(page)
     await page.goto('/repos/1')

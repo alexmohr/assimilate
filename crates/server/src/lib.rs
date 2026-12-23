@@ -11,6 +11,8 @@ pub mod api_docs;
 pub mod archive_growth;
 /// Borg archive content indexing and querying.
 pub mod archive_index;
+/// Limits how many archive reads run at once.
+pub mod archive_reads;
 /// Tracks fire-and-forget background tasks not covered by other trackers.
 pub mod background_tasks;
 /// Borg subprocess management.
@@ -267,6 +269,8 @@ pub struct AppState {
     pub background_task_tracker: BackgroundTaskTracker,
     /// Per-repository mutex for serialising borg operations.
     pub repo_lock: RepoLock,
+    /// Limits how many borg processes requests may have reading archives.
+    pub archive_reads: archive_reads::ArchiveReads,
     /// Schedules whose current run has not yet attempted its first target, so
     /// the scheduler does not start them again in the meantime.
     pub in_flight_schedules: scheduler::InFlightSchedules,

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use std::{collections::HashMap, path::Path, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    time::Duration,
+};
 
 use axum::{
     Json,
@@ -35,6 +39,7 @@ use tokio_util::io::{ReaderStream, SyncIoBridge};
 use super::{
     audit_trail::{self, Actor, AuditTarget, ClientIp},
     auth::{AuthUser, require_admin},
+    helpers::ListingLimit,
     permissions::{administers_every_repo, check_repo_permission},
 };
 use crate::{
@@ -132,7 +137,7 @@ pub async fn get_repo_env(
         repo.ssh_host_key.as_deref(),
         repo.provider,
     )
-    .await;
+    .await?;
 
     if repo.relocation_pending {
         env.insert(
@@ -440,7 +445,7 @@ async fn borg_failure(
 
 /// Reads `stderr` to its end, keeping at most the last [`EXPORT_STDERR_TAIL_BYTES`].
 /// Draining it also keeps borg from blocking on a full stderr pipe mid-export.
-async fn read_stderr_tail(stderr: Option<ChildStderr>) -> String {
+pub(crate) async fn read_stderr_tail(stderr: Option<ChildStderr>) -> String {
     let mut tail = Vec::new();
     if let Some(mut stderr) = stderr {
         let mut chunk = vec![0u8; 8 * 1024];
@@ -699,7 +704,7 @@ pub struct ContentsQuery {
     /// Directory path to list (default: root).
     pub path: Option<String>,
     /// Max entries to return (default: 100).
-    pub limit: Option<usize>,
+    pub limit: Option<ListingLimit>,
 }
 
 /// Query parameters for extracting a file from an archive.
@@ -821,6 +826,7 @@ pub async fn list_archives(
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Not found"),
+        (status = 429, description = "Too many archive reads are running already"),
         (status = 502, description = "Borg command failed"),
     )
 )]
@@ -831,19 +837,21 @@ pub async fn list_archives(
 /// Returns an error if:
 /// - [`ApiError::Internal`]: an internal error occurs
 /// - [`ApiError::NotFound`]: the requested resource does not exist
+/// - [`ApiError::TooManyRequests`]: too many archive reads are running
 pub async fn archive_info(
     State(state): State<AppState>,
     auth: AuthUser,
     AxumPath((repo_id, archive_name)): AxumPath<(i64, String)>,
 ) -> Result<Json<ArchiveInfoResponse>, ApiError> {
     check_repo_permission(&state.pool, &auth, repo_id, |p| p.can_view).await?;
+    let read = state.archive_reads.admit(auth.user_id, repo_id)?;
     let (borg_repo, env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
 
     let repo_archive = format!("{borg_repo}::{archive_name}");
 
-    let output = Borg::new()
-        .with_registry(state.task_registry.clone())
-        .run(
+    let borg = Borg::new().with_registry(state.task_registry.clone());
+    let output = read
+        .scope(borg.run(
             &[
                 "info",
                 "--json",
@@ -852,7 +860,7 @@ pub async fn archive_info(
                 repo_archive.as_str(),
             ],
             &env,
-        )
+        ))
         .await
         .map_err(|e| ApiError::Internal(format!("failed to execute borg: {e}")))?;
 
@@ -1449,7 +1457,7 @@ pub(crate) fn content_entry_from_borg_json(v: &serde_json::Value) -> ContentEntr
 //
 // We request the whole subtree (using `**` which crosses separators in borg
 // 1.4+) and then fold the raw entries into immediate children ourselves via
-// `fold_immediate_children`. This is more robust than depth-limited patterns
+// `ImmediateChildren`. This is more robust than depth-limited patterns
 // because it synthesises directory entries for intermediate directories that
 // borg may not have emitted (e.g. archives created with borg 1.2 or with
 // unusual path styles).
@@ -1469,7 +1477,8 @@ fn list_patterns(path: Option<&str>) -> Vec<String> {
 }
 
 // Given a flat stream of borg entries for a subtree rooted at `prefix`
-// (empty string = archive root), return only the immediate children.
+// (empty string = archive root), picks only the immediate children, holding
+// no more than their paths in memory.
 //
 // For each normalised entry path:
 // - If the path is exactly `prefix` (i.e. the directory entry itself) -> skip.
@@ -1480,62 +1489,59 @@ fn list_patterns(path: Option<&str>) -> Vec<String> {
 // - Otherwise use the real entry.
 //
 // Directories are deduplicated by name; the first occurrence wins.
-fn fold_immediate_children(prefix: &str, entries: Vec<ContentEntry>) -> Vec<ContentEntry> {
+struct ImmediateChildren<'a> {
+    prefix: &'a str,
     // Tracks the child paths already emitted (both real and synthesised),
     // preventing both duplicate synthetic dirs and synthetic dirs clobbering
     // a real immediate-child entry that was emitted first.
-    let mut emitted: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut result: Vec<ContentEntry> = Vec::new();
+    emitted: HashSet<String>,
+}
 
-    for entry in entries {
-        let path = &entry.path;
-
-        // Determine the remainder relative to prefix.
-        let remainder = if prefix.is_empty() {
-            path.as_str()
-        } else if path == prefix {
-            // This is the directory entry for the requested path itself - skip.
-            continue;
-        } else if let Some(rel) = path.strip_prefix(&format!("{prefix}/")) {
-            rel
-        } else {
-            // Entry is outside the requested subtree (shouldn't happen with correct patterns).
-            continue;
-        };
-
-        if remainder.is_empty() {
-            continue;
-        }
-
-        // Split on the first '/' to get the immediate child name.
-        if let Some(slash) = remainder.find('/') {
-            // Deeper entry - synthesise a directory for the first segment.
-            let dir_name = &remainder[..slash];
-            let child_path = if prefix.is_empty() {
-                dir_name.to_string()
-            } else {
-                format!("{prefix}/{dir_name}")
-            };
-            if emitted.insert(child_path.clone()) {
-                result.push(ContentEntry {
-                    entry_type: "d".to_string(),
-                    path: child_path,
-                    size: 0,
-                    mtime: entry.mtime.clone(),
-                    mode: String::new(),
-                    link: None,
-                });
-            }
-        } else {
-            // Immediate child - use the real entry unless we already emitted
-            // something with this path (e.g. a synthesised directory first).
-            if emitted.insert(path.clone()) {
-                result.push(entry);
-            }
+impl<'a> ImmediateChildren<'a> {
+    fn of(prefix: &'a str) -> Self {
+        Self {
+            prefix,
+            emitted: HashSet::new(),
         }
     }
 
-    result
+    /// The child of the prefix that `entry` is or lies under, unless it was
+    /// emitted before or `entry` is outside the prefix.
+    fn next(&mut self, entry: ContentEntry) -> Option<ContentEntry> {
+        // The remainder relative to the prefix; the directory entry for the
+        // prefix itself has none.
+        let remainder = if self.prefix.is_empty() {
+            entry.path.as_str()
+        } else {
+            entry.path.strip_prefix(self.prefix)?.strip_prefix('/')?
+        };
+        if remainder.is_empty() {
+            return None;
+        }
+
+        let child = match remainder.split_once('/') {
+            // Deeper entry - synthesise a directory for the first segment.
+            Some((dir_name, _)) => ContentEntry {
+                entry_type: "d".to_string(),
+                path: if self.prefix.is_empty() {
+                    dir_name.to_string()
+                } else {
+                    format!("{}/{dir_name}", self.prefix)
+                },
+                size: 0,
+                mtime: entry.mtime,
+                mode: String::new(),
+                link: None,
+            },
+            None => entry,
+        };
+        // Checked first: an archive holds far more entries than children.
+        if self.emitted.contains(&child.path) {
+            return None;
+        }
+        self.emitted.insert(child.path.clone());
+        Some(child)
+    }
 }
 
 #[utoipa::path(
@@ -1547,14 +1553,16 @@ fn fold_immediate_children(prefix: &str, entries: Vec<ContentEntry>) -> Vec<Cont
         ("repo_id" = i64, Path, description = "Repository ID"),
         ("archive_name" = String, Path, description = "Archive name"),
         ("path" = Option<String>, Query, description = "Directory path to list (default: /)"),
-        ("limit" = Option<usize>, Query,
-            description = "Max entries to return (default: 100)"),
+        ("limit" = Option<i64>, Query,
+            description = "Max entries to return, 1 to 10000 (default: 100)"),
     ),
     responses(
         (status = 200, description = "Directory contents", body = ContentsResponse),
-        (status = 400, description = "Invalid path"),
+        (status = 400, description = "Invalid path or limit"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
+        (status = 404, description = "Archive not known in the repository"),
+        (status = 429, description = "Too many archive reads are running already"),
         (status = 502, description = "Borg command failed"),
     )
 )]
@@ -1562,7 +1570,9 @@ fn fold_immediate_children(prefix: &str, entries: Vec<ContentEntry>) -> Vec<Cont
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::Internal`] if an internal error occurs.
+/// Returns [`ApiError::NotFound`] for an archive the server does not know,
+/// [`ApiError::TooManyRequests`] while too many archive reads are running, or
+/// [`ApiError::Internal`] if an internal error occurs.
 pub async fn list_contents(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -1573,7 +1583,7 @@ pub async fn list_contents(
 
     check_repo_permission(&state.pool, &auth, repo_id, |p| p.can_view).await?;
     let path = query.path.as_deref();
-    let limit = query.limit.unwrap_or(100);
+    let limit = query.limit.map_or(100, ListingLimit::get);
 
     if let Some(p) = path {
         validate_path(p)?;
@@ -1585,14 +1595,9 @@ pub async fn list_contents(
     match status {
         Some(IndexStatus::Done) => {
             let parent_path = path.map_or("", |p| p.trim_end_matches('/')).to_string();
-            let entries = archive_index::query_dir(
-                &state.pool,
-                repo_id,
-                &archive_name,
-                &parent_path,
-                i64::try_from(limit).unwrap_or(100),
-            )
-            .await?;
+            let entries =
+                archive_index::query_dir(&state.pool, repo_id, &archive_name, &parent_path, limit)
+                    .await?;
             return Ok(Json(ContentsResponse {
                 index_status: IndexStatus::Done,
                 entries,
@@ -1609,6 +1614,7 @@ pub async fn list_contents(
         }
         None => {
             // Not yet started - claim and launch background indexing.
+            archive_index::ensure_known(&state.pool, repo_id, &archive_name).await?;
             let triggered = archive_index::ensure_indexed(
                 state.pool.clone(),
                 state.encryption_key,
@@ -1628,40 +1634,52 @@ pub async fn list_contents(
     }
 
     // Fallback: borg-based listing (used when index is in 'failed' state).
+    let read = state.archive_reads.admit(auth.user_id, repo_id)?;
+    let limit = usize::try_from(limit).unwrap_or(100);
     let (borg_repo, env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
-    let raw_entries = borg_list_raw_entries(
-        &env,
-        &borg_repo,
-        &archive_name,
-        &list_patterns(path),
-        &state.task_registry,
-    )
-    .await?;
-
-    let prefix = path
-        .map(|p| p.trim_end_matches('/').to_string())
-        .unwrap_or_default();
-    let children = fold_immediate_children(&prefix, raw_entries);
-    let limited: Vec<ContentEntry> = children.into_iter().take(limit).collect();
+    let patterns = list_patterns(path);
+    let listing = BorgListing {
+        env: &env,
+        borg_repo: &borg_repo,
+        archive_name: &archive_name,
+        patterns: &patterns,
+        task_registry: &state.task_registry,
+    };
+    // borg lists the whole subtree; only the children to return are kept.
+    let mut children = ImmediateChildren::of(path.map_or("", |p| p.trim_end_matches('/')));
+    let listed = read
+        .scope(listing.read_up_to(limit, |line| {
+            children.next(content_entry_from_borg_line(line)?)
+        }))
+        .await?;
 
     Ok(Json(ContentsResponse {
-        index_status: shared::types::IndexStatus::Failed,
-        entries: limited,
+        index_status: IndexStatus::Failed,
+        entries: listed.entries,
     }))
+}
+
+/// One line of `borg list --json-lines` output, or `None` for a line that is
+/// not JSON, which is skipped rather than failing the listing.
+fn content_entry_from_borg_line(line: &str) -> Option<ContentEntry> {
+    serde_json::from_str::<serde_json::Value>(line)
+        .inspect_err(|e| tracing::trace!(error = %e, "skipping unparseable borg line"))
+        .ok()
+        .map(|v| content_entry_from_borg_json(&v))
 }
 
 /// Runs `borg list --json-lines` for the archive, limited by the borg
 /// `patterns`, and parses each line into a [`ContentEntry`], tolerating and
-/// skipping unparseable lines. Used as the listing fallback when an
-/// archive's content index is in the `failed` state, since browsing should
-/// still work even if indexing didn't, and to find database manifests.
+/// skipping unparseable lines. Reads at most `max_entries`. Used to find
+/// database manifests.
 pub(crate) async fn borg_list_raw_entries(
     env: &HashMap<String, String>,
     borg_repo: &str,
     archive_name: &str,
     patterns: &[String],
+    max_entries: usize,
     task_registry: &shared::task_registry::TaskRegistry,
-) -> Result<Vec<ContentEntry>, ApiError> {
+) -> Result<CappedListing<ContentEntry>, ApiError> {
     let listing = BorgListing {
         env,
         borg_repo,
@@ -1669,15 +1687,9 @@ pub(crate) async fn borg_list_raw_entries(
         patterns,
         task_registry,
     };
-    let listed = listing
-        .read_up_to(usize::MAX, |line| {
-            serde_json::from_str::<serde_json::Value>(line)
-                .inspect_err(|e| tracing::trace!(error = %e, "skipping unparseable borg line"))
-                .ok()
-                .map(|v| content_entry_from_borg_json(&v))
-        })
-        .await?;
-    Ok(listed.entries)
+    listing
+        .read_up_to(max_entries, content_entry_from_borg_line)
+        .await
 }
 
 /// One archive's `borg list --json-lines`, limited by the borg `patterns`.
@@ -1717,7 +1729,7 @@ impl BorgListing<'_> {
     pub(crate) async fn read_up_to<T>(
         &self,
         max_entries: usize,
-        parse: impl Fn(&str) -> Option<T>,
+        mut parse: impl FnMut(&str) -> Option<T>,
     ) -> Result<CappedListing<T>, ApiError> {
         const LINE_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -1877,6 +1889,7 @@ pub async fn get_archive_index_status(
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Archive not found"),
         (status = 409, description = "Repository is locked by another operation"),
+        (status = 429, description = "Too many archive reads are running already"),
         (status = 502, description = "Borg command failed"),
     )
 )]
@@ -1887,7 +1900,8 @@ pub async fn get_archive_index_status(
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::Internal`] if an internal error occurs.
+/// Returns [`ApiError::TooManyRequests`] while too many archive reads are
+/// running, or [`ApiError::Internal`] if an internal error occurs.
 pub async fn extract_file(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -1897,6 +1911,7 @@ pub async fn extract_file(
 ) -> Result<Response, ApiError> {
     check_repo_permission(&state.pool, &auth, repo_id, |p| p.can_extract).await?;
     validate_extract_path(&query.path)?;
+    let read = state.archive_reads.admit(auth.user_id, repo_id)?;
 
     let (borg_repo, env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
 
@@ -1910,13 +1925,18 @@ pub async fn extract_file(
     // Built before borg starts, from a name the archive supplies.
     let disposition = super::helpers::attachment_disposition(basename);
 
-    let extract = stream_extract(
-        &Borg::new().with_registry(state.task_registry.clone()),
-        &repo_archive,
-        &query.path,
-        &env,
-        &state.task_registry,
-    )?;
+    // borg keeps the read counted until it has written the whole file.
+    let extract = read
+        .scope(async {
+            stream_extract(
+                &Borg::new().with_registry(state.task_registry.clone()),
+                &repo_archive,
+                &query.path,
+                &env,
+                &state.task_registry,
+            )
+        })
+        .await?;
     // Recorded before waiting on borg, as a download is: the file is the
     // same data a download of its path returns.
     audit_trail::record(
@@ -2267,9 +2287,11 @@ mod tests {
             "test-repo",
             "archive",
             &[],
+            usize::MAX,
             &shared::task_registry::TaskRegistry::default(),
         )
         .await
+        .map(|listed| listed.entries)
     }
 
     /// borg separates nothing with blank lines, but a line that is empty
@@ -2692,6 +2714,15 @@ mod tests {
         );
     }
 
+    /// The immediate children of `prefix` among `entries`.
+    fn fold_immediate_children(prefix: &str, entries: Vec<ContentEntry>) -> Vec<ContentEntry> {
+        let mut children = ImmediateChildren::of(prefix);
+        entries
+            .into_iter()
+            .filter_map(|entry| children.next(entry))
+            .collect()
+    }
+
     fn make_entry(entry_type: &str, path: &str) -> ContentEntry {
         ContentEntry {
             entry_type: entry_type.to_string(),
@@ -2809,6 +2840,15 @@ mod tests {
         assert_eq!(result.len(), 1);
         assert_eq!(result.first().unwrap().entry_type, "d");
         assert_eq!(result.first().unwrap().path, "usr/local");
+    }
+
+    #[test]
+    fn fold_skips_the_directory_it_lists() {
+        let root = fold_immediate_children("", vec![make_entry("d", "")]);
+        let etc =
+            fold_immediate_children("etc", vec![make_entry("d", "etc"), make_entry("d", "etc/")]);
+
+        assert!(root.is_empty() && etc.is_empty());
     }
 
     #[test]

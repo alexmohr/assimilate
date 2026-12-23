@@ -786,3 +786,35 @@ async fn an_archive_whose_index_failed_is_browsed_with_borg_list(pool: PgPool) {
         .unwrap();
     assert!(calls.contains("--pattern=+sh:etc/**"), "{calls}");
 }
+
+/// An archive with more manifests than are read has only the first ones read,
+/// since each takes a borg of its own.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn only_so_many_manifests_of_one_archive_are_read(pool: PgPool) {
+    let fx = fixture(&pool).await;
+    let manifests: Vec<String> = (0..=MAX_MANIFESTS)
+        .map(|id| format!("{DUMP_DIR}/schedule-{id}/databases.json"))
+        .collect();
+    let _gate = crate::borg::acquire_test_binary_gate().await;
+    let (borg_dir, _guard) = crate::test_support::install_fake_borg(
+        &fake_borg(&manifests, &[]).replace("exit 1", "echo '{}'"),
+    )
+    .await;
+
+    let (dumps, logs) = crate::test_support::formatted_logs_while(Box::pin(archive_dumps(
+        &fx.state, fx.repo_id, "nightly",
+    )))
+    .await;
+
+    assert_eq!(dumps.unwrap(), Vec::new());
+    assert!(logs.contains("only the first database manifests"), "{logs}");
+    let calls = tokio::fs::read_to_string(borg_dir.path().join("calls"))
+        .await
+        .unwrap();
+    let extracts = calls
+        .lines()
+        .filter(|call| call.starts_with("extract "))
+        .count();
+    assert_eq!(extracts, MAX_MANIFESTS);
+}

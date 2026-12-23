@@ -163,6 +163,7 @@ fn build_test_state(pool: PgPool) -> server::AppState {
         repo_op_tracker: server::repo_op_tracker::RepoOpTracker::default(),
         background_task_tracker: server::background_tasks::BackgroundTaskTracker::default(),
         repo_lock: server::RepoLock::default(),
+        archive_reads: server::archive_reads::ArchiveReads::default(),
         in_flight_schedules: server::scheduler::InFlightSchedules::default(),
         import_tasks: server::ImportTaskRegistry::default(),
         session_idle_timeout_minutes: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(480)),
@@ -13963,6 +13964,11 @@ async fn test_browsing_an_evicted_archive_index_rebuilds_it() {
 
     let (mut app, state) = build_test_app_with_state(pool.clone());
     let repo_id = insert_test_repo(&pool, "evicted-index-repo").await;
+    sqlx::query("INSERT INTO archives (repo_id, name) VALUES ($1, 'daily-1')")
+        .bind(repo_id)
+        .execute(&pool)
+        .await
+        .unwrap();
 
     let listed = browse_indexed_archive(&mut app, &state, repo_id, "daily-1").await;
     assert_eq!(listed, ["docs/notes.txt"]);

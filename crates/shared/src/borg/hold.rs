@@ -29,8 +29,8 @@ pub struct RepoHold {
 
 /// What a [`RepoHold`] keeps from the next operation, or from whoever waits.
 enum Held {
-    /// The queue's permit.
-    Queue { _permit: OwnedSemaphorePermit },
+    /// The permits of the queues the operation counts against.
+    Queue { _permits: Vec<OwnedSemaphorePermit> },
     /// The hold it was made from, if any, and the other end of a
     /// [`HoldReleased`].
     Watched {
@@ -54,8 +54,15 @@ impl RepoHold {
     /// Shares `permit` with the borg children of the operation holding it.
     #[must_use]
     pub fn new(permit: OwnedSemaphorePermit) -> Self {
+        Self::of_all(vec![permit])
+    }
+
+    /// Like [`Self::new`], for an operation counted against several limits:
+    /// all of `permits` are kept, and returned, together.
+    #[must_use]
+    pub fn of_all(permits: Vec<OwnedSemaphorePermit>) -> Self {
         Self {
-            _held: Arc::new(Held::Queue { _permit: permit }),
+            _held: Arc::new(Held::Queue { _permits: permits }),
         }
     }
 

@@ -341,6 +341,7 @@ These values are compiled into the server and are not runtime-configurable witho
 | Lockout duration (exponential backoff) | `1 min → 5 min → 15 min → 1 hr → 24 hr` | Escalating lockout durations based on consecutive lockout cycles. Resets on successful login. |
 | Login attempt record retention | `90 days` | Failed/successful login attempt records (used for the rate limit and lockout checks above) older than this are pruned by the scheduler's retention cleanup. |
 | API rate limit (per-user) | `60 requests per 60 seconds` | Sliding-window rate limit applied to mutating (POST/PUT/PATCH/DELETE) requests on authenticated routes; reads (GET/HEAD/OPTIONS) are not throttled. Returns 429 when exceeded. |
+| Archive reads at once | `8 per user, 16 per repository` | Archive details, searches, diffs, extracts, exports, downloads and other requests that read an archive with borg. A download counts until borg has finished or stopped. Returns 429 when exceeded. |
 | Session cookie | `HttpOnly; SameSite=Lax; Path=/; Max-Age=86400` | Session cookie attributes. Sessions expire after 24 hours (7 days with remember-me, renewed while in use up to 30 days after login). |
 | Password minimum length | `8 characters` | Minimum length enforced when setting or changing a password. |
 | Token hashing | SHA-256 | API tokens are stored as SHA-256 hashes; the plaintext is never persisted. |

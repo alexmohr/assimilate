@@ -46,6 +46,13 @@ impl<const MIN: i64, const MAX: i64> Bounded<MIN, MAX> {
     pub const fn get(self) -> i64 {
         self.0
     }
+
+    /// The checked value as a number of items. A range that starts at zero or
+    /// above always fits.
+    #[must_use]
+    pub fn count(self) -> usize {
+        usize::try_from(self.0).unwrap_or_default()
+    }
 }
 
 impl<const MIN: i64, const MAX: i64> TryFrom<i64> for Bounded<MIN, MAX> {
@@ -75,6 +82,14 @@ pub type Days = Bounded<1, MAX_DAYS>;
 /// A `limit` on how many rows a list endpoint returns: 1 to
 /// [`MAX_PAGE_LIMIT`] rows.
 pub type PageLimit = Bounded<1, MAX_PAGE_LIMIT>;
+
+/// A `limit` on how many entries of one directory a listing returns. The UI
+/// asks for this many at once and takes a full answer as cut short.
+pub type ListingLimit = Bounded<1, 10_000>;
+
+/// How many borg-listed results a page may skip. The server holds every
+/// result up to the page's end in memory, so a page cannot start further in.
+pub type ResultOffset = Bounded<0, 10_000>;
 
 #[cfg(test)]
 mod tests {
@@ -129,6 +144,17 @@ mod tests {
     fn the_constants_expose_the_bounds() {
         assert_eq!((Days::MIN, Days::MAX), (1, 3650));
         assert_eq!((PageLimit::MIN, PageLimit::MAX), (1, 1000));
+    }
+
+    #[test]
+    fn a_checked_value_counts_items() {
+        assert_eq!(ResultOffset::try_from(0).map(ResultOffset::count), Ok(0));
+        assert_eq!(
+            ListingLimit::try_from(10_000).map(ListingLimit::count),
+            Ok(10_000)
+        );
+        assert!(ListingLimit::try_from(10_001).is_err());
+        assert!(ResultOffset::try_from(10_001).is_err());
     }
 
     #[test]

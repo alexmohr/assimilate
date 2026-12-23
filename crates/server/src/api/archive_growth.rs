@@ -12,7 +12,7 @@ use super::{
     auth::AuthUser,
     permissions::{administers_every_repo, check_repo_permission},
 };
-use crate::{AppState, archive_growth, borg_failure, error::ApiError};
+use crate::{AppState, archive_growth, archive_index, borg_failure, error::ApiError};
 
 #[utoipa::path(
     get,
@@ -28,6 +28,7 @@ use crate::{AppState, archive_growth, borg_failure, error::ApiError};
             body = ArchiveGrowthResponse),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
+        (status = 404, description = "Archive not known in the repository"),
     )
 )]
 /// Where an archive's deduplicated size sits: per folder and per file, the
@@ -42,6 +43,7 @@ use crate::{AppState, archive_growth, borg_failure, error::ApiError};
 ///
 /// Returns an error if:
 /// - [`ApiError::Forbidden`]: the user may not view the repository
+/// - [`ApiError::NotFound`]: the server knows no such archive
 /// - [`ApiError::Database`]: a query fails
 pub async fn get_archive_growth(
     State(state): State<AppState>,
@@ -49,6 +51,7 @@ pub async fn get_archive_growth(
     AxumPath((repo_id, archive_name)): AxumPath<(i64, String)>,
 ) -> Result<Json<ArchiveGrowthResponse>, ApiError> {
     check_repo_permission(&state.pool, &auth, repo_id, |p| p.can_view).await?;
+    archive_index::ensure_known(&state.pool, repo_id, &archive_name).await?;
     let growth = archive_growth::ensure(&state, repo_id, &archive_name).await?;
     Ok(Json(for_caller(&state, &auth, growth).await?))
 }
@@ -67,6 +70,7 @@ pub async fn get_archive_growth(
             body = ArchiveGrowthResponse),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
+        (status = 404, description = "Archive not known in the repository"),
     )
 )]
 /// Work an archive's breakdown out again against the repository as it is
@@ -76,6 +80,7 @@ pub async fn get_archive_growth(
 ///
 /// Returns an error if:
 /// - [`ApiError::Forbidden`]: the user may not view the repository
+/// - [`ApiError::NotFound`]: the server knows no such archive
 /// - [`ApiError::Database`]: a query fails
 pub async fn recompute_archive_growth(
     State(state): State<AppState>,
@@ -83,6 +88,7 @@ pub async fn recompute_archive_growth(
     AxumPath((repo_id, archive_name)): AxumPath<(i64, String)>,
 ) -> Result<(StatusCode, Json<ArchiveGrowthResponse>), ApiError> {
     check_repo_permission(&state.pool, &auth, repo_id, |p| p.can_view).await?;
+    archive_index::ensure_known(&state.pool, repo_id, &archive_name).await?;
     let growth = archive_growth::recompute(&state, repo_id, &archive_name).await?;
     let growth = for_caller(&state, &auth, growth).await?;
     Ok((StatusCode::ACCEPTED, Json(growth)))

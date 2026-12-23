@@ -18,7 +18,12 @@ use shared::{
 
 use crate::{
     AppState, config_assembler, db, power,
-    ws::{completion_bus, registry::AgentRegistry, ui_broadcast::ActiveBackupSnapshot},
+    repo_op_tracker::RepoOpTracker,
+    ws::{
+        completion_bus,
+        registry::AgentRegistry,
+        ui_broadcast::{ActiveBackupSnapshot, UiBroadcast},
+    },
 };
 
 /// What asked for this run. Dispatch is identical either way; reading the log
@@ -225,13 +230,12 @@ async fn run_target(
             .await;
     }
 
-    // For backup schedules, broadcast BackupStarted even when the agent is
-    // offline so the UI can immediately show the "Cancel Backup" button. The
-    // backup_report is already in the DB as 'pending' from the caller, and a
-    // manual run that was not sent stays queued for the agent's reconnect.
-    let is_backup = matches!(request.schedule_type, ScheduleType::Backup);
-
-    if command_sent || is_backup {
+    // Only a run that reached its agent is shown as running. A manual backup
+    // that did not is in the DB as `pending`, which is what the UI reads as
+    // queued and offers to cancel; the agent announces it itself once it has
+    // reconnected and started it. Nothing here would ever end an operation
+    // marked as running for it.
+    if command_sent {
         state
             .repo_op_tracker
             .set(
@@ -245,14 +249,10 @@ async fn run_target(
             repo_id: repo_id.0,
             op: state.repo_op_tracker.get(repo_id.0).await,
         });
-    }
+        if matches!(request.schedule_type, ScheduleType::Backup) {
+            broadcast_backup_started(state, target, repo_id, schedule_id).await;
+        }
 
-    if is_backup {
-        broadcast_backup_started(state, target, repo_id, schedule_id).await;
-    }
-
-    if command_sent {
-        let hostname = target.hostname.clone();
         let awaited = completion_bus::AwaitedOperation {
             agent_id: target.agent_id,
             repo_id: repo_id.0,
@@ -261,24 +261,40 @@ async fn run_target(
         };
         let outcome = completion_bus::wait_for_completion(&state.registry, rx, awaited).await;
 
-        state.repo_op_tracker.clear(repo_id.0).await;
-        state.ui_broadcast.send(ServerToUi::RepoOpChanged {
-            repo_id: repo_id.0,
-            op: None,
-        });
+        show_run_ended(
+            &state.repo_op_tracker,
+            &state.ui_broadcast,
+            repo_id.0,
+            target.agent_id,
+        )
+        .await;
 
         if outcome == completion_bus::CompletionOutcome::AgentDisconnected {
             tracing::warn!(
-                hostname = %hostname,
+                hostname = %target.hostname,
                 schedule_id,
                 %origin,
                 "agent disconnected before reporting completion"
             );
         }
+    } else {
+        state.ui_broadcast.send(ServerToUi::DataChanged);
     }
 
     release_target(state, target, request, &dependencies, released).await;
     command_sent
+}
+
+/// Stops showing the run that `agent_id` was doing on `repo_id`, and shows
+/// what is still running there, if anything.
+pub(crate) async fn show_run_ended(
+    repo_op_tracker: &RepoOpTracker,
+    ui_broadcast: &UiBroadcast,
+    repo_id: i64,
+    agent_id: i64,
+) {
+    let op = repo_op_tracker.finish_agent_run(repo_id, agent_id).await;
+    ui_broadcast.send(ServerToUi::RepoOpChanged { repo_id, op });
 }
 
 /// A run cancelled before its command went out: nothing reached the agent,
@@ -436,7 +452,7 @@ async fn check_dependencies(
 }
 
 /// Advances the schedule's `last_run_at` to `request.now` and `next_run_at` to
-/// the next cron occurrence from it, via the same [`db::advance_schedule_run`]
+/// the next cron occurrence from this moment, via the same [`db::advance_schedule_run`]
 /// helper `scheduler::mark_schedule_triggered_once` uses for a scheduled
 /// tick's own successful dispatch. Without this, a manual "Run now" or a
 /// caught-up run left the schedule looking exactly as overdue as before it
@@ -1176,6 +1192,154 @@ mod tests {
         complete_backup();
         assert!(finish(second).await, "the second run reached its agent");
         assert!(state.repo_op_tracker.get(repo.id).await.is_none());
+    }
+
+    /// The end of a run takes down only its own backup: another agent that is
+    /// backing up into the same repository stays shown, and busy.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_end_of_a_run_leaves_another_agents_backup_shown(pool: sqlx::PgPool) {
+        let (agent, repo, schedule) =
+            insert_schedule_with_target(&pool, "shared-repo-host", "0 2 * * *").await;
+        let other_agent_id = agent.id.saturating_add(1);
+        let state = test_app_state(pool.clone());
+        let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+        state
+            .registry
+            .register(agent.id, tx, false, None, None)
+            .await;
+        let run = {
+            let state = state.clone();
+            let (target, request) = manual_backup(&agent, &repo, &schedule, "own-run");
+            let repo_id = RepoId(repo.id);
+            tokio::spawn(async move {
+                let mut marked_triggered = false;
+                run_target(&state, &target, &request, repo_id, &mut marked_triggered).await
+            })
+        };
+        next_backup_trigger(&mut rx).await;
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !state.repo_op_tracker.agent_is_busy(agent.id).await {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the run must be shown once its command went out");
+        state
+            .repo_op_tracker
+            .start_agent_backup(repo.id, other_agent_id, "other-host".to_owned())
+            .await;
+
+        state
+            .completion_bus
+            .publish(completion_bus::OperationOutcome {
+                agent_id: agent.id,
+                repo_id: repo.id,
+                kind: ScheduleType::Backup,
+                run_id: None,
+                success: true,
+            });
+        let reached = tokio::time::timeout(std::time::Duration::from_secs(10), run)
+            .await
+            .expect("the run must finish once its backup reports back")
+            .expect("the run must not panic");
+
+        assert!(reached);
+        let shown = state.repo_op_tracker.get(repo.id).await;
+        assert_eq!(shown.map(|op| op.actor).as_deref(), Some("other-host"));
+        assert!(!state.repo_op_tracker.agent_is_busy(agent.id).await);
+    }
+
+    /// A check is shown as the operation it is while it runs, not as a backup
+    /// in progress.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_manual_check_is_shown_as_a_check_while_it_runs(pool: sqlx::PgPool) {
+        let (agent, repo, schedule) =
+            insert_schedule_with_target(&pool, "manual-check-host", "0 2 * * *").await;
+        let state = test_app_state(pool.clone());
+        let (tx, _rx) = tokio::sync::mpsc::channel(32);
+        state
+            .registry
+            .register(agent.id, tx, false, None, None)
+            .await;
+        let mut ui_rx = state.ui_broadcast.subscribe();
+        let (target, request) = manual_backup(&agent, &repo, &schedule, "manual-check-run");
+        let request = RunRequest {
+            schedule_type: ScheduleType::Check,
+            ..request
+        };
+
+        let finish_once_shown = async {
+            let shown = tokio::time::timeout(std::time::Duration::from_secs(10), ui_rx.recv())
+                .await
+                .expect("the check must be announced")
+                .unwrap();
+            assert!(state.ui_broadcast.current_active_backups().is_empty());
+            state
+                .completion_bus
+                .publish(completion_bus::OperationOutcome {
+                    agent_id: agent.id,
+                    repo_id: repo.id,
+                    kind: ScheduleType::Check,
+                    run_id: None,
+                    success: true,
+                });
+            shown
+        };
+        let mut marked_triggered = false;
+        let (sent, shown) = tokio::join!(
+            run_target(
+                &state,
+                &target,
+                &request,
+                RepoId(repo.id),
+                &mut marked_triggered
+            ),
+            finish_once_shown
+        );
+
+        assert!(sent);
+        assert!(
+            matches!(
+                &shown,
+                ServerToUi::RepoOpChanged { op: Some(op), .. }
+                    if op.kind == shared::protocol::RepoOpKind::AgentCheck
+            ),
+            "{shown:?}"
+        );
+        assert!(!state.repo_op_tracker.any_active().await);
+    }
+
+    /// Nothing ends an operation for a backup that reached no agent, so a run
+    /// queued for an offline host must not mark its repository busy or read as
+    /// a backup in progress. The UI is told to look at its pending report.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_manual_backup_to_an_offline_agent_leaves_the_repo_idle(pool: sqlx::PgPool) {
+        let (agent, repo, schedule) =
+            insert_schedule_with_target(&pool, "offline-manual-host", "0 2 * * *").await;
+        let state = test_app_state(pool.clone());
+        let mut ui_rx = state.ui_broadcast.subscribe();
+        let (target, request) = manual_backup(&agent, &repo, &schedule, "offline-manual-run");
+
+        let sent = run_target(&state, &target, &request, RepoId(repo.id), &mut false).await;
+
+        assert!(!sent, "no agent was there to send the run to");
+        assert!(!state.repo_op_tracker.any_active().await);
+        assert!(state.ui_broadcast.current_active_backups().is_empty());
+        let events: Vec<_> = std::iter::from_fn(|| ui_rx.try_recv().ok()).collect();
+        assert!(
+            events.iter().any(|e| matches!(e, ServerToUi::DataChanged)),
+            "{events:?}"
+        );
+        assert!(
+            !events.iter().any(|e| matches!(
+                e,
+                ServerToUi::BackupStarted { .. } | ServerToUi::RepoOpChanged { .. }
+            )),
+            "{events:?}"
+        );
     }
 
     /// Regression test for the same bug, one level up: `run_target` - what a

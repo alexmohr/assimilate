@@ -16,7 +16,7 @@ pub use self::in_flight::InFlightSchedules;
 use self::{in_flight::FirstAttempt, supervise::supervise};
 use crate::{
     AppState, RepoLock,
-    api::repos::sync_existing_archives,
+    api::repos::{lock_for_sync, sync_existing_archives},
     config_assembler, db,
     db::DueScheduleRow,
     power,
@@ -97,7 +97,7 @@ const SYNC_WARN_DURATION: Duration = Duration::from_mins(5);
 /// targets reconnects (see
 /// `ws::handler::connection::reenable_system_disabled_schedules_on_reconnect`).
 const MAX_CONSECUTIVE_FAILURES: i32 = 3;
-/// Fallback backoff (hours), applied by [`record_schedule_failure_once`] when the
+/// Fallback backoff (hours), applied by [`persist_schedule_failure`] when the
 /// schedule's own cron expression can't be evaluated for `next_run_at` (an invalid
 /// expression, one with no next occurrence, or an ambiguous/invalid local time for this
 /// particular tick). Without some fixed backoff here, a schedule in that state would
@@ -399,7 +399,13 @@ pub async fn run_repo_sync(
             continue;
         };
 
-        let from = repo.last_synced_at.unwrap_or(Timestamp::UNIX_EPOCH);
+        // Counted from the last attempt, not the last success: a repository
+        // that cannot be reached would otherwise stay due and be tried again,
+        // and reported as failed again, on every check.
+        let from = repo
+            .last_synced_at
+            .max(repo.last_sync_failed_at)
+            .unwrap_or(Timestamp::UNIX_EPOCH);
         let next_run = match calculate_next_run(cron_expr, from, &tz) {
             Ok(t) => t,
             Err(e) => {
@@ -442,7 +448,8 @@ pub async fn run_repo_sync(
         // permanently "active" - see RepoOpGuard. The guard only ever clears the
         // exact operation it was created for, so it can't clobber a later
         // operation that reuses this repo_id after this one's own clear_now()
-        // already ran.
+        // already ran. While a backup is still running on the repository, the
+        // sync only counts as queued behind it until it gets the lock.
         let op_clear_guard = repo_op_tracker
             .set_guarded(
                 repo.id,
@@ -511,7 +518,7 @@ async fn run_scheduled_repo_sync(task: ScheduledRepoSync) {
         repo_name,
     } = task;
 
-    let _repo_guard = repo_lock.acquire(repo_id).await;
+    let _repo_guard = lock_for_sync(&repo_lock, &ui_broadcast, repo_id, &op_clear_guard).await;
     let start = std::time::Instant::now();
     let sync_result = sync_existing_archives(
         &pool,
@@ -524,7 +531,10 @@ async fn run_scheduled_repo_sync(task: ScheduledRepoSync) {
     .await;
 
     op_clear_guard.clear_now().await;
-    ui_broadcast.send(ServerToUi::RepoOpChanged { repo_id, op: None });
+    ui_broadcast.send(ServerToUi::RepoOpChanged {
+        repo_id,
+        op: op_clear_guard.current_op().await,
+    });
 
     match sync_result {
         Ok((added, removed)) => {
@@ -2107,23 +2117,59 @@ async fn push_pre_run_config(
     }
 }
 
-/// Computes the schedule's next cron occurrence from `ctx`, logging and returning
-/// `None` on an invalid cron expression - used by [`record_schedule_failure_once`]
+/// Computes the schedule's next occurrence of `cron` from `failed_at`, logging and
+/// returning `None` on an invalid cron expression - used by [`persist_schedule_failure`]
 /// to fall back to a fixed backoff when the cron itself can't be evaluated.
 /// [`mark_schedule_triggered_once`] needs this same starting point too, but gets
 /// it via [`db::advance_schedule_run`], which both it and the manual/catch-up
 /// dispatch path in `run_dispatch.rs` now share.
-fn calculate_next_run_or_log(ctx: &SequentialTargetCtx<'_>) -> Option<Timestamp> {
-    calculate_next_run(ctx.cron, ctx.now, ctx.tz)
+fn calculate_next_run_or_log(
+    ctx: &SequentialTargetCtx<'_>,
+    cron: &str,
+    failed_at: Timestamp,
+) -> Option<Timestamp> {
+    calculate_next_run(cron, failed_at, ctx.tz)
         .inspect_err(|e| {
             tracing::error!(
                 schedule_id = ctx.schedule_id,
-                cron = %ctx.cron,
+                cron = %cron,
                 error = %e,
                 "sequential: invalid cron expression"
             );
         })
         .ok()
+}
+
+/// Writes one failure of the schedule and moves its `next_run_at` on. Like
+/// [`db::advance_schedule_run`], this counts from the moment of the failure and from the
+/// cron expression as it is then: the target may have waited hours for a host or for the
+/// repository lock before it failed, and an occurrence that passed meanwhile must not be
+/// tried again right away.
+async fn persist_schedule_failure(
+    ctx: &SequentialTargetCtx<'_>,
+    agent_id: i64,
+    agent_unreachable: bool,
+) -> Result<db::ScheduleFailureOutcome, crate::error::ApiError> {
+    let failed_at = Timestamp::now();
+    let mut tx = ctx.pool.begin().await?;
+    let current = db::lock_schedule_cron(&mut tx, ctx.schedule_id).await?;
+    let cron = current.as_deref().unwrap_or(ctx.cron);
+    let next = calculate_next_run_or_log(ctx, cron, failed_at).unwrap_or_else(|| {
+        failed_at
+            .checked_add(shared::time::hours(CRON_EVAL_FAILURE_BACKOFF_HOURS))
+            .unwrap_or(failed_at)
+    });
+    let outcome = db::record_schedule_failure(
+        &mut *tx,
+        ctx.schedule_id,
+        agent_id,
+        next,
+        ctx.missed_backup_threshold,
+        agent_unreachable,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(outcome)
 }
 
 async fn mark_schedule_triggered_once(ctx: &SequentialTargetCtx<'_>, marked_triggered: &mut bool) {
@@ -2177,22 +2223,8 @@ async fn record_schedule_failure_once(
     let agent_unreachable = offline.is_some();
     let (agent_id, repo_id, hostname) = (target.agent_id, target.repo_id, target.hostname.as_str());
     *recorded_failure = true;
-    let next = calculate_next_run_or_log(ctx).unwrap_or_else(|| {
-        ctx.now
-            .checked_add(shared::time::hours(CRON_EVAL_FAILURE_BACKOFF_HOURS))
-            .unwrap_or(ctx.now)
-    });
     let schedule_id = ctx.schedule_id;
-    match db::record_schedule_failure(
-        ctx.pool,
-        schedule_id,
-        agent_id,
-        next,
-        ctx.missed_backup_threshold,
-        agent_unreachable,
-    )
-    .await
-    {
+    match persist_schedule_failure(ctx, agent_id, agent_unreachable).await {
         Ok(outcome) => {
             // Fired for every connectivity miss, including the one that goes on to
             // auto-disable the schedule below: that notification is about the
@@ -2437,11 +2469,13 @@ async fn await_target_completion(
     };
     let outcome = completion_bus::wait_for_completion(ctx.registry, rx, awaited).await;
 
-    ctx.repo_op_tracker.clear(repo_id_val).await;
-    ctx.ui_broadcast.send(ServerToUi::RepoOpChanged {
-        repo_id: repo_id_val,
-        op: None,
-    });
+    crate::run_dispatch::show_run_ended(
+        ctx.repo_op_tracker,
+        ctx.ui_broadcast,
+        repo_id_val,
+        target.agent_id,
+    )
+    .await;
 
     let success = match outcome {
         completion_bus::CompletionOutcome::Success => true,
@@ -3065,6 +3099,122 @@ esac
                 .contains("periodic sync for 'added-sync-test-repo': added 1, removed 0 archives")),
             "{sync_events:?}"
         );
+    }
+
+    async fn sync_failure_count(pool: &sqlx::PgPool) -> usize {
+        sqlx::query_scalar!(
+            "SELECT id FROM system_events WHERE event_type = $1",
+            SystemEventType::RepoSyncFailed.to_string(),
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+        .len()
+    }
+
+    /// A repository that cannot be synced is tried once per occurrence of its sync
+    /// schedule, not on every check. The passes share nothing but the database, so
+    /// this holds across a server restart too.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn run_repo_sync_waits_for_the_next_occurrence_after_a_failure(pool: sqlx::PgPool) {
+        let _borg_lock = crate::borg::acquire_test_binary_gate().await;
+        let (_borg_dir, _borg_guard) = install_sync_borg("not json", "not json", "not json").await;
+        let encryption_key =
+            shared::crypto::derive_key(b"test-secret-key-for-sync-backoff").unwrap();
+        let repo = insert_test_repo(
+            &pool,
+            TestRepo::on_storage(
+                "sync-backoff-test-repo",
+                "/backup/sync-backoff-test",
+                &encrypted_test_pass(&encryption_key),
+            ),
+        )
+        .await;
+        set_sync_schedule(&pool, repo.id, "0 0 1 1 *").await;
+
+        run_repo_sync_and_wait(&pool, &encryption_key).await;
+        run_repo_sync_and_wait(&pool, &encryption_key).await;
+        assert_eq!(
+            sync_failure_count(&pool).await,
+            1,
+            "a failed sync must not be retried before its next occurrence"
+        );
+
+        sqlx::query!("UPDATE system_events SET created_at = created_at - INTERVAL '2 years'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        run_repo_sync_and_wait(&pool, &encryption_key).await;
+        assert_eq!(
+            sync_failure_count(&pool).await,
+            2,
+            "it must be tried again once the next occurrence has come"
+        );
+    }
+
+    /// A sync that comes due during a backup waits for it, and the repository keeps
+    /// showing the backup until then.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn run_repo_sync_queues_behind_a_running_backup(pool: sqlx::PgPool) {
+        let _borg_lock = crate::borg::acquire_test_binary_gate().await;
+        let (_borg_dir, _borg_guard) = install_sync_borg("not json", "not json", "not json").await;
+        let fixture = TickFixture::new(&pool);
+        let repo = insert_test_repo(
+            &pool,
+            TestRepo::on_storage(
+                "sync-behind-backup-repo",
+                "/backup/sync-behind-backup",
+                &encrypted_test_pass(&fixture.key),
+            ),
+        )
+        .await;
+        set_sync_schedule(&pool, repo.id, "* * * * *").await;
+        let backup_lock = fixture.repo_lock.acquire(repo.id).await;
+        fixture
+            .repo_op_tracker
+            .set(
+                repo.id,
+                shared::protocol::RepoOpKind::AgentBackup,
+                "gremlin".to_owned(),
+                Some(1),
+            )
+            .await;
+        let mut ui_rx = fixture.ui_broadcast.subscribe();
+
+        run_repo_sync(
+            &pool,
+            &fixture.key,
+            &fixture.ui_broadcast,
+            &fixture.repo_op_tracker,
+            &fixture.repo_lock,
+            &fixture.background_task_tracker,
+            &fixture.task_registry,
+        )
+        .await;
+        fixture.repo_op_tracker.clear(repo.id).await;
+        drop(backup_lock);
+        fixture
+            .background_task_tracker
+            .assert_idle(Duration::from_secs(5))
+            .await;
+
+        let ops: Vec<_> = std::iter::from_fn(|| ui_rx.try_recv().ok())
+            .filter_map(|event| match event {
+                ServerToUi::RepoOpChanged { op, .. } => Some(op.map(|op| (op.kind, op.queued))),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            ops,
+            [
+                Some((shared::protocol::RepoOpKind::AgentBackup, 1)),
+                Some((shared::protocol::RepoOpKind::ServerSync, 0)),
+                None,
+            ]
+        );
+        assert!(!fixture.repo_op_tracker.any_active().await);
     }
 
     /// A scheduled sync that fails is not silent: it records a sync-failed
@@ -4450,6 +4600,84 @@ esac
         assert!(!auto_disabled);
     }
 
+    /// Runs the due schedule as a run that was triggered three hours ago and has
+    /// been waiting since, with no agent to reach, and returns its new
+    /// `next_run_at`. Its cron is edited from `at_trigger` to `edited` meanwhile.
+    async fn next_run_after_a_late_failure(
+        pool: &sqlx::PgPool,
+        at_trigger: &str,
+        edited: &str,
+    ) -> Option<Timestamp> {
+        let fixture = TickFixture::new(pool);
+        let (_, schedule_id, _) = setup_due_schedule(pool, &fixture.key).await;
+        sqlx::query!(
+            "UPDATE schedules SET cron_expression = $1 WHERE id = $2",
+            edited,
+            schedule_id,
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let claim = fixture.in_flight.claim(schedule_id).unwrap();
+        let (triggered_tx, _triggered_rx) = FirstAttempt::new(claim);
+
+        run_sequential_schedule(SequentialExecution {
+            pool: pool.clone(),
+            registry: fixture.registry.clone(),
+            encryption_key: fixture.key,
+            tunnel_manager: fixture.tunnel.clone(),
+            completion_bus: fixture.bus.clone(),
+            repo_lock: fixture.repo_lock.clone(),
+            repo_op_tracker: fixture.repo_op_tracker.clone(),
+            ui_broadcast: fixture.ui_broadcast.clone(),
+            power_sessions: fixture.power_sessions.clone(),
+            notification_service: fixture.notification_service.clone(),
+            task_registry: fixture.task_registry.clone(),
+            schedule_id,
+            cron: at_trigger.to_owned(),
+            targets: due_now(pool).await,
+            on_failure: OnFailure::Stop,
+            triggered_at: Timestamp::now()
+                .checked_sub(shared::time::hours(3))
+                .unwrap(),
+            tz: jiff::tz::TimeZone::UTC,
+            run_id: "late-failure-run".to_owned(),
+            triggered_tx,
+            task_guard: fixture.background_task_tracker.begin(),
+        })
+        .await;
+
+        assert_eq!(fixture.outstanding_deliveries().await, 0);
+        let (consecutive_failures, _, _) = schedule_failure_state(pool, schedule_id).await;
+        assert_eq!(consecutive_failures, 1);
+        db::get_schedule_by_id(pool, schedule_id)
+            .await
+            .unwrap()
+            .next_run_at
+    }
+
+    /// An occurrence that passed while the run was still waiting must not be tried
+    /// again the moment the run has failed.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_run_that_fails_late_backs_off_from_when_it_failed(pool: sqlx::PgPool) {
+        let next = next_run_after_a_late_failure(&pool, "0 * * * *", "0 * * * *").await;
+
+        assert!(next.is_some_and(|next| next > Timestamp::now()), "{next:?}");
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_run_that_fails_late_keeps_a_cron_edited_meanwhile(pool: sqlx::PgPool) {
+        let new_year = "0 0 1 1 *";
+        let expected =
+            calculate_next_run(new_year, Timestamp::now(), &jiff::tz::TimeZone::UTC).unwrap();
+
+        let next = next_run_after_a_late_failure(&pool, "* * * * *", new_year).await;
+
+        assert_eq!(next, Some(expected));
+    }
+
     /// After `MAX_CONSECUTIVE_FAILURES` consecutive misses, the scheduler must give up
     /// and disable the schedule rather than retrying forever.
     #[ignore = "requires DATABASE_URL"]
@@ -5390,6 +5618,42 @@ esac
             !still_enabled,
             "schedule must stay disabled after reconnect"
         );
+    }
+
+    /// The end of a scheduled run takes down only its own backup: another agent
+    /// that is backing up into the same repository stays shown.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_end_of_a_scheduled_run_leaves_another_agents_backup_shown(pool: sqlx::PgPool) {
+        let fixture = TickFixture::new(&pool);
+        let (repo_id, _, agent_id) = setup_due_schedule(&pool, &fixture.key).await;
+        let (tx, _rx) = mpsc::channel(32);
+        fixture
+            .registry
+            .register(agent_id, tx, false, None, None)
+            .await;
+        fixture.run(&pool).await;
+        assert!(fixture.repo_op_tracker.agent_is_busy(agent_id).await);
+        fixture
+            .repo_op_tracker
+            .start_agent_backup(repo_id, agent_id.saturating_add(1), "other-host".to_owned())
+            .await;
+
+        fixture.bus.publish(completion_bus::OperationOutcome {
+            agent_id,
+            repo_id,
+            kind: shared::types::ScheduleType::Backup,
+            run_id: None,
+            success: true,
+        });
+        fixture
+            .background_task_tracker
+            .assert_idle(Duration::from_secs(5))
+            .await;
+
+        let shown = fixture.repo_op_tracker.get(repo_id).await;
+        assert_eq!(shown.map(|op| op.actor).as_deref(), Some("other-host"));
+        assert!(!fixture.repo_op_tracker.agent_is_busy(agent_id).await);
     }
 
     /// A schedule can have one target that's permanently unreachable and another

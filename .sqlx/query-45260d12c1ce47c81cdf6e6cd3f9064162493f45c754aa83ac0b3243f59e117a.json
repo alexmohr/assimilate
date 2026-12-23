@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE system_events SET created_at = created_at - INTERVAL '2 years'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "45260d12c1ce47c81cdf6e6cd3f9064162493f45c754aa83ac0b3243f59e117a"
+}

@@ -2716,6 +2716,98 @@ async fn advance_schedule_run_updates_last_and_next_run(pool: PgPool) {
     );
 }
 
+/// Records a run of a schedule whose cron is now `stored`, asked for three
+/// hours ago when it was `at_request`, returning the schedule afterwards.
+#[cfg(test)]
+async fn advance_run_queued_for_hours(
+    pool: &PgPool,
+    at_request: &str,
+    stored: &str,
+) -> (Timestamp, db::ScheduleRow) {
+    let (_, _, schedule) = create_test_schedule(pool).await;
+    sqlx::query!(
+        "UPDATE schedules SET cron_expression = $2 WHERE id = $1",
+        schedule.id,
+        stored,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let requested_at = Timestamp::now()
+        .checked_sub(shared::time::hours(3))
+        .unwrap();
+    let advanced =
+        db::advance_schedule_run(pool, schedule.id, at_request, &TimeZone::UTC, requested_at).await;
+    assert!(advanced);
+    let fetched = db::get_schedule_by_id(pool, schedule.id).await.unwrap();
+    (requested_at, fetched)
+}
+
+/// A run that queued for hours covers the occurrences that passed meanwhile;
+/// writing the first of them would run the schedule again right away.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_run_that_queued_past_its_next_occurrence_does_not_leave_it_due(pool: PgPool) {
+    let (requested_at, schedule) =
+        advance_run_queued_for_hours(&pool, "0 * * * *", "0 * * * *").await;
+
+    assert_eq!(
+        schedule.last_run_at.map(Timestamp::unix_secs),
+        Some(requested_at.unix_secs())
+    );
+    assert!(
+        schedule
+            .next_run_at
+            .is_some_and(|next| next > Timestamp::now()),
+        "{:?}",
+        schedule.next_run_at
+    );
+}
+
+/// A cron expression that next fires months or at least days from now, set
+/// against one that fires within a minute.
+const NEW_YEAR: &str = "0 0 1 1 *";
+const EVERY_MINUTE: &str = "* * * * *";
+
+/// An edit made while the run was queued wins over the expression the run was
+/// asked for under.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_cron_edited_to_later_while_the_run_was_queued_is_kept(pool: PgPool) {
+    let next_new_year =
+        shared::schedule::calculate_next_run(NEW_YEAR, Timestamp::now(), &TimeZone::UTC).unwrap();
+
+    let (_, schedule) = advance_run_queued_for_hours(&pool, EVERY_MINUTE, NEW_YEAR).await;
+
+    assert_eq!(schedule.next_run_at, Some(next_new_year));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_cron_edited_to_earlier_while_the_run_was_queued_is_kept(pool: PgPool) {
+    let (_, schedule) = advance_run_queued_for_hours(&pool, NEW_YEAR, EVERY_MINUTE).await;
+
+    let in_two_minutes = Timestamp::now()
+        .checked_add(shared::time::minutes(2))
+        .unwrap();
+    assert!(
+        schedule
+            .next_run_at
+            .is_some_and(|next| next < in_two_minutes),
+        "{:?}",
+        schedule.next_run_at
+    );
+}
+
+/// An expression that never fires, such as one for 30 February, has no next
+/// occurrence. Once it has been edited away, that must not matter any more.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_never_firing_cron_edited_while_the_run_was_queued_is_replaced(pool: PgPool) {
+    let next_new_year =
+        shared::schedule::calculate_next_run(NEW_YEAR, Timestamp::now(), &TimeZone::UTC).unwrap();
+
+    let (_, schedule) = advance_run_queued_for_hours(&pool, "0 0 30 2 *", NEW_YEAR).await;
+
+    assert_eq!(schedule.next_run_at, Some(next_new_year));
+}
+
 /// Regression test for a review finding on the manual/catch-up dispatch path:
 /// an unevaluatable cron must report failure rather than silently doing
 /// nothing while a caller assumes success - a caller mustn't count this run as

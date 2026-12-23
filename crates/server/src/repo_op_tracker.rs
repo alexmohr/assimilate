@@ -4,7 +4,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{
-        Arc,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -287,6 +287,25 @@ impl RepoOpTracker {
         is_active_backup || was_alongside
     }
 
+    /// Clear whatever `agent_id` has running on `repo_id`, once a run the
+    /// server dispatched to it has ended, and return the operation to show
+    /// there now: another agent's backup may have been running alongside it.
+    pub async fn finish_agent_run(&self, repo_id: i64, agent_id: i64) -> Option<ActiveRepoOp> {
+        {
+            let mut map = self.state.write().await;
+            if let Some(state) = map.get_mut(&repo_id) {
+                if state.is_active_agent(agent_id) {
+                    state.active = None;
+                }
+                state.alongside.remove(&agent_id);
+                if state.is_idle() {
+                    map.remove(&repo_id);
+                }
+            }
+        }
+        self.get(repo_id).await
+    }
+
     /// Forcibly clear all tracked operations and return the affected repo IDs
     /// so callers can broadcast UI updates. Used by the emergency system reset
     /// to unstick repos whose agents will never send a completion signal.
@@ -304,6 +323,12 @@ impl RepoOpTracker {
     /// wedges `/api/health`'s `background_ops_in_flight` forever and defeats
     /// the e2e teardown's drain wait (every subsequent poll sees this repo as
     /// busy, even though nothing is actually running).
+    ///
+    /// Unlike [`Self::set`], this leaves an operation that is already running
+    /// alone: whoever calls this does not hold the repository's lock yet, so
+    /// that operation is the one really using the repository, and the new one
+    /// is counted as queued behind it. Call [`RepoOpGuard::begin`] once the
+    /// lock is held to show it as the running one.
     ///
     /// `Drop` can't await, so the guard's cleanup runs as a spawned task
     /// rather than inline; call [`RepoOpGuard::clear_now`] on the
@@ -329,46 +354,100 @@ impl RepoOpTracker {
     ) -> RepoOpGuard {
         let mut map = self.state.write().await;
         let state = map.entry(repo_id).or_default();
-        let token = self.claim(state, kind, actor, None);
+        let slot = if state.current().is_some() {
+            state.queued = state.queued.saturating_add(1);
+            GuardSlot::Queued
+        } else {
+            GuardSlot::Running(self.claim(state, kind.clone(), actor.clone(), None))
+        };
         RepoOpGuard {
             tracker: self.clone(),
             repo_id,
-            token,
+            kind,
+            actor,
+            slot: Mutex::new(slot),
             task_registry,
         }
     }
+}
 
-    /// Clears `repo_id`'s entry only if it's still the one identified by
-    /// `token` - see [`Self::set_guarded`].
-    async fn clear_if_token(&self, repo_id: i64, token: u64) {
-        let mut map = self.state.write().await;
-        if let Some(state) = map.get_mut(&repo_id) {
-            if state.token != token {
-                return;
-            }
-            state.active = None;
-            if state.is_idle() {
-                map.remove(&repo_id);
-            }
-        }
+/// Gives up what a guard holds of `repo_id`'s entry. A running operation is
+/// cleared only if the entry is still the one `slot`'s token identifies - see
+/// [`RepoOpTracker::set_guarded`].
+fn release(map: &mut HashMap<i64, RepoOpState>, repo_id: i64, slot: GuardSlot) {
+    let Some(state) = map.get_mut(&repo_id) else {
+        return;
+    };
+    match slot {
+        GuardSlot::Queued => state.queued = state.queued.saturating_sub(1),
+        GuardSlot::Running(token) if state.token == token => state.active = None,
+        GuardSlot::Running(_) | GuardSlot::Released => return,
     }
+    if state.is_idle() {
+        map.remove(&repo_id);
+    }
+}
+
+/// What a [`RepoOpGuard`] holds of its repository's entry.
+#[derive(Debug, Clone, Copy)]
+enum GuardSlot {
+    /// Counted as waiting behind the operation that runs now.
+    Queued,
+    /// The running operation, identified by its token.
+    Running(u64),
+    /// Nothing any more: the operation has been cleared.
+    Released,
 }
 
 /// See [`RepoOpTracker::set_guarded`].
 pub struct RepoOpGuard {
     tracker: RepoOpTracker,
     repo_id: i64,
-    token: u64,
+    kind: RepoOpKind,
+    actor: String,
+    /// Only ever changed while the tracker's map is locked for writing, so
+    /// the two cannot disagree.
+    slot: Mutex<GuardSlot>,
     task_registry: TaskRegistry,
 }
 
 impl RepoOpGuard {
+    /// Shows this operation as the running one. Call it once the repository's
+    /// lock is held, when nothing else can be running there any more. Does
+    /// nothing if this operation is already shown.
+    pub async fn begin(&self) {
+        let mut map = self.tracker.state.write().await;
+        let mut slot = self.slot();
+        let state = map.entry(self.repo_id).or_default();
+        match *slot {
+            GuardSlot::Queued => state.queued = state.queued.saturating_sub(1),
+            GuardSlot::Running(token) if state.token == token && state.active.is_some() => return,
+            GuardSlot::Running(_) | GuardSlot::Released => {}
+        }
+        let token = self
+            .tracker
+            .claim(state, self.kind.clone(), self.actor.clone(), None);
+        *slot = GuardSlot::Running(token);
+    }
+
     /// Clears this operation's entry immediately, awaiting the clear instead
     /// of leaving it to the guard's deferred `Drop` cleanup. Safe to call even
     /// if a later operation has already reclaimed this `repo_id` - only clears
     /// if the entry still matches this guard's token.
     pub async fn clear_now(&self) {
-        self.tracker.clear_if_token(self.repo_id, self.token).await;
+        let mut map = self.tracker.state.write().await;
+        let slot = std::mem::replace(&mut *self.slot(), GuardSlot::Released);
+        release(&mut map, self.repo_id, slot);
+    }
+
+    /// The operation running on this guard's repository right now, which is
+    /// another one while this one is queued, and may be once it has cleared.
+    pub async fn current_op(&self) -> Option<ActiveRepoOp> {
+        self.tracker.get(self.repo_id).await
+    }
+
+    fn slot(&self) -> MutexGuard<'_, GuardSlot> {
+        self.slot.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -376,9 +455,9 @@ impl Drop for RepoOpGuard {
     fn drop(&mut self) {
         let tracker = self.tracker.clone();
         let repo_id = self.repo_id;
-        let token = self.token;
+        let slot = *self.slot();
         let handle = tokio::spawn(async move {
-            tracker.clear_if_token(repo_id, token).await;
+            release(&mut *tracker.state.write().await, repo_id, slot);
         });
         self.task_registry.register(handle);
     }
@@ -484,6 +563,51 @@ mod tests {
         assert_eq!(tracker.get(2).await.unwrap().actor, "first");
         assert!(!tracker.agent_is_busy(8).await);
         assert!(tracker.agent_is_busy(7).await);
+    }
+
+    /// The end of a dispatched run, whatever its kind, takes down only what
+    /// its own agent was doing.
+    #[tokio::test]
+    async fn finishing_a_run_leaves_another_agents_backup_shown() {
+        let tracker = RepoOpTracker::default();
+        tracker
+            .set(1, RepoOpKind::AgentCheck, "own".to_owned(), Some(7))
+            .await;
+        tracker.start_agent_backup(1, 8, "other".to_owned()).await;
+
+        let shown = tracker.finish_agent_run(1, 7).await;
+        assert_eq!(shown.map(|op| op.actor).as_deref(), Some("other"));
+        assert!(!tracker.agent_is_busy(7).await);
+
+        assert!(tracker.finish_agent_run(1, 7).await.is_some());
+        assert!(tracker.finish_agent_run(1, 8).await.is_none());
+        assert!(tracker.finish_agent_run(1, 8).await.is_none());
+        assert!(!tracker.any_active().await);
+    }
+
+    /// A sync that comes due while only a backup tracked alongside is still
+    /// running waits for it like for any other.
+    #[tokio::test]
+    async fn a_guarded_operation_queues_behind_a_backup_tracked_alongside() {
+        let tracker = RepoOpTracker::default();
+        tracker
+            .set(1, RepoOpKind::AgentBackup, "own".to_owned(), Some(7))
+            .await;
+        tracker.start_agent_backup(1, 8, "other".to_owned()).await;
+        tracker.finish_agent_run(1, 7).await;
+
+        let guard = tracker
+            .set_guarded(
+                1,
+                RepoOpKind::ServerSync,
+                "server".to_owned(),
+                TaskRegistry::default(),
+            )
+            .await;
+        assert_eq!(
+            kind_and_queued(guard.current_op().await),
+            Some((RepoOpKind::AgentBackup, 1))
+        );
     }
 
     /// The backup an agent reports starting is the one the server dispatched
@@ -794,6 +918,128 @@ mod tests {
             Some(RepoOpKind::BreakLock),
             "a stale guard's deferred clear wiped out a plain set()'s active operation"
         );
+    }
+
+    async fn running_backup_and_guarded_sync() -> (RepoOpTracker, RepoOpGuard) {
+        let tracker = RepoOpTracker::default();
+        tracker
+            .set(1, RepoOpKind::AgentBackup, "gremlin".to_owned(), Some(7))
+            .await;
+        let guard = tracker
+            .set_guarded(
+                1,
+                RepoOpKind::ServerSync,
+                "server".to_owned(),
+                TaskRegistry::default(),
+            )
+            .await;
+        (tracker, guard)
+    }
+
+    fn kind_and_queued(op: Option<ActiveRepoOp>) -> Option<(RepoOpKind, u32)> {
+        op.map(|op| (op.kind, op.queued))
+    }
+
+    /// A sync that comes due during a backup waits for the repository lock, so
+    /// the backup must stay the operation shown, and its agent stay busy,
+    /// until the sync really starts.
+    #[tokio::test]
+    async fn a_guarded_operation_queues_behind_the_running_one() {
+        let (tracker, guard) = running_backup_and_guarded_sync().await;
+        assert_eq!(
+            kind_and_queued(guard.current_op().await),
+            Some((RepoOpKind::AgentBackup, 1))
+        );
+        assert!(tracker.agent_is_busy(7).await);
+
+        tracker.clear(1).await;
+        assert!(tracker.any_active().await, "the sync is still waiting");
+
+        guard.begin().await;
+        assert_eq!(
+            kind_and_queued(tracker.get(1).await),
+            Some((RepoOpKind::ServerSync, 0))
+        );
+
+        guard.clear_now().await;
+        assert!(!tracker.any_active().await);
+    }
+
+    #[tokio::test]
+    async fn clearing_a_queued_guarded_operation_leaves_the_running_one() {
+        let (tracker, guard) = running_backup_and_guarded_sync().await;
+        tracker.enqueue(1).await;
+
+        guard.clear_now().await;
+        guard.clear_now().await;
+        assert_eq!(
+            kind_and_queued(tracker.get(1).await),
+            Some((RepoOpKind::AgentBackup, 1)),
+            "only its own place in the queue may be given up, and only once"
+        );
+    }
+
+    #[tokio::test]
+    async fn dropping_a_queued_guarded_operation_gives_up_its_place() {
+        let (tracker, guard) = running_backup_and_guarded_sync().await;
+
+        drop(guard);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while tracker.totals().await.queued > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the dropped guard never gave up its place in the queue");
+        assert_eq!(
+            kind_and_queued(tracker.get(1).await),
+            Some((RepoOpKind::AgentBackup, 0))
+        );
+    }
+
+    #[tokio::test]
+    async fn beginning_a_guarded_operation_already_shown_keeps_its_start_time() {
+        let tracker = RepoOpTracker::default();
+        let guard = tracker
+            .set_guarded(
+                1,
+                RepoOpKind::ServerSync,
+                "server".to_owned(),
+                TaskRegistry::default(),
+            )
+            .await;
+        let shown_since = tracker.get(1).await.map(|op| op.started_at);
+        assert!(shown_since.is_some());
+
+        guard.begin().await;
+        assert_eq!(tracker.get(1).await.map(|op| op.started_at), shown_since);
+    }
+
+    /// The slot can be free when an operation is announced and still go to a
+    /// backup that gets the repository lock first.
+    #[tokio::test]
+    async fn beginning_reclaims_the_slot_another_operation_took_first() {
+        let tracker = RepoOpTracker::default();
+        let guard = tracker
+            .set_guarded(
+                1,
+                RepoOpKind::ServerSync,
+                "server".to_owned(),
+                TaskRegistry::default(),
+            )
+            .await;
+        tracker
+            .set(1, RepoOpKind::AgentBackup, "gremlin".to_owned(), Some(7))
+            .await;
+        tracker.clear(1).await;
+
+        guard.begin().await;
+        assert_eq!(
+            kind_and_queued(tracker.get(1).await),
+            Some((RepoOpKind::ServerSync, 0))
+        );
+        guard.clear_now().await;
+        assert!(!tracker.any_active().await);
     }
 
     /// Mirrors `borg::GracefulChild`'s reaper registration: the guard's

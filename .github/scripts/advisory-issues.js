@@ -11,6 +11,8 @@
 
 const fs = require("node:fs");
 
+const { ensureLabelExists } = require("./lib/labels");
+
 const LABEL = {
   name: "advisory",
   color: "f75c39",
@@ -146,14 +148,6 @@ function issueBody({ advisory, kind, solution, found, paths }, workflowUrl) {
   );
 }
 
-async function ensureLabel(github, owner, repo) {
-  try {
-    await github.rest.issues.createLabel({ owner, repo, ...LABEL });
-  } catch (err) {
-    if (err.status !== 422) throw err; // 422 = label already exists
-  }
-}
-
 /** The issue of each advisory ID: the open one if any, otherwise the newest. */
 async function existingIssues(github, owner, repo) {
   const issues = await github.paginate(github.rest.issues.listForRepo, {
@@ -250,7 +244,7 @@ async function syncAdvisoryIssues({ github, context, core, reports }) {
     runUrl: `${actionsUrl}/runs/${context.runId}`,
     workflowUrl: `${actionsUrl}/workflows/advisories.yml`,
   };
-  await ensureLabel(github, owner, repo);
+  await ensureLabelExists(github, owner, repo, LABEL);
   const issues = await existingIssues(github, owner, repo);
   for (const [id, item] of advisories) {
     const { number, action } = await syncReported(target, item, issues.get(id));

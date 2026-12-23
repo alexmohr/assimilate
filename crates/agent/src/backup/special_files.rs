@@ -12,9 +12,12 @@
 //! stdin stream at most, so before such a run the agent walks the sources and
 //! excludes every FIFO and device it finds (and every symlink to one, which
 //! `--read-special` follows). They are left out of the archive rather than
-//! stored as special files; the run's warnings name them.
+//! stored as special files; the run's warnings name them, except those the
+//! user's own excludes leave out anyway.
 
 use std::path::{Path, PathBuf};
+
+use super::user_excludes::UserExcludes;
 
 /// How many excluded files a warning names before it only counts the rest.
 const NAMED_IN_WARNING: usize = 20;
@@ -32,12 +35,26 @@ pub struct Scan {
 
 impl Scan {
     /// The warnings a run gives for this scan: the special files it left
-    /// out, and the directories it could not list in full.
+    /// out, and the directories it could not list in full. What the user
+    /// excluded is not worth a warning on every run: borg would not have
+    /// read it either.
     #[must_use]
-    pub fn warnings(&self) -> Vec<String> {
-        warning(&self.special)
+    pub fn warnings(&self, excludes: &UserExcludes) -> Vec<String> {
+        let special: Vec<_> = self
+            .special
+            .iter()
+            .filter(|path| !excludes.cover(path))
+            .cloned()
+            .collect();
+        let unlisted: Vec<_> = self
+            .unlisted
+            .iter()
+            .filter(|(dir, _)| !excludes.cover(dir))
+            .cloned()
+            .collect();
+        warning(&special)
             .into_iter()
-            .chain(unlisted_warning(&self.unlisted))
+            .chain(unlisted_warning(&unlisted))
             .collect()
     }
 }

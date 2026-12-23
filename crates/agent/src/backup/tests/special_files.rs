@@ -13,6 +13,7 @@ use super::*;
 use crate::{
     backup::{
         special_files::{self, Exclusions},
+        user_excludes::UserExcludes,
         watchdog::{self, Progress, Stalled},
     },
     database::{
@@ -127,6 +128,79 @@ async fn a_fifo_in_a_source_of_a_run_dumping_databases_does_not_hang_borg() {
         .unwrap();
     assert!(create.contains("--read-special"), "{create}");
     assert!(create.contains("--patterns-from"), "{create}");
+}
+
+/// The run of a Postfix source with `public/` excluded by the user, and
+/// `include_patterns`. borg blocks on every FIFO not in the patterns file,
+/// so a run that ends also proves the FIFOs were still kept out.
+async fn run_with_public_excluded(include_patterns: Vec<String>) -> BackupResult {
+    let root = tempfile::tempdir().unwrap();
+    let source = postfix_source(root.path());
+    let dump_dir = root.path().join("dumps");
+    let dumps = dumps(&dump_dir).await;
+    let engine = engine(vec![
+        ("MOCK_BORG_WALK_SPECIAL", "1".to_owned()),
+        (
+            "MOCK_BORG_READ_FILE",
+            dump_dir.join("apps/pg/app.pgdump").display().to_string(),
+        ),
+    ]);
+    let target = BackupTarget {
+        exclude_patterns: vec![source.join("public").display().to_string()],
+        include_patterns,
+        ..target(&[&source], Duration::from_mins(10))
+    };
+
+    tokio::time::timeout(
+        NO_HANG,
+        engine.run_backup_with_dumps(&target, None, None, Some(&dumps)),
+    )
+    .await
+    .expect("borg create hung on a FIFO in the backup sources")
+    .unwrap()
+}
+
+#[tokio::test]
+async fn fifos_the_user_excluded_are_kept_out_without_a_warning() {
+    let result = run_with_public_excluded(Vec::new()).await;
+
+    assert_eq!(result.warnings, Vec::<String>::new());
+    assert_eq!(result.status, BackupStatus::Success);
+}
+
+#[tokio::test]
+async fn excluded_fifos_are_still_named_when_an_include_may_rescue_them() {
+    let result = run_with_public_excluded(vec!["*/public/pickup".to_owned()]).await;
+
+    assert_eq!(result.status, BackupStatus::Warning);
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|warning| warning.starts_with("left 3 special file(s) out")),
+        "{:?}",
+        result.warnings
+    );
+}
+
+#[test]
+fn only_what_the_user_did_not_exclude_is_warned_about() {
+    let scan = special_files::Scan {
+        special: vec!["/srv/mail/public/pickup".into(), "/srv/other/pipe".into()],
+        unlisted: vec![
+            ("/srv/mail/public/stale".into(), "stale".to_owned()),
+            ("/srv/other/stale".into(), "stale".to_owned()),
+        ],
+    };
+    let excludes = UserExcludes::new(&["/srv/mail/public".to_owned()], &[]);
+
+    let warnings = scan.warnings(&excludes);
+
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings[0].starts_with("left 1 special file(s) out"));
+    assert!(warnings[0].ends_with(": /srv/other/pipe"));
+    assert!(warnings[1].starts_with("could not list 1 director"));
+    assert!(warnings[1].ends_with(": /srv/other/stale (stale)"));
 }
 
 /// A FIFO whose name a pattern file would mangle (trailing whitespace, a

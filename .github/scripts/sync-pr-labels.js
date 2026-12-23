@@ -1360,6 +1360,7 @@ module.exports = async ({
 // so analyze-duplication.js and analyze-coverage-diff.js can each own their
 // own label's full add/remove lifecycle.
 module.exports.STATUS_LABELS = STATUS_LABELS;
+module.exports.resolveCiConclusion = resolveCiConclusion;
 module.exports.REVIEW_VERDICT_LABELS = REVIEW_VERDICT_LABELS;
 module.exports.DUPLICATE_CODE_LABEL = DUPLICATE_CODE_LABEL;
 module.exports.COVERAGE_LABEL = COVERAGE_LABEL;

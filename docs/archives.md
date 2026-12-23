@@ -181,7 +181,7 @@ The index is stored one compressed record per directory rather than one row per 
 
 ### Index retention
 
-The content index is usually the largest thing in the database, and most of it belongs to old archives nobody opens again. **Archive index retention** in **System → Settings** (`archive_index_retention_days`) drops the index of any archive that has been neither browsed nor indexed for that many days. It is `0` (keep forever) by default, so nothing is dropped until you choose a value.
+The content index is usually the largest thing in the database, and most of it belongs to old archives nobody opens again. **Archive browse indexes** under **Keep history for** in **System → Settings** (`archive_index_retention_days`) drops the index of any archive that has been neither browsed nor indexed for that long. It is **Forever** (`0`) by default, so nothing is dropped until you choose a value.
 
 Dropping an index never touches the archive itself, its tags or its backup reports, only the cached file tree. An archive whose index was dropped behaves exactly like one that was never indexed: the next browse shows it as being indexed, rebuilds the index from borg in the background, and lists it from the index again once that finishes. **Sync now** also re-indexes such archives along with any others that are missing an index.
 

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-// Pins the coverage regression gate to ZERO TOLERANCE: any line present on
+// Pins the coverage regression gate: a PR that raises the aggregate percentage
+// passes it, and for any other there is ZERO TOLERANCE - any line present on
 // both sides that loses coverage, and any rise in uncovered lines, is a
-// regression, however small its effect on the aggregate percentage. (Raw
-// percentages aren't compared: deleting covered code lowers them without any
-// test losing reach - see `deleting_a_covered_line_passes`.)
+// regression, however small its effect on the percentage. (A lower percentage
+// alone isn't one: deleting covered code lowers it without any test losing
+// reach - see `deleting_a_covered_line_passes`.)
 //
 // This exists because the tempting "fix" for a noisy gate is an epsilon - let
 // coverage drop by a hundredth, or compare at the two decimals the message
@@ -145,7 +146,7 @@ function lcovAt(sourcePath, hitsByLine) {
   return lines.join("\n");
 }
 
-async function analyzeReports(baseReport, prReport, github = noChangedFiles) {
+async function analyzeReports(baseReport, prReport, github = noChangedFiles, commits = {}) {
   caseCount += 1;
   const dir = path.join(tmpRoot, `case-${caseCount}`);
   fs.mkdirSync(dir);
@@ -161,6 +162,7 @@ async function analyzeReports(baseReport, prReport, github = noChangedFiles) {
     prLcovPath,
     baseLcovPath,
     workspaceRoot: WORKSPACE,
+    ...commits,
   });
 }
 
@@ -316,9 +318,9 @@ test("a_line_kept_in_a_changed_file_that_loses_coverage_fails", async () => {
   assert.match(message, /1 line\(s\) this PR keeps in files it changes lost coverage: `crates\/server\/src\/lib\.rs:2`/);
 });
 
-test("a_lost_line_fails_even_when_the_aggregate_rises", async () => {
-  // Four newly covered lines lift the percentage; the line that lost its test
-  // is still a regression the aggregate would hide.
+test("a_lost_line_passes_when_the_aggregate_rises", async () => {
+  // Four newly covered lines lift the percentage from 66.67% to 71.43%:
+  // coverage going up is not a failure.
   const untouched = (hits) => lcovAt(`${WORKSPACE}/crates/server/src/tunnel.rs`, [[7, hits]]);
   const github = changedFiles({
     filename: "crates/server/src/lib.rs",
@@ -342,10 +344,123 @@ test("a_lost_line_fails_even_when_the_aggregate_rises", async () => {
     github,
   );
 
-  assert.equal(result.ok, false);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.findings, []);
+});
+
+test("a_lost_line_fails_when_the_aggregate_stays_equal", async () => {
+  const report = (first, second) =>
+    lcovAt(`${WORKSPACE}/crates/server/src/tunnel.rs`, [
+      [1, first],
+      [2, second],
+    ]);
+
+  const result = await analyzeReports(report(1, 0), report(0, 1));
+
+  assert.equal(result.ok, false, "only a rise excuses a lost line");
   const message = result.findings.join("\n");
-  assert.match(message, /Line coverage regressed although aggregate coverage went from 66\.67% \(main\) to 71\.43%/);
-  assert.match(message, /`crates\/server\/src\/tunnel\.rs:7`/);
+  assert.match(message, /regressed although aggregate coverage stayed at 50\.00%/);
+  assert.match(message, /`crates\/server\/src\/tunnel\.rs:1`/);
+});
+
+test("an_uncovered_new_line_fails_even_when_the_aggregate_rises", async () => {
+  const github = changedFiles({
+    filename: "crates/server/src/lib.rs",
+    patch: "@@ -1,1 +1,5 @@\n fn covered() {}\n+fn a() {}\n+fn b() {}\n+fn c() {}\n+fn untested() {}",
+  });
+  const lib = (lines) => lcovAt(`${WORKSPACE}/crates/server/src/lib.rs`, lines);
+
+  const result = await analyzeReports(
+    lib([
+      [1, 1],
+      [9, 0],
+    ]),
+    lib([
+      [1, 1],
+      [2, 1],
+      [3, 1],
+      [4, 1],
+      [5, 0],
+      [13, 0],
+    ]),
+    github,
+  );
+
+  assert.equal(result.ok, false, "a higher percentage does not excuse an untested new line");
+  assert.deepEqual(result.findings, ["crates/server/src/lib.rs:5 is new/changed but has no test coverage."]);
+});
+
+const BASELINE_SHA = "a".repeat(40);
+const BASE_SHA = "b".repeat(40);
+
+// Between the baseline and the PR's base, `main` added a line at the top of
+// helpers.rs, moving covered line 1 to 2 and uncovered line 2 to 3. One covered
+// line of removed.rs went away, so the aggregate does not rise.
+function shiftedByMain(prHelperHits) {
+  const compared = [];
+  const github = {
+    paginate: async () => [],
+    rest: {
+      pulls: { listFiles: {} },
+      repos: {
+        compareCommitsWithBasehead: async (params) => {
+          compared.push(params.basehead);
+          return {
+            data: {
+              files: [
+                { filename: "crates/server/src/helpers.rs", patch: "@@ -0,0 +1,1 @@\n+mod added;" },
+                { filename: "crates/server/src/removed.rs", patch: "@@ -1,1 +0,0 @@\n-fn gone() {}" },
+              ],
+            },
+          };
+        },
+      },
+    },
+  };
+  const helpers = (lines) => lcovAt(`${WORKSPACE}/crates/server/src/helpers.rs`, lines);
+  const base = `${helpers([
+    [1, 1],
+    [2, 0],
+    [3, 1],
+  ])}\n${lcovAt(`${WORKSPACE}/crates/server/src/removed.rs`, [[1, 1]])}`;
+  return { compared, github, base, pr: helpers(prHelperHits) };
+}
+
+test("lines_main_moved_after_the_baseline_are_not_lost", async () => {
+  const { compared, github, base, pr } = shiftedByMain([
+    [2, 1],
+    [3, 0],
+    [4, 1],
+  ]);
+
+  const result = await analyzeReports(base, pr, github, { baselineSha: BASELINE_SHA, baseSha: BASE_SHA });
+
+  assert.deepEqual(compared, [`${BASELINE_SHA}...${BASE_SHA}`]);
+  assert.equal(result.ok, true, "every line kept its coverage under its new number");
+  assert.deepEqual(result.findings, []);
+});
+
+test("a_lost_line_is_found_through_main_s_own_changes", async () => {
+  const { github, base, pr } = shiftedByMain([
+    [2, 0],
+    [3, 0],
+    [4, 1],
+  ]);
+
+  const result = await analyzeReports(base, pr, github, { baselineSha: BASELINE_SHA, baseSha: BASE_SHA });
+
+  assert.equal(result.ok, false);
+  assert.match(result.findings.join("\n"), /lost coverage: `crates\/server\/src\/helpers\.rs:2`\./);
+});
+
+test("an_exact_baseline_needs_no_comparison_of_main_with_itself", async () => {
+  const { compared, github } = shiftedByMain([]);
+  const report = lcovAt(`${WORKSPACE}/crates/server/src/helpers.rs`, [[1, 1]]);
+
+  const result = await analyzeReports(report, report, github, { baselineSha: BASE_SHA, baseSha: BASE_SHA });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(compared, []);
 });
 
 test("a_lost_line_in_a_renamed_file_is_found_under_its_new_name", async () => {

@@ -18,12 +18,12 @@ use crate::{
     ssh_forward::{SshForwardError, SshForwardSocket, run_ssh_forward},
 };
 
-pub(super) struct RepoTransport {
+pub struct RepoTransport {
     _ssh_forward: Option<SshForwardSocket>,
     _known_hosts: Option<tempfile::NamedTempFile>,
 }
 
-pub(super) async fn setup_ssh_forward(
+pub(crate) async fn setup_ssh_forward(
     target: &mut BackupTarget,
     hostname: &str,
     server: &ServerEndpoint,
@@ -197,6 +197,7 @@ pub fn backup_target_from_repo(
         file_change_patterns: schedule.map_or_else(Vec::new, |s| s.file_change_patterns.clone()),
         ssh_auth_sock: None,
         relay_losses: None,
+        transport: None,
         canary_enabled: schedule.is_some_and(|s| s.canary_enabled),
         accept_relocation: repo.accept_relocation,
         remote_borg: repo.remote_borg,

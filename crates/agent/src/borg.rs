@@ -9,11 +9,10 @@ use std::{
 };
 
 use shared::{
-    borg::{BorgStatus, GracefulChild, ParentEnv, log_run_result, run_command},
+    borg::{BorgStatus, GracefulChild, Keep, ParentEnv, log_run_result},
     task_registry::TaskRegistry,
 };
 use tokio::{
-    io::AsyncReadExt as _,
     process::{ChildStderr, ChildStdout},
     sync::mpsc,
 };
@@ -175,6 +174,8 @@ impl Borg {
     }
 
     /// Run borg and wait for it to finish, logging subcommand, exit code, and elapsed time.
+    /// Stdout is returned whole; of a very long stderr only the start and the end are (see
+    /// [`shared::borg::output::drain_lines`]).
     ///
     /// `extra_env` entries (used in tests) are appended after `env`.
     ///
@@ -190,15 +191,32 @@ impl Borg {
         let cmd = shared::borg::command(&self.binary, args, &env, None);
         #[cfg(target_os = "linux")]
         let cmd = self.namespaced(cmd);
-        shared::borg::run_prepared(
+        shared::borg::run_watching_stderr(
             cmd,
             &self.binary,
             args,
             &env,
             ParentEnv::Inherited,
             &self.task_registry,
+            |_| Keep::Yes,
         )
         .await
+    }
+
+    /// Like [`Self::run`], but returns all of stderr, however long: for a
+    /// command whose result is the listing it writes there. It never enters
+    /// the snapshot namespace set with `in_namespace`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the underlying process or I/O operation fails.
+    pub async fn run_listing<A: AsRef<OsStr>>(
+        &self,
+        args: &[A],
+        env: &[(String, String)],
+    ) -> std::io::Result<std::process::Output> {
+        let env = self.combined_env(env);
+        shared::borg::run_command(&self.binary, args, &env, None, &self.task_registry).await
     }
 
     /// Like [`Self::run`], but streams stderr lines to `log_tx`, when there
@@ -206,8 +224,10 @@ impl Borg {
     /// lines show no progress for `limit`; see [`crate::backup::watchdog`].
     ///
     /// Lines are sent with [`mpsc::Sender::try_send`] so the pipe drain is
-    /// never blocked by a slow receiver; excess lines are dropped. The full
-    /// stderr is still returned in the [`std::process::Output`].
+    /// never blocked by a slow receiver; excess lines are dropped. The
+    /// [`std::process::Output`] returned holds stderr without its progress
+    /// records, bounded as for [`Self::run`], but never without a warning that
+    /// a backup source is missing or went away.
     ///
     /// # Errors
     ///
@@ -257,12 +277,31 @@ impl Borg {
         env: &[(String, String)],
         dir: &Path,
     ) -> std::io::Result<std::process::Output> {
-        run_command(
+        self.run_in_dir_watched(args, env, dir, |_| Keep::Yes).await
+    }
+
+    /// Like [`Self::run_in_dir`], but hands each stderr line to `on_line` as
+    /// it arrives and returns only those it wants kept.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the underlying process or I/O operation fails.
+    pub async fn run_in_dir_watched<A: AsRef<OsStr>>(
+        &self,
+        args: &[A],
+        env: &[(String, String)],
+        dir: &Path,
+        on_line: impl FnMut(&str) -> Keep,
+    ) -> std::io::Result<std::process::Output> {
+        let env = self.combined_env(env);
+        shared::borg::run_watching_stderr(
+            shared::borg::command(&self.binary, args, &env, Some(dir)),
             &self.binary,
             args,
-            &self.combined_env(env),
-            Some(dir),
+            &env,
+            ParentEnv::Inherited,
             &self.task_registry,
+            on_line,
         )
         .await
     }
@@ -371,50 +410,28 @@ pub struct StreamingBorg {
 }
 
 /// Drains `guard`'s stdout/stderr concurrently with waiting for it to exit, forwarding each
-/// stderr line to `log_tx` as it arrives instead of only returning the full buffer at the end.
+/// stderr line to `log_tx` as it arrives and returning all but the progress records at the end.
 async fn wait_with_stderr_stream(
     guard: &mut GracefulChild,
     log_tx: mpsc::Sender<String>,
 ) -> std::io::Result<std::process::Output> {
-    let stdout = guard.take_stdout();
-    let stderr = guard.take_stderr();
-
-    let (status, out, err) = {
-        let wait = guard.wait();
-        let read_out = async move {
-            let mut buf = Vec::new();
-            if let Some(mut s) = stdout {
-                s.read_to_end(&mut buf).await?;
-            }
-            std::io::Result::Ok(buf)
-        };
-        let read_err = async move {
-            match stderr {
-                // Non-blocking: drop a line if the channel is full rather than
-                // blocking the pipe drain and causing borg to stall.
-                Some(s) => {
-                    crate::pipe::drain_lines(s, |line| {
-                        log_tx.try_send(line.to_owned()).ok();
-                    })
-                    .await
-                }
-                None => std::io::Result::Ok(Vec::new()),
-            }
-        };
-        tokio::join!(wait, read_out, read_err)
-    };
-
-    Ok(std::process::Output {
-        status: status?,
-        stdout: out?,
-        stderr: err?,
-    })
+    guard
+        .wait_watching_stderr(move |line| {
+            // Non-blocking: drop a line if the channel is full rather than
+            // blocking the pipe drain and causing borg to stall.
+            log_tx.try_send(line.to_owned()).ok();
+            crate::backup::keep_diagnostics(line)
+        })
+        .await
 }
 
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
+
+    #[cfg(unix)]
+    use tokio::io::AsyncReadExt as _;
 
     use super::*;
 

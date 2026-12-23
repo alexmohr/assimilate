@@ -28,6 +28,7 @@ use crate::{
 };
 
 mod canary;
+mod checkpoint;
 mod create;
 mod hook;
 mod maintenance;
@@ -39,7 +40,7 @@ pub(crate) mod watchdog;
 
 pub use shared::prune::Retention;
 
-pub(crate) use self::parse::warning_status_log;
+pub(crate) use self::parse::{keep_diagnostics, warning_status_log};
 use self::{
     parse::MAX_FAILURE_CHARS,
     relay_retry::{BorgStep, Next},
@@ -167,6 +168,7 @@ pub struct CanaryResult {
     pub error_message: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct BackupEngine {
     borg: Borg,
     borg_timeout: Option<Duration>,

@@ -334,7 +334,7 @@ A run that dumps databases makes borg read special files as regular ones (`--rea
 If borg still blocks on something, such as a hung network mount, the [stalled backup watchdog](scheduling.md#stalled-and-stuck-backups) stops it.
 
 !!! warning "A failed dump fails the backup"
-    If a dump fails halfway (the pod or container restarts, the dump program exits with an error, the connection drops) the agent stops borg before it can commit, and deletes any checkpoint archive borg wrote while stopping. The run fails with the reason. An archive never holds a truncated dump while reporting success.
+    If a dump fails halfway (the pod or container restarts, the dump program exits with an error, the connection drops) the agent stops borg before it can commit, and deletes any checkpoint archive borg wrote while stopping. The run fails with the reason. An archive never holds a truncated dump while reporting success. Cancelling the backup while a dump streams deletes the checkpoint archive too, in the background once borg has exited. The next operation on the repository from the same agent waits for that.
 
 If borg never opened a dump's pipe, usually because an exclude pattern matches the dump directory, the run ends with a warning naming the missing dumps.
 

@@ -8,6 +8,8 @@
 
 use serde::Deserialize;
 
+use super::output::Keep;
+
 /// The `type` field of a borg `--log-json` line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -70,6 +72,17 @@ pub enum BorgMsgId {
     Other,
 }
 
+/// The `name` field of a borg `--log-json` log message line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum BorgLogger {
+    /// The items `--list` names, one record each.
+    #[serde(rename = "borg.output.list")]
+    List,
+    /// Any other part of borg.
+    #[serde(other)]
+    Other,
+}
+
 /// A single parsed line of borg `--log-json` output.
 #[derive(Debug, Deserialize)]
 pub struct BorgLogLine {
@@ -79,6 +92,9 @@ pub struct BorgLogLine {
     /// The record's severity, present on `log_message` records.
     #[serde(default)]
     pub levelname: Option<BorgLogLevel>,
+    /// What logged the record, present on `log_message` records.
+    #[serde(default)]
+    pub name: Option<BorgLogger>,
     /// The record's message id, present on some `log_message` records.
     #[serde(default)]
     pub msgid: Option<BorgMsgId>,
@@ -86,6 +102,17 @@ pub struct BorgLogLine {
     /// records.
     #[serde(default)]
     pub message: Option<String>,
+}
+
+/// Whether a line of borg's stderr is worth keeping once it was seen: all but
+/// the progress records `--progress` writes by the million on a long run, in
+/// which nothing here finds a diagnostic.
+#[must_use]
+pub fn keep_unless_progress(line: &str) -> Keep {
+    match serde_json::from_str::<BorgLogLine>(line) {
+        Ok(record) if record.record_type == BorgLogRecordType::Other => Keep::No,
+        Ok(_) | Err(_) => Keep::Yes,
+    }
 }
 
 /// borg's `--show-rc` footer, e.g. `terminating with warning status, rc 1`.
@@ -202,6 +229,15 @@ pub fn parse_diagnostics(stderr: &str) -> BorgDiagnostics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_progress_records_are_not_kept() {
+        let progress = r#"{"type": "archive_progress", "nfiles": 3, "path": "srv/a"}"#;
+        assert_eq!(keep_unless_progress(progress), Keep::No);
+        let message = r#"{"type": "log_message", "levelname": "INFO", "message": "hi"}"#;
+        assert_eq!(keep_unless_progress(message), Keep::Yes);
+        assert_eq!(keep_unless_progress("Permission denied"), Keep::Yes);
+    }
 
     #[test]
     fn parse_diagnostics_drops_the_show_rc_footer() {

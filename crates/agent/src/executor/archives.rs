@@ -8,8 +8,8 @@ use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 
 use super::{
-    FreeTaskContext, RestoreTaskParams, send_operation_failed, send_outbound,
-    transport::setup_ssh_forward,
+    FreeTaskContext, RestoreTaskParams, extract_tally::ExtractTally, send_operation_failed,
+    send_outbound, transport::setup_ssh_forward,
 };
 use crate::{ServerEndpoint, backup::BackupTarget, borg::Borg};
 
@@ -75,7 +75,10 @@ pub(super) async fn run_restore_task(
     let _ssh_forward = setup_ssh_forward(&mut target, hostname, server).await;
     let env_vars = crate::backup::borg_env(&target);
 
-    let args = restore_args(&archive_name, &paths);
+    let mut args = restore_args(&archive_name, &paths);
+    // Makes borg name each item it extracts, for the restore's count.
+    args.insert(1, "--list".to_owned());
+    let mut extracted = ExtractTally::default();
 
     let path_count = paths.len();
     info!(
@@ -88,7 +91,9 @@ pub(super) async fn run_restore_task(
 
     let output = match tokio::time::timeout(
         Duration::from_mins(30),
-        borg.run_in_dir(&args, &env_vars, &target_path),
+        borg.run_in_dir_watched(&args, &env_vars, &target_path, |line| {
+            extracted.observe(line)
+        }),
     )
     .await
     {
@@ -132,7 +137,7 @@ pub(super) async fn run_restore_task(
         );
     }
 
-    let files_restored = u64::try_from(paths.len()).unwrap_or(0);
+    let files_restored = extracted.files();
 
     info!(repo_id = ?repo_id, files_restored, "borg extract completed");
 

@@ -51,7 +51,9 @@ export type RestoreRun = {
    */
   status: RestoreRunStatus;
   /**
-   * Number of requested paths restored, once it succeeded.
+   * Number of files restored, those in a restored directory included,
+   * once it succeeded. An agent older than the server counts the requested
+   * paths instead.
    */
   files_restored: number | null;
   /**

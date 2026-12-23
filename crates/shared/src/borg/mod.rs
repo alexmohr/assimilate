@@ -18,6 +18,8 @@ pub mod item_metadata;
 mod lock;
 /// Typed parsing for borg's `--log-json` stderr format.
 pub mod log_json;
+/// Draining a child's output without keeping all of it.
+pub mod output;
 /// Whether a host can run borg, as its agent reports it.
 pub mod status;
 
@@ -49,10 +51,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub use hold::RepoHold;
+pub use hold::{HoldReleased, RepoHold};
+pub use output::Keep;
 pub use status::BorgStatus;
 use tokio::{
-    io::AsyncReadExt as _,
+    io::{AsyncRead, AsyncReadExt as _},
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
 };
 
@@ -269,23 +272,7 @@ impl GracefulChild {
         let stdout = self.child.as_mut().and_then(|c| c.stdout.take());
         let stderr = self.child.as_mut().and_then(|c| c.stderr.take());
 
-        let (status, out, err) = tokio::join!(
-            async { self.wait().await },
-            async {
-                let mut buf = Vec::new();
-                if let Some(mut s) = stdout {
-                    s.read_to_end(&mut buf).await?;
-                }
-                std::io::Result::Ok(buf)
-            },
-            async {
-                let mut buf = Vec::new();
-                if let Some(mut s) = stderr {
-                    s.read_to_end(&mut buf).await?;
-                }
-                std::io::Result::Ok(buf)
-            },
-        );
+        let (status, out, err) = tokio::join!(self.wait(), read_whole(stdout), read_whole(stderr));
 
         Ok(std::process::Output {
             status: status?,
@@ -293,6 +280,46 @@ impl GracefulChild {
             stderr: err?,
         })
     }
+
+    /// Like [`Self::wait_with_output`], but hands each stderr line to
+    /// `on_line` as it arrives and keeps a bounded part of those it wants
+    /// kept (see [`output::drain_lines`]). Stdout is returned whole: callers
+    /// parse it, and it holds only what the command was asked for.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the underlying process or I/O operation fails.
+    pub async fn wait_watching_stderr(
+        &mut self,
+        on_line: impl FnMut(&str) -> Keep,
+    ) -> std::io::Result<std::process::Output> {
+        let stdout = self.take_stdout();
+        let stderr = self.take_stderr();
+        // `on_line` goes when stderr closes, not when the child exits.
+        let read_err = async move {
+            match stderr {
+                Some(stderr) => output::drain_lines(stderr, on_line).await,
+                None => Ok(Vec::new()),
+            }
+        };
+
+        let (status, out, err) = tokio::join!(self.wait(), read_whole(stdout), read_err);
+
+        Ok(std::process::Output {
+            status: status?,
+            stdout: out?,
+            stderr: err?,
+        })
+    }
+}
+
+/// Everything `pipe` holds; nothing for a pipe that was already taken.
+async fn read_whole(pipe: Option<impl AsyncRead + Unpin>) -> std::io::Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    if let Some(mut pipe) = pipe {
+        pipe.read_to_end(&mut buf).await?;
+    }
+    Ok(buf)
 }
 
 impl Drop for GracefulChild {
@@ -768,15 +795,54 @@ pub async fn run_prepared<A: AsRef<OsStr>>(
     parent_env: ParentEnv,
     task_registry: &TaskRegistry,
 ) -> std::io::Result<std::process::Output> {
+    logged(
+        args,
+        Box::pin(async {
+            spawn_guarded(cmd, binary, env, parent_env, task_registry)?
+                .wait_with_output()
+                .await
+        }),
+    )
+    .await
+}
+
+/// Like [`run_prepared`], but watches stderr and keeps a bounded part of it,
+/// as [`GracefulChild::wait_watching_stderr`] does with `on_line`.
+///
+/// # Errors
+///
+/// Returns an error if the underlying process or I/O operation fails.
+pub async fn run_watching_stderr<A: AsRef<OsStr>>(
+    cmd: Command,
+    binary: &Path,
+    args: &[A],
+    env: &[(String, String)],
+    parent_env: ParentEnv,
+    task_registry: &TaskRegistry,
+    on_line: impl FnMut(&str) -> Keep,
+) -> std::io::Result<std::process::Output> {
+    logged(
+        args,
+        Box::pin(async {
+            spawn_guarded(cmd, binary, env, parent_env, task_registry)?
+                .wait_watching_stderr(on_line)
+                .await
+        }),
+    )
+    .await
+}
+
+/// Awaits `run`, the borg run with `args`, logging its start and its outcome.
+/// Callers box `run`: held inline it would count twice in the size of every
+/// future that awaits a borg run.
+async fn logged<A: AsRef<OsStr>>(
+    args: &[A],
+    run: impl Future<Output = std::io::Result<std::process::Output>>,
+) -> std::io::Result<std::process::Output> {
     let subcommand = subcommand_of(args);
     tracing::info!(subcommand, "borg: starting");
     let start = Instant::now();
-    let result = async {
-        spawn_guarded(cmd, binary, env, parent_env, task_registry)?
-            .wait_with_output()
-            .await
-    }
-    .await;
+    let result = run.await;
     log_run_result(&subcommand, start.elapsed().as_millis(), &result);
     result
 }
@@ -1372,6 +1438,64 @@ mod tests {
         assert!(output.status.success());
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hello");
         assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "err");
+    }
+
+    /// A pipe the caller already took is the caller's to read.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_pipe_taken_before_the_wait_reads_as_empty() {
+        let args = ["-c", "echo out; echo err >&2"];
+        let sh = Path::new("sh");
+        let mut child = spawn_guarded(
+            command(sh, &args, &[], None),
+            sh,
+            &[],
+            ParentEnv::Inherited,
+            &TaskRegistry::default(),
+        )
+        .unwrap();
+        let _stdout = child.take_stdout().unwrap();
+
+        let output = child.wait_with_output().await.unwrap();
+
+        assert_eq!(output.stdout, b"");
+        assert_eq!(output.stderr, b"err\n");
+    }
+
+    /// Stderr is bounded and filtered as it comes, stdout is not.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn watching_stderr_keeps_stdout_whole_and_stderr_bounded() {
+        let args = [
+            "-c",
+            "head -c 10000000 /dev/zero | tr '\\0' o; echo skip >&2; yes 'a line of stderr' | \
+             head -n 1000000 >&2; echo end >&2",
+        ];
+        let sh = Path::new("sh");
+        let mut seen: usize = 0;
+        let output = run_watching_stderr(
+            command(sh, &args, &[], None),
+            sh,
+            &args,
+            &[],
+            ParentEnv::Inherited,
+            &TaskRegistry::default(),
+            |line| {
+                seen = seen.saturating_add(1);
+                if line.len() == 4 { Keep::No } else { Keep::Yes }
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(output.status.success());
+        assert_eq!(output.stdout.len(), 10_000_000);
+        assert_eq!(seen, 1_000_002);
+        assert!(output.stderr.len() < 9_000_000, "{}", output.stderr.len());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output::is_incomplete(&stderr));
+        assert!(!stderr.contains("skip"));
+        assert!(stderr.ends_with("end\n"));
     }
 
     #[tokio::test]

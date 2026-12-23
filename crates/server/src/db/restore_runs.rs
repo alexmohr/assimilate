@@ -109,7 +109,7 @@ impl TryFrom<ClaimedRestoreRow> for ClaimedRestore {
 pub struct RestoreOutcome {
     /// Whether the agent extracted the files.
     pub success: bool,
-    /// Number of requested paths restored.
+    /// Number of files restored.
     pub files_restored: i64,
     /// Why the restore failed, if it did.
     pub error_message: Option<String>,

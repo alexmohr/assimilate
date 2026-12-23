@@ -15,7 +15,10 @@
 
 use std::collections::HashSet;
 
-use super::log_json::{BorgLogLine, stderr_lines};
+use super::{
+    log_json::{BorgLogLine, stderr_lines},
+    output::is_incomplete,
+};
 
 /// The traceback frame of borg's `Archive.delete`, in which it unpacks the
 /// item metadata of the archive it is deleting.
@@ -47,8 +50,12 @@ pub fn dry_run_args<S: AsRef<str>>(prune: &[S]) -> Vec<String> {
 
 /// The archive a `borg prune --list` crashed on, from its stderr and that of
 /// the same prune run as a dry run: the first one due that it had not pruned.
+/// `None` when either output is incomplete: the wrong archive could be named.
 #[must_use]
 pub fn unpruned(failed: &str, dry_run: &str) -> Option<String> {
+    if is_incomplete(failed) || is_incomplete(dry_run) {
+        return None;
+    }
     let pruned: HashSet<String> = messages(failed)
         .filter_map(|line| {
             let (_, archive) = line.strip_prefix("Pruning archive")?.split_once(':')?;
@@ -225,6 +232,20 @@ borg.helpers.msgpack.UnpackException: unhashable type: 'dict'
         for listing in ["", "Connection refused", "Would prune:", "Would prune: x"] {
             assert_eq!(unpruned(&failed(), listing), None, "{listing}");
         }
+    }
+
+    #[tokio::test]
+    async fn no_archive_is_named_from_an_incomplete_listing() {
+        let filler = format!("{}\n", "x".repeat(1000)).repeat(9000);
+        let long = [dry_run(), filler, dry_run()].concat();
+        let keep = |_: &str| crate::borg::Keep::Yes;
+        let cut = crate::borg::output::drain_lines(long.as_bytes(), keep)
+            .await
+            .unwrap();
+        let cut = String::from_utf8(cut).unwrap();
+
+        assert_eq!(unpruned(&failed(), &cut), None);
+        assert_eq!(unpruned(&cut, &dry_run()), None);
     }
 
     #[test]

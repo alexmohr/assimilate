@@ -78,6 +78,10 @@ pub struct BackupTarget {
     /// a login that failed because the relay went away from one the
     /// repository host refused.
     pub relay_losses: Option<crate::ssh_forward::RelayLosses>,
+    /// What `ssh_auth_sock` and `known_hosts_path` name, kept as long as any
+    /// clone of the target: a cancelled backup is gone before the borg that
+    /// cleans up after it logs in.
+    pub transport: Option<std::sync::Arc<crate::executor::RepoTransport>>,
     pub canary_enabled: bool,
     pub accept_relocation: bool,
     /// The borg binary the repository host runs, exported as `BORG_REMOTE_PATH`.
@@ -128,6 +132,7 @@ impl Default for BackupTarget {
             rate_limit_kbps: None,
             ssh_auth_sock: None,
             relay_losses: None,
+            transport: None,
             canary_enabled: false,
             accept_relocation: false,
             remote_borg: None,

@@ -169,9 +169,18 @@ sys.exit(0 if any(re.search(p, path) for p in sys.argv[2:]) else 1)' "${fifo#/}"
 
     # An rc 1 run that warned with the given message, as borg does for a file
     # or directory it could not read.
+    # More warnings than the agent keeps, before and after the one that counts.
+    create_noise() {
+      local i
+      for ((i = 0; i < ${MOCK_BORG_CREATE_NOISE:-0}; i++)); do
+        printf '{"type": "log_message", "time": 1704067200, "levelname": "WARNING", "name": "borg.archiver", "message": "/srv/%030000d: open: [Errno 13] Permission denied"}\n' "$i" >&2
+      done
+    }
+    create_noise
     if [[ -n "${MOCK_BORG_CREATE_WARNING:-}" ]]; then
       printf '{"type": "log_message", "time": 1704067200, "levelname": "WARNING", "name": "borg.archiver", "message": "%s"}\n' "$MOCK_BORG_CREATE_WARNING" >&2
     fi
+    create_noise
 
     if [[ " $* " == *" --json "* ]]; then
       cat <<'JSON'
@@ -300,6 +309,9 @@ JSON
       seen_separator=0
       for arg in "$@"; do
         if [[ "$seen_separator" == "1" ]]; then
+          if [[ " $* " == *" --list "* ]]; then
+            printf '{"type": "log_message", "time": 1704067200, "levelname": "INFO", "name": "borg.output.list", "message": "%s"}\n' "$arg" >&2
+          fi
           mkdir -p "$(dirname -- "$arg")"
           printf '%s\n' "${MOCK_BORG_EXTRACT_CONTENT:-restored $arg}" > "$arg"
         elif [[ "$arg" == "--" ]]; then

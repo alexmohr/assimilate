@@ -31,16 +31,22 @@ mod command;
 mod database_restore;
 mod databases;
 mod dry_run;
+mod extract_tally;
 mod live_files;
 mod maintenance;
 mod queue;
 mod repo_handlers;
 mod transport;
+#[cfg(all(test, unix))]
+pub(crate) use transport::setup_ssh_forward;
 mod vms;
 
-pub use self::command::{
-    ExecutorCommand, LiveFileRequest, RestoreDatabaseRequest, ScanDatabasesRequest,
-    UpdateAgentRequest,
+pub use self::{
+    command::{
+        ExecutorCommand, LiveFileRequest, RestoreDatabaseRequest, ScanDatabasesRequest,
+        UpdateAgentRequest,
+    },
+    transport::RepoTransport,
 };
 use self::{
     maintenance::MaintenanceKind,

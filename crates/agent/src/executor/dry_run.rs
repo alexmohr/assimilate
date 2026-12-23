@@ -123,7 +123,9 @@ pub(super) async fn run_dry_run_task(
     info!(repo_id = ?repo_id, "running borg create --dry-run");
 
     let output =
-        match tokio::time::timeout(Duration::from_mins(10), borg.run(&args, &env_vars)).await {
+        match tokio::time::timeout(Duration::from_mins(10), borg.run_listing(&args, &env_vars))
+            .await
+        {
             Ok(Ok(out)) => out,
             Ok(Err(e)) => {
                 send_operation_failed(

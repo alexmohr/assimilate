@@ -23,7 +23,10 @@ use std::{
 
 use futures_util::future::OptionFuture;
 use shared::{
-    borg::log_json::truncate_chars,
+    borg::{
+        log_json::truncate_chars,
+        output::{Keep, drain_lines},
+    },
     hooks::{AgentLogLine, HookPhase, HookStream},
     task_registry::TaskRegistry,
 };
@@ -33,10 +36,8 @@ use tokio::{
     sync::mpsc,
 };
 
-use crate::pipe::drain_lines;
-
 /// The longest line forwarded live, in characters. The collected output keeps
-/// the full bytes; this only bounds what one runaway line costs the log stream.
+/// more of it; this bounds what one runaway line costs the log stream.
 const MAX_FORWARDED_LINE_CHARS: usize = 2_000;
 
 /// Where a hook's output goes while it runs: the backup's log stream.
@@ -136,7 +137,8 @@ pub(super) fn shell(command: &str) -> Command {
     cmd
 }
 
-/// Reads `reader` to the end, returning every byte and forwarding each line to
+/// Reads `reader` to the end, returning a bounded part of it (see
+/// [`drain_lines`]) and forwarding each line to
 /// `live` as soon as its newline arrives. A full log channel drops the line
 /// rather than stalling the hook, as borg's stderr stream does.
 async fn read_all(
@@ -148,6 +150,7 @@ async fn read_all(
         if let Some(live) = live {
             forward(live, stream, line);
         }
+        Keep::Yes
     })
     .await
 }

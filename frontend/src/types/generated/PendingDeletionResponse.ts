@@ -20,4 +20,8 @@ export type PendingDeletionResponse = {
    * When it was queued.
    */
   requested_at: string;
+  /**
+   * Whether the archive is deleted even if borg cannot read its metadata.
+   */
+  forced: boolean;
 };

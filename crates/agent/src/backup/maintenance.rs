@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use shared::{archive_names, prune::keep_args};
+use shared::{archive_names, borg::item_metadata, prune::keep_args};
 use tracing::{error, info, warn};
 
 use super::{
@@ -68,8 +68,14 @@ impl BackupEngine {
         let exit_code = output.status.code().unwrap_or(-1);
         if exit_code >= 2 {
             let stderr = String::from_utf8_lossy(&output.stderr);
+            let failure = format!("borg prune exited with code {exit_code}: {stderr}");
+            if !item_metadata::crashed_on(&stderr) {
+                return Err(BackupError::BorgFailed(failure));
+            }
+            let archive = self.archive_not_pruned(target, &args, &stderr).await;
             return Err(BackupError::BorgFailed(format!(
-                "borg prune exited with code {exit_code}: {stderr}"
+                "{}\n{failure}",
+                item_metadata::advice(archive.as_deref())
             )));
         }
 
@@ -79,6 +85,24 @@ impl BackupEngine {
         }
 
         Ok(())
+    }
+
+    /// The archive the `borg prune` with `args` crashed on, which its own
+    /// output `stderr` does not name. `None` when borg does not tell.
+    async fn archive_not_pruned(
+        &self,
+        target: &BackupTarget,
+        args: &[&str],
+        stderr: &str,
+    ) -> Option<String> {
+        let args = item_metadata::dry_run_args(args);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let output = self
+            .run_borg_command(target, &args, &borg_env(target))
+            .await
+            .inspect_err(|e| warn!(error = %e, "could not find the archive the prune failed on"))
+            .ok()?;
+        item_metadata::unpruned(stderr, &String::from_utf8_lossy(&output.stderr))
     }
 
     pub(super) async fn run_borg_compact(&self, target: &BackupTarget) -> Result<(), BackupError> {

@@ -10,9 +10,12 @@ import { renderWithPlugins } from '../test-utils'
 import type { RepoArchive } from '../utils/repoArchive'
 
 const mockRequestArchiveDelete = vi.fn()
+const mockRequestArchiveForceDelete = vi.fn()
 
 vi.mock('../composables/useArchiveBrowser', () => ({
   requestArchiveDelete: (repoId: number, name: string) => mockRequestArchiveDelete(repoId, name),
+  requestArchiveForceDelete: (repoId: number, name: string) =>
+    mockRequestArchiveForceDelete(repoId, name),
 }))
 
 vi.mock('./ArchiveFileBrowser.vue', () => ({
@@ -117,6 +120,12 @@ async function requestDelete(wrapper: ReturnType<typeof explorer>): Promise<void
 
 function confirmButton(): HTMLButtonElement | null {
   return document.body.querySelector<HTMLButtonElement>('.modal-dialog button.btn-danger')
+}
+
+/** Ticks **Force delete** in the open confirmation. */
+async function tickForce(): Promise<void> {
+  document.body.querySelector<HTMLInputElement>('.modal-dialog input[type="checkbox"]')!.click()
+  await flushPromises()
 }
 
 describe('ArchiveExplorer', () => {
@@ -279,6 +288,39 @@ describe('ArchiveExplorer', () => {
     // The row says the delete is under way, and the archive it removes closes.
     expect(rowFor(wrapper, ARCHIVE.name).find('.archive-row-deleting').exists()).toBe(true)
     expect(wrapper.emitted('update:selected')?.at(-1)).toEqual([null])
+  })
+
+  it('force deletes only once that is ticked, saying what it leaves behind', async () => {
+    mockRequestArchiveForceDelete.mockResolvedValue(false)
+    const wrapper = explorer({ selected: ARCHIVE })
+    await requestDelete(wrapper)
+
+    expect(document.body.querySelector('.modal-dialog')?.textContent).toContain('orphaned chunks')
+    expect(confirmButton()!.textContent.trim()).toBe('Delete archive')
+    await tickForce()
+    expect(confirmButton()!.textContent.trim()).toBe('Force delete')
+    confirmButton()!.click()
+    await flushPromises()
+
+    expect(mockRequestArchiveForceDelete).toHaveBeenCalledWith(REPO_ID, ARCHIVE.name)
+    expect(mockRequestArchiveDelete).not.toHaveBeenCalled()
+    expect(rowFor(wrapper, ARCHIVE.name).find('.archive-row-deleting').exists()).toBe(true)
+  })
+
+  it('starts every confirmation without force', async () => {
+    const wrapper = explorer({ selected: ARCHIVE })
+    await requestDelete(wrapper)
+    await tickForce()
+    document.body.querySelector<HTMLButtonElement>('.modal-dialog button.btn-ghost')!.click()
+    await flushPromises()
+
+    await requestDelete(wrapper)
+    expect(confirmButton()!.textContent.trim()).toBe('Delete archive')
+    confirmButton()!.click()
+    await flushPromises()
+
+    expect(mockRequestArchiveForceDelete).not.toHaveBeenCalled()
+    expect(mockRequestArchiveDelete).toHaveBeenCalledWith(REPO_ID, ARCHIVE.name)
   })
 
   it('rolls the in-flight marker back when the request is rejected', async () => {
@@ -575,6 +617,22 @@ describe('ArchiveExplorer', () => {
       // Still listed, now marked, and not shown as deleting.
       expect(rowFor(wrapper, ARCHIVE.name).text()).toContain('Removed at next maintenance')
       expect(rowFor(wrapper, ARCHIVE.name).text()).not.toContain('Deleting')
+    })
+
+    it('queues a forced deletion as one', async () => {
+      mockStatus.mockResolvedValue({ pending_deletions: [] })
+      mockRequestArchiveForceDelete.mockResolvedValue(true)
+      const wrapper = explorer({ appendOnlyRepoIds: [REPO_ID], selected: ARCHIVE })
+      await flushPromises()
+
+      await requestDelete(wrapper)
+      await tickForce()
+      expect(confirmButton()!.textContent.trim()).toBe('Queue forced deletion')
+      confirmButton()!.click()
+      await flushPromises()
+
+      expect(mockRequestArchiveForceDelete).toHaveBeenCalledWith(REPO_ID, ARCHIVE.name)
+      expect(rowFor(wrapper, ARCHIVE.name).text()).toContain('Removed at next maintenance')
     })
 
     it('marks a queued archive and takes the request back from the open archive', async () => {

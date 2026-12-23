@@ -38,12 +38,14 @@ describe('RepoMaintenanceRuns', () => {
         reason: 'manual',
         requested_by: 'admin',
         requested_at: '2026-10-25T10:00:00Z',
+        forced: false,
       },
       {
         archive_name: 'old',
         reason: 'manual',
         requested_by: null,
         requested_at: '2026-10-25T10:00:00Z',
+        forced: false,
       },
     ])
     const rows = wrapper.findAll('tbody tr')
@@ -53,6 +55,20 @@ describe('RepoMaintenanceRuns', () => {
 
     await rows[0]!.find('button').trigger('click')
     expect(wrapper.emitted('keep')).toEqual([['photos-import-test']])
+  })
+
+  it('marks a queued deletion that is forced', () => {
+    const item = {
+      reason: 'manual',
+      requested_by: 'admin',
+      requested_at: '2026-10-25T10:00:00Z',
+    }
+    const rows = mount([
+      { ...item, archive_name: 'damaged', forced: true },
+      { ...item, archive_name: 'old', forced: false },
+    ]).findAll('tbody tr')
+    expect(rows[0]!.get('.badge').text()).toBe('Forced')
+    expect(rows[1]!.find('.badge').exists()).toBe(false)
   })
 
   it.each([

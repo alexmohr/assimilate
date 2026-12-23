@@ -41,6 +41,7 @@ const queuedStatus = appendOnlyStatusFixture({
       reason: 'manual',
       requested_by: 'admin',
       requested_at: '2026-10-25T10:00:00Z',
+      forced: false,
     },
   ],
 })

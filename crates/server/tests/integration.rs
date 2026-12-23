@@ -2839,6 +2839,7 @@ async fn test_audit_log_returns_each_entry_as_its_action_and_details() {
             username: "integration-admin",
             event: shared::audit::AuditEvent::DeleteArchive {
                 archive: "nightly-2026-01-01".to_owned(),
+                forced: false,
             },
             target_type: Some("archive"),
             target_id: Some(1),
@@ -18170,6 +18171,37 @@ mod append_only {
         }
     }
 
+    /// The part of [`FakeRepo`]'s borg that holds an archive, the one named in
+    /// `corrupt`, whose item metadata does not unpack. An ordinary delete of
+    /// it crashes. So does a prune, after naming what it removed; as a dry run
+    /// it names all that is due. With `gone_after_crash`, no borg is left to
+    /// run once it has crashed.
+    const CORRUPT_ARCHIVE: &str = r#"
+crash_on_metadata() {
+  echo '  File "borg/archive.py", line 1109, in delete' >&2
+  echo "borg.helpers.msgpack.UnpackException: unhashable type: 'dict'" >&2
+  [ ! -f "$D/gone_after_crash" ] || rm -- "$0"
+  exit 2
+}
+if [ -f "$D/corrupt" ]; then
+  corrupt="$(cat "$D/corrupt")"
+  case " $* " in
+    *" --force "*) ;;
+    " delete "*"::$corrupt ") crash_on_metadata ;;
+    " prune "*)
+      while read -r v; do
+        case " $* " in
+          *" --dry-run "*) what="Would prune:" ;;
+          *) [ "$v" != "$corrupt" ] || crash_on_metadata
+             what="Pruning archive (1/2):" ;;
+        esac
+        echo "$what   $v   Mon, 2026-12-14 00:00:00 [$(id_of "$v")]" >&2
+      done < "$D/prune_victims"
+      exit 0 ;;
+  esac
+fi
+"#;
+
     /// A fake borg that keeps the repository's archives in a file, so a
     /// `delete` or a `prune` really removes them, and records every call with
     /// the SSH environment it was given.
@@ -18203,7 +18235,7 @@ remove() {{ grep -vx -- "$1" "$D/archives" > "$D/a.new" || true; mv "$D/a.new" "
 id_of() {{
   if [ -f "$D/id.$1" ]; then cat "$D/id.$1"; else printf '%s' "$1" | sha256sum | cut -c1-64; fi
 }}
-case "$1" in
+{CORRUPT_ARCHIVE}case "$1" in
   list)
     if [ -f "$D/fail_lists_after_delete" ] && grep -q '^delete ' "$D/calls.log"; then
       echo "fake crash after delete" >&2
@@ -19775,6 +19807,245 @@ esac
         )
         .await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// Marks `archive` as one whose item metadata borg cannot unpack.
+    async fn corrupt(borg: &FakeRepo, archive: &str) {
+        tokio::fs::write(borg.dir.path().join("corrupt"), archive)
+            .await
+            .unwrap();
+    }
+
+    /// The details of the last archive deletion the audit log holds.
+    async fn last_deletion_audited(pool: &PgPool, repo_id: i64) -> Value {
+        sqlx::query_scalar(
+            "SELECT details FROM audit_log WHERE action = 'delete_archive' AND target_id = $1 \
+             ORDER BY id DESC LIMIT 1",
+        )
+        .bind(repo_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn force_deletes_an_archive_an_ordinary_delete_cannot() {
+        let _borg_lock = borg_binary_lock().await;
+        let pool = setup_authed_pool().await;
+        let borg = FakeRepo::new(&["delete-me", "keep"]).await;
+        corrupt(&borg, "delete-me").await;
+        let (mut app, state, repo_id) =
+            app_with_deletable_archive(&pool, "force-host", "force-delete-repo").await;
+        let idle = std::time::Duration::from_secs(30);
+
+        request_archive_delete(&mut app, repo_id, "delete-me").await;
+        state.background_task_tracker.assert_idle(idle).await;
+        assert_eq!(borg.archives().await, vec!["delete-me", "keep"]);
+        let event: String = sqlx::query_scalar(
+            "SELECT message FROM system_events WHERE event_type = 'archive_delete_failed' AND \
+             repo_id = $1",
+        )
+        .bind(repo_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(event.contains("the archive 'delete-me'"), "{event}");
+        assert!(event.contains("'Force delete'"), "{event}");
+        assert_eq!(delete_archive_audit_rows(&pool, repo_id).await, 0);
+
+        request_archive_delete(&mut app, repo_id, "delete-me?force=true").await;
+        state.background_task_tracker.assert_idle(idle).await;
+        assert_eq!(borg.archives().await, vec!["keep"]);
+        let calls = borg.calls().await;
+        let forced: Vec<&String> = calls.iter().filter(|c| c.contains("--force")).collect();
+        let [forced] = forced.as_slice() else {
+            panic!("one forced borg call: {calls:?}");
+        };
+        assert!(
+            forced.starts_with("delete --lock-wait 60 --force -- ssh://"),
+            "{forced}"
+        );
+        assert!(forced.ends_with("::delete-me"), "{forced}");
+        assert!(FakeRepo::ran(&calls, "compact"), "{calls:?}");
+        assert_eq!(
+            last_deletion_audited(&pool, repo_id).await,
+            json!({ "archive": "delete-me", "forced": true })
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_forced_delete_of_an_unknown_archive_never_reaches_borg() {
+        let _borg_lock = borg_binary_lock().await;
+        let pool = setup_authed_pool().await;
+        let borg = FakeRepo::new(&["delete-me"]).await;
+        let (mut app, _state, repo_id) =
+            app_with_deletable_archive(&pool, "force-unknown-host", "force-unknown-repo").await;
+
+        let resp = oneshot(
+            &mut app,
+            delete_request(&format!("/api/repos/{repo_id}/archives/nope?force=true")),
+        )
+        .await;
+
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        assert_eq!(borg.calls().await, Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_user_who_may_delete_archives_may_not_force_it() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let session = insert_viewer_only_session(&pool, "force-user").await;
+        let append_only = append_only_repo(&pool, "ao-force-user", &["a-1"]).await;
+        let ordinary = insert_test_repo(&pool, "force-user-repo").await;
+        for repo_id in [append_only, ordinary] {
+            sqlx::query(
+                "INSERT INTO repo_permissions (user_id, repo_id, can_view, can_delete) SELECT id, \
+                 $2, true, true FROM users WHERE username = $1",
+            )
+            .bind("force-user-user")
+            .bind(repo_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let borg = FakeRepo::new(&["a-1"]).await;
+        let (mut app, _state) = build_test_app_with_state(pool.clone());
+        let mut delete = async |repo_id: i64, query: &str| {
+            let request = Request::builder()
+                .uri(format!("/api/repos/{repo_id}/archives/a-1{query}"))
+                .method("DELETE")
+                .header("cookie", format!("session={session}"))
+                .body(Body::empty())
+                .unwrap();
+            oneshot(&mut app, request).await.status()
+        };
+
+        for repo_id in [append_only, ordinary] {
+            assert_eq!(delete(repo_id, "?force=true").await, StatusCode::FORBIDDEN);
+        }
+        assert_eq!(borg.calls().await, Vec::<String>::new());
+        let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM repo_pending_deletions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(queued, 0);
+
+        assert_eq!(delete(append_only, "").await, StatusCode::ACCEPTED);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn forcing_a_queued_deletion_lets_maintenance_carry_it_out() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        create_test_user_and_session(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-force", &["keep", "bad"]).await;
+        let borg = FakeRepo::new(&["keep", "bad"]).await;
+        corrupt(&borg, "bad").await;
+        let (mut app, state) = build_test_app_with_state(pool.clone());
+
+        request_archive_delete(&mut app, repo_id, "bad").await;
+        run_maintenance(&state, repo_id).await;
+        let (outcome, _, _, detail) = latest_run(&pool, repo_id).await;
+        assert_eq!(outcome, "failed");
+        let detail = detail.unwrap();
+        assert!(detail.contains("the archive 'bad'"), "{detail}");
+        assert!(detail.contains("'Force delete'"), "{detail}");
+
+        request_archive_delete(&mut app, repo_id, "bad?force=true").await;
+        assert_eq!(
+            last_deletion_audited(&pool, repo_id).await,
+            json!({ "archive": "bad", "forced": true })
+        );
+        assert!(
+            !borg.calls().await.iter().any(|c| c.contains("--force")),
+            "the deletion only waits for maintenance"
+        );
+        let status = body_json(
+            oneshot(
+                &mut app,
+                get_request(&format!("/api/repos/{repo_id}/append-only")),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(at(&status, "/pending_deletions/0/forced"), json!(true));
+
+        run_maintenance(&state, repo_id).await;
+        let (outcome, removed, _, detail) = latest_run(&pool, repo_id).await;
+        assert_eq!(outcome, "ok", "{detail:?}");
+        assert_eq!(removed, 1);
+        assert_eq!(borg.archives().await, vec!["keep"]);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_maintenance_prune_that_crashes_on_item_metadata_names_that_archive() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-crash", &["good", "bad", "older"]).await;
+        add_schedule(&pool, repo_id, "ao-crash-host").await;
+        let borg = FakeRepo::new(&["good", "bad", "older"]).await;
+        corrupt(&borg, "bad").await;
+        tokio::fs::write(borg.dir.path().join("prune_victims"), "good\nbad\nolder\n")
+            .await
+            .unwrap();
+        let (_app, state) = build_test_app_with_state(pool.clone());
+
+        run_maintenance(&state, repo_id).await;
+
+        let (outcome, _, _, detail) = latest_run(&pool, repo_id).await;
+        assert_eq!(outcome, "failed", "{detail:?}");
+        let detail = detail.unwrap();
+        assert!(detail.contains("the archive 'bad'"), "{detail}");
+        assert!(!detail.contains("the archive 'good'"), "{detail}");
+        assert_eq!(
+            report_names(&pool, repo_id).await,
+            vec!["bad", "good", "older"],
+            "borg rolled the prune back"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_borg_gone_after_a_prune_crash_fails_maintenance_and_forgets_no_archive() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-gone", &["good", "bad"]).await;
+        add_schedule(&pool, repo_id, "ao-gone-host").await;
+        let borg = FakeRepo::new(&["good", "bad"]).await;
+        corrupt(&borg, "bad").await;
+        for (file, content) in [("prune_victims", "good\nbad\n"), ("gone_after_crash", "")] {
+            tokio::fs::write(borg.dir.path().join(file), content)
+                .await
+                .unwrap();
+        }
+        let (_app, state) = build_test_app_with_state(pool.clone());
+
+        run_maintenance(&state, repo_id).await;
+
+        let calls = borg.calls().await;
+        assert!(!calls.iter().any(|c| c.contains("--dry-run")), "{calls:?}");
+        let (outcome, _, _, detail) = latest_run(&pool, repo_id).await;
+        assert_eq!(outcome, "failed", "{detail:?}");
+        let detail = detail.unwrap();
+        assert!(
+            detail.contains("failed to run borg"),
+            "neither the dry run nor what follows it can start: {detail}"
+        );
+        assert_eq!(report_names(&pool, repo_id).await, vec!["bad", "good"]);
     }
 
     #[tokio::test]

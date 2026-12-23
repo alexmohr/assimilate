@@ -13,7 +13,7 @@ import BaseModal from './BaseModal.vue'
 import FileSearch from './FileSearch.vue'
 import { isDirectoryEntry } from '../utils/archiveSelection'
 import type { CrossSearchEntryResponse } from '../types/generated'
-import { requestArchiveDelete } from '../composables/useArchiveBrowser'
+import { requestArchiveDelete, requestArchiveForceDelete } from '../composables/useArchiveBrowser'
 import { useArchiveDeletion } from '../composables/useArchiveDeletion'
 import { useQueuedDeletions } from '../composables/useQueuedDeletions'
 import {
@@ -258,6 +258,9 @@ const queuedDeletions = useQueuedDeletions({
   appendOnlyRepoIds: () => props.appendOnlyRepoIds,
 })
 
+/** Whether the delete being confirmed skips metadata borg cannot read. */
+const forced = ref(false)
+
 const {
   pending,
   deleteLoading,
@@ -270,7 +273,10 @@ const {
   sweepIdle,
 } = useArchiveDeletion({
   sortedArchives: archivesRef,
-  deleteArchiveByName: (archive) => requestArchiveDelete(archive.repo_id, archive.name),
+  deleteArchiveByName: (archive) =>
+    forced.value
+      ? requestArchiveForceDelete(archive.repo_id, archive.name)
+      : requestArchiveDelete(archive.repo_id, archive.name),
   reloadArchives: (silent) => props.reload(silent),
   refreshRepo: () => props.refreshAfterDelete(),
   onDeleted: (archive) => {
@@ -280,6 +286,14 @@ const {
   // marked, until maintenance removes it.
   willBeQueued: (archive) => queuedDeletions.isAppendOnly(archive.repo_id),
   onQueued: queuedDeletions.markQueued,
+})
+
+// Every confirmation starts unforced, whatever the last one was left at.
+watch(pending, () => (forced.value = false))
+
+const confirmLabel = computed(() => {
+  if (pendingIsQueued.value) return forced.value ? 'Queue forced deletion' : 'Queue deletion'
+  return forced.value ? 'Force delete' : 'Delete archive'
 })
 
 /** Whether the delete being confirmed is only queued for maintenance. */
@@ -445,6 +459,18 @@ defineExpose({
         >
           This archive and its stored backup data cannot be recovered.
         </p>
+        <label class="archive-delete-force">
+          <input
+            v-model="forced"
+            type="checkbox"
+            :disabled="deleteLoading"
+          />
+          Force delete
+        </label>
+        <p class="muted">
+          Only for an archive borg cannot delete because its metadata is damaged. Borg skips what it
+          cannot read, so data only this archive used may stay in the repository as orphaned chunks.
+        </p>
       </div>
     </div>
     <template #footer>
@@ -460,7 +486,7 @@ defineExpose({
         :disabled="deleteLoading"
         @click="confirm"
       >
-        {{ deleteLoading ? 'Deleting...' : pendingIsQueued ? 'Queue deletion' : 'Delete archive' }}
+        {{ deleteLoading ? 'Deleting...' : confirmLabel }}
       </button>
     </template>
   </BaseModal>
@@ -501,6 +527,12 @@ defineExpose({
   display: flex;
   gap: var(--space-6);
   align-items: flex-start;
+}
+
+.archive-delete-force {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
 }
 
 .archive-delete-icon {

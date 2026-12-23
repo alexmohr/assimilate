@@ -66,6 +66,12 @@ describe('scheduleFormPayload', () => {
     expect(payload.rate_limit_kbps).toBe(2048)
   })
 
+  it('sends a cleared retention field as keeping none', () => {
+    const cleared = '' as unknown as number
+
+    expect(scheduleFormPayload(form({ keep_daily: cleared })).keep_daily).toBe(0)
+  })
+
   it("sends where the files come from and whether the hosts' commands run", () => {
     expect(scheduleFormPayload(form())).toMatchObject({
       files_mode: 'host',

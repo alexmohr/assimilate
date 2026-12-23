@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "ALTER TABLE schedules DROP CONSTRAINT schedules_keep_hourly_range, DROP CONSTRAINT schedules_keep_daily_range, DROP CONSTRAINT schedules_keep_weekly_range, DROP CONSTRAINT schedules_keep_monthly_range, DROP CONSTRAINT schedules_keep_yearly_range",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "60d35c0b92930d6b6f6084301e10572dfc4cff1bd344c7f353518d0da27e01b0"
+}

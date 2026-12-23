@@ -676,6 +676,24 @@ describe('ScheduleDetailView - edit mode', () => {
     }
   })
 
+  it('refuses to save a schedule with a retention count out of range', async () => {
+    const wrapper = await createEditWrapper()
+    const vm = wrapper.vm as unknown as {
+      save: () => Promise<void>
+      saveError: string | null
+      form: { keep_daily: number }
+    }
+
+    for (const count of [-1, 1_000_001]) {
+      vm.form.keep_daily = count
+      await vm.save()
+      await flushPromises()
+
+      expect(vm.saveError).toBe('Enter a whole number from 0 to 1000000 for Daily under Retention.')
+      expect(mockApiClient.put).not.toHaveBeenCalled()
+    }
+  })
+
   /** The wizard's rule, on edit: own files with no path, or no files and
       neither VMs nor databases, would back up nothing. */
   it('refuses to save a schedule left with nothing to back up', async () => {

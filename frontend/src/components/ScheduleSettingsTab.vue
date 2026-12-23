@@ -22,6 +22,7 @@ import type { ScheduleRepoTarget } from '../api/schedules'
 import type { ScheduleAgentOverrides, ScheduleFormState } from '../types/scheduleForm'
 import type { AgentRow } from '../types/agent'
 import type { Repo } from '../types/repo'
+import { MAX_KEEP_COUNT } from '../utils/retention'
 import type { ScheduleSettingsSection } from '../utils/scheduleSettings'
 import type { ScheduleCatchUpSourcesResponse } from '../types/generated'
 import { humanizeMinutes } from '../utils/duration'
@@ -356,6 +357,7 @@ const catchUpSourceLinks = computed(() => {
             v-model.number="form.keep_hourly"
             type="number"
             min="0"
+            :max="MAX_KEEP_COUNT"
             class="input field-narrow"
             aria-label="Hourly"
           />
@@ -365,6 +367,7 @@ const catchUpSourceLinks = computed(() => {
             v-model.number="form.keep_daily"
             type="number"
             min="0"
+            :max="MAX_KEEP_COUNT"
             class="input field-narrow"
             aria-label="Daily"
           />
@@ -374,6 +377,7 @@ const catchUpSourceLinks = computed(() => {
             v-model.number="form.keep_weekly"
             type="number"
             min="0"
+            :max="MAX_KEEP_COUNT"
             class="input field-narrow"
             aria-label="Weekly"
           />
@@ -383,6 +387,7 @@ const catchUpSourceLinks = computed(() => {
             v-model.number="form.keep_monthly"
             type="number"
             min="0"
+            :max="MAX_KEEP_COUNT"
             class="input field-narrow"
             aria-label="Monthly"
           />
@@ -392,6 +397,7 @@ const catchUpSourceLinks = computed(() => {
             v-model.number="form.keep_yearly"
             type="number"
             min="0"
+            :max="MAX_KEEP_COUNT"
             class="input field-narrow"
             aria-label="Yearly"
           />

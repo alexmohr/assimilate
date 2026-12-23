@@ -708,6 +708,28 @@ test.describe('Schedules management', () => {
     await expect(retention.getByText('Weekly', { exact: true })).toBeVisible()
   })
 
+  test('schedule detail refuses a retention count out of range', async ({ page }) => {
+    await loginAsAdmin(page)
+    await page.goto('/schedules/1?tab=settings&section=retention')
+    const retention = page.getByRole('region', { name: 'Retention', exact: true })
+    const daily = retention.getByLabel('Daily', { exact: true })
+    await expect(daily).toBeVisible({ timeout: 15_000 })
+
+    await daily.fill('-1')
+    await page.getByRole('button', { name: 'Save changes' }).click()
+    await expect(
+      page.getByText('Enter a whole number from 0 to 1000000 for Daily under Retention.'),
+    ).toBeVisible()
+
+    const waitForSave = await interceptScheduleSave(page, 1, (requestBody, responseBody) => ({
+      ...responseBody,
+      keep_daily: requestBody.keep_daily,
+    }))
+    await daily.fill('14')
+    await page.getByRole('button', { name: 'Save changes' }).click()
+    expect((await waitForSave()).keep_daily).toBe(14)
+  })
+
   test('schedule detail Advanced section edits and saves the hook command timeout', async ({
     page,
   }) => {

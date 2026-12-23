@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import { isFsSnapshotOn, isValidLvmSnapshotPercent } from './fsSnapshot'
+import { keepCount } from './retention'
 import { dropBlankCommands, parseLines } from './validation'
 import type { CreateScheduleRequest, ScheduleRepoTarget } from '../api/schedules'
 import type { ScheduleAgentOverrides, ScheduleFormState } from '../types/scheduleForm'
@@ -38,11 +39,11 @@ export function scheduleFormPayload(form: ScheduleFormState): ScheduleFormPayloa
     include_patterns_raw: form.include_patterns,
     file_change_patterns_raw: form.file_change_patterns,
     ignore_global_excludes: form.ignore_global_excludes,
-    keep_hourly: form.keep_hourly,
-    keep_daily: form.keep_daily,
-    keep_weekly: form.keep_weekly,
-    keep_monthly: form.keep_monthly,
-    keep_yearly: form.keep_yearly,
+    keep_hourly: keepCount(form.keep_hourly),
+    keep_daily: keepCount(form.keep_daily),
+    keep_weekly: keepCount(form.keep_weekly),
+    keep_monthly: keepCount(form.keep_monthly),
+    keep_yearly: keepCount(form.keep_yearly),
     compact_enabled: form.compact_enabled,
     rate_limit_kbps: form.rate_limit_kbps,
     pre_backup_commands: dropBlankCommands(form.pre_backup_commands),

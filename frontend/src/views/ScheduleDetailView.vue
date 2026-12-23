@@ -34,6 +34,7 @@ import { checkMachine } from '../api/machines'
 import { listRepos } from '../api/repos'
 import { cronToHuman } from '../utils/cron'
 import { lvmSnapshotPercentProblem } from '../utils/fsSnapshot'
+import { retentionProblem } from '../utils/retention'
 import { extractBlobError, extractError } from '../utils/error'
 import { logger } from '../utils/logger'
 import { useToast } from '../composables/useToast'
@@ -750,6 +751,11 @@ async function save(): Promise<void> {
         : null
       if (sources) {
         saveError.value = `Under Sources, give this schedule ${sources}.`
+        return
+      }
+      const retention = retentionProblem(form.value)
+      if (retention) {
+        saveError.value = `Enter ${retention} under Retention.`
         return
       }
       const percentProblem = lvmSnapshotPercentProblem(form.value)

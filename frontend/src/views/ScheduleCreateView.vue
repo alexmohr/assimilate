@@ -12,6 +12,7 @@ import { listAgents } from '../api/agents'
 import { listRepos } from '../api/repos'
 import { cronToHuman } from '../utils/cron'
 import { lvmSnapshotPercentProblem } from '../utils/fsSnapshot'
+import { MAX_KEEP_COUNT, retentionProblem } from '../utils/retention'
 import { extractError } from '../utils/error'
 import {
   agentOverridePayload,
@@ -148,6 +149,10 @@ function blockers(step: StepId): string[] {
   }
   if (step === 'timing' && cronFieldCount.value !== 5) {
     missing.push('a five-field cron expression')
+  }
+  if (step === 'retention') {
+    const problem = retentionProblem(form.value)
+    if (problem) missing.push(problem)
   }
   if (step === 'advanced') {
     const problem = lvmSnapshotPercentProblem(form.value)
@@ -481,6 +486,7 @@ async function submit(): Promise<void> {
               v-model.number="form.keep_hourly"
               type="number"
               min="0"
+              :max="MAX_KEEP_COUNT"
               class="input"
             />
           </div>
@@ -495,6 +501,7 @@ async function submit(): Promise<void> {
               v-model.number="form.keep_daily"
               type="number"
               min="0"
+              :max="MAX_KEEP_COUNT"
               class="input"
             />
           </div>
@@ -509,6 +516,7 @@ async function submit(): Promise<void> {
               v-model.number="form.keep_weekly"
               type="number"
               min="0"
+              :max="MAX_KEEP_COUNT"
               class="input"
             />
           </div>
@@ -523,6 +531,7 @@ async function submit(): Promise<void> {
               v-model.number="form.keep_monthly"
               type="number"
               min="0"
+              :max="MAX_KEEP_COUNT"
               class="input"
             />
           </div>
@@ -537,6 +546,7 @@ async function submit(): Promise<void> {
               v-model.number="form.keep_yearly"
               type="number"
               min="0"
+              :max="MAX_KEEP_COUNT"
               class="input"
             />
           </div>

@@ -20158,6 +20158,110 @@ async fn ssh_host_key_pins_are_upserted_per_host_regardless_of_case(pool: PgPool
     );
 }
 
+#[sqlx::test(migrations = "./migrations")]
+async fn schedule_keep_counts_out_of_range_are_refused_by_the_database(pool: PgPool) {
+    let (_, repo, _) = create_test_schedule(&pool).await;
+
+    for count in [-1, 1_000_001] {
+        let params = ScheduleParams {
+            keep_daily: count,
+            ..test_schedule_params("out-of-range-keep")
+        };
+        let err = db::insert_schedule(&pool, repo.id, &params, None)
+            .await
+            .expect_err("a count out of range must be refused");
+        assert!(
+            matches!(
+                &err,
+                server::error::ApiError::Database(e)
+                    if e.as_database_error().and_then(|e| e.constraint())
+                        == Some("schedules_keep_daily_range")
+            ),
+            "{count}: {err:?}"
+        );
+    }
+}
+
+/// The upgrade has to get past rows older versions stored, and must not let
+/// one of them prune archives that were kept before.
+#[sqlx::test(migrations = "./migrations")]
+async fn schedule_keep_count_migration_repairs_rows_without_pruning_more(pool: PgPool) {
+    const MAX: i32 = 1_000_000;
+
+    let (agent, repo, _) = create_test_schedule(&pool).await;
+    sqlx::query!(
+        "ALTER TABLE schedules DROP CONSTRAINT schedules_keep_hourly_range, DROP CONSTRAINT \
+         schedules_keep_daily_range, DROP CONSTRAINT schedules_keep_weekly_range, DROP CONSTRAINT \
+         schedules_keep_monthly_range, DROP CONSTRAINT schedules_keep_yearly_range"
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let cases = [
+        ("valid", [24, 7, 4, 6, 0], [24, 7, 4, 6, 0]),
+        ("nothing kept", [0; 5], [0; 5]),
+        // Zero here would prune every daily archive.
+        (
+            "negative beside kept",
+            [24, -1, 4, 6, 0],
+            [24, MAX, 4, 6, 0],
+        ),
+        (
+            "several negative",
+            [-5, 7, -1, 0, i32::MIN],
+            [MAX, 7, MAX, 0, MAX],
+        ),
+        // Never pruned before: a lone maximum would start pruning.
+        ("only negative", [-1, 0, 0, 0, 0], [0; 5]),
+        ("all negative", [-1; 5], [0; 5]),
+        ("too large", [i32::MAX, 7, 0, 0, 0], [MAX, 7, 0, 0, 0]),
+    ];
+    let mut ids = Vec::new();
+    for (name, [hourly, daily, weekly, monthly, yearly], _) in cases {
+        let schedule = create_test_schedule_for(&pool, agent.id, repo.id, name).await;
+        sqlx::query!(
+            "UPDATE schedules SET keep_hourly = $2, keep_daily = $3, keep_weekly = $4, \
+             keep_monthly = $5, keep_yearly = $6 WHERE id = $1",
+            schedule.id,
+            hourly,
+            daily,
+            weekly,
+            monthly,
+            yearly,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        ids.push(schedule.id);
+    }
+
+    // In one transaction, as sqlx runs a migration.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261222100000_schedule_keep_count_bounds.sql"
+    ))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    for ((name, _, repaired), id) in cases.into_iter().zip(ids) {
+        let row = db::get_schedule_by_id(&pool, id).await.unwrap();
+        assert_eq!(
+            [
+                row.keep_hourly,
+                row.keep_daily,
+                row.keep_weekly,
+                row.keep_monthly,
+                row.keep_yearly
+            ],
+            repaired,
+            "{name}"
+        );
+    }
+}
+
 /// Failed deliveries used to be recorded with the full webhook URL or push endpoint, which
 /// is a credential. The migration takes it out of old rows and leaves the rest alone.
 #[sqlx::test(migrations = "./migrations")]

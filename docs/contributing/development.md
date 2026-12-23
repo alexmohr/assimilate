@@ -260,7 +260,7 @@ pins. It leaves these to be changed by hand:
 
 ## CI runs and runner capacity
 
-GitHub runs a limited number of jobs at a time, and few of them on macOS. Three
+GitHub runs a limited number of jobs at a time, and few of them on macOS. Four
 things keep that capacity for runs that matter:
 
 - a pull request starts the macOS, Windows and desktop installer jobs only when
@@ -271,6 +271,9 @@ things keep that capacity for runs that matter:
   look affected by shows up there;
 - a push to a pull request cancels the CI run of its previous commit. Runs on
   `main` and in the merge queue are never cancelled this way;
+- the workflows that follow a CI run do not pile up: a cancelled run starts no
+  coverage check or review, and of the label syncs waiting for the same pull
+  request only the newest is kept;
 - a job that GitHub never gave a runner is cancelled and turns the run red.
   `rerun-unacquired-jobs.yml` re-runs such jobs, up to three attempts in total,
   if no other job failed and the pull request has no newer run.

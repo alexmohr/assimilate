@@ -22,7 +22,9 @@ jobs:
   coverage-diff:
     name: Check coverage diff
     runs-on: ubuntu-26.04
-    if: github.event.workflow_run.pull_requests[0] != null
+    # A cancelled CI run, usually one a newer push replaced, has no coverage to
+    # compare.
+    if: github.event.workflow_run.pull_requests[0] != null && github.event.workflow_run.conclusion != 'cancelled'
     steps:
       - name: Checkout scripts from default branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -74,17 +76,20 @@ jobs:
             const { readBaseSha, selectBaselineRun } = require(
               `${process.env.GITHUB_WORKSPACE}/.github/scripts/lib/coverage-baseline.js`,
             );
+            const baseSha = readBaseSha(`${process.env.GITHUB_WORKSPACE}/pr-coverage/coverage-base.sha`);
             const { run, kind, note } = await selectBaselineRun({
               github,
               owner: context.repo.owner,
               repo: context.repo.repo,
               defaultBranch: context.payload.repository.default_branch,
-              baseSha: readBaseSha(`${process.env.GITHUB_WORKSPACE}/pr-coverage/coverage-base.sha`),
+              baseSha,
             });
             if (!run) core.setFailed("No successful CI run found on the default branch.");
             core.info(`Coverage baseline (${kind}): ${note}`);
             core.setOutput("main_run_id", run ? run.id : "");
             core.setOutput("note", note);
+            core.setOutput("main_sha", run ? run.head_sha : "");
+            core.setOutput("base_sha", baseSha ?? "");
 
       - name: Download main coverage baseline
         if: steps.baseline.outputs.main_run_id
@@ -104,6 +109,8 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           BASELINE_NOTE: ${{ steps.baseline.outputs.note }}
+          BASELINE_SHA: ${{ steps.baseline.outputs.main_sha }}
+          BASE_SHA: ${{ steps.baseline.outputs.base_sha }}
         with:
           script: |
             const analyze = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/analyze-coverage-diff.js`);
@@ -117,6 +124,8 @@ jobs:
               baseLcovPath: `${process.env.GITHUB_WORKSPACE}/main-coverage/final.info`,
               workspaceRoot: process.env.GITHUB_WORKSPACE,
               baselineNote: process.env.BASELINE_NOTE,
+              baselineSha: process.env.BASELINE_SHA,
+              baseSha: process.env.BASE_SHA,
             });
 
       # pr-status-labels.yml's sync job runs off the same "CI completed" event

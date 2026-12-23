@@ -344,8 +344,18 @@ pub struct UpdateRepoRequest {
     pub encryption: Option<BorgEncryption>,
     /// Whether the repository is enabled.
     pub enabled: Option<bool>,
-    /// Sync schedule cron expression (None = disable).
+    /// Sync schedule cron expression. `null` switches the scheduled sync off;
+    /// left unchanged when omitted.
+    #[serde(default, deserialize_with = "null_as_value")]
     pub sync_schedule: Option<Option<String>>,
+}
+
+/// Reads a field that is present, `null` included, as `Some`. By default serde
+/// reads `null` for a nested `Option` as `None`, the same as an omitted field.
+fn null_as_value<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 /// The SSH port of a repository being created or initialized, checked to fit

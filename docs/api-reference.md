@@ -113,6 +113,10 @@ A backup schedule's `files_mode` decides whose files it reads: `host` (each host
 
 A save moves the schedule's next run only when it changes when the schedule fires: a different `cron_expression`, or `enabled` turning on or off. Turning a schedule on or off this way also resets its failure count and auto-disable state. Any other edit keeps the next run where it was, so a run that is already due still starts.
 
+### Repository Sync Schedule
+
+`PUT /api/repos/{repo_id}` reads `sync_schedule` three ways: a cron expression sets the repository's scheduled sync, `null` switches it off, and leaving the field out keeps the current schedule.
+
 ## API Endpoints Summary
 
 For full request/response schemas, use the [interactive explorer](#interactive-api-explorer). Path parameters below use `{name}` placeholders matching the OpenAPI document.

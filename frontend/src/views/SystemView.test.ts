@@ -5,6 +5,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { dismissModal, openModal, openModals, renderWithPlugins } from '../test-utils'
 import SystemView from './SystemView.vue'
+import DurationSetting from '../components/DurationSetting.vue'
 import TimezoneSelect from '../components/TimezoneSelect.vue'
 
 vi.mock('../api/client', () => ({
@@ -125,19 +126,50 @@ async function mountAll(): Promise<VueWrapper> {
   return wrapper
 }
 
-/** The input a row label of the Keep for or Timeouts table is bound to. */
-function inputFor(wrapper: VueWrapper, label: string) {
-  const match = wrapper.findAll('table label').find((l) => l.text() === label)
-  if (!match) throw new Error(`no table row labelled "${label}"`)
-  return wrapper.find<HTMLInputElement>(`#${match.attributes('for')}`)
-}
-
-/** A table's row labels, in order. */
-function tableLabels(wrapper: VueWrapper, labelledBy: string): string[] {
+/** A settings group's row labels, in order. */
+function groupLabels(wrapper: VueWrapper, labelledBy: string): string[] {
   return wrapper
-    .find(`table[aria-labelledby="${labelledBy}"]`)
+    .find(`[role="group"][aria-labelledby="${labelledBy}"]`)
     .findAll('label')
     .map((l) => l.text())
+}
+
+/** The row a duration setting is on, by its label. */
+function settingRow(wrapper: VueWrapper, label: string): VueWrapper {
+  const row = wrapper.findAllComponents(DurationSetting).find((r) => r.props('label') === label)
+  if (!row) throw new Error(`no setting labelled "${label}"`)
+  return row
+}
+
+/** What a duration setting shows: "30 days", or "Forever". */
+function shown(wrapper: VueWrapper, label: string): string {
+  const row = settingRow(wrapper, label)
+  const select = row.find('select').element as HTMLSelectElement
+  const unit = select.selectedOptions[0]?.text.trim() ?? ''
+  const input = row.find('input')
+  return input.exists() ? `${(input.element as HTMLInputElement).value} ${unit}` : unit
+}
+
+async function setDuration(
+  wrapper: VueWrapper,
+  label: string,
+  amount: string,
+  unit: string,
+): Promise<void> {
+  const row = settingRow(wrapper, label)
+  await row.find('select').setValue(unit)
+  await row.find('input').setValue(amount)
+}
+
+/** Opens a setting's `?` and returns what it says. */
+async function helpFor(wrapper: VueWrapper, label: string): Promise<string> {
+  const row = settingRow(wrapper, label)
+  await row.find('.help-hint-btn').trigger('click')
+  return row.find('.help-hint-pop').text()
+}
+
+function buttonNamed(wrapper: VueWrapper, name: string) {
+  return wrapper.findAll('button').find((b) => b.text() === name)
 }
 
 describe('SystemView', () => {
@@ -249,11 +281,11 @@ describe('SystemView', () => {
     expect(danger.classes()).toContain('accordion-title--danger')
   })
 
-  it('lists every retention setting in one Keep for table, without the legacy catch-all', async () => {
+  it('lists every retention setting in one group, without the legacy catch-all', async () => {
     setupSuccessMocks()
     const wrapper = await mountAll()
-    expect(wrapper.find('#settings-retention-label').text()).toBe('Keep for')
-    expect(tableLabels(wrapper, 'settings-retention-label')).toEqual([
+    expect(wrapper.find('#settings-retention-label').text()).toBe('Keep history for')
+    expect(groupLabels(wrapper, 'settings-retention-label')).toEqual([
       'Reports',
       'Failed reports',
       'System events',
@@ -264,128 +296,126 @@ describe('SystemView', () => {
     // The old retention_days box changed nothing once every setting is saved.
     expect(wrapper.find('#settings-retention').exists()).toBe(false)
     expect(wrapper.find('#settings-retention_days').exists()).toBe(false)
-    expect(wrapper.text()).toContain('0 keeps it forever.')
   })
 
-  it('gives every Keep for row a day box and a hint on its label', async () => {
+  it('offers every retention setting days, weeks, years and forever, and explains it', async () => {
     setupSuccessMocks()
     const wrapper = await mountAll()
-    const rows = wrapper.find('table[aria-labelledby="settings-retention-label"]').findAll('tr')
-    expect(rows).toHaveLength(6)
-    for (const row of rows) {
-      expect(row.find('.retention-unit').text()).toBe('days')
-      const input = row.find('input')
-      expect(input.attributes('type')).toBe('number')
-      expect(input.attributes('min')).toBe('0')
-      expect(row.find('label').attributes('title')).toBeTruthy()
-      expect(row.find('label').attributes('for')).toBe(input.attributes('id'))
+    for (const label of groupLabels(wrapper, 'settings-retention-label')) {
+      const row = settingRow(wrapper, label)
+      expect(
+        row.findAll('option').map((o) => o.element.value),
+        label,
+      ).toEqual(['days', 'weeks', 'years', 'forever'])
+      const control = row.find('label').attributes('for')
+      expect(row.find(`#${control}`).exists(), label).toBe(true)
+      expect(await helpFor(wrapper, label), label).toBeTruthy()
     }
   })
 
   it('populates run timeline retention from API response', async () => {
     setupSuccessMocks()
     const wrapper = await mountAll()
-    expect(inputFor(wrapper, 'Run timelines').element.value).toBe('90')
+    expect(shown(wrapper, 'Run timelines')).toBe('90 days')
   })
 
-  it('lists the four timeouts in a table of their own, each with its unit', async () => {
+  it('lists the four timeouts in a group of their own, each in its natural unit', async () => {
     setupSuccessMocks()
     const wrapper = await mountAll()
-    expect(wrapper.find('#settings-timeouts-label').text()).toBe('Timeouts')
-    expect(tableLabels(wrapper, 'settings-timeouts-label')).toEqual([
+    expect(wrapper.find('#settings-timeouts-label').text()).toBe('Time out after')
+    expect(groupLabels(wrapper, 'settings-timeouts-label')).toEqual([
       'Borg queries',
       'Stalled backup',
       'Longest backup',
       'Idle session',
     ])
-    const units = wrapper
-      .find('table[aria-labelledby="settings-timeouts-label"]')
-      .findAll('.retention-unit')
-      .map((u) => u.text())
-    expect(units).toEqual(['seconds', 'seconds', 'hours', 'minutes'])
-    expect(inputFor(wrapper, 'Borg queries').attributes('id')).toBe('settings-borg-timeout')
-    expect(inputFor(wrapper, 'Stalled backup').attributes('id')).toBe('settings-stall-timeout')
-    expect(inputFor(wrapper, 'Stalled backup').attributes('min')).toBe('900')
-    expect(inputFor(wrapper, 'Longest backup').attributes('id')).toBe('settings-run-limit')
-    expect(inputFor(wrapper, 'Longest backup').attributes('max')).toBe('720')
-    expect(inputFor(wrapper, 'Idle session').attributes('id')).toBe('settings-idle-timeout')
-    expect(inputFor(wrapper, 'Idle session').attributes('min')).toBe('1')
-    expect(wrapper.text()).toContain('Defaults: 300 seconds, 3600 seconds, 48 hours, 480 minutes.')
+    const limits = (label: string): (string | undefined)[] => {
+      const input = settingRow(wrapper, label).find('input')
+      return [input.attributes('id'), input.attributes('min'), input.attributes('max')]
+    }
+    expect(shown(wrapper, 'Borg queries')).toBe('10 minutes')
+    expect(limits('Borg queries')[0]).toBe('settings-borg-timeout')
+    expect(shown(wrapper, 'Stalled backup')).toBe('1 hour')
+    expect(limits('Stalled backup')).toEqual(['settings-stall-timeout', '0.25', '168'])
+    expect(shown(wrapper, 'Longest backup')).toBe('2 days')
+    expect(limits('Longest backup')[0]).toBe('settings-run-limit')
+    expect(limits('Longest backup')[2]).toBe('30')
+    expect(shown(wrapper, 'Idle session')).toBe('8 hours')
+    expect(limits('Idle session')[0]).toBe('settings-idle-timeout')
+    // Only the setting that is off its default says what the default is.
+    expect(settingRow(wrapper, 'Borg queries').text()).toContain('Default is 5 minutes.')
+    expect(settingRow(wrapper, 'Stalled backup').text()).not.toContain('Default is')
   })
 
   it('explains what the stalled and longest backup limits stop', async () => {
     setupSuccessMocks()
     const wrapper = await mountAll()
-    const label = (text: string) => wrapper.findAll('table label').find((l) => l.text() === text)!
-    expect(label('Stalled backup').attributes('title')).toContain('no progress')
-    expect(label('Longest backup').attributes('title')).toContain('marks it failed')
+    expect(await helpFor(wrapper, 'Stalled backup')).toContain('no progress')
+    expect(await helpFor(wrapper, 'Longest backup')).toContain('marks it failed')
   })
 
   it('loads the stalled and longest backup limits from the API', async () => {
     setupSuccessMocks()
     withSettings({ backup_stall_timeout_secs: 7200, started_run_limit_hours: 12 })
     const wrapper = await mountAll()
-    expect(inputFor(wrapper, 'Stalled backup').element.value).toBe('7200')
-    expect(inputFor(wrapper, 'Longest backup').element.value).toBe('12')
+    expect(shown(wrapper, 'Stalled backup')).toBe('2 hours')
+    expect(shown(wrapper, 'Longest backup')).toBe('12 hours')
   })
 
-  it('explains the idle session timeout on its label', async () => {
+  it('explains the idle session timeout', async () => {
     setupSuccessMocks()
     const wrapper = await mountAll()
-    const label = wrapper.findAll('table label').find((l) => l.text() === 'Idle session')!
-    expect(label.attributes('title')).toContain('Does not apply to Remember me sessions.')
+    expect(await helpFor(wrapper, 'Idle session')).toContain(
+      'Does not apply to Remember me sessions.',
+    )
   })
 
   it('renders Report Retention input', async () => {
     setupSuccessMocks()
     const wrapper = await mountAll()
-    expect(inputFor(wrapper, 'Reports').exists()).toBe(true)
+    expect(settingRow(wrapper, 'Reports').find('input').exists()).toBe(true)
   })
 
   it('populates report retention from API response', async () => {
     setupSuccessMocks()
     const wrapper = await mountAll()
-    const input = inputFor(wrapper, 'Reports')
-    expect(input.element.value).toBe('365')
+    expect(shown(wrapper, 'Reports')).toBe('1 year')
   })
 
   it('renders Failed Report Retention input', async () => {
     setupSuccessMocks()
     const wrapper = await mountAll()
-    expect(inputFor(wrapper, 'Failed reports').exists()).toBe(true)
+    expect(settingRow(wrapper, 'Failed reports').find('input').exists()).toBe(true)
   })
 
   it('populates failed report retention from API response', async () => {
     setupSuccessMocks()
     const wrapper = await mountAll()
-    const input = inputFor(wrapper, 'Failed reports')
-    expect(input.element.value).toBe('365')
+    expect(shown(wrapper, 'Failed reports')).toBe('1 year')
   })
 
   it('renders System Event Retention input', async () => {
     setupSuccessMocks()
     const wrapper = await mountAll()
-    expect(inputFor(wrapper, 'System events').exists()).toBe(true)
+    expect(settingRow(wrapper, 'System events').find('input').exists()).toBe(true)
   })
 
   it('populates system event retention from API response', async () => {
     setupSuccessMocks()
     const wrapper = await mountAll()
-    const input = inputFor(wrapper, 'System events')
-    expect(input.element.value).toBe('90')
+    expect(shown(wrapper, 'System events')).toBe('90 days')
   })
 
   it('renders Notification Delivery Retention input', async () => {
     setupSuccessMocks()
     const wrapper = await mountAll()
-    expect(inputFor(wrapper, 'Notification deliveries').exists()).toBe(true)
+    expect(settingRow(wrapper, 'Notification deliveries').find('input').exists()).toBe(true)
   })
 
   it('populates notification delivery retention from API response', async () => {
     setupSuccessMocks()
     const wrapper = await mountAll()
-    const input = inputFor(wrapper, 'Notification deliveries')
-    expect(input.element.value).toBe('30')
+    expect(shown(wrapper, 'Notification deliveries')).toBe('30 days')
   })
 
   it('renders Borg Timeout input', async () => {
@@ -397,8 +427,7 @@ describe('SystemView', () => {
   it('populates borg timeout from API response', async () => {
     setupSuccessMocks()
     const wrapper = await mountAll()
-    const input = wrapper.find<HTMLInputElement>('#settings-borg-timeout')
-    expect(input.element.value).toBe('600')
+    expect(shown(wrapper, 'Borg queries')).toBe('10 minutes')
   })
 
   it('renders Session Idle Timeout input', async () => {
@@ -406,24 +435,22 @@ describe('SystemView', () => {
     const wrapper = await mountAll()
     const input = wrapper.find('#settings-idle-timeout')
     expect(input.exists()).toBe(true)
-    expect((input.element as HTMLInputElement).value).toBe('480')
+    expect((input.element as HTMLInputElement).value).toBe('8')
   })
 
   it('populates session idle timeout from API response', async () => {
     setupSuccessMocks()
     const wrapper = await mountAll()
-    const input = wrapper.find('#settings-idle-timeout')
-    expect((input.element as HTMLInputElement).value).toBe('480')
+    expect(shown(wrapper, 'Idle session')).toBe('8 hours')
   })
 
   it('shows the archive index retention, keeping indexes forever by default', async () => {
     setupSuccessMocks()
     const wrapper = await mountAll()
-    const input = inputFor(wrapper, 'Archive browse indexes')
-    expect(input.element.value).toBe('0')
-    const label = wrapper.findAll('table label').find((l) => l.text() === 'Archive browse indexes')!
-    expect(label.attributes('title')).toContain('The next browse rebuilds it.')
-    expect(wrapper.text()).toContain('0 keeps it forever.')
+    expect(shown(wrapper, 'Archive browse indexes')).toBe('Forever')
+    expect(await helpFor(wrapper, 'Archive browse indexes')).toContain(
+      'The next browse rebuilds it.',
+    )
   })
 
   it('updates session idle timeout and persists it via save', async () => {
@@ -442,8 +469,8 @@ describe('SystemView', () => {
       },
     })
     const wrapper = await mountAll()
-    const input = wrapper.find<HTMLInputElement>('#settings-idle-timeout')
-    await input.setValue('120')
+    // 8 hours becomes 2: the number is in the unit on screen.
+    await wrapper.find('#settings-idle-timeout').setValue('2')
     await wrapper.find('form.form-stack').trigger('submit')
     await flushPromises()
     expect(mockPut).toHaveBeenCalledWith(
@@ -517,21 +544,21 @@ describe('SystemView', () => {
     })
     const wrapper = await mountAll()
 
-    const edits: [string, string, string, number][] = [
-      ['Reports', '180', 'report_retention_days', 180],
-      ['Failed reports', '200', 'failed_report_retention_days', 200],
-      ['System events', '45', 'system_event_retention_days', 45],
-      ['Notification deliveries', '15', 'notification_delivery_retention_days', 15],
-      ['Run timelines', '60', 'run_event_retention_days', 60],
-      ['Archive browse indexes', '30', 'archive_index_retention_days', 30],
-      ['Borg queries', '900', 'borg_query_timeout_secs', 900],
-      ['Stalled backup', '1800', 'backup_stall_timeout_secs', 1800],
-      ['Longest backup', '24', 'started_run_limit_hours', 24],
-      ['Idle session', '60', 'session_idle_timeout_minutes', 60],
+    const edits: [string, string, string, string, number][] = [
+      ['Reports', '180', 'days', 'report_retention_days', 180],
+      ['Failed reports', '2', 'years', 'failed_report_retention_days', 730],
+      ['System events', '45', 'days', 'system_event_retention_days', 45],
+      ['Notification deliveries', '15', 'days', 'notification_delivery_retention_days', 15],
+      ['Run timelines', '60', 'days', 'run_event_retention_days', 60],
+      ['Archive browse indexes', '4', 'weeks', 'archive_index_retention_days', 28],
+      ['Borg queries', '900', 'seconds', 'borg_query_timeout_secs', 900],
+      ['Stalled backup', '30', 'minutes', 'backup_stall_timeout_secs', 1800],
+      ['Longest backup', '24', 'hours', 'started_run_limit_hours', 24],
+      ['Idle session', '1', 'hours', 'session_idle_timeout_minutes', 60],
     ]
 
-    for (const [label, typed] of edits) {
-      await inputFor(wrapper, label).setValue(typed)
+    for (const [label, amount, unit] of edits) {
+      await setDuration(wrapper, label, amount, unit)
     }
 
     // The timezone is a component rather than an input, so it writes back
@@ -545,7 +572,7 @@ describe('SystemView', () => {
     expect(mockPut).toHaveBeenCalledWith(
       '/system/settings',
       expect.objectContaining({
-        ...Object.fromEntries(edits.map(([, , key, value]) => [key, value])),
+        ...Object.fromEntries(edits.map(([, , , key, value]) => [key, value])),
         // The legacy catch-all has no box, so the loaded value goes back as it was.
         retention_days: 30,
         timezone: 'Europe/Berlin',
@@ -623,31 +650,64 @@ describe('SystemView', () => {
     setupSuccessMocks()
     const wrapper = await mountAll()
 
-    for (const key of [
-      'report_retention_days',
-      'failed_report_retention_days',
-      'system_event_retention_days',
-      'notification_delivery_retention_days',
-      'run_event_retention_days',
-      'archive_index_retention_days',
-    ]) {
-      const input = wrapper.find<HTMLInputElement>(`#settings-${key}`)
-      expect(input.attributes('min'), key).toBe('0')
-      expect(input.attributes('max'), key).toBe('36500')
+    for (const label of groupLabels(wrapper, 'settings-retention-label')) {
+      await setDuration(wrapper, label, '1', 'days')
+      const input = settingRow(wrapper, label).find('input')
+      expect(input.attributes('min'), label).toBe('1')
+      expect(input.attributes('max'), label).toBe('36500')
+      await input.setValue('36501')
+      expect(settingRow(wrapper, label).text(), label).toContain('At most 100 years.')
     }
-    expect(wrapper.text()).toContain('At most 36500 days (100 years)')
-    expect(wrapper.text()).not.toContain('except archive browse indexes')
   })
 
   it('bounds the borg timeout input to a week', async () => {
     setupSuccessMocks()
     const wrapper = await mountAll()
 
-    const input = wrapper.find<HTMLInputElement>('#settings-borg-timeout')
+    await setDuration(wrapper, 'Borg queries', '1', 'seconds')
+    const input = settingRow(wrapper, 'Borg queries').find('input')
     expect(input.attributes('min')).toBe('1')
     expect(input.attributes('max')).toBe('604800')
-    const label = wrapper.findAll('table label').find((l) => l.text() === 'Borg queries')!
-    expect(label.attributes('title')).toContain('no restart needed')
+    expect(await helpFor(wrapper, 'Borg queries')).toContain('no restart needed')
+  })
+
+  // Until they are saved, these four follow the old catch-all setting, so that
+  // is the default to name, not a number of their own.
+  it('names the legacy retention as the default of the settings that fall back to it', async () => {
+    setupSuccessMocks()
+    withSettings({ retention_days: 7, report_retention_days: 30 })
+    const wrapper = await mountAll()
+    for (const label of [
+      'Failed reports',
+      'System events',
+      'Notification deliveries',
+      'Run timelines',
+    ]) {
+      expect(settingRow(wrapper, label).text(), label).toContain('Default is 1 week.')
+    }
+    expect(settingRow(wrapper, 'Reports').text()).toContain('Default is forever.')
+  })
+
+  it('saves only a change that is valid, and discards one', async () => {
+    setupSuccessMocks()
+    const wrapper = await mountAll()
+    const save = buttonNamed(wrapper, 'Save')!
+    expect(save.attributes('disabled')).toBeDefined()
+    expect(buttonNamed(wrapper, 'Discard')).toBeUndefined()
+
+    await setDuration(wrapper, 'Stalled backup', '2', 'hours')
+    expect(wrapper.text()).toContain('1 unsaved change')
+    expect(save.attributes('disabled')).toBeUndefined()
+
+    await setDuration(wrapper, 'Longest backup', '31', 'days')
+    expect(wrapper.text()).toContain('2 unsaved changes')
+    expect(save.attributes('disabled')).toBeDefined()
+
+    await buttonNamed(wrapper, 'Discard')!.trigger('click')
+    expect(shown(wrapper, 'Stalled backup')).toBe('1 hour')
+    expect(shown(wrapper, 'Longest backup')).toBe('2 days')
+    expect(wrapper.text()).not.toContain('unsaved change')
+    expect(save.attributes('disabled')).toBeDefined()
   })
 
   it('renders Save button for settings', async () => {
@@ -902,9 +962,8 @@ describe('SystemView', () => {
     const wrapper = await mountAll()
     await wrapper.find('form.form-stack').trigger('submit')
     await flushPromises()
-    const reportInput = inputFor(wrapper, 'Reports')
-    expect(reportInput.element.value).toBe('0')
-    expect(inputFor(wrapper, 'Borg queries').element.value).toBe('120')
+    expect(shown(wrapper, 'Reports')).toBe('Forever')
+    expect(shown(wrapper, 'Borg queries')).toBe('2 minutes')
 
     // The legacy retention_days from the response is what the next save sends.
     mockPut.mockClear()

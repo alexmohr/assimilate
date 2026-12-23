@@ -264,7 +264,7 @@ The **Host** picker lists the known [repository hosts](repository-hosts.md); a h
 
 Changing the host or path does not move or modify the remote repository. It only updates the connection details Assimilate uses to reach it.
 
-Toggling **Disk sync** on schedules a periodic `borg info`/`borg list` resync of this repository, independent of any backup schedule, using the same cron expression and visual [Cron Expression Builder](scheduling.md#cron-expression-builder) that backup schedules use.
+Toggling **Disk sync** on schedules a periodic `borg info`/`borg list` resync of this repository, independent of any backup schedule, using the same cron expression and visual [Cron Expression Builder](scheduling.md#cron-expression-builder) that backup schedules use. Toggling it off stops the scheduled resync; the repository is then synced after its backups and when you sync it by hand.
 
 ### Repository Relocation Safety
 

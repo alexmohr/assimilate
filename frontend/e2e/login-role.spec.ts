@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-import { adminRoutes, expect, loginAsAdmin, test, verifyRedirectFromAdminRoutes } from './fixtures'
+import {
+  adminRoutes,
+  expect,
+  loginAs,
+  loginAsAdmin,
+  test,
+  verifyRedirectFromAdminRoutes,
+} from './fixtures'
 
 test('login response includes role field in user object', async ({ page }) => {
   const responsePromise = page.waitForResponse(
@@ -16,6 +23,35 @@ test('login response includes role field in user object', async ({ page }) => {
   const user = body.user as Record<string, unknown> | undefined
   expect(user).toHaveProperty('role')
   expect(user!.role).toBe('admin')
+})
+
+test('refreshing a remembered session replaces its cookie and keeps the user logged in', async ({
+  page,
+  context,
+}) => {
+  const sessionCookie = async (): Promise<string | undefined> =>
+    (await context.cookies()).find((cookie) => cookie.name === 'session')?.value
+
+  await loginAs(page, 'admin', 'admin', true)
+  const atLogin = await sessionCookie()
+  expect(atLogin).toBeTruthy()
+
+  // The browser's own request, as the app sends it shortly before the session
+  // ends, so that the browser has to accept the cookie in the answer.
+  const status = await page.evaluate(
+    async () => (await fetch('/api/auth/refresh', { method: 'POST' })).status,
+  )
+  expect(status).toBe(200)
+  const refreshed = await sessionCookie()
+  expect(refreshed).toBeTruthy()
+  expect(refreshed).not.toBe(atLogin)
+
+  await page.goto('/activity')
+  await expect(page).toHaveURL(/\/activity/)
+  expect((await page.request.get('/api/auth/me')).status()).toBe(200)
+
+  // Ends this session only, so nothing is left of it for other specs.
+  expect((await page.request.post('/api/auth/logout')).ok()).toBe(true)
 })
 
 test('isAdmin is true immediately after login (admin nav items visible)', async ({ page }) => {

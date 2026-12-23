@@ -51,7 +51,19 @@ struct Connection {
     refuse: Option<&'static str>,
     /// The agent unit the host has.
     unit: HostUnit,
+    /// Whether the user may use sudo.
+    sudo: Sudo,
 }
+
+/// Whether the stand-in host runs anything through sudo.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sudo {
+    Allowed,
+    /// sudo refuses every command, with status 1 and in the host's language.
+    Refused,
+}
+
+const SUDO_REFUSAL: &str = "deployer ist nicht in der sudoers-Datei.";
 
 /// What the stand-in host has at [`UNIT_PATH`].
 #[derive(Clone, Copy)]
@@ -74,6 +86,12 @@ impl Connection {
         channel: ChannelId,
         command: &str,
     ) -> Result<(), russh::Error> {
+        if self.sudo == Sudo::Refused && command.starts_with("sudo") {
+            session.extended_data(channel, 1, SUDO_REFUSAL.as_bytes().to_vec())?;
+            session.exit_status_request(channel, 1)?;
+            session.eof(channel)?;
+            return session.close(channel);
+        }
         if command.starts_with("uname") {
             session.data(channel, b"x86_64\n".to_vec())?;
         }
@@ -269,6 +287,7 @@ struct StandIn {
     recorded: Shared,
     refuse: Option<&'static str>,
     unit: HostUnit,
+    sudo: Sudo,
 }
 
 impl Server for StandIn {
@@ -281,6 +300,7 @@ impl Server for StandIn {
             reading: HashMap::new(),
             refuse: self.refuse,
             unit: self.unit,
+            sudo: self.sudo,
         }
     }
 }
@@ -296,6 +316,10 @@ pub(crate) async fn stand_in_host_with_unit(
     refuse: Option<&'static str>,
     unit: HostUnit,
 ) -> (u16, Shared) {
+    start_host(refuse, unit, Sudo::Allowed).await
+}
+
+async fn start_host(refuse: Option<&'static str>, unit: HostUnit, sudo: Sudo) -> (u16, Shared) {
     let recorded = Shared::default();
     let host_key = crate::test_support::generate_test_key();
     let public = host_key.public_key().to_openssh().expect("encode host key");
@@ -310,6 +334,7 @@ pub(crate) async fn stand_in_host_with_unit(
         recorded: Arc::clone(&recorded),
         refuse,
         unit,
+        sudo,
     };
     tokio::spawn(async move {
         let _ = server.run_on_socket(config, &listener).await;
@@ -535,6 +560,63 @@ async fn a_refused_install_fails_the_deploy_with_the_hosts_reason() {
     ] {
         assert_install_refused(refused, reason, "systemctl").await;
     }
+}
+
+/// A command sudo ran is not run again without it: the first run may have
+/// changed the host, as an install does by removing the upload, and the second
+/// one's error would hide the real one.
+#[tokio::test]
+async fn a_command_that_failed_under_sudo_is_not_run_again() {
+    let (port, recorded) = stand_in_host(Some("assimilate-agent-binary-")).await;
+
+    let error = deploy_to(port).await.expect_err("the deploy fails");
+
+    let error = error.to_string();
+    assert!(error.contains("install: permission denied"), "{error}");
+    assert!(!error.contains("without sudo"), "{error}");
+    let recorded = recorded.lock().expect("recorded");
+    let installs = recorded
+        .commands
+        .iter()
+        .filter(|command| command.contains("assimilate-agent-binary-"))
+        .count();
+    assert_eq!(installs, 1, "{:?}", recorded.commands);
+}
+
+/// A user who cannot use sudo, such as root on a host without it, still gets
+/// the commands run.
+#[tokio::test]
+async fn a_host_without_usable_sudo_is_deployed_to_without_it() {
+    let (port, recorded) = start_host(None, HostUnit::Absent, Sudo::Refused).await;
+
+    deploy_to(port).await.expect("deploy");
+
+    let recorded = recorded.lock().expect("recorded");
+    assert!(
+        recorded
+            .commands
+            .iter()
+            .any(|command| command.starts_with("systemctl daemon-reload")),
+        "{:?}",
+        recorded.commands
+    );
+}
+
+#[tokio::test]
+async fn a_failure_without_usable_sudo_names_sudos_error_too() {
+    let (port, _recorded) = start_host(
+        Some("assimilate-agent-binary-"),
+        HostUnit::Absent,
+        Sudo::Refused,
+    )
+    .await;
+
+    let error = deploy_to(port).await.expect_err("the deploy fails");
+
+    let error = error.to_string();
+    assert!(error.contains("install: permission denied"), "{error}");
+    assert!(error.contains(SUDO_REFUSAL), "{error}");
+    assert!(!error.contains("passw0rd-s3cret"), "{error}");
 }
 
 /// A host that already has an agent unit keeps it: the deploy installs the

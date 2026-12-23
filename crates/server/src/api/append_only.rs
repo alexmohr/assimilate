@@ -28,13 +28,14 @@ use crate::{
     AppState,
     db::{
         self,
-        append_only::{DEFAULT_MAINTENANCE_CRON, LoginRepoRow},
+        append_only::{DEFAULT_MAINTENANCE_CRON, LoginRepoRow, RecordLoginError},
     },
     error::{ApiError, ApiJson},
     ssh::{
         self,
-        append_only::{Access, Login, SetupError},
-        authorized_keys, keys,
+        append_only::{Access, KeysEdit, Login, SetupError},
+        authorized_keys::{self, Restriction},
+        keys,
     },
 };
 
@@ -328,13 +329,15 @@ pub async fn set_append_only(
     let ctx = Context::load(&state, repo_id).await?;
     let access = access_for(req.password.as_deref());
 
-    let failure = if req.enabled {
-        enable(&state, &ctx, access).await?
+    let outcome = if req.enabled {
+        enable(&state, &ctx, access).await
     } else {
-        disable(&state, &ctx, access).await?
+        disable(&state, &ctx, access).await
     };
+    // Also after an error, which can come once append-only has switched: the
+    // agents have to hear about that all the same.
     changed(&state).await;
-    Ok(Json(status(&state, &ctx, failure).await?))
+    Ok(Json(status(&state, &ctx, outcome?).await?))
 }
 
 async fn enable(
@@ -342,24 +345,124 @@ async fn enable(
     ctx: &Context,
     access: Access<'_>,
 ) -> Result<Option<AppendOnlySetupFailure>, ApiError> {
-    if let Err(e) = ssh::append_only::enable(ctx.login(), &ctx.repo_paths(), access).await {
-        let e = e.unless_refused()?;
-        tracing::warn!(repo_id = ctx.repo_id, error = %e, "append-only setup failed");
-        return Ok(Some(setup_failure(&e)));
-    }
+    let was_on = db::append_only::get_login(&state.pool, ctx.repo_host_id, &ctx.ssh_user)
+        .await?
+        .is_some();
+    let edit = match ssh::append_only::enable(ctx.login(), &ctx.repo_paths(), access).await {
+        Ok(edit) => edit,
+        Err(e) => {
+            let e = e.unless_refused()?;
+            tracing::warn!(repo_id = ctx.repo_id, error = %e, "append-only setup failed");
+            return Ok(Some(setup_failure(&e)));
+        }
+    };
 
     // The host now restricts the agents' key, so the server uses the other key
-    // for everything but borg before the database write, which can fail:
-    // enabling again then picks up from the host's real state.
+    // for everything but borg.
     ssh::set_login_append_only(&ctx.ssh_host, &ctx.ssh_user, true);
-    db::append_only::upsert_login(&state.pool, ctx.repo_host_id, &ctx.ssh_user).await?;
     let next = crate::maintenance::next_cron_run(state, DEFAULT_MAINTENANCE_CRON).await;
-    for repo in &ctx.repos {
-        db::append_only::ensure_maintenance(&state.pool, repo.id, next).await?;
+    if let Err(e) = db::append_only::record_login(
+        &state.pool,
+        ctx.repo_host_id,
+        &ctx.ssh_user,
+        &ctx.repos,
+        next,
+    )
+    .await
+    {
+        tracing::error!(repo_id = ctx.repo_id, error = %e, "could not record append-only as on");
+        return Err(not_recorded_as_on(state, ctx, &edit, was_on, &e).await);
     }
     check_login(state, ctx).await?;
     tracing::info!(repo_id = ctx.repo_id, host = %ctx.ssh_host, "append-only turned on");
     Ok(None)
+}
+
+/// Brings the host back in line with the database after append-only was set up
+/// but could not be recorded, and returns what to tell the admin.
+///
+/// The restriction is lifted only from a login the database is known not to
+/// have as append-only: agents that are restricted without need lose nothing,
+/// while a login shown as append-only must never be left unrestricted.
+async fn not_recorded_as_on(
+    state: &AppState,
+    ctx: &Context,
+    edit: &KeysEdit,
+    was_on: bool,
+    error: &RecordLoginError,
+) -> ApiError {
+    let known_off = !was_on
+        && match error {
+            RecordLoginError::NotSaved(_) => true,
+            RecordLoginError::Unconfirmed(_) => {
+                db::append_only::get_login(&state.pool, ctx.repo_host_id, &ctx.ssh_user)
+                    .await
+                    .is_ok_and(|login| login.is_none())
+            }
+        };
+    if !known_off {
+        return ApiError::AdminActionFailed(
+            "append-only is in place on the host, but the database failed while recording it; \
+             turn it on again if it is shown as off, or select Reapply if it is shown as on"
+                .to_owned(),
+        );
+    }
+    ApiError::AdminActionFailed(match undo_on_host(ctx.login(), edit).await {
+        Ok(()) => "append-only could not be recorded in the database, so the host's \
+                   authorized_keys was put back as it was; append-only is still off"
+            .to_owned(),
+        Err(e) => format!(
+            "append-only could not be recorded in the database, and the host's authorized_keys \
+             could not be put back ({e}): the host still restricts the agents' key although \
+             append-only is shown as off; turn it on again once the database works"
+        ),
+    })
+}
+
+/// Undoes `edit` on the host, and has the server use the key the host then
+/// gives full access to.
+async fn undo_on_host(login: Login<'_>, edit: &KeysEdit) -> Result<(), SetupError> {
+    let restriction = ssh::append_only::undo(login, edit)
+        .await
+        .inspect_err(|e| tracing::error!(host = login.host, error = %e, "undo failed"))?;
+    let append_only = restriction == Restriction::AppendOnly;
+    ssh::set_login_append_only(login.host, login.user, append_only);
+    Ok(())
+}
+
+/// Records that append-only was taken off the host by `edit`. If that fails,
+/// the restriction is put back, so a login shown as append-only is not left
+/// unrestricted.
+///
+/// # Errors
+///
+/// Returns [`ApiError::AdminActionFailed`] saying what the host now holds.
+async fn record_as_off(
+    state: &AppState,
+    login: Login<'_>,
+    repo_host_id: i64,
+    edit: &KeysEdit,
+) -> Result<(), ApiError> {
+    // The host no longer has the maintenance key, so the server stops using it
+    // before the database write, which can fail.
+    ssh::set_login_append_only(login.host, login.user, false);
+    let Err(e) = db::append_only::delete_login(&state.pool, repo_host_id, login.user).await else {
+        return Ok(());
+    };
+    tracing::error!(host = login.host, error = %e, "could not record append-only as off");
+    Err(ApiError::AdminActionFailed(
+        match undo_on_host(login, edit).await {
+            Ok(()) => "turning append-only off could not be recorded in the database, so the \
+                       host's authorized_keys was put back as it was; append-only is still on"
+                .to_owned(),
+            Err(e) => format!(
+                "turning append-only off could not be recorded in the database, and the \
+                 restriction could not be put back on the host ({e}): the host may no longer \
+                 restrict the agents' key although append-only is shown as on; select Reapply to \
+                 restrict it again, or turn append-only off again"
+            ),
+        },
+    ))
 }
 
 async fn disable(
@@ -391,17 +494,15 @@ async fn disable(
         }
     }
 
-    if let Err(e) = ssh::append_only::disable(ctx.login(), access).await {
-        let e = e.unless_refused()?;
-        tracing::warn!(repo_id = ctx.repo_id, error = %e, "removing append-only failed");
-        return Ok(Some(setup_failure(&e)));
-    }
-
-    // The host no longer has the maintenance key, so the server stops using it
-    // before the database write, which can fail: disabling again then picks up
-    // from the host's real state instead of leaving the server on a dead key.
-    ssh::set_login_append_only(&ctx.ssh_host, &ctx.ssh_user, false);
-    db::append_only::delete_login(&state.pool, ctx.repo_host_id, &ctx.ssh_user).await?;
+    let edit = match ssh::append_only::disable(ctx.login(), access).await {
+        Ok(edit) => edit,
+        Err(e) => {
+            let e = e.unless_refused()?;
+            tracing::warn!(repo_id = ctx.repo_id, error = %e, "removing append-only failed");
+            return Ok(Some(setup_failure(&e)));
+        }
+    };
+    record_as_off(state, ctx.login(), ctx.repo_host_id, &edit).await?;
     // The login is already gone, so a repository whose leftovers cannot be
     // cleared is logged and the rest are still cleaned, rather than leaving
     // every repository after it half done.
@@ -491,9 +592,9 @@ pub async fn reapply_append_only(
         ));
     }
     let access = access_for(req.password.as_deref());
-    let failure = enable(&state, &ctx, access).await?;
+    let outcome = enable(&state, &ctx, access).await;
     changed(&state).await;
-    Ok(Json(status(&state, &ctx, failure).await?))
+    Ok(Json(status(&state, &ctx, outcome?).await?))
 }
 
 fn validate_maintenance(req: &UpdateMaintenanceRequest) -> Result<(), ApiError> {
@@ -1012,7 +1113,7 @@ async fn write_login_paths(
         // The last repository left the login, so there is nothing to restrict
         // the key to, and no repository left to turn it off through later:
         // take the restriction off now.
-        ssh::append_only::disable(login, Access::ServerKey)
+        let edit = ssh::append_only::disable(login, Access::ServerKey)
             .await
             .map_err(|e| {
                 ApiError::BadGateway(format!(
@@ -1020,8 +1121,7 @@ async fn write_login_paths(
                      authorized_keys could not be put back: {e}"
                 ))
             })?;
-        ssh::set_login_append_only(ssh_host, ssh_user, false);
-        return db::append_only::delete_login(&state.pool, host.id, ssh_user).await;
+        return record_as_off(state, login, host.id, &edit).await;
     }
     ssh::append_only::enable(login, &paths, Access::ServerKey)
         .await
@@ -1030,7 +1130,8 @@ async fn write_login_paths(
                 "{ssh_host} is append-only and its authorized_keys could not be updated for its \
                  repositories: {e}"
             ))
-        })
+        })?;
+    Ok(())
 }
 
 /// Gives a repository just added on an append-only login its maintenance
@@ -1523,6 +1624,192 @@ mod tests {
         assert!(status.enabled, "still on: the host was never changed");
         assert!(status.setup_failure.is_some());
         assert!(host.authorized_keys().contains("--append-only"));
+    }
+
+    /// Has the database refuse writes to `append_only_logins` from now on:
+    /// `trigger` is what comes between `CREATE` and `FOR EACH ROW`.
+    async fn refuse_login_writes(pool: &sqlx::PgPool, trigger: &str) {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE \
+             EXCEPTION 'refused'; END $$; CREATE {trigger} FOR EACH ROW EXECUTE FUNCTION refuse()"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    const REFUSE_RECORDING: &str = "TRIGGER refuse BEFORE INSERT OR UPDATE ON append_only_logins";
+    const REFUSE_COMMIT: &str = "CONSTRAINT TRIGGER refuse AFTER INSERT OR UPDATE ON \
+                                 append_only_logins DEFERRABLE INITIALLY DEFERRED";
+    const REFUSE_FORGETTING: &str = "TRIGGER refuse BEFORE DELETE ON append_only_logins";
+
+    /// The reason the admin is given for a request that failed.
+    fn admin_reason<T: std::fmt::Debug>(result: Result<T, ApiError>) -> String {
+        let error = result.unwrap_err();
+        assert!(matches!(error, ApiError::AdminActionFailed(_)), "{error}");
+        error.to_string()
+    }
+
+    async fn is_on(state: &AppState, repo_id: i64) -> bool {
+        db::append_only::is_repo_append_only(&state.pool, repo_id)
+            .await
+            .unwrap()
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn append_only_that_cannot_be_recorded_is_taken_off_the_host_again(pool: sqlx::PgPool) {
+        const USER: &str = "api-tests-unrecorded";
+        let host = Fixture::start(HostOptions::default()).await;
+        let port = i32::from(host.port);
+        let repo = add_repo_as(&pool, USER, "only", "/srv/borg/only", port).await;
+        let state = state(pool);
+        refuse_login_writes(&state.pool, REFUSE_RECORDING).await;
+        let before = host.authorized_keys();
+
+        let reason = admin_reason(host.scoped(try_set(&state, repo.id, true)).await);
+
+        assert!(reason.contains("put back as it was"), "{reason}");
+        assert_eq!(host.authorized_keys(), before);
+        assert!(!is_on(&state, repo.id).await);
+        assert_eq!(ssh::key_role_for("127.0.0.1", USER), ssh::KeyRole::Backup);
+    }
+
+    /// The login and its maintenance schedules are recorded together, so a
+    /// schedule that cannot be stored does not leave the login half set up.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn append_only_without_its_schedules_is_not_turned_on(pool: sqlx::PgPool) {
+        let host = Fixture::start(HostOptions::default()).await;
+        let repo = add_repo(&pool, "only", "/srv/borg/only", i32::from(host.port)).await;
+        let state = state(pool);
+        sqlx::raw_sql("ALTER TABLE repo_maintenance ADD CHECK (false) NOT VALID")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        let before = host.authorized_keys();
+
+        admin_reason(host.scoped(try_set(&state, repo.id, true)).await);
+
+        assert_eq!(host.authorized_keys(), before);
+        assert!(!is_on(&state, repo.id).await);
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_commit_that_fails_takes_append_only_off_the_host_again(pool: sqlx::PgPool) {
+        let host = Fixture::start(HostOptions::default()).await;
+        let repo = add_repo(&pool, "only", "/srv/borg/only", i32::from(host.port)).await;
+        let state = state(pool);
+        refuse_login_writes(&state.pool, REFUSE_COMMIT).await;
+        let before = host.authorized_keys();
+
+        let reason = admin_reason(host.scoped(try_set(&state, repo.id, true)).await);
+
+        assert!(reason.contains("put back as it was"), "{reason}");
+        assert_eq!(host.authorized_keys(), before);
+        assert!(!is_on(&state, repo.id).await);
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_setup_that_can_be_neither_recorded_nor_undone_stays_restricted_and_says_so(
+        pool: sqlx::PgPool,
+    ) {
+        const USER: &str = "api-tests-stuck-on";
+        let host = Fixture::start(HostOptions::default()).await;
+        let port = i32::from(host.port);
+        let repo = add_repo_as(&pool, USER, "only", "/srv/borg/only", port).await;
+        let state = state(pool);
+        refuse_login_writes(&state.pool, REFUSE_RECORDING).await;
+        // The setup writes the file twice; the write that would undo it is lost.
+        host.fault(|faults| faults.drop_keys_write = Some(2));
+
+        let reason = admin_reason(host.scoped(try_set(&state, repo.id, true)).await);
+
+        assert!(reason.contains("still restricts"), "{reason}");
+        assert!(host.authorized_keys().contains("--append-only"));
+        // The host gives full access to the maintenance key only.
+        assert_eq!(
+            ssh::key_role_for("127.0.0.1", USER),
+            ssh::KeyRole::Maintenance
+        );
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_reapply_that_cannot_be_recorded_never_lifts_the_restriction(pool: sqlx::PgPool) {
+        let host = Fixture::start(HostOptions::default()).await;
+        let (state, repo) = existing_on_append_only_login(pool, &host).await;
+        // Someone lifted the restriction by hand, which reapplying repairs.
+        host.set_authorized_keys(&host.authorized_keys().replace("--append-only", ""));
+        refuse_login_writes(&state.pool, REFUSE_RECORDING).await;
+
+        let reapplied = host
+            .scoped(Box::pin(reapply_append_only(
+                State(state.clone()),
+                admin(),
+                Path(repo.id),
+                ApiJson(ReapplyAppendOnlyRequest { password: None }),
+            )))
+            .await;
+
+        let reason = admin_reason(reapplied);
+        assert!(reason.contains("in place on the host"), "{reason}");
+        assert!(host.authorized_keys().contains("--append-only"));
+        assert!(is_on(&state, repo.id).await);
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn turning_it_off_puts_the_restriction_back_if_that_cannot_be_recorded(
+        pool: sqlx::PgPool,
+    ) {
+        const USER: &str = "api-tests-unforgotten";
+        let host = Fixture::start(HostOptions::default()).await;
+        let port = i32::from(host.port);
+        let repo = add_repo_as(&pool, USER, "only", "/srv/borg/only", port).await;
+        let state = state(pool);
+        host.scoped(set(&state, repo.id, true)).await;
+        let restricted = host.authorized_keys();
+        refuse_login_writes(&state.pool, REFUSE_FORGETTING).await;
+
+        let reason = admin_reason(host.scoped(try_set(&state, repo.id, false)).await);
+
+        assert!(reason.contains("append-only is still on"), "{reason}");
+        assert_eq!(host.authorized_keys(), restricted);
+        assert!(is_on(&state, repo.id).await);
+        assert_eq!(
+            ssh::key_role_for("127.0.0.1", USER),
+            ssh::KeyRole::Maintenance
+        );
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_restriction_that_cannot_be_put_back_is_reported_as_missing(pool: sqlx::PgPool) {
+        const USER: &str = "api-tests-stuck-off";
+        let host = Fixture::start(HostOptions::default()).await;
+        let port = i32::from(host.port);
+        let repo = add_repo_as(&pool, USER, "only", "/srv/borg/only", port).await;
+        let state = state(pool);
+        host.scoped(set(&state, repo.id, true)).await;
+        refuse_login_writes(&state.pool, REFUSE_FORGETTING).await;
+        // Turning it off writes the file once; the write that would undo it is
+        // lost.
+        host.fault(|faults| faults.drop_keys_write = Some(1));
+
+        let reason = admin_reason(host.scoped(try_set(&state, repo.id, false)).await);
+
+        assert!(reason.contains("may no longer restrict"), "{reason}");
+        assert!(is_on(&state, repo.id).await);
+        // The host lets the agents' key in again, and no longer has the
+        // maintenance key.
+        assert_eq!(ssh::key_role_for("127.0.0.1", USER), ssh::KeyRole::Backup);
+
+        // Reapplying, as the message says, restricts it again.
+        let status = host.scoped(set(&state, repo.id, true)).await;
+        assert!(status.check.expect("check").restriction_in_place);
     }
 
     /// An append-only login with one repository on the stand-in host, and the

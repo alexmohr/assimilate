@@ -47,6 +47,19 @@ The server changes the file in an order that cannot lock it out:
 
 Lines it does not manage, comments and blank lines included, are kept. SFTP cannot replace a file atomically, so the file as Assimilate first found it is copied to `~/.ssh/authorized_keys.assimilate-backup` before anything changes, and the copy is never overwritten by later changes.
 
+### When the change cannot be recorded
+
+The server changes the host first and then records the switch in its database. If the database fails at that point, the request fails with the reason, and the server puts `authorized_keys` back as it was before, both when turning append-only on and when turning it off. A login that was already append-only, as with **Reapply**, stays restricted instead. So does one where the server cannot tell whether the switch was recorded.
+
+Putting the file back can fail as well: the host stops answering, or someone else changed the file in the meantime, in which case it is not touched. The error then says which state the host is in:
+
+| Turning it | The host | Shown as | What to do |
+|------------|----------|----------|------------|
+| On | Still restricts the backup key. Backups work, but the space that the agents' prune and compact should free is not freed | Off | Turn append-only on again once the database works |
+| Off | May no longer restrict the backup key, so agents may be able to delete | On | Select **Reapply** to restrict it again, or turn append-only off again |
+
+**Check now** shows whether the restriction is in place while append-only is on.
+
 ### Setting it up by hand
 
 For a host Assimilate cannot edit, select **Show the lines** and add both lines to the login's `authorized_keys`, in place of the server key's line:
@@ -151,7 +164,7 @@ Turn off **Append-only**. The server logs in with the maintenance key, makes the
 | `POST` | `/api/repos/{repo_id}/append-only/maintenance/resume` | Accept the vanished archives and resume a stopped repository |
 | `DELETE` | `/api/repos/{repo_id}/archives/{archive_name}/deletion` | Take an archive off the deletion queue |
 
-A request that turns append-only on or off, or reapplies it, answers `200` with the state even when it did not work: `setup_failure` then says what failed and whether the SSH password is needed.
+A request that turns append-only on or off, or reapplies it, answers `200` with the state even when it did not work: `setup_failure` then says what failed and whether the SSH password is needed. If the host was changed but the database could not record it, the answer is `500`, and its `error` says [what the host holds now](#when-the-change-cannot-be-recorded).
 
 ## Related pages
 

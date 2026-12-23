@@ -378,7 +378,7 @@ The dashboard can push the agent binary and install a systemd unit on a remote m
 **Prerequisites:**
 
 - The server's admin key must be in `~/.ssh/authorized_keys` on the remote machine, or enter the SSH password in the deploy form. **Deploy SSH key** in the agent's overflow menu installs it; the key is also shown as **Admin key** under **System** in the admin UI. Do not authorise the repository key on an agent host: every agent can use that one through [SSH agent forwarding](ssh-agent-forwarding.md#which-keys-the-relay-offers).
-- The remote user must be root or able to use `sudo`: the deploy installs the binary (by default to `/usr/local/bin`), the token file and the systemd unit as root.
+- The remote user must be root or able to use `sudo`: the deploy installs the binary (by default to `/usr/local/bin`), the token file and the systemd unit as root. A command is run without `sudo` only if the host does not let the user use `sudo` at all; if it then fails, the error shows `sudo`'s reason next to the command's. A command that fails under `sudo` is not run a second time.
 - The host's SSH key must be [pinned](ssh-host-keys.md). A deploy to a host that is not pinned is refused before it starts and asks you to confirm the key the host presents; the password, the sudo password and the agent token are never sent to an unconfirmed host.
 
 **Steps:**

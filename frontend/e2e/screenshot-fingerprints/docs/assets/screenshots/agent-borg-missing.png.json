@@ -1,5 +1,5 @@
 {
   "test": "agent without borg",
   "pages": ["frontend/src/views/AgentDetailView.vue"],
-  "fingerprint": "69620c234c7b63b1b4d7790709dd0368d23f71aeaa7031176c595170d640e6ea"
+  "fingerprint": "528c81e986ac7f140b57379a80b143ff75af976e0344a77341d29307d10d9b8f"
 }

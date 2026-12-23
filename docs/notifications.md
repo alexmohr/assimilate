@@ -411,4 +411,6 @@ Click a row to open it and see the time, channel, status, the full error message
 
 ![Notification history with an expanded delivery row](assets/screenshots/notifications-history-expanded.png)
 
+An error message names at most the host a notification was sent to. The rest of a webhook URL or push endpoint works like a password, so it is left out of the delivery history and of the server log.
+
 Failed deliveries are logged but not retried automatically. Fix the channel configuration and use **Send test** to verify.

@@ -11,7 +11,7 @@ use web_push_native::{
 
 use super::{
     NotificationError,
-    net::{Destination, pinned_client},
+    net::{Destination, HttpError, pinned_client, redact_url_parts},
 };
 
 /// The contact the VAPID signature names, which a push service may use to
@@ -33,7 +33,8 @@ pub enum PushRejected {
     Status {
         /// The status the push service answered with.
         status: StatusCode,
-        /// The start of its answer, which usually says why.
+        /// The start of its answer, which usually says why, without the secret parts of the
+        /// endpoint it may quote.
         body: String,
     },
 }
@@ -45,7 +46,8 @@ pub enum PushRejected {
 /// # Errors
 ///
 /// Returns [`NotificationError::Config`] if a key cannot be read or the
-/// request cannot be sent or times out, and [`NotificationError::WebPush`] if
+/// request cannot be sent or times out, [`NotificationError::Http`] if the
+/// request cannot be built, and [`NotificationError::WebPush`] if
 /// the push service refuses it.
 pub async fn send(
     vapid_private_key: &str,
@@ -87,8 +89,7 @@ pub async fn send(
         .with_vapid(&key_pair, VAPID_CONTACT)
         .build(serde_json::to_vec(payload)?)
         .map_err(|e| NotificationError::Config(format!("web push message build error: {e}")))?;
-    let request = reqwest::Request::try_from(message)
-        .map_err(|e| NotificationError::Config(format!("web push request error: {e}")))?;
+    let request = reqwest::Request::try_from(message).map_err(HttpError::from)?;
 
     let host = url
         .host_str()
@@ -99,7 +100,7 @@ pub async fn send(
     let response = match client.execute(request).await {
         Ok(response) => response,
         Err(e) => {
-            let detail = describe_transport_error(&e);
+            let detail = HttpError::from(e);
             let probe = probe_tcp_connect(addrs).await;
             return Err(NotificationError::Config(format!(
                 "web push transport error: {detail}{probe}"
@@ -117,25 +118,12 @@ pub async fn send(
     let body = response.text().await.unwrap_or_default();
     Err(PushRejected::Status {
         status,
-        body: body.chars().take(MAX_ERROR_BODY).collect(),
+        body: redact_url_parts(&body, url)
+            .chars()
+            .take(MAX_ERROR_BODY)
+            .collect(),
     }
     .into())
-}
-
-/// Renders a [`reqwest::Error`] together with its full error-source chain.
-///
-/// `reqwest::Error`'s own `Display` only says the request could not be sent;
-/// the reason (refused, timed out, no route, a TLS failure, ...) sits further
-/// down the chain, ending in the operating system's own error.
-fn describe_transport_error(error: &reqwest::Error) -> String {
-    let mut description = error.to_string();
-    let mut source = std::error::Error::source(error);
-    while let Some(err) = source {
-        description.push_str(" -> ");
-        description.push_str(&err.to_string());
-        source = err.source();
-    }
-    description
 }
 
 /// Filters `addrs` down to the ones a real TCP connect can actually reach, probed

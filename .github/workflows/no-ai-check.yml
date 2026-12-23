@@ -13,6 +13,11 @@ on:
   # PR opener, the PR description) already ran on the PR itself.
   merge_group:
     types: [checks_requested]
+# A newer push or description edit of the same pull request makes the older
+# check pointless. Runs on `main` and in the merge queue are never cancelled.
+concurrency:
+  group: no-ai-check-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: true
 jobs:
   no-ai-banners:
     name: No AI Banners

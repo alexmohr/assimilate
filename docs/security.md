@@ -396,6 +396,7 @@ A delivery to a blocked address fails with an error saying the URL resolves to a
 - Repository passphrases are never logged or transmitted in plaintext. They are decrypted in memory only when passed to the borg subprocess.
 - API tokens and agent tokens are stored as hashes. The plaintext is never written to the database or logs.
 - Debug and trace output uses `[REDACTED]` placeholders wherever sensitive values would otherwise appear, including the contents of a file read live from a host.
+- The URL of a webhook notification channel and the endpoint of a Web Push subscription let whoever knows them send to it. Server logs and the [delivery history](notifications.md#delivery-history) name only their host. Earlier versions wrote the full URL when a request failed. Upgrading removes it from the stored delivery history, but not from log files already written. If other people can read those, replace the webhook's URL at the service that issued it. Only administrators can read a channel's URL through the API.
 - A browser's Web Push subscription belongs to the user who registered it. Registering an endpoint another user already holds leaves that subscription and its keys untouched, so knowing someone's push endpoint URL is not enough to break or redirect their notifications. The request answers `409`, which says that another user holds the endpoint but not who. Removing a subscription only ever removes the caller's own.
 
 ## First-Run Security Checklist

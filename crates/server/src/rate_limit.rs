@@ -278,13 +278,7 @@ pub async fn auth_tracking_middleware(
     // Only rate-limit mutating requests (POST, PUT, PATCH, DELETE).
     // Reads (GET, HEAD, OPTIONS) are not throttled so E2E test suites
     // and UI polling are not blocked.
-    let is_mutating = matches!(
-        req.method(),
-        &axum::http::Method::POST
-            | &axum::http::Method::PUT
-            | &axum::http::Method::PATCH
-            | &axum::http::Method::DELETE
-    );
+    let is_mutating = crate::api::auth::is_mutating(req.method());
 
     if let Some(user) = auth_user
         && is_mutating

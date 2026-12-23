@@ -37,6 +37,10 @@ use crate::{
     error::{ApiError, ApiJson},
 };
 
+mod fetch_site;
+
+pub(crate) use fetch_site::is_mutating;
+
 const MAX_LOGIN_ATTEMPTS: i64 = 5;
 const LOGIN_WINDOW_MINUTES: i32 = 15;
 
@@ -55,11 +59,11 @@ const LAST_SEEN_UPDATE_THROTTLE_SECONDS: i64 = 60;
 /// takes comparable time to the real-user paths -- otherwise a nonexistent
 /// username would short-circuit fast and be distinguishable from a real one
 /// by response timing. Must be a valid bcrypt hash at the *same cost* as
-/// [`helpers::hash_password`] (currently 10); a mismatched cost changes
-/// bcrypt's work factor exponentially and reopens the timing side-channel
-/// this exists to close. Never matches any real password -- generated from
-/// an arbitrary fixed string, not derived from user input.
-const DUMMY_BCRYPT_HASH: &str = "$2b$10$C6uGFZbRgasN.5dBXeaw8eCCM2.6QkeETDzx5hiCGnRyfvdYRKmIO";
+/// [`helpers::hash_password`] ([`helpers::BCRYPT_COST`]); a mismatched cost
+/// changes bcrypt's work factor exponentially and reopens the timing
+/// side-channel this exists to close. Never matches any real password: the
+/// digest is an arbitrary fixed one, not derived from user input.
+const DUMMY_BCRYPT_HASH: &str = "$2b$12$C6uGFZbRgasN.5dBXeaw8eCCM2.6QkeETDzx5hiCGnRyfvdYRKmIO";
 
 /// Authenticated user extracted from a session cookie or bearer token.
 #[derive(Debug, Clone)]
@@ -134,6 +138,7 @@ impl FromRequestParts<AppState> for AuthUser {
 
         let cookie = cookies::session_cookie(&parts.headers)
             .ok_or_else(|| ApiError::Unauthorized("not authenticated".to_string()))?;
+        fetch_site::refuse_other_origins(parts)?;
         authenticate_session(state, cookie, parts.uri.path(), SessionUse::Request).await
     }
 }
@@ -218,11 +223,7 @@ pub async fn authenticate_session(
         ));
     }
 
-    if user.must_change_password && !ALLOWED_PATHS_DURING_PASSWORD_CHANGE.contains(&path) {
-        return Err(ApiError::Forbidden(
-            "password change required before accessing this resource".to_string(),
-        ));
-    }
+    refuse_until_password_changed(&user, path)?;
 
     // Slide the idle-timeout window forward on authenticated requests,
     // not just `me()`/`refresh_session()` - otherwise a continuously
@@ -242,6 +243,21 @@ pub async fn authenticate_session(
         session_id: Some(session_id.to_owned()),
         token: None,
     })
+}
+
+/// Holds a user who must change their password first to
+/// [`ALLOWED_PATHS_DURING_PASSWORD_CHANGE`], whatever they authenticated with.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Forbidden`] for any other `path`.
+fn refuse_until_password_changed(user: &db::UserRow, path: &str) -> Result<(), ApiError> {
+    if user.must_change_password && !ALLOWED_PATHS_DURING_PASSWORD_CHANGE.contains(&path) {
+        return Err(ApiError::Forbidden(
+            "password change required before accessing this resource".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// The token in an `Authorization: Bearer <token>` header, if the request has
@@ -266,6 +282,7 @@ async fn try_bearer_auth(parts: &Parts, state: &AppState) -> Result<Option<AuthU
     db::update_api_token_last_used(&state.pool, &token_hash).await?;
 
     let user = db::get_user_by_id(&state.pool, lookup.user_id).await?;
+    refuse_until_password_changed(&user, parts.uri.path())?;
 
     Ok(Some(AuthUser {
         user_id: user.id,
@@ -363,6 +380,7 @@ pub struct RefreshResponse {
     request_body = LoginRequest,
     responses(
         (status = 200, description = "Login successful", body = LoginResponse),
+        (status = 400, description = "Username longer than any account may have"),
         (status = 401, description = "Invalid credentials"),
         (status = 429, description = "Too many failed login attempts"),
         (status = 500, description = "Internal server error"),
@@ -373,6 +391,7 @@ pub struct RefreshResponse {
 /// # Errors
 ///
 /// Returns an error if:
+/// - [`ApiError::BadRequest`]: the username is longer than any account's may be
 /// - [`ApiError::TooManyRequests`]: the caller has exceeded a rate limit
 /// - [`ApiError::NotFound`]: the requested resource does not exist
 /// - [`ApiError::Unauthorized`]: the caller is not authenticated
@@ -383,6 +402,10 @@ pub async fn login(
     headers: HeaderMap,
     ApiJson(req): ApiJson<LoginRequest>,
 ) -> Result<Response, ApiError> {
+    // Every attempt stores the username, so bound it by what `create_user`
+    // accepts. The answer depends on the length alone, never on who exists.
+    helpers::validate_max_len(&req.username, "username", helpers::MaxLen::Name)?;
+
     let client_ip = state.client_ip_resolver.resolve(peer.ip(), &headers);
     let ip = client_ip.to_string();
 
@@ -530,7 +553,7 @@ async fn check_password(
     // moment a candidate username gets locked out by watching responses go
     // fast again, re-opening the username-enumeration side channel.
     let password = req.password.clone();
-    let valid = helpers::verify_password(password, hash)
+    let valid = helpers::verify_password(password, hash.clone())
         .await
         .map_err(|_| ApiError::Unauthorized("invalid credentials".to_string()))?;
 
@@ -539,6 +562,7 @@ async fn check_password(
     if !valid || attempt.refused_by_lockout() {
         return Ok(PasswordVerdict::Rejected);
     }
+    upgrade_password_hash(&state.pool, user.id, &req.password, &hash).await;
 
     let user = users::user_row_to_response(&state.pool, user).await?;
 
@@ -548,6 +572,23 @@ async fn check_password(
         user,
         totp_enabled: totp_fields.is_some_and(|f| f.enabled),
     })
+}
+
+/// Replaces the stored `hash` of a password that was just found right if it
+/// was made at a lower cost than new ones are: only a login has the plaintext
+/// that takes. Best effort: the old hash still works, so a failure is logged
+/// and the next login tries again.
+async fn upgrade_password_hash(pool: &sqlx::PgPool, user_id: i64, password: &str, hash: &str) {
+    if !helpers::is_below_current_cost(hash) {
+        return;
+    }
+    let upgraded = async {
+        let stronger = helpers::hash_password(password.to_owned()).await?;
+        db::replace_password_hash(pool, user_id, hash, &stronger).await
+    };
+    if let Err(e) = upgraded.await {
+        tracing::warn!(user_id, error = %e, "failed to upgrade a password hash");
+    }
 }
 
 /// Where a completed login came from, and how the user proved who they are.
@@ -1007,6 +1048,9 @@ pub async fn revoke_session(
 }
 
 #[cfg(test)]
+mod hardening_tests;
+
+#[cfg(test)]
 mod refresh_tests;
 
 #[cfg(test)]
@@ -1068,7 +1112,7 @@ mod tests {
 
     #[test]
     fn dummy_bcrypt_hash_cost_matches_hash_password() {
-        // hash_password() (helpers.rs) hashes real passwords at cost 10. If
+        // hash_password() (helpers.rs) hashes real passwords at BCRYPT_COST. If
         // DUMMY_BCRYPT_HASH's cost ever drifts from that, bcrypt's
         // exponential work factor makes the nonexistent-username login path
         // measurably slower or faster than the real-user paths, reopening
@@ -1079,8 +1123,9 @@ mod tests {
             .nth(2)
             .expect("well-formed bcrypt hash has a cost field");
         assert_eq!(
-            cost, "10",
-            "dummy hash cost must match hash_password's cost of 10"
+            cost,
+            helpers::BCRYPT_COST.to_string(),
+            "dummy hash cost must match hash_password's cost"
         );
     }
 

@@ -279,6 +279,31 @@ pub async fn update_user_password(
     Ok(())
 }
 
+/// Stores a stronger hash of the password a user already has. Does nothing if
+/// `current_hash` is no longer the stored one, so a password changed in the
+/// meantime is never undone.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn replace_password_hash(
+    pool: &PgPool,
+    user_id: i64,
+    current_hash: &str,
+    new_hash: &str,
+) -> Result<(), ApiError> {
+    sqlx::query!(
+        "UPDATE users SET password_hash = $3 WHERE id = $1 AND password_hash = $2",
+        user_id,
+        current_hash,
+        new_hash,
+    )
+    .execute(pool)
+    .await
+    .map_err(ApiError::Database)?;
+    Ok(())
+}
+
 /// What else a password change takes away from the account, besides the old
 /// password.
 #[derive(Debug, Clone, Copy)]
@@ -903,8 +928,9 @@ where
 }
 
 /// Records a fully-completed successful login: clears any account lockout
-/// and resets the escalation counter, and inserts a `success = true`
-/// `login_attempts` row. Wraps both writes in one transaction (matching
+/// and resets the escalation counter, inserts a `success = true`
+/// `login_attempts` row, and drops the failed second-factor attempts the
+/// account made from `ip`. Wraps the writes in one transaction (matching
 /// [`record_failed_login_and_check_lockout`]'s treatment of the failure
 /// path) so a mid-write DB error can't wipe the lockout state without also
 /// recording the successful login that justified clearing it.
@@ -913,6 +939,10 @@ where
 /// -- i.e. after any required TOTP step, not merely after the password
 /// check -- since this both resets the password-lockout escalation tier and
 /// records the attempt as successful in the audit trail.
+///
+/// Second-factor failures from other addresses stay: those may be someone
+/// else's guesses, who would otherwise get a fresh set of attempts each time
+/// the owner logs in.
 ///
 /// # Errors
 ///
@@ -928,6 +958,16 @@ pub async fn record_successful_login(
 
     sqlx::query!(
         "INSERT INTO login_attempts (username, ip, success) VALUES ($1, $2, true)",
+        username,
+        ip,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
+
+    sqlx::query!(
+        "DELETE FROM totp_attempts WHERE user_id = (SELECT id FROM users WHERE username = $1) AND \
+         ip = $2 AND NOT success",
         username,
         ip,
     )

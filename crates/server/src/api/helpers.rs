@@ -246,6 +246,12 @@ pub fn parse_compression(value: Option<&str>, field_name: &str) -> Result<Compre
         })
 }
 
+/// The bcrypt cost of new password and recovery code hashes. Raising it keeps
+/// existing hashes valid: each one names its own cost, [`verify_password`]
+/// takes as long for a cheaper one, and a login replaces that one.
+/// `DUMMY_BCRYPT_HASH` in `api::auth` has to be regenerated at the new cost.
+pub const BCRYPT_COST: u32 = 12;
+
 /// Hashes a password using bcrypt in a blocking task.
 ///
 /// # Errors
@@ -254,22 +260,53 @@ pub fn parse_compression(value: Option<&str>, field_name: &str) -> Result<Compre
 /// - [`ApiError::Internal`]: an internal error occurs
 /// - [`ApiError::Bcrypt`]: password hashing fails
 pub async fn hash_password(password: String) -> Result<String, ApiError> {
-    tokio::task::spawn_blocking(move || bcrypt::hash(password, 10))
+    tokio::task::spawn_blocking(move || bcrypt::hash(password, BCRYPT_COST))
         .await
         .map_err(|e| ApiError::Internal(format!("join error: {e}")))?
         .map_err(ApiError::Bcrypt)
 }
 
+/// The cost `hash` was made at.
+fn bcrypt_cost(hash: &str) -> Result<u32, bcrypt::BcryptError> {
+    hash.parse::<bcrypt::HashParts>()
+        .map(|parts| parts.get_cost())
+}
+
+/// Whether `hash` was made at a lower cost than [`BCRYPT_COST`].
+pub(crate) fn is_below_current_cost(hash: &str) -> bool {
+    bcrypt_cost(hash).is_ok_and(|cost| cost < BCRYPT_COST)
+}
+
+/// The costs to hash at, on top of checking a hash of `cost`, for the check
+/// to take the work of one at [`BCRYPT_COST`]. Each step up doubles the work,
+/// so `2^cost + 2^cost + 2^(cost+1) + ... + 2^(BCRYPT_COST-1)` adds up to
+/// exactly `2^BCRYPT_COST`.
+const fn padding_costs(cost: u32) -> std::ops::Range<u32> {
+    cost..BCRYPT_COST
+}
+
 /// Verifies a password against a bcrypt hash in a blocking task.
+///
+/// A hash made at a lower cost takes as long to check as one at
+/// [`BCRYPT_COST`]. Otherwise a login would answer faster for an account
+/// whose hash predates a raised cost than for a username that does not exist,
+/// and give away which accounts there are.
 ///
 /// # Errors
 ///
 /// Returns [`ApiError::Internal`] if an internal error occurs.
 pub async fn verify_password(password: String, hash: String) -> Result<bool, ApiError> {
-    tokio::task::spawn_blocking(move || bcrypt::verify(password, &hash))
+    let verify = move || {
+        let valid = bcrypt::verify(&password, &hash)?;
+        padding_costs(bcrypt_cost(&hash)?).try_for_each(|cost| {
+            bcrypt::hash(&password, cost).map(|padding| drop(std::hint::black_box(padding)))
+        })?;
+        Ok(valid)
+    };
+    tokio::task::spawn_blocking(verify)
         .await
         .map_err(|e| ApiError::Internal(format!("join error: {e}")))?
-        .map_err(|e| ApiError::Internal(format!("bcrypt verify error: {e}")))
+        .map_err(|e: bcrypt::BcryptError| ApiError::Internal(format!("bcrypt verify error: {e}")))
 }
 
 /// Generates a cryptographically random hex string of the specified byte length.
@@ -325,13 +362,50 @@ mod tests {
     use shared::provider::HostProvider;
 
     use super::{
-        borg_base_env_for_provider, borg_env_for_repo, validate_compression, validate_pagination,
-        validate_path_exists, validate_single_line,
+        BCRYPT_COST, borg_base_env_for_provider, borg_env_for_repo, is_below_current_cost,
+        padding_costs, validate_compression, validate_pagination, validate_path_exists,
+        validate_single_line, verify_password,
     };
     use crate::{
         error::ApiError,
         ssh::append_only_tests::{Fixture, HostOptions},
     };
+
+    /// Checking a hash costs the same work at every cost up to the current
+    /// one, which is what keeps a login's timing the same for every account.
+    #[test]
+    fn padding_makes_up_the_work_a_cheaper_hash_saves() {
+        for cost in 4..=BCRYPT_COST {
+            let work = padding_costs(cost).fold(1u64 << cost, |sum, c| sum + (1 << c));
+            assert_eq!(work, 1 << BCRYPT_COST, "cost {cost}");
+        }
+        assert!(padding_costs(BCRYPT_COST + 1).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_hash_from_before_the_cost_was_raised_still_verifies() {
+        let hash = bcrypt::hash("old-password", 10).unwrap();
+
+        assert!(is_below_current_cost(&hash));
+        assert!(
+            verify_password("old-password".to_owned(), hash.clone())
+                .await
+                .unwrap()
+        );
+        assert!(
+            !verify_password("other-password".to_owned(), hash)
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_malformed_hash_is_an_error_not_a_mismatch() {
+        let result = verify_password("any".to_owned(), "not-a-hash".to_owned()).await;
+
+        assert!(matches!(result, Err(ApiError::Internal(_))));
+        assert!(!is_below_current_cost("not-a-hash"));
+    }
 
     #[test]
     fn a_single_line_passes_and_a_second_line_is_refused_by_name() {

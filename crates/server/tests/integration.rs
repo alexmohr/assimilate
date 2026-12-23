@@ -5786,6 +5786,100 @@ async fn test_totp_recovery_resets_lockout_state_on_success(pool: sqlx::PgPool) 
     );
 }
 
+/// Starts a login whose password step is done, held by `temp_token`.
+#[cfg(test)]
+async fn insert_pending_totp_session(pool: &PgPool, user_id: i64, temp_token: &str) {
+    let expires = Timestamp::now()
+        .checked_add(shared::time::minutes(5))
+        .unwrap();
+    server::db::insert_session(pool, &hash_token(temp_token), user_id, expires, false, true)
+        .await
+        .unwrap();
+}
+
+#[cfg(test)]
+async fn failed_totp_attempts(pool: &PgPool, user_id: i64) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM totp_attempts WHERE user_id = $1 AND NOT success")
+        .bind(user_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// Mistyped codes stop counting once the login they belong to is completed,
+/// but a right code that cannot complete one (a replay) forgives nothing.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_completed_totp_login_clears_earlier_wrong_codes(pool: sqlx::PgPool) {
+    let (mut app, state) = build_test_app_with_state(pool.clone());
+    let user = server::db::insert_user(&pool, "totp-typo-user", "hash")
+        .await
+        .unwrap();
+    let secret = vec![0x55u8; 20];
+    enable_test_totp(&pool, &state, user.id, &secret, Vec::new()).await;
+    let code = test_totp(secret).generate_current().to_string();
+    let verify = |code: &str, temp_token: &str| {
+        json_post_request_with_connect_info(
+            "/api/auth/totp/verify-login",
+            &json!({ "code": code, "temp_token": temp_token }),
+        )
+    };
+
+    insert_pending_totp_session(&pool, user.id, "totp-typo-first").await;
+    for _ in 0..4 {
+        let resp = oneshot(&mut app, verify("not-a-code", "totp-typo-first")).await;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(failed_totp_attempts(&pool, user.id).await, 4);
+
+    let resp = oneshot(&mut app, verify(&code, "totp-typo-first")).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(failed_totp_attempts(&pool, user.id).await, 0);
+
+    insert_pending_totp_session(&pool, user.id, "totp-typo-second").await;
+    let resp = oneshot(&mut app, verify("not-a-code", "totp-typo-second")).await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let resp = oneshot(&mut app, verify(&code, "totp-typo-second")).await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "a replayed code");
+    assert_eq!(failed_totp_attempts(&pool, user.id).await, 1);
+}
+
+/// Codes stored by a setup that was never finished are no second factor.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_recovery_code_is_refused_while_totp_is_not_enabled(pool: sqlx::PgPool) {
+    let mut app = build_test_app(pool.clone());
+    let user = server::db::insert_user(&pool, "totp-off-user", "hash")
+        .await
+        .unwrap();
+    let code_hash = bcrypt::hash("abcd1234", 4).unwrap();
+    server::db::set_user_totp_secret(&pool, user.id, b"secret", std::slice::from_ref(&code_hash))
+        .await
+        .unwrap();
+    insert_pending_totp_session(&pool, user.id, "totp-off-temp-token").await;
+
+    let resp = oneshot(
+        &mut app,
+        json_post_request_with_connect_info(
+            "/api/auth/totp/recovery",
+            &json!({ "code": "abcd-1234", "temp_token": "totp-off-temp-token" }),
+        ),
+    )
+    .await;
+
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let fields = server::db::get_user_totp_fields(&pool, user.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        fields.recovery_codes,
+        [code_hash],
+        "the code is not used up"
+    );
+    assert_eq!(failed_totp_attempts(&pool, user.id).await, 0);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn test_totp_login_rejects_replayed_code_within_window(pool: sqlx::PgPool) {
     let (mut app, state) = build_test_app_with_state(pool.clone());

@@ -13,6 +13,7 @@ use tracing::{error, info};
 
 use super::{
     BackupEngine, BackupError, BackupTarget, CreateResult, borg_env,
+    checkpoint::CheckpointCleanup,
     parse::{
         describe_borg_failure, filter_file_change_warnings, parse_json_stats,
         parse_source_not_found_errors, run_warning_kind, source_gone_warnings, stderr_has_warnings,
@@ -164,12 +165,17 @@ impl BackupEngine {
                 command: borg_command.clone(),
             }),
         };
+        // The checkpoint of a cancelled run without dumps stays: it spares
+        // the next run the data it already stored.
+        let (cleanup, hold) = CheckpointCleanup::new(self, target, &archive_name, dumps.is_some());
+        let run = hold.scope(run);
         let (borg, unread) = match dumps {
             None => (run.await, Vec::new()),
             Some(dumps) => match dumps.stream(run, self.dump_abort_hold).await {
                 Ok(outcome) => (outcome.borg, outcome.unread),
                 Err(failure) => {
                     self.delete_checkpoint(target, &archive_name).await;
+                    cleanup.disarm();
                     return Err(BackupError::DumpFailed(format!(
                         "{failure}; borg was stopped, so no archive was written"
                     )));
@@ -184,9 +190,11 @@ impl BackupEngine {
                     // borg to have let go of the repository.
                     self.delete_checkpoint(target, &archive_name).await;
                 }
+                cleanup.disarm();
                 return Err(e);
             }
         };
+        cleanup.disarm();
 
         let mut result =
             Self::interpret_create_output(target, &output, archive_name, borg_command)?;

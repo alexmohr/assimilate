@@ -1548,6 +1548,81 @@ mod restore_to_destination {
         );
     }
 
+    /// A stand-in borg that names `items` as `extract --list` does, warns, and
+    /// ends with `code`.
+    async fn listing_borg(dir: &std::path::Path, items: &[&str], code: u8) -> Borg {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let records: Vec<String> = items
+            .iter()
+            .map(|item| {
+                format!(
+                    "{{\"type\": \"log_message\", \"levelname\": \"INFO\", \"name\": \
+                     \"borg.output.list\", \"message\": \"{item}\"}}\n"
+                )
+            })
+            .collect();
+        let records = records.concat();
+        let borg = dir.join("borg");
+        let script = format!(
+            "#!/bin/sh\n[ \"$2\" = --list ] && cat >&2 <<'END'\n{records}something \
+             else\nEND\nexit {code}\n"
+        );
+        tokio::fs::write(&borg, script).await.unwrap();
+        tokio::fs::set_permissions(&borg, std::fs::Permissions::from_mode(0o755))
+            .await
+            .unwrap();
+        Borg::with_extra_env(borg, Vec::new())
+    }
+
+    /// Neither a whole archive, which names no path, nor a directory, which
+    /// names one, says how many files it holds; borg does.
+    #[tokio::test]
+    async fn a_restore_counts_the_files_borg_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let items = ["etc", "etc/hosts", "etc/nginx", "etc/nginx/nginx.conf"];
+        let borg = listing_borg(dir.path(), &items, 1).await;
+        let destination = dir.path().join("restore").to_string_lossy().into_owned();
+
+        for paths in [&[][..], &["etc"]] {
+            let sent = restore(&borg, paths, &destination).await;
+            assert!(
+                matches!(
+                    sent.as_slice(),
+                    [AgentToServer::RestoreCompleted {
+                        success: true,
+                        files_restored: 2,
+                        ..
+                    }]
+                ),
+                "{sent:?}"
+            );
+        }
+    }
+
+    /// A failed restore says what borg printed, without the files it named.
+    #[tokio::test]
+    async fn a_failed_restore_does_not_list_the_files_in_its_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let borg = listing_borg(dir.path(), &["etc/hosts"], 2).await;
+        let destination = dir.path().join("restore").to_string_lossy().into_owned();
+
+        let sent = restore(&borg, &["etc/hosts"], &destination).await;
+
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [AgentToServer::RestoreCompleted {
+                    success: false,
+                    files_restored: 0,
+                    error_message: Some(error),
+                    ..
+                }] if error == "borg extract failed (exit 2): something else\n"
+            ),
+            "{sent:?}"
+        );
+    }
+
     /// The extract is logged with how many paths it restores, so a restore
     /// shows up in the agent's log before borg finishes.
     #[tokio::test]

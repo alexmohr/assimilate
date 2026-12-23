@@ -1724,6 +1724,10 @@ mod relay_drop;
 
 mod canary;
 
+// Dump pipes and the borg these cancel need Unix.
+#[cfg(unix)]
+mod cancelled;
+
 // FIFOs and the mock borg's shell script need Unix.
 #[cfg(unix)]
 mod special_files;

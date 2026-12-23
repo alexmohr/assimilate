@@ -53,7 +53,7 @@ A restore runs in the background. Starting one records it and returns at once, h
 |--------|---------|
 | **Waiting for agent** | The host is offline. The restore starts as soon as its agent connects again. |
 | **Restoring** | The agent is running `borg extract`. |
-| **Restored** | `borg extract` finished; the number of files restored is recorded. |
+| **Restored** | `borg extract` finished; the number of files restored is recorded: everything in a restored folder counts, a file borg warned it could not restore does not, and a folder restored empty counts as one. A database restore counts one per dump. |
 | **Failed** | `borg extract` failed, or the agent restarted while it ran. The reason is recorded. |
 | **Cancelled** | It was cancelled while it was still waiting for the agent. |
 

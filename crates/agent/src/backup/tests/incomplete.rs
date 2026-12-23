@@ -6,11 +6,12 @@
 
 use shared::{
     archive_names::{SET_ASIDE_PREFIX, is_set_aside, schedule_glob},
+    borg::Keep,
     types::{BackupWarningKind, IncompleteArchives},
 };
 
 use super::*;
-use crate::backup::parse::source_gone_warnings;
+use crate::backup::parse::{keep_diagnostics, source_gone_warnings};
 
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 const HOST_DOWN: &str = "/mnt/nas/photos: scandir: [Errno 64] Host is down";
@@ -126,6 +127,53 @@ async fn a_source_that_went_away_counts_even_if_borg_exits_cleanly() {
     assert_eq!(result.warning_kind, BackupWarningKind::SourceUnreadable);
     assert!(is_set_aside(result.archive_name.as_deref().unwrap()));
     assert!(!called(&calls, "prune"), "{calls:?}");
+}
+
+/// Of a borg log this long only the start and the end are kept, and what tells
+/// that the archive is incomplete stands in between.
+#[tokio::test]
+async fn a_source_that_went_away_counts_in_the_middle_of_a_very_long_log() {
+    let target = compacting_target();
+    let (result, calls) = run(
+        &target,
+        &[
+            ("MOCK_BORG_CREATE_NOISE", "300"),
+            ("MOCK_BORG_CREATE_WARNING", HOST_DOWN),
+        ],
+    )
+    .await;
+    let result = result.unwrap();
+
+    assert!(
+        result.warnings.iter().any(|w| w.contains("were left out")),
+        "the log was not long enough to be cut"
+    );
+    assert!(result.warnings.iter().any(|w| w == HOST_DOWN));
+    assert_eq!(result.warning_kind, BackupWarningKind::SourceUnreadable);
+    assert!(is_set_aside(result.archive_name.as_deref().unwrap()));
+    assert!(!called(&calls, "prune"), "{calls:?}");
+}
+
+#[test]
+fn what_makes_an_archive_incomplete_is_kept_over_the_rest_of_the_log() {
+    let record = |message: &str| {
+        serde_json::json!({"type": "log_message", "levelname": "WARNING", "message": message})
+            .to_string()
+    };
+    assert_eq!(keep_diagnostics(&record(HOST_DOWN)), Keep::Important);
+    let retried = format!("{HOST_DOWN}, slept 0.001s, next: retry: 1 of 10...");
+    assert_eq!(keep_diagnostics(&record(&retried)), Keep::Yes);
+    let denied = "/root/x: open: [Errno 13] Permission denied: 'x'";
+    assert_eq!(keep_diagnostics(&record(denied)), Keep::Yes);
+    let missing = serde_json::json!({
+        "type": "log_message",
+        "levelname": "WARNING",
+        "msgid": "BackupFileNotFoundError",
+        "message": "/srv/x: not found",
+    });
+    assert_eq!(keep_diagnostics(&missing.to_string()), Keep::Important);
+    let progress = r#"{"type": "archive_progress", "nfiles": 3, "path": "srv/a"}"#;
+    assert_eq!(keep_diagnostics(progress), Keep::No);
 }
 
 #[tokio::test]

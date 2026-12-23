@@ -14,7 +14,6 @@ mod executor;
 mod host_policy;
 mod link;
 mod live_file;
-mod pipe;
 mod running;
 // The macOS counterpart of the Windows service below, under the same name.
 #[cfg(target_os = "macos")]

@@ -1174,7 +1174,9 @@ pub struct RestoreRun {
     pub database: Option<crate::database::DatabaseRestore>,
     /// Where the restore stands.
     pub status: RestoreRunStatus,
-    /// Number of requested paths restored, once it succeeded.
+    /// Number of files restored, those in a restored directory included,
+    /// once it succeeded. An agent older than the server counts the requested
+    /// paths instead.
     #[ts(type = "number | null")]
     pub files_restored: Option<i64>,
     /// Why the restore failed, if it did.

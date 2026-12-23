@@ -518,7 +518,9 @@ pub enum AgentToServer {
         request_id: String,
         /// Whether the restore succeeded.
         success: bool,
-        /// Number of files restored.
+        /// Number of files restored, not counting one borg could not
+        /// restore. An empty directory counts as one. Agents that do not
+        /// count send the number of requested paths.
         files_restored: u64,
         /// Error message if the restore failed.
         error_message: Option<String>,

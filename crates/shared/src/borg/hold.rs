@@ -4,9 +4,9 @@
 //! A repository's place in the agent's operation queue, kept until the last
 //! borg an operation started there has exited.
 
-use std::sync::Arc;
+use std::{convert::Infallible, sync::Arc};
 
-use tokio::sync::OwnedSemaphorePermit;
+use tokio::sync::{OwnedSemaphorePermit, oneshot};
 
 tokio::task_local! {
     static HOLD: RepoHold;
@@ -23,8 +23,31 @@ tokio::task_local! {
 /// operation never races a dying borg for the lock.
 #[derive(Clone)]
 pub struct RepoHold {
-    /// Only held: the permit returns to the queue when the last clone drops.
-    _permit: Arc<OwnedSemaphorePermit>,
+    /// Only kept: it is let go of when the last clone drops.
+    _held: Arc<Held>,
+}
+
+/// What a [`RepoHold`] keeps from the next operation, or from whoever waits.
+enum Held {
+    /// The queue's permit.
+    Queue { _permit: OwnedSemaphorePermit },
+    /// The hold it was made from, if any, and the other end of a
+    /// [`HoldReleased`].
+    Watched {
+        _outer: Option<RepoHold>,
+        _released: oneshot::Sender<Infallible>,
+    },
+}
+
+/// Tells when every clone of a [`RepoHold::watched`] hold is gone.
+pub struct HoldReleased(oneshot::Receiver<Infallible>);
+
+impl HoldReleased {
+    /// Waits until the hold is gone, and with it every borg that kept it.
+    pub async fn wait(self) {
+        // Nothing is ever sent: this ends when the sender is dropped.
+        let _ = self.0.await;
+    }
 }
 
 impl RepoHold {
@@ -32,8 +55,22 @@ impl RepoHold {
     #[must_use]
     pub fn new(permit: OwnedSemaphorePermit) -> Self {
         Self {
-            _permit: Arc::new(permit),
+            _held: Arc::new(Held::Queue { _permit: permit }),
         }
+    }
+
+    /// A hold for a part of the current operation, which keeps the current
+    /// hold too, and what tells when the part's last borg has exited.
+    #[must_use]
+    pub fn watched() -> (Self, HoldReleased) {
+        let (sender, receiver) = oneshot::channel();
+        let hold = Self {
+            _held: Arc::new(Held::Watched {
+                _outer: Self::current(),
+                _released: sender,
+            }),
+        };
+        (hold, HoldReleased(receiver))
     }
 
     /// Runs `operation` so that every [`super::GracefulChild`] it starts
@@ -43,7 +80,8 @@ impl RepoHold {
     }
 
     /// The hold of the operation running on this task, if it has one.
-    pub(super) fn current() -> Option<Self> {
+    #[must_use]
+    pub fn current() -> Option<Self> {
         HOLD.try_with(Self::clone).ok()
     }
 }
@@ -69,6 +107,23 @@ mod tests {
         assert_eq!(queue.available_permits(), 0, "a child still keeps it");
 
         drop(kept);
+        assert_eq!(queue.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_watched_hold_keeps_the_queue_closed_and_tells_when_it_is_gone() {
+        let queue = Arc::new(Semaphore::new(1));
+        let hold = RepoHold::new(Arc::clone(&queue).acquire_owned().await.unwrap());
+
+        let (watched, released) = hold.scope(async { RepoHold::watched() }).await;
+        let kept = watched.scope(async { RepoHold::current() }).await;
+        let released = tokio::spawn(released.wait());
+        tokio::task::yield_now().await;
+        assert!(!released.is_finished(), "a child still keeps it");
+        assert_eq!(queue.available_permits(), 0);
+
+        drop(kept);
+        released.await.unwrap();
         assert_eq!(queue.available_permits(), 1);
     }
 

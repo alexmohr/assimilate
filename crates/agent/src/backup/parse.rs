@@ -2,9 +2,12 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 use shared::{
-    borg::log_json::{
-        BorgLogLevel, BorgLogLine, BorgLogRecordType, BorgMsgId, parse_diagnostics, stderr_lines,
-        truncate_chars,
+    borg::{
+        Keep,
+        log_json::{
+            BorgLogLevel, BorgLogLine, BorgLogRecordType, BorgMsgId, keep_unless_progress,
+            parse_diagnostics, stderr_lines, truncate_chars,
+        },
     },
     types::{BackupWarningKind, FileChangePattern},
 };
@@ -180,6 +183,22 @@ pub(super) fn source_gone_warnings(warnings: &[String]) -> Vec<String> {
         .filter(|message| says_source_is_gone(message))
         .cloned()
         .collect()
+}
+
+/// Whether a line of borg's stderr is worth keeping once it was seen. What
+/// says that a source is missing or went away has to survive a stderr too long
+/// to keep: without it an incomplete archive would pass for a complete one,
+/// and older ones be pruned in its favour.
+pub fn keep_diagnostics(line: &str) -> Keep {
+    match keep_unless_progress(line) {
+        Keep::Yes
+            if !source_gone_warnings(&parse_diagnostics(line).warnings).is_empty()
+                || !parse_source_not_found_errors(line).is_empty() =>
+        {
+            Keep::Important
+        }
+        keep => keep,
+    }
 }
 
 /// What to log when `borg <subcommand>` ends with borg's warning status. These

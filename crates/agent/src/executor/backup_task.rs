@@ -120,7 +120,8 @@ pub(super) async fn run_backup_task(
         }
     };
 
-    let _ssh_forward = setup_ssh_forward(&mut target, &hostname, &server).await;
+    let transport = setup_ssh_forward(&mut target, &hostname, &server).await;
+    target.transport = Some(std::sync::Arc::new(transport));
 
     let canary = write_canary_if_enabled(repo_id, &target).await;
 

@@ -795,12 +795,13 @@ pub async fn set_vapid_keys(
 ///
 /// Re-registering an endpoint the caller already holds updates its keys. An endpoint
 /// another user holds is left untouched, so nobody can overwrite another user's keys and
-/// break their notifications; the answer is the same `204` either way, so it doesn't tell
-/// the caller whose endpoint it was.
+/// break their notifications. The `409` lets a browser two users share replace its
+/// subscription with a new one; it doesn't say who holds the endpoint.
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::BadRequest`] if the request is invalid.
+/// Returns [`ApiError::BadRequest`] if the request is invalid, and [`ApiError::Conflict`]
+/// if another user holds the endpoint.
 pub async fn subscribe_push(
     State(state): State<AppState>,
     user: AuthUser,
@@ -831,12 +832,11 @@ pub async fn subscribe_push(
     )
     .await?;
     if !stored {
-        // The endpoint is never logged: it is the address the browser's push
-        // service delivers to.
-        tracing::debug!(
-            user_id = user.user_id,
-            "push subscription endpoint is held by another user; left unchanged"
-        );
+        // Neither the endpoint nor its holder is named: the endpoint is the address the
+        // browser's push service delivers to, and this message is logged.
+        return Err(ApiError::Conflict(
+            "this browser's push subscription belongs to another user".to_owned(),
+        ));
     }
 
     Ok(StatusCode::NO_CONTENT)

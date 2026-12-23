@@ -629,7 +629,7 @@ enum PushOutcome {
 }
 
 /// Sends `payload` to one subscription at its validated `destination`. A
-/// subscription the push service reports gone (`410`) is deleted rather than
+/// subscription the push service reports gone (`404` or `410`) is deleted rather than
 /// counted as a failure: its browser will never take a push on it again.
 async fn push_to_subscription(
     pool: &PgPool,
@@ -651,7 +651,10 @@ async fn push_to_subscription(
         Ok(()) => Ok(PushOutcome::Delivered),
         Err(NotificationError::WebPush(web_push::PushRejected::Gone)) => {
             let push_service = net::loggable_host(&sub.endpoint);
-            tracing::warn!(push_service, "removing stale push subscription (410 Gone)");
+            tracing::warn!(
+                push_service,
+                "removing stale push subscription (404 or 410)"
+            );
             let _ = sqlx::query!(
                 "DELETE FROM push_subscriptions WHERE endpoint = $1",
                 &sub.endpoint,
@@ -1442,6 +1445,32 @@ mod tests {
         );
     }
 
+    /// A push service may answer `404` instead of `410` for a subscription its browser has
+    /// dropped (RFC 8030, section 7.3), so that one is removed as well. This is how the
+    /// first user's subscription goes away once a second user of the same browser has
+    /// replaced it.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_subscription_the_push_service_no_longer_knows_is_removed(pool: sqlx::PgPool) {
+        use super::web_push::tests::push_service;
+
+        let (addr, server) = push_service(&[
+            ("accepted", "201 Created", ""),
+            ("unknown", "404 Not Found", ""),
+        ])
+        .await;
+
+        let (result, left) = push_to_all_of(&pool, addr, &["accepted", "unknown"]).await;
+
+        server.await.unwrap();
+        result.expect("the other device still gets the push");
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(
+            left.iter().all(|endpoint| endpoint.ends_with("/accepted")),
+            "{left:?}"
+        );
+    }
+
     /// A push service that never answers neither hangs the delivery nor keeps the user's
     /// other devices from getting the push: it times out on its own while the others are
     /// sent to.
@@ -1545,7 +1574,7 @@ mod tests {
             ("gone-MARKER", "410 Gone", ""),
             (
                 "refused-MARKER?key=key-MARKER",
-                "404 Not Found",
+                "403 Forbidden",
                 "nothing at /refused-MARKER?key=key-MARKER",
             ),
         ])
@@ -1575,7 +1604,7 @@ mod tests {
         assert!(!logs.contains("MARKER"), "{logs}");
         assert_eq!(
             stored,
-            "web push error: push service answered 404 Not Found: nothing at \
+            "web push error: push service answered 403 Forbidden: nothing at \
              /[REDACTED]?key=[REDACTED]"
         );
     }

@@ -2554,11 +2554,16 @@ async fn test_notification_channel_web_push_pushes_to_its_creator_not_a_client_c
     );
 }
 
-/// Subscribes the user holding `session_id` to web push on `endpoint` with `keys`.
+/// Asks to subscribe the user holding `session_id` to web push on `endpoint` with `keys`.
 #[cfg(test)]
-async fn subscribe_push_as(app: &mut Router, session_id: &str, endpoint: &str, keys: &str) {
+async fn push_subscribe_response(
+    app: &mut Router,
+    session_id: &str,
+    endpoint: &str,
+    keys: &str,
+) -> axum::response::Response {
     let body = json!({ "endpoint": endpoint, "keys": { "p256dh": keys, "auth": keys } });
-    let resp = oneshot(
+    oneshot(
         app,
         request_as(
             "POST",
@@ -2567,7 +2572,13 @@ async fn subscribe_push_as(app: &mut Router, session_id: &str, endpoint: &str, k
             Some(&body),
         ),
     )
-    .await;
+    .await
+}
+
+/// Subscribes the user holding `session_id` to web push on `endpoint` with `keys`.
+#[cfg(test)]
+async fn subscribe_push_as(app: &mut Router, session_id: &str, endpoint: &str, keys: &str) {
+    let resp = push_subscribe_response(app, session_id, endpoint, keys).await;
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
     assert!(
         resp.into_body()
@@ -2590,8 +2601,7 @@ async fn push_subscription_in_db(pool: &PgPool, endpoint: &str) -> (i64, String,
 }
 
 /// A user who knows another user's push endpoint cannot overwrite its keys and so break
-/// that user's notifications; the answer is the same `204` either way, so it does not
-/// tell them the endpoint is someone else's. The holder's own re-subscribe still
+/// that user's notifications; the answer is `409`. The holder's own re-subscribe still
 /// updates the keys, and the other user's own endpoint is stored for them.
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
@@ -2606,7 +2616,9 @@ async fn test_push_subscribe_cannot_overwrite_another_users_subscription() {
     let viewer_endpoint = "https://1.1.1.1/push/owner-check-viewer";
 
     subscribe_push_as(&mut app, TEST_SESSION_ID, endpoint, "admin-keys").await;
-    subscribe_push_as(&mut app, NON_ADMIN_SESSION_ID, endpoint, "viewer-keys").await;
+    let resp =
+        push_subscribe_response(&mut app, NON_ADMIN_SESSION_ID, endpoint, "viewer-keys").await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
     assert_eq!(
         push_subscription_in_db(&pool, endpoint).await,
         (admin_id, "admin-keys".to_owned(), "admin-keys".to_owned())
@@ -2637,6 +2649,32 @@ async fn test_push_subscribe_cannot_overwrite_another_users_subscription() {
             "viewer-keys".to_owned()
         )
     );
+}
+
+/// The `409` for an endpoint another user holds names neither the endpoint nor its holder.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_push_subscribe_conflict_names_neither_the_holder_nor_the_endpoint() {
+    let pool = setup_authed_pool().await;
+    create_non_admin_user_and_session(&pool).await;
+    let mut app = build_test_app(pool.clone());
+    let endpoint = "https://1.1.1.1/push/conflict-message";
+    subscribe_push_as(&mut app, TEST_SESSION_ID, endpoint, "admin-keys").await;
+
+    let resp =
+        push_subscribe_response(&mut app, NON_ADMIN_SESSION_ID, endpoint, "viewer-keys").await;
+
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let body = body_json(resp).await;
+    assert_eq!(
+        body.get("error"),
+        Some(&json!(
+            "this browser's push subscription belongs to another user"
+        ))
+    );
+    let body = body.to_string();
+    assert!(!body.contains("admin"), "{body}");
+    assert!(!body.contains("1.1.1.1"), "{body}");
 }
 
 #[tokio::test]

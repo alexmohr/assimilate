@@ -361,8 +361,8 @@ admin who created it, so its `config` only takes the content templates.
 
 `POST /api/notifications/push/subscribe` takes the browser's `PushSubscription` JSON (`endpoint`
 and `keys.p256dh`/`keys.auth`) and answers `204` with no body. Subscribing an endpoint you already
-hold updates its keys. An endpoint another user holds is left unchanged, and the answer is the same
-`204`. `unsubscribe` takes `{ "endpoint": ... }` and only removes your own subscription.
+hold updates its keys. An endpoint another user holds is left unchanged and answers `409`; drop the
+browser's subscription and send a new one. `unsubscribe` takes `{ "endpoint": ... }` and only removes your own subscription.
 
 An email channel's `config.smtp_password` is write-only. The server stores it encrypted, leaves it out of every response, and reports only a boolean `has_password` on the channel. On `PUT`, a missing or empty `smtp_password` keeps the saved password. Changing `smtp_host`, `smtp_port` or `security` without supplying the password again returns `400`, and so does `validate-smtp` with a `channel_id` and a blank password for any other host, port or security mode than the channel's.
 

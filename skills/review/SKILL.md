@@ -203,8 +203,9 @@ why a check run, not a label, is what's waited on.
   the exact commit the PR's CI merged onto (the test merge commit's first
   parent, which `ci.yml` records as `coverage-base.sha` beside the PR's lcov
   report), so a comparison measures the PR's change and nothing `main` did
-  since; only when that run hasn't finished or has no coverage artifact does
-  it fall back to the latest successful `main` run, and the check's summary
+  since. That run counts as soon as it has uploaded its coverage artifact, even
+  while other jobs in it still wait; only without that artifact does the check
+  fall back to the latest successful `main` run, and the check's summary
   says which one it used (`.github/scripts/lib/coverage-baseline.js`). Both
   reports are read with repository-relative paths (`lib/lcov.js` strips the
   CI workspace from the Rust reports' absolute paths and drops toolchain

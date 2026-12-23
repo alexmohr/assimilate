@@ -48,6 +48,24 @@ fn address(ssh_host: &str, ssh_port: Option<u16>) -> Result<(&str, u16), ApiErro
     Ok((ssh_host, ssh_port))
 }
 
+/// The key a request pins, checked, and what to answer once it is pinned.
+pub(super) fn requested_pin(
+    req: &PinSshHostKeyRequest,
+) -> Result<(HostKey, SshHostKeyScan), ApiError> {
+    let (ssh_host, ssh_port) = address(&req.ssh_host, req.ssh_port)?;
+    helpers::validate_max_len(&req.host_key, "host_key", MaxLen::Text)?;
+    let host_key = helpers::parse_host_key(&req.host_key, "host_key")?;
+    let fingerprint = host_key.fingerprint().to_owned();
+    let pinned = SshHostKeyScan {
+        ssh_host: ssh_host.to_owned(),
+        ssh_port,
+        host_key: host_key.to_string(),
+        pinned_fingerprint: Some(fingerprint.clone()),
+        fingerprint,
+    };
+    Ok((host_key, pinned))
+}
+
 #[utoipa::path(
     post,
     path = "/api/ssh/host-keys/scan",
@@ -123,13 +141,15 @@ pub async fn pin_host_key(
     ip: ClientIp,
     ApiJson(req): ApiJson<PinSshHostKeyRequest>,
 ) -> Result<Json<SshHostKeyScan>, ApiError> {
-    let (ssh_host, ssh_port) = address(&req.ssh_host, req.ssh_port)?;
-    helpers::validate_max_len(&req.host_key, "host_key", MaxLen::Text)?;
-    let host_key = helpers::parse_host_key(&req.host_key, "host_key")?;
-    let fingerprint = host_key.fingerprint().to_owned();
+    let (host_key, pinned) = requested_pin(&req)?;
 
-    let previous = store_pin(&state.pool, ssh_host, ssh_port, &host_key).await?;
-    tracing::info!(host = %ssh_host, port = ssh_port, %fingerprint, "SSH host key pinned");
+    let previous = store_pin(&state.pool, &pinned.ssh_host, pinned.ssh_port, &host_key).await?;
+    tracing::info!(
+        host = %pinned.ssh_host,
+        port = pinned.ssh_port,
+        fingerprint = %pinned.fingerprint,
+        "SSH host key pinned"
+    );
 
     let previous_fingerprint = previous
         .as_deref()
@@ -140,20 +160,14 @@ pub async fn pin_host_key(
         Actor::new(&admin, ip),
         None,
         AuditEvent::PinSshHostKey {
-            ssh_host: ssh_host.to_owned(),
-            ssh_port,
-            fingerprint: fingerprint.clone(),
+            ssh_host: pinned.ssh_host.clone(),
+            ssh_port: pinned.ssh_port,
+            fingerprint: pinned.fingerprint.clone(),
             previous_fingerprint,
         },
     )
     .await;
-    Ok(Json(SshHostKeyScan {
-        ssh_host: ssh_host.to_owned(),
-        ssh_port,
-        host_key: host_key.to_string(),
-        pinned_fingerprint: Some(fingerprint.clone()),
-        fingerprint,
-    }))
+    Ok(Json(pinned))
 }
 
 #[cfg(test)]

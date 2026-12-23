@@ -32,6 +32,14 @@ pub struct SshTunnel {
     pub created_at: Timestamp,
 }
 
+impl SshTunnel {
+    /// Whether the tunnel dials `ssh_host`, in any case, on `ssh_port`.
+    #[must_use]
+    pub fn dials(&self, ssh_host: &str, ssh_port: i32) -> bool {
+        self.ssh_host.eq_ignore_ascii_case(ssh_host) && self.ssh_port == ssh_port
+    }
+}
+
 /// Parameters for creating a new SSH tunnel.
 #[derive(Debug, Deserialize)]
 pub struct NewSshTunnel {
@@ -161,13 +169,17 @@ pub async fn insert_tunnel(pool: &PgPool, params: &NewSshTunnel) -> Result<SshTu
     .map_err(ApiError::Database)
 }
 
+/// Writes the fields `params` sets and leaves the others, the pinned host key
+/// included, as they are. Use [`reconfigure_tunnel`] for a change that may
+/// point the tunnel at another address.
+///
 /// # Errors
 ///
 /// Returns an error if:
 /// - [`ApiError::NotFound`]: the requested resource does not exist
 /// - [`ApiError::Database`]: the database query fails
 pub async fn update_tunnel(
-    pool: &PgPool,
+    pool: impl sqlx::PgExecutor<'_>,
     id: i64,
     params: &UpdateSshTunnel,
 ) -> Result<SshTunnel, ApiError> {
@@ -194,23 +206,111 @@ pub async fn update_tunnel(
     })
 }
 
-/// # Errors
-///
-/// Returns [`ApiError::Database`] if the database query fails.
-pub async fn update_tunnel_ssh_host_key(
-    pool: &PgPool,
+/// The tunnel's row, locked until `conn`'s transaction ends.
+async fn lock_tunnel(conn: &mut sqlx::PgConnection, id: i64) -> Result<SshTunnel, ApiError> {
+    sqlx::query_as!(
+        SshTunnel,
+        "SELECT id, agent_id, ssh_host, ssh_user, ssh_port, tunnel_port, ssh_host_key, enabled, \
+         created_at FROM ssh_tunnels WHERE id = $1 FOR UPDATE",
+        id,
+    )
+    .fetch_optional(conn)
+    .await?
+    .ok_or_else(|| ApiError::NotFound(format!("ssh tunnel {id} not found")))
+}
+
+async fn set_host_key(
+    conn: &mut sqlx::PgConnection,
     id: i64,
-    ssh_host_key: &str,
-) -> Result<(), ApiError> {
+    ssh_host_key: Option<&str>,
+) -> Result<(), sqlx::Error> {
     sqlx::query!(
         "UPDATE ssh_tunnels SET ssh_host_key = $2 WHERE id = $1",
         id,
         ssh_host_key,
     )
-    .execute(pool)
-    .await
-    .map_err(ApiError::Database)?;
+    .execute(conn)
+    .await?;
     Ok(())
+}
+
+/// [`update_tunnel`] that also forgets the pinned host key when `params`
+/// points the tunnel at another SSH host or port: the key belongs to the
+/// address it was pinned for.
+///
+/// # Errors
+///
+/// As [`update_tunnel`].
+pub async fn reconfigure_tunnel(
+    pool: &PgPool,
+    id: i64,
+    params: &UpdateSshTunnel,
+) -> Result<SshTunnel, ApiError> {
+    let mut tx = pool.begin().await?;
+    let current = lock_tunnel(&mut tx, id).await?;
+    let ssh_host = params.ssh_host.as_deref().unwrap_or(&current.ssh_host);
+    let ssh_port = params.ssh_port.unwrap_or(current.ssh_port);
+    if !current.dials(ssh_host, ssh_port) {
+        set_host_key(&mut tx, id, None).await?;
+    }
+    let updated = update_tunnel(&mut *tx, id, params).await?;
+    tx.commit().await?;
+    Ok(updated)
+}
+
+/// Pins the key a scan of `scanned`'s address found, provided the tunnel
+/// still dials that address and has no pinned key: a scan that was under way
+/// while an admin changed either must not write its key back. Returns whether
+/// the key was pinned.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn update_tunnel_ssh_host_key(
+    pool: &PgPool,
+    scanned: &SshTunnel,
+    ssh_host_key: &str,
+) -> Result<bool, ApiError> {
+    let result = sqlx::query!(
+        "UPDATE ssh_tunnels SET ssh_host_key = $4 WHERE id = $1 AND ssh_host = $2 AND ssh_port = \
+         $3 AND COALESCE(ssh_host_key, '') = ''",
+        scanned.id,
+        scanned.ssh_host,
+        scanned.ssh_port,
+        ssh_host_key,
+    )
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Replaces the tunnel's pinned key with one an admin confirmed for
+/// `ssh_host` and `ssh_port`, and returns the tunnel as it was before.
+///
+/// # Errors
+///
+/// Returns an error if:
+/// - [`ApiError::NotFound`]: the requested resource does not exist
+/// - [`ApiError::Conflict`]: the tunnel dials another address by now
+/// - [`ApiError::Database`]: the database query fails
+pub async fn accept_tunnel_host_key(
+    pool: &PgPool,
+    id: i64,
+    ssh_host: &str,
+    ssh_port: u16,
+    ssh_host_key: &str,
+) -> Result<SshTunnel, ApiError> {
+    let mut tx = pool.begin().await?;
+    let previous = lock_tunnel(&mut tx, id).await?;
+    if !previous.dials(ssh_host, i32::from(ssh_port)) {
+        return Err(ApiError::Conflict(format!(
+            "the tunnel now connects to {}:{}, not {ssh_host}:{ssh_port}; scan its key again",
+            previous.ssh_host, previous.ssh_port
+        )));
+    }
+    set_host_key(&mut tx, id, Some(ssh_host_key)).await?;
+    tx.commit().await?;
+    Ok(previous)
 }
 
 /// # Errors

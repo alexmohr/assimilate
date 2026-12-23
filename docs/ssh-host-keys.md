@@ -86,7 +86,7 @@ A host that presents a different key than the pinned one is refused the same way
 | Starting and stopping an agent, shutting a host down | The key pinned for the host |
 | Adding or initializing a repository | The key pinned for the host. The repository is then pinned to the same key, so borg trusts only a key an admin confirmed |
 | Append-only setup, moving a repository's data | The [repository host](repository-hosts.md)'s own key where it has one, otherwise the key pinned for the host |
-| [Reverse SSH tunnels](ssh-tunnels.md) | The tunnel's own key, unchanged |
+| [Reverse SSH tunnels](ssh-tunnels.md#ssh-host-key) | The tunnel's own key, which is scanned and accepted on the tunnel's page |
 
 Accepting a new key on a [repository host's page](repository-hosts.md) pins it for the host's address too. When you upgrade, the keys already pinned for repository hosts are pinned for their addresses, so connections to them keep working. Agent hosts have no key to carry over: pin the ones a run starts or shuts down, as [Hosts started or shut down in the background](#hosts-started-or-shut-down-in-the-background) describes.
 

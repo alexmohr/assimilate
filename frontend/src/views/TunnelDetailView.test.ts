@@ -8,6 +8,8 @@ type Handler = (data: unknown) => void
 const wsHandlers = new Map<string, Handler>()
 
 vi.mock('../api/tunnels', () => ({
+  acceptTunnelHostKey: vi.fn(),
+  scanTunnelHostKey: vi.fn(),
   listTunnels: vi.fn().mockResolvedValue([]),
   getTunnel: vi.fn(),
   updateTunnel: vi.fn(),
@@ -29,19 +31,29 @@ vi.mock('../composables/useWebSocket', () => ({
   }),
 }))
 
+const { toastSuccess } = vi.hoisted(() => ({ toastSuccess: vi.fn() }))
+vi.mock('../composables/useToast', () => ({
+  useToast: (): { success: typeof toastSuccess } => ({ success: toastSuccess }),
+}))
+
+vi.mock('../composables/useHostKeyConfirm', () => ({ confirmHostKey: vi.fn() }))
+
 vi.mock('../utils/logger', () => ({
   logger: { error: vi.fn() },
 }))
 
 import {
+  acceptTunnelHostKey,
   deleteTunnel,
   disableTunnel,
   enableTunnel,
   getTunnel,
   reconnectTunnel,
+  scanTunnelHostKey,
   updateTunnel,
 } from '../api/tunnels'
 import { listAgents } from '../api/agents'
+import { confirmHostKey } from '../composables/useHostKeyConfirm'
 import { fieldByLabel, renderWithPlugins, setFieldByLabel } from '../test-utils'
 import type { TunnelWithStatus } from '../types/tunnel'
 import TunnelDetailView from './TunnelDetailView.vue'
@@ -117,6 +129,66 @@ describe('TunnelDetailView', () => {
     expect(reconnectTunnel).toHaveBeenCalledWith(101)
     expect(wrapper.get('[data-testid="tunnel-status"]').text()).toBe('Connected')
     expect(button(wrapper, 'Reconnect')).toBeUndefined()
+  })
+
+  describe('Scan key', () => {
+    const changed = {
+      ssh_host: '10.0.0.11',
+      ssh_port: 22,
+      host_key: 'ssh-ed25519 AAAA',
+      fingerprint: 'SHA256:now',
+      pinned_fingerprint: 'SHA256:before',
+    }
+
+    it('pins the confirmed key for this tunnel', async () => {
+      vi.mocked(scanTunnelHostKey).mockResolvedValue(changed)
+      vi.mocked(confirmHostKey).mockImplementation(async (scan, target) => {
+        await target?.pin(scan)
+        return true
+      })
+      const wrapper = await render({ status: { error: { message: 'host key changed' } } })
+
+      await click(wrapper, 'Scan key')
+
+      expect(scanTunnelHostKey).toHaveBeenCalledWith(101)
+      expect(acceptTunnelHostKey).toHaveBeenCalledWith(101, changed)
+      expect(toastSuccess).toHaveBeenCalledWith('SSH host key accepted')
+    })
+
+    it('accepts nothing when the confirmation is cancelled', async () => {
+      vi.mocked(scanTunnelHostKey).mockResolvedValue(changed)
+      vi.mocked(confirmHostKey).mockResolvedValue(false)
+      const wrapper = await render()
+
+      await click(wrapper, 'Scan key')
+
+      expect(confirmHostKey).toHaveBeenCalledOnce()
+      expect(toastSuccess).not.toHaveBeenCalled()
+    })
+
+    it('asks nothing when the host presents the pinned key', async () => {
+      vi.mocked(scanTunnelHostKey).mockResolvedValue({
+        ...changed,
+        pinned_fingerprint: changed.fingerprint,
+      })
+      const wrapper = await render()
+
+      await click(wrapper, 'Scan key')
+
+      expect(confirmHostKey).not.toHaveBeenCalled()
+      expect(toastSuccess).toHaveBeenCalledWith(
+        'The host presents the key already pinned for this tunnel',
+      )
+    })
+
+    it('reports a host that does not answer', async () => {
+      vi.mocked(scanTunnelHostKey).mockRejectedValue(new Error('no answer'))
+      const wrapper = await render()
+
+      await click(wrapper, 'Scan key')
+
+      expect(wrapper.get('[data-testid="tunnel-host-key"] .form-error').text()).toBe('no answer')
+    })
   })
 
   it('reports a failed reconnect', async () => {

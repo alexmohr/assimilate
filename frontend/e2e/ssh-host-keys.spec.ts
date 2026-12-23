@@ -156,6 +156,59 @@ test.describe('SSH host keys', () => {
     await restore()
   })
 
+  // docs/ssh-tunnels.md: a tunnel keeps a key of its own. This one is pinned to
+  // a key the demo's sshd does not present, as after a reinstall.
+  test('a tunnel whose host key changed shows an error until the new key is accepted', async ({
+    page,
+  }) => {
+    await loginAsAdmin(page)
+    const suffix = Date.now()
+    const agent = await page.request.post('/api/agents', {
+      data: { hostname: `tunnel-key-${suffix}` },
+    })
+    expect(agent.ok()).toBe(true)
+    const agentId = (await agent.json()).agent.id
+    const created = await page.request.post('/api/tunnels', {
+      data: {
+        agent_id: agentId,
+        ssh_host: '127.0.0.1',
+        ssh_user: 'borg',
+        ssh_port: 22,
+        tunnel_port: 20_000 + (suffix % 10_000),
+        enabled: true,
+      },
+    })
+    expect(created.ok()).toBe(true)
+    const tunnel = `/api/tunnels/${(await created.json()).id}`
+    try {
+      const stale = await page.request.post(`${tunnel}/ssh-host-key`, {
+        data: {
+          ssh_host: '127.0.0.1',
+          ssh_port: 22,
+          host_key:
+            'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINwxkbeQjd0zydveueMhRPJE+cxoP0DNuUcYAwqmOs6S',
+        },
+      })
+      expect(stale.ok()).toBe(true)
+
+      await page.goto(tunnel.replace('/api', ''))
+      await expect(page.getByTestId('tunnel-status')).toHaveText('Error', { timeout: 15_000 })
+      await expect(page.getByTestId('tunnel-error')).toContainText(
+        'SSH host key of 127.0.0.1:22 changed',
+      )
+
+      await page.getByRole('button', { name: 'Scan key' }).click()
+      const confirm = page.getByRole('dialog', { name: 'SSH host key changed' })
+      await expect(confirm.getByTestId('host-key-fingerprint')).toHaveText(/^SHA256:\S+$/)
+      await confirm.getByRole('button', { name: 'Pin key' }).click()
+      await expect(confirm).toBeHidden()
+      await expect(page.getByTestId('tunnel-status')).toHaveText('Connected', { timeout: 15_000 })
+    } finally {
+      await page.request.delete(tunnel)
+      await page.request.delete(`/api/agents/tunnel-key-${suffix}`)
+    }
+  })
+
   test('cancelling the confirmation keeps the host unpinned', async ({ page }) => {
     const host = unpinnedLoopback()
     await loginAsAdmin(page)

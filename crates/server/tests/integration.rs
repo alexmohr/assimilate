@@ -635,6 +635,16 @@ fn test_app_stats_and_notification_routes() -> Router<server::AppState> {
             "/api/notifications/deliveries",
             get(server::api::notifications::list_deliveries),
         )
+        .merge(tunnel_routes())
+        .route(
+            "/api/system/settings",
+            get(server::api::system::get_settings).put(server::api::system::update_settings),
+        )
+}
+
+#[cfg(test)]
+fn tunnel_routes() -> Router<server::AppState> {
+    Router::new()
         .route(
             "/api/tunnels",
             get(server::api::tunnels::list_tunnels).post(server::api::tunnels::create_tunnel),
@@ -646,8 +656,12 @@ fn test_app_stats_and_notification_routes() -> Router<server::AppState> {
                 .delete(server::api::tunnels::delete_tunnel),
         )
         .route(
-            "/api/system/settings",
-            get(server::api::system::get_settings).put(server::api::system::update_settings),
+            "/api/tunnels/{id}/ssh-host-key/scan",
+            post(server::api::tunnels::scan_tunnel_host_key),
+        )
+        .route(
+            "/api/tunnels/{id}/ssh-host-key",
+            post(server::api::tunnels::accept_tunnel_host_key),
         )
 }
 
@@ -3485,6 +3499,24 @@ async fn test_tunnel_create() {
     let body = body_json(resp).await;
     assert_eq!(body.get("ssh_host").unwrap(), "remote.example.com");
     assert_eq!(body.get("tunnel_port").unwrap(), 2222);
+}
+
+/// Only an admin may scan or accept a tunnel's host key: the refusal comes
+/// before anything is looked up, so the tunnel need not exist.
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires DATABASE_URL"]
+async fn a_tunnels_host_key_is_admin_only(pool: PgPool) {
+    let session = insert_session_with_role(&pool, "tunnel-key-viewer", true).await;
+    let mut app = build_test_app(pool);
+    let key = json!({ "ssh_host": "nas.lan", "ssh_port": 22, "host_key": IMPORT_HOST_KEY });
+
+    for uri in [
+        "/api/tunnels/1/ssh-host-key/scan",
+        "/api/tunnels/1/ssh-host-key",
+    ] {
+        let resp = oneshot(&mut app, request_as("POST", uri, &session, Some(&key))).await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{uri}");
+    }
 }
 
 #[tokio::test]

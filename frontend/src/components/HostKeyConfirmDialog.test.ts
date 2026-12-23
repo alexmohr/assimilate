@@ -49,6 +49,21 @@ describe('HostKeyConfirmDialog', () => {
     expect(pinSshHostKey).toHaveBeenCalledWith(scan)
   })
 
+  it('pins the key where the caller asks, with its own note', async () => {
+    const wrapper = mountDialog()
+    const pin = vi.fn().mockResolvedValue(undefined)
+    const answer = confirmHostKey(scan, { pin, unpinnedNote: ' on this tunnel.' })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('SSH host key for nas.lan:2222 on this tunnel.')
+    expect(wrapper.text()).not.toContain('will not log in')
+
+    await wrapper.find('button.btn-primary').trigger('click')
+    await expect(answer).resolves.toBe(true)
+    expect(pin).toHaveBeenCalledWith(scan)
+    expect(pinSshHostKey).not.toHaveBeenCalled()
+  })
+
   it('warns about a changed key and shows the pinned one', async () => {
     const wrapper = mountDialog()
     void confirmHostKey({ ...scan, pinned_fingerprint: 'SHA256:pinned' })

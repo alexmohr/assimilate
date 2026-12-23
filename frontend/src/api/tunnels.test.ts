@@ -7,12 +7,14 @@ import { apiClient } from './client'
 vi.mock('./client')
 
 import {
+  acceptTunnelHostKey,
   createTunnel,
   deleteTunnel,
   disableTunnel,
   enableTunnel,
   getTunnel,
   listTunnels,
+  scanTunnelHostKey,
   updateTunnel,
 } from './tunnels'
 
@@ -22,6 +24,27 @@ describe('tunnels api', () => {
     vi.mocked(apiClient.post).mockReset()
     vi.mocked(apiClient.put).mockReset()
     vi.mocked(apiClient.delete).mockReset()
+  })
+
+  it('scans the host key of a tunnel and pins the one that was confirmed', async () => {
+    const scan = {
+      ssh_host: 'ssh.example.com',
+      ssh_port: 2222,
+      host_key: 'ssh-ed25519 AAAA',
+      fingerprint: 'SHA256:now',
+      pinned_fingerprint: 'SHA256:before',
+    }
+    vi.mocked(apiClient.post).mockResolvedValue({ data: scan })
+
+    await expect(scanTunnelHostKey(7)).resolves.toEqual(scan)
+    expect(apiClient.post).toHaveBeenLastCalledWith('/tunnels/7/ssh-host-key/scan')
+
+    await expect(acceptTunnelHostKey(7, scan)).resolves.toEqual(scan)
+    expect(apiClient.post).toHaveBeenLastCalledWith('/tunnels/7/ssh-host-key', {
+      ssh_host: 'ssh.example.com',
+      ssh_port: 2222,
+      host_key: 'ssh-ed25519 AAAA',
+    })
   })
 
   it('lists tunnels', async () => {

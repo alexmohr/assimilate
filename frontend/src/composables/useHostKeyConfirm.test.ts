@@ -37,6 +37,19 @@ describe('useHostKeyConfirm', () => {
     await expect(second).resolves.toBe(false)
   })
 
+  it('answers a key pinned elsewhere no while a dialog for the same host is open', async () => {
+    const { target } = useHostKeyConfirm()
+    const tunnel = { pin: (): Promise<void> => Promise.resolve(), unpinnedNote: '' }
+    const first = confirmHostKey(scanOf('nas.lan'), tunnel)
+
+    await expect(confirmHostKey(scanOf('nas.lan'))).resolves.toBe(false)
+    expect(target.value).toBe(tunnel)
+
+    settleHostKey(true)
+    await expect(first).resolves.toBe(true)
+    expect(target.value).toBeNull()
+  })
+
   it('answers another host no while a dialog is open', async () => {
     const { pending } = useHostKeyConfirm()
     const first = confirmHostKey(scanOf('nas.lan'))

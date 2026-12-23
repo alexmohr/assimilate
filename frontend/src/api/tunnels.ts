@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import { apiClient } from './client'
+import type { SshHostKeyScan } from '../types/generated/SshHostKeyScan'
 import type {
   CreateTunnelRequest,
   SshTunnel,
@@ -43,6 +44,25 @@ export async function disableTunnel(id: number): Promise<void> {
 
 export async function reconnectTunnel(id: number): Promise<TunnelWithStatus> {
   const response = await apiClient.post<TunnelWithStatus>(`/tunnels/${id}/reconnect`)
+  return response.data
+}
+
+/** Connects to the tunnel's SSH host without logging in and returns the key it presents. */
+export async function scanTunnelHostKey(id: number): Promise<SshHostKeyScan> {
+  const response = await apiClient.post<SshHostKeyScan>(`/tunnels/${id}/ssh-host-key/scan`)
+  return response.data
+}
+
+/** Pins the key a scan found for the tunnel, which reconnects if it is enabled. */
+export async function acceptTunnelHostKey(
+  id: number,
+  scan: SshHostKeyScan,
+): Promise<SshHostKeyScan> {
+  const response = await apiClient.post<SshHostKeyScan>(`/tunnels/${id}/ssh-host-key`, {
+    ssh_host: scan.ssh_host,
+    ssh_port: scan.ssh_port,
+    host_key: scan.host_key,
+  })
   return response.data
 }
 

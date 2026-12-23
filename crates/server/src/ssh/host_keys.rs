@@ -179,7 +179,7 @@ pub fn normalize(line: &str) -> Result<(String, String), InvalidHostKey> {
 }
 
 /// The fingerprint of a stored key line, if it is one.
-fn fingerprint_of(line: &str) -> Option<String> {
+pub(crate) fn fingerprint_of(line: &str) -> Option<String> {
     normalize(line).ok().map(|(_, fingerprint)| fingerprint)
 }
 
@@ -191,6 +191,20 @@ fn fingerprint_of(line: &str) -> Option<String> {
 /// Returns [`SshError::Connection`] when the host does not answer SSH or
 /// presents no plain public key.
 pub async fn scan(host: &str, port: u16) -> Result<SshHostKeyScan, SshError> {
+    scan_against(host, port, pinned(host, port).as_deref()).await
+}
+
+/// [`scan`], next to `pinned` instead of the key pinned for the host and
+/// port: for a reverse tunnel, which keeps a pinned key of its own.
+///
+/// # Errors
+///
+/// As [`scan`].
+pub async fn scan_against(
+    host: &str,
+    port: u16,
+    pinned: Option<&str>,
+) -> Result<SshHostKeyScan, SshError> {
     let presented = scan_host_key(host, port).await?;
     let (host_key, fingerprint) =
         normalize(&presented).map_err(|e| SshError::Connection(format!("{host}:{port}: {e}")))?;
@@ -199,7 +213,7 @@ pub async fn scan(host: &str, port: u16) -> Result<SshHostKeyScan, SshError> {
         ssh_port: port,
         host_key,
         fingerprint,
-        pinned_fingerprint: pinned(host, port).as_deref().and_then(fingerprint_of),
+        pinned_fingerprint: pinned.and_then(fingerprint_of),
     })
 }
 

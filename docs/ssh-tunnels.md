@@ -76,6 +76,21 @@ The server opens tunnels with its admin key (`id_ed25519_admin`), the **Admin ke
 echo "<Admin key from the System page>" >> ~/.ssh/authorized_keys
 ```
 
+### SSH host key
+
+Each tunnel pins the SSH host key of the machine it connects to, separately from the keys on the [SSH Host Keys](ssh-host-keys.md) page. The first connection pins the key the host presents. After that, the server connects only while the host presents that key.
+
+When the host presents another key, the tunnel stops with the **Error** status and a message with both fingerprints. It does not retry until you accept the new key:
+
+1. Open the tunnel and click **Scan key** in the **SSH host key** section. The server reads the key the host presents without logging in, and shows it in the **SSH host key changed** dialog next to the pinned fingerprint.
+2. On the host, print the fingerprint with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` and compare it with the **Fingerprint** in the dialog.
+3. Click **Pin key** only if they match. Exactly the key shown is pinned, and an enabled tunnel reconnects.
+
+!!! warning "Security"
+    A reinstalled host presents a new key, but so does a machine intercepting the connection. Accept the new key only after you have checked it on the host itself.
+
+Saving another **SSH host** or **SSH port** forgets the pinned key, so the next connection pins the key of the new address. Changing any other setting keeps it. To check the key of a new address before it is trusted, disable the tunnel first, save the address, then use **Scan key** and enable the tunnel again.
+
 ## Tunnel Lifecycle
 
 Each tunnel has one of the following statuses:
@@ -85,7 +100,7 @@ Each tunnel has one of the following statuses:
 | **Connected** | SSH session is active; remote port forwarding is bound |
 | **Reconnecting** | Session dropped; server is waiting before retrying |
 | **Disconnected** | Tunnel is disabled or has not been started |
-| **Error** | A non-recoverable error occurred (e.g., auth failure, invalid port) |
+| **Error** | A non-recoverable error occurred (e.g., auth failure, invalid port, or a [changed SSH host key](#ssh-host-key)) |
 
 ### Auto-reconnect
 
@@ -94,7 +109,7 @@ When a connected tunnel's SSH session drops, the server automatically attempts t
 Manual reconnects and configuration changes wait for the previous SSH session to close and release
 the remote forwarding port before opening a replacement session.
 
-Tunnels in an **Error** state (e.g., public key authentication rejected) do **not** auto-reconnect — the error must be resolved and the tunnel re-enabled manually.
+Tunnels in an **Error** state (e.g., public key authentication rejected) do **not** auto-reconnect — the error must be resolved and the tunnel reconnected manually, except that a scheduled backup of the agent tries the tunnel once more. Accepting a [changed host key](#ssh-host-key) reconnects it.
 
 If the tunnel is **Connected** but the agent cannot connect, redeploy the agent (see
 [Redeploying an Agent](agents.md#redeploying-an-agent)) and verify that `ASSIMILATE_BIND_ADDR`
@@ -122,6 +137,7 @@ See [Agent Management](agents.md) for how to register agent machines, and [Repos
 - **Admin-only**: Creating, modifying, enabling, and deleting tunnels requires admin privileges. Regular users cannot manage tunnels.
 - **Server SSH key**: The server authenticates to agent machines using its Ed25519 key pair. Protect this key — anyone with access to it can open SSH sessions to all machines that have authorized it.
 - **Principle of least privilege**: Use a dedicated SSH user on the agent machine with minimal permissions. The user only needs to be able to log in and bind a local port; no shell access to sensitive resources is required.
+- **Host key**: Only an admin can accept a new SSH host key for a tunnel. Scanning and accepting a key are recorded in the [audit log](audit-log.md#ssh-host-keys).
 - **Audit**: All tunnel state changes are broadcast to connected admin UI sessions in real time.
 
 See [Security](security.md) for the broader security model.
@@ -161,7 +177,8 @@ Below the header:
 |---------|---------|
 | **Status** | What the tunnel is doing. A failed tunnel shows the full error message and what to check: the server's key in `authorized_keys` on the target, and sshd allowing TCP forwarding |
 | **Route** | The agent (linked to its page), the SSH target the server dials, the tunnel port bound on the agent's `127.0.0.1`, and the `ws://127.0.0.1:<port>` address the agent connects to |
-| **Settings** | **SSH host**, **SSH user**, **SSH port** and **Tunnel port**. **Save** and **Reset** turn on once a field changes. Saving a change reconnects the tunnel |
+| **SSH host key** | **Scan key** reads the key the target presents, for you to compare and accept. See [SSH host key](#ssh-host-key) |
+| **Settings** | **SSH host**, **SSH user**, **SSH port** and **Tunnel port**. **Save** and **Reset** turn on once a field changes. Saving a change reconnects the tunnel, and a new SSH host or port forgets the pinned host key |
 | **Delete tunnel** | Removes the tunnel after a confirmation. See [Delete](#delete) |
 
 ## Closing a Tunnel

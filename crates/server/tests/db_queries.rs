@@ -1066,7 +1066,7 @@ async fn tunnel_ssh_host_key_persist_and_coalesce(pool: PgPool) {
     .await
     .unwrap();
 
-    db::update_tunnel_ssh_host_key(&pool, tunnel.id, "ssh-ed25519 AAAAPINNED")
+    db::update_tunnel_ssh_host_key(&pool, &tunnel, "ssh-ed25519 AAAAPINNED")
         .await
         .unwrap();
 
@@ -1139,6 +1139,123 @@ async fn tunnel_ssh_host_key_persist_and_coalesce(pool: PgPool) {
         Some("ssh-ed25519 AAAAREPLACED"),
         "Explicit SSH host key update must replace the old value"
     );
+}
+
+/// A tunnel to `Reimaged.example.com:22` of a new agent, not pinned yet.
+#[cfg(test)]
+async fn insert_unpinned_tunnel(pool: &PgPool) -> db::SshTunnel {
+    let agent = db::insert_agent(pool, "tunnel-pin-host", None, "hash", None, None)
+        .await
+        .unwrap();
+    db::insert_tunnel(
+        pool,
+        &NewSshTunnel {
+            agent_id: agent.id,
+            ssh_host: "Reimaged.example.com".to_string(),
+            ssh_user: "borg".to_string(),
+            ssh_port: None,
+            tunnel_port: 2200,
+            enabled: Some(true),
+            ssh_host_key: None,
+        },
+    )
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_tunnels_pinned_key_is_forgotten_only_when_its_address_changes(pool: PgPool) {
+    let tunnel = insert_unpinned_tunnel(&pool).await;
+    let key = "ssh-ed25519 AAAAPINNED";
+    let pin_after = async |params: UpdateSshTunnel| {
+        db::accept_tunnel_host_key(&pool, tunnel.id, "reimaged.example.com", 22, key)
+            .await
+            .unwrap();
+        db::reconfigure_tunnel(&pool, tunnel.id, &params)
+            .await
+            .unwrap()
+            .ssh_host_key
+    };
+
+    let kept = pin_after(UpdateSshTunnel {
+        ssh_host: Some("reimaged.EXAMPLE.com".to_string()),
+        ssh_user: Some("root".to_string()),
+        ssh_port: Some(22),
+        tunnel_port: Some(2201),
+        enabled: Some(false),
+        ssh_host_key: None,
+    })
+    .await;
+    assert_eq!(kept.as_deref(), Some(key));
+
+    let moved_port = pin_after(UpdateSshTunnel {
+        ssh_port: Some(2222),
+        ..unchanged_tunnel()
+    })
+    .await;
+    assert_eq!(moved_port, None);
+
+    db::reconfigure_tunnel(
+        &pool,
+        tunnel.id,
+        &UpdateSshTunnel {
+            ssh_port: Some(22),
+            ..unchanged_tunnel()
+        },
+    )
+    .await
+    .unwrap();
+    let moved_host = pin_after(UpdateSshTunnel {
+        ssh_host: Some("other.example.com".to_string()),
+        ..unchanged_tunnel()
+    })
+    .await;
+    assert_eq!(moved_host, None);
+
+    let missing = db::reconfigure_tunnel(&pool, i64::MAX, &unchanged_tunnel()).await;
+    assert!(
+        matches!(missing, Err(server::error::ApiError::NotFound(_))),
+        "{missing:?}"
+    );
+}
+
+/// The running tunnel scans the key of the address it read earlier: it must
+/// not write that key back once the tunnel points elsewhere, nor over a key an
+/// admin accepted meanwhile.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_scan_under_way_does_not_pin_a_key_the_tunnel_no_longer_wants(pool: PgPool) {
+    let before = insert_unpinned_tunnel(&pool).await;
+
+    let moved = db::reconfigure_tunnel(
+        &pool,
+        before.id,
+        &UpdateSshTunnel {
+            ssh_host: Some("other.example.com".to_string()),
+            ..unchanged_tunnel()
+        },
+    )
+    .await
+    .unwrap();
+    let pinned = db::update_tunnel_ssh_host_key(&pool, &before, "ssh-ed25519 AAAAOLD")
+        .await
+        .unwrap();
+    assert!(!pinned);
+
+    db::accept_tunnel_host_key(
+        &pool,
+        moved.id,
+        "other.example.com",
+        22,
+        "ssh-ed25519 AAAANEW",
+    )
+    .await
+    .unwrap();
+    let pinned = db::update_tunnel_ssh_host_key(&pool, &moved, "ssh-ed25519 AAAAOLD")
+        .await
+        .unwrap();
+    assert!(!pinned);
+    let stored = db::get_tunnel_by_id(&pool, moved.id).await.unwrap();
+    assert_eq!(stored.ssh_host_key.as_deref(), Some("ssh-ed25519 AAAANEW"));
 }
 
 #[sqlx::test(migrations = "./migrations")]

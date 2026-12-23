@@ -15,10 +15,11 @@ import BaseModal from './BaseModal.vue'
  * Shows the SSH host key a host presents, for an admin to compare with the
  * one the host itself reports before the server trusts it. Opened by any
  * request the server refused because the host has no pinned key or presents
- * another one (see `api/client.ts`), and by scanning a host on the System
- * page. Mounted once, in `App.vue`.
+ * another one (see `api/client.ts`), by scanning a host on the System page,
+ * and by scanning the host of a tunnel, which pins the key itself. Mounted
+ * once, in `App.vue`.
  */
-const { pending, settle } = useHostKeyConfirm()
+const { pending, target, settle } = useHostKeyConfirm()
 
 const pinning = ref(false)
 const error = ref<string | null>(null)
@@ -41,7 +42,7 @@ async function pin(): Promise<void> {
   pinning.value = true
   error.value = null
   try {
-    await pinSshHostKey({ ...scan })
+    await (target.value?.pin ?? pinSshHostKey)({ ...scan })
     settle(true)
   } catch (e: unknown) {
     error.value = extractError(e)
@@ -68,10 +69,11 @@ async function pin(): Promise<void> {
         only if you know why it changed.
       </p>
       <p v-else>
-        The server has no pinned SSH host key for <code>{{ address }}</code>, so it will not log in
-        there or send it a password. Compare this fingerprint with the one the host shows, for
-        example with <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>, before you pin
-        it.
+        The server has no pinned SSH host key for <code>{{ address }}</code>{{
+          target?.unpinnedNote ?? ', so it will not log in there or send it a password.'
+        }}
+        Compare this fingerprint with the one the host shows, for example with
+        <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>, before you pin it.
       </p>
       <dl class="info-grid">
         <dt>Host</dt>

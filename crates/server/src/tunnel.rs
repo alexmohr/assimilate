@@ -4,11 +4,14 @@
 use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
-use russh::{Channel, client, keys::PublicKeyOrCertificate};
+use russh::{
+    Channel, client,
+    keys::{HashAlg, PublicKeyOrCertificate},
+};
 use shared::protocol::{ServerToUi, TunnelStatus};
 use sqlx::PgPool;
 use tokio::{
@@ -45,6 +48,32 @@ pub struct TunnelSshHandler {
     pub agent_id: i64,
     /// Expected SSH host key fingerprint, if pinned.
     pub expected_host_key: Option<String>,
+    /// What the host presented, once it is refused for not being the pinned
+    /// key: the connection error alone does not say.
+    pub refused_host_key: Arc<OnceLock<String>>,
+}
+
+/// How a host key that is refused is named to an admin: by its fingerprint.
+fn describe_host_key(offered: &PublicKeyOrCertificate) -> String {
+    crate::ssh::plain_host_key(offered).map_or_else(
+        || "a host certificate, which is not supported".to_owned(),
+        |key| key.fingerprint(HashAlg::Sha256).to_string(),
+    )
+}
+
+/// The message of a tunnel whose host presented `presented` instead of the
+/// key pinned for it.
+fn host_key_changed_message(tunnel: &db::SshTunnel, presented: &str) -> String {
+    let pinned = tunnel
+        .ssh_host_key
+        .as_deref()
+        .and_then(crate::ssh::host_keys::fingerprint_of)
+        .unwrap_or_else(|| "another key".to_owned());
+    format!(
+        "the SSH host key of {}:{} changed: it presents {presented}, but {pinned} is pinned for \
+         this tunnel. Scan the key and accept it only if you know why it changed",
+        tunnel.ssh_host, tunnel.ssh_port
+    )
 }
 
 impl client::Handler for TunnelSshHandler {
@@ -54,11 +83,16 @@ impl client::Handler for TunnelSshHandler {
         &mut self,
         server_public_key: &PublicKeyOrCertificate,
     ) -> impl std::future::Future<Output = Result<bool, Self::Error>> {
-        std::future::ready(Ok(crate::ssh::host_key_accepted(
+        let accepted = crate::ssh::host_key_accepted(
             self.expected_host_key.as_deref(),
             server_public_key,
             "tunnel SSH",
-        )))
+        );
+        if !accepted {
+            self.refused_host_key
+                .get_or_init(|| describe_host_key(server_public_key));
+        }
+        std::future::ready(Ok(accepted))
     }
 
     fn server_channel_open_forwarded_tcpip(
@@ -408,27 +442,29 @@ async fn resolve_tunnel_connection_params(
 
     let scanned_key = match &current.ssh_host_key {
         Some(key) if !key.is_empty() => None,
-        _ => match crate::ssh::scan_host_key(&current.ssh_host, ssh_port).await {
-            Ok(k) => Some(k),
-            Err(e) => {
-                warn!(tunnel_id, "failed to scan SSH host key: {e}");
-                None
+        _ => {
+            let scan = tokio::select! {
+                () = cancel.cancelled() => return Err(ConnectionOutcome::Stop),
+                result = crate::ssh::scan_host_key(&current.ssh_host, ssh_port) => result,
+            };
+            match scan {
+                Ok(k) => Some(k),
+                Err(e) => {
+                    warn!(tunnel_id, "failed to scan SSH host key: {e}");
+                    None
+                }
             }
-        },
+        }
     };
-    let expected_host_key = resolve_and_persist_host_key(
-        &manager.pool,
-        current.id,
-        current.ssh_host_key.clone(),
-        scanned_key.as_deref(),
-    )
-    .await;
+    let expected_host_key =
+        resolve_and_persist_host_key(&manager.pool, &current, scanned_key.as_deref()).await;
 
     let handler = TunnelSshHandler {
         server_addr: manager.server_addr,
         ui_broadcast: manager.ui_broadcast.clone(),
         agent_id: current.agent_id,
         expected_host_key,
+        refused_host_key: Arc::default(),
     };
 
     Ok(TunnelConnectionParams {
@@ -461,6 +497,7 @@ async fn connect_and_forward(
     } = params;
 
     let next_backoff = backoff.saturating_mul(2).min(Duration::from_mins(2));
+    let refused_host_key = Arc::clone(&handler.refused_host_key);
 
     let session = tokio::select! {
         () = cancel.cancelled() => return Err(ConnectionOutcome::Stop),
@@ -474,6 +511,15 @@ async fn connect_and_forward(
         Ok(s) => s,
         Err(e) => {
             warn!(tunnel_id, "tunnel connect failed: {e}");
+            // Retrying cannot help: the key stays refused until an admin
+            // accepts it.
+            if let Some(presented) = refused_host_key.get() {
+                let message = host_key_changed_message(&current, presented);
+                manager
+                    .set_status(tunnel_id, hostname, TunnelStatus::Error { message })
+                    .await;
+                return Err(ConnectionOutcome::Stop);
+            }
             manager
                 .set_status(tunnel_id, hostname, TunnelStatus::Reconnecting)
                 .await;
@@ -633,22 +679,26 @@ async fn run_connected_session(
 
 /// Resolves the expected SSH host key for a tunnel connection.
 ///
-/// When `existing_key` is `Some` and non-empty it is returned as-is and
-/// `scanned_key` is ignored (no DB write).  Otherwise `scanned_key` is
-/// persisted via `db::update_tunnel_ssh_host_key` and returned.
+/// When `tunnel` has a pinned key, that is returned as-is and `scanned_key`
+/// is ignored (no DB write).  Otherwise `scanned_key` is persisted via
+/// `db::update_tunnel_ssh_host_key` and returned.
 /// Returns `None` when neither key is available.
 async fn resolve_and_persist_host_key(
     pool: &sqlx::PgPool,
-    tunnel_id: i64,
-    existing_key: Option<String>,
+    tunnel: &db::SshTunnel,
     scanned_key: Option<&str>,
 ) -> Option<String> {
-    match existing_key {
-        Some(key) if !key.is_empty() => Some(key),
+    match &tunnel.ssh_host_key {
+        Some(key) if !key.is_empty() => Some(key.clone()),
         _ => {
             let scanned = scanned_key?;
-            if let Err(e) = db::update_tunnel_ssh_host_key(pool, tunnel_id, scanned).await {
-                error!(tunnel_id, "failed to persist scanned SSH host key: {e}");
+            // Not pinning it because the tunnel was changed meanwhile is fine:
+            // whoever changed it restarts the tunnel, which ends this attempt.
+            if let Err(e) = db::update_tunnel_ssh_host_key(pool, tunnel, scanned).await {
+                error!(
+                    tunnel_id = tunnel.id,
+                    "failed to persist scanned SSH host key: {e}"
+                );
             }
             Some(scanned.to_owned())
         }
@@ -680,8 +730,9 @@ mod tests {
 
     use super::{
         ConnectionOutcome, TunnelConnectionParams, TunnelManager, TunnelSshHandler, TunnelState,
-        TunnelTaskCompletion, connect_and_forward, resolve_and_persist_host_key,
-        run_connected_session, run_reconnect_loop, tunnel_ssh_config, tunnel_target_addr,
+        TunnelTaskCompletion, connect_and_forward, host_key_changed_message,
+        resolve_and_persist_host_key, run_connected_session, run_reconnect_loop, tunnel_ssh_config,
+        tunnel_target_addr,
     };
     use crate::{
         db,
@@ -798,6 +849,7 @@ mod tests {
             ui_broadcast: crate::ws::ui_broadcast::UiBroadcast::new(),
             agent_id: 1,
             expected_host_key,
+            refused_host_key: Arc::default(),
         };
 
         tokio::runtime::Runtime::new()
@@ -877,9 +929,8 @@ mod tests {
     #[tokio::test]
     async fn resolve_returns_existing_key_when_present() {
         let pool = sqlx::PgPool::connect_lazy("postgres://localhost/nonexistent_test_db").unwrap();
-        let result =
-            resolve_and_persist_host_key(&pool, 1, Some("ssh-ed25519 AAAA".to_string()), None)
-                .await;
+        let tunnel = test_tunnel_pinned_to(Some("ssh-ed25519 AAAA"));
+        let result = resolve_and_persist_host_key(&pool, &tunnel, None).await;
         assert_eq!(result, Some("ssh-ed25519 AAAA".to_string()));
     }
 
@@ -887,7 +938,8 @@ mod tests {
     async fn resolve_returns_scanned_key_when_no_existing() {
         let pool = sqlx::PgPool::connect_lazy("postgres://localhost/nonexistent_test_db").unwrap();
         let scanned = "ssh-ed25519 AABB";
-        let result = resolve_and_persist_host_key(&pool, 1, None, Some(scanned)).await;
+        let result =
+            resolve_and_persist_host_key(&pool, &test_tunnel_pinned_to(None), Some(scanned)).await;
         assert_eq!(result, Some(scanned.to_string()));
     }
 
@@ -896,27 +948,24 @@ mod tests {
         let pool = sqlx::PgPool::connect_lazy("postgres://localhost/nonexistent_test_db").unwrap();
         let scanned = "ssh-ed25519 AACC";
         let result =
-            resolve_and_persist_host_key(&pool, 1, Some(String::new()), Some(scanned)).await;
+            resolve_and_persist_host_key(&pool, &test_tunnel_pinned_to(Some("")), Some(scanned))
+                .await;
         assert_eq!(result, Some(scanned.to_string()));
     }
 
     #[tokio::test]
     async fn resolve_returns_none_when_no_keys() {
         let pool = sqlx::PgPool::connect_lazy("postgres://localhost/nonexistent_test_db").unwrap();
-        let result = resolve_and_persist_host_key(&pool, 1, None, None).await;
+        let result = resolve_and_persist_host_key(&pool, &test_tunnel_pinned_to(None), None).await;
         assert_eq!(result, None);
     }
 
     #[tokio::test]
     async fn resolve_ignores_scanned_key_when_existing_present() {
         let pool = sqlx::PgPool::connect_lazy("postgres://localhost/nonexistent_test_db").unwrap();
-        let result = resolve_and_persist_host_key(
-            &pool,
-            1,
-            Some("ssh-ed25519 EXISTING".to_string()),
-            Some("ssh-ed25519 SCANNED"),
-        )
-        .await;
+        let tunnel = test_tunnel_pinned_to(Some("ssh-ed25519 EXISTING"));
+        let result =
+            resolve_and_persist_host_key(&pool, &tunnel, Some("ssh-ed25519 SCANNED")).await;
         assert_eq!(result, Some("ssh-ed25519 EXISTING".to_string()));
     }
 
@@ -957,6 +1006,13 @@ mod tests {
         }
     }
 
+    fn test_tunnel_pinned_to(ssh_host_key: Option<&str>) -> crate::db::SshTunnel {
+        crate::db::SshTunnel {
+            ssh_host_key: ssh_host_key.map(str::to_owned),
+            ..test_tunnel_row(22)
+        }
+    }
+
     fn test_connection_params(ssh_port: u16) -> TunnelConnectionParams {
         let client_key = generate_test_key();
 
@@ -970,6 +1026,7 @@ mod tests {
                 ui_broadcast: UiBroadcast::new(),
                 agent_id: 1,
                 expected_host_key: None,
+                refused_host_key: Arc::default(),
             },
         }
     }
@@ -1008,6 +1065,7 @@ mod tests {
             ui_broadcast: crate::ws::ui_broadcast::UiBroadcast::new(),
             agent_id: 1,
             expected_host_key: Some(public.to_openssh().unwrap()),
+            refused_host_key: Arc::default(),
         };
         let offered =
             russh::keys::PublicKeyOrCertificate::Certificate(generate_test_host_certificate());
@@ -1017,6 +1075,77 @@ mod tests {
             .block_on(handler.check_server_key(&offered))
             .unwrap();
         assert!(!accepted);
+        assert_eq!(
+            handler.refused_host_key.get().map(String::as_str),
+            Some("a host certificate, which is not supported")
+        );
+    }
+
+    #[test]
+    fn a_changed_key_is_named_even_when_the_pinned_one_is_unknown() {
+        let message = host_key_changed_message(&test_tunnel_pinned_to(None), "SHA256:now");
+        assert!(message.contains("127.0.0.1:22 changed"), "{message}");
+        assert!(
+            message.contains("presents SHA256:now, but another key is pinned"),
+            "{message}"
+        );
+    }
+
+    /// Regression (#796): a host that presents another key than the pinned one
+    /// used to leave the tunnel retrying as Reconnecting for good, with the
+    /// reason only in the server log.
+    #[tokio::test]
+    async fn a_changed_host_key_stops_the_tunnel_with_an_error_naming_both_keys() {
+        let server = spawn_test_ssh_server().await;
+        let presented = crate::ssh::host_keys::scan("127.0.0.1", server.port)
+            .await
+            .unwrap()
+            .fingerprint;
+        let pinned = crate::ssh::host_keys::tests::key_line();
+        let (_, pinned_fingerprint) = crate::ssh::host_keys::normalize(&pinned).unwrap();
+        let mgr = dummy_manager();
+        mgr.tunnels.write().await.insert(
+            1,
+            TunnelState {
+                agent_id: 1,
+                status: shared::protocol::TunnelStatus::Disconnected,
+                cancel: CancellationToken::new(),
+                completion: Arc::new(Notify::new()),
+            },
+        );
+        let mut params = test_connection_params(server.port);
+        params.tunnel.ssh_host_key = Some(pinned.clone());
+        params.handler.expected_host_key = Some(pinned);
+
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            connect_and_forward(
+                &mgr,
+                1,
+                "test-host",
+                &CancellationToken::new(),
+                params,
+                Duration::from_millis(10),
+            ),
+        )
+        .await
+        .expect("connect_and_forward should not hang")
+        .err();
+
+        assert!(
+            matches!(outcome, Some(ConnectionOutcome::Stop)),
+            "{outcome:?}"
+        );
+        let status = mgr.tunnel_status(1).await;
+        assert!(
+            matches!(
+                &status,
+                Some(shared::protocol::TunnelStatus::Error { message })
+                    if message.contains(&presented) && message.contains(&pinned_fingerprint)
+            ),
+            "{status:?}"
+        );
+        server.shutdown().await;
     }
 
     /// A connection the server opens through the tunnel is accepted and
@@ -1230,6 +1359,39 @@ mod tests {
         assert!(mgr.tunnel_status(tunnel.id).await.is_none());
 
         server.shutdown().await;
+    }
+
+    /// Pointing a tunnel elsewhere stops it first, which must not wait for the
+    /// key scan of a host that never answers.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn stopping_a_tunnel_does_not_wait_for_its_key_scan(pool: sqlx::PgPool) {
+        let _key_dir = TestSshKeyDir::setup().await;
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let agent_id = insert_test_agent(&pool, "tunnel-silent-host").await;
+        let tunnel = db::insert_tunnel(
+            &pool,
+            &db::NewSshTunnel {
+                agent_id,
+                ssh_host: "127.0.0.1".to_string(),
+                ssh_user: "test".to_string(),
+                ssh_port: Some(i32::from(silent.local_addr().unwrap().port())),
+                tunnel_port: 0,
+                enabled: Some(true),
+                ssh_host_key: None,
+            },
+        )
+        .await
+        .expect("insert test tunnel");
+
+        let mgr = TunnelManager::new(pool, UiBroadcast::new(), "127.0.0.1:0".parse().unwrap());
+        mgr.start_tunnel(tunnel.id).await;
+        // The scan has connected, and now waits for an answer.
+        let _connection = silent.accept().await.unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), mgr.stop_tunnel(tunnel.id))
+            .await
+            .expect("stopping should cancel the scan");
     }
 
     /// Regression: `run_reconnect_loop`'s `ConnectionOutcome::Retry` match arm

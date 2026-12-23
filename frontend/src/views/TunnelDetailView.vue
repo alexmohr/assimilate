@@ -6,20 +6,26 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { RefreshCw } from '@lucide/vue'
 import {
+  acceptTunnelHostKey,
   deleteTunnel,
   disableTunnel,
   enableTunnel,
   getTunnel,
   reconnectTunnel,
+  scanTunnelHostKey,
   updateTunnel,
 } from '../api/tunnels'
 import { listAgents } from '../api/agents'
 import { useAsyncAction, type IsCurrent } from '../composables/useAsyncAction'
+import { confirmHostKey } from '../composables/useHostKeyConfirm'
+import { useToast } from '../composables/useToast'
 import { useWebSocket } from '../composables/useWebSocket'
 import { badgeClass, tunnelStatusLabel, tunnelStatusTone } from '../utils/badge'
 import { extractError } from '../utils/error'
 import { formatDate } from '../utils/format'
+import { hostKeyStanding } from '../utils/hostKeyRefusal'
 import { logger } from '../utils/logger'
 import { tunnelErrorMessage } from '../utils/tunnel'
 import BaseSpinner from '../components/BaseSpinner.vue'
@@ -130,6 +136,40 @@ async function reconnect(): Promise<void> {
     actionError.value = extractError(e)
   } finally {
     reconnecting.value = false
+  }
+}
+
+const { success: toastSuccess } = useToast()
+
+const scanning = ref(false)
+const scanError = ref<string | null>(null)
+
+/**
+ * Shows the key the tunnel's host presents, and pins it once the admin has
+ * confirmed its fingerprint. The server then reconnects the tunnel, whose new
+ * status arrives like any other.
+ */
+async function scanKey(): Promise<void> {
+  if (!tunnel.value) return
+  const { id } = tunnel.value
+  scanning.value = true
+  scanError.value = null
+  try {
+    const found = await scanTunnelHostKey(id)
+    if (hostKeyStanding(found) === 'pinned') {
+      toastSuccess('The host presents the key already pinned for this tunnel')
+      return
+    }
+    const accepted = await confirmHostKey(found, {
+      pin: (scan) => acceptTunnelHostKey(id, scan),
+      unpinnedNote:
+        ' on this tunnel yet, and pins the first key the host presents when it connects.',
+    })
+    if (accepted) toastSuccess('SSH host key accepted')
+  } catch (e: unknown) {
+    scanError.value = extractError(e)
+  } finally {
+    scanning.value = false
   }
 }
 
@@ -281,7 +321,7 @@ onMounted(load)
               The server could not open this tunnel. Check that the server's public key is in
               <code>~/.ssh/authorized_keys</code> for <code>{{ tunnel.ssh_user }}</code> on
               <code>{{ tunnel.ssh_host }}</code> and that its sshd allows TCP forwarding, then
-              reconnect.
+              reconnect. If the SSH host key changed, review the new one with Scan key below.
             </p>
           </template>
           <p
@@ -329,6 +369,38 @@ onMounted(load)
             The server opens an SSH session to the target and binds the tunnel port on the agent's
             loopback; the agent reaches the server through it.
           </p>
+        </section>
+
+        <section
+          class="panel"
+          data-testid="tunnel-host-key"
+        >
+          <div class="panel-header">
+            <h2 class="panel-title">SSH host key</h2>
+            <button
+              type="button"
+              class="btn btn-sm btn-ghost"
+              :disabled="scanning"
+              @click="scanKey"
+            >
+              <RefreshCw
+                :size="14"
+                :class="{ spinning: scanning }"
+              />
+              {{ scanning ? 'Scanning...' : 'Scan key' }}
+            </button>
+          </div>
+          <p class="field-hint">
+            The tunnel pins the key its SSH host presents on the first connection and refuses any
+            other. After reinstalling the host, scan its key, compare the fingerprint and accept it
+            here. Changing the SSH host or port forgets the pinned key.
+          </p>
+          <div
+            v-if="scanError"
+            class="form-error"
+          >
+            {{ scanError }}
+          </div>
         </section>
 
         <section class="panel">

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ssh_tunnels SET ssh_host_key = $4 WHERE id = $1 AND ssh_host = $2 AND ssh_port = $3 AND COALESCE(ssh_host_key, '') = ''",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int4",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "39dfa13edc15bc9a928f9d8b614dfd1f0d4a4b23dbaea0fc0a53f07303397ffa"
+}

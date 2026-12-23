@@ -1452,6 +1452,14 @@ fn tunnel_routes() -> Router<AppState> {
             "/api/tunnels/{id}/disable",
             post(api::tunnels::disable_tunnel),
         )
+        .route(
+            "/api/tunnels/{id}/ssh-host-key/scan",
+            post(api::tunnels::scan_tunnel_host_key),
+        )
+        .route(
+            "/api/tunnels/{id}/ssh-host-key",
+            post(api::tunnels::accept_tunnel_host_key),
+        )
 }
 
 fn notification_routes() -> Router<AppState> {

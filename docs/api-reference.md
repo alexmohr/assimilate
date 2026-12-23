@@ -335,6 +335,8 @@ See [Storage Quotas](quotas.md) for details.
 | `GET` / `PUT` / `DELETE` | `/api/tunnels/{id}` | Get, update, or delete a tunnel |
 | `POST` | `/api/tunnels/{id}/enable` / `/disable` | Enable or disable a tunnel |
 | `POST` | `/api/tunnels/{id}/reconnect` | Force a tunnel to reconnect |
+| `POST` | `/api/tunnels/{id}/ssh-host-key/scan` | Return the key the tunnel's SSH host presents (`host_key`), its `fingerprint`, and the `pinned_fingerprint` of the key pinned for the tunnel, if any. Pins nothing |
+| `POST` | `/api/tunnels/{id}/ssh-host-key` | Pin `host_key` for the tunnel and reconnect it if it is enabled. Body: the `ssh_host`, `ssh_port` and `host_key` a scan returned. Answers `409 Conflict` if the tunnel connects to another address by now |
 
 See [SSH Tunnels](ssh-tunnels.md) for configuration details.
 

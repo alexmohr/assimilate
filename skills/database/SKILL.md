@@ -31,7 +31,7 @@ Use when:
      -e POSTGRES_PASSWORD=borg_dev \
      -e POSTGRES_DB=borg \
      -p 5432:5432 \
-     postgres:latest
+     postgres:19
    ```
 
 2. Run the DB integration tests:

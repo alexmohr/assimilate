@@ -31,7 +31,7 @@ services:
       borg-repo:
         condition: service_started
   postgres:
-    image: postgres:latest
+    image: postgres:19@sha256:f8f9045d6c44914ba11f543c384de341695e210d2af440c6b82a409de20a80c6
     environment:
       POSTGRES_DB: borg
       POSTGRES_USER: borg

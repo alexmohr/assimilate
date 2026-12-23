@@ -34,7 +34,7 @@ Deploy this on the machine hosting the Assimilate server:
 ```yaml
 services:
   postgres:
-    image: postgres:latest
+    image: postgres:19
     environment:
       POSTGRES_DB: borg
       POSTGRES_USER: borg
@@ -116,6 +116,9 @@ docker compose up -d
 
 !!! warning "Upgrading from a compose file without `POSTGRES_PASSWORD`"
     Earlier compose files fell back to the password `borg_secret` when `POSTGRES_PASSWORD` was unset. The compose file now refuses to start without it. If your database was created with that fallback, set `POSTGRES_PASSWORD=borg_secret` in your `.env` to start it as before, then change the password with `ALTER USER borg PASSWORD '...'` inside the `postgres` container and update `.env` to match.
+
+!!! warning "Upgrading from a compose file with `postgres:latest`"
+    Earlier compose files used `postgres:latest`; they now name PostgreSQL 19. A new major version of PostgreSQL does not open the database of an older one: the `postgres` container stops with an error that lists the old data directory, and the data stays untouched. Before you update the compose file, run `docker compose exec postgres postgres --version`. If it reports 18, put `services: { postgres: { image: "postgres:18" } }` in a `docker-compose.override.yml` beside the compose file to keep that version until you have moved the database to 19 with a dump and restore.
 
 !!! warning "Upgrading with a short `ASSIMILATE_SECRET_KEY`"
     The server refuses to start with a secret shorter than 32 bytes. If yours is shorter, do not simply replace it: move it to `ASSIMILATE_PREVIOUS_SECRET_KEY` as described in [Upgrading with a short secret key](configuration.md#upgrading-with-a-short-secret-key).

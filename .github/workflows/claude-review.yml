@@ -89,24 +89,22 @@ jobs:
     steps:
       - name: Checkout scripts from default branch
         if: github.event_name == 'workflow_run' && github.event.workflow_run.name == 'PR Event'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |
+            .github/actions/download-pr-event
             .github/scripts
           persist-credentials: false
       - name: Download PR event
         if: github.event_name == 'workflow_run' && github.event.workflow_run.name == 'PR Event'
         continue-on-error: true
-        uses: actions/download-artifact@v8
+        uses: ./.github/actions/download-pr-event
         with:
-          name: pr-event
           run-id: ${{ github.event.workflow_run.id }}
-          path: pr-event
-          github-token: ${{ github.token }}
       - name: Check whether the heavy review job is worth starting
         id: check
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             // "needs review" landing and /claude-review are already
@@ -149,12 +147,7 @@ jobs:
               const { resolvePrEvent, PR_EVENT_ACTIONS } = require(
                 `${process.env.GITHUB_WORKSPACE}/.github/scripts/lib/pr-event.js`,
               );
-              const event = await resolvePrEvent({
-                github,
-                context,
-                core,
-                eventPath: `${process.env.GITHUB_WORKSPACE}/pr-event/event.json`,
-              });
+              const event = await resolvePrEvent({ github, context, core });
               if (!event) {
                 core.setOutput("should_run", "false");
                 return;
@@ -218,7 +211,7 @@ jobs:
       # already trusts for `.github/scripts`. "Restore scripts from default
       # branch" repeats this list by hand; keep the two in step.
       - name: Checkout scripts from default branch
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |
@@ -228,7 +221,7 @@ jobs:
 
       - name: Resolve PR and command
         id: resolve
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           GATE_PR_NUMBER: ${{ needs.gate.outputs.pr_number }}
         with:
@@ -256,7 +249,7 @@ jobs:
 
       - name: Report unsupported model
         if: steps.resolve.outputs.error
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             await github.rest.issues.createComment({
@@ -269,7 +262,7 @@ jobs:
       - name: Resolve PR head
         id: head
         if: steps.resolve.outputs.pr_number != '' && steps.resolve.outputs.matched == 'true'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const { data: pr } = await github.rest.pulls.get({
@@ -282,7 +275,7 @@ jobs:
       - name: Run deterministic pre-flight checks
         id: precheck
         if: steps.head.outputs.sha
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const check = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/pre-review-checks.js`);
@@ -398,7 +391,7 @@ jobs:
       - name: Check out the PR head for the reviewer
         if: steps.precheck.outputs.run_claude == 'true'
         continue-on-error: true
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ steps.head.outputs.sha }}
           path: pr-src
@@ -587,7 +580,7 @@ jobs:
         id: claude
         if: steps.precheck.outputs.run_claude == 'true'
         continue-on-error: true
-        uses: anthropics/claude-code-action@v1
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
         env:
           # Fixed inputs of review-verdict.js. The reviewer cannot change
           # either: a command starting `REVIEW_PR_NUMBER=...` does not match
@@ -799,7 +792,7 @@ jobs:
       - name: Restore scripts from default branch
         id: restore
         if: always() && steps.precheck.outputs.run_claude == 'true'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |
@@ -826,7 +819,7 @@ jobs:
       - name: Report a failed script restore
         if: always() && steps.restore.outcome == 'failure'
         continue-on-error: true
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const prNumber = Number("${{ steps.resolve.outputs.pr_number }}");
@@ -869,7 +862,7 @@ jobs:
       - name: Publish the reviewer's verdict
         if: steps.precheck.outputs.run_claude == 'true'
         continue-on-error: true
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           PR_NUMBER: ${{ steps.resolve.outputs.pr_number }}
           HEAD_SHA: ${{ steps.head.outputs.sha }}
@@ -918,7 +911,7 @@ jobs:
       # leaving the PR silently stuck.
       - name: Sync claude-review-failed signal
         if: steps.precheck.outputs.run_claude == 'true'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const { upsertMarkedComment } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/lib/pr-comment.js`);
@@ -1015,7 +1008,7 @@ jobs:
       # from any other reviewer.
       - name: Clear a stale bot-authored changes-requested review
         if: steps.precheck.outputs.run_claude == 'true' && steps.claude.outcome == 'success'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const owner = context.repo.owner;
@@ -1117,7 +1110,7 @@ jobs:
       actions: read
     steps:
       - name: Checkout scripts from default branch
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |
@@ -1125,7 +1118,7 @@ jobs:
           persist-credentials: false
 
       - name: Re-sync labels after review
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           # Through the environment, not interpolated into the script body -
           # same reasoning as pr-status-labels.yml's own sync step.

@@ -193,3 +193,43 @@ test("the merge gate re-evaluates when No AI Check finishes", () => {
   const noAi = fs.readFileSync(path.join(WORKFLOWS, "no-ai-check.yml"), "utf-8");
   assert.match(noAi, /^name: No AI Check$/m);
 });
+
+test("the event is read from the workspace by default", async () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "pr-event-workspace-"));
+  fs.mkdirSync(path.join(workspace, "pr-event"));
+  fs.writeFileSync(
+    path.join(workspace, "pr-event", "event.json"),
+    '{"number":12,"action":"synchronize"}',
+  );
+  const previous = process.env.GITHUB_WORKSPACE;
+  process.env.GITHUB_WORKSPACE = workspace;
+  try {
+    const event = await resolvePrEvent({
+      github: github(prResponse()),
+      context: context(),
+      core: core(),
+    });
+    assert.equal(event.number, 12);
+  } finally {
+    if (previous === undefined) delete process.env.GITHUB_WORKSPACE;
+    else process.env.GITHUB_WORKSPACE = previous;
+  }
+});
+
+test("every workflow that downloads the event checks the download action out", () => {
+  // A sparse checkout without it fails the step, which continue-on-error
+  // hides: the workflow would then ignore every PR event.
+  const action = ".github/actions/download-pr-event";
+  const users = fs
+    .readdirSync(WORKFLOWS)
+    .map((name) => ({ name, yml: fs.readFileSync(path.join(WORKFLOWS, name), "utf-8") }))
+    .filter(({ yml }) => yml.includes(`uses: ./${action}`));
+  assert.deepEqual(
+    users.map(({ name }) => name).sort(),
+    ["claude-review.yml", "duplicate-code-check.yml", "pr-status-labels.yml"],
+  );
+  for (const { name, yml } of users) {
+    const checkout = yml.slice(0, yml.indexOf(`uses: ./${action}`));
+    assert.match(checkout, /sparse-checkout: \|\n\s+\.github\/actions\/download-pr-event\n/, name);
+  }
+});

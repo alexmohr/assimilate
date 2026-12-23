@@ -27,40 +27,33 @@ jobs:
       pr_number: ${{ steps.pr.outputs.number }}
     steps:
       - name: Checkout scripts from default branch
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
           sparse-checkout: |
+            .github/actions/download-pr-event
             .github/scripts
             .github/jscpd
             .jscpd.json
 
       - name: Download PR event
         continue-on-error: true
-        uses: actions/download-artifact@v8
+        uses: ./.github/actions/download-pr-event
         with:
-          name: pr-event
           run-id: ${{ github.event.workflow_run.id }}
-          path: pr-event
-          github-token: ${{ github.token }}
 
       # Only a push (or a PR opening/reopening/leaving draft) changes the code
       # to scan; label changes are skipped.
       - name: Resolve PR
         id: pr
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const { resolvePrEvent, PR_EVENT_ACTIONS } = require(
               `${process.env.GITHUB_WORKSPACE}/.github/scripts/lib/pr-event.js`,
             );
-            const event = await resolvePrEvent({
-              github,
-              context,
-              core,
-              eventPath: `${process.env.GITHUB_WORKSPACE}/pr-event/event.json`,
-            });
+            const event = await resolvePrEvent({ github, context, core });
             const scans = [
               PR_EVENT_ACTIONS.OPENED,
               PR_EVENT_ACTIONS.REOPENED,
@@ -78,7 +71,7 @@ jobs:
       - name: Checkout PR head
         if: steps.pr.outputs.number != ''
         # Stays on v6: v7 refuses fork PR code in privileged workflows without allow-unsafe-pr-checkout.
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: ${{ steps.pr.outputs.head_repo }}
           ref: ${{ steps.pr.outputs.head_sha }}
@@ -87,7 +80,7 @@ jobs:
 
       - name: Setup Node.js
         if: steps.pr.outputs.number != ''
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "26"
 
@@ -118,7 +111,7 @@ jobs:
 
       - name: Analyze duplication and update PR
         if: steps.pr.outputs.number != ''
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           PR_NUMBER: ${{ steps.pr.outputs.number }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
@@ -149,7 +142,7 @@ jobs:
       contents: write
     steps:
       - name: Dispatch precheck-complete
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           PR_NUMBER: ${{ needs.duplication.outputs.pr_number }}
         with:

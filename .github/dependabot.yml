@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+
+# Keeps the pinned action commits and image digests current; see "Pinned
+# actions and images" in docs/contributing/development.md, which also lists
+# the pins that are bumped by hand.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/*
+    schedule:
+      interval: weekly
+    # Its pull request checkout must stay on v6 (see the comment there), and
+    # Dependabot cannot hold back one use of an action.
+    exclude-paths:
+      - .github/workflows/duplicate-code-check.yml
+    groups:
+      actions:
+        patterns: ["*"]
+        # In a pull request of its own: its release notes can contain the
+        # attribution lines no-ai-check.yml rejects, which would hold up
+        # every other bump in the group.
+        exclude-patterns: ["anthropics/*"]
+  - package-ecosystem: docker
+    directories:
+      - /
+      - /.devcontainer
+      - /.devcontainer/borg-repo
+      - /.devcontainer/demo
+    schedule:
+      interval: weekly
+    groups:
+      base-images:
+        patterns: ["*"]
+    # These versions are also named outside the Dockerfiles (CI, docs) and
+    # move together by hand; only the digest behind the tag is bumped here.
+    ignore:
+      - dependency-name: rust
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
+  - package-ecosystem: docker-compose
+    directories:
+      - /
+      - /.devcontainer
+      - /.devcontainer/demo
+      - /.devcontainer/demo-codespace
+    schedule:
+      interval: weekly
+    groups:
+      compose-images:
+        patterns: ["*"]
+    ignore:
+      # A new major version does not open an existing database volume.
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
+      # Built from this repository.
+      - dependency-name: "*assimilate*"

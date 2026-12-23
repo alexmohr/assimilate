@@ -48,7 +48,7 @@ jobs:
           - arch: aarch64
             runner: ubuntu-26.04-arm
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Compute agent version
@@ -60,7 +60,7 @@ jobs:
       # Release artifacts are built with the pinned stable compiler, never
       # nightly.
       - name: Install Rust stable
-        uses: actions-rust-lang/setup-rust-toolchain@v2
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2
         with:
           toolchain: ${{ env.RUST_STABLE_TOOLCHAIN }}
       # Every build pins the release public key, so an agent installed from
@@ -101,7 +101,7 @@ jobs:
             -x target/release/agent.minisig target/release/agent
           rsign verify -P "$ASSIMILATE_RELEASE_PUBLIC_KEY" -x target/release/agent.minisig target/release/agent
       - name: Upload agent binary
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: agent-${{ matrix.arch }}
           path: |
@@ -122,7 +122,7 @@ jobs:
     env:
       TARGET: x86_64-pc-windows-msvc
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Set up the package build
@@ -200,7 +200,7 @@ jobs:
         run: >
           cargo "+${RUST_STABLE_TOOLCHAIN}" test --release --locked -p agent --test windows_borg_cancel -- --ignored --test-threads=1
       - name: Upload the agent package
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: agent-windows-x86_64
           path: dist/*.zip
@@ -226,7 +226,7 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Set up the package build
@@ -343,7 +343,7 @@ jobs:
           fi
           exit "$failed"
       - name: Upload the agent package
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: agent-macos-${{ matrix.arch }}
           path: dist/*.tar.gz

@@ -27,11 +27,11 @@ runs:
         VERSION: ${{ inputs.version || steps.crate-version.outputs.version }}
       run: echo "VERSION=$VERSION" >> "$GITHUB_ENV"
     - name: Setup Python
-      uses: actions/setup-python@v7
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
       with:
         python-version: "3.15"
     - name: Install Rust stable
-      uses: actions-rust-lang/setup-rust-toolchain@v2
+      uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2
       with:
         toolchain: ${{ env.RUST_STABLE_TOOLCHAIN }}
         target: ${{ inputs.target }}

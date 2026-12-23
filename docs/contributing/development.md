@@ -71,7 +71,8 @@ and the matching variables at the top of `.github/workflows/build-agent.yml`
 and `.github/workflows/build-desktop.yml` (the reusable release agent and
 desktop installer builds, which do not inherit the caller's env), the
 `rust-builder` base image in `Dockerfile.server` and `Dockerfile.agent`, the
-`chef` base image in `.devcontainer/demo/Dockerfile.demo`, this page (the
+`chef` base image in `.devcontainer/demo/Dockerfile.demo`, the base image in
+`.devcontainer/Dockerfile.dev`, this page (the
 prerequisites, setup and release build commands), the prerequisites and build
 command in `docs/getting-started.md`, and the validation checklist in
 `skills/rust/SKILL.md`.
@@ -121,7 +122,7 @@ docker run -d --name borg-postgres \
   -e POSTGRES_PASSWORD=borg_dev \
   -e POSTGRES_DB=borg \
   -p 5432:5432 \
-  postgres:latest
+  postgres:19
 ```
 
 Then run the tests:
@@ -227,6 +228,35 @@ different compilers therefore reports lines as lost that every test still
 reaches, so bumping the stable pin leaves this one alone. Move it in a pull
 request of its own, and expect that one pull request's Coverage Diff Check to
 report the lines the new compiler attributes differently.
+
+## Pinned actions and images
+
+A tag can be moved to different code at any time, and the workflows hold write
+tokens and secrets. Every action from another repository is therefore pinned to
+a full commit SHA, with the version as a comment, and container images are
+pinned to a digest:
+
+```yaml
+uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+image: postgres:19@sha256:f8f9045d6c44914ba11f543c384de341695e210d2af440c6b82a409de20a80c6
+```
+
+`.github/scripts/__tests__/pinned-actions.test.js` fails CI on a `uses:` that
+names a tag or branch. For an image, use the digest of the multi-platform index,
+which `docker buildx imagetools inspect <image>:<tag>` prints first, not the
+digest of one platform.
+
+Dependabot (`.github/dependabot.yml`) opens weekly pull requests that move the
+pins. It leaves these to be changed by hand:
+
+- The Rust, Node.js and Python versions of the base images, because other files
+  name them too. When you change such a tag, change its digest as well.
+- The PostgreSQL major version, because a new one does not open an existing
+  database volume.
+- The `postgres` service in `.github/workflows/ci.yml`, and the default of
+  `RUST_TOOLCHAIN` in `.devcontainer/demo/Dockerfile.demo`.
+- Every action in `.github/workflows/duplicate-code-check.yml`: its checkout of
+  the pull request has to stay on v6. Copy the other pins from another workflow.
 
 ## CI runs and runner capacity
 

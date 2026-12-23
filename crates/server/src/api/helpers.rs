@@ -222,15 +222,25 @@ pub fn parse_host_key(value: &str, field_name: &str) -> Result<HostKey, ApiError
 ///
 /// Returns [`ApiError::BadRequest`] if the request is invalid.
 pub fn validate_compression(value: Option<&str>) -> Result<String, ApiError> {
-    let s = value
+    parse_compression(value, "compression").map(|c| c.to_string())
+}
+
+/// Parses the compression a request or an upload names in `field_name`,
+/// `lz4` when it names none.
+///
+/// # Errors
+///
+/// Returns [`ApiError::BadRequest`] naming `field_name` if it is not a
+/// compression borg knows.
+pub fn parse_compression(value: Option<&str>, field_name: &str) -> Result<Compression, ApiError> {
+    value
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("lz4");
-    s.parse::<Compression>()
-        .map(|c| c.to_string())
+        .unwrap_or("lz4")
+        .parse::<Compression>()
         .map_err(|e| {
             ApiError::BadRequest(format!(
-                "invalid compression: {e}. Valid values: none, lz4, zstd, zstd,<level>, zlib, \
+                "invalid {field_name}: {e}. Valid values: none, lz4, zstd, zstd,<level>, zlib, \
                  zlib,<level>"
             ))
         })
@@ -316,9 +326,12 @@ mod tests {
 
     use super::{
         borg_base_env_for_provider, borg_env_for_repo, validate_compression, validate_pagination,
-        validate_single_line,
+        validate_path_exists, validate_single_line,
     };
-    use crate::error::ApiError;
+    use crate::{
+        error::ApiError,
+        ssh::append_only_tests::{Fixture, HostOptions},
+    };
 
     #[test]
     fn a_single_line_passes_and_a_second_line_is_refused_by_name() {
@@ -460,5 +473,22 @@ mod tests {
     #[test]
     fn validate_compression_rejects_invalid_level() {
         assert!(validate_compression(Some("zstd,abc")).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_repository_path_the_host_does_not_list_is_refused_by_name() {
+        let host = Fixture::start(HostOptions::default()).await;
+        host.fault(|f| f.deny_listing = Some("/srv/private".to_owned()));
+        let check = |path| host.scoped(validate_path_exists("127.0.0.1", "borg", host.port, path));
+
+        let refused = check("/srv/private").await.unwrap_err().to_string();
+
+        assert!(
+            refused.starts_with(
+                "bad request: repo_path '/srv/private' does not exist or is not accessible: "
+            ),
+            "{refused}"
+        );
+        assert!(check("/srv/borg").await.is_ok());
     }
 }

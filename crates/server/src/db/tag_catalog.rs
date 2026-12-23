@@ -40,7 +40,7 @@ pub async fn list_tags(pool: &PgPool, scope: &str) -> Result<Vec<TagRow>, ApiErr
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn insert_tag(
-    pool: &PgPool,
+    pool: impl sqlx::PgExecutor<'_>,
     name: &str,
     color: &str,
     scope: &str,
@@ -84,7 +84,23 @@ pub async fn set_repo_tags(
     repo_id: i64,
     tag_ids: &[i64],
 ) -> Result<Vec<TagRow>, ApiError> {
-    let mut tx = pool.begin().await.map_err(ApiError::Database)?;
+    let mut conn = pool.acquire().await.map_err(ApiError::Database)?;
+    set_repo_tags_in(&mut conn, repo_id, tag_ids).await
+}
+
+/// [`set_repo_tags`] on `conn`: inside the transaction `conn` is in, if any.
+///
+/// # Errors
+///
+/// As [`set_repo_tags`].
+pub async fn set_repo_tags_in(
+    conn: &mut sqlx::PgConnection,
+    repo_id: i64,
+    tag_ids: &[i64],
+) -> Result<Vec<TagRow>, ApiError> {
+    let mut tx = sqlx::Connection::begin(&mut *conn)
+        .await
+        .map_err(ApiError::Database)?;
     sqlx::query!("DELETE FROM repo_tags WHERE repo_id = $1", repo_id)
         .execute(&mut *tx)
         .await

@@ -610,7 +610,7 @@ impl Fixture {
 
     /// How many writes to `authorized_keys` were counted since
     /// `drop_keys_write` was set.
-    fn keys_writes(&self) -> usize {
+    pub(crate) fn keys_writes(&self) -> usize {
         let state = self.state.lock().expect("state");
         state
             .faults

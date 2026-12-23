@@ -72,6 +72,12 @@ export type RepoExportResponse = {
    */
   quota_critical_action: string;
   /**
+   * Whether the quota is enforced. Absent in older exports and for a
+   * repository without a quota: importing one then keeps whether an
+   * existing quota is enabled, and enables a new one.
+   */
+  quota_enabled: boolean | null;
+  /**
    * Tags associated with the repository.
    */
   tags: Array<string>;

@@ -154,7 +154,7 @@ pub async fn list_all_per_agent_backup_sources_for_schedule(
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn insert_backup_source_for_schedule(
-    pool: &PgPool,
+    pool: impl sqlx::PgExecutor<'_>,
     schedule_id: i64,
     path: &str,
     sort_order: i32,
@@ -175,7 +175,7 @@ pub async fn insert_backup_source_for_schedule(
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn insert_backup_source_for_schedule_agent(
-    pool: &PgPool,
+    pool: impl sqlx::PgExecutor<'_>,
     schedule_id: i64,
     agent_id: i64,
     path: &str,
@@ -274,7 +274,7 @@ pub async fn list_all_per_agent_excludes_for_schedule(
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn upsert_per_agent_excludes_raw(
-    pool: &PgPool,
+    pool: impl sqlx::PgExecutor<'_>,
     schedule_id: i64,
     agent_id: i64,
     raw_text: &str,
@@ -362,7 +362,7 @@ pub async fn list_all_per_agent_includes_for_schedule(
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn upsert_per_agent_includes_raw(
-    pool: &PgPool,
+    pool: impl sqlx::PgExecutor<'_>,
     schedule_id: i64,
     agent_id: i64,
     raw_text: &str,
@@ -486,7 +486,7 @@ pub async fn get_per_agent_commands(
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn upsert_per_agent_commands(
-    pool: &PgPool,
+    pool: impl sqlx::PgExecutor<'_>,
     schedule_id: i64,
     agent_id: i64,
     pre_backup_commands: &[HookCommand],
@@ -570,7 +570,7 @@ pub async fn list_all_per_agent_file_change_patterns_for_schedule(
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn upsert_per_agent_file_change_patterns_raw(
-    pool: &PgPool,
+    pool: impl sqlx::PgExecutor<'_>,
     schedule_id: i64,
     agent_id: i64,
     raw_text: &str,

@@ -102,7 +102,7 @@ impl RepoQuota {
 ///
 /// Returns an error if the database query fails.
 pub async fn upsert_quota(
-    pool: &PgPool,
+    pool: impl sqlx::PgExecutor<'_>,
     repo_id: i64,
     warn_bytes: Option<i64>,
     critical_bytes: Option<i64>,
@@ -143,7 +143,10 @@ pub async fn upsert_quota(
 /// # Errors
 ///
 /// Returns an error if the database query fails.
-pub async fn get_quota(pool: &PgPool, repo_id: i64) -> Result<Option<RepoQuota>, sqlx::Error> {
+pub async fn get_quota(
+    pool: impl sqlx::PgExecutor<'_>,
+    repo_id: i64,
+) -> Result<Option<RepoQuota>, sqlx::Error> {
     let quota = sqlx::query_as!(
         RepoQuota,
         "SELECT repo_id, warn_bytes, critical_bytes, warn_action AS \"warn_action: QuotaAction\", \

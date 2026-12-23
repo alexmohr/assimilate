@@ -336,7 +336,23 @@ pub async fn replace_schedule_repos(
     schedule_id: i64,
     targets: &[(i64, bool)],
 ) -> Result<(), ApiError> {
-    let mut tx = pool.begin().await.map_err(ApiError::Database)?;
+    let mut conn = pool.acquire().await.map_err(ApiError::Database)?;
+    replace_schedule_repos_in(&mut conn, schedule_id, targets).await
+}
+
+/// [`replace_schedule_repos`] on `conn`: inside the transaction `conn` is in, if any.
+///
+/// # Errors
+///
+/// As [`replace_schedule_repos`].
+pub async fn replace_schedule_repos_in(
+    conn: &mut sqlx::PgConnection,
+    schedule_id: i64,
+    targets: &[(i64, bool)],
+) -> Result<(), ApiError> {
+    let mut tx = sqlx::Connection::begin(&mut *conn)
+        .await
+        .map_err(ApiError::Database)?;
 
     sqlx::query!(
         "DELETE FROM schedule_repos WHERE schedule_id = $1",
@@ -605,11 +621,28 @@ pub async fn insert_schedule(
     params: &ScheduleParams<'_>,
     owner_id: Option<i64>,
 ) -> Result<ScheduleRow, ApiError> {
+    let mut conn = pool.acquire().await.map_err(ApiError::Database)?;
+    insert_schedule_in(&mut conn, repo_id, params, owner_id).await
+}
+
+/// [`insert_schedule`] on `conn`: inside the transaction `conn` is in, if any.
+///
+/// # Errors
+///
+/// As [`insert_schedule`].
+pub async fn insert_schedule_in(
+    conn: &mut sqlx::PgConnection,
+    repo_id: i64,
+    params: &ScheduleParams<'_>,
+    owner_id: Option<i64>,
+) -> Result<ScheduleRow, ApiError> {
     // One transaction: `list_due_schedules` and `config_assembler` dispatch
     // strictly off `schedule_repos`, so a schedules row that lost its target
     // row to a failed or cancelled second statement would silently never run
     // and never reach an agent's config, with no error surfaced to anyone.
-    let mut tx = pool.begin().await.map_err(ApiError::Database)?;
+    let mut tx = sqlx::Connection::begin(&mut *conn)
+        .await
+        .map_err(ApiError::Database)?;
 
     let schedule = write_schedule_row!(
         "INSERT INTO schedules (repo_id, name, schedule_type, cron_expression, enabled, \
@@ -1452,6 +1485,20 @@ pub async fn insert_schedule_targets(
     schedule_id: i64,
     targets: &[(i64, i32)],
 ) -> Result<(), ApiError> {
+    let mut conn = pool.acquire().await.map_err(ApiError::Database)?;
+    insert_schedule_targets_in(&mut conn, schedule_id, targets).await
+}
+
+/// [`insert_schedule_targets`] on `conn`: inside the transaction `conn` is in, if any.
+///
+/// # Errors
+///
+/// As [`insert_schedule_targets`].
+pub async fn insert_schedule_targets_in(
+    conn: &mut sqlx::PgConnection,
+    schedule_id: i64,
+    targets: &[(i64, i32)],
+) -> Result<(), ApiError> {
     for (agent_id, execution_order) in targets {
         sqlx::query!(
             "INSERT INTO schedule_targets (schedule_id, agent_id, execution_order) VALUES ($1, \
@@ -1460,7 +1507,7 @@ pub async fn insert_schedule_targets(
             *agent_id,
             *execution_order,
         )
-        .execute(pool)
+        .execute(&mut *conn)
         .await
         .map_err(ApiError::Database)?;
     }

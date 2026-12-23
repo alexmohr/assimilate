@@ -286,6 +286,33 @@ async fn agent_update(pool: PgPool) {
     assert_eq!(updated.default_file_change_patterns_raw, "*/tmp/* ignore");
 }
 
+/// Two agents may not share a hostname and domain, so taking another agent's
+/// fails, as the database error an API caller sees as a conflict, and leaves
+/// the agent as it was.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_agent_cannot_be_renamed_to_another_agents_hostname(pool: PgPool) {
+    db::insert_agent(&pool, "taken", None, "hash", None, None)
+        .await
+        .unwrap();
+    let agent = db::insert_agent(&pool, "renamed", None, "hash", None, None)
+        .await
+        .unwrap();
+
+    let refused = db::update_agent(&pool, agent.id, "taken", unchanged_agent_defaults())
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(
+            &refused,
+            server::error::ApiError::Database(sqlx::Error::Database(e)) if e.is_unique_violation()
+        ),
+        "{refused:?}"
+    );
+    let kept = db::get_agent_by_id(&pool, agent.id).await.unwrap();
+    assert_eq!(kept.hostname, "renamed");
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn agent_regenerate_token(pool: PgPool) {
     let agent = db::insert_agent(&pool, "regen-host", None, "old_hash", None, None)
@@ -14885,6 +14912,11 @@ async fn enum_columns_read_their_stored_names_and_reject_unknown_values(pool: Pg
 #[sqlx::test(migrations = "./migrations")]
 async fn repo_with_an_unknown_stored_compression_fails_to_load(pool: PgPool) {
     let repo = create_test_repo(&pool).await;
+    // The database refuses such a value itself; this is a row from before it did.
+    sqlx::query("ALTER TABLE repos DROP CONSTRAINT repos_compression_known")
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query("UPDATE repos SET compression = 'bogus' WHERE id = $1")
         .bind(repo.id)
         .execute(&pool)
@@ -14900,6 +14932,11 @@ async fn repo_with_an_unknown_stored_compression_fails_to_load(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn repo_with_an_unknown_stored_encryption_fails_to_load(pool: PgPool) {
     let repo = create_test_repo(&pool).await;
+    // The database refuses such a value itself; this is a row from before it did.
+    sqlx::query("ALTER TABLE repos DROP CONSTRAINT repos_encryption_known")
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query("UPDATE repos SET encryption = 'bogus' WHERE id = $1")
         .bind(repo.id)
         .execute(&pool)

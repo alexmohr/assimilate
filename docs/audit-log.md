@@ -135,7 +135,7 @@ Every deploy, upgrade and redeploy records both entries, a skipped one included,
 | Action | Resource | Details |
 |--------|----------|---------|
 | `set_global_excludes` | none | the global exclude pattern text `before` and `after` the change |
-| `import_config` | none | how many hosts, schedules and repositories a [configuration import](configuration.md#config-export-import) created and updated: `hosts_created`, `hosts_updated`, `schedules_created`, `repos_created` and `repos_updated`. An import that fails part way is recorded with what it changed before it failed |
+| `import_config` | none | how many hosts, schedules and repositories a [configuration import](configuration.md#config-export-import) created and updated: `hosts_created`, `hosts_updated`, `schedules_created`, `repos_created` and `repos_updated`. An import is written in one transaction, so one that fails changed nothing and is recorded with every count at `0` |
 
 ### Tags
 

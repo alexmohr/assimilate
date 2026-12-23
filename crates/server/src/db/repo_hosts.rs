@@ -216,7 +216,7 @@ pub async fn get_repo_host(pool: &PgPool, repo_host_id: i64) -> Result<RepoHostR
 ///
 /// Returns [`ApiError::Database`] if the query fails.
 pub async fn find_repo_host_by_name(
-    pool: &PgPool,
+    pool: impl sqlx::PgExecutor<'_>,
     ssh_host: &str,
 ) -> Result<Option<RepoHostRow>, ApiError> {
     sqlx::query_as!(

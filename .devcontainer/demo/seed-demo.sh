@@ -2284,6 +2284,18 @@ echo "$EXPORT_JSON" | jq -e '.repos | length > 0' > /dev/null || {
 # importing them into the same server would duplicate every demo schedule.
 IMPORT_RESULT=$(api POST /api/config/import "$(echo "$EXPORT_JSON" | jq '.schedules = []')")
 echo "$IMPORT_RESULT" | jq -e '.repos_updated > 0' > /dev/null && echo "  config import updated existing repos (expected)." || true
+# The export carries whether each quota is enabled, and importing it back
+# leaves every quota as it was (docs/configuration.md#quotas).
+QUOTAS_BEFORE=$(echo "$EXPORT_JSON" | jq -c '[.repos[] | {name, quota_enabled}]')
+QUOTAS_AFTER=$(api GET /api/config/export | jq -c '[.repos[] | {name, quota_enabled}]')
+echo "$QUOTAS_BEFORE" | jq -e 'any(.[]; .quota_enabled == true)' > /dev/null || {
+    echo "ERROR: config export should say which repository quotas are enabled" >&2
+    exit 1
+}
+if [ "$QUOTAS_BEFORE" != "$QUOTAS_AFTER" ]; then
+    echo "ERROR: config import changed whether quotas are enabled: $QUOTAS_BEFORE -> $QUOTAS_AFTER" >&2
+    exit 1
+fi
 
 echo "==> Importing offsite-imported from a config export, awaiting its passphrase..."
 # A repository a config import creates arrives without a passphrase (they are

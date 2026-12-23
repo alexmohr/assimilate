@@ -2808,6 +2808,11 @@ pub struct RepoExportResponse {
     /// Action when critical threshold is exceeded.
     #[serde(default)]
     pub quota_critical_action: String,
+    /// Whether the quota is enforced. Absent in older exports and for a
+    /// repository without a quota: importing one then keeps whether an
+    /// existing quota is enabled, and enables a new one.
+    #[serde(default)]
+    pub quota_enabled: Option<bool>,
     /// Tags associated with the repository.
     #[serde(default)]
     pub tags: Vec<String>,
@@ -2971,7 +2976,7 @@ pub struct ScheduleExportResponse {
     pub repo_targets: Vec<ScheduleRepoExportResponse>,
 }
 
-#[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
+#[derive(Debug, Clone, Default, Serialize, TS, utoipa::ToSchema)]
 #[ts(export)]
 /// Response containing import result.
 pub struct ImportResultResponse {

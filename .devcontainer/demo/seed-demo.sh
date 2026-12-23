@@ -1159,10 +1159,20 @@ SQL
 # making the "host offline, due soon" dashboard finding disappear non-deterministically.
 # 100 minutes leaves a comfortable margin against that startup delay while staying safely
 # under the 2-hour ceiling.
+#
+# Every enabled cron schedule writing into server-daily starts on the hour or half hour, so
+# a run due close to one of those, depending on when the demo was seeded, would overlap it
+# too, on top of the one overlap seeded below. 15 minutes more (115, still under the
+# ceiling) moves such a run clear of them: it always starts 8 to 23 minutes past a
+# half hour, and the pair below needs 7 minutes.
 PGPASSWORD=borg_demo psql -h postgres -U borg -d borg <<SQL
 UPDATE schedules
 SET last_run_at = NOW() - interval '45 minutes',
-    next_run_at = NOW() + interval '100 minutes'
+    next_run_at = NOW() + CASE
+        WHEN EXTRACT(minute FROM NOW() + interval '100 minutes')::int % 30 BETWEEN 8 AND 22
+            THEN interval '100 minutes'
+        ELSE interval '115 minutes'
+    END
 WHERE name = 'Offline agent due soon';
 
 SQL
@@ -1171,8 +1181,8 @@ SQL
 # *different* agent, starting two minutes into that schedule's run, so the
 # Schedules page always has an overlap notice to show (see docs/scheduling.md).
 # Neither schedule has finished runs, so both are assumed to take five minutes:
-# 'Offline agent due soon' runs from +100 to +105 minutes, and this one starts
-# at +102. It has to be the same repository, not merely the same storage host,
+# 'Offline agent due soon' runs for five minutes, and this one starts two minutes
+# in. It has to be the same repository, not merely the same storage host,
 # and a different agent: two schedules on one agent are queued one after the
 # other and never contend for the repository lock.
 WEB01_COLLIDING_SCHEDULE_ID=$(api POST "/api/schedules" "{
@@ -1191,7 +1201,8 @@ WEB01_COLLIDING_SCHEDULE_ID=$(api POST "/api/schedules" "{
 PGPASSWORD=borg_demo psql -h postgres -U borg -d borg <<SQL
 UPDATE schedules
 SET last_run_at = NULL,
-    next_run_at = NOW() + interval '102 minutes'
+    next_run_at = (SELECT next_run_at FROM schedules WHERE name = 'Offline agent due soon')
+        + interval '2 minutes'
 WHERE name = 'Colliding daily window';
 
 SQL

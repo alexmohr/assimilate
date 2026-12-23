@@ -120,6 +120,8 @@ A stopped repository shows **Maintenance stopped** on its card and header, lists
 
 Deleting an archive in an append-only repository queues the deletion. The archive stays in the list, stepped back and marked **Removed at next maintenance**, until the next run deletes it. Open it and choose **Keep archive** in its menu (where **Delete archive...** was) to take it off the queue again. The repository's size, and a [storage quota](quotas.md), still count the archive until then.
 
+If a run fails because borg cannot read an archive's metadata, its result names the archive. [Force delete](archives.md#force-deleting-a-damaged-archive) it: the pending deletion is then marked **Forced**, and the next run removes it.
+
 Append-only cannot be turned off while deletions are queued, since nothing would carry them out. Run maintenance or select **Keep** on each first.
 
 ## Turning it off

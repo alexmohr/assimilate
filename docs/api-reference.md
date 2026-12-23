@@ -244,7 +244,7 @@ An agent's host, a repository host and the dependencies on it share one [machine
 | `GET` | `/api/repos/{repo_id}/archives` | List archives in a repository |
 | `GET` | `/api/repos/{repo_id}/archives/diff` | Diff two archives |
 | `GET` | `/api/repos/{repo_id}/archives/{archive_name}` | Get details for a specific archive |
-| `DELETE` | `/api/repos/{repo_id}/archives/{archive_name}` | Delete an archive |
+| `DELETE` | `/api/repos/{repo_id}/archives/{archive_name}` | Delete an archive. `?force=true` deletes one whose metadata borg cannot read (admin only) |
 | `GET` | `/api/repos/{repo_id}/archives/{archive_name}/contents` | Browse the archive file tree |
 | `GET` | `/api/repos/{repo_id}/archives/{archive_name}/index-status` | Check the file-index build status |
 | `GET` | `/api/repos/{repo_id}/archives/{archive_name}/extract` | Stream a single file from the archive |

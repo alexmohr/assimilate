@@ -367,6 +367,18 @@ export async function deleteArchive(
   return response.data
 }
 
+/** Deletes an archive even if borg cannot read its item metadata (admins only). */
+export async function forceDeleteArchive(
+  repoId: number,
+  archiveName: string,
+): Promise<DeleteArchiveResponse> {
+  const response = await apiClient.delete<DeleteArchiveResponse>(
+    `/repos/${repoId}/archives/${encodeURIComponent(archiveName)}`,
+    { params: { force: true } },
+  )
+  return response.data
+}
+
 /**
  * One file of an archive as it was backed up, for showing it in the browser
  * (an image in a comparison). The server's `extract` streams the file itself,

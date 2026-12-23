@@ -226,6 +226,17 @@ The download uses the correct `Content-Type` for common file types (text, images
 
 Only users with the **extract** permission on the repository can download files. Users with view-only access can browse archive contents but cannot download. Every download, export and whole-file comparison is recorded in the [audit log](audit-log.md#archives), with who asked and from which IP address.
 
+### Force deleting a damaged archive
+
+If an archive's own metadata is damaged, borg cannot delete it. Deleting it fails, and so does every prune that would remove it, so the repository keeps growing. The error then says that borg cannot read the item metadata of the archive, and names it. A prune's error is in the backup report, a failed delete's in the `archive_delete_failed` system event.
+
+1. Run `check --archives-only --verbose` in the repository's [Borg console](repositories.md#borg-console) to confirm which archive is damaged.
+2. Choose **Delete archive...** in that archive's menu, tick **Force delete** and confirm.
+
+This runs `borg delete --force`, which skips what it cannot read instead of failing. Once the archive is gone, prunes work again. Data only that archive used may stay in the repository as orphaned chunks. Neither the compact that follows nor a later one frees them, only `borg check --repair`, which you run on the repository host. They take up space but do no other harm.
+
+Only administrators can force a delete, and the [audit log](audit-log.md) records it as `forced`. In an append-only repository a forced deletion waits for maintenance like any other. If an ordinary deletion of the archive is already queued, choose **Keep archive** first, then delete it again with **Force delete** ticked.
+
 ## Archive Naming
 
 The agent names each archive it creates after its own hostname, the schedule that made it, and the time the backup started:
@@ -398,7 +409,7 @@ Borg uses content-addressed, deduplicated chunk storage. Every chunk is identifi
 
 To actively verify repository integrity, run a **Check** schedule (see [Scheduling](scheduling.md)). A check reads all chunks and verifies their hashes without extracting files.
 
-If the repository is corrupted beyond what borg can repair, the affected archives may become unreadable. Assimilate surfaces borg error output in the backup report. For recovery options, refer to the [BorgBackup documentation](https://borgbackup.readthedocs.io/en/stable/usage/check.html).
+If the repository is corrupted beyond what borg can repair, the affected archives may become unreadable. Assimilate surfaces borg error output in the backup report. An archive that makes deleting or pruning fail can be [force deleted](#force-deleting-a-damaged-archive). For recovery options, refer to the [BorgBackup documentation](https://borgbackup.readthedocs.io/en/stable/usage/check.html).
 
 <!--
 SPDX-License-Identifier: Apache-2.0

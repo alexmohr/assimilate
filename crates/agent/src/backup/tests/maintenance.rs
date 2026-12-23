@@ -61,6 +61,64 @@ async fn a_fatal_prune_fails_the_run() {
 }
 
 #[tokio::test]
+async fn a_prune_that_crashes_on_item_metadata_names_that_archive_and_the_way_out() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let log_path = log.path().to_string_lossy().into_owned();
+
+    let message = borg_failure(
+        engine(&[
+            ("MOCK_BORG_LOG", &log_path),
+            ("MOCK_BORG_CORRUPT_ARCHIVE", "test-host-bad"),
+        ])
+        .run_borg_prune(&test_target())
+        .await,
+    );
+
+    assert!(
+        message.starts_with("borg cannot read the item metadata of the archive 'test-host-bad'"),
+        "{message}"
+    );
+    assert!(message.contains("'Force delete'"), "{message}");
+    assert!(
+        message.contains("borg prune exited with code 2"),
+        "{message}"
+    );
+    let calls = std::fs::read_to_string(log.path()).unwrap();
+    let prunes: Vec<&str> = calls.lines().filter(|c| c.contains("prune")).collect();
+    let [failed, dry_run] = prunes.as_slice() else {
+        panic!("one prune and one dry run: {calls}");
+    };
+    assert!(!failed.contains("--dry-run"), "{failed}");
+    assert!(dry_run.contains("--dry-run"), "{dry_run}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_prune_crash_is_still_explained_when_the_archive_cannot_be_found_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let borg = dir.path().join("borg");
+    std::os::unix::fs::symlink(mock_borg_path(), &borg).unwrap();
+    let engine = BackupEngine::with_config(
+        borg.clone(),
+        vec![
+            ("MOCK_BORG_CORRUPT_ARCHIVE".to_owned(), "bad".to_owned()),
+            ("MOCK_BORG_GONE_AFTER_CRASH".to_owned(), "1".to_owned()),
+        ],
+    );
+
+    let message = borg_failure(engine.run_borg_prune(&test_target()).await);
+
+    assert!(!borg.is_symlink(), "the dry run had no borg to run");
+    assert!(
+        message.starts_with(
+            "borg cannot read the item metadata of one of the archives it was deleting"
+        ),
+        "{message}"
+    );
+    assert!(message.contains("UnpackException"), "{message}");
+}
+
+#[tokio::test]
 async fn a_prune_warning_does_not_fail_the_run() {
     ending("prune", "1")
         .run_borg_prune(&test_target())

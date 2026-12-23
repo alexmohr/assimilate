@@ -34,7 +34,7 @@ Each action records a fixed set of details. Every entry made for a signed-in use
 
 | Action | Resource | Details |
 |--------|----------|---------|
-| `delete_archive` | `repo` | `archive`: the deleted archive |
+| `delete_archive` | `repo` | `archive`: the deleted archive. `forced` is `true` if it was a [forced delete](archives.md#force-deleting-a-damaged-archive) |
 | `download_files` | `repo` | `archive`, the downloaded `paths` inside it and their `path_count` |
 | `export_archive` | `repo` | the exported `archive`, and the directory `path` inside it the export was limited to, if any |
 | `read_live_file` | `agent` | The `hostname` a file was read from as it is now, for a [file history](archives.md#file-history), and its `path`. Never the file's contents |

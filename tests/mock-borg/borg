@@ -37,6 +37,27 @@ if [[ -n "${MOCK_BORG_EXIT_SUBCOMMAND:-}" && "$SUBCOMMAND" == "$MOCK_BORG_EXIT_S
   exit "${MOCK_BORG_EXIT_CODE:-2}"
 fi
 
+# Holds one archive whose item metadata does not unpack: deleting it, or
+# pruning past it, crashes the way borg does. A prune names the archives it
+# removed before the crash, but not the one it crashed on; a dry run lists
+# every archive that is due.
+if [[ -n "${MOCK_BORG_CORRUPT_ARCHIVE:-}" && ( "$SUBCOMMAND" == "prune" || "$SUBCOMMAND" == "delete" ) ]]; then
+  when="Fri, 2026-01-02 00:00:00"
+  if [[ " $* " == *" --dry-run "* ]]; then
+    printf '%s\n' "Would prune:  healthy  $when [aa]" "Would prune:  $MOCK_BORG_CORRUPT_ARCHIVE  $when [bb]" >&2
+    exit 0
+  fi
+  if [[ "$SUBCOMMAND" == "prune" ]]; then
+    printf '%s\n' "Pruning archive (1/2):  healthy  $when [aa]" >&2
+  fi
+  printf '%s\n' '  File "borg/archive.py", line 1109, in delete' "borg.helpers.msgpack.UnpackException: unhashable type: 'dict'" >&2
+  # Run through a symlink, borg can be gone by the time it is run again.
+  if [[ -n "${MOCK_BORG_GONE_AFTER_CRASH:-}" && -L "$0" ]]; then
+    rm -- "$0"
+  fi
+  exit 2
+fi
+
 case "$SUBCOMMAND" in
   create)
     # Reads a database dump pipe the way `--read-special` makes real borg do.

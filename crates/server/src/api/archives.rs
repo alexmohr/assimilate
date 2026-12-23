@@ -15,7 +15,7 @@ use lz4_flex::frame::FrameEncoder;
 use serde::{Deserialize, Serialize};
 use shared::{
     audit::AuditEvent,
-    borg::GracefulChild,
+    borg::{GracefulChild, item_metadata},
     responses::{
         ArchiveEntryResponse, ArchiveIndexStatusResponse, ArchiveInfoResponse,
         DeleteArchiveResponse as SharedDeleteArchiveResponse,
@@ -34,7 +34,7 @@ use tokio_util::io::{ReaderStream, SyncIoBridge};
 
 use super::{
     audit_trail::{self, Actor, AuditTarget, ClientIp},
-    auth::AuthUser,
+    auth::{AuthUser, require_admin},
     permissions::{administers_every_repo, check_repo_permission},
 };
 use crate::{
@@ -709,6 +709,14 @@ pub struct ExtractQuery {
     pub path: String,
 }
 
+/// Query parameters for deleting an archive.
+#[derive(Debug, Deserialize)]
+pub struct DeleteArchiveQuery {
+    /// Delete the archive even if borg cannot read its item metadata.
+    #[serde(default)]
+    pub force: bool,
+}
+
 /// Result of an archive deletion request.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DeleteArchiveResponse {
@@ -908,6 +916,8 @@ pub async fn archive_info(
     params(
         ("repo_id" = i64, Path, description = "Repository ID"),
         ("archive_name" = String, Path, description = "Archive name"),
+        ("force" = Option<bool>, Query, description = "Delete the archive even if borg cannot read \
+            its item metadata (admin only)"),
     ),
     responses(
         (status = 202, description = "Archive deletion started",
@@ -920,6 +930,10 @@ pub async fn archive_info(
 )]
 /// Delete a single archive from a repository.
 ///
+/// With `force=true` (admin only) borg skips item metadata it cannot read,
+/// which is the only way to remove an archive whose metadata is corrupt. What
+/// that archive alone used may stay in the repository as orphaned chunks.
+///
 /// # Errors
 ///
 /// Returns an error if the underlying operation fails.
@@ -928,10 +942,23 @@ pub async fn delete_archive(
     auth: AuthUser,
     ip: ClientIp,
     AxumPath((repo_id, archive_name)): AxumPath<(i64, String)>,
+    Query(DeleteArchiveQuery { force }): Query<DeleteArchiveQuery>,
 ) -> Result<(StatusCode, Json<SharedDeleteArchiveResponse>), ApiError> {
     check_repo_permission(&state.pool, &auth, repo_id, |p| p.can_delete).await?;
+    if force {
+        require_admin(&state.pool, &auth).await?;
+    }
+    let requested = RequestedDeletion {
+        archive_name,
+        forced: force,
+    };
     if db::append_only::is_repo_append_only(&state.pool, repo_id).await? {
-        return queue_archive_deletion(&state, Actor::new(&auth, ip), repo_id, archive_name).await;
+        return queue_archive_deletion(&state, Actor::new(&auth, ip), repo_id, requested).await;
+    }
+    // Forced, borg asks for no confirmation even to delete a whole repository,
+    // so it is only ever given the name of an archive known to be there.
+    if force {
+        ensure_archive_known(&state.pool, repo_id, &requested.archive_name).await?;
     }
     // Resolve credentials up front so authorisation/borg-config errors surface
     // synchronously; the slow `borg delete` itself runs in the background so the
@@ -972,15 +999,8 @@ pub async fn delete_archive(
     // The tracker is cloned up front because `state` itself is moved into the
     // deletion future.
     let background_task_tracker = state.background_task_tracker.clone();
-    let deletion = run_archive_deletion(
-        state,
-        repo_id,
-        archive_name.clone(),
-        borg_repo,
-        env,
-        auth,
-        ip,
-    );
+    let archive_name = requested.archive_name.clone();
+    let deletion = run_archive_deletion(state, repo_id, requested, borg_repo, env, auth, ip);
     background_task_tracker.spawn_tracked(deletion);
 
     Ok((
@@ -993,22 +1013,64 @@ pub async fn delete_archive(
     ))
 }
 
+/// An archive a user asked to have deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RequestedDeletion {
+    archive_name: String,
+    /// Whether borg skips item metadata it cannot read.
+    forced: bool,
+}
+
+/// The arguments of the `borg delete` of one archive, which waits `lock_wait`
+/// seconds for the repository. The archive follows `--` and the repository, so
+/// its name is never read as an option.
+pub(crate) fn delete_archive_args(
+    borg_repo: &str,
+    archive_name: &str,
+    forced: bool,
+    lock_wait: &str,
+) -> Vec<String> {
+    let mut args = vec![
+        "delete".to_owned(),
+        "--lock-wait".to_owned(),
+        lock_wait.to_owned(),
+    ];
+    if forced {
+        // Once, not twice: `--force --force` drops the archive from the
+        // manifest without freeing anything it held.
+        args.push("--force".to_owned());
+    }
+    args.push("--".to_owned());
+    args.push(format!("{borg_repo}::{archive_name}"));
+    args
+}
+
+/// Fails unless Assimilate has a record of the archive in this repository.
+async fn ensure_archive_known(
+    pool: &sqlx::PgPool,
+    repo_id: i64,
+    archive_name: &str,
+) -> Result<(), ApiError> {
+    if db::list_archive_names_for_repo(pool, repo_id)
+        .await?
+        .contains(archive_name)
+    {
+        return Ok(());
+    }
+    Err(ApiError::NotFound(format!(
+        "archive {archive_name} not found"
+    )))
+}
+
 /// On an append-only repository the agents' key cannot delete, so a deletion
 /// waits for the next maintenance run, which has the key that can.
 async fn queue_archive_deletion(
     state: &AppState,
     actor: Actor<'_>,
     repo_id: i64,
-    archive_name: String,
+    requested: RequestedDeletion,
 ) -> Result<(StatusCode, Json<SharedDeleteArchiveResponse>), ApiError> {
-    if !db::list_archive_names_for_repo(&state.pool, repo_id)
-        .await?
-        .contains(&archive_name)
-    {
-        return Err(ApiError::NotFound(format!(
-            "archive {archive_name} not found"
-        )));
-    }
+    ensure_archive_known(&state.pool, repo_id, &requested.archive_name).await?;
     let _login = super::append_only::lock_repo_login(state, repo_id).await?;
     // Append-only may have been turned off while this waited for the lock,
     // and then nothing would ever carry the deletion out.
@@ -1018,9 +1080,16 @@ async fn queue_archive_deletion(
                 .to_owned(),
         ));
     }
-    db::append_only::queue_deletion(&state.pool, repo_id, &archive_name, actor.username).await?;
+    db::append_only::queue_deletion(
+        &state.pool,
+        repo_id,
+        &requested.archive_name,
+        actor.username,
+        requested.forced,
+    )
+    .await?;
 
-    audit_archive_deletion(&state.pool, actor, &archive_name, repo_id).await;
+    audit_archive_deletion(&state.pool, actor, &requested, repo_id).await;
     state
         .ui_broadcast
         .send(shared::protocol::ServerToUi::DataChanged);
@@ -1028,7 +1097,7 @@ async fn queue_archive_deletion(
         StatusCode::ACCEPTED,
         Json(SharedDeleteArchiveResponse {
             success: true,
-            archive_name,
+            archive_name: requested.archive_name,
             queued: true,
         }),
     ))
@@ -1040,7 +1109,7 @@ async fn queue_archive_deletion(
 async fn queue_if_now_append_only(
     state: &AppState,
     repo_id: i64,
-    archive_name: &str,
+    requested: &RequestedDeletion,
     actor: Actor<'_>,
 ) -> bool {
     let Ok(_login) = super::append_only::lock_repo_login(state, repo_id).await else {
@@ -1052,20 +1121,26 @@ async fn queue_if_now_append_only(
     ) {
         return false;
     }
-    if let Err(e) =
-        db::append_only::queue_deletion(&state.pool, repo_id, archive_name, actor.username).await
+    if let Err(e) = db::append_only::queue_deletion(
+        &state.pool,
+        repo_id,
+        &requested.archive_name,
+        actor.username,
+        requested.forced,
+    )
+    .await
     {
         tracing::warn!(repo_id, error = %e, "could not queue a deletion for an append-only repository");
         return false;
     }
-    audit_archive_deletion(&state.pool, actor, archive_name, repo_id).await;
+    audit_archive_deletion(&state.pool, actor, requested, repo_id).await;
     true
 }
 
 async fn run_archive_deletion(
     state: AppState,
     repo_id: i64,
-    archive_name: String,
+    requested: RequestedDeletion,
     borg_repo: String,
     env: HashMap<String, String>,
     requester: AuthUser,
@@ -1095,9 +1170,9 @@ async fn run_archive_deletion(
     // Append-only may have been turned on while this waited for the lock: the
     // agents' key can no longer delete, so ask for it at the next maintenance
     // run instead of failing.
-    let rerouted = queue_if_now_append_only(&state, repo_id, &archive_name, actor).await;
+    let rerouted = queue_if_now_append_only(&state, repo_id, &requested, actor).await;
     let deleted =
-        !rerouted && execute_borg_delete(&state, repo_id, &borg_repo, &archive_name, &env).await;
+        !rerouted && execute_borg_delete(&state, repo_id, &borg_repo, &requested, &env).await;
 
     if !deleted {
         state.repo_op_tracker.clear(repo_id).await;
@@ -1113,7 +1188,7 @@ async fn run_archive_deletion(
         return;
     }
 
-    finalize_archive_deletion(&state, repo_id, &archive_name, actor).await;
+    finalize_archive_deletion(&state, repo_id, &requested, actor).await;
 
     // Compacting reclaims the space this deletion just freed. Still holding
     // `_repo_guard` here means nothing else can start on this repo between
@@ -1160,7 +1235,7 @@ async fn run_archive_deletion(
         .ui_broadcast
         .send(shared::protocol::ServerToUi::ArchiveDeleted {
             repo_id,
-            archive_name,
+            archive_name: requested.archive_name,
         });
     state
         .ui_broadcast
@@ -1175,20 +1250,16 @@ async fn execute_borg_delete(
     state: &AppState,
     repo_id: i64,
     borg_repo: &str,
-    archive_name: &str,
+    RequestedDeletion {
+        archive_name,
+        forced,
+    }: &RequestedDeletion,
     env: &HashMap<String, String>,
 ) -> bool {
-    let repo_archive = format!("{borg_repo}::{archive_name}");
     let result = Borg::new()
         .with_registry(state.task_registry.clone())
         .run(
-            &[
-                "delete",
-                "--lock-wait",
-                LOCK_WAIT_SECS,
-                "--",
-                repo_archive.as_str(),
-            ],
+            &delete_archive_args(borg_repo, archive_name, *forced, LOCK_WAIT_SECS),
             env,
         )
         .await;
@@ -1196,10 +1267,21 @@ async fn execute_borg_delete(
     let Some(err) = borg_run_failure(result) else {
         return true;
     };
+    let err = with_metadata_advice(archive_name, err);
     tracing::error!(repo_id, archive = %archive_name, error = %err, "archive deletion failed");
     let msg = format!("failed to delete archive '{archive_name}' (repo {repo_id}): {err}");
     record_archive_failure(state, SystemEventType::ArchiveDeleteFailed, repo_id, &msg).await;
     false
+}
+
+/// The error of a failed `borg delete` of `archive_name`, preceded by what to
+/// do about it when borg crashed on the archive's item metadata.
+pub(crate) fn with_metadata_advice(archive_name: &str, error: String) -> String {
+    if item_metadata::crashed_on(&error) {
+        format!("{}\n{error}", item_metadata::advice(Some(archive_name)))
+    } else {
+        error
+    }
 }
 
 /// Records that an archive was deleted (or queued for deletion) in the audit
@@ -1207,7 +1289,7 @@ async fn execute_borg_delete(
 async fn audit_archive_deletion(
     pool: &sqlx::PgPool,
     actor: Actor<'_>,
-    archive_name: &str,
+    deletion: &RequestedDeletion,
     repo_id: i64,
 ) {
     audit_trail::record(
@@ -1215,7 +1297,8 @@ async fn audit_archive_deletion(
         actor,
         Some(AuditTarget::Repo(repo_id)),
         AuditEvent::DeleteArchive {
-            archive: archive_name.to_owned(),
+            archive: deletion.archive_name.clone(),
+            forced: deletion.forced,
         },
     )
     .await;
@@ -1228,11 +1311,16 @@ async fn audit_archive_deletion(
 async fn finalize_archive_deletion(
     state: &AppState,
     repo_id: i64,
-    archive_name: &str,
+    deletion: &RequestedDeletion,
     actor: Actor<'_>,
 ) {
-    if let Err(e) =
-        db::delete_archive_records_by_names(&state.pool, repo_id, &[archive_name.to_owned()]).await
+    let archive_name = &deletion.archive_name;
+    if let Err(e) = db::delete_archive_records_by_names(
+        &state.pool,
+        repo_id,
+        std::slice::from_ref(archive_name),
+    )
+    .await
     {
         tracing::error!(
             repo_id,
@@ -1242,7 +1330,7 @@ async fn finalize_archive_deletion(
         );
     }
 
-    audit_archive_deletion(&state.pool, actor, archive_name, repo_id).await;
+    audit_archive_deletion(&state.pool, actor, deletion, repo_id).await;
 
     if state.repo_op_tracker.queued_count(repo_id).await == 0 {
         if let Err(e) = crate::api::repos::sync_existing_archives(
@@ -1864,6 +1952,54 @@ mod tests {
         ip: None,
     };
 
+    /// A deletion that is not forced.
+    fn ordinary(archive_name: &str) -> RequestedDeletion {
+        RequestedDeletion {
+            archive_name: archive_name.to_owned(),
+            forced: false,
+        }
+    }
+
+    #[test]
+    fn an_archive_name_is_never_read_as_an_option() {
+        assert_eq!(
+            delete_archive_args("ssh://b@h/./r", "--repair", false, "60"),
+            [
+                "delete",
+                "--lock-wait",
+                "60",
+                "--",
+                "ssh://b@h/./r::--repair"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_forced_deletion_passes_force_once_ahead_of_the_archive() {
+        assert_eq!(
+            delete_archive_args("ssh://b@h/./r", "a-1", true, "600"),
+            [
+                "delete",
+                "--lock-wait",
+                "600",
+                "--force",
+                "--",
+                "ssh://b@h/./r::a-1"
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_crash_on_item_metadata_gets_the_advice() {
+        let crash = "line 1109, in delete\nUnpackException: unhashable type: 'dict'".to_owned();
+        let advised = with_metadata_advice("a-1", crash.clone());
+        assert!(advised.contains("the archive 'a-1'"), "{advised}");
+        assert!(advised.ends_with(&crash), "{advised}");
+
+        let locked = "Failed to create/acquire the lock".to_owned();
+        assert_eq!(with_metadata_advice("a-1", locked.clone()), locked);
+    }
+
     async fn repo_on(
         pool: &sqlx::PgPool,
         key: &[u8; 32],
@@ -1938,7 +2074,7 @@ mod tests {
             crate::test_support::build_test_state(pool.clone(), b"archives-test-key-material");
 
         // Not append-only yet: the deletion is left for borg to carry out.
-        assert!(!queue_if_now_append_only(&state, repo.id, "a-1", ADMIN).await);
+        assert!(!queue_if_now_append_only(&state, repo.id, &ordinary("a-1"), ADMIN).await);
         assert_eq!(
             db::append_only::list_pending_deletions(&pool, repo.id)
                 .await
@@ -1951,7 +2087,7 @@ mod tests {
         db::append_only::upsert_login(&pool, repo.repo_host_id, "late-user")
             .await
             .unwrap();
-        assert!(queue_if_now_append_only(&state, repo.id, "a-1", ADMIN).await);
+        assert!(queue_if_now_append_only(&state, repo.id, &ordinary("a-1"), ADMIN).await);
         let queued = db::append_only::list_pending_deletions(&pool, repo.id)
             .await
             .unwrap();
@@ -1964,9 +2100,15 @@ mod tests {
         // A repository that is gone, or a name the database refuses, leaves the
         // deletion to borg instead of queueing it.
         assert!(
-            !queue_if_now_append_only(&state, repo.id.saturating_add(10_000), "a-3", ADMIN).await
+            !queue_if_now_append_only(
+                &state,
+                repo.id.saturating_add(10_000),
+                &ordinary("a-3"),
+                ADMIN
+            )
+            .await
         );
-        assert!(!queue_if_now_append_only(&state, repo.id, "bad\0name", ADMIN).await);
+        assert!(!queue_if_now_append_only(&state, repo.id, &ordinary("bad\0name"), ADMIN).await);
         let after: Vec<String> = db::append_only::list_pending_deletions(&pool, repo.id)
             .await
             .unwrap()
@@ -1979,7 +2121,7 @@ mod tests {
         run_archive_deletion(
             state.clone(),
             repo.id,
-            "a-2".to_owned(),
+            ordinary("a-2"),
             "ssh://unused".to_owned(),
             HashMap::new(),
             AuthUser {
@@ -2009,7 +2151,7 @@ mod tests {
 
         // The deletion has happened on the host; none of the bookkeeping
         // after it may stop the rest, or panic.
-        finalize_archive_deletion(&state, 1, "a-1", ADMIN).await;
+        finalize_archive_deletion(&state, 1, &ordinary("a-1"), ADMIN).await;
     }
 
     #[test]

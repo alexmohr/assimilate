@@ -26,6 +26,7 @@ use listing::{Disappeared, Listing};
 use shared::{
     append_only::MaintenanceOutcome,
     archive_names::{legacy_glob, schedule_glob},
+    borg::item_metadata,
     protocol::RepoOpKind,
     prune::Retention,
     time::Timestamp,
@@ -34,7 +35,9 @@ use sqlx::PgPool;
 
 use crate::{
     AppState,
-    api::archives::{classify_borg_error, get_repo_env_privileged},
+    api::archives::{
+        classify_borg_error, delete_archive_args, get_repo_env_privileged, with_metadata_advice,
+    },
     borg::Borg,
     db::{self, append_only::RetentionRow},
     error::ApiError,
@@ -749,17 +752,15 @@ impl Writes<'_> {
                 return Ok(Some(stopped));
             }
             if self.expected.contains(name) {
-                let args = [
-                    "delete".to_owned(),
-                    "--lock-wait".to_owned(),
-                    LOCK_WAIT_SECS.to_owned(),
-                    "--".to_owned(),
-                    format!("{}::{name}", self.repo.url),
-                ];
+                let args =
+                    delete_archive_args(&self.repo.url, name, pending.forced, LOCK_WAIT_SECS);
                 // Even a delete that failed may have removed the archive.
                 self.explained.insert(name.clone());
                 if let Err(e) = self.repo.run_ok("borg delete failed", &args).await {
-                    self.problems.push(format!("{name}: {e}"));
+                    self.problems.push(format!(
+                        "{name}: {}",
+                        with_metadata_advice(name, e.to_string())
+                    ));
                     continue;
                 }
                 self.removed.insert(name.clone());
@@ -795,12 +796,37 @@ impl Writes<'_> {
         let pruned = listing::Pruned::parse(&String::from_utf8_lossy(&output.stderr));
         self.explained.extend(self.expected.named_by(&pruned));
         if !matches!(output.status.code(), Some(0 | 1)) {
-            self.problems.push(format!(
-                "{hostname}: {}",
-                borg_failure("borg prune failed", &output)
-            ));
+            let failure = borg_failure("borg prune failed", &output);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            self.problems.push(if item_metadata::crashed_on(&stderr) {
+                let archive = self.archive_not_pruned(args, &stderr).await;
+                format!(
+                    "{hostname}: {}\n{failure}",
+                    item_metadata::advice(archive.as_deref())
+                )
+            } else {
+                format!("{hostname}: {failure}")
+            });
         }
         Ok(None)
+    }
+
+    /// The archive the `borg prune` with `args` crashed on, which its own
+    /// output `stderr` does not name. `None` when borg does not tell.
+    async fn archive_not_pruned(&self, args: &[String], stderr: &str) -> Option<String> {
+        let output = self
+            .repo
+            .run(&item_metadata::dry_run_args(args))
+            .await
+            .inspect_err(|e| {
+                tracing::warn!(
+                    repo_id = self.repo_id,
+                    error = %e,
+                    "could not find the archive the prune failed on"
+                );
+            })
+            .ok()?;
+        item_metadata::unpruned(stderr, &String::from_utf8_lossy(&output.stderr))
     }
 }
 

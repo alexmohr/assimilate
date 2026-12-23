@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use shared::{protocol::AgentToServer, restore::RestoreDestination};
+use shared::{borg::item_metadata, protocol::AgentToServer, restore::RestoreDestination};
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 
@@ -206,13 +206,17 @@ pub(super) async fn run_delete_archives_task(
         if exit_code != 0 && exit_code != 1 {
             let stderr = String::from_utf8_lossy(&output.stderr);
             error!(archive = %archive_name, exit_code, stderr = %stderr, "borg delete failed");
+            let failure =
+                format!("borg delete failed for {archive_name} (exit {exit_code}): {stderr}");
             let msg = AgentToServer::DeleteArchivesResult {
                 request_id,
                 success: false,
                 deleted_count,
-                error_message: Some(format!(
-                    "borg delete failed for {archive_name} (exit {exit_code}): {stderr}"
-                )),
+                error_message: Some(if item_metadata::crashed_on(&stderr) {
+                    format!("{}\n{failure}", item_metadata::advice(Some(archive_name)))
+                } else {
+                    failure
+                }),
             };
             send_outbound(outbound_tx, msg).await;
             return;

@@ -293,14 +293,27 @@ impl FromRequestParts<AppState> for RequireAdmin {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let auth_user = AuthUser::from_request_parts(parts, state).await?;
-        let effective =
-            crate::api::principal::effective_permissions(&state.pool, auth_user.principal())
-                .await?;
-        if !crate::api::principal::administers_repos(auth_user.principal(), &effective) {
-            return Err(ApiError::Forbidden("admin access required".to_string()));
-        }
+        require_admin(&state.pool, &auth_user).await?;
         Ok(Self(auth_user))
     }
+}
+
+/// Fails unless `auth_user` passes [`RequireAdmin`], for a handler only some
+/// of whose requests are for admins.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Forbidden`] if the user is not an admin.
+pub(super) async fn require_admin(
+    pool: &sqlx::PgPool,
+    auth_user: &AuthUser,
+) -> Result<(), ApiError> {
+    let effective =
+        crate::api::principal::effective_permissions(pool, auth_user.principal()).await?;
+    if !crate::api::principal::administers_repos(auth_user.principal(), &effective) {
+        return Err(ApiError::Forbidden("admin access required".to_string()));
+    }
+    Ok(())
 }
 
 /// Login credentials.

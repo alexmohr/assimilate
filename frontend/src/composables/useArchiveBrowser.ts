@@ -4,6 +4,7 @@
 import { ref, computed, type Ref, type ComputedRef } from 'vue'
 import {
   deleteArchive as deleteArchiveRequest,
+  forceDeleteArchive as forceDeleteArchiveRequest,
   getArchiveContents,
   getArchiveIndexStatus,
   listRepoArchives,
@@ -16,6 +17,7 @@ import type {
   ArchiveEntryResponse as ArchiveEntry,
   ContentEntryResponse as ContentEntry,
   SymlinkTarget,
+  DeleteArchiveResponse,
 } from '../types/generated'
 
 export type { ContentEntry }
@@ -89,7 +91,21 @@ interface UseArchiveBrowserReturn {
  * when an `ArchiveDeleted` event confirms it.
  */
 export async function requestArchiveDelete(repoId: number, archiveName: string): Promise<boolean> {
-  const response = await deleteArchiveRequest(repoId, archiveName)
+  return wasQueued(await deleteArchiveRequest(repoId, archiveName))
+}
+
+/**
+ * Like `requestArchiveDelete`, for an archive whose item metadata borg cannot
+ * read: borg skips what it cannot read instead of failing.
+ */
+export async function requestArchiveForceDelete(
+  repoId: number,
+  archiveName: string,
+): Promise<boolean> {
+  return wasQueued(await forceDeleteArchiveRequest(repoId, archiveName))
+}
+
+function wasQueued(response: DeleteArchiveResponse): boolean {
   if (!response.success) {
     throw new Error('Archive delete failed')
   }

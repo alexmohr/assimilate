@@ -95,6 +95,8 @@ pub struct PendingDeletionRow {
     pub requested_at: Timestamp,
     /// Who queued it.
     pub requested_by: Option<String>,
+    /// Whether the archive is deleted even if borg cannot read its metadata.
+    pub forced: bool,
 }
 
 /// Whether the repository's login (host and SSH user) is append-only.
@@ -722,7 +724,9 @@ pub async fn clear_archive_borg_ids(pool: &PgPool, repo_id: i64) -> Result<(), A
 }
 
 /// Queues an archive deletion for the next maintenance run. Queuing twice is
-/// the same as once.
+/// the same as once, except that a forced deletion replaces an ordinary one
+/// still waiting, which would fail again; an ordinary one never undoes a
+/// forced one.
 ///
 /// # Errors
 ///
@@ -732,13 +736,18 @@ pub async fn queue_deletion(
     repo_id: i64,
     archive_name: &str,
     requested_by: &str,
+    forced: bool,
 ) -> Result<(), ApiError> {
     sqlx::query!(
-        "INSERT INTO repo_pending_deletions (repo_id, archive_name, requested_by)
-         VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+        "INSERT INTO repo_pending_deletions (repo_id, archive_name, requested_by, forced)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (repo_id, archive_name) DO UPDATE
+             SET forced = TRUE, requested_by = EXCLUDED.requested_by
+             WHERE EXCLUDED.forced AND NOT repo_pending_deletions.forced",
         repo_id,
         archive_name,
         requested_by,
+        forced,
     )
     .execute(pool)
     .await
@@ -778,7 +787,7 @@ pub async fn list_pending_deletions(
 ) -> Result<Vec<PendingDeletionRow>, ApiError> {
     sqlx::query_as!(
         PendingDeletionRow,
-        "SELECT archive_name, requested_at, requested_by FROM repo_pending_deletions
+        "SELECT archive_name, requested_at, requested_by, forced FROM repo_pending_deletions
          WHERE repo_id = $1 ORDER BY requested_at, archive_name",
         repo_id,
     )

@@ -700,7 +700,7 @@ pub async fn restart_agent(
         .registry
         .send_to(agent.id, ServerToAgent::RestartAgent)
         .await
-        .map_err(|e| ApiError::Internal(format!("agent not connected: {e}")))?;
+        .map_err(ApiError::admin_action_failed("agent not connected"))?;
 
     Ok(StatusCode::ACCEPTED)
 }
@@ -1371,5 +1371,35 @@ mod tests {
 
         assert!(response.success);
         assert_disconnected(&state, agent.id, connection).await;
+    }
+
+    /// The agent's connection ends between the capability check and the
+    /// command: the admin is told so instead of a bare internal error.
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_restart_the_agent_never_receives_says_why(pool: PgPool) {
+        let state = build_test_state(pool.clone(), b"restart-agent");
+        let agent = db::insert_agent(&pool, "web-01", None, "hash", None, None)
+            .await
+            .unwrap();
+        let (sender, receiver) = tokio::sync::mpsc::channel(1);
+        drop(receiver);
+        state
+            .registry
+            .register(agent.id, sender, true, None, None)
+            .await;
+
+        let result = restart_agent(
+            State(state),
+            RequireAdmin(insert_auth_user(&pool, "restarter").await),
+            Path("web-01".to_owned()),
+            Query(DomainQuery { domain: None }),
+        )
+        .await;
+
+        assert!(
+            matches!(result, Err(ApiError::AdminActionFailed(ref msg)) if msg.starts_with("agent not connected")),
+            "{result:?}"
+        );
     }
 }

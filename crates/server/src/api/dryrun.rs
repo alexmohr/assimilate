@@ -14,7 +14,9 @@ use uuid::Uuid;
 
 use super::{auth::AuthUser, permissions::check_repo_permission};
 use crate::{
-    AppState, db,
+    AppState,
+    borg_failure::BorgFailure,
+    db,
     error::{ApiError, ApiJson},
 };
 
@@ -55,6 +57,7 @@ pub struct DryRunResponse {
         (status = 401, description = "Unauthorized"),
         (status = 404, description = "Not found"),
         (status = 500, description = "Agent operation failed"),
+        (status = 502, description = "borg could not work with the repository"),
         (status = 503, description = "Agent offline or timed out"),
     )
 )]
@@ -65,6 +68,7 @@ pub struct DryRunResponse {
 /// Returns an error if:
 /// - [`ApiError::NotFound`]: the requested resource does not exist
 /// - [`ApiError::ServiceUnavailable`]: a required dependency (e.g. the target agent) is unavailable
+/// - [`ApiError::BadGateway`]: borg failed for a known cause
 /// - [`ApiError::Internal`]: an internal error occurs
 pub async fn dry_run(
     State(state): State<AppState>,
@@ -116,9 +120,11 @@ pub async fn dry_run(
     }
 
     match tokio::time::timeout(Duration::from_secs(30), rx).await {
-        Ok(Ok((_files, _total_size, Some(error)))) => {
-            Err(ApiError::Internal(format!("dry-run failed: {error}")))
-        }
+        Ok(Ok((_files, _total_size, Some(error)))) => Err(BorgFailure::from_stderr(&error)
+            .map_or_else(
+                || ApiError::Internal(format!("dry-run failed: {error}")),
+                |cause| cause.into_error(&error),
+            )),
         Ok(Ok((files, total_size, None))) => Ok(Json(DryRunResponse {
             files: files
                 .into_iter()

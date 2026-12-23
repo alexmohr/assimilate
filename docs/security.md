@@ -209,7 +209,7 @@ Machines follow the same rule. A user who is not an admin reads a machine's **Po
 
 ## Session Idle Timeout
 
-An idle timeout can be configured as **Idle session** under **Timeouts** in **System → Settings**. Sessions that have no API activity for longer than the configured duration are automatically revoked on the next request.
+An idle timeout can be configured as **Idle session** under **Time out after** in **System → Settings**. Sessions that have no API activity for longer than the configured duration are automatically revoked on the next request.
 
 - **Default:** 480 minutes (8 hours).
 - When idle timeout is exceeded, the session is deleted from the database and the user receives a `401 Unauthorized` response with the message "session expired due to inactivity".
@@ -285,6 +285,8 @@ The same scheme protects the other secrets Assimilate stores: TOTP secrets, the 
 
 !!! warning "Security"
     If you lose `ASSIMILATE_SECRET_KEY`, or replace it without rotating it, all stored passphrases, TOTP secrets, SMTP passwords and webhook header values become unrecoverable. Back up this value. To replace it, follow [Rotating the secret key](configuration.md#rotating-the-secret-key), which re-encrypts every stored secret under the new one.
+
+The secret must be at least 32 bytes long. The server refuses to start with an empty or shorter one, because a guessable secret would let anyone who gets hold of the database decrypt all of this. A server that already runs with a shorter secret can [rotate it](configuration.md#upgrading-with-a-short-secret-key).
 
 Generate a strong key before first run:
 
@@ -405,7 +407,7 @@ When you start Assimilate for the first time:
 
 1. **Default credentials** — the server creates an `admin` account with password `admin`.
 2. **Forced password change** — the UI requires you to set a new password before you can use the application.
-3. **Set `ASSIMILATE_SECRET_KEY`** — generate a strong random value and keep it stable. Without it, passphrase encryption cannot function.
+3. **Set `ASSIMILATE_SECRET_KEY`** — generate a strong random value and keep it stable. The server does not start without one of at least 32 bytes.
 4. **Enable TOTP/2FA** — enroll two-factor authentication on the **Profile** page for all administrative accounts.
 5. **Configure idle timeout** — set a session idle timeout under **System Settings** to automatically revoke inactive sessions.
 6. **Review user accounts** — create per-user accounts with the least privilege needed. Avoid sharing the admin account.

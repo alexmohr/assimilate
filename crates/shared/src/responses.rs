@@ -3285,6 +3285,9 @@ pub struct SearchResponse {
     #[ts(type = "number")]
     /// Number of items to skip.
     pub offset: usize,
+    /// borg had more matches than the search reads from one archive, so
+    /// `total_matched` counts only the ones read.
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
@@ -3302,6 +3305,9 @@ pub struct CrossSearchResponse {
     #[ts(type = "number")]
     /// Number of items to skip.
     pub offset: usize,
+    /// More paths match than `items` holds: the search stopped at its cap or
+    /// its time limit, or `limit` left some out.
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]

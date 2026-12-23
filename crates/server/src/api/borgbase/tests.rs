@@ -187,6 +187,26 @@ async fn without_a_token_the_account_endpoints_conflict(pool: PgPool) {
     assert!(matches!(created, ApiError::Conflict(_)));
 }
 
+/// The admin is told that the server has no key to register at `BorgBase`.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_missing_server_key_is_named_to_the_admin(pool: PgPool) {
+    let (url, _) = start_graphql_stand_in(account_with_one_repo).await;
+    let state = state_with_token(pool, &url).await;
+    // Holds a private key but no `id_ed25519.pub`.
+    let _keys = crate::test_support::TestSshKeyDir::setup().await;
+    let request = json!({ "name": "offsite", "region": "eu", "access": "append_only" });
+    let request = ApiJson(serde_json::from_value(request).unwrap());
+
+    let created = create_repo(State(state), admin(), ClientIp(None), url_of(&url), request).await;
+
+    let error = created.unwrap_err();
+    assert!(
+        matches!(&error, ApiError::AdminActionFailed(msg) if msg.starts_with("failed to read the SSH public key")),
+        "{error:?}"
+    );
+}
+
 #[ignore = "requires DATABASE_URL"]
 #[sqlx::test(migrations = "./migrations")]
 async fn repositories_are_listed_with_their_host_and_usage(pool: PgPool) {

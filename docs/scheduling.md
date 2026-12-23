@@ -195,7 +195,7 @@ Each schedule prunes only its own archives. New archives are named `<hostname>-s
 A prune also matches only names that start with the agent's own hostname (`db-s12-*`, never `*db-s12-*`), so when several agents share a schedule and a repository, one whose hostname ends with another's (`db` and `web-db`) never prunes the other's archives. Glob characters in a hostname (`*`, `?`, `[`, `]`) are matched as themselves.
 
 !!! note "Archives created before this naming"
-    Older archives are named `<hostname>-<timestamp>` and do not say which schedule made them. They are pruned separately, using for each bucket the largest value across all of the repository's schedules for that host, so they are never kept for less time than any of those schedules would have kept them. They age out under that policy, and new archives are unaffected.
+    Older archives are named `<hostname>-<timestamp>` and do not say which schedule made them. They are pruned separately, using for each bucket the largest value across all of the repository's schedules for that host, so they are never kept for less time than any of those schedules would have kept them. New archives are unaffected. borg counts the archives it keeps, not their age. Once every schedule writes the new names, no newer archive pushes the last old ones out, and they stay until you delete them. See [Cleaning up archives with old names](archives.md#cleaning-up-archives-with-old-names).
 
 | Field | Default | Description |
 |-------|---------|-------------|
@@ -352,7 +352,7 @@ A manual run also updates **Last run** and **Next run** exactly as a scheduled o
 
 ### Stalled and stuck backups
 
-A backup that stops making progress would otherwise hold its repository's lock, and every later run and archive listing of that repository would wait behind it. Two limits under **Timeouts** in **System → Settings** end such a run:
+A backup that stops making progress would otherwise hold its repository's lock, and every later run and archive listing of that repository would wait behind it. Two limits under **Time out after** in **System → Settings** end such a run:
 
 - **Stalled backup** (default one hour): the agent watches the progress `borg create` reports. When borg has read nothing for that long, the agent stops it, borg releases the repository lock, any checkpoint archive is deleted, and the run fails with an error naming the file borg was stuck on, for example *borg create made no progress for 3600 seconds and was stopped; it was stuck reading /srv/mail/public/pickup*. Exclude that file, or raise the limit if the run was only slow.
 - **Longest backup** (default 48 hours): the server marks any run still running after that as failed, asks the agent to stop it, and sends a **Backup Failed** notification. This also covers a run whose agent no longer reports anything.

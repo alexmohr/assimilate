@@ -6932,12 +6932,31 @@ async fn tags_crud(pool: PgPool) {
     assert_eq!(tags.len(), 0);
 }
 
+/// Records a backup to `repo_id` that created each of `archive_names`, so the
+/// server knows those archives without having indexed them.
+#[cfg(test)]
+async fn report_archives(pool: &PgPool, repo_id: i64, archive_names: &[&str]) {
+    let agent = db::insert_agent(pool, &format!("tagged-{repo_id}"), None, "hash", None, None)
+        .await
+        .unwrap();
+    let now = Timestamp::now();
+    for (n, name) in (1..).zip(archive_names) {
+        insert_report(
+            pool,
+            nth_archive_report(agent.id, repo_id, now, n, Some(name)),
+        )
+        .await;
+    }
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn test_tag_add_and_list(pool: PgPool) {
     let repo = create_test_repo(&pool).await;
+    report_archives(&pool, repo.id, &["archive-1"]).await;
 
     let created = db::tags::add_tag(&pool, repo.id, "archive-1", "nightly", None)
         .await
+        .unwrap()
         .unwrap();
 
     assert_eq!(created.repo_id, Some(repo.id));
@@ -6955,9 +6974,11 @@ async fn test_tag_add_and_list(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn test_tag_remove(pool: PgPool) {
     let repo = create_test_repo(&pool).await;
+    report_archives(&pool, repo.id, &["archive-2"]).await;
 
     db::tags::add_tag(&pool, repo.id, "archive-2", "weekly", None)
         .await
+        .unwrap()
         .unwrap();
 
     let removed = db::tags::remove_tag(&pool, repo.id, "archive-2", "weekly")
@@ -6974,9 +6995,11 @@ async fn test_tag_remove(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn test_tag_duplicate_returns_conflict(pool: PgPool) {
     let repo = create_test_repo(&pool).await;
+    report_archives(&pool, repo.id, &["archive-dup"]).await;
 
     db::tags::add_tag(&pool, repo.id, "archive-dup", "important", None)
         .await
+        .unwrap()
         .unwrap();
 
     let duplicate = db::tags::add_tag(&pool, repo.id, "archive-dup", "important", None).await;
@@ -6989,15 +7012,19 @@ async fn test_tag_duplicate_returns_conflict(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn test_tag_list_archives_by_tag(pool: PgPool) {
     let repo = create_test_repo(&pool).await;
+    report_archives(&pool, repo.id, &["archive-a", "archive-b", "archive-c"]).await;
 
     db::tags::add_tag(&pool, repo.id, "archive-a", "daily", None)
         .await
+        .unwrap()
         .unwrap();
     db::tags::add_tag(&pool, repo.id, "archive-b", "daily", None)
         .await
+        .unwrap()
         .unwrap();
     db::tags::add_tag(&pool, repo.id, "archive-c", "weekly", None)
         .await
+        .unwrap()
         .unwrap();
 
     let archives = db::tags::list_archives_by_tag(&pool, repo.id, "daily")
@@ -7007,6 +7034,43 @@ async fn test_tag_list_archives_by_tag(pool: PgPool) {
         archives,
         vec!["archive-a".to_string(), "archive-b".to_string()]
     );
+}
+
+/// Only an archive the server knows in that repository is tagged: a name no
+/// backup report and no `archives` row has gets no tag and no `archives` row,
+/// even when another repository has an archive of that name. An archive
+/// known only from its `archives` row (indexed) is tagged too.
+#[sqlx::test(migrations = "./migrations")]
+async fn test_tag_only_a_known_archive(pool: PgPool) {
+    let repo = create_test_repo(&pool).await;
+    let other = create_test_repo_with_host(&pool, "tag-other", "other.local").await;
+    report_archives(&pool, other.id, &["elsewhere"]).await;
+
+    for archive in ["ghost", "elsewhere"] {
+        let tagged = db::tags::add_tag(&pool, repo.id, archive, "nightly", None)
+            .await
+            .unwrap();
+        assert!(tagged.is_none(), "{archive}: {tagged:?}");
+        let rows: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM archives WHERE repo_id = $1 AND name = $2")
+                .bind(repo.id)
+                .bind(archive)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(rows, 0, "{archive} must get no archives row");
+    }
+
+    sqlx::query("INSERT INTO archives (repo_id, name) VALUES ($1, 'indexed')")
+        .bind(repo.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let tagged = db::tags::add_tag(&pool, repo.id, "indexed", "nightly", None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tagged.archive_name.as_deref(), Some("indexed"));
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -19065,8 +19129,10 @@ mod append_only_queries {
         };
 
         // A row from before ids were recorded has none, and is left out.
+        super::report_archives(&pool, repo.id, &["a-1"]).await;
         db::tags::add_tag(&pool, repo.id, "a-1", "keep", None)
             .await
+            .unwrap()
             .unwrap();
         assert_eq!(ids_of(pool.clone(), repo.id).await, Vec::new());
 

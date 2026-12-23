@@ -21,7 +21,9 @@
 //! previous chain first or is refused, and a job that is filling it is
 //! aborted before the disk is full.
 
+mod image;
 mod job;
+mod overlay;
 mod space;
 mod tool;
 mod unfinished;
@@ -30,6 +32,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     convert::Infallible,
     fmt::Write as _,
+    ops::Range,
     path::{Path, PathBuf},
     str::FromStr,
     sync::{Arc, LazyLock},
@@ -50,7 +53,9 @@ use tokio::sync::Mutex as TokioMutex;
 use tracing::{info, warn};
 
 use self::{
+    image::{DiskImage, ImageFormat, PartFiles},
     job::JobReport,
+    overlay::{DomainHold, SnapshotPlan, TemporarySnapshot},
     space::{FsSpace, MIN_HEADROOM_BYTES, SpaceProbe},
     tool::Virsh,
     unfinished::UnfinishedJob,
@@ -295,6 +300,42 @@ struct Disk {
     source: PathBuf,
 }
 
+/// One block device of a domain, as `domblklist --details` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BlockDevice {
+    kind: BlockDeviceKind,
+    /// The target device name libvirt uses, such as `vda`.
+    target: String,
+    /// What is attached to it, if anything.
+    source: Option<PathBuf>,
+}
+
+/// Reads the table `domblklist --details` prints. Its heading is skipped: it
+/// names no kind of device.
+fn parse_block_devices(output: &str) -> Vec<BlockDevice> {
+    output
+        .lines()
+        .filter_map(|line| {
+            // The source is the last column and a path may hold spaces, so
+            // only the three fixed columns are split off - collecting every
+            // whitespace-separated token and matching exactly four dropped
+            // such a disk from the list entirely, and a disk missing from
+            // the list is a disk missing from the backup, silently.
+            let mut fields = line.split_whitespace();
+            let _type = fields.next()?;
+            let kind = BlockDeviceKind::from_str(fields.next()?).unwrap_or_default();
+            let target = fields.next()?;
+            let source = line.split_once(target).map(|(_, rest)| rest)?;
+            let BlockSource(source) = BlockSource::from_str(source).unwrap_or(BlockSource(None));
+            (kind != BlockDeviceKind::Unknown).then(|| BlockDevice {
+                kind,
+                target: target.to_owned(),
+                source,
+            })
+        })
+        .collect()
+}
+
 /// Maps a `virsh domstate` line onto [`VmState`]. The spellings libvirt uses
 /// are accepted by [`VmState`]'s own parser; anything else is unknown to this
 /// build and reported as such rather than guessed at.
@@ -434,6 +475,18 @@ fn allocated_bytes(metadata: &std::fs::Metadata) -> u64 {
     metadata.len()
 }
 
+/// Whether `metadata` describes a block device.
+#[cfg(unix)]
+fn is_block_device(metadata: &std::fs::Metadata) -> bool {
+    std::os::unix::fs::FileTypeExt::is_block_device(&metadata.file_type())
+}
+
+/// Block devices as disk sources are a libvirt-on-Unix setup.
+#[cfg(not(unix))]
+fn is_block_device(_: &std::fs::Metadata) -> bool {
+    false
+}
+
 /// Space one disk source needs, whether it is an image file or a block device.
 ///
 /// `stat` on a block special file describes the node in `/dev`, not the volume
@@ -449,7 +502,7 @@ async fn source_size(path: &Path) -> u64 {
     let Ok(metadata) = tokio::fs::symlink_metadata(path).await else {
         return 0;
     };
-    if !std::os::unix::fs::FileTypeExt::is_block_device(&metadata.file_type()) {
+    if !is_block_device(&metadata) {
         return path_usage(path).await;
     }
     let Ok(mut file) = tokio::fs::File::open(path).await else {
@@ -568,21 +621,65 @@ impl DomainXml {
         self.text.replace_range(start..end, "");
     }
 
-    /// The source path libvirt has for one disk target, found by scanning the
-    /// `<disk>` element that carries that target.
+    /// Where the `<disk>` element that carries `target` is in the definition,
+    /// without its closing tag.
+    fn disk_range(&self, target: &str) -> Option<Range<usize>> {
+        self.text.match_indices("<disk ").find_map(|(start, _)| {
+            let rest = self.text.get(start..)?;
+            let end = start.checked_add(rest.find("</disk>").unwrap_or(rest.len()))?;
+            let block = self.text.get(start..end)?;
+            Self::child_attribute(block, "target", "dev")
+                .is_some_and(|dev| dev == target)
+                .then_some(start..end)
+        })
+    }
+
+    /// The `<disk>` element that carries `target`.
+    fn disk_block(&self, target: &str) -> Option<&str> {
+        self.text.get(self.disk_range(target)?)
+    }
+
+    /// The source path libvirt has for one disk target.
     fn disk_source(&self, target: &str) -> Option<String> {
-        for block in self.text.split("<disk ").skip(1) {
-            let block = block.split("</disk>").next().unwrap_or(block);
-            if Self::child_attribute(block, "target", "dev").is_none_or(|dev| dev != target) {
-                continue;
-            }
-            // `file` for a type='file' disk, `dev` for a type='block' one -
-            // an LVM volume handed straight to the guest is written
-            // `<source dev='/dev/mapper/vg-lv'/>`.
-            return Self::child_attribute(block, "source", "file")
-                .or_else(|| Self::child_attribute(block, "source", "dev"));
+        // `file` for a type='file' disk, `dev` for a type='block' one -
+        // an LVM volume handed straight to the guest is written
+        // `<source dev='/dev/mapper/vg-lv'/>`.
+        let block = self.disk_block(target)?;
+        Self::child_attribute(block, "source", "file")
+            .or_else(|| Self::child_attribute(block, "source", "dev"))
+    }
+
+    /// The format the definition gives one disk's image.
+    fn disk_format(&self, target: &str) -> Option<ImageFormat> {
+        let format = Self::child_attribute(self.disk_block(target)?, "driver", "type");
+        ImageFormat::from_str(&format.unwrap_or_default()).ok()
+    }
+
+    /// Whether the guest can only read one disk.
+    fn disk_is_read_only(&self, target: &str) -> bool {
+        self.disk_block(target)
+            .is_some_and(|block| block.contains("<readonly"))
+    }
+
+    /// Removes the backing chain the definition records for one disk. A staged
+    /// image holds the whole disk, and a recorded chain would make libvirt
+    /// read whatever the image leaves unallocated from the original host's
+    /// files instead.
+    fn remove_backing_store(&mut self, target: &str) {
+        const CLOSE: &str = "</backingStore>";
+        let Some(disk) = self.disk_range(target) else {
+            return;
+        };
+        // One layer's element contains the next, so the outermost one runs
+        // from the first opening tag to the last closing one.
+        let range = self.text.get(disk.clone()).and_then(|block| {
+            let from = block.find("<backingStore")?;
+            let to = block.rfind(CLOSE)?.checked_add(CLOSE.len())?;
+            Some(disk.start.checked_add(from)?..disk.start.checked_add(to)?)
+        });
+        if let Some(range) = range {
+            self.text.replace_range(range, "");
         }
-        None
     }
 
     /// Reads an attribute from a named child element of a `<disk>` block.
@@ -874,37 +971,28 @@ impl VmStager {
     /// The writable disks of one domain. CD-ROMs and empty devices are left
     /// out: they carry no guest state worth staging.
     async fn domain_disks(&self, domain: &str) -> Result<Vec<Disk>, VmError> {
-        let output = self.virsh(&["domblklist", "--details", domain]).await?;
-        Ok(output
-            .lines()
-            .filter_map(|line| {
-                // The source is the last column and a path may hold spaces, so
-                // only the three fixed columns are split off - collecting every
-                // whitespace-separated token and matching exactly four dropped
-                // such a disk from the list entirely, and a disk missing from
-                // the list is a disk missing from the backup, silently.
-                let mut fields = line.split_whitespace();
-                let _type = fields.next()?;
-                let device = fields.next()?;
-                let target = fields.next()?;
-                let source = line
-                    .split_once(target)
-                    .map(|(_, rest)| rest.trim())
-                    .filter(|rest| !rest.is_empty())?;
-                if BlockDeviceKind::from_str(device).unwrap_or_default() != BlockDeviceKind::Disk {
-                    return None;
-                }
-                let BlockSource(Some(source)) =
-                    BlockSource::from_str(source).unwrap_or(BlockSource(None))
-                else {
-                    return None;
-                };
+        Ok(Self::disks_among(self.block_devices(domain).await?))
+    }
+
+    /// Every block device of one domain, whether it is staged or not.
+    async fn block_devices(&self, domain: &str) -> Result<Vec<BlockDevice>, VmError> {
+        self.virsh(&["domblklist", "--details", domain])
+            .await
+            .map(|output| parse_block_devices(&output))
+    }
+
+    /// The devices of a domain that hold guest state worth staging.
+    fn disks_among(devices: Vec<BlockDevice>) -> Vec<Disk> {
+        devices
+            .into_iter()
+            .filter(|device| device.kind == BlockDeviceKind::Disk)
+            .filter_map(|device| {
                 Some(Disk {
-                    target: target.to_owned(),
-                    source,
+                    target: device.target,
+                    source: device.source?,
                 })
             })
-            .collect())
+            .collect()
     }
 
     /// Whether every disk is qcow2, which is what libvirt needs to keep the
@@ -1028,6 +1116,7 @@ impl VmStager {
                     entry.target
                 )));
             };
+            xml.remove_backing_store(&entry.target);
             xml.repath(&old, &placed.to_string_lossy());
             images.push(placed.to_string_lossy().into_owned());
         }
@@ -1290,6 +1379,11 @@ impl VmStager {
                 source,
             })?;
 
+        // Before anything is read off the domain: on a leftover overlay, its
+        // definition, its disks and even the mode it is captured in are those
+        // of the overlay rather than its own.
+        let hold = self.finish_earlier_run(domain, dest).await?;
+
         self.save_definition(domain, dest).await?;
 
         let disks = self.domain_disks(domain).await?;
@@ -1337,7 +1431,7 @@ impl VmStager {
                         .await
                 }
                 VmSnapshotMode::FullCopy => {
-                    self.copy_running(domain, &disks, dest, limit).await?;
+                    self.copy_running(domain, dest, limit, &hold).await?;
                     Ok(VmRunAction::Copy)
                 }
                 VmSnapshotMode::OfflineCopy => self.copy_offline(domain, &disks, dest, limit).await,
@@ -1351,12 +1445,7 @@ impl VmStager {
         // abort the libvirt job and report it. Without it the two would race
         // on the same instant. This outer timeout stays as the backstop for a
         // mode with no job to abort, and for an abort that hangs itself.
-        let action = match tokio::time::timeout(
-            Duration::from_secs(self.config.timeout_seconds.into()).saturating_add(JOB_ABORT_GRACE),
-            capture,
-        )
-        .await
-        {
+        let action = match tokio::time::timeout(self.capture_timeout(), capture).await {
             Ok(result) => result?,
             Err(_) => {
                 return Err(VmError::Job(format!(
@@ -1393,6 +1482,63 @@ impl VmStager {
             chain_length: self.chain_increments(dest).await,
             error,
         })
+    }
+
+    /// Takes the domain, and gets it off any temporary snapshot an earlier run
+    /// left it on - one still being merged, or one abandoned by an agent that
+    /// was killed or that did not merge it when cancelled.
+    ///
+    /// Staging a domain in that state would copy the overlay, which holds only
+    /// what changed since the snapshot. So a running domain that cannot be
+    /// moved back fails the run with that reason.
+    async fn finish_earlier_run(&self, domain: &str, dest: &Path) -> Result<DomainHold, VmError> {
+        let finish = async {
+            let hold = Arc::new(staging_lock(dest).await.lock_owned().await);
+            let overlay = self
+                .domain_disks(domain)
+                .await?
+                .into_iter()
+                .map(|disk| disk.source)
+                .find(|source| overlay::is_overlay(source));
+            let Some(overlay) = overlay else {
+                return Ok(hold);
+            };
+            let overlay = overlay.display();
+            if self.domain_state(domain).await.is_live() {
+                warn!(
+                    domain,
+                    %overlay,
+                    "the domain still runs on the temporary snapshot of an earlier run, merging it \
+                     back"
+                );
+                overlay::recover(self.virsh_tool(), domain, Arc::clone(&hold)).await?;
+            } else {
+                // libvirt only merges a running domain's overlay. The copy is
+                // still whole, because a disk with a backing file is
+                // flattened.
+                warn!(
+                    domain,
+                    %overlay,
+                    "the shut off domain is on the temporary snapshot of an earlier run; it is \
+                     merged back by the first run that finds the domain running"
+                );
+            }
+            Ok(hold)
+        };
+        tokio::time::timeout(self.capture_timeout(), finish)
+            .await
+            .unwrap_or_else(|_| {
+                Err(VmError::Job(format!(
+                    "timed out after {} seconds waiting for the temporary snapshot of an earlier \
+                     run of {domain} to be merged back",
+                    self.config.timeout_seconds
+                )))
+            })
+    }
+
+    /// How long any step that has no deadline of its own may take.
+    fn capture_timeout(&self) -> Duration {
+        Duration::from_secs(self.config.timeout_seconds.into()).saturating_add(JOB_ABORT_GRACE)
     }
 
     /// Saves the domain definition and, for a UEFI domain, its NVRAM: without
@@ -1836,6 +1982,12 @@ impl VmStager {
         limit: u64,
     ) -> Result<(), VmError> {
         let needed = Self::check_full_fits(domain, disks, limit).await?;
+        self.clear_for(domain, dest, needed).await
+    }
+
+    /// Makes way for new images of `needed` bytes that replace everything the
+    /// domain's directory holds.
+    async fn clear_for(&self, domain: &str, dest: &Path, needed: u64) -> Result<(), VmError> {
         self.make_room(domain, dest, needed, Self::stored_images(dest))
             .await?;
         Self::forget_checkpoint(dest).await?;
@@ -2265,24 +2417,132 @@ impl VmStager {
         Err(VmError::Job(message))
     }
 
+    /// What each disk consists of and in which format, by the definition the
+    /// domain currently has.
+    async fn inspect_disks(
+        &self,
+        xml: &DomainXml,
+        disks: &[Disk],
+    ) -> Result<Vec<DiskImage>, VmError> {
+        let inspected = disks.iter().map(|disk| async move {
+            let Some(format) = xml.disk_format(&disk.target) else {
+                return Err(VmError::Job(format!(
+                    "the domain's definition has no disk {}, so its format is unknown",
+                    disk.target
+                )));
+            };
+            self.inspect_image(&disk.source, &format).await
+        });
+        futures_util::future::try_join_all(inspected).await
+    }
+
+    /// Where the snapshot named `snapshot` puts the overlay of one disk.
+    ///
+    /// Beside an image file, where QEMU is already allowed to write. A block
+    /// device has no such place - `/dev` is in memory, and an overlay there
+    /// would eat it - so its overlay goes into the domain's staging
+    /// directory. Anything else is not on this host to be copied at all.
+    async fn overlay_path(disk: &Disk, dest: &Path, snapshot: &str) -> Result<PathBuf, VmError> {
+        let source = &disk.source;
+        let metadata = tokio::fs::metadata(source)
+            .await
+            .map_err(|error| VmError::Io {
+                action: format!("read {}", source.display()),
+                source: error,
+            })?;
+        let on_block_device = is_block_device(&metadata);
+        if !on_block_device && !metadata.is_file() {
+            return Err(VmError::Job(format!(
+                "disk {} is on {}, which is neither a file nor a block device",
+                disk.target,
+                source.display()
+            )));
+        }
+        Ok(Self::overlay_beside(disk, dest, snapshot, on_block_device))
+    }
+
+    /// The overlay path of a disk known to be on a file or a block device.
+    fn overlay_beside(disk: &Disk, dest: &Path, snapshot: &str, on_block_device: bool) -> PathBuf {
+        let (dir, image) = if on_block_device {
+            (dest, disk.target.as_str().into())
+        } else {
+            let source = &disk.source;
+            (
+                source.parent().unwrap_or(dest),
+                source.file_name().unwrap_or_default().to_string_lossy(),
+            )
+        };
+        dir.join(format!("{image}.{snapshot}"))
+    }
+
+    /// Which devices of a running domain a snapshot for its fallback copy
+    /// covers. A read-only disk is left out along with the devices that are
+    /// not staged: nothing writes to it, and libvirt could not merge it back.
+    async fn plan_snapshot(
+        xml: &DomainXml,
+        devices: Vec<BlockDevice>,
+        dest: &Path,
+        stamp: &str,
+    ) -> Result<SnapshotPlan, VmError> {
+        let name = overlay::snapshot_name(stamp);
+        let targets: Vec<String> = devices.iter().map(|d| d.target.clone()).collect();
+        let written = VmStager::disks_among(devices)
+            .into_iter()
+            .filter(|disk| !xml.disk_is_read_only(&disk.target));
+        let overlays: Vec<(String, PathBuf)> =
+            futures_util::future::try_join_all(written.map(|disk| {
+                let name = &name;
+                async move {
+                    let overlay = Self::overlay_path(&disk, dest, name).await?;
+                    Ok::<_, VmError>((disk.target, overlay))
+                }
+            }))
+            .await?;
+        let excluded = targets
+            .into_iter()
+            .filter(|target| !overlays.iter().any(|(covered, _)| covered == target))
+            .collect();
+        Ok(SnapshotPlan {
+            name,
+            overlays,
+            excluded,
+        })
+    }
+
     /// Copies a live domain that cannot do incremental backups, taking the
     /// copy from a temporary external snapshot so the images are consistent.
     async fn copy_running(
         &self,
         domain: &str,
-        disks: &[Disk],
         dest: &Path,
         limit: u64,
+        hold: &DomainHold,
     ) -> Result<(), VmError> {
+        let stamp = Timestamp::now().strftime("%Y%m%dT%H%M%S%3fZ");
+
+        // Everything that can be found out is found out before the domain is
+        // moved onto an overlay: a missing `qemu-img` or a broken backing
+        // chain fails here, with the domain untouched.
+        let devices = self.block_devices(domain).await?;
+        let disks = Self::disks_among(devices.clone());
+        let xml = DomainXml::new(self.virsh(&["dumpxml", domain]).await?);
+        let images = self.inspect_disks(&xml, &disks).await?;
+        let plan = Self::plan_snapshot(&xml, devices, dest, &stamp).await?;
+
         // A fresh copy replaces whatever the directory held, exactly as a
         // full image does, so it makes way for itself the same way.
-        self.clear_for_full(domain, disks, dest, limit).await?;
+        let needed = futures_util::future::join_all(images.iter().map(DiskImage::size))
+            .await
+            .into_iter()
+            .fold(0, u64::saturating_add);
+        Self::check_limit(domain, needed, limit)?;
+        self.clear_for(domain, dest, needed).await?;
 
         // The previous copy normally stays on disk until this one is
         // complete. This path runs on every FullCopy backup, so clearing
         // first would mean any failure - a snapshot libvirt refuses, a
         // stalled copy, a host under load - destroys the last local copy of
-        // the domain and leaves nothing in its place. `check_full_fits`
+        // the domain and leaves nothing in its place. `check_limit`
         // guards the case where the new copy would not fit its limit; it
         // cannot guard the rest.
         //
@@ -2297,101 +2557,47 @@ impl VmStager {
         // governs the resting state, which `stage_included` still measures
         // after the swap, and the alternative is a window with no restorable
         // copy at all.
-        let snapshot = format!(
-            "{OWNED_PREFIX}-tmp-{}",
-            Timestamp::now().strftime("%Y%m%dT%H%M%S%3fZ")
-        );
-        let quiesced = self
-            .virsh(&[
-                "snapshot-create-as",
-                "--domain",
-                domain,
-                "--name",
-                &snapshot,
-                "--disk-only",
-                "--atomic",
-                "--no-metadata",
-                "--quiesce",
-            ])
-            .await
-            .is_ok();
+        let suffix = format!("{stamp}.img.part");
+        let parts: Vec<PathBuf> = disks
+            .iter()
+            .map(|disk| dest.join(format!("{}.{suffix}", disk.target)))
+            .collect();
+        let _unplaced = PartFiles::new(parts.clone(), self.task_registry.clone());
 
-        if !quiesced {
-            // No guest agent to freeze the file systems: the copy is
-            // crash-consistent, which is what a hard reset would leave behind.
-            self.virsh(&[
-                "snapshot-create-as",
-                "--domain",
-                domain,
-                "--name",
-                &snapshot,
-                "--disk-only",
-                "--atomic",
-                "--no-metadata",
-            ])
-            .await?;
-            info!(domain, "snapshot taken without guest agent quiesce");
-        }
+        let snapshot = if plan.overlays.is_empty() {
+            None
+        } else {
+            Some(TemporarySnapshot::take(self.virsh_tool(), domain, plan, Arc::clone(hold)).await?)
+        };
 
-        let mut copy_error = None;
-        for disk in disks {
-            let partial = dest.join(format!("{}.img.part", disk.target));
-            if let Err(source) = tokio::fs::copy(&disk.source, &partial).await {
-                copy_error = Some(VmError::Io {
-                    action: format!("copy {}", disk.source.display()),
-                    source,
-                });
+        let mut copied = Ok(());
+        for (image, part) in images.iter().zip(&parts) {
+            copied = self.copy_image(image, part).await;
+            if copied.is_err() {
                 break;
             }
         }
 
-        // The overlay has to be merged back whether or not the copy worked,
-        // otherwise the domain keeps running on it.
-        for disk in disks {
-            match self
-                .virsh(&[
-                    "blockcommit",
-                    domain,
-                    &disk.target,
-                    "--active",
-                    "--pivot",
-                    "--wait",
-                ])
-                .await
-            {
-                Ok(_) => {
-                    let overlay =
-                        PathBuf::from(format!("{}.{snapshot}", disk.source.to_string_lossy()));
-                    let _ = tokio::fs::remove_file(overlay).await;
-                }
-                Err(e) => {
-                    warn!(
-                        domain,
-                        target = disk.target,
-                        error = %e,
-                        "could not commit the snapshot overlay, the domain is still running on it"
-                    );
-                    copy_error.get_or_insert(e);
-                }
+        // The overlays have to be merged back whether or not the copy worked,
+        // otherwise the domain keeps running on them. A run that is dropped
+        // before it gets here has them merged all the same.
+        let merged = match snapshot {
+            Some(snapshot) => snapshot.merge().await,
+            None => Ok(()),
+        };
+        match (copied, merged) {
+            (Ok(()), merged) => merged?,
+            (Err(error), Ok(())) => return Err(error),
+            (Err(copy), Err(merge)) => {
+                return Err(VmError::Job(format!("{copy}. In addition: {merge}")));
             }
-        }
-
-        if let Some(error) = copy_error {
-            // The debris goes. The previous copy, where there still is one,
-            // stays the good one; when `make_room` had to delete it to make
-            // room, the last archive holds it instead.
-            for disk in disks {
-                let _ =
-                    tokio::fs::remove_file(dest.join(format!("{}.img.part", disk.target))).await;
-            }
-            return Err(error);
         }
 
         // Every disk copied, so the new copies can take the place of the old
         // ones. Doing that disk by disk after deleting them all first is what
         // left a multi-disk domain with nothing for the disks whose turn had
         // not come yet.
-        self.place_images(dest, disks, "img.part", "img").await
+        self.place_images(dest, &disks, &suffix, "img").await
     }
 
     /// Copies a shut off domain, skipping disks that have not changed since
@@ -2406,9 +2612,9 @@ impl VmStager {
         // Each disk is measured once: all of them against the domain's limit,
         // which governs the whole copy, and the changed ones for the room
         // this run needs on the staging filesystem.
-        let sizes =
-            futures_util::future::join_all(disks.iter().map(|disk| source_size(&disk.source)))
-                .await;
+        let xml = DomainXml::new(self.virsh(&["dumpxml", domain]).await?);
+        let images = self.inspect_disks(&xml, disks).await?;
+        let sizes = futures_util::future::join_all(images.iter().map(DiskImage::size)).await;
         Self::check_limit(
             domain,
             sizes.iter().copied().fold(0, u64::saturating_add),
@@ -2418,10 +2624,12 @@ impl VmStager {
         // Only the disks that changed are copied, so only they need room, and
         // only their previous copies are replaced. A shut off domain whose
         // disks are all unchanged writes nothing and needs no space at all.
-        let unchanged = futures_util::future::join_all(disks.iter().map(|disk| {
-            let target = dest.join(format!("{}.img", disk.target));
-            async move { Self::is_unchanged(&disk.source, &target).await }
-        }))
+        let unchanged = futures_util::future::join_all(disks.iter().zip(&images).map(
+            |(disk, image)| async move {
+                let target = dest.join(format!("{}.img", disk.target));
+                self.is_current(image, &target).await
+            },
+        ))
         .await;
         let changed: Vec<&Disk> = disks
             .iter()
@@ -2453,9 +2661,16 @@ impl VmStager {
         self.make_room(domain, dest, needed, replaceable).await?;
         self.drop_checkpoints(domain).await;
 
+        let stamp = Timestamp::now().strftime("%Y%m%dT%H%M%S%3fZ");
+        let part_of = |disk: &Disk| dest.join(format!("{}.{stamp}.img.part", disk.target));
+        let _unplaced = PartFiles::new(
+            changed.iter().map(|disk| part_of(disk)).collect(),
+            self.task_registry.clone(),
+        );
+
         let mut copied = false;
         let mut chain = String::new();
-        for (disk, unchanged) in disks.iter().zip(unchanged) {
+        for ((disk, image), unchanged) in disks.iter().zip(&images).zip(unchanged) {
             let target = dest.join(format!("{}.img", disk.target));
             if unchanged {
                 info!(
@@ -2471,13 +2686,8 @@ impl VmStager {
                 // `is_unchanged` would then read as newer than the source
                 // and keep forever - a corrupt image in every later archive,
                 // with nothing ever reported.
-                let partial = dest.join(format!("{}.img.part", disk.target));
-                tokio::fs::copy(&disk.source, &partial)
-                    .await
-                    .map_err(|source| VmError::Io {
-                        action: format!("copy {}", disk.source.display()),
-                        source,
-                    })?;
+                let partial = part_of(disk);
+                self.copy_image(image, &partial).await?;
                 tokio::fs::rename(&partial, &target)
                     .await
                     .map_err(|source| VmError::Io {
@@ -2522,6 +2732,23 @@ impl VmStager {
         })
     }
 
+    /// Whether the copy of a disk can be kept: nothing the disk consists of
+    /// changed since, and it holds the whole disk. An older agent copied only
+    /// the top file of a disk with a backing file, and such a copy is never
+    /// current, however recent.
+    async fn is_current(&self, image: &DiskImage, copy: &Path) -> bool {
+        let unchanged = futures_util::future::join_all(
+            image
+                .files
+                .iter()
+                .map(|file| Self::is_unchanged(file, copy)),
+        )
+        .await
+        .into_iter()
+        .all(|unchanged| unchanged);
+        unchanged && (image.is_standalone() || self.stands_alone(image, copy).await)
+    }
+
     /// Whether a previous copy is still current, judged by modification time.
     async fn is_unchanged(source: &Path, copy: &Path) -> bool {
         let (Ok(source_meta), Ok(copy_meta)) = (
@@ -2540,6 +2767,9 @@ impl VmStager {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    mod fallback_copy;
+
     use tempfile::TempDir;
 
     use super::*;

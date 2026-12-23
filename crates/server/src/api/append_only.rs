@@ -126,7 +126,7 @@ async fn status(
 
     let backup = keys::read_backup_public_key()
         .await
-        .map_err(|e| ApiError::Internal(format!("the server's SSH key is not usable: {e}")))?;
+        .map_err(ApiError::admin_action_failed("unusable server SSH key"))?;
     // A path the host cannot be told about is shown as a failure to read, not
     // as a failed request: the admin opening the pane is who can fix the path.
     let (backup_line, path_failure) =
@@ -143,7 +143,7 @@ async fn status(
     let setup_failure = setup_failure.or(path_failure);
     let maintenance = keys::read_maintenance_key()
         .await
-        .map_err(|e| ApiError::Internal(format!("the maintenance key is not usable: {e}")))?
+        .map_err(ApiError::admin_action_failed("unusable maintenance key"))?
         .map(|key| {
             let public = key.public_key().clone();
             let line = authorized_keys::maintenance_line(&public);
@@ -773,7 +773,7 @@ pub(super) async fn with_new_repository_allowed<T>(
 ) -> Result<T, ApiError> {
     let _login = ssh::lock_login(ssh_host, ssh_user).await;
     allow_new_repository(state, ssh_host, ssh_user, repo_path).await?;
-    let result = work.await;
+    let result = work.await.map_err(ApiError::shown_to_admin);
     if result.is_err()
         && let Err(e) = write_login_paths(state, ssh_host, ssh_user, None).await
     {

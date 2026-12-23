@@ -78,6 +78,33 @@ test.describe('RBAC - repository grants decide what a viewer sees', () => {
   })
 })
 
+test.describe('RBAC - a failed sync names borg to an admin only', () => {
+  test('an admin reads the lock path, a viewer only that the repository is locked', async ({
+    page,
+  }) => {
+    // Runs of other specs add events and acknowledge them, so ask the server
+    // for more than the first page and for acknowledged ones too.
+    await page.route('**/api/stats/system-events?**', (route) => {
+      const url = new URL(route.request().url())
+      url.searchParams.set('limit', '1000')
+      url.searchParams.set('acknowledged', 'all')
+      return route.continue({ url: url.toString() })
+    })
+    // The demo's failed sync of server-daily.
+    const failedSync = page.getByText("periodic sync failed for 'server-daily'").first()
+
+    await loginAsAdmin(page)
+    await page.goto('/activity?category=system')
+    await expect(failedSync).toContainText('lock.exclusive')
+    await page.context().clearCookies()
+
+    await loginAsViewer(page)
+    await page.goto('/activity?category=system')
+    await expect(failedSync).toContainText('repository is locked by another operation')
+    await expect(page.getByText('lock.exclusive')).toHaveCount(0)
+  })
+})
+
 test.describe('RBAC - a viewer sees only the dependencies of what they see', () => {
   test('lists files-01, needed by server-daily, but not nas-media, which only another schedule needs', async ({
     page,

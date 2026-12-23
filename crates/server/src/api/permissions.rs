@@ -219,6 +219,23 @@ pub async fn check_repo_permission(
     ))
 }
 
+/// Whether the caller administers every repository, and so may read what borg
+/// and ssh printed about one that failed.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn administers_every_repo(
+    pool: &sqlx::PgPool,
+    auth: &AuthUser,
+) -> Result<bool, ApiError> {
+    let principal = auth.principal();
+    let effective = crate::api::principal::effective_permissions(pool, principal).await?;
+    Ok(crate::api::principal::administers_repos(
+        principal, &effective,
+    ))
+}
+
 /// Loads a schedule the caller may read, under the rule in
 /// [`super::read_scope`] that `GET /api/schedules` filters its list by.
 ///

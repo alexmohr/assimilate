@@ -126,6 +126,19 @@ test("an_unfinished_merge_base_run_falls_back_to_latest_main", async () => {
   assert.match(selected.note, /no finished CI run with coverage for aaaaaaa/);
 });
 
+test("a_merge_base_run_with_coverage_counts_while_other_jobs_wait", async () => {
+  // macOS jobs can queue for hours after the coverage jobs are done.
+  const github = fakeGithub(
+    [run(1, BASE_SHA, { status: "queued", conclusion: null }), run(2, NEWER_SHA)],
+    { 1: coverage, 2: coverage },
+  );
+
+  const selected = await select(github, BASE_SHA);
+
+  assert.equal(selected.run.id, 1);
+  assert.equal(selected.kind, BaselineKind.EXACT);
+});
+
 test("a_merge_base_run_without_coverage_falls_back_to_latest_main", async () => {
   const github = fakeGithub(
     [run(1, BASE_SHA, { createdAt: "2026-09-30T08:00:00Z" }), run(2, NEWER_SHA, { createdAt: "2026-09-30T09:00:00Z" })],

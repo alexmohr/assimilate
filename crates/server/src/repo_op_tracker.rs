@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -42,6 +42,30 @@ struct RepoOpState {
     /// connection on its own, since more than one agent can share an OS
     /// hostname; `clear_for_agent` matches on this instead.
     agent_id: Option<i64>,
+    /// Backups agents reported starting while `active` was someone else's
+    /// operation, by agent ID. Kept beside it rather than replacing it, so
+    /// neither end takes the other down; the first is shown once `active` is
+    /// over.
+    alongside: BTreeMap<i64, ActiveRepoOp>,
+}
+
+impl RepoOpState {
+    /// The operation to show for the repository.
+    fn current(&self) -> Option<&ActiveRepoOp> {
+        self.active
+            .as_ref()
+            .or_else(|| self.alongside.values().next())
+    }
+
+    /// Whether nothing is running or queued, so the entry can be dropped.
+    fn is_idle(&self) -> bool {
+        self.current().is_none() && self.queued == 0
+    }
+
+    /// Whether `agent_id` drives the active operation.
+    fn is_active_agent(&self, agent_id: i64) -> bool {
+        self.active.is_some() && self.agent_id == Some(agent_id)
+    }
 }
 
 /// Operation counts across every repository, as [`RepoOpTracker::totals`]
@@ -79,6 +103,9 @@ impl RepoOpTracker {
         let token = self.next_token.fetch_add(1, Ordering::SeqCst);
         state.token = token;
         state.agent_id = agent_id;
+        if let Some(agent_id) = agent_id {
+            state.alongside.remove(&agent_id);
+        }
         state.active = Some(ActiveRepoOp {
             kind,
             actor,
@@ -100,7 +127,7 @@ impl RepoOpTracker {
         let mut map = self.state.write().await;
         if let Some(state) = map.get_mut(&repo_id) {
             state.queued = state.queued.saturating_sub(1);
-            if state.active.is_none() && state.queued == 0 {
+            if state.is_idle() {
                 map.remove(&repo_id);
             }
         }
@@ -115,6 +142,27 @@ impl RepoOpTracker {
         let mut map = self.state.write().await;
         let state = map.entry(repo_id).or_default();
         self.claim(state, kind, actor, agent_id);
+    }
+
+    /// Record that `agent_id` reported starting a backup of this repository.
+    /// It becomes the active operation unless another agent or the server has
+    /// one, which stays active; the backup is then tracked alongside it.
+    pub async fn start_agent_backup(&self, repo_id: i64, agent_id: i64, actor: String) {
+        let mut map = self.state.write().await;
+        let state = map.entry(repo_id).or_default();
+        if state.active.is_none() || state.is_active_agent(agent_id) {
+            self.claim(state, RepoOpKind::AgentBackup, actor, Some(agent_id));
+        } else {
+            state.alongside.insert(
+                agent_id,
+                ActiveRepoOp {
+                    kind: RepoOpKind::AgentBackup,
+                    actor,
+                    started_at: Timestamp::now(),
+                    queued: 0,
+                },
+            );
+        }
     }
 
     /// Transition a queued operation into the running slot. See
@@ -132,13 +180,13 @@ impl RepoOpTracker {
         self.claim(state, kind, actor, agent_id);
     }
 
-    /// Clear the running operation. The repository entry is dropped once nothing
-    /// is queued behind it.
+    /// Clear the active operation. The repository entry is dropped once nothing
+    /// runs alongside it or is queued behind it.
     pub async fn clear(&self, repo_id: i64) {
         let mut map = self.state.write().await;
         if let Some(state) = map.get_mut(&repo_id) {
             state.active = None;
-            if state.queued == 0 {
+            if state.is_idle() {
                 map.remove(&repo_id);
             }
         }
@@ -157,9 +205,9 @@ impl RepoOpTracker {
     pub async fn get(&self, repo_id: i64) -> Option<ActiveRepoOp> {
         let map = self.state.read().await;
         map.get(&repo_id).and_then(|state| {
-            state.active.as_ref().map(|active| ActiveRepoOp {
+            state.current().map(|op| ActiveRepoOp {
                 queued: state.queued,
-                ..active.clone()
+                ..op.clone()
             })
         })
     }
@@ -174,7 +222,7 @@ impl RepoOpTracker {
             .fold(RepoOpTotals::default(), |totals, state| RepoOpTotals {
                 running: totals
                     .running
-                    .saturating_add(u32::from(state.active.is_some())),
+                    .saturating_add(u32::from(state.current().is_some())),
                 queued: totals.queued.saturating_add(state.queued),
             })
     }
@@ -194,7 +242,7 @@ impl RepoOpTracker {
             .read()
             .await
             .values()
-            .any(|state| state.active.is_some() && state.agent_id == Some(agent_id))
+            .any(|state| state.is_active_agent(agent_id) || state.alongside.contains_key(&agent_id))
     }
 
     /// Clear all active operations driven by `agent_id` and return the repo
@@ -203,38 +251,40 @@ impl RepoOpTracker {
         let mut map = self.state.write().await;
         let mut cleared = Vec::new();
         for (&repo_id, state) in map.iter_mut() {
-            if state.active.is_some() && state.agent_id == Some(agent_id) {
+            let was_active = state.is_active_agent(agent_id);
+            if was_active {
                 state.active = None;
+            }
+            if state.alongside.remove(&agent_id).is_some() || was_active {
                 cleared.push(repo_id);
             }
         }
-        map.retain(|_, state| state.active.is_some() || state.queued > 0);
+        map.retain(|_, state| !state.is_idle());
         cleared
     }
 
-    /// Clear the running operation for `repo_id` only if it is a backup that
-    /// `agent_id` is driving. Returns whether it did. Used when such a backup
-    /// ends without the agent reporting a completion (it was cancelled, or
-    /// the agent restarted), so an unrelated operation that has since taken
-    /// the repository is left alone.
+    /// Clear `agent_id`'s backup of `repo_id`, whether it is the active
+    /// operation or runs alongside it. Returns whether there was one. Any
+    /// other operation on the repository, such as one that has since taken
+    /// it, is left alone.
     pub async fn clear_agent_backup(&self, repo_id: i64, agent_id: i64) -> bool {
         let mut map = self.state.write().await;
         let Some(state) = map.get_mut(&repo_id) else {
             return false;
         };
-        let is_agent_backup = state.agent_id == Some(agent_id)
+        let is_active_backup = state.agent_id == Some(agent_id)
             && state
                 .active
                 .as_ref()
                 .is_some_and(|op| matches!(op.kind, RepoOpKind::AgentBackup));
-        if !is_agent_backup {
-            return false;
+        if is_active_backup {
+            state.active = None;
         }
-        state.active = None;
-        if state.queued == 0 {
+        let was_alongside = state.alongside.remove(&agent_id).is_some();
+        if state.is_idle() {
             map.remove(&repo_id);
         }
-        true
+        is_active_backup || was_alongside
     }
 
     /// Forcibly clear all tracked operations and return the affected repo IDs
@@ -297,7 +347,7 @@ impl RepoOpTracker {
                 return;
             }
             state.active = None;
-            if state.queued == 0 {
+            if state.is_idle() {
                 map.remove(&repo_id);
             }
         }
@@ -381,6 +431,79 @@ mod tests {
         assert!(tracker.get(1).await.is_none());
         assert!(tracker.get(2).await.is_some());
         assert!(tracker.get(3).await.is_some());
+    }
+
+    /// An agent that starts a backup while someone else's operation is
+    /// running neither replaces it nor is lost: it counts as busy, and is
+    /// shown once the other is over.
+    #[tokio::test]
+    async fn an_agent_backup_does_not_replace_a_foreign_operation() {
+        let tracker = RepoOpTracker::default();
+        tracker
+            .set(1, RepoOpKind::ServerSync, "server".to_owned(), None)
+            .await;
+
+        tracker.start_agent_backup(1, 7, "gremlin".to_owned()).await;
+
+        assert_eq!(tracker.get(1).await.unwrap().kind, RepoOpKind::ServerSync);
+        assert!(tracker.agent_is_busy(7).await);
+        tracker.clear(1).await;
+        let shown = tracker.get(1).await.unwrap();
+        assert_eq!(
+            (shown.kind, shown.actor.as_str()),
+            (RepoOpKind::AgentBackup, "gremlin")
+        );
+        assert_eq!(
+            tracker.totals().await,
+            RepoOpTotals {
+                running: 1,
+                queued: 0
+            }
+        );
+        assert!(tracker.clear_agent_backup(1, 7).await);
+        assert!(!tracker.any_active().await);
+    }
+
+    /// Of two agents backing up into one repository, each ends only its own
+    /// backup, whichever way it ends.
+    #[tokio::test]
+    async fn agents_sharing_a_repository_end_only_their_own_backup() {
+        let tracker = RepoOpTracker::default();
+        for repo_id in [1, 2] {
+            tracker
+                .start_agent_backup(repo_id, 7, "first".to_owned())
+                .await;
+            tracker
+                .start_agent_backup(repo_id, 8, "second".to_owned())
+                .await;
+        }
+
+        assert!(tracker.clear_agent_backup(1, 8).await);
+        assert_eq!(tracker.get(1).await.unwrap().actor, "first");
+        assert_eq!(tracker.clear_for_agent(8).await, vec![2]);
+        assert_eq!(tracker.get(2).await.unwrap().actor, "first");
+        assert!(!tracker.agent_is_busy(8).await);
+        assert!(tracker.agent_is_busy(7).await);
+    }
+
+    /// The backup an agent reports starting is the one the server dispatched
+    /// to it, in either order, so it is tracked once.
+    #[tokio::test]
+    async fn a_dispatched_backup_is_tracked_once() {
+        let tracker = RepoOpTracker::default();
+        let dispatched = || tracker.set(1, RepoOpKind::AgentBackup, "own".to_owned(), Some(7));
+        dispatched().await;
+        tracker.start_agent_backup(1, 7, "own".to_owned()).await;
+        tracker.clear(1).await;
+        assert!(tracker.get(1).await.is_none());
+
+        tracker
+            .set(1, RepoOpKind::AgentBackup, "other".to_owned(), Some(8))
+            .await;
+        tracker.start_agent_backup(1, 7, "own".to_owned()).await;
+        dispatched().await;
+        tracker.clear(1).await;
+        assert!(tracker.get(1).await.is_none());
     }
 
     #[tokio::test]

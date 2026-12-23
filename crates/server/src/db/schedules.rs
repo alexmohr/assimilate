@@ -764,29 +764,29 @@ pub async fn get_schedule_for_repo(
         .map_err(ApiError::Database)
 }
 
-/// Finds the schedule (of the given type) that targets `hostname` and writes
+/// Finds the schedule (of the given type) that targets `agent_id` and writes
 /// into `repo_id`, as its primary target or as one of the further copies in
 /// `schedule_repos`. Used to attribute a completion reported by the agent
 /// (which only carries a repo id, not a schedule id) back to the schedule that
 /// most likely triggered it. If multiple schedules of the same type target the
-/// same host/repo pair, one whose primary repo is `repo_id` is preferred, then
+/// same agent/repo pair, one whose primary repo is `repo_id` is preferred, then
 /// the lowest id.
 ///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
-pub async fn get_schedule_for_hostname_repo(
+pub async fn get_schedule_for_agent_repo(
     pool: &PgPool,
-    hostname: &str,
+    agent_id: i64,
     repo_id: i64,
     schedule_type: ScheduleType,
 ) -> Result<Option<ScheduleRow>, ApiError> {
     query_aliased_schedule_rows!(
         "ARRAY[]::TEXT[]",
-        "JOIN schedule_targets st ON st.schedule_id = s.id JOIN agents m ON st.agent_id = m.id \
-         JOIN schedule_repos sr ON sr.schedule_id = s.id WHERE m.hostname = $1 AND sr.repo_id = \
-         $2 AND s.schedule_type = $3 ORDER BY s.repo_id = $2 DESC, s.id LIMIT 1",
-        hostname,
+        "JOIN schedule_targets st ON st.schedule_id = s.id JOIN schedule_repos sr ON \
+         sr.schedule_id = s.id WHERE st.agent_id = $1 AND sr.repo_id = $2 AND s.schedule_type = \
+         $3 ORDER BY s.repo_id = $2 DESC, s.id LIMIT 1",
+        agent_id,
         repo_id,
         schedule_type.to_string(),
     )

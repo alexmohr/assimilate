@@ -408,8 +408,8 @@ pub async fn update_repo_host_address(
         .map_err(ApiError::Database)?;
 
         sqlx::query!(
-            "INSERT INTO repo_relocation_pending_hosts (repo_id, hostname) SELECT sr.repo_id, \
-             a.hostname FROM agents a JOIN schedule_targets st ON st.agent_id = a.id JOIN \
+            "INSERT INTO repo_relocation_pending_hosts (repo_id, agent_id) SELECT sr.repo_id, \
+             a.id FROM agents a JOIN schedule_targets st ON st.agent_id = a.id JOIN \
              schedule_repos sr ON sr.schedule_id = st.schedule_id JOIN repos r ON r.id = \
              sr.repo_id WHERE r.repo_host_id = $1 ON CONFLICT DO NOTHING",
             repo_host_id,

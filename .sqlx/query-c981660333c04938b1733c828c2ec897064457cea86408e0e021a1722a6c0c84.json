@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO repo_relocation_pending_hosts (repo_id, agent_id) SELECT repo_id, $1 FROM repo_relocation_pending_hosts WHERE agent_id = $2 ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c981660333c04938b1733c828c2ec897064457cea86408e0e021a1722a6c0c84"
+}

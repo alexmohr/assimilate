@@ -91,9 +91,9 @@ pub(super) async fn handle_check_completed(args: CheckCompletedArgs<'_>) {
     });
 
     // The agent only reports a repo id, not which schedule triggered the
-    // check, so infer it from the host/repo/type combination.
+    // check, so infer it from the agent/repo/type combination.
     let schedule =
-        db::get_schedule_for_hostname_repo(&state.pool, hostname, repo_id.0, ScheduleType::Check)
+        db::get_schedule_for_agent_repo(&state.pool, agent_id, repo_id.0, ScheduleType::Check)
             .await
             .ok()
             .flatten();
@@ -277,7 +277,7 @@ pub(super) async fn handle_canary_verified(args: CanaryVerifiedArgs<'_>) {
     let run = recorded.ok().flatten();
     let schedule_id = match &run {
         Some(run) => run.schedule_id,
-        None => guessed_backup_schedule(state, hostname, repo_id.0).await,
+        None => guessed_backup_schedule(state, hostname, agent_id, repo_id.0).await,
     };
 
     let check = CanaryCheck {
@@ -355,8 +355,13 @@ async fn store_canary_result(
 
 /// The backup schedule a canary result most likely belongs to, for one whose
 /// run could not be found.
-async fn guessed_backup_schedule(state: &AppState, hostname: &str, repo_id: i64) -> Option<i64> {
-    db::get_schedule_for_hostname_repo(&state.pool, hostname, repo_id, ScheduleType::Backup)
+async fn guessed_backup_schedule(
+    state: &AppState,
+    hostname: &str,
+    agent_id: i64,
+    repo_id: i64,
+) -> Option<i64> {
+    db::get_schedule_for_agent_repo(&state.pool, agent_id, repo_id, ScheduleType::Backup)
         .await
         .map_err(|e| {
             tracing::warn!(

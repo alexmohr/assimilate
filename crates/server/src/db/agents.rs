@@ -153,6 +153,16 @@ pub async fn merge_agent(pool: &PgPool, source_id: i64, target_id: i64) -> Resul
     .map_err(ApiError::Database)?;
 
     sqlx::query!(
+        "INSERT INTO repo_relocation_pending_hosts (repo_id, agent_id) SELECT repo_id, $1 FROM \
+         repo_relocation_pending_hosts WHERE agent_id = $2 ON CONFLICT DO NOTHING",
+        target_id,
+        source_id,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
+
+    sqlx::query!(
         "INSERT INTO agent_tags (agent_id, tag_id) SELECT $1, tag_id FROM agent_tags WHERE \
          agent_id = $2 ON CONFLICT DO NOTHING",
         target_id,
@@ -490,20 +500,6 @@ pub async fn set_agent_host_policy(
             "agent id '{agent_id}' not found"
         )));
     }
-    Ok(())
-}
-
-/// # Errors
-///
-/// Returns [`ApiError::Database`] if the database query fails.
-pub async fn update_last_seen_by_hostname(pool: &PgPool, hostname: &str) -> Result<(), ApiError> {
-    sqlx::query!(
-        "UPDATE agents SET last_seen_at = NOW() WHERE hostname = $1",
-        hostname
-    )
-    .execute(pool)
-    .await
-    .map_err(ApiError::Database)?;
     Ok(())
 }
 

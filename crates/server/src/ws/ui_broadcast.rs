@@ -48,7 +48,9 @@ pub struct ActiveBackupSnapshot {
 pub struct UiBroadcast {
     sender: Arc<broadcast::Sender<ServerToUi>>,
     import_progress: Arc<RwLock<HashMap<i64, ImportProgressSnapshot>>>,
-    active_backups: Arc<RwLock<HashMap<i64, ActiveBackupSnapshot>>>,
+    /// By repository and agent: several agents can back up into one
+    /// repository, and none may take down another's progress.
+    active_backups: Arc<RwLock<HashMap<(i64, i64), ActiveBackupSnapshot>>>,
 }
 
 impl Default for UiBroadcast {
@@ -88,11 +90,15 @@ impl UiBroadcast {
                     },
                 );
             }
-            ServerToUi::BackupCompleted { report, .. } => {
-                self.clear_active_backup(report.repo_id.0);
+            ServerToUi::BackupCompleted {
+                agent_id, report, ..
+            } => {
+                self.clear_active_backup(report.repo_id.0, *agent_id);
             }
-            ServerToUi::BackupStopped { repo_id, .. } => {
-                self.clear_active_backup(*repo_id);
+            ServerToUi::BackupStopped {
+                agent_id, repo_id, ..
+            } => {
+                self.clear_active_backup(*repo_id, *agent_id);
             }
             ServerToUi::BackupLog {
                 hostname,
@@ -157,10 +163,10 @@ impl UiBroadcast {
             .map_or_else(|_| Vec::new(), |map| map.values().cloned().collect())
     }
 
-    /// Record a new active backup for a repo.
+    /// Record a new active backup of an agent into a repo.
     pub fn set_active_backup(&self, snapshot: ActiveBackupSnapshot) {
         if let Ok(mut map) = self.active_backups.write() {
-            map.insert(snapshot.repo_id, snapshot);
+            map.insert((snapshot.repo_id, snapshot.agent_id), snapshot);
         }
     }
 
@@ -180,10 +186,18 @@ impl UiBroadcast {
             });
     }
 
-    /// Remove the active backup entry for a repo.
-    pub fn clear_active_backup(&self, repo_id: i64) {
+    /// Remove the entry of `agent_id`'s active backup into a repo.
+    pub fn clear_active_backup(&self, repo_id: i64, agent_id: i64) {
         if let Ok(mut map) = self.active_backups.write() {
-            map.remove(&repo_id);
+            map.remove(&(repo_id, agent_id));
+        }
+    }
+
+    /// Remove every active backup entry of an agent that was deleted, and so
+    /// will never report the end of one.
+    pub fn clear_active_backups_of(&self, agent_id: i64) {
+        if let Ok(mut map) = self.active_backups.write() {
+            map.retain(|_, backup| backup.agent_id != agent_id);
         }
     }
 
@@ -215,18 +229,19 @@ impl UiBroadcast {
             return;
         }
         if let Ok(mut map) = self.active_backups.write() {
-            let entry = map.entry(repo_id).or_insert_with(|| ActiveBackupSnapshot {
-                hostname: hostname.to_owned(),
-                agent_id,
-                target_name: String::new(),
-                archive_name: None,
-                schedule_id,
-                repo_id,
-                progress_line: None,
-                started_at: Timestamp::now(),
-            });
+            let entry = map
+                .entry((repo_id, agent_id))
+                .or_insert_with(|| ActiveBackupSnapshot {
+                    hostname: hostname.to_owned(),
+                    agent_id,
+                    target_name: String::new(),
+                    archive_name: None,
+                    schedule_id,
+                    repo_id,
+                    progress_line: None,
+                    started_at: Timestamp::now(),
+                });
             hostname.clone_into(&mut entry.hostname);
-            entry.agent_id = agent_id;
             entry.schedule_id = schedule_id;
             entry.progress_line = Some(line.to_owned());
         }
@@ -287,6 +302,53 @@ mod tests {
             Some(RUNNING_PROGRESS_LINE)
         );
         assert!(snapshot.started_at >= before);
+    }
+
+    /// Two agents back up into repo 20: each one's end, and its deletion,
+    /// leaves the other's progress alone.
+    #[test]
+    fn agents_sharing_a_repo_have_their_own_active_backup() {
+        let broadcast = UiBroadcast::new();
+        let active_agents = || {
+            let mut ids: Vec<i64> = broadcast
+                .current_active_backups()
+                .iter()
+                .map(|backup| backup.agent_id)
+                .collect();
+            ids.sort_unstable();
+            ids
+        };
+        seed_running_backup(&broadcast);
+        for agent_id in [5, 6, 7] {
+            broadcast.send(ServerToUi::BackupLog {
+                hostname: "web-server-01".to_string(),
+                agent_id,
+                schedule_id: Some(8),
+                repo_id: 20,
+                line: RUNNING_PROGRESS_LINE.to_string(),
+            });
+        }
+        assert_eq!(active_agents(), [4, 5, 6, 7]);
+
+        broadcast.send(ServerToUi::BackupCompleted {
+            hostname: "web-server-01".to_string(),
+            agent_id: 5,
+            target_name: "server-daily".to_string(),
+            report: Box::new(crate::test_support::backup_report(10, 20, Some(8))),
+        });
+        assert_eq!(active_agents(), [4, 6, 7]);
+
+        broadcast.send(ServerToUi::BackupStopped {
+            hostname: "web-server-01".to_string(),
+            agent_id: 6,
+            target_name: "server-daily".to_string(),
+            repo_id: 20,
+            schedule_id: Some(8),
+        });
+        assert_eq!(active_agents(), [4, 7]);
+
+        broadcast.clear_active_backups_of(7);
+        assert_eq!(active_agents(), [4]);
     }
 
     #[test]

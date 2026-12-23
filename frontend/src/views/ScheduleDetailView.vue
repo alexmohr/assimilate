@@ -935,17 +935,23 @@ onMessage('BackupCompleted', (payload) => {
   // never clear this state either. Optional-chained rather than destructured:
   // this is websocket input, and a message without a report should be
   // ignored, not throw out of the handler.
-  endBackup(payload.report?.schedule_id, payload.report?.repo_id)
+  endBackup(payload.agent_id, payload.report?.schedule_id, payload.report?.repo_id)
 })
 
 // A backup that was cancelled, or lost with an agent that restarted, never
 // completes - this is the only event that ends its progress card.
 onMessage('BackupStopped', (payload) => {
-  endBackup(payload.schedule_id, payload.repo_id)
+  endBackup(payload.agent_id, payload.schedule_id, payload.repo_id)
 })
 
-function endBackup(scheduleId: number | null | undefined, repoId: number | null | undefined): void {
+function endBackup(
+  agentId: number,
+  scheduleId: number | null | undefined,
+  repoId: number | null | undefined,
+): void {
   if (repoId == null) return
+  // Another host's backup ending says nothing about the one shown here.
+  if (backupAgentId.value !== null && backupAgentId.value !== agentId) return
   if (scheduleId != null) {
     if (scheduleId !== Number(props.id)) return
   } else if (!repoTargets.value.some((t) => t.repo_id === repoId)) {

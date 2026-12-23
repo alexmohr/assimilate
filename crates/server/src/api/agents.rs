@@ -587,6 +587,7 @@ pub async fn delete_agent(
     // After the delete, so a session that checks the agent's token from here
     // on finds no agent.
     state.registry.revoke(agent.id).await;
+    state.ui_broadcast.clear_active_backups_of(agent.id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1078,6 +1079,7 @@ pub async fn delete_agent_archives(
     if errors.is_empty() {
         db::delete_agent(&state.pool, agent.id).await?;
         state.registry.revoke(agent.id).await;
+        state.ui_broadcast.clear_active_backups_of(agent.id);
     }
 
     Ok(Json(DeleteAgentArchivesResponse {
@@ -1220,6 +1222,60 @@ mod tests {
             &over(MaxLen::Hostname),
         )));
         assert!(message.starts_with("wake_broadcast_address "), "{message}");
+    }
+
+    /// A deleted agent never reports the end of its backup, so its progress
+    /// goes with it, whichever way it is deleted.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn deleting_an_agent_drops_its_active_backup(pool: PgPool) {
+        let state = build_test_state(pool.clone(), b"agents-delete-test-key");
+        let admin = insert_auth_user(&pool, "agent-deleter").await;
+        for hostname in ["deleted-one", "deleted-two"] {
+            let agent = db::insert_agent(&pool, hostname, None, "hash", None, None)
+                .await
+                .unwrap();
+            state
+                .ui_broadcast
+                .set_active_backup(crate::ws::ui_broadcast::ActiveBackupSnapshot {
+                    hostname: hostname.to_owned(),
+                    agent_id: agent.id,
+                    target_name: "shared-repo".to_owned(),
+                    archive_name: None,
+                    schedule_id: None,
+                    repo_id: 1,
+                    progress_line: None,
+                    started_at: agent.created_at,
+                });
+        }
+        let query = || Query(DomainQuery { domain: None });
+
+        delete_agent(
+            State(state.clone()),
+            RequireAdmin(admin.clone()),
+            Path("deleted-one".to_owned()),
+            query(),
+        )
+        .await
+        .unwrap();
+        let left: Vec<String> = state
+            .ui_broadcast
+            .current_active_backups()
+            .into_iter()
+            .map(|backup| backup.hostname)
+            .collect();
+        assert_eq!(left, ["deleted-two"]);
+
+        let Json(deleted) = delete_agent_archives(
+            State(state.clone()),
+            RequireAdmin(admin),
+            Path("deleted-two".to_owned()),
+            query(),
+        )
+        .await
+        .unwrap();
+        assert!(deleted.success);
+        assert!(state.ui_broadcast.current_active_backups().is_empty());
     }
 
     #[ignore = "requires DATABASE_URL"]

@@ -20,6 +20,7 @@ import {
   FileSymlink,
   Folder,
   FolderSymlink,
+  HardDrive,
   History,
   RotateCcw,
   Undo2,
@@ -40,6 +41,7 @@ import ArchiveDiff from './ArchiveDiff.vue'
 import ArchiveGrowth from './ArchiveGrowth.vue'
 import FileDiffDialog from './FileDiffDialog.vue'
 import FileHistoryDialog from './FileHistoryDialog.vue'
+import MountDialog from './MountDialog.vue'
 import RestoreDialog from './RestoreDialog.vue'
 import ArchiveTreeSearch from './ArchiveTreeSearch.vue'
 import { comparableArchives, entryKind } from '../utils/fileDiff'
@@ -71,7 +73,7 @@ import {
   parseArchivePath,
   useArchivePathRoute,
 } from '../composables/useArchivePathRoute'
-import type { RestoreRun } from '../types/generated'
+import type { ArchiveMount, RestoreRun } from '../types/generated'
 
 /**
  * The open archive, as one card: its name over one muted line of facts, a
@@ -630,6 +632,13 @@ function onRestored(run: RestoreRun): void {
   picked.value = new Map()
 }
 
+/** Whether the dialog that mounts the open archive on an agent is shown. */
+const mountOpen = ref(false)
+
+function onMounting(mount: ArchiveMount): void {
+  toastSuccess(`Mounting on ${mount.hostname}. The repository page shows where and unmounts it.`)
+}
+
 /** The picked-files download in flight, if any; aborting it stops the borg behind it too. */
 const downloadController = ref<AbortController | null>(null)
 const downloading = computed(() => downloadController.value !== null)
@@ -768,8 +777,19 @@ function rowFacts(entry: DisplayEntry): string | null {
             </template>
           </p>
         </div>
+        <button
+          v-if="isAdmin && repoId !== null"
+          class="btn btn-sm btn-ghost"
+          type="button"
+          title="Browse the archive as a directory on a Linux agent"
+          data-testid="archive-mount"
+          @click="mountOpen = true"
+        >
+          <HardDrive :size="14" />
+          Mount...
+        </button>
         <!--
-          Everything that acts on the whole archive is in here, so the open
+          Everything else that acts on the whole archive is in here, so the open
           archive carries one menu instead of three header buttons and the list
           a bin on every row. Restoring single files is the selection bar's.
         -->
@@ -1185,6 +1205,15 @@ function rowFacts(entry: DisplayEntry): string | null {
       :paths="restorePaths"
       @close="restorePaths = null"
       @restored="onRestored"
+    />
+
+    <MountDialog
+      v-if="archive !== null && repoId !== null && mountOpen"
+      :open="mountOpen"
+      :repo-id="repoId"
+      :archive="archive"
+      @close="mountOpen = false"
+      @mounted="onMounting"
     />
 
     <FileDiffDialog

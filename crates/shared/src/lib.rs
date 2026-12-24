@@ -59,6 +59,7 @@ pub mod live_file;
 /// Machines: what is woken, shut down, and expected to be online or not.
 pub mod machines;
 /// Notification channel, rule and delivery wire types.
+pub mod mounts;
 pub mod notifications;
 /// Message types exchanged over the agent/server WebSocket connection.
 pub mod protocol;

@@ -148,6 +148,24 @@ pub enum AuditEvent {
         /// The agent that restores it.
         hostname: String,
     },
+    /// An archive was mounted on an agent.
+    MountArchive {
+        /// The mounted archive; absent for every archive of the repository.
+        archive: Option<String>,
+        /// The directory asked for; absent when the agent makes its own.
+        mount_point: Option<String>,
+        /// The agent it was mounted on.
+        hostname: String,
+    },
+    /// A mounted archive was unmounted.
+    UnmountArchive {
+        /// The mounted archive; absent for every archive of the repository.
+        archive: Option<String>,
+        /// The agent it was mounted on.
+        hostname: String,
+        /// Why the mount ended.
+        reason: crate::mounts::UnmountReason,
+    },
     /// A repository's key was exported.
     KeyExport {},
     /// A repository's key was imported.
@@ -755,6 +773,30 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn mounting_and_unmounting_round_trip() {
+        let events = [
+            AuditEvent::MountArchive {
+                archive: Some("nightly".to_owned()),
+                mount_point: None,
+                hostname: "web-01".to_owned(),
+            },
+            AuditEvent::UnmountArchive {
+                archive: None,
+                hostname: "web-01".to_owned(),
+                reason: crate::mounts::UnmountReason::Idle,
+            },
+        ];
+        for (event, name) in events.into_iter().zip(["mount_archive", "unmount_archive"]) {
+            let (action, details) = event.to_stored().unwrap();
+            assert_eq!(action, name);
+            assert_eq!(
+                AuditEvent::from_stored(&action, Some(details)).unwrap(),
+                event
+            );
+        }
     }
 
     #[test]

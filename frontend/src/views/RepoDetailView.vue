@@ -21,6 +21,7 @@ import BaseTabs from '../components/BaseTabs.vue'
 import RepoSchedulesTab from '../components/RepoSchedulesTab.vue'
 import RepoArchivesTab from '../components/RepoArchivesTab.vue'
 import RepoHeader from '../components/RepoHeader.vue'
+import MountsPanel from '../components/MountsPanel.vue'
 import RepoSettingsTab from '../components/RepoSettingsTab.vue'
 import RepoHostQuotaTile from '../components/RepoHostQuotaTile.vue'
 import { isRepoSettingsSection, type RepoSettingsSection } from '../utils/repoSettings'
@@ -254,6 +255,11 @@ onMounted(async () => {
         v-model="activeTab"
         :tabs="tabs"
         label="Repository sections"
+      />
+
+      <MountsPanel
+        :repo-id="repoId"
+        :is-admin="isAdmin"
       />
 
       <!-- Overview Tab -->

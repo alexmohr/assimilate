@@ -112,6 +112,8 @@ function wholeArchiveRestore(overrides: Partial<RestoreRun> = {}): RestoreRun {
 
 import { apiClient } from '../api/client'
 import ArchiveFileBrowser from './ArchiveFileBrowser.vue'
+import MountDialog from './MountDialog.vue'
+import { makeArchiveMount } from '../test-utils/archiveMount'
 import FileDiffDialog from './FileDiffDialog.vue'
 import FileHistoryDialog from './FileHistoryDialog.vue'
 
@@ -807,6 +809,28 @@ describe('ArchiveFileBrowser', () => {
     ])
     await wrapper.get('[data-testid="pick-all"]').setValue(true)
     expect(wrapper.find('[data-testid="restore-picked"]').exists()).toBe(true)
+  })
+
+  it('mounts the open archive on an agent, for admins', async () => {
+    const viewer = await mountWithEntries({ repoId: 5, archive: makeArchive('test-archive') })
+    expect(viewer.find('[data-testid="archive-mount"]').exists()).toBe(false)
+
+    const wrapper = await mountWithEntries({
+      repoId: 5,
+      archive: makeArchive('test-archive'),
+      isAdmin: true,
+    })
+    await wrapper.get('[data-testid="archive-mount"]').trigger('click')
+    const dialog = wrapper.getComponent(MountDialog)
+    expect(dialog.props('archive')).toMatchObject({ name: 'test-archive' })
+
+    dialog.vm.$emit('mounted', makeArchiveMount())
+    dialog.vm.$emit('close')
+    await flushPromises()
+    expect(toastSuccess).toHaveBeenCalledWith(
+      'Mounting on web-01. The repository page shows where and unmounts it.',
+    )
+    expect(wrapper.findComponent(MountDialog).exists()).toBe(false)
   })
 
   it('opens the Changes tab from the menu’s compare entry', async () => {

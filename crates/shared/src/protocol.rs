@@ -71,6 +71,8 @@ pub enum RepoOpKind {
     /// Server-side maintenance of an append-only repository: check, prune and
     /// compact with the maintenance key.
     Maintenance,
+    /// An archive mounted on an agent, which holds the repository's lock.
+    Mount,
 }
 
 /// An active operation on a repository, including its queued depth.
@@ -169,6 +171,17 @@ pub enum ServerToAgent {
         paths: Vec<String>,
         /// Local target path for restored files.
         target_path: String,
+    },
+    /// Mount an archive read-only on the agent's host. Answered with
+    /// [`AgentToServer::ArchiveMounted`] or [`AgentToServer::OperationFailed`];
+    /// an agent too old to know it answers with
+    /// [`AgentToServer::UnsupportedMessage`].
+    MountArchive(crate::mounts::MountRequest),
+    /// Unmount an archive again. Answered with
+    /// [`AgentToServer::ArchiveUnmounted`], also when there is no such mount.
+    UnmountArchive {
+        /// The [`crate::mounts::MountRequest::request_id`] it was mounted with.
+        request_id: String,
     },
     /// Instruct the agent to restore a database dump from an archive into
     /// the database server its source runs now.
@@ -327,6 +340,8 @@ crate::redacted_debug!(enum ServerToAgent {
     InitRepo { repo_path, ssh_user, ssh_host, ssh_port, passphrase: _, encryption, request_id },
     SearchArchive { request_id, repo_id, archive_name, pattern, max_archives },
     RestoreFiles { request_id, repo_id, archive_name, paths, target_path },
+    MountArchive(request),
+    UnmountArchive { request_id },
     RestoreDatabase { request_id, repo_id, archive_name, restore },
     DryRun { request_id, repo_id, schedule_id },
     ExportArchive { request_id, repo_id, archive_name },
@@ -735,6 +750,26 @@ pub enum AgentToServer {
         /// What the run did to the domain.
         outcome: VmSnapshotOutcome,
     },
+    /// An archive was mounted, and its files can be read.
+    ArchiveMounted {
+        /// Request identifier from the mount request.
+        request_id: String,
+        /// The directory its files are in.
+        mount_point: String,
+    },
+    /// A mount ended, asked for or not.
+    ArchiveUnmounted {
+        /// Request identifier from the mount request.
+        request_id: String,
+        /// Why it ended.
+        reason: crate::mounts::UnmountReason,
+    },
+    /// Every mount the agent holds, sent each time it connects, so the
+    /// server can tell which ones survived a lost connection or a restart.
+    ActiveMounts {
+        /// The mounts.
+        mounts: Vec<crate::mounts::AgentMount>,
+    },
     /// The agent could not handle a request it was sent, usually because a
     /// newer server sent a message type this agent does not know. Lets the
     /// server fail the pending request right away instead of waiting for it
@@ -804,6 +839,9 @@ crate::redacted_debug!(enum AgentToServer {
     VmSnapshotReport { schedule_id, outcomes },
     VmBuildResult { request_id, outcome, error },
     VmStageResult { request_id, outcome },
+    ArchiveMounted { request_id, mount_point },
+    ArchiveUnmounted { request_id, reason },
+    ActiveMounts { mounts },
     UnsupportedMessage { request_id, message_type },
     LiveFileRead { request_id, file },
     Pong,
@@ -989,6 +1027,13 @@ pub enum ServerToUi {
         repo_id: i64,
         /// The current operation, or `None` if no operation is active.
         op: Option<ActiveRepoOp>,
+    },
+    /// Notification that an archive of a repository was mounted, unmounted or
+    /// could not be. The mounts themselves are read from the API.
+    MountsChanged {
+        /// The repository whose mounts changed.
+        #[ts(type = "number")]
+        repo_id: i64,
     },
     /// Notification that a specific archive was deleted (the delete itself
     /// succeeded - the automatic compact that follows it is best-effort and

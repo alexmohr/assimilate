@@ -1057,7 +1057,7 @@ pub(crate) fn delete_archive_args(
 }
 
 /// Fails unless Assimilate has a record of the archive in this repository.
-async fn ensure_archive_known(
+pub(super) async fn ensure_archive_known(
     pool: &sqlx::PgPool,
     repo_id: i64,
     archive_name: &str,

@@ -34,10 +34,11 @@ mod dry_run;
 mod extract_tally;
 mod live_files;
 mod maintenance;
+mod mounts;
 mod queue;
 mod repo_handlers;
 mod transport;
-#[cfg(all(test, unix))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 pub(crate) use transport::setup_ssh_forward;
 mod vms;
 
@@ -76,6 +77,9 @@ pub struct Executor {
     /// The operator's virtual machine requests, run one after another off
     /// the command loop.
     vm_queue: vms::VmQueue,
+    /// The archives mounted on this host.
+    #[cfg(target_os = "linux")]
+    mounted: mounts::MountState,
 }
 
 impl Executor {
@@ -93,6 +97,8 @@ impl Executor {
             server_link: None,
             running_backups: crate::running::RunningBackups::default(),
             vm_queue: vms::VmQueue::default(),
+            #[cfg(target_os = "linux")]
+            mounted: mounts::MountState::default(),
         }
     }
 
@@ -170,9 +176,16 @@ impl Executor {
             )
             .await;
         }));
+        // Ends with this function: there is nobody left to tell then.
+        #[cfg(target_os = "linux")]
+        let mut tending = tokio::task::JoinSet::new();
+        #[cfg(target_os = "linux")]
+        tending.spawn(self.tend_mounts(&outbound_tx));
         while let Some(cmd) = cmd_rx.recv().await {
             self.dispatch(cmd, &outbound_tx).await;
         }
+        #[cfg(target_os = "linux")]
+        self.stop_mounts();
     }
 
     /// Takes the server's `config`, less what the host's policy refuses.
@@ -275,6 +288,8 @@ impl Executor {
                 self.handle_delete_archives(repo_id, archive_names, request_id, outbound_tx)
                     .await;
             }
+            ExecutorCommand::MountArchive(r) => mounts::mount(self, r, outbound_tx).await,
+            ExecutorCommand::UnmountArchive(id) => mounts::unmount(self, id, outbound_tx).await,
             ExecutorCommand::CancelBackup { repo_id } => {
                 self.handle_cancel_backup(repo_id, outbound_tx).await;
             }

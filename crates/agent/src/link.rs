@@ -51,6 +51,25 @@ impl ServerLink {
         .await
         .is_ok_and(|waited| waited.is_ok())
     }
+
+    /// Whether the agent is connected now.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn state(&self) -> LinkState {
+        *self.0.borrow()
+    }
+
+    /// Waits until the agent connects anew. Returns `false` once it never
+    /// will, because it is shutting down.
+    #[cfg(target_os = "linux")]
+    pub async fn connected_anew(&mut self) -> bool {
+        while self.0.changed().await.is_ok() {
+            if matches!(*self.0.borrow_and_update(), LinkState::Up) {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// A connection state starting out [`LinkState::Down`]: the reporting end
@@ -91,6 +110,26 @@ mod tests {
         let (reporter, link) = channel();
         reporter.report(LinkState::Up);
         assert!(link.wait_up(Duration::ZERO).await);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn every_connection_is_told_once() {
+        let (reporter, mut link) = channel();
+        reporter.report(LinkState::Up);
+        assert_eq!(link.state(), LinkState::Up);
+        assert!(link.connected_anew().await);
+
+        let waiter = tokio::spawn(async move { (link.connected_anew().await, link) });
+        reporter.report(LinkState::Down);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!waiter.is_finished());
+        reporter.report(LinkState::Up);
+        let (up, mut link) = waiter.await.unwrap();
+        assert!(up);
+
+        drop(reporter);
+        assert!(!link.connected_anew().await);
     }
 
     /// With the client gone the agent is shutting down: nothing reconnects.

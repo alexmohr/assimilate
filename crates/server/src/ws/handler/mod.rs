@@ -510,6 +510,16 @@ async fn handle_agent_message_impl(
         AgentToServer::LiveFileRead { request_id, file } => {
             handle_live_file_read(hostname, agent_id, state, request_id, file).await;
         }
+        AgentToServer::ArchiveMounted {
+            request_id,
+            mount_point,
+        } => crate::mounts::mounted(state, agent_id, request_id, mount_point).await,
+        AgentToServer::ArchiveUnmounted { request_id, reason } => {
+            crate::mounts::unmounted(state, agent_id, &request_id, reason).await;
+        }
+        AgentToServer::ActiveMounts { mounts } => {
+            crate::mounts::reconcile(state, agent_id, hostname, mounts).await;
+        }
         AgentToServer::UnsupportedMessage {
             request_id,
             message_type,
@@ -590,6 +600,7 @@ mod tests {
     };
     mod abandoned_runs;
     mod awaited_results;
+    mod mounts;
     mod shared_repo;
 
     use crate::{

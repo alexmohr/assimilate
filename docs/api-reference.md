@@ -279,6 +279,18 @@ A restore's `status` is `pending` (waiting for the agent), `running`, `success`,
 
 Restore `paths` are archive paths, checked like download paths: no `..`, no leading `-`, no empty path. One leading `/` is dropped, as borg drops it. A download or restore names at most 1000 paths, and a path named twice is used once. A restore's `target_path` is the absolute directory every path is restored under, keeping its archive structure; omitted or `/`, each path goes back to its original location. It is a POSIX path (`/srv/restore`) or a Windows drive path (`C:\restore`, for a Windows agent; any other agent refuses it), and must not contain `.` or `..` components or control characters. The agent checks it again before running `borg extract`. Finished restores are deleted with the system events, after `system_event_retention_days`.
 
+### Mounts
+
+[Archives mounted on agents](mounts.md).
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/mounts` | List the mounts on repositories and agents the caller can see, including those that failed in the last hour |
+| `POST` | `/api/repos/{repo_id}/mounts` | Mount an archive on `agent_id`; returns `202 Accepted` with the mount. Needs the **extract** permission |
+| `DELETE` | `/api/mounts/{id}` | Unmount, or take a failed mount off the list. Needs the **extract** permission |
+
+The request also takes `archive_name` (left out, all archives are mounted), `mount_point` (administrators only; left out, the agent makes one) and `idle_timeout_minutes` (5 to 240, 30 by default). `409 Conflict` means that the repository is in use or the agent is not connected. A mount's `status` is `mounting`, `mounted`, `unmounting` or `failed`, with the reason in `error_message`; a mount that ended is gone from the list. Every change is pushed as a `MountsChanged` event with the `repo_id`.
+
 ### Schedules
 
 | Method | Path | Description |
@@ -503,6 +515,8 @@ Authentication is performed via the `Hello` message immediately after connection
 | `SearchResult` / `RestoreCompleted` / `DryRunResult` / `ExportReady` | Results of on-demand operations |
 | `KeyExportResult` / `KeyImportResult` / `PassphraseChanged` / `MigrateEncryptionCompleted` | Key-management results |
 | `DeleteArchivesResult` | Result of an archive deletion request |
+| `ArchiveMounted` / `ArchiveUnmounted` | An archive was mounted, or its mount ended and why |
+| `ActiveMounts` | The archives the agent has mounted, sent on every connection |
 | `OperationProgress` / `OperationFailed` | Progress and failure reporting for long operations |
 | `UnsupportedMessage` | The agent could not handle a request it was sent (usually a message type it predates); carries the request's `request_id` and `message_type` so the server fails that request at once |
 | `RestartFailed` | Sent when the agent cannot honor a restart request |
@@ -519,6 +533,7 @@ Authentication is performed via the `Hello` message immediately after connection
 | `SearchArchive` / `RestoreFiles` / `DryRun` / `ExportArchive` | On-demand operations |
 | `KeyExport` / `KeyImport` / `ChangePassphrase` | Key-management operations |
 | `DeleteArchives` | Delete named archives |
+| `MountArchive` / `UnmountArchive` | [Mount an archive](mounts.md), or end a mount |
 | `RestartAgent` | Instruct the agent process to restart |
 | `ShuttingDown` | Sent when the server is shutting down; the agent reconnects as soon as the server is back |
 

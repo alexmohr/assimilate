@@ -71,6 +71,13 @@ impl MountTable {
             .rfind(|mount| mount.source == source && mount.root == Path::new("/"))
     }
 
+    /// The mounts whose source `wanted` accepts, in the kernel's order.
+    pub fn mounts_from(&self, wanted: impl Fn(&str) -> bool) -> impl Iterator<Item = &Mount> {
+        self.mounts
+            .iter()
+            .filter(move |mount| wanted(&mount.source))
+    }
+
     /// The mount points strictly below `dir`, outermost first.
     #[must_use]
     pub fn mount_points_below(&self, dir: &Path) -> Vec<PathBuf> {

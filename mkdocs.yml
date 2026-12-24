@@ -84,6 +84,7 @@ nav:
       - Archive Browsing: archives.md
       - Restoring Files: restore.md
       - Restoring onto a New Machine: restore-new-machine.md
+      - Mounting Archives: mounts.md
       - Storage Quotas: quotas.md
       - Host Storage Quotas: server-quotas.md
   - Monitoring:

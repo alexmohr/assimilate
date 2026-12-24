@@ -40,6 +40,8 @@ Each action records a fixed set of details. Every entry made for a signed-in use
 | `read_live_file` | `agent` | The `hostname` a file was read from as it is now, for a [file history](archives.md#file-history), and its `path`. Never the file's contents |
 | `restore_files` | `repo` | `archive`, the restored `paths` and their `path_count`, the `target_path` on the agent (`/` for the original locations) and its `hostname` |
 | `restore_database` | `repo` | `archive`, the dump's `archive_path`, its `source`, the dumped `database`, the `target` (a new database's name, or the original) and the agent's `hostname` |
+| `mount_archive` | `repo` | the mounted `archive`, or none for all of them, the `mount_point` if one was asked for, and the agent's `hostname` |
+| `unmount_archive` | `repo` | the `archive`, the agent's `hostname`, and the `reason`: `requested`, `idle`, `expired`, `connection_lost`, `agent_stopped`, or `ended` if borg went away. Recorded for `system` unless someone asked for it |
 | `add_archive_tag` | `repo` | the tagged `archive` and the `tag` |
 | `remove_archive_tag` | `repo` | the `archive` and the removed `tag` |
 

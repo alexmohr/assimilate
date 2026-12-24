@@ -109,6 +109,7 @@ impl VisibleScope {
             } => self.agent(*agent_id) && self.repo(*repo_id),
             ServerToUi::ImportProgress { repo_id, .. }
             | ServerToUi::RepoOpChanged { repo_id, .. }
+            | ServerToUi::MountsChanged { repo_id }
             | ServerToUi::ArchiveDeleted { repo_id, .. } => self.repo(*repo_id),
             // Carry no agent or repository: a bare "refetch" signal, and a
             // restore's id and status only (its details stay admin-only
@@ -348,6 +349,13 @@ mod tests {
         assert!(!audience.may_see(&started(MINE, "their-repo")));
         assert!(!audience.may_see(&check_completed(MINE, "their-repo")));
         assert!(!audience.may_see(&run_event(MINE, 99)));
+    }
+
+    #[test]
+    fn a_limited_user_sees_only_their_own_repos_mounts_change() {
+        let audience = limited();
+        assert!(audience.may_see(&ServerToUi::MountsChanged { repo_id: 10 }));
+        assert!(!audience.may_see(&ServerToUi::MountsChanged { repo_id: 99 }));
     }
 
     #[test]

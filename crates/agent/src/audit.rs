@@ -64,6 +64,10 @@ pub fn describe(msg: &ServerToAgent) -> Option<String> {
              {target_path:?}",
             paths.len()
         ),
+        ServerToAgent::MountArchive(request) => describe_mount(request),
+        ServerToAgent::UnmountArchive { request_id } => {
+            format!("unmount the archive of request {request_id:?}")
+        }
         ServerToAgent::RestoreDatabase {
             repo_id,
             archive_name,
@@ -122,6 +126,19 @@ pub fn describe(msg: &ServerToAgent) -> Option<String> {
         ServerToAgent::Enrolled { .. } => "accept an enrollment".to_owned(),
         ServerToAgent::EnrollRefused { .. } => "note a refused enrollment".to_owned(),
     })
+}
+
+/// What `request` mounts, and where.
+fn describe_mount(request: &shared::mounts::MountRequest) -> String {
+    let named = |name: Option<&str>, unnamed: &str| {
+        name.map_or_else(|| unnamed.to_owned(), |name| format!("{name:?}"))
+    };
+    format!(
+        "mount archive {} of repository {:?} on {}",
+        named(request.archive_name.as_deref(), "(all)"),
+        request.repo_id,
+        named(request.mount_point.as_deref(), "a directory of its own")
+    )
 }
 
 /// Where each repository of `config` is, what its schedules back up and how
@@ -367,6 +384,32 @@ mod tests {
         assert!(
             restore("/var/lib/assimilate/restore/r")
                 .ends_with("to \"/var/lib/assimilate/restore/r\"")
+        );
+    }
+
+    #[test]
+    fn a_mount_says_what_goes_where() {
+        let mount = |archive: Option<&str>, mount_point: Option<&str>| {
+            describe(&ServerToAgent::MountArchive(shared::mounts::MountRequest {
+                request_id: "r".to_owned(),
+                repo_id: RepoId(3),
+                archive_name: archive.map(str::to_owned),
+                mount_point: mount_point.map(str::to_owned),
+                idle_timeout_minutes: 30,
+            }))
+        };
+        assert_eq!(
+            mount(Some("web-1"), Some("/mnt/a")).as_deref(),
+            Some("mount archive \"web-1\" of repository RepoId(3) on \"/mnt/a\"")
+        );
+        assert_eq!(
+            mount(None, None).as_deref(),
+            Some("mount archive (all) of repository RepoId(3) on a directory of its own")
+        );
+        let request_id = "r".to_owned();
+        assert_eq!(
+            describe(&ServerToAgent::UnmountArchive { request_id }).as_deref(),
+            Some("unmount the archive of request \"r\"")
         );
     }
 

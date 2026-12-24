@@ -140,6 +140,8 @@ export function auditActionTone(action: AuditEvent['action']): BadgeTone {
       return 'accent'
     case 'download_files':
     case 'export_archive':
+    case 'mount_archive':
+    case 'unmount_archive':
     case 'read_live_file':
     case 'scan_ssh_host_key':
     case 'key_export':

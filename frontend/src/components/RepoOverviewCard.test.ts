@@ -79,6 +79,10 @@ describe('RepoOverviewCard', () => {
       expect(mount({ repo: repo({ last_op_kind: kind }) }).text()).toContain(label)
     })
 
+    it('labels an archive mount as the last operation', () => {
+      expect(mount({ repo: repo({ last_op_kind: 'mount' }) }).text()).toContain('Archive mount')
+    })
+
     it('passes an unrecognized operation kind through rather than blanking it', () => {
       expect(mount({ repo: repo({ last_op_kind: 'future_op' }) }).text()).toContain('future_op')
     })

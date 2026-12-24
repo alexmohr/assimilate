@@ -189,6 +189,8 @@ describe('auditActionTone', () => {
     ['migrate_encryption', 'warning'],
     ['exec_borg', 'warning'],
     ['download_files', 'info'],
+    ['mount_archive', 'info'],
+    ['unmount_archive', 'info'],
     ['read_live_file', 'info'],
     ['key_export', 'info'],
     ['login', 'info'],

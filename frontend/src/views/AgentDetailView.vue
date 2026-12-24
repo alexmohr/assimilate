@@ -51,6 +51,7 @@ import BaseModal from '../components/BaseModal.vue'
 import BaseTabs, { type TabOption } from '../components/BaseTabs.vue'
 import AgentBorgNotice from '../components/AgentBorgNotice.vue'
 import AgentHeader from '../components/AgentHeader.vue'
+import MountsPanel from '../components/MountsPanel.vue'
 import AgentOverviewTab, { type LiveBackup } from '../components/AgentOverviewTab.vue'
 import AgentSchedulesTab from '../components/AgentSchedulesTab.vue'
 import AgentArchivesTab from '../components/AgentArchivesTab.vue'
@@ -904,6 +905,11 @@ watch(wsStatus, (newStatus, oldStatus) => {
         v-model="activeTab"
         :tabs="tabs"
         label="Agent sections"
+      />
+
+      <MountsPanel
+        :agent-id="agent.id"
+        :is-admin="isAdmin"
       />
 
       <div class="tab-content fade-in">

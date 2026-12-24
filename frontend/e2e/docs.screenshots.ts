@@ -427,6 +427,17 @@ test.describe('signed in', () => {
     await page.keyboard.press('Escape')
   })
 
+  test('mounting an archive', async ({ page }) => {
+    await visit(page, '/agents/web-server-01?tab=backups')
+    await searchArchives(page, 'web-server-01-backup')
+    await archiveRows(page).first().click()
+    await waitForIndex(page)
+    await page.getByTestId('archive-mount').click()
+    const dialog = page.getByRole('dialog', { name: 'Mount archive' })
+    await expect(dialog.getByRole('button', { name: 'Mount' })).toBeEnabled()
+    await shot(page, 'mount-dialog')
+  })
+
   test('repositories', async ({ page }) => {
     await visit(page, '/repos')
     await shot(page, 'repositories')

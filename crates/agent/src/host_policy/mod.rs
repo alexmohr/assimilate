@@ -27,6 +27,8 @@ pub use self::approvals::Approvals;
 pub use self::approvals::{ApproveError, approve_command};
 #[cfg(all(unix, test))]
 pub use self::hooks::LocalHooks;
+#[cfg(target_os = "linux")]
+pub use self::trust::{Expect, check_path};
 #[cfg(unix)]
 pub use self::trust::{TrustError, TrustedOwner, read_trusted};
 pub use self::{

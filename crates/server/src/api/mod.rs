@@ -64,6 +64,8 @@ pub mod logs;
 pub mod machines;
 /// The Prometheus `/metrics` endpoint and its settings.
 pub mod metrics;
+/// Archives mounted on agents.
+pub mod mounts;
 /// Notification endpoints.
 pub mod notifications;
 /// Repository permission endpoints.

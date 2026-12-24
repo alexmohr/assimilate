@@ -558,6 +558,12 @@ where
                 warn!("Executor command channel closed");
             }
         }
+        ServerToAgent::MountArchive(request) => {
+            hand_over(exec_cmd_tx, ExecutorCommand::MountArchive(request)).await;
+        }
+        ServerToAgent::UnmountArchive { request_id } => {
+            hand_over(exec_cmd_tx, ExecutorCommand::UnmountArchive(request_id)).await;
+        }
         ServerToAgent::RestoreDatabase {
             request_id,
             repo_id,
@@ -658,6 +664,13 @@ where
     }
 
     Ok(())
+}
+
+/// Passes `command` on to the executor, which answers it itself.
+async fn hand_over(exec_cmd_tx: &mpsc::Sender<ExecutorCommand>, command: ExecutorCommand) {
+    if exec_cmd_tx.send(command).await.is_err() {
+        warn!("Executor command channel closed");
+    }
 }
 
 /// Logs a message this agent cannot handle and keeps the connection open, so
@@ -872,6 +885,39 @@ pub(crate) mod tests {
         assert_eq!(sink.0.len(), 0, "the executor answers, not the socket loop");
 
         assert_a_closed_executor_is_logged(&request, exec_cmd_tx, exec_cmd_rx, &mut sink).await;
+    }
+
+    #[tokio::test]
+    async fn mounting_and_unmounting_reach_the_executor() {
+        let (exec_cmd_tx, mut exec_cmd_rx) = mpsc::channel(2);
+        let mut sink = RecordingSink::default();
+        let asked = shared::mounts::MountRequest {
+            request_id: "req-mount".to_owned(),
+            repo_id: shared::types::RepoId(3),
+            archive_name: Some("web-01-2026-12-01".to_owned()),
+            mount_point: None,
+            idle_timeout_minutes: 30,
+        };
+        let mount = serde_json::to_string(&ServerToAgent::MountArchive(asked.clone())).unwrap();
+        let unmount = serde_json::to_string(&ServerToAgent::UnmountArchive {
+            request_id: "req-mount".to_owned(),
+        })
+        .unwrap();
+        for request in [&mount, &unmount] {
+            let result = handle_text_message(request, &exec_cmd_tx, &mut sink).await;
+            assert!(result.is_ok());
+        }
+
+        assert!(matches!(
+            exec_cmd_rx.recv().await,
+            Some(ExecutorCommand::MountArchive(request)) if request == asked
+        ));
+        assert!(matches!(
+            exec_cmd_rx.recv().await,
+            Some(ExecutorCommand::UnmountArchive(id)) if id == "req-mount"
+        ));
+
+        assert_a_closed_executor_is_logged(&mount, exec_cmd_tx, exec_cmd_rx, &mut sink).await;
     }
 
     #[tokio::test]

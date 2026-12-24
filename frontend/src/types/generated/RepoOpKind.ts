@@ -11,4 +11,5 @@ export type RepoOpKind =
   | "break_lock"
   | "delete_archive"
   | "compact_repo"
-  | "maintenance";
+  | "maintenance"
+  | "mount";

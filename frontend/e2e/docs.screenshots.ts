@@ -19,6 +19,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import {
   expandAllArchiveGroups,
   loginAsAdmin,
+  seededAgentId,
   seededGrowthArchive,
   seededIdByName,
   seededNginxComparison,
@@ -413,6 +414,16 @@ test.describe('signed in', () => {
     await restoreDialog.getByRole('radio', { name: /Into a folder/ }).check()
     await restoreDialog.getByLabel('Folder', { exact: true }).fill('/srv/restore')
     await shot(page, 'restore-dialog')
+    await page.keyboard.press('Escape')
+
+    // The whole archive onto another machine, at the original paths
+    // (docs/restore-new-machine.md).
+    await page.getByRole('button', { name: 'Archive actions' }).click()
+    await page.getByRole('menuitem', { name: 'Restore whole archive...' }).click()
+    const mediaStore = await seededAgentId(page, 'media-store-01')
+    await restoreDialog.locator(`input[name="restore-agent"][value="${mediaStore}"]`).check()
+    await expect(restoreDialog.getByRole('radio', { name: /Original paths/ })).toBeChecked()
+    await shot(page, 'restore-new-machine')
     await page.keyboard.press('Escape')
   })
 

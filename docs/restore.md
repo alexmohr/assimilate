@@ -39,6 +39,8 @@ A database dump in an archive is restored straight into its database server, wit
 
 ## Agent-Side Restore
 
+To bring a whole lost machine back onto new hardware, follow [Restoring onto a New Machine](restore-new-machine.md).
+
 Agent-side restore extracts files directly on the agent machine — no data passes through the Assimilate server or your browser. This is the right approach for large restores or when the destination is the agent's own filesystem.
 
 In the archive browser, tick the files and directories to restore and click **Restore...** in the selection bar, or choose **Restore whole archive...** in the archive's **...** menu. The [Where to restore](archives.md#where-to-restore) dialog then asks which agent to restore onto — the machine the archive came from, to begin with — and whether to put everything back at its original paths or under a folder, and shows where each item will land before you start.
@@ -47,7 +49,7 @@ Every picked path is restored by one `borg extract` run, at most 1000 paths per 
 
 ### Restore Status
 
-A restore runs in the background. Starting one records it and returns at once, however long `borg extract` takes, so a large restore never runs into a request timeout. A restore moves through these states:
+A restore runs in the background. Starting one records it and returns at once, however long `borg extract` takes, so a large restore never runs into a request timeout. The agent stops a restore only when borg is still running after seven days. A restore moves through these states:
 
 | Status | Meaning |
 |--------|---------|
@@ -101,6 +103,7 @@ sequenceDiagram
 
 ## Related Pages
 
+- [Restoring onto a New Machine](restore-new-machine.md) — bring a lost machine back onto new hardware
 - [Archive Browsing & Extraction](archives.md) — browse archive contents and download individual files
 - [Scheduling & Retention](scheduling.md) — configure backup schedules and retention policies
 - [Agent Management](agents.md) — manage connected agents

@@ -26,11 +26,17 @@ use crate::{
 };
 
 /// Request payload for importing a borg repository key.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct ImportKeyRequest {
     /// The key data to import.
     pub key_data: String,
 }
+
+shared::redacted_debug!(
+    struct ImportKeyRequest {
+        key_data: _,
+    }
+);
 
 /// Request payload for changing a repository passphrase.
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -39,11 +45,11 @@ pub struct ChangePassphraseRequest {
     pub new_passphrase: String,
 }
 
-impl std::fmt::Debug for ChangePassphraseRequest {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        redacted(f, "ChangePassphraseRequest", "new_passphrase")
+shared::redacted_debug!(
+    struct ChangePassphraseRequest {
+        new_passphrase: _,
     }
-}
+);
 
 /// Request payload for setting the passphrase Assimilate uses for a repository.
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -52,16 +58,11 @@ pub struct SetPassphraseRequest {
     pub passphrase: String,
 }
 
-impl std::fmt::Debug for SetPassphraseRequest {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        redacted(f, "SetPassphraseRequest", "passphrase")
+shared::redacted_debug!(
+    struct SetPassphraseRequest {
+        passphrase: _,
     }
-}
-
-/// Formats a request whose only field is a secret, without the secret.
-fn redacted(f: &mut std::fmt::Formatter<'_>, name: &str, field: &str) -> std::fmt::Result {
-    f.debug_struct(name).field(field, &"[REDACTED]").finish()
-}
+);
 
 #[utoipa::path(
     post,

@@ -1149,6 +1149,26 @@ mod tests {
         "a".repeat(max.chars().saturating_add(1))
     }
 
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_new_agents_token_is_returned_but_never_debug_printed(pool: PgPool) {
+        let admin = insert_auth_user(&pool, "agent-admin").await;
+        let req = serde_json::from_value(json!({ "hostname": "web-01" })).unwrap();
+
+        let (_, Json(created)) = create_agent(
+            State(build_test_state(pool, b"agents-token-test-key")),
+            RequireAdmin(admin),
+            ApiJson(req),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(created.token.len(), 64);
+        let printed = format!("{created:?}");
+        assert!(!printed.contains(&created.token));
+        assert!(printed.contains("token: \"[REDACTED]\""));
+    }
+
     #[test]
     fn agent_update_accepts_every_field_at_its_limit() {
         let at = |max: MaxLen| "a".repeat(max.chars());

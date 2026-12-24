@@ -117,7 +117,7 @@ pub struct TestConnectionResponse {
 
 /// Request payload for deploying the server's SSH public key to a remote host's
 /// `authorized_keys`, authenticating with a password for the initial connection.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct DeployKeyRequest {
     /// Hostname or IP address of the remote machine to deploy the key to.
     pub ssh_host: String,
@@ -132,6 +132,14 @@ pub struct DeployKeyRequest {
     #[serde(default = "default_use_sftp")]
     pub use_sftp: bool,
 }
+
+shared::redacted_debug!(struct DeployKeyRequest {
+    ssh_host,
+    ssh_user,
+    ssh_port,
+    password: _,
+    use_sftp,
+});
 
 fn default_ssh_user() -> String {
     "borg".to_string()

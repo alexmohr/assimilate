@@ -18,7 +18,7 @@ The canonical rules are in `AGENTS.md` under "Non-negotiable rules" — always t
 
 * Passphrases are encrypted at rest using AES-256-GCM. Never store, log, or transmit passphrases in plaintext — at any layer: database, logs, WebSocket messages, error responses.
 * Agent tokens must be cryptographically random (32+ bytes), generated with a CSPRNG.
-* Never log sensitive data (passphrases, tokens, SSH keys). Use `[REDACTED]` placeholders in debug output. Check new `tracing::debug!`/`Debug` derives for accidental leakage of secret-bearing structs.
+* Never log sensitive data (passphrases, tokens, SSH keys). Use `[REDACTED]` placeholders in debug output. A type that carries a plaintext secret never derives `Debug`: use `shared::redacted_debug!` (`crates/shared/src/redact.rs`), which does not compile until every field is listed as shown or hidden.
 * All user-facing input must be validated. Never trust input from agents or API callers without validation.
 * SSH agent forwarding relays the server's SSH agent socket to `borg` on agent machines so no SSH private keys need to be distributed to agent machines. The architecture (WebSocket relay at `/ws/ssh-agent/:hostname`, temporary Unix domain sockets, token verification, `SSH_AUTH_SOCK` injection into the borg subprocess) is documented in `docs/ssh-agent-forwarding.md` — read it before modifying the relay endpoint, the temp-socket handling, or the token-verification path.
 

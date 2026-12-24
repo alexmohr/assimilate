@@ -86,7 +86,7 @@ pub struct EnrollmentTokenResponse {
 }
 
 /// A created token: the list entry and the one time its secret is shown.
-#[derive(Debug, Clone, Serialize, TS, ToSchema)]
+#[derive(Clone, Serialize, TS, ToSchema)]
 #[ts(export)]
 pub struct CreateEnrollmentTokenResponse {
     /// The token's list entry.
@@ -94,6 +94,8 @@ pub struct CreateEnrollmentTokenResponse {
     /// The token itself. It is not stored and cannot be shown again.
     pub plaintext: String,
 }
+
+crate::redacted_debug!(struct CreateEnrollmentTokenResponse { token, plaintext: _ });
 
 /// Response listing enrollment tokens.
 #[derive(Debug, Clone, Serialize, TS, ToSchema)]

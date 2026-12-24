@@ -151,12 +151,14 @@ impl MatchedChannel {
     }
 }
 
-#[derive(Debug, FromRow)]
+#[derive(FromRow)]
 struct PushSubscriptionRow {
     endpoint: String,
     p256dh: String,
     auth: String,
 }
+
+shared::redacted_debug!(struct PushSubscriptionRow { endpoint, p256dh, auth: _ });
 
 /// Resolves `event`'s Activity Log deep link (see [`build_activity_path`]) into an absolute
 /// URL using the `public_url` system setting, when one is configured and the event is
@@ -2447,5 +2449,19 @@ mod tests {
         }));
         let (_, body) = push_title_and_body(&cfg, &p);
         assert_eq!(body.trim(), "web-server-01");
+    }
+
+    #[test]
+    fn a_push_subscription_never_debug_prints_the_client_secret() {
+        let row = PushSubscriptionRow {
+            endpoint: "https://push.example".to_owned(),
+            p256dh: "pub".to_owned(),
+            auth: "hunter2".to_owned(),
+        };
+        assert_eq!(
+            format!("{row:?}"),
+            "PushSubscriptionRow { endpoint: \"https://push.example\", p256dh: \"pub\", auth: \
+             \"[REDACTED]\" }"
+        );
     }
 }

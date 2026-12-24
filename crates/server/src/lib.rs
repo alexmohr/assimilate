@@ -64,6 +64,8 @@ pub mod power;
 pub mod quota_enforcement;
 /// IP-based rate limiter middleware.
 pub mod rate_limit;
+#[cfg(test)]
+mod redaction_tests;
 /// Catching up a run that failed because the repository host was away.
 pub mod repo_catch_up;
 /// Per-repository mutex that serialises borg operations on the same repo.

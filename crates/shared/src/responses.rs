@@ -67,7 +67,7 @@ pub struct HealthCheckResponse {
     pub background_ops_in_flight: bool,
 }
 
-#[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
+#[derive(Clone, Serialize, TS, utoipa::ToSchema)]
 #[ts(export)]
 /// Response containing login.
 pub struct LoginResponse {
@@ -84,6 +84,14 @@ pub struct LoginResponse {
     /// Temporary session token used during two-step login.
     pub temp_token: Option<String>,
 }
+
+crate::redacted_debug!(struct LoginResponse {
+    user,
+    session_expires_at,
+    remember_me,
+    totp_required,
+    temp_token: _,
+});
 
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
 #[ts(export)]
@@ -127,7 +135,7 @@ pub struct RefreshSessionResponse {
     pub session_expires_at: Timestamp,
 }
 
-#[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
+#[derive(Clone, Serialize, TS, utoipa::ToSchema)]
 #[ts(export)]
 /// Response containing TOTP setup information.
 pub struct TotpSetupResponse {
@@ -138,6 +146,14 @@ pub struct TotpSetupResponse {
     /// Recovery codes for account access if TOTP device is lost.
     pub recovery_codes: Vec<String>,
 }
+
+crate::redacted_debug!(
+    struct TotpSetupResponse {
+        secret: _,
+        qr_uri: _,
+        recovery_codes: _,
+    }
+);
 
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
 #[ts(export)]
@@ -463,7 +479,7 @@ pub struct HostWakeSettingsResponse {
     pub shutdown_after_backup: bool,
 }
 
-#[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
+#[derive(Clone, Serialize, TS, utoipa::ToSchema)]
 #[ts(export)]
 /// Response containing create agent.
 pub struct CreateAgentResponse {
@@ -472,6 +488,8 @@ pub struct CreateAgentResponse {
     /// Authentication token.
     pub token: String,
 }
+
+crate::redacted_debug!(struct CreateAgentResponse { agent, token: _ });
 
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
 #[ts(export)]
@@ -761,13 +779,19 @@ pub struct RunEventResponse {
     pub occurred_at: Timestamp,
 }
 
-#[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
+#[derive(Clone, Serialize, TS, utoipa::ToSchema)]
 #[ts(export)]
 /// Response containing passphrase.
 pub struct PassphraseResponse {
     /// Repository passphrase.
     pub passphrase: String,
 }
+
+crate::redacted_debug!(
+    struct PassphraseResponse {
+        passphrase: _,
+    }
+);
 
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
 #[ts(export)]
@@ -1762,7 +1786,7 @@ pub struct ApiTokenResponse {
     pub created_at: Timestamp,
 }
 
-#[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
+#[derive(Clone, Serialize, TS, utoipa::ToSchema)]
 #[ts(export)]
 /// Response containing create api token.
 pub struct CreateApiTokenResponse {
@@ -1771,6 +1795,8 @@ pub struct CreateApiTokenResponse {
     /// Plaintext token value.
     pub plaintext: String,
 }
+
+crate::redacted_debug!(struct CreateApiTokenResponse { token, plaintext: _ });
 
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
 #[ts(export)]
@@ -3075,7 +3101,7 @@ pub struct DeployStepResponse {
 }
 
 /// The state of an agent deploy running on the server, or the last one that ran.
-#[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
+#[derive(Clone, Serialize, TS, utoipa::ToSchema)]
 #[ts(export)]
 pub struct DeployStatusResponse {
     /// How the deploy as a whole stands.
@@ -3093,6 +3119,15 @@ pub struct DeployStatusResponse {
     /// Why the deploy failed.
     pub error: Option<String>,
 }
+
+crate::redacted_debug!(struct DeployStatusResponse {
+    state,
+    steps,
+    skipped,
+    token: _,
+    available_version,
+    error,
+});
 
 /// How a host in an upgrade rollout is upgraded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, utoipa::ToSchema)]

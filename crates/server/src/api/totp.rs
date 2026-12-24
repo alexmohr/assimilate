@@ -280,21 +280,33 @@ fn verify_totp_code(
 }
 
 /// Request payload for TOTP verification during setup.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct TotpVerifyRequest {
     /// The TOTP code to verify.
     pub code: String,
 }
 
+shared::redacted_debug!(
+    struct TotpVerifyRequest {
+        code: _,
+    }
+);
+
 /// Request payload for disabling TOTP.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct TotpDisableRequest {
     /// The user's current password (required for security).
     pub password: String,
 }
 
+shared::redacted_debug!(
+    struct TotpDisableRequest {
+        password: _,
+    }
+);
+
 /// Request payload for logging in with a recovery code.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct TotpRecoveryRequest {
     /// The recovery code.
     pub code: String,
@@ -302,14 +314,28 @@ pub struct TotpRecoveryRequest {
     pub temp_token: String,
 }
 
+shared::redacted_debug!(
+    struct TotpRecoveryRequest {
+        code: _,
+        temp_token: _,
+    }
+);
+
 /// Request payload for completing login with a TOTP code.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct TotpLoginVerifyRequest {
     /// The TOTP code.
     pub code: String,
     /// The temporary token from the first login step.
     pub temp_token: String,
 }
+
+shared::redacted_debug!(
+    struct TotpLoginVerifyRequest {
+        code: _,
+        temp_token: _,
+    }
+);
 
 #[utoipa::path(
     post,

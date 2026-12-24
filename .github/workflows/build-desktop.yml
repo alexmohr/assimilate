@@ -148,6 +148,13 @@ jobs:
         env:
           APP_VERSION_OVERRIDE: ${{ env.VERSION }}
         run: cargo "+${RUST_STABLE_TOOLCHAIN}" build --release --locked -p server -p agent
+      # The web UI links this file, so the app shows the notices of everything
+      # in it. Fails when a crate in one of the binaries has no license text.
+      - name: Add the binaries' third-party notices to the web UI's
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.RUST_STABLE_TOOLCHAIN }}
+        run: >
+          python scripts/rust_notices.py --binary server --binary agent --binary desktop --target "$TARGET" --append-to frontend/dist/third-party-licenses.txt
       - name: Stage the bundle
         run: >
           python scripts/desktop_bundle.py stage --target "$TARGET" --server "target/release/server$EXE" --agent "target/release/agent$EXE" --web frontend/dist --docs docs_html ${LIBXML2:+--libxml2 "$LIBXML2"}
@@ -205,6 +212,7 @@ jobs:
           test -f "$res/licenses/postgresql.txt"
           test -f "$res/licenses/borgbackup.txt"
           test -f "$res/web/index.html"
+          grep -q '^Rust standard library' "$res/web/third-party-licenses.txt"
           test -f "$res/docs/index.html"
           # Native paths: on Windows the tests read them outside Git Bash.
           native() { if [ "$RUNNER_OS" = Windows ]; then cygpath -w "$1"; else echo "$1"; fi; }

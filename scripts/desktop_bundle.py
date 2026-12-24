@@ -36,7 +36,8 @@ the Windows and macOS agents ship with since neither has a borg package to
 install. The archive is a .zip or a .tar.gz, as `--out` is named.
 
     python3 scripts/desktop_bundle.py stage-agent --target x86_64-pc-windows-msvc \\
-        --agent target/release/agent.exe --out dist/assimilate-agent.zip
+        --agent target/release/agent.exe --notices build/notices.txt \\
+        --out dist/assimilate-agent.zip
 """
 
 import argparse
@@ -410,16 +411,25 @@ def stage(
 
 # The standalone agent archive's top-level directory.
 AGENT_ARCHIVE_DIR = "assimilate-agent"
+# The notices of the crates in the agent, under its licenses/.
+AGENT_NOTICES = "third-party-licenses.txt"
 
 
 def stage_agent(
-    *, target: str, downloads: TargetDownloads, agent: Path, cache: Path, out: Path
+    *,
+    target: str,
+    downloads: TargetDownloads,
+    agent: Path,
+    cache: Path,
+    out: Path,
+    notices: Path | None = None,
 ) -> None:
     """Writes `out`, a .zip (Windows) or .tar.gz (macOS, whose archives keep
     the executable bits and links borg's build relies on) holding the agent
     for `target` as assimilate-agent[.exe], borg under borg/ (where the agent
     looks for it next to itself) and the license texts under licenses/, all
-    below one top-level directory."""
+    below one top-level directory. `notices` holds those of the crates in the
+    agent, written by scripts/rust_notices.py."""
     if not out.name.endswith((".zip", ".tar.gz")):
         raise BundleError(f"{out.name} is neither a .zip nor a .tar.gz")
     with tempfile.TemporaryDirectory() as tmp:
@@ -435,6 +445,8 @@ def stage_agent(
         for notice in downloads.notices:
             if notice.component is Component.BORG:
                 shutil.copyfile(fetch(notice, cache), licenses / notice.name)
+        if notices is not None:
+            shutil.copyfile(notices, licenses / AGENT_NOTICES)
         _install_binary(agent, root / f"assimilate-agent{exe_suffix(target)}")
 
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -493,6 +505,7 @@ def _stage_agent_command(args: argparse.Namespace, downloads: TargetDownloads) -
         agent=args.agent,
         cache=args.cache,
         out=args.out,
+        notices=args.notices,
     )
 
 
@@ -526,6 +539,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     agent_cmd.add_argument("--agent", type=Path, required=True)
     agent_cmd.add_argument("--out", type=Path, required=True, help="the .zip or .tar.gz to write")
+    agent_cmd.add_argument(
+        "--notices", type=Path, required=True, help="the notices from scripts/rust_notices.py"
+    )
     args = parser.parse_args(argv)
 
     try:

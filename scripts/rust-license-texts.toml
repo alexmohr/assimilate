@@ -1,0 +1,273 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+
+# License texts for the Rust crates in our binaries whose published source has
+# no license text. scripts/rust_notices.py puts them into the third-party
+# notices, and fails the build for such a crate that has no entry here.
+#
+# Every entry is reviewed by hand. `license` is the license the crate declares
+# in its Cargo.toml: the build fails when a new version declares another one.
+# `source` says where the text comes from. A text is copied as it is, never
+# completed: where the project names no copyright holder, neither do we.
+#
+# A crate that starts to ship its own license text uses that one, and its entry
+# here can go.
+
+# REUSE-IgnoreStart
+
+# The MIT license after its copyright lines, word for word the same in every text
+# below that names it as its `terms`.
+[terms]
+mit = '''
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+'''
+
+# Used under Apache-2.0, which asks for a copy of the license but, unlike MIT
+# and BSD, not for a copyright line. None of these crates ships a NOTICE file.
+# siphasher ships a file that only names its copyright holders and licenses; that
+# file goes into the notices as well.
+
+[[entry]]
+crates = [
+    "better_scoped_tls",
+    "bollard-stubs",
+    "bytes-str",
+    "kube",
+    "kube-client",
+    "kube-core",
+    "pageant",
+    "russh",
+    "russh-cryptovec",
+    "russh-util",
+    "swc_atoms",
+    "swc_common",
+    "swc_ecma_ast",
+    "swc_ecma_lexer",
+    "swc_ecma_parser",
+    "swc_visit",
+]
+license = "Apache-2.0"
+source = "The Apache License 2.0, as in this repository"
+file = "LICENSES/Apache-2.0.txt"
+
+[[entry]]
+crates = [
+    "libappindicator-sys",
+]
+license = "Apache-2.0 OR MIT"
+source = "The Apache License 2.0, as in this repository"
+file = "LICENSES/Apache-2.0.txt"
+
+[[entry]]
+crates = [
+    "ece-native",
+    "web-push-native",
+]
+license = "MIT OR Apache-2.0"
+source = "The Apache License 2.0, as in this repository"
+file = "LICENSES/Apache-2.0.txt"
+
+[[entry]]
+crates = [
+    "siphasher",
+]
+license = "MIT/Apache-2.0"
+source = "The Apache License 2.0, as in this repository"
+file = "LICENSES/Apache-2.0.txt"
+
+[[entry]]
+crates = [
+    "dispatch2",
+    "objc2-app-kit",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+    "objc2-exception-helper",
+    "objc2-quartz-core",
+    "objc2-system-configuration",
+    "objc2-web-kit",
+]
+license = "Zlib OR Apache-2.0 OR MIT"
+source = "The Apache License 2.0, as in this repository"
+file = "LICENSES/Apache-2.0.txt"
+
+# The crates themselves are used under Apache-2.0. The PostgreSQL license they
+# also name is the one of the PostgreSQL they download and run, whose text the
+# desktop app ships as licenses/postgresql.txt.
+
+[[entry]]
+crates = [
+    "postgresql_archive",
+    "postgresql_commands",
+    "postgresql_embedded",
+]
+license = "(Apache-2.0 OR MIT) AND PostgreSQL"
+source = "The Apache License 2.0, as in this repository"
+file = "LICENSES/Apache-2.0.txt"
+
+# Copied from the project's repository, at the commit the crate was published from.
+
+[[entry]]
+crates = [
+    "alloc-stdlib",
+]
+license = "BSD-3-Clause"
+source = "https://github.com/dropbox/rust-alloc-no-stdlib/blob/0a81fd6928ea3b33c8cd484aa4575d50ffb98012/LICENSE"
+text = '''
+Copyright (c) 2016 Dropbox, Inc.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+'''
+
+[[entry]]
+crates = [
+    "blake2b_simd",
+]
+license = "MIT"
+source = "https://github.com/oconnor663/blake2_simd/blob/47714dc3c424e82213d7f2eb4a833e3843017be5/LICENSE"
+text = '''
+MIT License
+
+Copyright (c) 2018 Jack O'Connor
+'''
+terms = "mit"
+
+[[entry]]
+crates = [
+    "dlopen2",
+]
+license = "MIT"
+source = "https://github.com/OpenByteDev/dlopen2/blob/cc80e4a0a90d499b677fdf7743699b4b3a43a989/LICENSE"
+text = '''
+MIT License
+
+Copyright (c) 2017 Szymon Wieloch
+Copyright (C) 2019 Ahmed Masud <ahmed.masud@saf.ai>
+Copyright (C) 2022 OpenByte <development.openbyte@gmail.com>
+'''
+terms = "mit"
+
+[[entry]]
+crates = [
+    "dprint-swc-ext",
+]
+license = "MIT"
+source = "https://github.com/dprint/dprint-swc-ext/blob/3925f142e1d857e4e2d8df168d262e6408b5eac9/LICENSE"
+text = '''
+The MIT License (MIT)
+
+Copyright (c) 2020 David Sherret
+'''
+terms = "mit"
+
+[[entry]]
+crates = [
+    "ts-rs",
+]
+license = "MIT"
+source = "https://github.com/Aleph-Alpha/ts-rs/blob/7182ad8289596097235406b715fa04506443b4ad/LICENSE"
+text = '''
+MIT License
+
+Copyright (c) 2020 Aleph Alpha GmbH
+'''
+terms = "mit"
+
+[[entry]]
+crates = [
+    "webview2-com",
+    "webview2-com-sys",
+]
+license = "MIT"
+source = "https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE"
+text = '''
+MIT License
+
+Copyright (c) 2021 Bill Avery
+'''
+terms = "mit"
+
+# The project's repository now only links to the MIT license. This is the last
+# license file it had, from the release of objc2-encode 4.0.3.
+
+[[entry]]
+crates = [
+    "block2",
+    "objc2",
+    "objc2-encode",
+    "objc2-foundation",
+]
+license = "MIT"
+source = "https://github.com/madsmtm/objc2/blob/4fc083f1c6d6784577e38b0ee8dbd344481e2fd2/LICENSE.txt"
+text = '''
+MIT License
+
+Copyright (c) Steven Sheldon
+'''
+terms = "mit"
+
+# The crate carries Microsoft's WebView2Loader library, which is linked into
+# the desktop app on Windows. Its license comes with the NuGet package the
+# library is from.
+
+[[entry]]
+crates = [
+    "webview2-com-sys",
+]
+license = "MIT"
+source = "https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47 (LICENSE.txt)"
+text = '''
+Copyright (C) Microsoft Corporation. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * The name of Microsoft Corporation, or the names of its contributors
+may not be used to endorse or promote products derived from this
+software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+'''
+
+# REUSE-IgnoreEnd

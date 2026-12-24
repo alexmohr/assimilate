@@ -22,5 +22,5 @@
   },
   /* `src/test-utils/vueFiles.ts` lives here rather than in the app project:
      it is node-only test tooling, and `node:fs` needs the `node` types above. */
-  "include": ["vite.config.ts", "src/test-utils/vueFiles.ts"]
+  "include": ["vite.config.ts", "vite.licenses.ts", "src/test-utils/vueFiles.ts"]
 }

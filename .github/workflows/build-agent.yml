@@ -139,9 +139,15 @@ jobs:
         env:
           APP_VERSION_OVERRIDE: ${{ env.VERSION }}
         run: cargo "+${RUST_STABLE_TOOLCHAIN}" build --release --locked -p agent
+      # Fails when a crate in the agent has no license text.
+      - name: Write the third-party notices
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.RUST_STABLE_TOOLCHAIN }}
+        run: >
+          python scripts/rust_notices.py --binary agent --target "$TARGET" --out target/notices.txt
       - name: Package the agent with borg
         run: >
-          python scripts/desktop_bundle.py stage-agent --target "$TARGET" --agent target/release/agent.exe --out "dist/assimilate-agent-${VERSION}-${TARGET}.zip"
+          python scripts/desktop_bundle.py stage-agent --target "$TARGET" --agent target/release/agent.exe --notices target/notices.txt --out "dist/assimilate-agent-${VERSION}-${TARGET}.zip"
       - name: Smoke-test the package
         run: |
           unpacked="$RUNNER_TEMP/agent"
@@ -149,6 +155,7 @@ jobs:
           "$unpacked/assimilate-agent/assimilate-agent.exe" --version
           "$unpacked/assimilate-agent/borg/borg.exe" --version
           test -f "$unpacked/assimilate-agent/licenses/borgbackup.txt"
+          grep -q '^Rust standard library' "$unpacked/assimilate-agent/licenses/third-party-licenses.txt"
           echo "BORG_BINARY=$(cygpath -w "$unpacked/assimilate-agent/borg/borg.exe")" >> "$GITHUB_ENV"
       # The service the documented way: an administrator installs it, and the
       # Service Control Manager runs it as LocalSystem. Each must trust the
@@ -261,11 +268,20 @@ jobs:
           for target in $TARGETS; do
             cargo "+${RUST_STABLE_TOOLCHAIN}" build --release --locked -p agent --target "$target"
           done
+      # Fails when a crate in the agent has no license text.
+      - name: Write the third-party notices
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.RUST_STABLE_TOOLCHAIN }}
+        run: |
+          for target in $TARGETS; do
+            python3 scripts/rust_notices.py --binary agent --target "$target" --out "target/$target/notices.txt"
+          done
       - name: Package the agent with borg
         run: |
           for target in $TARGETS; do
             python3 scripts/desktop_bundle.py stage-agent --target "$target" \
               --agent "target/$target/release/agent" \
+              --notices "target/$target/notices.txt" \
               --out "dist/assimilate-agent-${VERSION}-${target}.tar.gz"
           done
       - name: Check the packages
@@ -275,6 +291,7 @@ jobs:
             mkdir "$unpacked"
             tar -xzf "dist/assimilate-agent-${VERSION}-${target}.tar.gz" -C "$unpacked"
             test -f "$unpacked/assimilate-agent/licenses/borgbackup.txt"
+            grep -q '^Rust standard library' "$unpacked/assimilate-agent/licenses/third-party-licenses.txt"
             case "$target" in
               aarch64-*) arch=arm64 ;;
               *) arch=x86_64 ;;

@@ -32,7 +32,7 @@ On Linux, install the `.deb` with `sudo apt install ./assimilate-desktop-<versio
 xattr -dr com.apple.quarantine /Applications/Assimilate.app
 ```
 
-The installer ships everything the app runs: the server and the agent, PostgreSQL 18 (built by [theseus-rs/postgresql-binaries](https://github.com/theseus-rs/postgresql-binaries)) and borg 1.4 (BorgBackup's own release build; on Windows, which BorgBackup doesn't build for, the [marcpope/borg-windows](https://github.com/marcpope/borg-windows) build), with their license texts in the app's `licenses` folder. On Linux it also ships the libxml2 2.13 library PostgreSQL links (`libxml2.so.2`), built from source, because Ubuntu 26.04 no longer provides that version. Nothing is downloaded when the app runs.
+The installer ships everything the app runs: the server and the agent, PostgreSQL 18 (built by [theseus-rs/postgresql-binaries](https://github.com/theseus-rs/postgresql-binaries)) and borg 1.4 (BorgBackup's own release build; on Windows, which BorgBackup doesn't build for, the [marcpope/borg-windows](https://github.com/marcpope/borg-windows) build), with their license texts in the app's `licenses` folder. The notices of the libraries inside the app itself are linked under **System** > **Version**. On Linux it also ships the libxml2 2.13 library PostgreSQL links (`libxml2.so.2`), built from source, because Ubuntu 26.04 no longer provides that version. Nothing is downloaded when the app runs.
 
 ## How it works
 
@@ -159,6 +159,8 @@ cargo run --manifest-path desktop/Cargo.toml
 target="$(rustc -vV | sed -n 's/^host: //p')"
 cargo build --release --locked -p server -p agent
 (cd frontend && npm ci && npm run build)
+python3 scripts/rust_notices.py --binary server --binary agent --binary desktop \
+  --target "$target" --append-to frontend/dist/third-party-licenses.txt
 pip install -r docs/requirements.txt && mkdocs build --strict  # needs frontend/node_modules
 ```
 

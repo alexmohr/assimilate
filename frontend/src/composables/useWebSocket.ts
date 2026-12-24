@@ -63,7 +63,15 @@ function connect(): void {
 
     const handlers = listeners.get(parsed.type)
     if (handlers) {
-      handlers.forEach((cb) => cb(parsed.payload))
+      // One subscriber failing must not keep the event from the others: the
+      // app-wide ones run ahead of the page that is on screen.
+      handlers.forEach((cb) => {
+        try {
+          cb(parsed.payload)
+        } catch (e: unknown) {
+          logger.error(`ws: a ${parsed.type} listener failed`, e)
+        }
+      })
     }
   })
 

@@ -17,15 +17,15 @@ The demo's hosts and repositories run inside the codespace, so commands, hooks a
 
 ## Using Pre-built Docker Images
 
-The fastest way to get started. Pre-built images for the server and agent are published to the GitHub Container Registry on every release and nightly from `main`:
+The fastest way to get started. Pre-built images for the server and agent are published to the GitHub Container Registry on every release and on every push to `main`:
 
 | Image | Tags |
 |---|---|
-| `ghcr.io/alexmohr/assimilate` | `latest`, semver (`1.2.3`, `1.2`, `1`), `nightly`, `sha-<commit>` |
-| `ghcr.io/alexmohr/assimilate-agent` | `latest`, semver (`1.2.3`, `1.2`, `1`), `nightly`, `sha-<commit>` |
+| `ghcr.io/alexmohr/assimilate` | `latest`, the version (`0.2.0`, `0.2`), `nightly`, `sha-<commit>` |
+| `ghcr.io/alexmohr/assimilate-agent` | `latest`, the version (`0.2.0`, `0.2`), `nightly`, `sha-<commit>` |
 
 !!! tip
-    Use `nightly` for the latest development build from `main`, or pin to a release tag for stability. The agent binaries and desktop installers of each release, and of the latest build of `main`, are on the [releases page](https://github.com/alexmohr/assimilate/releases).
+    `latest` is the newest version release. While the [releases page](https://github.com/alexmohr/assimilate/releases) shows only **Nightly**, use `nightly` instead, the latest development build from `main`. Pin a version for stability; the [changelog](https://github.com/alexmohr/assimilate/blob/main/CHANGELOG.md) says what each one brings. The agent binaries and desktop installers of each release, and of the latest build of `main`, are on the releases page.
 
 On a NAS, follow the page for [Unraid](unraid.md) or [TrueNAS](truenas.md) instead of the steps below.
 

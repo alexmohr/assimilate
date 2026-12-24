@@ -14,6 +14,11 @@ on:
           Publish the rolling nightly prerelease instead of a version release: move its tag to this commit and replace its assets.
         type: boolean
         default: false
+      latest:
+        description: >-
+          Mark a version release as the latest one. Off when an older version is published again.
+        type: boolean
+        default: false
       agent-version:
         description: Version the agent binaries were built with (part of their file names).
         type: string
@@ -80,10 +85,16 @@ jobs:
           OWNER: ${{ github.repository_owner }}
           IMAGE_TAG: ${{ inputs.image-tag }}
           NIGHTLY: ${{ inputs.nightly }}
+          VERSION: ${{ inputs.agent-version }}
         run: |
           {
             if [ "$NIGHTLY" = true ]; then
               echo "The latest build of \`main\`, at ${GITHUB_SHA}. It's replaced on every push to \`main\`; use a version release for anything you depend on."
+              echo
+            else
+              # The same text as in CHANGELOG.md, which the sparse checkout
+              # holds like every file at the root.
+              node .github/scripts/release.js notes "$VERSION"
               echo
             fi
             echo "Container images:"
@@ -117,6 +128,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
           NIGHTLY: ${{ inputs.nightly }}
+          LATEST: ${{ inputs.latest }}
         run: |
           notes="$RUNNER_TEMP/notes.md"
           # A version release someone already wrote keeps its notes.
@@ -128,10 +140,14 @@ jobs:
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
               --title Nightly --notes-file "$notes"
           else
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
-              --notes-file "$notes" --generate-notes
+            # A draft until every file is there, so nobody sees half a release.
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+              --title "$TAG" --notes-file "$notes"
           fi
           gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          if [ "$NIGHTLY" != true ]; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest="$LATEST"
+          fi
       # Each nightly's file names carry its version, so the previous night's
       # files would otherwise pile up next to the new ones.
       - name: Remove the previous nightly's files

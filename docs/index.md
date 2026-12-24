@@ -50,6 +50,8 @@ export ASSIMILATE_SECRET_KEY=$(openssl rand -hex 32)
 docker compose up -d
 ```
 
+`latest` is the newest version release. While the [releases page](https://github.com/alexmohr/assimilate/releases) shows only **Nightly**, use the `nightly` image instead.
+
 Open [http://localhost:8080](http://localhost:8080) — login: `admin` / `admin`.
 
 ## Next steps

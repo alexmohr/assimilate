@@ -9,15 +9,18 @@ python3 -m unittest discover -s scripts/tests
 import contextlib
 import dataclasses
 import hashlib
+import http.client
 import importlib.util
 import io
 import re
 import tarfile
 import tempfile
 import unittest
+import urllib.error
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 _SPEC = importlib.util.spec_from_file_location(
@@ -241,6 +244,53 @@ class FetchTest(unittest.TestCase):
         path = db.fetch(self.download(self.sha), self.cache)
 
         assert path.read_bytes() == self.source.read_bytes()
+
+    def fetch_with(self, *replies: object) -> tuple[list[int], Exception | None]:
+        """Fetches from a server that gives `replies` in turn, and returns the
+        waits between the attempts and the error it ended with."""
+        with (
+            mock.patch.object(db.urllib.request, "urlopen", side_effect=replies),
+            mock.patch.object(db.time, "sleep") as sleep,
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            error = None
+            try:
+                db.fetch(self.download(self.sha), self.cache)
+            except OSError as caught:
+                error = caught
+        return [call.args[0] for call in sleep.call_args_list], error
+
+    @staticmethod
+    def http_error(code: int) -> urllib.error.HTTPError:
+        return urllib.error.HTTPError("https://example.org", code, "failed", None, None)
+
+    def test_tries_again_when_the_server_or_the_connection_fails(self) -> None:
+        cut_off = mock.MagicMock()
+        cut_off.__enter__.return_value.read.side_effect = [
+            b"half",
+            http.client.IncompleteRead(b""),
+        ]
+        whole = io.BytesIO(self.source.read_bytes())
+
+        waits, error = self.fetch_with(self.http_error(503), ConnectionResetError(), cut_off, whole)
+
+        assert error is None
+        assert waits == list(db.RETRY_DELAYS[:3])
+        assert (self.cache / "pinned.tgz").read_bytes() == self.source.read_bytes()
+
+    def test_gives_up_after_the_last_attempt(self) -> None:
+        attempts = len(db.RETRY_DELAYS) + 1
+
+        waits, error = self.fetch_with(*(self.http_error(503) for _ in range(attempts)))
+
+        assert waits == list(db.RETRY_DELAYS)
+        assert isinstance(error, urllib.error.HTTPError)
+
+    def test_does_not_ask_again_for_a_file_that_is_not_there(self) -> None:
+        waits, error = self.fetch_with(self.http_error(404))
+
+        assert waits == []
+        assert isinstance(error, urllib.error.HTTPError)
 
 
 class ExtractTest(unittest.TestCase):

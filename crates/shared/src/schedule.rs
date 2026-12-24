@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use croner::Cron;
+use croner::{Cron, CronDateTime};
 use jiff::{
     SignedDuration,
     civil::DateTime,
@@ -17,7 +17,8 @@ const MAX_GAP_MINUTES: i64 = 25 * 60;
 
 /// Calculate the next run time for a cron expression, evaluating in the given
 /// timezone. The cron expression is interpreted in the target timezone (e.g.,
-/// "0 2 * * *" means 02:00 in `tz`), and the result is returned as UTC.
+/// "0 2 * * *" means 02:00 in `tz`), and the result is returned as UTC. It is
+/// always strictly after `from`.
 ///
 /// Daylight-saving transitions are resolved so no occurrence is skipped:
 /// * A local time that falls into a spring-forward gap (e.g. 02:30 in
@@ -25,6 +26,8 @@ const MAX_GAP_MINUTES: i64 = 25 * 60;
 ///   first valid local time after the gap (03:00).
 /// * A local time that occurs twice during a fall-back transition resolves to
 ///   its earliest instant, so the job runs once, before the clocks go back.
+/// * An expression that fires in every hour of the day also runs in the
+///   repeated hour, so an hourly schedule keeps its one-hour spacing.
 ///
 /// # Errors
 ///
@@ -50,21 +53,57 @@ fn calculate_next_run_within(
         .parse::<Cron>()
         .map_err(|e| format!("invalid cron expression '{cron_expression}': {e}"))?;
 
-    // The target timezone's wall-clock reading of `from`. The cron expression
-    // is evaluated against plain civil times, so the search never sees a DST
-    // transition; those are resolved afterwards.
-    let local_now = from.to_zoned(tz.clone()).datetime();
-    let next_local = cron
-        .find_next_occurrence(&local_now, false)
-        .map_err(|e| format!("no next occurrence for '{cron_expression}': {e}"))?;
+    let zoned_from = from.to_zoned(tz.clone());
+    let first_pass = next_first_pass_run(&cron, zoned_from.datetime(), from, tz, max_gap_minutes)?;
+    if !fires_every_hour(&cron) {
+        return Ok(first_pass);
+    }
+    // Searching along real instants also finds the runs in the second pass
+    // through a repeated hour.
+    let on_timeline = next_occurrence(&cron, &zoned_from)?.timestamp().into();
+    Ok(first_pass.min(on_timeline))
+}
 
-    // Interpret the result as a local time in the target timezone, convert to UTC
-    resolve_local_time(next_local, tz, max_gap_minutes).ok_or_else(|| {
-        format!(
-            "local time {next_local} for '{cron_expression}' does not exist in timezone {}",
-            tz.iana_name().unwrap_or("unknown")
-        )
-    })
+/// The first run after `from` when a repeated local time only counts the first
+/// time round.
+///
+/// The cron expression is evaluated against plain civil times, starting at
+/// `local`, the wall-clock reading of `from`. That search never sees a DST
+/// transition; those are resolved afterwards. While `from` lies in the second
+/// pass through a repeated hour, the local times still ahead in that hour
+/// resolve to instants before `from` and are passed over: they already had
+/// their run.
+fn next_first_pass_run(
+    cron: &Cron,
+    mut local: DateTime,
+    from: Timestamp,
+    tz: &TimeZone,
+    max_gap_minutes: i64,
+) -> Result<Timestamp, String> {
+    loop {
+        local = next_occurrence(cron, &local)?;
+        let run = resolve_local_time(local, tz, max_gap_minutes).ok_or_else(|| {
+            format!(
+                "local time {local} for '{}' does not exist in timezone {}",
+                cron.as_str(),
+                tz.iana_name().unwrap_or("unknown")
+            )
+        })?;
+        if run > from {
+            return Ok(run);
+        }
+    }
+}
+
+fn next_occurrence<T: CronDateTime>(cron: &Cron, after: &T) -> Result<T, String> {
+    cron.find_next_occurrence(after, false)
+        .map_err(|e| format!("no next occurrence for '{}': {e}", cron.as_str()))
+}
+
+/// Whether the hour field covers the whole day (`*`, `*/1`, `0-23`), rather
+/// than naming the local hours to run in.
+fn fires_every_hour(cron: &Cron) -> bool {
+    (0..24).all(|hour| cron.pattern.hour_match(hour).unwrap_or(false))
 }
 
 /// Map a local wall-clock time to UTC, rolling forward to the first valid
@@ -224,6 +263,130 @@ mod tests {
         let from = utc(2026, 10, 25, 0, 30);
         let next = calculate_next_run("30 2 * * *", from, &tz).unwrap();
         assert_eq!(next, utc(2026, 10, 26, 1, 30));
+    }
+
+    /// The first `count` runs after `from`, each computed from the one before.
+    fn runs(cron: &str, from: Timestamp, tz: &TimeZone, count: usize) -> Vec<Timestamp> {
+        std::iter::successors(Some(from), |prev| {
+            Some(calculate_next_run(cron, *prev, tz).unwrap())
+        })
+        .skip(1)
+        .take(count)
+        .collect()
+    }
+
+    #[test]
+    fn a_frequent_schedule_in_the_repeated_hour_runs_after_from() {
+        // 01:10 UTC is 02:10 CET, the second pass through 02:00 to 03:00. The
+        // next 02:15 is the CET one, not the CEST one 55 minutes earlier.
+        let next = calculate_next_run(
+            "*/15 * * * *",
+            utc(2026, 10, 25, 1, 10),
+            &tz("Europe/Berlin"),
+        )
+        .unwrap();
+        assert_eq!(next, utc(2026, 10, 25, 1, 15));
+    }
+
+    #[test]
+    fn a_fixed_time_does_not_run_again_from_inside_the_repeated_hour() {
+        // At 02:10 CET the day's 02:30 has already been, at 02:30 CEST.
+        let berlin = tz("Europe/Berlin");
+        let from = utc(2026, 10, 25, 1, 10);
+        for (cron, expected) in [
+            ("30 2 * * *", utc(2026, 10, 26, 1, 30)),
+            ("*/15 2 * * *", utc(2026, 10, 26, 1, 0)),
+            ("30 2,14 * * *", utc(2026, 10, 25, 13, 30)),
+        ] {
+            let next = calculate_next_run(cron, from, &berlin).unwrap();
+            assert_eq!(next, expected, "{cron}");
+        }
+    }
+
+    #[test]
+    fn an_hourly_schedule_keeps_its_spacing_through_the_repeated_hour() {
+        let berlin = tz("Europe/Berlin");
+        let expected: Vec<_> = (0..4).map(|hour| utc(2026, 10, 25, hour, 0)).collect();
+        for cron in ["0 * * * *", "0 */1 * * *", "0 0-23 * * *"] {
+            let runs = runs(cron, utc(2026, 10, 24, 23, 0), &berlin, 4);
+            assert_eq!(runs, expected, "{cron}");
+        }
+    }
+
+    #[test]
+    fn a_schedule_that_names_its_hours_runs_each_local_time_once() {
+        // 00:00 and 02:00 CEST, then 04:00 CET: 02:00 CET is not a run.
+        let runs = runs(
+            "0 */2 * * *",
+            utc(2026, 10, 24, 21, 0),
+            &tz("Europe/Berlin"),
+            3,
+        );
+        assert_eq!(
+            runs,
+            [
+                utc(2026, 10, 24, 22, 0),
+                utc(2026, 10, 25, 0, 0),
+                utc(2026, 10, 25, 3, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_frequent_schedule_goes_straight_on_after_a_spring_forward_gap() {
+        // 01:45 CET is followed by 03:00 CEST, one quarter of an hour later.
+        let runs = runs(
+            "*/15 * * * *",
+            utc(2026, 3, 29, 0, 30),
+            &tz("Europe/Berlin"),
+            3,
+        );
+        assert_eq!(
+            runs,
+            [
+                utc(2026, 3, 29, 0, 45),
+                utc(2026, 3, 29, 1, 0),
+                utc(2026, 3, 29, 1, 15),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_next_run_is_after_from_all_through_both_clock_changes() {
+        // Lord Howe Island moves its clocks by half an hour; Havana falls back
+        // from 01:00 to midnight.
+        let zones = [
+            "Europe/Berlin",
+            "America/New_York",
+            "Australia/Lord_Howe",
+            "America/Havana",
+        ]
+        .map(tz);
+        let crons = [
+            "* * * * *",
+            "*/15 * * * *",
+            "30 * * * *",
+            "0 */2 * * *",
+            "0 0 * * *",
+            "*/20 1-2 * * *",
+            "30 2 * * *",
+        ];
+        for zone in &zones {
+            let changes = [utc(2026, 1, 1, 0, 0), utc(2026, 7, 1, 0, 0)]
+                .map(|start| zone.following(start.into()).next().unwrap().timestamp());
+            for (change, minute) in changes
+                .into_iter()
+                .flat_map(|change| (-180..=180).map(move |minute| (change, minute)))
+            {
+                // Half a second off, so that `from` is never a whole second.
+                let offset = SignedDuration::from_millis(minute * 60_000 + 500);
+                let from = Timestamp::from(change + offset);
+                for cron in crons {
+                    let next = calculate_next_run(cron, from, zone).unwrap();
+                    assert!(next > from, "{cron} from {from:?}: {next:?}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -2310,6 +2310,23 @@ mod tests {
     }
 
     #[test]
+    fn a_backup_finishing_in_the_repeated_hour_is_not_overdue_at_once() {
+        // Finished at 01:10 UTC on 2026-10-25, which is 02:10 CET, the second
+        // pass through that hour in Berlin.
+        let berlin = jiff::tz::TimeZone::get("Europe/Berlin").unwrap();
+        let finished = Timestamp::utc(2026, 10, 25, 1, 10, 0).unwrap();
+        assert_eq!(
+            super::run_deadline_after("30 2 * * *", finished, &berlin),
+            Timestamp::utc(2026, 10, 26, 2, 0, 0),
+            "the next daily run is tomorrow's, plus the grace period"
+        );
+        assert_eq!(
+            super::run_deadline_after("0 * * * *", finished, &berlin),
+            Timestamp::utc(2026, 10, 25, 2, 30, 0),
+        );
+    }
+
+    #[test]
     fn acknowledging_a_failure_also_mutes_the_overdue_state_it_left_behind() {
         // Without this the count would not actually drop: the same target
         // simply swaps its backup_failed finding for the overdue one that

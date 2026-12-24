@@ -7,6 +7,7 @@ import { ref, nextTick, type ComponentPublicInstance } from 'vue'
 import { mockToast, toastSpies } from '../test-utils/sharedMocks'
 import { dismissModal, openModals, renderWithPlugins } from '../test-utils'
 import AgentDetailView from './AgentDetailView.vue'
+import type { CachedHookOutput } from '../composables/useHookOutputCache'
 import MergeAgentDialog from '../components/MergeAgentDialog.vue'
 import { logger } from '../utils/logger'
 import { machine } from '../test-utils/machineFixtures'
@@ -27,6 +28,12 @@ const wsHandlers: Record<string, (payload: unknown) => void> = {}
 // leaving it undefined made Vue warn about an invalid watch source on every
 // mount in this file.
 const wsStatus = ref<'connected' | 'disconnected'>('connected')
+
+const hookCache = vi.hoisted((): CachedHookOutput[] => [])
+vi.mock('../composables/useHookOutputCache', () => ({
+  cachedHookOutput: (matches: (output: CachedHookOutput) => boolean) =>
+    hookCache.filter(matches).flatMap((output) => output.lines),
+}))
 
 vi.mock('../composables/useWebSocket', () => ({
   useWebSocket: () => ({
@@ -734,6 +741,30 @@ describe('AgentDetailView — backup progress', () => {
     const wrapper = await mountAsAdmin()
 
     expect(wrapper.find('.live-log-card').exists()).toBe(true)
+  })
+
+  it('shows earlier script output, and replaces it when a reconnect replays it', async () => {
+    const running = { ...mockReports[0], id: 99, status: 'started', repo_id: 10 }
+    const entry = {
+      type: 'hook_output' as const,
+      phase: 'pre_backup' as const,
+      stream: 'stdout' as const,
+      line: 'dumping db',
+    }
+    hookCache.push({ agentId: mockAgent.id, repoId: 10, scheduleId: 1, lines: [entry] })
+    setupApi([running], [{ id: 10, name: 'server-daily' }])
+    const wrapper = await mountAsAdmin()
+    hookCache.length = 0
+    expect(wrapper.find('.live-log-card').text()).toContain('dumping db')
+
+    wsHandlers['BackupStarted']?.({
+      agent_id: mockAgent.id,
+      target_name: 'server-daily',
+      started_at: running.started_at,
+    })
+    await nextTick()
+
+    expect(wrapper.find('.live-log-card').text()).not.toContain('dumping db')
   })
 
   it('cancels a running backup and shows a success toast', async () => {

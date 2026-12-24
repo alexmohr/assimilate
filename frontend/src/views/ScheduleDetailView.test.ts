@@ -87,6 +87,12 @@ beforeEach(() => {
   }
 })
 
+const hookCache = vi.hoisted((): CachedHookOutput[] => [])
+vi.mock('../composables/useHookOutputCache', () => ({
+  cachedHookOutput: (matches: (output: CachedHookOutput) => boolean) =>
+    hookCache.filter(matches).flatMap((output) => output.lines),
+}))
+
 vi.mock('../composables/useWebSocket', () => ({
   useWebSocket: () => ({
     onMessage: (type: string, cb: (p: unknown) => void) => {
@@ -104,6 +110,7 @@ import { dismissModal, openModals, renderWithPlugins } from '../test-utils'
 import { dependencyHost } from '../test-utils/dependencyFixtures'
 import { hookCommand } from '../utils/hookCommands'
 import ScheduleDetailView from './ScheduleDetailView.vue'
+import type { CachedHookOutput } from '../composables/useHookOutputCache'
 import { logger } from '../utils/logger'
 import { useToast } from '../composables/useToast'
 
@@ -1106,6 +1113,21 @@ describe('ScheduleDetailView - edit mode', () => {
 
     expect(wrapper.find('.live-log-card').text()).toContain('Backup in progress')
     expect(wrapper.find('.badge--accent').text()).toContain('Running')
+  })
+
+  it('shows what a running backup printed before the page was opened', async () => {
+    hookCache.push({
+      agentId: 10,
+      repoId: 20,
+      scheduleId: 1,
+      lines: [{ type: 'hook_output', phase: 'pre_backup', stream: 'stdout', line: 'dumping db' }],
+    })
+    setupEditModeWithReport({ id: 1, status: 'started', agent_id: 10 })
+    const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
+    await flushPromises()
+    hookCache.length = 0
+
+    expect(wrapper.find('.live-log-card').text()).toContain('dumping db')
   })
 
   it('does not call a run queued once it has reported progress', async () => {

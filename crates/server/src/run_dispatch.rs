@@ -775,6 +775,7 @@ async fn broadcast_backup_started(
             schedule_id: Some(schedule_id),
             repo_id: repo_id.0,
             progress_line: None,
+            hook_lines: std::collections::VecDeque::new(),
             started_at,
         });
         state.ui_broadcast.send(ServerToUi::BackupStarted {

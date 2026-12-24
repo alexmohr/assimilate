@@ -58,6 +58,7 @@ import {
   normalizeScheduleDependencies,
 } from '../utils/scheduleDependencies'
 import { parseArchiveProgress } from '../utils/archiveProgress'
+import { cachedHookOutput } from '../composables/useHookOutputCache'
 import { appendHookOutput, parseHookOutput, type HookOutputEntry } from '../utils/hookOutput'
 import ScheduleHeader from '../components/ScheduleHeader.vue'
 import ScheduleOverviewTab from '../components/ScheduleOverviewTab.vue'
@@ -630,6 +631,7 @@ async function loadData(): Promise<void> {
     const agent = agentMap.value.get(runningReport.agent_id ?? 0)
     backupHostname.value = agent?.display_name ?? agent?.hostname ?? null
     backupStartedAt.value = new Date(runningReport.started_at).getTime()
+    hookOutput.value = cachedHookOutput((o) => o.scheduleId === Number(scheduleId))
   }
 }
 

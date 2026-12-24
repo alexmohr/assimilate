@@ -1265,6 +1265,7 @@ mod tests {
                     schedule_id: None,
                     repo_id: 1,
                     progress_line: None,
+                    hook_lines: std::collections::VecDeque::new(),
                     started_at: agent.created_at,
                 });
         }

@@ -213,15 +213,15 @@ async fn replay_snapshots(
             started_at: snap.started_at,
         };
         send(sink, &started).await?;
-        if let Some(line) = snap.progress_line {
-            let progress = ServerToUi::BackupLog {
-                hostname: snap.hostname,
+        for line in snap.hook_lines.into_iter().chain(snap.progress_line) {
+            let log = ServerToUi::BackupLog {
+                hostname: snap.hostname.clone(),
                 agent_id: snap.agent_id,
                 schedule_id: snap.schedule_id,
                 repo_id: snap.repo_id,
                 line,
             };
-            send(sink, &progress).await?;
+            send(sink, &log).await?;
         }
     }
     Ok(())
@@ -927,6 +927,45 @@ mod tests {
             progress.pointer("/payload/line"),
             Some(&json!(progress_line("viewer-host")))
         );
+    }
+
+    /// A page that connects mid-run is replayed what the run's scripts have
+    /// printed, not only its progress.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_connecting_user_is_replayed_the_script_output(pool: sqlx::PgPool) {
+        let state =
+            crate::test_support::build_test_state(pool.clone(), b"ui-handler-test-key-material");
+        let viewer = insert_auth_user(&pool, "hook-viewer").await;
+        let agent = db::insert_agent(
+            &pool,
+            "hook-host",
+            None,
+            "token-hook",
+            Some(viewer.user_id),
+            None,
+        )
+        .await
+        .expect("insert agent");
+        let repo = insert_repo(&pool, "hook-repo", Some(viewer.user_id)).await;
+        crate::test_support::let_user_see_agent(&pool, viewer.user_id, agent.id, repo).await;
+        let line = r#"{"type":"hook_output","phase":"pre_backup","stream":"stdout","line":"dump"}"#;
+        state.ui_broadcast.send(ServerToUi::BackupLog {
+            hostname: "hook-host".to_owned(),
+            agent_id: agent.id,
+            schedule_id: None,
+            repo_id: repo,
+            line: line.to_owned(),
+        });
+        let cookie = insert_session(&pool, viewer.user_id, false).await;
+        let addr = serve_ui_socket(state, Duration::from_secs(30)).await;
+
+        let mut socket = connect(addr, &cookie).await.expect("upgrade");
+
+        let started = read_event(&mut socket).await;
+        assert_eq!(started.pointer("/type"), Some(&json!("BackupStarted")));
+        let replayed = read_event(&mut socket).await;
+        assert_eq!(replayed.pointer("/payload/line"), Some(&json!(line)));
     }
 
     /// An agent becoming visible to a user reaches a socket they already

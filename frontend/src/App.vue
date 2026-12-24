@@ -10,11 +10,13 @@ import { onErrorCaptured } from 'vue'
 import AppLayout from './layouts/AppLayout.vue'
 import ToastContainer from './components/ToastContainer.vue'
 import HostKeyConfirmDialog from './components/HostKeyConfirmDialog.vue'
+import { collectHookOutput } from './composables/useHookOutputCache'
 import { logger } from './utils/logger'
 import { storeErrorDetails } from './utils/errorDetails'
 
 const route = useRoute()
 const router = useRouter()
+collectHookOutput()
 
 const routerReady = ref(false)
 router.isReady().then(() => {

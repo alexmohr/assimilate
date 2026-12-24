@@ -122,6 +122,7 @@ pub(super) async fn handle_backup_started(args: BackupStartedArgs<'_>) {
             schedule_id,
             repo_id: repo_id.0,
             progress_line: None,
+            hook_lines: std::collections::VecDeque::new(),
             started_at,
         });
         state.ui_broadcast.send(ServerToUi::BackupStarted {

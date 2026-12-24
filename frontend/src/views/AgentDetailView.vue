@@ -41,6 +41,7 @@ import type { ScheduleRow } from '../types/schedule'
 import { normalizeBackupStatus } from '../utils/backupStatus'
 import { agentPowerPhase, type AgentPowerPhase } from '../utils/badge'
 import { parseArchiveProgress } from '../utils/archiveProgress'
+import { cachedHookOutput } from '../composables/useHookOutputCache'
 import { appendHookOutput, parseHookOutput, type HookOutputEntry } from '../utils/hookOutput'
 import type { ScheduleHealthEntry } from '../utils/scheduleHealth'
 import { isSettingsSection, type SettingsSection } from '../utils/agentSettings'
@@ -552,7 +553,9 @@ async function loadTabData(isCurrent: IsCurrent): Promise<void> {
           archiveName: r.archive_name,
           startedAt,
           progress: null,
-          hookOutput: [],
+          hookOutput: cachedHookOutput(
+            (o) => o.agentId === agent.value?.id && o.repoId === r.repo_id,
+          ),
         },
       ]
     })
@@ -749,7 +752,12 @@ const liveBackups = computed<LiveBackup[]>(() =>
 
 onMessage('BackupStarted', (payload) => {
   if (!isThisAgent(payload.agent_id)) return
-  if (activeBackups.value.some((b) => b.targetName === payload.target_name)) return
+  const running = activeBackups.value.find((b) => b.targetName === payload.target_name)
+  if (running) {
+    // A reconnect replays the run's output from the start of what the server kept.
+    running.hookOutput = []
+    return
+  }
   activeBackups.value = [
     ...activeBackups.value,
     {

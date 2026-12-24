@@ -8496,6 +8496,87 @@ async fn test_backup_trends_filtered_by_repo(pool: PgPool) {
     assert_eq!(trends_other.len(), 0);
 }
 
+/// One run in every status a report can be stored with. The two that wrote an archive have sizes
+/// of 1,000 (success) and 3,000 (warning), every other run reported 0.
+#[cfg(test)]
+async fn insert_run_in_every_status(pool: &PgPool, agent_id: i64, repo_id: i64) {
+    use shared::types::ReportStatus;
+
+    let now = Timestamp::now();
+    for (n, (status, size)) in (0i64..).zip([
+        (ReportStatus::Success, 1_000),
+        (ReportStatus::Warning, 3_000),
+        (ReportStatus::Failed, 0),
+        (ReportStatus::Cancelled, 0),
+        (ReportStatus::Skipped, 0),
+        (ReportStatus::Pending, 0),
+        (ReportStatus::Started, 0),
+    ]) {
+        // Close together, so that all of them fall on the same day.
+        let finished_at = now.checked_sub(shared::time::millis(n)).unwrap();
+        let params = InsertReportParams {
+            original_size: size,
+            compressed_size: size,
+            deduplicated_size: size,
+            files_processed: size,
+            duration_secs: size,
+            ..test_report_params(agent_id, repo_id, finished_at)
+        };
+        let started_at = params.started_at;
+        insert_report(pool, params).await;
+        // A settled report only knows success, warning and failure; the other statuses are
+        // reached through the run's lifecycle, which these figures do not depend on.
+        sqlx::query("UPDATE backup_reports SET status = $1 WHERE repo_id = $2 AND started_at = $3")
+            .bind(status.to_string())
+            .bind(repo_id)
+            .bind(started_at)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+}
+
+/// Runs that wrote no archive must not pull the averages down
+/// (<https://github.com/alexmohr/assimilate/issues/789>).
+#[sqlx::test(migrations = "./migrations")]
+async fn backup_trends_average_only_backups_that_wrote_an_archive(pool: PgPool) {
+    let (agent, repo) = agent_and_test_repo(&pool, "trends-status-host").await;
+    insert_run_in_every_status(&pool, agent.id, repo.id).await;
+
+    for repo_id in [None, Some(repo.id)] {
+        let trends = db::get_backup_trends(&pool, repo_id, 30, None)
+            .await
+            .unwrap();
+        let figures: Vec<_> = trends
+            .iter()
+            .map(|t| {
+                (
+                    t.backup_count,
+                    t.original_size,
+                    t.compressed_size,
+                    t.deduplicated_size,
+                    t.file_count,
+                    t.duration_seconds,
+                )
+            })
+            .collect();
+        assert_eq!(figures, [(2, 2_000, 2_000, 2_000, 2_000, 2_000)]);
+    }
+}
+
+/// A warning, or a run that was cancelled, skipped or is still going, is not a failure
+/// (<https://github.com/alexmohr/assimilate/issues/789>).
+#[sqlx::test(migrations = "./migrations")]
+async fn dashboard_summary_counts_only_failed_runs_as_failed(pool: PgPool) {
+    let (agent, repo) = agent_and_test_repo(&pool, "failed-30d-host").await;
+    insert_run_in_every_status(&pool, agent.id, repo.id).await;
+
+    let summary = db::get_dashboard_summary(&pool, None, None).await.unwrap();
+    assert_eq!(summary.success_30d, 1);
+    assert_eq!(summary.failed_30d, 1);
+    assert_eq!(summary.total_30d, 7);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn test_calendar_events_empty(pool: PgPool) {
     let events = db::get_calendar_events(&pool, 2026, 1, None, &TimeZone::UTC, None)
@@ -10972,6 +11053,147 @@ async fn storage_trends_by_repo_test(pool: PgPool) {
             .iter()
             .any(|t| t.repo_name == "test-repo" && t.deduplicated_size.is_some_and(|v| v > 0))
     );
+}
+
+/// A date's figures must not depend on how long the requested window is: archives from before
+/// the window count from its first day on
+/// (<https://github.com/alexmohr/assimilate/issues/789>).
+#[sqlx::test(migrations = "./migrations")]
+async fn storage_trends_include_history_from_before_the_window(pool: PgPool) {
+    let (agent, repo) = agent_and_test_repo(&pool, "strend-history-host").await;
+    let idle_repo = create_test_repo_with_host(&pool, "idle-repo", "idle.example.com").await;
+    let now = Timestamp::now();
+
+    // (repo, days ago, original size, unique size). The unique size of 0 is an imported archive
+    // that has not been measured yet: it must not hide the last known size.
+    for (repo_id, days_ago, original_size, repo_unique_csize) in [
+        (repo.id, 100, 1_000, 300),
+        (repo.id, 40, 2_000, 500),
+        (repo.id, 5, 4_000, 900),
+        (idle_repo.id, 60, 10_000, 7_000),
+        (idle_repo.id, 50, 20_000, 0),
+    ] {
+        insert_report(
+            &pool,
+            InsertReportParams {
+                original_size,
+                compressed_size: original_size / 2,
+                repo_unique_csize,
+                ..test_report_params(
+                    agent.id,
+                    repo_id,
+                    now.checked_sub(shared::time::days(days_ago)).unwrap(),
+                )
+            },
+        )
+        .await;
+    }
+
+    let scoped = [repo.id];
+    for (repo_id, repo_ids, first, last) in [
+        (
+            None,
+            None,
+            (33_000, 16_500, Some(7_500)),
+            (37_000, 18_500, Some(7_900)),
+        ),
+        (
+            None,
+            Some(scoped.as_slice()),
+            (3_000, 1_500, Some(500)),
+            (7_000, 3_500, Some(900)),
+        ),
+        (
+            Some(repo.id),
+            None,
+            (3_000, 1_500, Some(500)),
+            (7_000, 3_500, Some(900)),
+        ),
+        (
+            Some(idle_repo.id),
+            None,
+            (30_000, 15_000, Some(7_000)),
+            (30_000, 15_000, Some(7_000)),
+        ),
+    ] {
+        let mut by_window = Vec::new();
+        for days in [14, 365] {
+            let trends = db::get_storage_trends(&pool, repo_id, days, repo_ids)
+                .await
+                .unwrap();
+            by_window.push(
+                trends
+                    .iter()
+                    .map(|t| {
+                        (
+                            t.date,
+                            (t.original_size, t.compressed_size, t.deduplicated_size),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+        let [short, long] = by_window.try_into().unwrap();
+        assert_eq!(short.len(), 15);
+        assert_eq!(short.first().unwrap().1, first);
+        assert_eq!(short.last().unwrap().1, last);
+        assert!(long.ends_with(&short));
+        assert_eq!(long.first().unwrap().1, (0, 0, None));
+    }
+}
+
+/// The per-repository series carries the same history as [`db::get_storage_trends`]
+/// (<https://github.com/alexmohr/assimilate/issues/789>).
+#[sqlx::test(migrations = "./migrations")]
+async fn storage_trends_by_repo_include_history_from_before_the_window(pool: PgPool) {
+    let (agent, repo) = agent_and_test_repo(&pool, "strend-repo-history-host").await;
+    let idle_repo = create_test_repo_with_host(&pool, "idle-repo", "idle.example.com").await;
+    let now = Timestamp::now();
+    for (repo_id, days_ago) in [(repo.id, 60), (repo.id, 5), (idle_repo.id, 60)] {
+        insert_report(
+            &pool,
+            test_report_params(
+                agent.id,
+                repo_id,
+                now.checked_sub(shared::time::days(days_ago)).unwrap(),
+            ),
+        )
+        .await;
+    }
+
+    let trends = db::get_storage_trends_by_repo(&pool, 14).await.unwrap();
+    assert_eq!(trends.len(), 30);
+    for (repo_id, last_total) in [(repo.id, 2_000_000), (idle_repo.id, 1_000_000)] {
+        let series: Vec<_> = db::get_storage_trends(&pool, Some(repo_id), 14, None)
+            .await
+            .unwrap()
+            .iter()
+            .map(|t| {
+                (
+                    t.date,
+                    t.original_size,
+                    t.compressed_size,
+                    t.deduplicated_size,
+                )
+            })
+            .collect();
+        let by_repo: Vec<_> = trends
+            .iter()
+            .filter(|t| t.repo_id == repo_id)
+            .map(|t| {
+                (
+                    t.date,
+                    t.original_size,
+                    t.compressed_size,
+                    t.deduplicated_size,
+                )
+            })
+            .collect();
+        assert_eq!(by_repo, series);
+        assert_eq!(by_repo.first().unwrap().1, 1_000_000);
+        assert_eq!(by_repo.last().unwrap().1, last_total);
+        assert_eq!(by_repo.first().unwrap().3, Some(250_000));
+    }
 }
 
 /// Regression test for <https://github.com/alexmohr/assimilate/issues/195>: the deduplicated

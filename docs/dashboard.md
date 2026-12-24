@@ -101,6 +101,10 @@ The current repository schema does not provide enough authoritative historical s
 
 Success rate, storage breakdown, activity timeline, storage trends, and backup size trends remain available below the operational sections. The Backup Calendar and Recent Activity sit alongside them in the two-column block described under Layout. These support historical analysis without replacing the Schedules, Agents, Repositories, or Activity pages.
 
+**Storage trend** shows running totals over the whole history of the repository, not just the selected range, so a date reads the same at 14 days and at one year. The deduplicated line holds the last measured size on days without a backup.
+
+**Backup size trends** average the backups that wrote an archive, with or without warnings. Failed, cancelled, skipped and unfinished runs do not count, and a day without such a backup has no point.
+
 ## Real-Time Updates
 
 The dashboard refreshes when a backup starts or completes, an agent connects or disconnects, or the WebSocket reconnects.

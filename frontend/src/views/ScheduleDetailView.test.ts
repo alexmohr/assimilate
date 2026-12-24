@@ -87,11 +87,7 @@ beforeEach(() => {
   }
 })
 
-const hookCache = vi.hoisted((): CachedHookOutput[] => [])
-vi.mock('../composables/useHookOutputCache', () => ({
-  cachedHookOutput: (matches: (output: CachedHookOutput) => boolean) =>
-    hookCache.filter(matches).flatMap((output) => output.lines),
-}))
+vi.mock('../composables/useHookOutputCache', () => import('../test-utils/hookOutputCacheMock'))
 
 vi.mock('../composables/useWebSocket', () => ({
   useWebSocket: () => ({
@@ -110,7 +106,7 @@ import { dismissModal, openModals, renderWithPlugins } from '../test-utils'
 import { dependencyHost } from '../test-utils/dependencyFixtures'
 import { hookCommand } from '../utils/hookCommands'
 import ScheduleDetailView from './ScheduleDetailView.vue'
-import type { CachedHookOutput } from '../composables/useHookOutputCache'
+import { hookCache } from '../test-utils/hookOutputCacheMock'
 import { logger } from '../utils/logger'
 import { useToast } from '../composables/useToast'
 

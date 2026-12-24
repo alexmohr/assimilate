@@ -7,7 +7,7 @@ import { ref, nextTick, type ComponentPublicInstance } from 'vue'
 import { mockToast, toastSpies } from '../test-utils/sharedMocks'
 import { dismissModal, openModals, renderWithPlugins } from '../test-utils'
 import AgentDetailView from './AgentDetailView.vue'
-import type { CachedHookOutput } from '../composables/useHookOutputCache'
+import { hookCache } from '../test-utils/hookOutputCacheMock'
 import MergeAgentDialog from '../components/MergeAgentDialog.vue'
 import { logger } from '../utils/logger'
 import { machine } from '../test-utils/machineFixtures'
@@ -29,11 +29,7 @@ const wsHandlers: Record<string, (payload: unknown) => void> = {}
 // mount in this file.
 const wsStatus = ref<'connected' | 'disconnected'>('connected')
 
-const hookCache = vi.hoisted((): CachedHookOutput[] => [])
-vi.mock('../composables/useHookOutputCache', () => ({
-  cachedHookOutput: (matches: (output: CachedHookOutput) => boolean) =>
-    hookCache.filter(matches).flatMap((output) => output.lines),
-}))
+vi.mock('../composables/useHookOutputCache', () => import('../test-utils/hookOutputCacheMock'))
 
 vi.mock('../composables/useWebSocket', () => ({
   useWebSocket: () => ({

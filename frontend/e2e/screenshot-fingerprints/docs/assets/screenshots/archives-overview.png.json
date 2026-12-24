@@ -1,5 +1,5 @@
 {
   "test": "settings pages",
   "pages": ["frontend/src/views/ArchivesView.vue"],
-  "fingerprint": "84f3feee2429d965591b971c46afa20ae0c8dd73356ea11650a4ce1da0635c5a"
+  "fingerprint": "fc32d8084a6c6bba0ee4ab8d426df1b5e5d690343ecaf7ea1bd920d0e1c3b2ec"
 }

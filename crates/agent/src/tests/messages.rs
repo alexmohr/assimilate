@@ -67,6 +67,7 @@ pub fn completed(run_id: &str) -> AgentToServer {
             None,
         ),
         warning_kind: BackupWarningKind::General,
+        only_canary_failed: false,
         incomplete: false,
     }
 }

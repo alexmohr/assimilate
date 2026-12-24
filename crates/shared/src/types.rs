@@ -970,6 +970,17 @@ pub enum IncompleteArchives {
     Unmarked,
 }
 
+/// The warning a run carries when the canary check of its archive failed.
+///
+/// The agent writes it into the run's report and the server adds it to the
+/// report of an agent too old to do so, so both have to word it the same way
+/// for the server to recognize it.
+#[must_use]
+pub fn canary_failure_warning(archive_name: &str, error: Option<&str>) -> String {
+    let error = error.unwrap_or("no reason given");
+    format!("canary check of archive '{archive_name}' failed, it may not restore: {error}")
+}
+
 impl BackupStatus {
     /// Whether a run in this state can be acknowledged. Only a run that
     /// reports a problem can be - a success has nothing to review, so muting

@@ -34,7 +34,7 @@ import type {
 const props = defineProps<{
   channels: NotificationChannelResponse[]
   deliveries: NotificationDeliveryResponse[]
-  /** "9 of 14 events" for a channel id. */
+  /** "9 of 16 events" for a channel id. */
   eventsLabel: (channelId: number) => string
   /** "All", or what the channel is narrowed to. */
   scopeLabel: (channel: NotificationChannelResponse) => string

@@ -1335,6 +1335,10 @@ function filterByRun(runId: string): void {
                     <dd>{{ expandedDetail.files_processed.toLocaleString() }}</dd>
                     <dt>Borg version</dt>
                     <dd>{{ expandedDetail.borg_version ?? '—' }}</dd>
+                    <template v-if="expandedDetail.canary_passed !== undefined">
+                      <dt>Canary check</dt>
+                      <dd>{{ expandedDetail.canary_passed ? 'Passed' : 'Failed' }}</dd>
+                    </template>
                   </dl>
                 </div>
                 <div

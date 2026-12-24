@@ -2487,3 +2487,74 @@ mod host_policy_limits {
         assert_eq!(crate::tests::files::count(pending.path()).await, 1);
     }
 }
+
+/// A canary-enabled run whose canary cannot be extracted from its archive
+/// reports a warning that says so, then the canary's result with the run's id.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_run_with_a_failed_canary_reports_it_and_names_the_run() {
+    use shared::types::BackupStatus;
+
+    use crate::{
+        backup::{BackupEngine, BackupTarget},
+        executor::{BackupTaskContext, backup_task},
+    };
+
+    let source = tempfile::tempdir().unwrap();
+    let target = BackupTarget {
+        hostname: "hostname".to_owned(),
+        backup_sources: vec![source.path().to_string_lossy().into_owned()],
+        canary_enabled: true,
+        ..BackupTarget::default()
+    };
+    let borg = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/mock-borg/borg");
+    let env = |key: &str, value: &str| (key.to_owned(), value.to_owned());
+    let engine = BackupEngine::with_config(
+        borg,
+        vec![
+            env("MOCK_BORG_EXIT_SUBCOMMAND", "extract"),
+            env("MOCK_BORG_EXIT_CODE", "2"),
+        ],
+    );
+    let context = BackupTaskContext {
+        hostname: "hostname".to_owned(),
+        server: crate::endpoint::test_support::endpoint("ws://127.0.0.1:9"),
+        run_id: Some("run-1".to_owned()),
+    };
+    let (tx, mut rx) = mpsc::channel(64);
+    backup_task::run_backup_task(RepoId(1), target, context, &engine, &tx).await;
+    drop(tx);
+
+    let mut ended = None;
+    let mut canary = None;
+    while let Some(msg) = rx.recv().await {
+        if let AgentToServer::BackupCompleted {
+            report,
+            only_canary_failed,
+            ..
+        } = msg
+        {
+            assert!(canary.is_none(), "the report goes first");
+            ended = Some((report, only_canary_failed));
+        } else if let AgentToServer::CanaryVerified {
+            success,
+            run_id,
+            error_message,
+            ..
+        } = msg
+        {
+            canary = Some((success, run_id, error_message));
+        }
+    }
+    let (report, only_canary_failed) = ended.expect("the run reports how it ended");
+    let (success, run_id, error) = canary.expect("the canary result is sent");
+    let error = error.expect("a failed canary says why");
+    assert!(only_canary_failed);
+    assert!(!success);
+    assert_eq!(report.status, BackupStatus::Warning);
+    assert_eq!(run_id.as_deref(), Some("run-1"));
+    assert!(error.contains("exited with code 2"), "{error}");
+    assert!(report.warnings.iter().any(|w| w.contains(&error)));
+    let mut left = tokio::fs::read_dir(source.path()).await.unwrap();
+    assert!(left.next_entry().await.unwrap().is_none());
+}

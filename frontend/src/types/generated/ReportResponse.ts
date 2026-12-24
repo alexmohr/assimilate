@@ -73,6 +73,11 @@ export type ReportResponse = {
    */
   run_id: string | null;
   /**
+   * Whether the canary check of the run's archive passed; absent when no
+   * canary was checked. A failed one is explained in `warnings`.
+   */
+  canary_passed?: boolean;
+  /**
    * Original size of the data before compression.
    */
   original_size: number;

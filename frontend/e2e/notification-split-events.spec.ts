@@ -69,3 +69,19 @@ test('a channel can follow file-changed warnings and abandoned catch-ups on thei
   await expect(fileChanged.getByRole('switch')).toBeChecked()
   await expect(abandoned.getByRole('switch')).toBeChecked()
 })
+
+test('a channel can be told about failed canary checks', async ({ page }: { page: Page }) => {
+  await loginAsAdmin(page)
+  await mockNotificationsApi(page, {
+    ...opsWebhookWithRules(['backup_failed', 'canary_failed']),
+    deliveries: [],
+  })
+
+  await page.goto('/notifications')
+  await page.waitForLoadState('networkidle')
+  await page.locator('.list-row[data-channel]').first().click()
+  const events = await openSettingsSection(page, 'Events')
+
+  const canary = events.locator('.event-item', { hasText: 'Canary failed' })
+  await expect(canary.getByRole('switch')).toBeChecked()
+})

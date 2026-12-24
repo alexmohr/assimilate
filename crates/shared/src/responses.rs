@@ -1262,6 +1262,11 @@ pub struct ReportResponse {
     /// Correlates to this run's power-management timeline, fetched via
     /// `GET /api/runs/{run_id}/events`, when one was recorded.
     pub run_id: Option<String>,
+    /// Whether the canary check of the run's archive passed; absent when no
+    /// canary was checked. A failed one is explained in `warnings`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub canary_passed: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]

@@ -1,0 +1,56 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE backup_reports SET canary_passed = $5::text IS NULL, status = CASE WHEN $5 IS NOT NULL AND status = 'success' THEN 'warning' ELSE status END, error_message = COALESCE(error_message, $5), warnings = CASE WHEN $5 IS NULL OR $5 = ANY(warnings) THEN warnings ELSE array_prepend($5, warnings) END WHERE id = (SELECT id FROM backup_reports WHERE agent_id = $1 AND repo_id = $2 AND status IN ('success', 'warning', 'failed') AND (run_id = $3 OR ($3::text IS NULL AND archive_name = $4)) ORDER BY finished_at DESC, id DESC LIMIT 1) RETURNING schedule_id, status AS \"status: ReportStatus\", run_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "schedule_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "backup_reports",
+            "name": "schedule_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "status: ReportStatus",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "backup_reports",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "run_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "backup_reports",
+            "name": "run_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "2c51e71b112c9e4cf448d761fc1a9fb23f2dc5b3174d02226570572f365052b5"
+}

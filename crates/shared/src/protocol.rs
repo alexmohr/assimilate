@@ -422,6 +422,11 @@ pub enum AgentToServer {
         /// agents, which reads as [`BackupWarningKind::General`].
         #[serde(default)]
         warning_kind: BackupWarningKind,
+        /// Whether a failed canary check is all this run warns about. The
+        /// `CanaryVerified` that follows then sends the notification, and no
+        /// warning goes out for the report itself. Absent from older agents.
+        #[serde(default)]
+        only_canary_failed: bool,
         /// Whether a backup source went away while borg was reading it, so
         /// the archive lacks files the source holds. A field of its own, as
         /// an older server ignores a field it does not know but refuses a
@@ -472,6 +477,10 @@ pub enum AgentToServer {
         archive_name: String,
         /// Error message if verification failed.
         error_message: Option<String>,
+        /// The run whose archive was checked. Absent from older agents,
+        /// whose run is found by the archive's name instead.
+        #[serde(default)]
+        run_id: Option<String>,
     },
     /// Report that a repository initialization completed.
     InitRepoCompleted {
@@ -1020,6 +1029,27 @@ mod tests {
         let json = serde_json::to_string(&status).unwrap();
         let status2: TunnelStatus = serde_json::from_str(&json).unwrap();
         assert_eq!(status, status2);
+    }
+
+    /// Agents older than the canary's run id and `only_canary_failed` leave
+    /// both out.
+    #[test]
+    fn canary_messages_of_older_agents_still_parse() {
+        let canary: AgentToServer = serde_json::from_value(serde_json::json!({
+            "type": "CanaryVerified",
+            "payload": {
+                "repo_id": 1,
+                "success": false,
+                "nonce": "n",
+                "archive_name": "a",
+                "error_message": "exit 2",
+            },
+        }))
+        .unwrap();
+        assert!(matches!(
+            canary,
+            AgentToServer::CanaryVerified { run_id: None, .. }
+        ));
     }
 
     #[test]

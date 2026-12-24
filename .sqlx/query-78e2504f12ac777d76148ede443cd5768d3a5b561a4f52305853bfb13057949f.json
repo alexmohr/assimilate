@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE backup_reports SET schedule_id = NULL WHERE run_id = 'manual'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "78e2504f12ac777d76148ede443cd5768d3a5b561a4f52305853bfb13057949f"
+}

@@ -91,6 +91,7 @@ impl Fixture {
             report,
             warning_kind: BackupWarningKind::General,
             incomplete,
+            only_canary_failed: false,
         })
         .unwrap();
         handle_agent_message(&message, HOSTNAME, self.agent_id, &self.state).await;

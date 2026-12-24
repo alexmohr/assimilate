@@ -38,6 +38,66 @@ pub async fn insert_canary_result(
     Ok(())
 }
 
+/// A canary check's outcome and the run it is about.
+pub struct CanaryOutcome<'a> {
+    /// Agent that ran the backup and checked its canary.
+    pub agent_id: i64,
+    /// Repository the archive is in.
+    pub repo_id: i64,
+    /// The run, as the agent names it; `None` from an older agent, whose run
+    /// is found by `archive_name`.
+    pub run_id: Option<&'a str>,
+    /// The archive that was checked.
+    pub archive_name: Option<&'a str>,
+    /// Why the check failed, as the warning the run carries; `None` when it
+    /// passed.
+    pub failure: Option<&'a str>,
+}
+
+/// The finished run a canary outcome was recorded on.
+#[derive(Debug, sqlx::FromRow)]
+pub struct CanaryRun {
+    /// Schedule that ran it, if any.
+    pub schedule_id: Option<i64>,
+    /// The run's status, the canary taken into account.
+    pub status: ReportStatus,
+    /// The run's id.
+    pub run_id: Option<String>,
+}
+
+/// Records a canary check on the finished run it belongs to. A failed one
+/// turns a successful run into a warning, never touching a worse status, and
+/// puts its reason first among the run's warnings unless the agent's report
+/// already carried it. Returns `None`, changing nothing, when the agent has
+/// no such finished run on that repository.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn record_canary_on_run(
+    pool: &PgPool,
+    outcome: &CanaryOutcome<'_>,
+) -> Result<Option<CanaryRun>, ApiError> {
+    sqlx::query_as!(
+        CanaryRun,
+        "UPDATE backup_reports SET canary_passed = $5::text IS NULL, status = CASE WHEN $5 IS NOT \
+         NULL AND status = 'success' THEN 'warning' ELSE status END, error_message = \
+         COALESCE(error_message, $5), warnings = CASE WHEN $5 IS NULL OR $5 = ANY(warnings) THEN \
+         warnings ELSE array_prepend($5, warnings) END WHERE id = (SELECT id FROM backup_reports \
+         WHERE agent_id = $1 AND repo_id = $2 AND status IN ('success', 'warning', 'failed') AND \
+         (run_id = $3 OR ($3::text IS NULL AND archive_name = $4)) ORDER BY finished_at DESC, id \
+         DESC LIMIT 1) RETURNING schedule_id, status AS \"status: ReportStatus\", run_id",
+        outcome.agent_id,
+        outcome.repo_id,
+        outcome.run_id,
+        outcome.archive_name,
+        outcome.failure,
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(ApiError::Database)
+}
+
 /// A row from the `canary_results` table.
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct CanaryResultRow {
@@ -140,6 +200,8 @@ pub struct ReportRow {
     /// Correlates to `backup_run_events.run_id` for this run's
     /// power-management timeline, when one was recorded.
     pub run_id: Option<String>,
+    /// Whether the canary check of the run's archive passed, if one ran.
+    pub canary_passed: Option<bool>,
 }
 
 /// Storage statistics grouped by agent and repo.
@@ -1035,6 +1097,46 @@ pub async fn update_backup_report_stats(
     Ok(())
 }
 
+/// Which reports [`list_reports`] returns; a field left out narrows nothing.
+#[derive(Default)]
+struct ReportFilter<'a> {
+    agent_id: Option<i64>,
+    schedule_id: Option<i64>,
+    target: Option<&'a str>,
+    repo_ids: Option<&'a [i64]>,
+}
+
+/// The reports `filter` lets through, newest first.
+async fn list_reports(
+    pool: &PgPool,
+    filter: &ReportFilter<'_>,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<ReportRow>, ApiError> {
+    sqlx::query_as!(
+        ReportRow,
+        "SELECT br.id, br.agent_id, br.repo_id, r.name AS repo_name, br.schedule_id, CASE WHEN \
+         s.id IS NOT NULL THEN COALESCE(NULLIF(s.name, ''), r.name) END AS schedule_name, \
+         br.started_at, br.finished_at, br.status AS \"status: ReportStatus\", br.original_size, \
+         br.compressed_size, br.deduplicated_size, br.files_processed, br.duration_secs, \
+         br.error_message, br.warnings, br.borg_version, br.archive_name, br.borg_command, \
+         br.run_id, br.canary_passed FROM backup_reports br JOIN repos r ON r.id = br.repo_id \
+         LEFT JOIN schedules s ON s.id = br.schedule_id WHERE ($1::BIGINT IS NULL OR br.agent_id \
+         = $1) AND ($2::BIGINT IS NULL OR br.schedule_id = $2) AND ($3::TEXT IS NULL OR r.name = \
+         $3) AND ($4::BIGINT[] IS NULL OR br.repo_id = ANY($4)) ORDER BY br.started_at DESC, \
+         br.id DESC LIMIT $5 OFFSET $6",
+        filter.agent_id,
+        filter.schedule_id,
+        filter.target,
+        filter.repo_ids,
+        limit,
+        offset,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::Database)
+}
+
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
@@ -1046,48 +1148,13 @@ pub async fn list_reports_for_agent(
     offset: i64,
     repo_ids: Option<&[i64]>,
 ) -> Result<Vec<ReportRow>, ApiError> {
-    if let Some(target_name) = target {
-        sqlx::query_as!(
-            ReportRow,
-            "SELECT br.id, br.agent_id, br.repo_id, r.name AS repo_name, br.schedule_id, CASE \
-             WHEN s.id IS NOT NULL THEN COALESCE(NULLIF(s.name, ''), r.name) END AS \
-             schedule_name, br.started_at, br.finished_at, br.status AS \"status: ReportStatus\", \
-             br.original_size, br.compressed_size, br.deduplicated_size, br.files_processed, \
-             br.duration_secs, br.error_message, br.warnings, br.borg_version, br.archive_name, \
-             br.borg_command, br.run_id FROM backup_reports br JOIN repos r ON r.id = br.repo_id \
-             LEFT JOIN schedules s ON s.id = br.schedule_id WHERE br.agent_id = $1 AND r.name = \
-             $2 AND ($5::BIGINT[] IS NULL OR br.repo_id = ANY($5)) ORDER by br.started_at DESC, \
-             br.id DESC LIMIT $3 OFFSET $4",
-            agent_id,
-            target_name,
-            limit,
-            offset,
-            repo_ids,
-        )
-        .fetch_all(pool)
-        .await
-        .map_err(ApiError::Database)
-    } else {
-        sqlx::query_as!(
-            ReportRow,
-            "SELECT br.id, br.agent_id, br.repo_id, r.name AS repo_name, br.schedule_id, CASE \
-             WHEN s.id IS NOT NULL THEN COALESCE(NULLIF(s.name, ''), r.name) END AS \
-             schedule_name, br.started_at, br.finished_at, br.status AS \"status: ReportStatus\", \
-             br.original_size, br.compressed_size, br.deduplicated_size, br.files_processed, \
-             br.duration_secs, br.error_message, br.warnings, br.borg_version, br.archive_name, \
-             br.borg_command, br.run_id FROM backup_reports br JOIN repos r ON r.id = br.repo_id \
-             LEFT JOIN schedules s ON s.id = br.schedule_id WHERE br.agent_id = $1 AND \
-             ($4::BIGINT[] IS NULL OR br.repo_id = ANY($4)) ORDER BY br.started_at DESC, br.id \
-             DESC LIMIT $2 OFFSET $3",
-            agent_id,
-            limit,
-            offset,
-            repo_ids,
-        )
-        .fetch_all(pool)
-        .await
-        .map_err(ApiError::Database)
-    }
+    let filter = ReportFilter {
+        agent_id: Some(agent_id),
+        target,
+        repo_ids,
+        ..ReportFilter::default()
+    };
+    list_reports(pool, &filter, limit, offset).await
 }
 
 /// # Errors
@@ -1141,23 +1208,11 @@ pub async fn list_reports_for_schedule(
     limit: i64,
     offset: i64,
 ) -> Result<Vec<ReportRow>, ApiError> {
-    sqlx::query_as!(
-        ReportRow,
-        "SELECT br.id, br.agent_id, br.repo_id, r.name AS repo_name, br.schedule_id, CASE WHEN \
-         s.id IS NOT NULL THEN COALESCE(NULLIF(s.name, ''), r.name) END AS schedule_name, \
-         br.started_at, br.finished_at, br.status AS \"status: ReportStatus\", br.original_size, \
-         br.compressed_size, br.deduplicated_size, br.files_processed, br.duration_secs, \
-         br.error_message, br.warnings, br.borg_version, br.archive_name, br.borg_command, \
-         br.run_id FROM backup_reports br JOIN repos r ON r.id = br.repo_id LEFT JOIN schedules s \
-         ON s.id = br.schedule_id WHERE br.schedule_id = $1 ORDER BY br.started_at DESC, br.id \
-         DESC LIMIT $2 OFFSET $3",
-        schedule_id,
-        limit,
-        offset,
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(ApiError::Database)
+    let filter = ReportFilter {
+        schedule_id: Some(schedule_id),
+        ..ReportFilter::default()
+    };
+    list_reports(pool, &filter, limit, offset).await
 }
 
 /// # Errors

@@ -7,6 +7,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 import { computed } from 'vue'
 import ShellScript from './ShellScript.vue'
 import { parseFileChangePatterns } from '../utils/fileChangePatterns'
+import { humanizeTimeout } from '../utils/duration'
 import type { HookCommand } from '../types/generated'
 
 /**
@@ -32,7 +33,7 @@ const fileChangePatterns = computed(() => parseFileChangePatterns(props.fileChan
 function timeoutLabel(cmd: HookCommand): string {
   return cmd.timeout_seconds === null
     ? `Timeout: ${props.inheritedTimeout}`
-    : `Timeout: ${cmd.timeout_seconds}s`
+    : `Timeout: ${humanizeTimeout(cmd.timeout_seconds)}`
 }
 </script>
 

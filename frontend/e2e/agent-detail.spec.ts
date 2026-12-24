@@ -386,7 +386,7 @@ test.describe('Agent detail', () => {
 
     // A command with its own timeout says so; one without says what it
     // inherits instead, so an empty value never reads as "no timeout".
-    await expect(defaults.getByText('Timeout: 7200s')).toBeVisible()
+    await expect(defaults.getByText('Timeout: 2 hours')).toBeVisible()
     await expect(defaults.getByText("Timeout: the schedule's hook command timeout")).toBeVisible()
   })
 

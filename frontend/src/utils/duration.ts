@@ -127,3 +127,11 @@ export function describeDuration(
   const { amount, unit } = durationIn(value, baseUnit, units)
   return `${amount} ${timeUnitLabel(unit, amount)}`
 }
+
+/** The units a timeout stored in seconds is edited and shown in. */
+export const TIMEOUT_UNITS = ['seconds', 'minutes', 'hours'] as const
+
+/** A timeout stored in seconds, as its picker shows it: "4 minutes", "90 seconds". */
+export function humanizeTimeout(seconds: number): string {
+  return describeDuration(seconds, 'seconds', TIMEOUT_UNITS)
+}

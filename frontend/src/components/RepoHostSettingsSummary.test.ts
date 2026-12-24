@@ -56,7 +56,7 @@ describe('RepoHostSettingsSummary', () => {
     const text = wrapper.text()
     expect(text).toContain('backup.example.com')
     expect(text).toContain('9C:B6:D0:1A:44:7F')
-    expect(text).toContain('240 seconds')
+    expect(text).toContain('4 minutes')
     expect(wrapper.findAll('input')).toHaveLength(0)
     expect(wrapper.findAll('button')).toHaveLength(0)
   })

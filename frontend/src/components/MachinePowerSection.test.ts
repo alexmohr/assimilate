@@ -44,7 +44,7 @@ describe('MachinePowerSection', () => {
     const text = mount().text()
     expect(text).toContain('9C:B6:D0:1A:44:7F')
     expect(text).toContain('192.168.1.255')
-    expect(text).toContain('240 seconds')
+    expect(text).toContain('4 minutes')
     expect(text).toContain('Shut down after backup')
   })
 

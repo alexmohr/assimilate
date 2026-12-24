@@ -39,11 +39,11 @@ test.describe('Power management', () => {
 
     // Back in view mode with the new value, and it survives a reload.
     await expect(powerEdit(pane)).toBeVisible()
-    await expect(pane).toContainText('300 seconds')
+    await expect(pane).toContainText('5 minutes')
 
     await page.reload()
     await page.waitForLoadState('networkidle')
-    await expect(page.locator('.settings-pane')).toContainText('300 seconds')
+    await expect(page.locator('.settings-pane')).toContainText('5 minutes')
   })
 
   /**
@@ -87,7 +87,7 @@ test.describe('Power management', () => {
     await hostPane.getByRole('button', { name: 'Save' }).first().click()
 
     await expect(powerEdit(hostPane)).toBeVisible()
-    await expect(hostPane).toContainText('360 seconds')
+    await expect(hostPane).toContainText('6 minutes')
 
     // database-hourly lives on the same host, so it reads the same setting.
     await page.goto('/repos')
@@ -96,7 +96,7 @@ test.describe('Power management', () => {
     await page.waitForLoadState('networkidle')
     await page.getByRole('tab', { name: 'Settings' }).click()
     const power = await openSettingsSection(page, 'Power & dependencies')
-    await expect(power).toContainText('360 seconds')
+    await expect(power).toContainText('6 minutes')
   })
 
   /**

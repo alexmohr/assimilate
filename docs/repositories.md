@@ -117,7 +117,9 @@ After saving, the server runs `borg info` and `borg list` in the background to s
 - The repository detail page shows an importing indicator.
 - If the import fails (e.g. SSH timeout, wrong passphrase), the row reads **Import failed** (hover it for the error) and the detail page shows the error. [Borg's own output](access-control.md#what-a-user-sees-of-a-failure) is shown only to a user whose role may delete repositories.
 
-During a full repository sync, Assimilate also prunes archives that no longer exist in borg from the database. The scheduled disk sync uses the same full reimport path, so it refreshes the complete archive list instead of only adding new entries.
+During a full repository sync, Assimilate also prunes archives that no longer exist in borg from the database. The scheduled disk sync does the same, so it refreshes the complete archive list instead of only adding new entries.
+
+A borg archive never changes, so a full sync reads the hostname and end time only of archives it does not have them for: new ones, ones deleted and created again under the same name, and ones imported without an end time. It reads them all with a single `borg list`, and asks `borg info` archive by archive only for what that listing does not tell.
 
 ### Sync after every backup
 
@@ -127,7 +129,7 @@ The sync runs in the background and does not delay the backup's report or its no
 
 ### Full resync and content indexing
 
-The **Sync now** action on the repository detail page re-reads every archive from borg and then builds the browsable **content index** (the file tree used for archive browsing, search, diff, and restore). Because borg archives are immutable:
+The **Sync now** action on the repository detail page lists every archive from borg, imports what is not on record yet, and then builds the browsable **content index** (the file tree used for archive browsing, search, diff, and restore). Because borg archives are immutable:
 
 - Archives whose content index is already complete are **skipped** — a resync never re-scans an archive it has already indexed. An archive whose index was dropped by [index retention](archives.md#index-retention) counts as not indexed and is re-scanned.
 - Stats are only re-fetched for archives that don't have them yet.

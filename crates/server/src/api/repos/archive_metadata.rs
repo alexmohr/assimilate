@@ -163,18 +163,26 @@ pub(super) async fn hydrate_one_archive(
     .await?;
 
     let mut merged = archive;
+    merge_missing_metadata(&mut merged, &metadata);
+    Ok(merged)
+}
+
+/// Copies `hostname` and `end` from `metadata` where `archive` lacks them.
+pub(super) fn merge_missing_metadata(
+    archive: &mut serde_json::Value,
+    metadata: &serde_json::Value,
+) {
     for field in ["hostname", "end"] {
-        let needs_update = merged
+        let needs_update = archive
             .get(field)
             .is_none_or(|v| v.is_null() || v.as_str().is_some_and(str::is_empty));
         if needs_update
             && let Some(new_value) = metadata.get(field)
-            && let Some(obj) = merged.as_object_mut()
+            && let Some(obj) = archive.as_object_mut()
         {
             obj.insert(field.to_string(), new_value.clone());
         }
     }
-    Ok(merged)
 }
 
 pub(super) async fn hydrate_archives_with_metadata(

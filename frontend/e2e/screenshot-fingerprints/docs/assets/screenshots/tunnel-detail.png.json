@@ -1,5 +1,5 @@
 {
   "test": "settings pages",
   "pages": ["frontend/src/views/TunnelDetailView.vue"],
-  "fingerprint": "63a3e04bacc2e92557effde23f78362c72fd3a16ea7b1fd854d5c36b0e370d68"
+  "fingerprint": "5c5156c9e6c161826ca81083458bb74d96bcf39fc2b11b3468449da0e2eef2c0"
 }

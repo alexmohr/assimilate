@@ -101,7 +101,7 @@ describe('ScheduleAdvancedTab', () => {
       { title: 'Compact after backup', hint: true },
       { title: 'Filesystem snapshots', hint: true },
       { title: 'Remote rate limit (kB/s)', hint: true },
-      { title: 'Hook command timeout (seconds)', hint: true },
+      { title: 'Hook command timeout', hint: true },
     ])
   })
 

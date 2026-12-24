@@ -19,6 +19,7 @@ import { formatBytes, listSeparator } from '../utils/format'
 import { useSchedulesAsking } from '../composables/useHostSources'
 import BaseSegmented, { type SegmentedOption } from './BaseSegmented.vue'
 import BaseSpinner from './BaseSpinner.vue'
+import DurationInput from './DurationInput.vue'
 import EditableSection from './EditableSection.vue'
 import EmptyState from './EmptyState.vue'
 import PaneRow from './PaneRow.vue'
@@ -407,6 +408,7 @@ onMounted(load)
       :editing="editing"
       :can-edit="canEdit"
       :saving="saving"
+      :invalid="Number.isNaN(timeoutSeconds)"
       :error="saveError"
       @edit="startEdit"
       @cancel="cancelEdit"
@@ -525,14 +527,15 @@ onMounted(load)
             <PaneRow
               title="Snapshot timeout"
               label-for="vm-timeout"
-              hint="Seconds, per domain."
+              hint="Per domain."
             >
-              <input
+              <DurationInput
                 id="vm-timeout"
-                v-model.number="timeoutSeconds"
-                class="input field-narrow"
-                type="number"
-                min="1"
+                v-model="timeoutSeconds"
+                label="Snapshot timeout"
+                base-unit="seconds"
+                :units="['seconds', 'minutes', 'hours']"
+                :min="1"
               />
             </PaneRow>
 

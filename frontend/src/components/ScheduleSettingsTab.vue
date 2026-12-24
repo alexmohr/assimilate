@@ -8,7 +8,7 @@ import { computed } from 'vue'
 import { ArrowDown, ArrowUp } from '@lucide/vue'
 import AgentMultiSelect from './AgentMultiSelect.vue'
 import CronBuilder from './CronBuilder.vue'
-import DurationField from './DurationField.vue'
+import DurationInput from './DurationInput.vue'
 import PaneRow from './PaneRow.vue'
 import ScheduleRepoTargets from './ScheduleRepoTargets.vue'
 import ScheduleRetentionPlacement from './ScheduleRetentionPlacement.vue'
@@ -26,6 +26,7 @@ import { MAX_KEEP_COUNT } from '../utils/retention'
 import type { ScheduleSettingsSection } from '../utils/scheduleSettings'
 import type { ScheduleCatchUpSourcesResponse } from '../types/generated'
 import { humanizeMinutes } from '../utils/duration'
+import { MAX_MIN_LEAD_MINUTES } from '../utils/catchUp'
 
 /**
  * Everything that configures a schedule, behind one tab with a sub-nav.
@@ -208,7 +209,6 @@ const catchUpSourceLinks = computed(() => {
           title="Catch-up cutoff"
           label-for="catch-up-lead"
           help="avoiding a collision with the next run"
-          stack
         >
           <template #help>
             When an agent or repository host that is marked as not always online comes back after
@@ -219,8 +219,10 @@ const catchUpSourceLinks = computed(() => {
             Power pane.
           </template>
           <template #hint>
-            A missed run is not caught up if this schedule runs again within
-            {{ cutoffText }} anyway.
+            <template v-if="!Number.isNaN(form.catch_up_min_lead_minutes)">
+              A missed run is not caught up if this schedule runs again within
+              {{ cutoffText }} anyway.
+            </template>
             <template v-if="catchUpSources && hasCatchUpSources">
               Applies to runs missed because one of these was offline:
               <template
@@ -236,11 +238,14 @@ const catchUpSourceLinks = computed(() => {
               set that on their Power pane.
             </template>
           </template>
-          <DurationField
+          <DurationInput
+            id="catch-up-lead"
             v-model="form.catch_up_min_lead_minutes"
-            input-id="catch-up-lead"
+            label="Catch-up cutoff"
+            base-unit="minutes"
             :units="LEAD_UNITS"
-            unit-label="Catch-up cutoff unit"
+            :min="1"
+            :max="MAX_MIN_LEAD_MINUTES"
             :disabled="!hasCatchUpSources"
           />
         </PaneRow>

@@ -4,8 +4,10 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 -->
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { X } from '@lucide/vue'
+import DurationInput from './DurationInput.vue'
+import { describeDuration } from '../utils/duration'
 import { MAX_HOOK_COMMAND_TIMEOUT_SECONDS } from '../utils/hookCommands'
 import type { HookCommand } from '../types/generated'
 
@@ -27,10 +29,9 @@ const props = defineProps<{
   /** Accessible name applied to every row's field, since a single `<label
    * for>` can't target a variable-length list of textareas. */
   ariaLabel?: string
-  /** The schedule's hook timeout, shown as the timeout field's placeholder so
-   * an empty field reads as "inherits this" rather than "no timeout". Absent
-   * where the commands are an agent's defaults, which have no one schedule to
-   * inherit from. */
+  /** The schedule's hook timeout, named beside a command that inherits it.
+   * Absent where the commands are an agent's defaults, which have no one
+   * schedule to inherit from. */
   defaultTimeoutSeconds?: number
   /** Refuses new commands, for hosts whose policy turns hooks off; existing ones can still be removed. */
   addDisabled?: boolean
@@ -72,7 +73,8 @@ function sameContent(a: HookCommand[], b: HookCommand[]): boolean {
     a.every(
       (command, index) =>
         command.command === b[index].command &&
-        command.timeout_seconds === b[index].timeout_seconds,
+        // An invalid timeout is NaN, which `===` never matches with itself.
+        Object.is(command.timeout_seconds, b[index].timeout_seconds),
     )
   )
 }
@@ -98,7 +100,7 @@ watch(commands, (value) => {
     const unchanged =
       existing !== undefined &&
       existing.value === command.command &&
-      existing.timeoutSeconds === command.timeout_seconds
+      Object.is(existing.timeoutSeconds, command.timeout_seconds)
     return unchanged ? existing : makeRow(command)
   })
 })
@@ -128,12 +130,20 @@ function removeCommand(index: number): void {
   rows.value = next
 }
 
-/** An emptied or unparseable field means "inherit", not "no timeout". */
-function updateTimeout(row: CommandRow, event: Event): void {
-  const raw = (event.target as HTMLInputElement).value.trim()
-  const parsed = Number.parseInt(raw, 10)
-  row.timeoutSeconds = Number.isNaN(parsed) ? null : parsed
+const TIMEOUT_UNITS = ['seconds', 'minutes', 'hours'] as const
+
+const idPrefix = useId()
+
+/** The picker's 0 is "Schedule default", stored as `null`: inherit, not "no timeout". */
+function updateTimeout(row: CommandRow, seconds: number): void {
+  row.timeoutSeconds = seconds === 0 ? null : seconds
 }
+
+const inheritedText = computed<string | null>(() =>
+  props.defaultTimeoutSeconds
+    ? `The schedule default is ${describeDuration(props.defaultTimeoutSeconds, 'seconds', TIMEOUT_UNITS)}.`
+    : null,
+)
 </script>
 
 <template>
@@ -162,22 +172,23 @@ function updateTimeout(row: CommandRow, event: Event): void {
           rows="1"
         />
         <div class="cmd-list-timeout">
-          <span class="field-hint">Timeout (seconds)</span>
-          <input
-            :value="row.timeoutSeconds ?? ''"
-            type="number"
-            min="1"
+          <span class="field-hint">Timeout</span>
+          <DurationInput
+            :id="`${idPrefix}-timeout-${row.id}`"
+            :model-value="row.timeoutSeconds ?? 0"
+            :label="`${props.ariaLabel ?? 'Command'} ${index + 1} timeout`"
+            base-unit="seconds"
+            :units="TIMEOUT_UNITS"
+            :min="1"
             :max="MAX_HOOK_COMMAND_TIMEOUT_SECONDS"
-            class="input input-sm cmd-list-timeout-input"
-            :placeholder="
-              defaultTimeoutSeconds ? String(defaultTimeoutSeconds) : 'schedule default'
-            "
-            :aria-label="
-              props.ariaLabel ? `${props.ariaLabel} ${index + 1} timeout in seconds` : undefined
-            "
-            @input="(event) => updateTimeout(row, event)"
+            zero="default"
+            @update:model-value="(seconds: number) => updateTimeout(row, seconds)"
           />
-          <span class="field-hint">Leave empty to use the schedule's hook command timeout.</span>
+          <span
+            v-if="row.timeoutSeconds === null && inheritedText"
+            class="field-hint"
+            >{{ inheritedText }}</span
+          >
         </div>
       </div>
       <button
@@ -236,11 +247,6 @@ function updateTimeout(row: CommandRow, event: Event): void {
   align-items: center;
   gap: var(--space-3);
   flex-wrap: wrap;
-}
-
-.cmd-list-timeout-input {
-  width: 9rem;
-  flex: none;
 }
 
 .cmd-list-row .btn {

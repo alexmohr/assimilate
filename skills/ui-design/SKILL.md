@@ -273,6 +273,13 @@ Reach for these rather than rebuilding them.
 
 ### Forms
 
+* **Durations** — `DurationInput` for every length of time a user edits: a
+  number and its unit in one box. The model is a whole number of `base-unit`,
+  and `NaN` while what is typed cannot be saved, so check it before saving
+  (`EditableSection` takes `invalid`). `zero` names what a stored 0 means
+  ("Forever", "Never", "Schedule default"). Never a bare number field with the
+  unit in its label. `DurationSetting` is the same control as a system setting
+  row with its default.
 * **Vocabulary** — `.field` / `.field-label` / `.input`, with `.field-hint` for
   help text and `.form-error` / `.form-success` for messages. Every text-shaped
   control (`input`, `select`, `textarea`) carries `.input`; checkboxes, radios

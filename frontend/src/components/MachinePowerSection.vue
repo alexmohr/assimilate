@@ -9,6 +9,7 @@ import { ChevronRight, CornerDownRight } from '@lucide/vue'
 import { updateMachinePower, type Machine } from '../api/machines'
 import { extractError } from '../utils/error'
 import { scheduleChoiceText, scheduleLabel } from '../utils/machine'
+import DurationInput from './DurationInput.vue'
 import EditableSection from './EditableSection.vue'
 import HelpHint from './HelpHint.vue'
 import PaneRow from './PaneRow.vue'
@@ -118,6 +119,7 @@ async function save(): Promise<void> {
     :editing="editing"
     :can-edit="canEdit"
     :saving="saving"
+    :invalid="Number.isNaN(wakeTimeout)"
     :error="error"
     @edit="startEdit"
     @cancel="editing = false"
@@ -237,7 +239,7 @@ async function save(): Promise<void> {
           </PaneRow>
 
           <PaneRow
-            title="Wait after waking (seconds)"
+            title="Wait after waking"
             label-for="machine-wake-timeout"
             help="the wake deadline"
           >
@@ -245,12 +247,13 @@ async function save(): Promise<void> {
               How long to wait for the machine to answer after the wake packet before the backup is
               marked failed - or skipped, when the run waits for it.
             </template>
-            <input
+            <DurationInput
               id="machine-wake-timeout"
-              v-model.number="wakeTimeout"
-              type="number"
-              min="1"
-              class="input"
+              v-model="wakeTimeout"
+              label="Wait after waking"
+              base-unit="seconds"
+              :units="['seconds', 'minutes', 'hours']"
+              :min="1"
             />
           </PaneRow>
         </div>

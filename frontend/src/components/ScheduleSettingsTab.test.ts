@@ -399,7 +399,7 @@ describe('ScheduleSettingsTab', () => {
     const wrapper = mount({ section: 'advanced' })
     expect(wrapper.findComponent({ name: 'ScheduleAdvancedTab' }).exists()).toBe(true)
     expect(wrapper.text()).toContain('Remote rate limit')
-    expect(wrapper.text()).toContain('Hook command timeout (seconds)')
+    expect(wrapper.text()).toContain('Hook command timeout')
     // The exclude patterns moved to Sources with the rest of the file set.
     expect(wrapper.text()).not.toContain('Exclude patterns')
   })
@@ -533,13 +533,13 @@ describe('ScheduleSettingsTab', () => {
     expect(form.catch_up_min_lead_minutes).toBe(90)
   })
 
-  it('switches the floor between minutes and hours without changing what is stored', async () => {
+  it('keeps the number when the unit of the floor changes, as the system settings do', async () => {
     const form = baseForm()
     const wrapper = mount({ form })
     const unit = wrapper.find('select[aria-label="Catch-up cutoff unit"]')
     await unit.setValue('minutes')
-    expect((leadInput(wrapper).element as HTMLInputElement).value).toBe('120')
-    expect(form.catch_up_min_lead_minutes).toBe(120)
+    expect((leadInput(wrapper).element as HTMLInputElement).value).toBe('2')
+    expect(form.catch_up_min_lead_minutes).toBe(2)
   })
 
   /** A weekly schedule needs a floor in days: two hours never blocks anything. */
@@ -552,11 +552,12 @@ describe('ScheduleSettingsTab', () => {
   })
 
   /** Zero would let a catch-up double up with the run it is meant to replace. */
-  it('never stores a floor below a minute', async () => {
+  it('refuses a floor below a minute', async () => {
     const form = { ...baseForm(), catch_up_min_lead_minutes: 30 }
     const wrapper = mount({ form })
     await leadInput(wrapper).setValue('0')
-    expect(form.catch_up_min_lead_minutes).toBe(1)
+    expect(form.catch_up_min_lead_minutes).toBeNaN()
+    expect(wrapper.find('[role="alert"]').text()).toBe('At least 1 minute.')
   })
 
   it('changes the target repository from the Targets section', async () => {

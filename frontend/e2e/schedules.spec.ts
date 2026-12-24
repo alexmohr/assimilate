@@ -106,6 +106,7 @@ async function saveNumericScheduleField(
   jsonKey: string,
   newValue: number,
   inputSelector?: string,
+  durationUnit?: string,
 ): Promise<Locator> {
   // A plain fieldLabel match is ambiguous once a schedule has its own
   // pre/post-backup commands: their per-command timeout inputs sit inside
@@ -116,6 +117,8 @@ async function saveNumericScheduleField(
     ? page.locator(inputSelector)
     : page.locator('.field, .pane-row', { hasText: fieldLabel }).locator('input[type="number"]')
   await expect(input).toBeVisible()
+  // A duration is edited in whichever unit it reads naturally in.
+  if (durationUnit) await page.locator(`${inputSelector}-unit`).selectOption(durationUnit)
 
   const waitForSave = await interceptScheduleSave(page, 1, (requestBody, responseBody) => ({
     ...responseBody,
@@ -762,8 +765,10 @@ test.describe('Schedules management', () => {
       'hook_timeout_seconds',
       180,
       '#schedule-hook-timeout',
+      'seconds',
     )
-    await expect(timeoutInput).toHaveValue('180')
+    // Saved, it reads back in its natural unit.
+    await expect(timeoutInput).toHaveValue('3')
   })
 
   test("a schedule's own files add a multi-line pre-backup command and save it", async ({
@@ -797,11 +802,12 @@ test.describe('Schedules management', () => {
     const script = 'vzdump --all 1 --storage backup-store'
     await newRow.fill(script)
 
-    const timeoutInput = preField.locator('input[type="number"]').last()
-    // Empty means "inherit", and the placeholder says which value that is.
-    await expect(timeoutInput).toHaveValue('')
-    await expect(timeoutInput).toHaveAttribute('placeholder', /\d+/)
-    await timeoutInput.fill('7200')
+    // A new command inherits, and the picker says which value that is.
+    const timeoutUnit = preField.locator('.duration select').last()
+    await expect(timeoutUnit).toHaveValue('default')
+    await expect(preField.getByText(/The schedule default is \d+/).last()).toBeVisible()
+    await timeoutUnit.selectOption('hours')
+    await preField.locator('input[type="number"]').last().fill('2')
 
     expect(await savePreBackupCommands(page, own)).toContainEqual({
       command: script,

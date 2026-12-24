@@ -308,7 +308,8 @@ describe('AgentVmsCard', () => {
     const wrapper = await mount()
     await startEditingSection(wrapper)
 
-    await wrapper.find<HTMLInputElement>('#vm-timeout').setValue('900')
+    // Stored as 1800 seconds, so it is edited in minutes.
+    await wrapper.find<HTMLInputElement>('#vm-timeout').setValue('15')
     await clickSectionButton(wrapper, 'Save')
 
     expect(apiClient.put).toHaveBeenCalledWith(

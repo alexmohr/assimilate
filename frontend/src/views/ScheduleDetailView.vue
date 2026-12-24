@@ -763,6 +763,14 @@ async function save(): Promise<void> {
         saveError.value = `Enter ${percentProblem} under Advanced.`
         return
       }
+      if (Number.isNaN(form.value.hook_timeout_seconds)) {
+        saveError.value = 'Enter a valid hook command timeout under Advanced.'
+        return
+      }
+      if (Number.isNaN(form.value.catch_up_min_lead_minutes)) {
+        saveError.value = 'Enter a valid catch-up cutoff under General.'
+        return
+      }
       const updated = await updateSchedule(scheduleId, {
         ...payload,
         agent_ids: selectedAgentIds.value,

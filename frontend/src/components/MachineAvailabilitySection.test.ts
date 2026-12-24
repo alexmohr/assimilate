@@ -121,7 +121,7 @@ describe('MachineAvailabilitySection', () => {
 
     await startEditingSection(wrapper)
     expect(wrapper.find('#availability-recheck').exists()).toBe(false)
-    expect(wrapper.find('#availability-give-up').exists()).toBe(true)
+    expect(wrapper.find('#availability-give-up-unit').exists()).toBe(true)
   })
 
   it('saves the switch, the interval and the window to the machine', async () => {
@@ -211,6 +211,39 @@ describe('MachineAvailabilitySection', () => {
       '/machines/20/availability',
       expect.objectContaining({ catch_up_give_up_minutes: 60 }),
     )
+  })
+
+  it('names what a window that never closes and a bounded one each do', async () => {
+    const wrapper = mount()
+    await startEditingSection(wrapper)
+    expect(wrapper.text()).toContain('Reported as a failed backup after 2 days.')
+
+    await wrapper.find('#availability-give-up-unit').setValue('never')
+    expect(wrapper.text()).toContain('Waits until the host is back.')
+    await clickSectionButton(wrapper, 'Save')
+    expect(apiClient.put).toHaveBeenCalledWith(
+      '/machines/20/availability',
+      expect.objectContaining({ catch_up_give_up_minutes: 0 }),
+    )
+  })
+
+  it('does not offer to save a window or an interval that is not a number', async () => {
+    const wrapper = mount()
+    await startEditingSection(wrapper)
+    await wrapper.find('#availability-give-up').setValue('')
+    expect(wrapper.text()).not.toContain('Reported as a failed backup after')
+    expect(button(wrapper, 'Save')!.attributes('disabled')).toBeDefined()
+
+    // Switched off, both fields are gone: what the machine had is kept.
+    await wrapper.find('#availability-recheck').setValue('')
+    await wrapper.findComponent({ name: 'ToggleSwitch' }).vm.$emit('update:modelValue', false)
+    await flushPromises()
+    await clickSectionButton(wrapper, 'Save')
+    expect(apiClient.put).toHaveBeenCalledWith('/machines/20/availability', {
+      intermittent: false,
+      catch_up_recheck_minutes: 30,
+      catch_up_give_up_minutes: 2880,
+    })
   })
 
   it('leaves without saving on Cancel', async () => {

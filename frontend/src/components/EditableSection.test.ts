@@ -117,6 +117,14 @@ describe('EditableSection', () => {
     expect(withEdit[0].text()).toBe('Edit')
   })
 
+  it('offers no Save while something typed is invalid, but still Cancel', () => {
+    const buttons = editingButtons(mount({ editing: true, invalid: true }))
+    expect(buttons.map((b) => [b.text(), b.attributes('disabled') !== undefined])).toEqual([
+      ['Cancel', false],
+      ['Save', true],
+    ])
+  })
+
   it('emits edit, cancel and save rather than owning the state itself', async () => {
     const readOnly = mount({ canEdit: true })
     await editingButtons(readOnly)[0].trigger('click')

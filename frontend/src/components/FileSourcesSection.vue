@@ -4,7 +4,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 -->
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import EditableSection from './EditableSection.vue'
 import FileSourcesEditor from './FileSourcesEditor.vue'
 import FileSourcesView from './FileSourcesView.vue'
@@ -68,6 +68,10 @@ function startEdit(): void {
   editing.value = true
 }
 
+const timeoutInvalid = computed(() =>
+  [...preCommands.value, ...postCommands.value].some((cmd) => Number.isNaN(cmd.timeout_seconds)),
+)
+
 function save(): void {
   emit('save', {
     paths: paths.value,
@@ -93,6 +97,7 @@ defineExpose({ close, editing })
     :editing="editing"
     :can-edit="canEdit"
     :saving="saving"
+    :invalid="timeoutInvalid"
     :error="error"
     @edit="startEdit"
     @cancel="editing = false"

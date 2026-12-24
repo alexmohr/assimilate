@@ -1039,7 +1039,9 @@ pub async fn bulk_insert_backup_reports(
          status, original_size, compressed_size, deduplicated_size, repo_unique_csize, \
          files_processed, duration_secs, error_message, borg_version, matched, archive_name, \
          borg_command) ON CONFLICT (repo_id, agent_id, started_at, archive_name) WHERE \
-         archive_name IS NOT NULL DO NOTHING",
+         archive_name IS NOT NULL DO UPDATE SET finished_at = EXCLUDED.finished_at, duration_secs \
+         = EXCLUDED.duration_secs WHERE backup_reports.finished_at <= backup_reports.started_at \
+         AND EXCLUDED.finished_at > EXCLUDED.started_at",
         &agent_ids,
         &repo_ids,
         &started_ats,
@@ -1642,6 +1644,40 @@ pub async fn list_archive_names_for_repo(
     .flatten()
     .collect();
     Ok(names.into_iter().collect())
+}
+
+/// An archive and the time the run that wrote it took.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveSpan {
+    /// The archive's name.
+    pub archive_name: String,
+    /// When the run started.
+    pub started_at: Timestamp,
+    /// When the run finished.
+    pub finished_at: Timestamp,
+}
+
+/// The repository's archives whose end time is on record. A sync that could
+/// not read an archive's end time recorded its start in place of it, so an
+/// archive that ended when it started is left out.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn list_complete_archive_spans(
+    pool: &PgPool,
+    repo_id: i64,
+) -> Result<Vec<ArchiveSpan>, ApiError> {
+    sqlx::query_as!(
+        ArchiveSpan,
+        "SELECT archive_name AS \"archive_name!\", started_at, finished_at FROM backup_reports \
+         WHERE repo_id = $1 AND archive_name IS NOT NULL AND status IN ('success', 'warning') AND \
+         finished_at > started_at",
+        repo_id,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::Database)
 }
 
 /// Archive names that need a `borg info` run.

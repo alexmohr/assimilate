@@ -17,6 +17,7 @@ use super::{
         run_borg_list_with_retry,
     },
     indexing::{QueueArchiveIndexingArgs, queue_archive_indexing},
+    listed_metadata::{MetadataListing, StoredArchives},
 };
 use crate::{
     AppState, RepoLock, api::archives::LOCK_WAIT_SECS, borg::Borg, db, error::ApiError,
@@ -327,8 +328,9 @@ pub(super) async fn build_import_reports(
 
 #[derive(Clone, Copy)]
 pub(super) enum SyncMode<'a> {
-    /// Full sync: import every archive and prune DB records for archives no
-    /// longer present in the repository.
+    /// Full sync: import every archive whose hostname and end time are not
+    /// already on record, and prune DB records for archives no longer present
+    /// in the repository.
     Existing,
     /// Incremental sync after a backup run: import only archives not already
     /// known (pruning the ones gone upstream, as every mode does), and queue
@@ -371,6 +373,9 @@ pub(super) struct ArchiveSyncDiff<'a> {
     pub(super) borg_names: std::collections::HashSet<String>,
     pub(super) removed: u64,
     pub(super) to_import: Vec<&'a serde_json::Value>,
+    /// The archives a full sync leaves out of `to_import` because everything
+    /// it would import about them is on record.
+    pub(super) unchanged: Vec<String>,
 }
 
 /// Compares the archives reported by `borg list` against what's already
@@ -440,11 +445,22 @@ pub(super) async fn partition_archives_to_sync<'a>(
         removed
     };
 
+    let mut unchanged = Vec::new();
     let to_import: Vec<&serde_json::Value> = match mode {
-        SyncMode::Existing => archives
-            .iter()
-            .filter(|a| a["name"].as_str().is_none_or(|n| !replaced.contains(n)))
-            .collect(),
+        SyncMode::Existing => {
+            let spans = db::list_complete_archive_spans(pool, repo_id).await?;
+            let stored = StoredArchives::new(spans);
+            let (kept, to_import) = archives
+                .iter()
+                .filter(|a| a["name"].as_str().is_none_or(|n| !replaced.contains(n)))
+                .partition::<Vec<_>, _>(|a| stored.hold(a));
+            unchanged.extend(
+                kept.iter()
+                    .filter_map(|a| a["name"].as_str())
+                    .map(str::to_owned),
+            );
+            to_import
+        }
         SyncMode::New { .. } => archives
             .iter()
             .filter(|a| is_unknown_archive(a, &known_names))
@@ -455,6 +471,7 @@ pub(super) async fn partition_archives_to_sync<'a>(
         borg_names,
         removed,
         to_import,
+        unchanged,
     })
 }
 
@@ -463,10 +480,9 @@ pub(super) struct ImportOutcome {
     pub(super) archive_names: Vec<String>,
 }
 
-/// Hydrates metadata for the archives selected for import, builds and
-/// persists their backup report rows, and kicks off background stat
-/// enrichment. Returns how many reports were saved and the archive names
-/// that were imported.
+/// Hydrates metadata for the archives selected for import, and builds and
+/// persists their backup report rows. Returns how many reports were saved and
+/// the archive names that were imported.
 #[allow(
     clippy::too_many_arguments,
     reason = "grouping these into a struct would obscure the call site more than it would clarify \
@@ -481,7 +497,6 @@ pub(super) async fn import_and_persist_archives(
     timeout: Duration,
     to_import: &[&serde_json::Value],
     importing_msg: &str,
-    background_task_tracker: &crate::background_tasks::BackgroundTaskTracker,
     task_registry: &shared::task_registry::TaskRegistry,
 ) -> Result<ImportOutcome, ApiError> {
     let total = to_import.len();
@@ -538,15 +553,6 @@ pub(super) async fn import_and_persist_archives(
         .collect();
     db::bulk_insert_backup_reports(pool, &report_params).await?;
     db::incomplete_archives::mark_imported_set_aside(pool, repo_id).await?;
-    enrich_archive_stats_background(
-        pool.clone(),
-        borg_repo.to_owned(),
-        env.clone(),
-        repo_id,
-        archive_names.clone(),
-        background_task_tracker,
-        task_registry.clone(),
-    );
 
     Ok(ImportOutcome {
         processed,
@@ -554,15 +560,22 @@ pub(super) async fn import_and_persist_archives(
     })
 }
 
-pub(super) async fn sync_archives(
+/// A repository's archives as borg lists them, and what it takes to ask borg
+/// for more about it.
+struct ListedRepo {
+    borg_repo: String,
+    env: HashMap<String, String>,
+    timeout: Duration,
+    archives: Vec<serde_json::Value>,
+}
+
+async fn list_repo_archives(
     pool: &PgPool,
     encryption_key: &[u8; 32],
     repo_id: i64,
     ui_broadcast: &UiBroadcast,
-    mode: SyncMode<'_>,
-    background_task_tracker: &crate::background_tasks::BackgroundTaskTracker,
     task_registry: &shared::task_registry::TaskRegistry,
-) -> Result<(u64, u64), ApiError> {
+) -> Result<ListedRepo, ApiError> {
     let (borg_repo, env) =
         crate::api::archives::get_repo_env(pool, encryption_key, repo_id).await?;
     let timeout = get_borg_timeout(pool).await;
@@ -591,15 +604,55 @@ pub(super) async fn sync_archives(
     })
     .await?;
 
+    Ok(ListedRepo {
+        borg_repo,
+        env,
+        timeout,
+        archives,
+    })
+}
+
+pub(super) async fn sync_archives(
+    pool: &PgPool,
+    encryption_key: &[u8; 32],
+    repo_id: i64,
+    ui_broadcast: &UiBroadcast,
+    mode: SyncMode<'_>,
+    background_task_tracker: &crate::background_tasks::BackgroundTaskTracker,
+    task_registry: &shared::task_registry::TaskRegistry,
+) -> Result<(u64, u64), ApiError> {
+    let ListedRepo {
+        borg_repo,
+        env,
+        timeout,
+        archives,
+    } = list_repo_archives(pool, encryption_key, repo_id, ui_broadcast, task_registry).await?;
+
     let ArchiveSyncDiff {
         borg_names,
         removed,
         to_import,
+        unchanged,
     } = partition_archives_to_sync(pool, repo_id, &archives, mode).await?;
 
     let repo_archive_count = i64::try_from(borg_names.len()).unwrap_or(i64::MAX);
+    // Archives imported earlier may still lack their sizes.
+    let enrich_stats = |archive_names| {
+        enrich_archive_stats_background(
+            pool.clone(),
+            borg_repo.clone(),
+            env.clone(),
+            repo_id,
+            archive_names,
+            background_task_tracker,
+            task_registry.clone(),
+        );
+    };
 
     if to_import.is_empty() {
+        if !unchanged.is_empty() {
+            enrich_stats(unchanged);
+        }
         refresh_repo_info_stats(
             pool,
             &borg_repo,
@@ -619,6 +672,15 @@ pub(super) async fn sync_archives(
         SyncMode::New { .. } => format!("Importing {total} new archives\u{2026}"),
     };
 
+    let with_metadata = MetadataListing {
+        borg_repo: &borg_repo,
+        env: &env,
+        timeout,
+        archives: &archives,
+        task_registry,
+    }
+    .fill_in(&to_import)
+    .await;
     let ImportOutcome {
         processed,
         archive_names,
@@ -629,12 +691,12 @@ pub(super) async fn sync_archives(
         &borg_repo,
         &env,
         timeout,
-        &to_import,
+        &with_metadata.iter().collect::<Vec<_>>(),
         &importing_msg,
-        background_task_tracker,
         task_registry,
     )
     .await?;
+    enrich_stats([archive_names.clone(), unchanged].concat());
 
     finish_archive_sync(FinishArchiveSyncArgs {
         pool,
@@ -655,6 +717,44 @@ pub(super) async fn sync_archives(
     .await;
 
     Ok((processed, removed))
+}
+
+/// Brings the repository's archive records and totals up to date after the
+/// server deleted an archive: drops the records of archives borg no longer
+/// lists and measures the repository again. That takes one `borg list` and
+/// one `borg info`, however many archives are left; an archive the database
+/// does not know is left to the next sync. Does not take the repository lock
+/// itself; the caller must already hold it.
+///
+/// # Errors
+///
+/// Returns an error if the repository cannot be listed or the database fails.
+pub async fn refresh_after_deletion(
+    pool: &PgPool,
+    encryption_key: &[u8; 32],
+    repo_id: i64,
+    ui_broadcast: &UiBroadcast,
+    task_registry: &shared::task_registry::TaskRegistry,
+) -> Result<(), ApiError> {
+    let ListedRepo {
+        borg_repo,
+        env,
+        timeout,
+        archives,
+    } = list_repo_archives(pool, encryption_key, repo_id, ui_broadcast, task_registry).await?;
+    let ArchiveSyncDiff { borg_names, .. } =
+        partition_archives_to_sync(pool, repo_id, &archives, SyncMode::Existing).await?;
+    refresh_repo_info_stats(
+        pool,
+        &borg_repo,
+        &env,
+        repo_id,
+        i64::try_from(borg_names.len()).unwrap_or(i64::MAX),
+        timeout,
+        task_registry,
+    )
+    .await;
+    Ok(())
 }
 
 pub(super) struct FinishArchiveSyncArgs<'a> {

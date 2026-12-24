@@ -557,7 +557,8 @@ pub(super) async fn run_borg_list_with_retry(
     let borg = Borg::new().with_registry(task_registry.clone());
     // Plain `borg list --json` reads the repository manifest and returns
     // immediately; adding `--format` forces per-archive metadata loads and
-    // makes full resyncs crawl on large repositories.
+    // makes full resyncs crawl on large repositories. `MetadataListing` does
+    // that for the archives a sync has no metadata of.
     let args = borg_list_args(borg_repo);
     let stage_deadline = tokio::time::Instant::now()
         .checked_add(stage_timeout)

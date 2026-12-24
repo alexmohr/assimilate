@@ -38,14 +38,17 @@ mod borg_console;
 mod borg_ops;
 mod edit;
 mod indexing;
+mod listed_metadata;
 mod sync;
+#[cfg(test)]
+mod sync_info_calls_tests;
 #[cfg(test)]
 pub(crate) mod test_helpers;
 mod text_limits;
 
 pub use self::sync::{
     begin_server_sync_op, clear_import_progress_state, finish_server_sync_task, lock_for_sync,
-    set_server_sync_op, sync_existing_archives, sync_new_archives,
+    refresh_after_deletion, set_server_sync_op, sync_existing_archives, sync_new_archives,
 };
 use self::{
     borg_console::ConsoleCommand,

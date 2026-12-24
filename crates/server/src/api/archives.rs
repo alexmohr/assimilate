@@ -1317,8 +1317,8 @@ async fn audit_archive_deletion(
 
 /// Deletes the local archive records, writes an audit log entry, and (once
 /// the deletion queue for this repo has drained) reconciles the archive list
-/// and repo stats by reusing the metadata import path. Content indexing is
-/// deliberately not run here.
+/// and repo stats. The archives that are left did not change, so nothing is
+/// read about them.
 async fn finalize_archive_deletion(
     state: &AppState,
     repo_id: i64,
@@ -1344,12 +1344,11 @@ async fn finalize_archive_deletion(
     audit_archive_deletion(&state.pool, actor, deletion, repo_id).await;
 
     if state.repo_op_tracker.queued_count(repo_id).await == 0 {
-        if let Err(e) = crate::api::repos::sync_existing_archives(
+        if let Err(e) = crate::api::repos::refresh_after_deletion(
             &state.pool,
             &state.encryption_key,
             repo_id,
             &state.ui_broadcast,
-            &state.background_task_tracker,
             &state.task_registry,
         )
         .await

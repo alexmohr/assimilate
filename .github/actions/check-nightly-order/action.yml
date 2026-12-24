@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+name: Check the nightly order
+description: >-
+  Tells whether a newer CI run on main already published a nightly, so that a run that finishes late does not replace it. Run it right before moving a nightly tag, after checking out .github; the job needs actions: read.
+inputs:
+  publisher:
+    description: >-
+      How the names of the publishing jobs begin, "<job of ci.yml> / <job of the workflow it calls>". Name one matrix job in full: each moves a tag of its own.
+    required: true
+outputs:
+  superseded:
+    description: '"true" when a newer run published already.'
+    value: ${{ steps.order.outputs.superseded }}
+runs:
+  using: composite
+  steps:
+    - name: Look for a newer nightly
+      id: order
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+      env:
+        PUBLISHER: ${{ inputs.publisher }}
+      with:
+        script: |
+          await require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/nightly-order.js`).main({
+            github,
+            context,
+            core,
+            publisher: process.env.PUBLISHER,
+          });

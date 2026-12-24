@@ -22,6 +22,12 @@ on:
         type: boolean
         required: false
         default: true
+      macos-checks:
+        description: >-
+          Also lint the agent on macOS and test its service code there, in the job that builds the macOS packages. A release has had both on main.
+        type: boolean
+        required: false
+        default: false
     secrets:
       AGENT_SIGNING_KEY:
         description: >-
@@ -210,21 +216,14 @@ jobs:
   # docs/agents.md). Like the Windows one, they aren't bundled into the server
   # image, which only deploys to Linux hosts. macos-latest runs on Apple
   # silicon, so only that architecture runs here; the Intel agent is
-  # cross-compiled and checked for its architecture.
+  # cross-compiled and checked for its architecture. One job does all of it,
+  # because GitHub runs few macOS jobs at a time.
   build-macos:
-    name: Build Agent (${{ matrix.arch }} macOS)
+    name: Build Agent (macOS)
     if: inputs.packages
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: aarch64
-            target: aarch64-apple-darwin
-          - arch: x86_64
-            target: x86_64-apple-darwin
     env:
-      TARGET: ${{ matrix.target }}
+      TARGETS: aarch64-apple-darwin x86_64-apple-darwin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -233,42 +232,65 @@ jobs:
         uses: ./.github/actions/setup-agent-package-build
         with:
           version: ${{ inputs.version }}
-          target: ${{ matrix.target }}
+          target: aarch64-apple-darwin,x86_64-apple-darwin
+      # The rest of the agent's tests run on Linux; these are the launchd
+      # daemon's. The setup above already restores the build cache.
+      - name: Install Rust nightly
+        if: inputs.macos-checks
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2
+        with:
+          toolchain: nightly-2026-08-21
+          components: clippy
+          cache: false
+      - name: Clippy
+        if: inputs.macos-checks
+        run: cargo +nightly-2026-08-21 clippy --locked -p agent --all-targets -- -D warnings
+      - name: Test
+        if: inputs.macos-checks
+        run: >
+          cargo +nightly-2026-08-21 test --locked -p agent -- service_config:: launchd_plist:: service::tests:: systemd:: service_command_lines
       - name: Build agent
         env:
           APP_VERSION_OVERRIDE: ${{ env.VERSION }}
-        run: cargo "+${RUST_STABLE_TOOLCHAIN}" build --release --locked -p agent --target "$TARGET"
-      - name: Package the agent with borg
-        run: >
-          python3 scripts/desktop_bundle.py stage-agent --target "$TARGET" --agent "target/$TARGET/release/agent" --out "dist/assimilate-agent-${VERSION}-${TARGET}.tar.gz"
-      - name: Check the package
         run: |
-          unpacked="$RUNNER_TEMP/agent"
-          mkdir "$unpacked"
-          tar -xzf dist/*.tar.gz -C "$unpacked"
-          test -f "$unpacked/assimilate-agent/licenses/borgbackup.txt"
-          case "$TARGET" in
-            aarch64-*) arch=arm64 ;;
-            *) arch=x86_64 ;;
-          esac
-          for binary in assimilate-agent borg/borg.exe; do
-            lipo -archs "$unpacked/assimilate-agent/$binary" | grep -qw "$arch"
+          for target in $TARGETS; do
+            cargo "+${RUST_STABLE_TOOLCHAIN}" build --release --locked -p agent --target "$target"
+          done
+      - name: Package the agent with borg
+        run: |
+          for target in $TARGETS; do
+            python3 scripts/desktop_bundle.py stage-agent --target "$target" \
+              --agent "target/$target/release/agent" \
+              --out "dist/assimilate-agent-${VERSION}-${target}.tar.gz"
+          done
+      - name: Check the packages
+        run: |
+          for target in $TARGETS; do
+            unpacked="$RUNNER_TEMP/agent-$target"
+            mkdir "$unpacked"
+            tar -xzf "dist/assimilate-agent-${VERSION}-${target}.tar.gz" -C "$unpacked"
+            test -f "$unpacked/assimilate-agent/licenses/borgbackup.txt"
+            case "$target" in
+              aarch64-*) arch=arm64 ;;
+              *) arch=x86_64 ;;
+            esac
+            for binary in assimilate-agent borg/borg.exe; do
+              lipo -archs "$unpacked/assimilate-agent/$binary" | grep -qw "$arch"
+            done
           done
       # The rest runs the agent itself, which the Intel one can't here.
-      - name: Smoke-test the package
-        if: matrix.arch == 'aarch64'
+      - name: Smoke-test the Apple silicon package
         run: |
           sudo mkdir -p /Library/Assimilate
           # Installed the documented way: owned by root, as the daemon,
           # which runs as root, requires.
-          sudo tar -xzf dist/*.tar.gz --no-same-owner -C /Library/Assimilate
+          sudo tar -xzf dist/*-aarch64-apple-darwin.tar.gz --no-same-owner -C /Library/Assimilate
           agent=/Library/Assimilate/assimilate-agent
           "$agent/assimilate-agent" --version
           "$agent/borg/borg.exe" --version
       # The packaged borg backs a folder up and restores it, the work the
       # agent asks of it.
       - name: Back up and restore with the packaged borg
-        if: matrix.arch == 'aarch64'
         run: |
           borg=/Library/Assimilate/assimilate-agent/borg/borg.exe
           work="$RUNNER_TEMP/borg-roundtrip"
@@ -282,7 +304,6 @@ jobs:
       # The daemon runs as root, so it refuses an agent that someone else
       # could replace: here, one below a folder the admin group can write.
       - name: Refuse an agent below a writable folder
-        if: matrix.arch == 'aarch64'
         run: |
           agent=/Library/Assimilate/assimilate-agent/assimilate-agent
           export BORG_SERVER_URL=http://127.0.0.1:9
@@ -302,7 +323,6 @@ jobs:
       # listens on the server URL; the agent keeps retrying it, so it stays
       # running.
       - name: Install, start, restart and remove the agent daemon
-        if: matrix.arch == 'aarch64'
         run: |
           agent=/Library/Assimilate/assimilate-agent/assimilate-agent
           label=com.assimilate.agent
@@ -342,9 +362,15 @@ jobs:
             echo "the daemon is still loaded after uninstall"; failed=3
           fi
           exit "$failed"
-      - name: Upload the agent package
+      - name: Upload the Apple silicon package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: agent-macos-${{ matrix.arch }}
-          path: dist/*.tar.gz
+          name: agent-macos-aarch64
+          path: dist/*-aarch64-apple-darwin.tar.gz
+          if-no-files-found: error
+      - name: Upload the Intel package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: agent-macos-x86_64
+          path: dist/*-x86_64-apple-darwin.tar.gz
           if-no-files-found: error

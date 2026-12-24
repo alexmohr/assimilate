@@ -23,8 +23,8 @@ on:
         type: string
         required: true
 # Requires the caller to have run build-agent.yml and build-desktop.yml in the
-# same workflow run, and to grant contents: write, id-token: write and
-# attestations: write. Attaches the desktop installers, the agent binaries
+# same workflow run, and to grant actions: read, contents: write, id-token: write
+# and attestations: write. Attaches the desktop installers, the agent binaries
 # (the Windows one as a zip and the macOS ones as tarballs, with borg), a SHA256SUMS file and their build
 # provenance to the tag's GitHub release.
 jobs:
@@ -32,10 +32,16 @@ jobs:
     name: Publish ${{ inputs.tag }}
     runs-on: ubuntu-26.04
     permissions:
+      actions: read
       contents: write
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: |
+            .github/actions
+            .github/scripts
       - name: Download the desktop installers
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -87,8 +93,15 @@ jobs:
             echo
             echo "Every file below is listed in \`SHA256SUMS\` and carries build provenance: \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`."
           } > "$RUNNER_TEMP/notes.md"
-      - name: Point the nightly tag at this commit
+      # A run that finishes late must not replace a newer nightly.
+      - name: Check that no newer nightly is published
+        id: order
         if: inputs.nightly
+        uses: ./.github/actions/check-nightly-order
+        with:
+          publisher: "Nightly Release / Publish"
+      - name: Point the nightly tag at this commit
+        if: inputs.nightly && steps.order.outputs.superseded != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
@@ -99,6 +112,7 @@ jobs:
             gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
           fi
       - name: Create or update the release
+        if: steps.order.outputs.superseded != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
@@ -121,7 +135,7 @@ jobs:
       # Each nightly's file names carry its version, so the previous night's
       # files would otherwise pile up next to the new ones.
       - name: Remove the previous nightly's files
-        if: inputs.nightly
+        if: inputs.nightly && steps.order.outputs.superseded != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}

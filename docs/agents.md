@@ -725,7 +725,7 @@ During repository import (and re-scan), each archive's hostname is resolved in o
 
 1. **Exact match** — hostname equals a registered agent's hostname
 2. **Pattern match** — hostname matches a glob pattern attached to an agent
-3. **Unmatched** — a placeholder agent is created with an "(imported)" suffix
+3. **Unmatched** — a placeholder agent is created with an "(imported)" suffix on its display name. The suffix is only a label: you can rename the placeholder, and it stays marked **Imported** until it is adopted, deployed to or merged
 
 Patterns are evaluated across all agents. The first matching pattern wins.
 

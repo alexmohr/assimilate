@@ -8223,6 +8223,38 @@ async fn test_export_config_skips_imported_token_hosts(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn test_rescan_cleans_up_placeholders_whatever_they_are_called(pool: sqlx::PgPool) {
+    create_test_user_and_session(&pool).await;
+    let mut app = Router::new()
+        .route(
+            "/api/repos/{repo_id}/rescan",
+            post(server::api::repos::rescan_repo),
+        )
+        .with_state(build_test_state(pool.clone()));
+    sqlx::query(
+        "INSERT INTO agents (hostname, display_name, agent_token_hash) VALUES ('real-host', \
+         'real-host (imported)', 'real-token'), ('imported-host', 'Renamed', 'imported:no-auth')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let repo_id = insert_test_repo(&pool, "rescan-placeholder-repo").await;
+
+    let resp = oneshot(
+        &mut app,
+        json_request("POST", &format!("/api/repos/{repo_id}/rescan"), None),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let left: Vec<String> = sqlx::query_scalar("SELECT hostname FROM agents")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, ["real-host"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn test_import_config_creates_hosts(pool: sqlx::PgPool) {
     let mut app = authed_app_on(&pool).await;
 

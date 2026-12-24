@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM agents WHERE agent_token_hash = $1 AND NOT EXISTS (SELECT 1 FROM backup_reports WHERE agent_id = agents.id)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c6adebe147d5153f973a52a7fe44580e7316dca258bc5f76d4f62e071228ec80"
+}

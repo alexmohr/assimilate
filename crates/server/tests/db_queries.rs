@@ -4292,6 +4292,169 @@ async fn bulk_acknowledge_ignores_reports_from_agents_no_feed_shows(pool: PgPool
     );
 }
 
+#[cfg(test)]
+async fn set_display_name(pool: &PgPool, agent_id: i64, display_name: &str) {
+    sqlx::query("UPDATE agents SET display_name = $2 WHERE id = $1")
+        .bind(agent_id)
+        .bind(display_name)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// The hosts whose runs the activity feed shows, by hostname. Every other
+/// query that leaves imported placeholders out has to agree: the feed limited
+/// to some days, the count behind the bulk acknowledge, the dashboard's
+/// coverage and the metrics.
+#[cfg(test)]
+async fn hosts_with_visible_runs(pool: &PgPool, repo_id: i64) -> Vec<String> {
+    let mut shown: Vec<String> = db::get_activity_feed(pool, 10, ActivityFeedFilters::default())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.hostname)
+        .collect();
+    shown.sort_unstable();
+
+    let mut shown_by_days: Vec<String> =
+        db::get_activity_feed_days(pool, 7, None, ActivityFeedFilters::default())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.hostname)
+            .collect();
+    shown_by_days.sort_unstable();
+    assert_eq!(shown_by_days, shown);
+
+    let outstanding = db::count_unacknowledged_reports_in_repos(
+        pool,
+        &[repo_id],
+        db::BulkAcknowledgeFilters::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(usize::try_from(outstanding).unwrap(), shown.len());
+
+    let eligible: Vec<String> = db::dashboard::eligible_hosts(pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|host| host.hostname)
+        .collect();
+    assert_eq!(eligible, shown);
+
+    let measured: Vec<String> = db::metrics::agents(pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|host| host.hostname)
+        .collect();
+    assert_eq!(measured, shown);
+    shown
+}
+
+/// The display name is free text, so it must neither hide a real agent's
+/// failures nor bring a placeholder's reports back.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_imported_placeholder_is_not_recognised_by_its_display_name(pool: PgPool) {
+    let real = db::insert_agent(&pool, "db01", Some("db01 (imported)"), "hash", None, None)
+        .await
+        .unwrap();
+    let renamed = db::get_or_create_agent_by_hostname(&pool, "legacy-db")
+        .await
+        .unwrap();
+    set_display_name(&pool, renamed.id, "Old database").await;
+    let repo = create_test_repo(&pool).await;
+    for agent_id in [real.id, renamed.id] {
+        insert_report_with_status(
+            &pool,
+            agent_id,
+            repo.id,
+            shared::types::BackupStatus::Failed,
+        )
+        .await;
+    }
+
+    assert_eq!(hosts_with_visible_runs(&pool, repo.id).await, ["db01"]);
+    assert_eq!(
+        db::repos_with_unacknowledged_reports(&pool).await.unwrap(),
+        [repo.id]
+    );
+
+    let acknowledged = db::acknowledge_backup_reports_in_repos(
+        &pool,
+        &[repo.id],
+        db::BulkAcknowledgeFilters::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(acknowledged, 1);
+    let still_outstanding: Vec<i64> =
+        sqlx::query_scalar("SELECT agent_id FROM backup_reports WHERE acknowledged = false")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        still_outstanding,
+        [renamed.id],
+        "the placeholder's run was never on screen, so it is left as it was"
+    );
+    assert_eq!(
+        db::repos_with_unacknowledged_reports(&pool).await.unwrap(),
+        Vec::<i64>::new()
+    );
+}
+
+/// A placeholder stops being one when it gets a token of its own, whichever
+/// way that happens, and also if it keeps the display name the import gave it.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_placeholder_becomes_a_real_agent_with_its_own_token(pool: PgPool) {
+    let repo = create_test_repo(&pool).await;
+    let adopted = db::get_or_create_agent_by_hostname(&pool, "adopted-host")
+        .await
+        .unwrap();
+    let deployed = db::get_or_create_agent_by_hostname(&pool, "deployed-host")
+        .await
+        .unwrap();
+    for agent_id in [adopted.id, deployed.id] {
+        insert_report_with_status(
+            &pool,
+            agent_id,
+            repo.id,
+            shared::types::BackupStatus::Failed,
+        )
+        .await;
+    }
+    assert_eq!(
+        hosts_with_visible_runs(&pool, repo.id).await,
+        Vec::<String>::new()
+    );
+
+    let adopted = db::regenerate_agent_token(&pool, adopted.id, "adopted-hash")
+        .await
+        .unwrap();
+    assert_eq!(
+        adopted.display_name.as_deref(),
+        Some("adopted-host (imported)")
+    );
+    db::set_pending_agent_token(&pool, deployed.id, "deployed-hash")
+        .await
+        .unwrap();
+    assert_eq!(
+        hosts_with_visible_runs(&pool, repo.id).await,
+        ["adopted-host"],
+        "a deploy that has not connected yet leaves the placeholder one"
+    );
+
+    db::promote_pending_agent_token(&pool, deployed.id, "deployed-hash")
+        .await
+        .unwrap();
+    assert_eq!(
+        hosts_with_visible_runs(&pool, repo.id).await,
+        ["adopted-host", "deployed-host"]
+    );
+}
+
 /// Scoped to a window, a bulk acknowledge clears the runs inside it and leaves
 /// the older ones outstanding - the panel's "last 7 days" reset must not
 /// silently retire a quarter of history.
@@ -11077,6 +11240,30 @@ async fn activity_feed_days_ignores_hidden_reports_when_widening_the_window(pool
     assert!(
         rows.iter().all(|r| r.run_id.as_deref() != Some(run_id)),
         "neither the hidden report nor its out-of-window visible sibling is returned"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn activity_feed_days_ignores_a_renamed_placeholder_when_widening_the_window(pool: PgPool) {
+    let (visible_agent, repo, schedule) = create_test_schedule(&pool).await;
+    let placeholder = db::get_or_create_agent_by_hostname(&pool, "run-window-imported-host")
+        .await
+        .unwrap();
+    set_display_name(&pool, placeholder.id, "Renamed").await;
+
+    let now = Timestamp::now();
+    let run_id = "run-window-imported-sibling";
+    for (agent_id, hours_ago) in [(visible_agent.id, 7 * 24 + 1), (placeholder.id, 7 * 24 - 1)] {
+        let started_at = now.checked_sub(shared::time::hours(hours_ago)).unwrap();
+        record_scheduled_run(&pool, agent_id, repo.id, schedule.id, run_id, started_at).await;
+    }
+
+    let rows = db::get_activity_feed_days(&pool, 7, Some(10), ActivityFeedFilters::default())
+        .await
+        .unwrap();
+    assert!(
+        rows.is_empty(),
+        "the placeholder's run must not pull its sibling's older one back in"
     );
 }
 

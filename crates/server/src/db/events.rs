@@ -10,6 +10,7 @@ use shared::{
 };
 use sqlx::PgPool;
 
+use super::IMPORTED_TOKEN_HASH;
 use crate::error::ApiError;
 
 /// A row from the `system_events` table.
@@ -339,12 +340,13 @@ where
          backup_reports br JOIN agents a ON a.id = br.agent_id WHERE br.acknowledged = false AND \
          br.repo_id = ANY($1) AND br.status IN ($2, $3) AND ($4::bigint IS NULL OR br.repo_id = \
          $4) AND ($5::int IS NULL OR br.started_at > NOW() - make_interval(days => $5)) AND \
-         a.is_hidden = false AND COALESCE(a.display_name, '') NOT ILIKE '%(imported)%')",
+         a.is_hidden = false AND a.agent_token_hash <> $6)",
         repo_ids,
         warning,
         failed,
         filters.repo_id,
         filters.days,
+        IMPORTED_TOKEN_HASH,
     )
     .execute(executor)
     .await
@@ -367,9 +369,10 @@ pub async fn repos_with_unacknowledged_reports(pool: &PgPool) -> Result<Vec<i64>
     sqlx::query_scalar!(
         "SELECT DISTINCT br.repo_id FROM backup_reports br JOIN agents a ON a.id = br.agent_id \
          WHERE br.acknowledged = false AND br.status IN ($1, $2) AND a.is_hidden = false AND \
-         COALESCE(a.display_name, '') NOT ILIKE '%(imported)%' ORDER BY br.repo_id",
+         a.agent_token_hash <> $3 ORDER BY br.repo_id",
         warning,
         failed,
+        IMPORTED_TOKEN_HASH,
     )
     .fetch_all(pool)
     .await
@@ -397,13 +400,13 @@ pub async fn count_unacknowledged_reports_in_repos(
         "SELECT COUNT(*) FROM backup_reports br JOIN agents a ON a.id = br.agent_id WHERE \
          br.acknowledged = false AND br.repo_id = ANY($1) AND br.status IN ($2, $3) AND \
          ($4::bigint IS NULL OR br.repo_id = $4) AND ($5::int IS NULL OR br.started_at > NOW() - \
-         make_interval(days => $5)) AND a.is_hidden = false AND COALESCE(a.display_name, '') NOT \
-         ILIKE '%(imported)%'",
+         make_interval(days => $5)) AND a.is_hidden = false AND a.agent_token_hash <> $6",
         repo_ids,
         warning,
         failed,
         filters.repo_id,
         filters.days,
+        IMPORTED_TOKEN_HASH,
     )
     .fetch_one(pool)
     .await

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT DISTINCT br.repo_id FROM backup_reports br JOIN agents a ON a.id = br.agent_id WHERE br.acknowledged = false AND br.status IN ($1, $2) AND a.is_hidden = false AND COALESCE(a.display_name, '') NOT ILIKE '%(imported)%' ORDER BY br.repo_id",
+  "query": "SELECT DISTINCT br.repo_id FROM backup_reports br JOIN agents a ON a.id = br.agent_id WHERE br.acknowledged = false AND br.status IN ($1, $2) AND a.is_hidden = false AND a.agent_token_hash <> $3 ORDER BY br.repo_id",
   "describe": {
     "columns": [
       {
@@ -18,6 +18,7 @@
     "parameters": {
       "Left": [
         "Text",
+        "Text",
         "Text"
       ]
     },
@@ -25,5 +26,5 @@
       false
     ]
   },
-  "hash": "0df87b1d3a1fb66bd0df7b82148d0ead37253f10bced53d98774e5e8537830b6"
+  "hash": "976199d3cd9af931f329b2ec630e56054c1efe97bad0c575d531932545eb58f3"
 }

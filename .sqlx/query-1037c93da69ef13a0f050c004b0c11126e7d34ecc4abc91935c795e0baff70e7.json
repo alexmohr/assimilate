@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT a.id AS agent_id,\n               a.hostname,\n               a.domain,\n               a.agent_version,\n               (\n                   SELECT br.borg_version\n                   FROM backup_reports br\n                   WHERE br.agent_id = a.id AND br.borg_version IS NOT NULL\n                     AND br.borg_version <> ''\n                   ORDER BY br.started_at DESC\n                   LIMIT 1\n               ) AS \"borg_version?\",\n               a.last_seen_at\n        FROM agents a\n        WHERE a.is_hidden = false\n          AND a.agent_token_hash <> 'imported:no-auth'\n        ORDER BY a.hostname, a.domain\n        ",
+  "query": "\n        SELECT a.id AS agent_id,\n               a.hostname,\n               a.domain,\n               a.agent_version,\n               (\n                   SELECT br.borg_version\n                   FROM backup_reports br\n                   WHERE br.agent_id = a.id AND br.borg_version IS NOT NULL\n                     AND br.borg_version <> ''\n                   ORDER BY br.started_at DESC\n                   LIMIT 1\n               ) AS \"borg_version?\",\n               a.last_seen_at\n        FROM agents a\n        WHERE a.is_hidden = false\n          AND a.agent_token_hash <> $1\n        ORDER BY a.hostname, a.domain\n        ",
   "describe": {
     "columns": [
       {
@@ -66,7 +66,9 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Text"
+      ]
     },
     "nullable": [
       false,
@@ -77,5 +79,5 @@
       true
     ]
   },
-  "hash": "19c6a6ec60991733bd86d13d549aef3c668ad5449437d8f4db7ca118f1ba7085"
+  "hash": "1037c93da69ef13a0f050c004b0c11126e7d34ecc4abc91935c795e0baff70e7"
 }

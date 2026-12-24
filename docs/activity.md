@@ -21,6 +21,8 @@ The **Type** pills at the top of the Activity page filter the timeline by event 
 
 **Backup** (and **All**) shows one row per backup run: a status dot (green for success, amber for a warning, red for a failure), the hostname of the agent that ran the backup and the target repository, under them the schedule that ran it (a schedule without a name shows as `Schedule #<id>`) and the duration, and the start time on the right.
 
+Runs of [hidden](agents.md#hiding-imported-agents) hosts and of [imported](agents.md#imported-hosts) hosts are left out, as they are on the dashboard. An imported host is one marked **Imported** in the Agents list: it has no agent token of its own yet. Its display name plays no part, so renaming a host never adds its runs here or takes them away. Once an imported host is adopted, or a deployed agent connects from it, its runs appear.
+
 While a backup is running, a **Live backup output** card above the list streams its output, one card per host and repository.
 
 Click any row to open it and see detailed statistics:

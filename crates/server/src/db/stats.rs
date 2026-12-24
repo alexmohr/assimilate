@@ -14,7 +14,7 @@ use shared::{
 };
 use sqlx::PgPool;
 
-use super::{ActivityFeedFilters, ActivityRow, HookCommands, ScheduleRow};
+use super::{ActivityFeedFilters, ActivityRow, HookCommands, IMPORTED_TOKEN_HASH, ScheduleRow};
 use crate::error::ApiError;
 
 /// Dashboard summary aggregated from all tables.
@@ -231,18 +231,18 @@ pub async fn get_activity_feed_days(
          (PARTITION BY br.schedule_id, COALESCE(br.run_id, br.id::text)) AS run_started_at FROM \
          backup_reports br JOIN agents a ON a.id = br.agent_id JOIN repos r ON r.id = br.repo_id \
          LEFT JOIN schedules s ON s.id = br.schedule_id WHERE a.is_hidden = false AND \
-         COALESCE(a.display_name, '') NOT ILIKE '%(imported)%' AND (br.started_at > NOW() - \
-         make_interval(days => $1::int) OR br.run_id IN ( SELECT w.run_id FROM backup_reports w \
-         JOIN agents wa ON wa.id = w.agent_id WHERE w.run_id IS NOT NULL AND w.started_at > NOW() \
-         - make_interval(days => $1::int) AND wa.is_hidden = false AND COALESCE(wa.display_name, \
-         '') NOT ILIKE '%(imported)%' AND ($2::bigint IS NULL OR w.repo_id = $2) AND ($3::text IS \
-         NULL OR wa.hostname = $3) AND ($4::bigint IS NULL OR w.schedule_id = $4) AND ($6::bool \
-         IS NULL OR w.acknowledged = $6) AND ($9::BIGINT[] IS NULL OR w.repo_id = ANY($9)) )) AND \
-         ($2::bigint IS NULL OR br.repo_id = $2) AND ($3::text IS NULL OR a.hostname = $3) AND \
-         ($4::bigint IS NULL OR br.schedule_id = $4) AND ($5::text IS NULL OR br.run_id = $5) AND \
-         ($6::bool IS NULL OR br.acknowledged = $6) AND ($8::bigint IS NULL OR br.id = $8) AND \
-         ($9::BIGINT[] IS NULL OR br.repo_id = ANY($9)) ) reports ) ranked WHERE $7::bigint IS \
-         NULL OR run_rank <= $7 ORDER BY started_at DESC",
+         a.agent_token_hash <> $10 AND (br.started_at > NOW() - make_interval(days => $1::int) OR \
+         br.run_id IN ( SELECT w.run_id FROM backup_reports w JOIN agents wa ON wa.id = \
+         w.agent_id WHERE w.run_id IS NOT NULL AND w.started_at > NOW() - make_interval(days => \
+         $1::int) AND wa.is_hidden = false AND wa.agent_token_hash <> $10 AND ($2::bigint IS NULL \
+         OR w.repo_id = $2) AND ($3::text IS NULL OR wa.hostname = $3) AND ($4::bigint IS NULL OR \
+         w.schedule_id = $4) AND ($6::bool IS NULL OR w.acknowledged = $6) AND ($9::BIGINT[] IS \
+         NULL OR w.repo_id = ANY($9)) )) AND ($2::bigint IS NULL OR br.repo_id = $2) AND \
+         ($3::text IS NULL OR a.hostname = $3) AND ($4::bigint IS NULL OR br.schedule_id = $4) \
+         AND ($5::text IS NULL OR br.run_id = $5) AND ($6::bool IS NULL OR br.acknowledged = $6) \
+         AND ($8::bigint IS NULL OR br.id = $8) AND ($9::BIGINT[] IS NULL OR br.repo_id = \
+         ANY($9)) ) reports ) ranked WHERE $7::bigint IS NULL OR run_rank <= $7 ORDER BY \
+         started_at DESC",
         i32::try_from(days).unwrap_or(14),
         filters.repo_id,
         filters.hostname,
@@ -252,6 +252,7 @@ pub async fn get_activity_feed_days(
         per_schedule_limit,
         filters.report_id,
         filters.repo_ids,
+        IMPORTED_TOKEN_HASH,
     )
     .fetch_all(pool)
     .await

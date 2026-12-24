@@ -41,6 +41,11 @@ macro_rules! query_agent_rows {
 
 /// Sentinel `agent_token_hash` value for imported placeholder agents that have
 /// no real authentication token.
+///
+/// This is the only fact that makes an agent a placeholder: every query and
+/// check compares against this constant. The "(imported)" in a placeholder's
+/// display name is a label anyone may edit, so it must never decide anything.
+/// Issuing the agent a token of its own replaces the sentinel.
 pub const IMPORTED_TOKEN_HASH: &str = "imported:no-auth";
 
 /// Maps an error from a query that reads or writes one agent's row: a missing
@@ -78,8 +83,9 @@ pub async fn resolve_agent_for_hostname(
     hostname: &str,
 ) -> Result<ResolveResult, ApiError> {
     let exact_matches = query_agent_rows!(
-        "WHERE hostname = $1 AND agent_token_hash != 'imported:no-auth'",
+        "WHERE hostname = $1 AND agent_token_hash != $2",
         hostname,
+        IMPORTED_TOKEN_HASH,
     )
     .fetch_all(pool)
     .await
@@ -576,7 +582,7 @@ pub async fn get_or_create_agent_by_hostname(
          $3, NULL) RETURNING id",
         hostname,
         Some(format!("{hostname} (imported)")),
-        "imported:no-auth",
+        IMPORTED_TOKEN_HASH,
     )
     .fetch_one(pool)
     .await
@@ -1042,8 +1048,9 @@ pub async fn get_archives_for_agent_with_patterns(
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn delete_orphaned_placeholder_agents(pool: &PgPool) -> Result<u64, ApiError> {
     let result = sqlx::query!(
-        "DELETE FROM agents WHERE agent_token_hash = 'imported:no-auth' AND NOT EXISTS (SELECT 1 \
-         FROM backup_reports WHERE agent_id = agents.id)",
+        "DELETE FROM agents WHERE agent_token_hash = $1 AND NOT EXISTS (SELECT 1 FROM \
+         backup_reports WHERE agent_id = agents.id)",
+        IMPORTED_TOKEN_HASH,
     )
     .execute(pool)
     .await

@@ -1,0 +1,61 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT c.id AS agent_id,\n               c.hostname,\n               COUNT(DISTINCT st.schedule_id) FILTER (\n                   WHERE s.enabled = true AND r.enabled = true\n               ) AS enabled_assignment_count,\n               COUNT(DISTINCT st.schedule_id) FILTER (\n                   WHERE s.enabled = false OR r.enabled = false\n               ) AS disabled_assignment_count,\n               COUNT(DISTINCT st.schedule_id) FILTER (\n                   WHERE s.enabled = true AND r.enabled = true AND EXISTS (\n                       SELECT 1 FROM backup_reports br\n                       WHERE br.schedule_id = s.id AND br.agent_id = c.id\n                         AND br.status = 'success'\n                   )\n               ) AS successful_enabled_assignment_count\n         FROM agents c\n         LEFT JOIN schedule_targets st ON st.agent_id = c.id\n         LEFT JOIN schedules s ON s.id = st.schedule_id\n         LEFT JOIN repos r ON r.id = s.repo_id\n         WHERE c.is_hidden = false\n           AND c.agent_token_hash <> $1\n         GROUP BY c.id, c.hostname\n         ORDER BY c.hostname\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "agent_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "hostname",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "hostname"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "enabled_assignment_count",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "disabled_assignment_count",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "successful_enabled_assignment_count",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "78c91f12c600bae45da0cd3c84f068e8b9bb06c3ca266c4c2466161b58a5c626"
+}

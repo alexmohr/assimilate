@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use shared::time::Timestamp;
 use sqlx::PgPool;
 
+use super::IMPORTED_TOKEN_HASH;
 use crate::error::ApiError;
 
 /// A schedule target (agent + repo) with its latest backup status for the dashboard.
@@ -157,10 +158,11 @@ pub async fn targets(pool: &PgPool) -> Result<Vec<TargetRow>, ApiError> {
             LIMIT 1
         ) success ON true
         WHERE c.is_hidden = false
-          AND c.agent_token_hash <> 'imported:no-auth'
+          AND c.agent_token_hash <> $1
           AND r.enabled = true
         ORDER BY s.id, c.id
         "#,
+        IMPORTED_TOKEN_HASH,
     )
     .fetch_all(pool)
     .await
@@ -194,10 +196,11 @@ pub async fn eligible_hosts(pool: &PgPool) -> Result<Vec<EligibleAgentRow>, ApiE
          LEFT JOIN schedules s ON s.id = st.schedule_id
          LEFT JOIN repos r ON r.id = s.repo_id
          WHERE c.is_hidden = false
-           AND c.agent_token_hash <> 'imported:no-auth'
+           AND c.agent_token_hash <> $1
          GROUP BY c.id, c.hostname
          ORDER BY c.hostname
         "#,
+        IMPORTED_TOKEN_HASH,
     )
     .fetch_all(pool)
     .await
@@ -225,11 +228,12 @@ pub async fn upcoming_schedules(pool: &PgPool) -> Result<Vec<UpcomingScheduleRow
            AND r.enabled = true
            AND s.next_run_at IS NOT NULL
            AND c.is_hidden = false
-           AND c.agent_token_hash <> 'imported:no-auth'
+           AND c.agent_token_hash <> $1
          GROUP BY s.id, s.name, r.id, r.name, s.next_run_at
          ORDER BY s.next_run_at, s.id
          LIMIT 8
         "#,
+        IMPORTED_TOKEN_HASH,
     )
     .fetch_all(pool)
     .await

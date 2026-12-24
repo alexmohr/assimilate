@@ -1815,13 +1815,7 @@ pub async fn rescan_repo(
         }
     }
 
-    sqlx::query!(
-        "DELETE FROM agents WHERE agent_token_hash = 'imported:no-auth' AND NOT EXISTS (SELECT 1 \
-         FROM backup_reports WHERE agent_id = agents.id)",
-    )
-    .execute(&state.pool)
-    .await
-    .map_err(ApiError::Database)?;
+    db::delete_orphaned_placeholder_agents(&state.pool).await?;
 
     let remaining_unmatched = u64::try_from(unmatched_rows.len())
         .unwrap_or(0)

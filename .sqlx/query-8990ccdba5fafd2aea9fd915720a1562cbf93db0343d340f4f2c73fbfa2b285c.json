@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE backup_reports SET acknowledged = true WHERE id IN (SELECT br.id FROM backup_reports br JOIN agents a ON a.id = br.agent_id WHERE br.acknowledged = false AND br.repo_id = ANY($1) AND br.status IN ($2, $3) AND ($4::bigint IS NULL OR br.repo_id = $4) AND ($5::int IS NULL OR br.started_at > NOW() - make_interval(days => $5)) AND a.is_hidden = false AND a.agent_token_hash <> $6)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Text",
+        "Text",
+        "Int8",
+        "Int4",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8990ccdba5fafd2aea9fd915720a1562cbf93db0343d340f4f2c73fbfa2b285c"
+}

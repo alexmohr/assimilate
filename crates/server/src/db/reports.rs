@@ -11,6 +11,7 @@ use shared::{
 };
 use sqlx::PgPool;
 
+use super::IMPORTED_TOKEN_HASH;
 use crate::error::ApiError;
 
 /// # Errors
@@ -1319,11 +1320,11 @@ pub async fn get_activity_feed(
          br.error_message, br.schedule_id, s.name AS \"schedule_name?\", br.run_id, \
          br.acknowledged FROM backup_reports br JOIN agents a ON a.id = br.agent_id JOIN repos r \
          ON r.id = br.repo_id LEFT JOIN schedules s ON s.id = br.schedule_id WHERE a.is_hidden = \
-         false AND COALESCE(a.display_name, '') NOT ILIKE '%(imported)%' AND ($1::bigint IS NULL \
-         OR br.repo_id = $1) AND ($2::text IS NULL OR a.hostname = $2) AND ($3::bigint IS NULL OR \
-         br.schedule_id = $3) AND ($4::text IS NULL OR br.run_id = $4) AND ($5::bool IS NULL OR \
-         br.acknowledged = $5) AND ($7::bigint IS NULL OR br.id = $7) AND ($8::BIGINT[] IS NULL \
-         OR br.repo_id = ANY($8)) ORDER BY br.started_at DESC LIMIT $6",
+         false AND a.agent_token_hash <> $9 AND ($1::bigint IS NULL OR br.repo_id = $1) AND \
+         ($2::text IS NULL OR a.hostname = $2) AND ($3::bigint IS NULL OR br.schedule_id = $3) \
+         AND ($4::text IS NULL OR br.run_id = $4) AND ($5::bool IS NULL OR br.acknowledged = $5) \
+         AND ($7::bigint IS NULL OR br.id = $7) AND ($8::BIGINT[] IS NULL OR br.repo_id = \
+         ANY($8)) ORDER BY br.started_at DESC LIMIT $6",
         filters.repo_id,
         filters.hostname,
         filters.schedule_id,
@@ -1332,6 +1333,7 @@ pub async fn get_activity_feed(
         limit,
         filters.report_id,
         filters.repo_ids,
+        IMPORTED_TOKEN_HASH,
     )
     .fetch_all(pool)
     .await

@@ -13,6 +13,7 @@ use shared::{
 };
 use sqlx::PgPool;
 
+use super::IMPORTED_TOKEN_HASH;
 use crate::error::ApiError;
 
 /// One schedule target: a schedule writing one host's sources to one
@@ -126,10 +127,11 @@ pub async fn schedule_targets(pool: &PgPool) -> Result<Vec<ScheduleTargetMetrics
             LIMIT 1
         ) success ON true
         WHERE a.is_hidden = false
-          AND a.agent_token_hash <> 'imported:no-auth'
+          AND a.agent_token_hash <> $1
           AND r.enabled = true
         ORDER BY s.id, a.id, r.id
         "#,
+        IMPORTED_TOKEN_HASH,
     )
     .fetch_all(pool)
     .await
@@ -193,9 +195,10 @@ pub async fn agents(pool: &PgPool) -> Result<Vec<AgentMetricsRow>, ApiError> {
                a.last_seen_at
         FROM agents a
         WHERE a.is_hidden = false
-          AND a.agent_token_hash <> 'imported:no-auth'
+          AND a.agent_token_hash <> $1
         ORDER BY a.hostname, a.domain
         "#,
+        IMPORTED_TOKEN_HASH,
     )
     .fetch_all(pool)
     .await

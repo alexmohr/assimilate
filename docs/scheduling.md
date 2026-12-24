@@ -437,10 +437,10 @@ Change the timezone under **System → Settings** (the `timezone` setting, e.g. 
 
 ### Daylight Saving Time
 
-In a timezone with daylight saving time, runs are never skipped or doubled by a clock change:
+In a timezone with daylight saving time, a run at a set local time is never skipped or doubled by a clock change:
 
 - **Spring forward** — a run whose local time falls into the skipped hour moves to the first valid time after the gap. In `Europe/Berlin`, `30 2 * * *` runs at 03:00 on the last Sunday of March, because 02:30 does not exist that day.
-- **Fall back** — a local time that occurs twice runs only once, at its first occurrence (before the clocks go back).
+- **Fall back** — a schedule that names its hours, such as `30 2 * * *` or `0 */2 * * *`, runs only once at a local time that occurs twice: the first time, before the clocks go back. A schedule that runs in every hour of the day, such as `0 * * * *` or `*/15 * * * *`, also runs in the repeated hour, so its runs stay evenly spaced.
 
 ## Rate Limiting
 

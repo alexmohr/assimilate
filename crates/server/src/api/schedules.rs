@@ -2407,6 +2407,30 @@ mod tests {
     }
 
     #[test]
+    fn cron_preview_lists_the_repeated_hour_like_the_scheduler() {
+        let preview = |cron| {
+            cron_preview(
+                cron,
+                utc(2026, 10, 25, 0, 10),
+                &jiff::tz::TimeZone::get("Europe/Berlin").unwrap(),
+                2,
+            )
+        };
+        assert_eq!(
+            preview("30 * * * *"),
+            CronPreviewResponse::Valid {
+                next_runs: vec![utc(2026, 10, 25, 0, 30), utc(2026, 10, 25, 1, 30)]
+            }
+        );
+        assert_eq!(
+            preview("30 2 * * *"),
+            CronPreviewResponse::Valid {
+                next_runs: vec![utc(2026, 10, 25, 0, 30), utc(2026, 10, 26, 1, 30)]
+            }
+        );
+    }
+
+    #[test]
     fn cron_preview_accepts_weekday_names() {
         // 2026-01-02 is a Friday, so the next weekday runs skip the weekend.
         let preview = cron_preview(

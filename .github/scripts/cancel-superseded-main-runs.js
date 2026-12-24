@@ -7,11 +7,10 @@
 //
 // ci.yml's concurrency group cannot do this: it would also stop a run that is
 // publishing, and one whose coverage an open pull request is still compared
-// against (see lib/coverage-baseline.js). Those two are left to finish.
+// against (see lib/coverage-need.js). Those two are left to finish.
 
-const { COVERAGE_ARTIFACT, RunEvent, hasCoverageArtifact } = require("./lib/coverage-baseline.js");
-
-const CI_WORKFLOW = "ci.yml";
+const { CI_WORKFLOW, COVERAGE_ARTIFACT, RunEvent } = require("./lib/coverage-baseline.js");
+const { pullRequestStartTimes, stillNeedsCoverage } = require("./lib/coverage-need.js");
 
 const RUN_STATUS = Object.freeze({ COMPLETED: "completed", IN_PROGRESS: "in_progress" });
 
@@ -25,12 +24,6 @@ const HTTP_CONFLICT = 409;
 const PUBLISHING_JOB = /^Nightly [^/]+ \/ /;
 
 /**
- * A pull request's run records no time for the `main` commit it merged onto,
- * only its own start. Around a push either commit may be the one.
- */
-const BASE_SLACK_MS = 2 * 60 * 1000;
-
-/**
  * True while a run publishes. What it published before is complete, and the
  * newest run publishes all of it again.
  */
@@ -38,39 +31,6 @@ function isPublishing(jobs) {
   return jobs.some(
     (job) => PUBLISHING_JOB.test(job.name) && job.status === RUN_STATUS.IN_PROGRESS,
   );
-}
-
-/**
- * True when a pull request run that started at one of `startTimes` may have
- * merged onto the commit of `run`, which was `main` until `next` started.
- */
-function mayBeBase(run, next, startTimes) {
-  const from = Date.parse(run.created_at) - BASE_SLACK_MS;
-  const until = Date.parse(next.created_at) + BASE_SLACK_MS;
-  return startTimes.some((time) => time >= from && time <= until);
-}
-
-/** When the CI runs of the open pull requests' current commits started. */
-async function pullRequestStartTimes({ github, owner, repo, branch }) {
-  const pulls = await github.paginate(github.rest.pulls.list, {
-    owner,
-    repo,
-    base: branch,
-    state: "open",
-    per_page: 100,
-  });
-  const times = [];
-  for (const pull of pulls) {
-    const { data } = await github.rest.actions.listWorkflowRuns({
-      owner,
-      repo,
-      workflow_id: CI_WORKFLOW,
-      event: "pull_request",
-      head_sha: pull.head.sha,
-    });
-    times.push(...data.workflow_runs.map((run) => Date.parse(run.created_at)));
-  }
-  return times;
 }
 
 /** Why `run` has to finish although `next` came after it, or null. */
@@ -83,10 +43,7 @@ async function reasonToKeep({ github, owner, repo, run, next, startTimes }) {
     per_page: 100,
   });
   if (isPublishing(jobs)) return "it is publishing";
-  if (
-    mayBeBase(run, next, startTimes) &&
-    !(await hasCoverageArtifact(github, owner, repo, run.id))
-  ) {
+  if (await stillNeedsCoverage({ github, owner, repo, run, next, startTimes })) {
     return `an open pull request needs its ${COVERAGE_ARTIFACT} artifact`;
   }
   return null;
@@ -134,4 +91,4 @@ async function main({ github, context, core }) {
   }
 }
 
-module.exports = { isPublishing, mayBeBase, main, BASE_SLACK_MS };
+module.exports = { isPublishing, main };

@@ -28,6 +28,8 @@
 
 const fs = require("fs");
 
+const CI_WORKFLOW = "ci.yml";
+
 const COVERAGE_ARTIFACT = "coverage-final";
 
 const BaselineKind = Object.freeze({
@@ -80,7 +82,7 @@ async function runWithCoverage(github, owner, repo, baseSha, filters, belongs) {
   const { data } = await github.rest.actions.listWorkflowRuns({
     owner,
     repo,
-    workflow_id: "ci.yml",
+    workflow_id: CI_WORKFLOW,
     head_sha: baseSha,
     ...filters,
   });
@@ -140,7 +142,7 @@ async function latestSuccessfulMainRun(github, owner, repo, defaultBranch) {
   const { data } = await github.rest.actions.listWorkflowRuns({
     owner,
     repo,
-    workflow_id: "ci.yml",
+    workflow_id: CI_WORKFLOW,
     branch: defaultBranch,
     event: RunEvent.PUSH,
   });
@@ -192,4 +194,4 @@ async function selectBaselineRun({ github, owner, repo, defaultBranch, baseSha }
   };
 }
 
-module.exports = { BaselineKind, COVERAGE_ARTIFACT, MAX_SKIP_CI_HOPS, RunEvent, hasCoverageArtifact, readBaseSha, selectBaselineRun };
+module.exports = { BaselineKind, CI_WORKFLOW, COVERAGE_ARTIFACT, MAX_SKIP_CI_HOPS, RunEvent, hasCoverageArtifact, readBaseSha, selectBaselineRun };

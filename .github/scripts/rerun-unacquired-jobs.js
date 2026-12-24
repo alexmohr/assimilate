@@ -9,11 +9,18 @@
 // the run; any job that actually ran and failed is a real failure and is
 // never re-run here.
 
+const { RunEvent } = require("./lib/coverage-baseline.js");
+const {
+  PULL_REQUEST_EVENT,
+  pullRequestStartTimes,
+  stillNeedsCoverage,
+} = require("./lib/coverage-need.js");
+
 /** The most attempts (the first run included) a run may reach by re-running. */
 const MAX_ATTEMPTS = 3;
 
 /** The events whose runs a newer run on the same branch makes obsolete. */
-const SUPERSEDED_BY_NEWER = new Set(["pull_request", "push"]);
+const SUPERSEDED_BY_NEWER = new Set([PULL_REQUEST_EVENT, RunEvent.PUSH]);
 
 const JOB_CONCLUSIONS = Object.freeze({
   SUCCESS: "success",
@@ -64,7 +71,8 @@ function shouldRerun(jobs, runAttempt, maxAttempts = MAX_ATTEMPTS) {
  * True when the pull request of `run`, or `main`, has a newer CI run.
  * Re-running the older one would waste runners on a commit nobody waits for. On
  * a pull request it would also cancel the newer run, which shares its
- * concurrency group (see ci.yml).
+ * concurrency group (see ci.yml). An older run of `main` still counts as
+ * current while an open pull request needs its coverage.
  */
 async function isSuperseded({ github, owner, repo, run }) {
   if (!SUPERSEDED_BY_NEWER.has(run.event)) return false;
@@ -77,9 +85,13 @@ async function isSuperseded({ github, owner, repo, run }) {
     per_page: 100,
   });
   // Two forks can use the same branch name.
-  return data.workflow_runs.some(
-    (other) => other.id > run.id && other.head_repository?.id === run.head_repository?.id,
-  );
+  const newer = data.workflow_runs
+    .filter((other) => other.id > run.id && other.head_repository?.id === run.head_repository?.id)
+    .sort((a, b) => a.id - b.id);
+  if (newer.length === 0) return false;
+  if (run.event !== RunEvent.PUSH) return true;
+  const startTimes = await pullRequestStartTimes({ github, owner, repo, branch: run.head_branch });
+  return !(await stillNeedsCoverage({ github, owner, repo, run, next: newer[0], startTimes }));
 }
 
 async function main({ github, context, core }) {

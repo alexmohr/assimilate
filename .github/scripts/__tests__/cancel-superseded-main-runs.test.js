@@ -5,12 +5,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
-const {
-  isPublishing,
-  mayBeBase,
-  main,
-  BASE_SLACK_MS,
-} = require("../cancel-superseded-main-runs");
+const { isPublishing, main } = require("../cancel-superseded-main-runs");
+const { BASE_SLACK_MS, mayBeBase } = require("../lib/coverage-need");
 
 const HOUR = 60 * 60 * 1000;
 const START = Date.parse("2026-12-23T10:00:00Z");

@@ -3,6 +3,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiClient } from './client'
+import { WEB_TEMPLATE } from '../test-utils/scheduleTemplateFixtures'
 
 vi.mock('./client')
 
@@ -16,6 +17,7 @@ import {
   listRepoSchedules,
   listScheduleReports,
   listScheduleTargets,
+  listScheduleTemplates,
   listSchedules,
   runSchedule,
   updateSchedule,
@@ -55,6 +57,12 @@ describe('schedules api', () => {
     vi.mocked(apiClient.post).mockReset()
     vi.mocked(apiClient.put).mockReset()
     vi.mocked(apiClient.delete).mockReset()
+  })
+
+  it('lists the templates', async () => {
+    vi.mocked(apiClient.get).mockResolvedValue({ data: [WEB_TEMPLATE] })
+    expect(await listScheduleTemplates()).toEqual([WEB_TEMPLATE])
+    expect(apiClient.get).toHaveBeenCalledWith('/schedules/templates')
   })
 
   it('lists schedules', async () => {

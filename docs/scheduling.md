@@ -15,7 +15,7 @@ When set, the bandwidth cap is passed to Borg as `--upload-ratelimit` in kB/s.
 
 ![New schedule wizard](assets/screenshots/schedule-wizard.png)
 
-1. **Basics** — name the schedule and pick its type (Backup, Integrity check, or Verify). The type decides which later steps apply: a check or verify schedule creates no archives, so Retention and Advanced are skipped.
+1. **Basics** — name the schedule and pick its type (Backup, Integrity check, or Verify). The type decides which later steps apply: a check or verify schedule creates no archives, so Retention and Advanced are skipped. A backup schedule can start from a [template](#start-from-a-template).
 2. **Sources** — the hosts this schedule runs on and what it backs up from them (see [Sources](#sources)): each host's files or its own, and whether it includes virtual machines and databases.
 3. **Targets** — the repositories it writes into (see [Backup targets](#backup-targets)), and, once there is more than one host or more than one target, what a failure does to the rest of the run.
 4. **Power** — whether this schedule wakes the hosts it needs, overriding each machine's own default (see [Per-Schedule Overrides](power-management.md#per-schedule-overrides)).
@@ -23,6 +23,43 @@ When set, the bandwidth cap is passed to Borg as `--upload-ratelimit` in kB/s.
 6. **Retention** — the retention policy (see [Retention Policy](#retention-policy)).
 7. **Advanced** — bandwidth limit, [filesystem snapshots](filesystem-snapshots.md), the hook command timeout, and the other options most schedules leave alone.
 8. **Review** — a summary of everything, with an **Edit** link back to each step. Creating the schedule validates the cron expression and, if the schedule is enabled, verifies SSH connectivity to **every** target repository.
+
+### Start from a template
+
+A template fills in the paths, excludes, database dumps, timing and retention for a common kind of host. Choose one under **Template** on the wizard's Basics step. The later steps show what it filled in, and you can change all of it.
+
+![The Basics step with the Web server template chosen](assets/screenshots/schedule-template.png)
+
+| Template | Backs up | Leaves out | Runs | Keeps |
+|----------|----------|------------|------|-------|
+| **Web server** | `/etc`, `/var/www`, `/srv` | Known cache folders of web applications, and each site's `logs` folder | Daily at 01:00 | 7 daily, 4 weekly, 6 monthly |
+| **Database host** | `/etc` and a dump of every database the host includes | The live files of PostgreSQL, MySQL, MariaDB and MongoDB in their default directories | Daily at 01:30 | 14 daily, 8 weekly, 12 monthly |
+| **Workstation** | `/home` | Caches, browser caches, downloaded packages and trash | Daily at 12:00 | 14 daily, 8 weekly, 6 monthly |
+| **Docker host** | `/etc`, `/var/lib/docker/volumes`, `/opt`, `/srv` | Image layers and the build cache | Daily at 04:00 | 7 daily, 4 weekly, 6 monthly |
+
+The paths are those of a Linux host. A template sets no hook commands. It is only a starting point: the schedule does not remember it, and an update of Assimilate that changes a template leaves existing schedules alone.
+
+Choosing a template does not replace what you already changed. The wizard keeps your value, says which part it kept, and offers **Use the template's values** to replace it. The sources (paths, excludes and the **Databases** switch) are kept or replaced together.
+
+Check these points before you create the schedule. The Sources step repeats the ones that apply:
+
+- **Every path has to exist.** With borg 1.4, the backup of a host fails when one of its paths does not exist there. An older borg finishes the run with a warning. Remove the paths a host does not have, or turn on **Different paths per host**.
+- **`/etc` holds secrets.** It includes TLS private keys, for example under `/etc/letsencrypt` and `/etc/ssl/private`, and password hashes. Anyone who can restore from the repository can read them. Use an encrypted repository, or exclude those folders.
+- **A template replaces the host's own files.** It sets **Files** to [Own files](#files), so the paths, excludes and commands under the host's **Sources → Files** are not used by this schedule.
+
+#### Database host
+
+This template counts on [database dumps](database-dumps.md). It leaves out the live database files, because a copy of them taken while the server runs may not start again. A server that is not set up under the host's **Sources → Databases** is therefore not in the backup at all.
+
+The Sources step warns when a chosen host has no databases set up, if you are an administrator. It also warns when you turn **Databases** off while the live files are still excluded.
+
+#### Workstation
+
+A laptop that is off at noon misses that run. To run it once the laptop is back, turn on **Host is not always online** for its machine; see [Hosts That Are Not Always Online](#hosts-that-are-not-always-online). A template cannot turn it on, because it is a setting of the machine and not of the schedule. The schedule tolerates 14 missed backups in a row instead of 3 before it is [disabled](#missed-backup-threshold).
+
+#### Docker host
+
+Volumes are read while the containers run. [Label the containers](database-dumps.md#pods-and-containers) of your databases and turn on **Databases** to get dumps that can be restored. Add the folders of compose files and bind mounts kept outside `/opt` and `/srv`. Data that a container writes outside a volume or bind mount is not backed up.
 
 ## Backup targets
 

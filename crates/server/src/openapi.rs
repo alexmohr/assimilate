@@ -144,6 +144,7 @@ use crate::{
         crate::api::agent_upgrades::dismiss_rollout,
         crate::api::schedules::list_schedules,
         crate::api::schedules::preview_cron,
+        crate::api::schedules::templates::list_schedule_templates,
         crate::api::schedules::create_schedule,
         crate::api::schedules::get_schedule,
         crate::api::schedules::update_schedule,

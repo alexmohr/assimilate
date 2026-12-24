@@ -8,6 +8,7 @@ import type * as VueRouter from 'vue-router'
 import { renderWithPlugins } from '../test-utils'
 import ScheduleCreateView from './ScheduleCreateView.vue'
 import type { ScheduleAgentOverrides, ScheduleFormState } from '../types/scheduleForm'
+import { DATABASE_TEMPLATE, WEB_TEMPLATE } from '../test-utils/scheduleTemplateFixtures'
 
 // `renderWithPlugins` pushes its route after mounting, so the view's own
 // onMounted read of `route.query` lands before the navigation settles. Stubbing
@@ -876,5 +877,151 @@ describe('ScheduleCreateView', () => {
     await flushPromises()
 
     expect(push).toHaveBeenCalledWith('/repos')
+  })
+})
+
+describe('ScheduleCreateView templates', () => {
+  beforeEach(() => {
+    push.mockReset()
+    mockApiClient.get.mockReset()
+    mockApiClient.post.mockReset()
+    delete routeQuery.agent_id
+  })
+
+  type Wrapper = ReturnType<typeof renderWithPlugins>
+
+  /** The wizard on its first step, with the server answering `templates`. */
+  async function openWith(templates: () => Promise<unknown>): Promise<Wrapper> {
+    setup()
+    const others = mockApiClient.get.getMockImplementation()!
+    mockApiClient.get.mockImplementation((url: string) =>
+      url === '/schedules/templates' ? templates() : others(url),
+    )
+    mockApiClient.post.mockResolvedValue({ data: { id: 9 } })
+    const wrapper = renderWithPlugins(ScheduleCreateView)
+    await flushPromises()
+    return wrapper
+  }
+
+  const openWithTemplates = (): Promise<Wrapper> =>
+    openWith(() => Promise.resolve({ data: [WEB_TEMPLATE, DATABASE_TEMPLATE] }))
+
+  async function pick(wrapper: Wrapper, name: string): Promise<void> {
+    const select = wrapper.get('#schedule-template')
+    const index = select.findAll('option').findIndex((o) => o.text() === name)
+    await select.findAll('option')[index]!.setValue()
+  }
+
+  function wizardForm(wrapper: Wrapper): ScheduleFormState {
+    return wrapper.findComponent({ name: 'ScheduleTemplatePicker' }).props('form')
+  }
+
+  async function changeForm(wrapper: Wrapper, changes: Partial<ScheduleFormState>): Promise<void> {
+    await wrapper
+      .findComponent({ name: 'ScheduleTemplatePicker' })
+      .vm.$emit('update:form', { ...wizardForm(wrapper), ...changes })
+  }
+
+  it('creates a schedule from an untouched template', async () => {
+    const wrapper = await openWithTemplates()
+    expect(wrapper.findAll('#schedule-template option').map((o) => o.text())).toEqual([
+      'None',
+      'Web server',
+      'Database host',
+    ])
+    await pick(wrapper, 'Database host')
+    expect(wrapper.text()).toContain('The databases.')
+    await fillBasicsAndContinue(wrapper)
+    await selectFirstAgent(wrapper)
+    expect(wrapper.find('[data-testid="template-databases-dumped"]').exists()).toBe(true)
+    await continueTo(wrapper, 'Review')
+    await button(wrapper, 'Create schedule')!.trigger('click')
+    await flushPromises()
+    expect(mockApiClient.post).toHaveBeenCalledWith(
+      '/schedules',
+      expect.objectContaining({
+        files_mode: 'own',
+        backup_sources: DATABASE_TEMPLATE.backup_sources,
+        exclude_patterns_raw: DATABASE_TEMPLATE.exclude_patterns_raw,
+        database_backup_enabled: true,
+        cron_expression: '30 1 * * *',
+        missed_backup_threshold: 5,
+        keep_hourly: 0,
+        keep_daily: 14,
+      }),
+    )
+  })
+
+  it('swaps one template for another, and back to none, without asking', async () => {
+    const wrapper = await openWithTemplates()
+    const before = wizardForm(wrapper)
+    await pick(wrapper, 'Web server')
+    await pick(wrapper, 'Database host')
+    expect(wizardForm(wrapper).cron_expression).toBe('30 1 * * *')
+    await pick(wrapper, 'None')
+    expect(wizardForm(wrapper)).toEqual(before)
+    expect(wrapper.find('[data-testid="template-kept"]').exists()).toBe(false)
+  })
+
+  it('keeps what was typed until told to replace it', async () => {
+    const wrapper = await openWithTemplates()
+    await changeForm(wrapper, { files_mode: 'own', backup_sources: '/data' })
+    await wrapper
+      .findComponent({ name: 'ScheduleTemplatePicker' })
+      .vm.$emit('update:usePerHostPaths', true)
+    await pick(wrapper, 'Web server')
+    const kept = wrapper.get('[data-testid="template-kept"]')
+    expect(kept.text()).toContain('You had already changed what is backed up')
+    expect(wizardForm(wrapper)).toMatchObject({
+      backup_sources: '/data',
+      exclude_patterns: '',
+      cron_expression: '0 1 * * *',
+    })
+
+    await kept.get('button').trigger('click')
+    expect(wizardForm(wrapper).backup_sources).toBe('/etc\n/var/www')
+    expect(wrapper.findComponent({ name: 'ScheduleTemplatePicker' }).props('usePerHostPaths')).toBe(
+      false,
+    )
+    expect(wrapper.find('[data-testid="template-kept"]').exists()).toBe(false)
+  })
+
+  it('leaves paths split by host alone when only the timing is replaced', async () => {
+    const wrapper = await openWithTemplates()
+    await changeForm(wrapper, { cron_expression: '0 5 * * *' })
+    await pick(wrapper, 'Web server')
+    const kept = wrapper.get('[data-testid="template-kept"]')
+    expect(kept.text()).toContain('when it runs')
+    await wrapper
+      .findComponent({ name: 'ScheduleTemplatePicker' })
+      .vm.$emit('update:usePerHostPaths', true)
+    await kept.get('button').trigger('click')
+    expect(wizardForm(wrapper).cron_expression).toBe('0 1 * * *')
+    expect(wrapper.findComponent({ name: 'ScheduleTemplatePicker' }).props('usePerHostPaths')).toBe(
+      true,
+    )
+  })
+
+  it('drops the template for a type that backs nothing up, but not what was typed', async () => {
+    const wrapper = await openWithTemplates()
+    await pick(wrapper, 'Web server')
+    await changeForm(wrapper, { cron_expression: '0 5 * * *' })
+    await wrapper.find('#schedule-type').setValue('check')
+    expect(wrapper.find('#schedule-template').exists()).toBe(false)
+    await wrapper.find('#schedule-type').setValue('backup')
+    expect(wrapper.findComponent({ name: 'ScheduleTemplatePicker' }).props('template')).toBeNull()
+    expect(wizardForm(wrapper)).toMatchObject({
+      files_mode: 'host',
+      backup_sources: '',
+      cron_expression: '0 5 * * *',
+    })
+  })
+
+  it('still creates schedules when the templates do not load', async () => {
+    const wrapper = await openWith(() => Promise.reject(new Error('boom')))
+    expect(wrapper.find('[data-testid="templates-error"]').exists()).toBe(true)
+    expect(wrapper.find('#schedule-template').exists()).toBe(false)
+    await fillBasicsAndContinue(wrapper)
+    expect(wrapper.find('.wizard-step--current').text()).toContain('Sources')
   })
 })

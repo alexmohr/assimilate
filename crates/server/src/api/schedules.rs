@@ -24,6 +24,7 @@ use shared::{
 use sqlx::PgPool;
 
 pub(crate) mod retention;
+pub mod templates;
 mod text_limits;
 
 use self::{retention::KeepCounts, text_limits::ScheduleTextFields};

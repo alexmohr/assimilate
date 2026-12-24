@@ -563,6 +563,8 @@ test.describe('signed in', () => {
 
     await visit(page, '/schedules/new')
     await shot(page, 'schedule-wizard')
+    await page.locator('#schedule-template').selectOption({ label: 'Web server' })
+    await shot(page, 'schedule-template')
 
     const dual = await seededIdByName(page, '/api/schedules', 'Web server dual-target')
     await visit(page, `/schedules/${dual}`)

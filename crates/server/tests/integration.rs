@@ -6298,6 +6298,69 @@ async fn insert_test_schedule(pool: &sqlx::PgPool, agent_id: i64, repo_id: i64) 
 /// expression it now refuses, and never runs again. The schedule list and
 /// detail report that, with the parser's reason, so the UI can point at it; a
 /// schedule whose expression parses reads as valid.
+/// Every template the server hands out creates a schedule as it is, sent the
+/// way the new-schedule wizard sends an unedited one, and is served to signed-in
+/// users only.
+#[sqlx::test(migrations = "./migrations")]
+async fn every_schedule_template_creates_a_schedule(pool: sqlx::PgPool) {
+    const URI: &str = "/api/schedules/templates";
+    let templates_route = Router::new()
+        .route(
+            URI,
+            get(server::api::schedules::templates::list_schedule_templates),
+        )
+        .with_state(build_test_state(pool.clone()));
+    let mut app = authed_app_on(&pool).await.merge(templates_route);
+    let agent_id = insert_test_agent(&pool, "template-host").await;
+    let repo_id = insert_test_repo(&pool, "template-repo").await;
+
+    let anonymous = Request::builder().uri(URI).body(Body::empty()).unwrap();
+    assert_eq!(
+        oneshot(&mut app, anonymous).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let templates = get_json(&mut app, URI).await;
+    let templates = templates.as_array().unwrap();
+    assert_eq!(templates.len(), 4);
+    for template in templates {
+        let mut body = template.clone();
+        body.as_object_mut().unwrap().extend(
+            json!({
+                "agent_ids": [agent_id],
+                "repo_id": repo_id,
+                "enabled": false,
+                "files_mode": "own",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        let resp = oneshot(&mut app, json_request("POST", "/api/schedules", Some(body))).await;
+        assert_eq!(resp.status(), StatusCode::CREATED, "{template}");
+        let created = body_json(resp).await;
+        for field in [
+            "name",
+            "exclude_patterns_raw",
+            "database_backup_enabled",
+            "cron_expression",
+            "missed_backup_threshold",
+            "keep_hourly",
+            "keep_daily",
+            "keep_weekly",
+            "keep_monthly",
+            "keep_yearly",
+        ] {
+            assert_eq!(created.get(field), template.get(field), "{field}");
+        }
+        let sources = format!("/api/schedules/{}/sources", created.get("id").unwrap());
+        assert_eq!(
+            get_json(&mut app, &sources).await.get("backup_sources"),
+            template.get("backup_sources")
+        );
+    }
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn schedules_report_a_saved_cron_expression_that_no_longer_parses(pool: sqlx::PgPool) {
     let mut app = authed_app_on(&pool).await;

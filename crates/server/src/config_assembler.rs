@@ -333,7 +333,7 @@ pub async fn push_config_to_all_schedule_targets(state: &AppState, schedule_id: 
     }
 }
 
-fn parse_raw_pattern_lines(raw: &str) -> Vec<String> {
+pub(crate) fn parse_raw_pattern_lines(raw: &str) -> Vec<String> {
     raw.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))

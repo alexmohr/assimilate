@@ -4,16 +4,17 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 -->
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Check, TriangleAlert } from '@lucide/vue'
-import { createSchedule, type ScheduleRepoTarget } from '../api/schedules'
+import { createSchedule, listScheduleTemplates, type ScheduleRepoTarget } from '../api/schedules'
 import { listAgents } from '../api/agents'
 import { listRepos } from '../api/repos'
 import { cronToHuman } from '../utils/cron'
 import { lvmSnapshotPercentProblem } from '../utils/fsSnapshot'
 import { MAX_KEEP_COUNT, retentionProblem } from '../utils/retention'
 import { extractError } from '../utils/error'
+import { editedGroups, fillGroups, otherGroups } from '../utils/scheduleTemplate'
 import {
   agentOverridePayload,
   ownPathsPayload,
@@ -36,12 +37,15 @@ import ScheduleAdvancedTab from '../components/ScheduleAdvancedTab.vue'
 import ScheduleSourcesPane from '../components/ScheduleSourcesPane.vue'
 import SchedulePowerTab from '../components/SchedulePowerTab.vue'
 import ScheduleRepoTargets from '../components/ScheduleRepoTargets.vue'
+import ScheduleTemplateNotes from '../components/ScheduleTemplateNotes.vue'
+import ScheduleTemplatePicker from '../components/ScheduleTemplatePicker.vue'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
 import PaneRow from '../components/PaneRow.vue'
 import { DEFAULT_SCHEDULE_FORM_STATE } from '../types/scheduleForm'
 import type { ScheduleAgentOverrides, ScheduleFormState } from '../types/scheduleForm'
 import type { AgentRow } from '../types/agent'
 import type { Repo } from '../types/repo'
+import type { ScheduleTemplate } from '../types/generated'
 import type { ScheduleType } from '../types/schedule'
 import { scheduleTypeLabel } from '../utils/scheduleType'
 import { Database } from '@lucide/vue'
@@ -69,6 +73,9 @@ const { canViewWakeSecrets } = storeToRefs(useAuthStore())
 const agents = ref<AgentRow[]>([])
 const repos = ref<Repo[]>([])
 const { loading, error, run } = useAsyncAction('Failed to load agents and repositories.')
+const templates = ref<ScheduleTemplate[]>([])
+const { error: templatesError, run: runTemplates } = useAsyncAction('Failed to load templates.')
+const template = ref<ScheduleTemplate | null>(null)
 
 const form = ref<ScheduleFormState>({ ...DEFAULT_SCHEDULE_FORM_STATE })
 const selectedAgentIds = ref<number[]>([])
@@ -199,7 +206,22 @@ async function load(): Promise<void> {
   })
 }
 
-onMounted(load)
+// On its own: a schedule can be created without a template, so a list that
+// does not load only takes the choice away.
+async function loadTemplates(): Promise<void> {
+  templates.value = (await runTemplates(listScheduleTemplates)) ?? []
+}
+
+onMounted(() => Promise.all([load(), loadTemplates()]))
+
+// Templates are for backups. A check or verify schedule must not carry one's
+// timing along unseen, so what the user did not change goes back to normal.
+watch(isBackup, (backup) => {
+  if (backup || template.value === null) return
+  const edited = editedGroups(form.value, template.value, usePerHostPaths.value)
+  form.value = fillGroups(form.value, null, otherGroups(edited))
+  template.value = null
+})
 
 /** The review step's line for where the files come from. */
 const filesSummary = computed<{ text: string; mono: boolean }>(() => {
@@ -336,6 +358,20 @@ async function submit(): Promise<void> {
             Backup creates archives; Check validates repo integrity; Verify tests extractability.
           </span>
         </div>
+        <ScheduleTemplatePicker
+          v-if="isBackup && templates.length > 0"
+          v-model:template="template"
+          v-model:form="form"
+          v-model:use-per-host-paths="usePerHostPaths"
+          :templates="templates"
+        />
+        <p
+          v-if="isBackup && templatesError"
+          class="field-hint state-warning"
+          data-testid="templates-error"
+        >
+          {{ templatesError }}
+        </p>
         <div class="pane-rows">
           <PaneRow
             title="Enabled"
@@ -368,6 +404,12 @@ async function submit(): Promise<void> {
             }}
           </span>
         </div>
+        <ScheduleTemplateNotes
+          v-if="isBackup && template"
+          :template="template"
+          :form="form"
+          :use-per-host-paths="usePerHostPaths"
+        />
         <ScheduleSourcesPane
           v-if="isBackup"
           v-model:form="form"

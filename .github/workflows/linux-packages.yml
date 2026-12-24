@@ -7,7 +7,7 @@
 name: Linux packages
 on:
   pull_request:
-    paths: [packaging/linux/**, scripts/build-linux-packages.sh, scripts/test-linux-packages.sh, scripts/glibc_floor.py, .github/workflows/linux-packages.yml]
+    paths: [packaging/linux/**, scripts/build-linux-packages.sh, scripts/test-linux-packages.sh, scripts/glibc_floor.py, .github/workflows/linux-packages.yml, .github/actions/setup-linux-package-build/**]
 permissions:
   contents: read
 concurrency:
@@ -19,14 +19,11 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/setup-linux-package-build
+        with:
+          image: ghcr.io/${{ github.repository_owner }}/assimilate:nightly
       - name: Build the packages
-        env:
-          IMAGE: ghcr.io/${{ github.repository_owner }}/assimilate:nightly
         run: |
-          sudo apt-get update && sudo apt-get install -y rpm
-          container="$(docker create "$IMAGE")"
-          docker cp "$container:/app" "$RUNNER_TEMP/app"
-          docker rm "$container"
           FAST=1 scripts/build-linux-packages.sh "$RUNNER_TEMP/app" x86_64 0.0.1 0.0.1 "$RUNNER_TEMP/packages"
           FAST=1 scripts/build-linux-packages.sh "$RUNNER_TEMP/app" x86_64 0.0.2 0.0.2 "$RUNNER_TEMP/newer"
       - name: Test on Debian 13

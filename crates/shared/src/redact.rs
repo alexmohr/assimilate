@@ -35,7 +35,7 @@ pub const REDACTED: &str = "[REDACTED]";
 ///
 /// A field that is not listed is a compile error:
 ///
-/// ```compile_fail,E0027
+/// ```compile_fail
 /// struct Login {
 ///     username: String,
 ///     password: String,

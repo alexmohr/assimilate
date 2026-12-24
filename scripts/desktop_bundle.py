@@ -41,11 +41,14 @@ install. The archive is a .zip or a .tar.gz, as `--out` is named.
 
 import argparse
 import hashlib
+import http.client
 import shutil
 import sys
 import tarfile
 import tempfile
+import time
 import tomllib
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -57,6 +60,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DESKTOP_DIR = REPO_ROOT / "desktop"
 MANIFEST = DESKTOP_DIR / "bundle.toml"
 DEFAULT_CACHE = REPO_ROOT / "target" / "desktop-bundle-cache"
+
+# Seconds to wait before each further attempt at a download that failed for
+# a reason that can pass, such as an overloaded server.
+RETRY_DELAYS = (5, 15, 30, 60)
+# Seconds a download may go without receiving anything.
+DOWNLOAD_TIMEOUT = 60
 
 # The borg binary inside its staged directory. BorgBackup's PyInstaller spec
 # names it borg.exe on every platform, and so does the Windows build's;
@@ -183,6 +192,36 @@ def verify(path: Path, expected: str, name: str) -> None:
         raise BundleError(f"{name}: SHA-256 is {actual}, but bundle.toml pins {expected}")
 
 
+def _can_pass(error: Exception) -> bool:
+    """Whether the same download may succeed a little later."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in (408, 429) or error.code >= 500
+    return True
+
+
+def _download(url: str, dest: Path) -> None:
+    """Writes what `url` serves to `dest`, trying again after each of
+    RETRY_DELAYS when the server or the connection fails."""
+    for delay in (*RETRY_DELAYS, None):
+        try:
+            with (
+                urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT) as response,
+                dest.open("wb") as out,
+            ):
+                shutil.copyfileobj(response, out)
+            return
+        except (
+            urllib.error.URLError,
+            http.client.HTTPException,
+            ConnectionError,
+            TimeoutError,
+        ) as error:
+            if delay is None or not _can_pass(error):
+                raise
+            print(f"{url}: {error}; trying again in {delay} s", file=sys.stderr)
+            time.sleep(delay)
+
+
 def fetch(download: Download, cache: Path) -> Path:
     """Downloads `download` into `cache` unless a verified copy is there."""
     cache.mkdir(parents=True, exist_ok=True)
@@ -194,8 +233,7 @@ def fetch(download: Download, cache: Path) -> Path:
         except BundleError:
             path.unlink()
     partial = path.with_name(path.name + ".part")
-    with urllib.request.urlopen(download.url) as response, partial.open("wb") as out:
-        shutil.copyfileobj(response, out)
+    _download(download.url, partial)
     try:
         verify(partial, download.sha256, download.name)
     except BundleError:

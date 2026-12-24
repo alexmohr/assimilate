@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+
+# What the server may make this agent do. See "Host Policy" in the docs for
+# every key.
+
+# The package manager updates this agent. These two keep the server from
+# replacing the packaged program or installing a second one beside it.
+updates = "off"
+ssh_deploy = false

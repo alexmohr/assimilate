@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+#
+# Tests a change to the .deb and .rpm packages before it is merged. The
+# binaries come from the published nightly image, so nothing is compiled.
+# publish-images.yml builds the packages that are released.
+name: Linux packages
+on:
+  pull_request:
+    paths: [packaging/linux/**, scripts/build-linux-packages.sh, scripts/test-linux-packages.sh, scripts/glibc_floor.py, .github/workflows/linux-packages.yml]
+permissions:
+  contents: read
+concurrency:
+  group: linux-packages-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  packages:
+    name: Build and test the Linux packages
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Build the packages
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/assimilate:nightly
+        run: |
+          sudo apt-get update && sudo apt-get install -y rpm
+          container="$(docker create "$IMAGE")"
+          docker cp "$container:/app" "$RUNNER_TEMP/app"
+          docker rm "$container"
+          FAST=1 scripts/build-linux-packages.sh "$RUNNER_TEMP/app" x86_64 0.0.1 0.0.1 "$RUNNER_TEMP/packages"
+          FAST=1 scripts/build-linux-packages.sh "$RUNNER_TEMP/app" x86_64 0.0.2 0.0.2 "$RUNNER_TEMP/newer"
+      - name: Test on Debian 13
+        run: scripts/test-linux-packages.sh "$RUNNER_TEMP/packages" "$RUNNER_TEMP/newer" debian:13
+      - name: Test on Ubuntu 26.04
+        if: ${{ !cancelled() }}
+        run: scripts/test-linux-packages.sh "$RUNNER_TEMP/packages" "$RUNNER_TEMP/newer" ubuntu:26.04
+      - name: Test on Fedora 44
+        if: ${{ !cancelled() }}
+        run: scripts/test-linux-packages.sh "$RUNNER_TEMP/packages" "$RUNNER_TEMP/newer" fedora:44

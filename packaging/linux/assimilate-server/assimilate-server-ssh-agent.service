@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+
+# The SSH agent the server reaches repository hosts with. The server offers
+# every key in it to every backup agent, so it holds the repository key only:
+# never add the server's admin or maintenance key, which the server reads from
+# their files itself. docker-entrypoint.sh does the same in the container.
+[Unit]
+Description=SSH agent of the Assimilate Backup Server
+PartOf=assimilate-server.service
+
+[Service]
+Type=forking
+User=assimilate-server
+Group=assimilate-server
+StateDirectory=assimilate-server assimilate-server/ssh
+StateDirectoryMode=0700
+RuntimeDirectory=assimilate-server-ssh-agent
+RuntimeDirectoryMode=0700
+Environment=SSH_KEY=/var/lib/assimilate-server/ssh/id_ed25519
+Environment=SSH_AUTH_SOCK=/run/assimilate-server-ssh-agent/agent.sock
+ExecStartPre=/bin/sh -c 'test -e "$SSH_KEY" || ssh-keygen -q -t ed25519 -N "" -C assimilate-server -f "$SSH_KEY"'
+ExecStart=/usr/bin/ssh-agent -a ${SSH_AUTH_SOCK}
+ExecStartPost=/usr/bin/ssh-add -q ${SSH_KEY}
+# What ssh-agent exits with when it is told to stop.
+SuccessExitStatus=2
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes

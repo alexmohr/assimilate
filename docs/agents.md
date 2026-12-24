@@ -260,6 +260,43 @@ docker run -d \
   ghcr.io/your-org/assimilate-agent:latest
 ```
 
+The agent sees only what is mounted into the container. Mount each directory to back up, for example `-v /srv:/srv`, and use the path inside the container as the schedule's source.
+
+#### Restricting the container
+
+The agent runs as root in the container on purpose: a backup reads the files of every owner, and a restore to the original paths gives them back to their owners. When the host only needs backups, take away everything else:
+
+```bash
+docker run -d \
+  --name assimilate-agent \
+  --hostname <registered hostname> \
+  --restart unless-stopped \
+  --read-only \
+  --cap-drop ALL \
+  --cap-add DAC_READ_SEARCH \
+  --security-opt no-new-privileges \
+  --tmpfs /tmp \
+  -v assimilate-agent-home:/root \
+  -v assimilate-agent-state:/var/lib/assimilate \
+  -v /srv:/srv:ro \
+  -e BORG_SERVER_URL=https://your-server \
+  -e BORG_AGENT_TOKEN=<token> \
+  -e BORG_SERVER_KEY=<server key> \
+  ghcr.io/your-org/assimilate-agent:latest
+```
+
+| Option | Effect |
+|---|---|
+| `:ro` on the mounts to back up | The agent cannot change the data. Restores to the original paths fail, as do hook commands that write there. |
+| `--cap-drop ALL --cap-add DAC_READ_SEARCH` | Root keeps the right to read every file and loses every other privilege, such as writing to files of other owners or changing an owner. |
+| `--read-only` | The image itself cannot be changed. The volumes for `/root` (borg's cache and security files) and `/var/lib/assimilate` (database dumps, restore staging, approvals) and the `/tmp` filesystem stay writable. |
+
+To restore to the original paths, mount them without `:ro` and drop the two `--cap-*` options. Filesystem snapshots, VM snapshots and database dumps from host databases or through a container socket need the default capabilities or more; they do not work in a container restricted this way.
+
+To run the agent as another user instead, add `--user <uid>:<gid>`. Docker gives such a user no capabilities, `DAC_READ_SEARCH` included, so the agent then backs up only the files that user can read. The user needs an entry in the container's `/etc/passwd`, for example with `-v /etc/passwd:/etc/passwd:ro`, because `ssh` refuses to run without one. Its home directory and `/var/lib/assimilate` must be mounted and writable for it.
+
+Combine either with a [host policy](host-policy.md) to limit what the server may ask for.
+
 ### Windows
 
 Download `assimilate-agent-<version>-x86_64-pc-windows-msvc.zip` from the assets of a [GitHub release](https://github.com/alexmohr/assimilate/releases) and extract it, for example to `C:\Program Files\Assimilate`. The archive holds `assimilate-agent.exe`, borg 1.4 for Windows (the [marcpope/borg-windows](https://github.com/marcpope/borg-windows) build) in a `borg` folder next to it, and borg's license text. The agent uses that borg unless `BORG_BINARY` names another one. The release's `SHA256SUMS` file lists it, and it carries GitHub build provenance, which `gh attestation verify <file> --repo alexmohr/assimilate` checks.

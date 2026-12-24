@@ -58,7 +58,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     openssh-client \
     && rm -rf /var/lib/apt/lists/*
 
-RUN groupadd -r assimilate && useradd -r -g assimilate -d /app -s /sbin/nologin assimilate
+RUN groupadd -r assimilate && useradd -r -g assimilate -d /var/lib/assimilate -s /sbin/nologin assimilate
 
 WORKDIR /app
 COPY --from=rust-builder /app/target/release/server /app/server
@@ -68,7 +68,26 @@ COPY --from=docs-builder /app/docs_html /app/docs_html
 COPY crates/server/migrations /app/migrations
 COPY docker-entrypoint.sh /app/docker-entrypoint.sh
 
-RUN mkdir -p /app/ssh && chmod +x /app/agent-* 2>/dev/null; chown -R assimilate:assimilate /app
+# Everything the server runs or serves stays root's, so a compromised server
+# cannot replace itself, the web UI or the agents it deploys. Files copied from
+# the build context keep the modes of the checkout, whatever its umask was;
+# make them readable for everyone and writable for root only.
+#
+# The server writes to these directories and to /tmp, nowhere else:
+#   /app/ssh              SSH keys and pinned known_hosts (SSH_KEY_DIR, a volume)
+#   /var/lib/assimilate   the assimilate user's home: borg's cache, config and
+#                         security files, and ssh's own known_hosts and config
+#
+# The home's subdirectories exist up front so that mounting a single file, such
+# as .ssh/config, does not make Docker create its parent owned by root.
+#
+# A build without agent binaries is valid (deploying agents is then
+# unavailable): find succeeds when no file matches, and fails when a chmod does.
+RUN chmod -R u=rwX,go=rX /app \
+    && find /app -maxdepth 1 -type f -name 'agent-*' ! -name '*.minisig' -exec chmod 0755 {} + \
+    && install -d -o assimilate -g assimilate -m 0755 /app/ssh \
+    && install -d -o assimilate -g assimilate -m 0700 /var/lib/assimilate \
+        /var/lib/assimilate/.cache /var/lib/assimilate/.config /var/lib/assimilate/.ssh
 
 ENV ASSIMILATE_STATIC_DIR=/app/static
 ENV ASSIMILATE_DOCS_DIR=/app/docs_html

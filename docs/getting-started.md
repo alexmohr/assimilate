@@ -123,6 +123,9 @@ docker compose up -d
 !!! warning "Upgrading with a short `ASSIMILATE_SECRET_KEY`"
     The server refuses to start with a secret shorter than 32 bytes. If yours is shorter, do not simply replace it: move it to `ASSIMILATE_PREVIOUS_SECRET_KEY` as described in [Upgrading with a short secret key](configuration.md#upgrading-with-a-short-secret-key).
 
+!!! warning "Upgrading a server with mounts in `/app/.ssh`, `/app/.cache` or `/app/.config`"
+    The home directory of the user the server runs as is `/var/lib/assimilate`. In earlier images it was `/app`. If you mounted files in the old home, change `/app/.ssh` to `/var/lib/assimilate/.ssh`, `/app/.cache` to `/var/lib/assimilate/.cache` and `/app/.config` to `/var/lib/assimilate/.config`. The server does not read the old paths. It logs a warning at startup for each one that still exists, and does not move or delete anything. The `ssh_keys` volume stays at `/app/ssh`. If you mounted nothing else, there is nothing to do.
+
 !!! warning "Protect `ASSIMILATE_SECRET_KEY`"
     This key derives the AES-256-GCM encryption key that protects all repository passphrases stored in the database. If you lose it, or replace it without [rotating it](configuration.md#rotating-the-secret-key), every encrypted passphrase becomes **permanently unrecoverable**. Store it in a secrets manager or a secure `.env` file that is never committed to version control.
 

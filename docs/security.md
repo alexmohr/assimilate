@@ -368,10 +368,35 @@ From the server's own environment borg gets only these variables, when they are 
 Nothing else the server is started with reaches borg:
 
 - **Other `BORG_*` variables**, such as `BORG_RELOCATED_REPO_ACCESS_IS_OK`, `BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK`, `BORG_PASSCOMMAND`, `BORG_RSH` or `BORG_REMOTE_PATH`, have no effect on the server's borg. Assimilate sets what a repository needs per operation, as listed above.
-- **Proxy variables** (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, in either case) do not reach borg. Borg reaches repositories over SSH, which does not read them. To reach a repository through a proxy or jump host, configure it for `ssh` in `~/.ssh/config` of the user the server runs as, for example with `ProxyJump`; `ssh` finds that file through `HOME`.
+- **Proxy variables** (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, in either case) do not reach borg. Borg reaches repositories over SSH, which does not read them. To reach a repository through a proxy or jump host, configure it for `ssh` in `~/.ssh/config` of the user the server runs as, for example with `ProxyJump`. `ssh` takes that user's home directory from the user database, not from `HOME`; in the Docker image the file is `/var/lib/assimilate/.ssh/config`.
 - **Other `SSH_*` variables** do not reach borg either. `BORG_RSH` runs `ssh` in batch mode, so it never asks for a password.
 
 Agents are not affected: borg on a backup machine runs with the agent's environment.
+
+## File Ownership in the Server Image
+
+In the server's Docker image, everything the server runs or serves belongs to root: the server itself, the web UI, these docs, and the agent binaries it deploys. The server runs as the unprivileged user `assimilate`, which can read these files but not change them, so a compromised server cannot leave a modified web UI or agent binary behind.
+
+Under `/app`, that user can write only to `/app/ssh`. Outside it, the user has a private home directory and `/tmp`:
+
+| Directory | Content |
+|---|---|
+| `/app/ssh` (`SSH_KEY_DIR`) | SSH keys and pinned `known_hosts` files. Keep it on a volume. |
+| `/var/lib/assimilate` | The user's home directory, readable by that user only |
+| `/var/lib/assimilate/.cache` | Borg's cache |
+| `/var/lib/assimilate/.config` | Borg's security and key files |
+| `/var/lib/assimilate/.ssh` | `known_hosts` for repositories without a pinned host key, and your own `config` for `ssh`, if you mount one |
+
+The entrypoint starts as root, gives everything in `SSH_KEY_DIR` to `assimilate` and then drops to that user. Volumes and bind mounts for the keys therefore work whoever owned them before. It does not change the owner of anything mounted in the home directory: directories there must be writable for `assimilate`, and `ssh` accepts a `config` only if root or `assimilate` owns it and no one else can write to it.
+
+The home directory always comes from the image's user database. Setting `HOME` on the container has no effect on the server, and the container does not start under another user (`user:` or `--user`), because the entrypoint needs root.
+
+If you mounted files in `/app/.ssh`, `/app/.cache` or `/app/.config`, see the [upgrade note](getting-started.md#docker-compose-quickstart-build-from-source).
+
+!!! warning "Other directories must exist and be writable"
+    The server cannot create directories in `/app` itself. If you point `BORG_BASE_DIR`, `BORG_CACHE_DIR`, `BORG_CONFIG_DIR`, `BORG_KEYS_DIR`, `BORG_SECURITY_DIR`, `TMPDIR` or one of the `XDG_*` directories somewhere else, mount a directory there that the user `assimilate` can write to.
+
+The [agent image](agents.md#restricting-the-container) runs as root, because backups read the files of every owner.
 
 ## Response Security Headers
 

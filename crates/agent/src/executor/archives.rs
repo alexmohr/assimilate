@@ -13,6 +13,12 @@ use super::{
 };
 use crate::{ServerEndpoint, backup::BackupTarget, borg::Borg};
 
+/// Longest one restore may run before borg is stopped. A machine's whole
+/// archive can take days over a slow line, so this only ends a borg that hangs
+/// for good: a repository connection that dies ends the restore by itself,
+/// through ssh's keepalive.
+const RESTORE_TIME_LIMIT: Duration = Duration::from_hours(7 * 24);
+
 /// The restore's destination, checked again on the agent before anything is
 /// written to its own filesystem (the server checked it before recording the
 /// restore), now also against this host's own idea of an absolute path: a
@@ -90,7 +96,7 @@ pub(super) async fn run_restore_task(
     );
 
     let output = match tokio::time::timeout(
-        Duration::from_mins(30),
+        RESTORE_TIME_LIMIT,
         borg.run_in_dir_watched(&args, &env_vars, &target_path, |line| {
             extracted.observe(line)
         }),

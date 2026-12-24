@@ -1714,6 +1714,37 @@ mod restore_to_destination {
         );
     }
 
+    /// Restoring a whole machine can take days, so only a borg that still
+    /// has not finished long after that is given up on.
+    #[tokio::test]
+    async fn a_restore_may_run_for_days() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let hanging = dir.path().join("borg");
+        tokio::fs::write(&hanging, "#!/bin/sh\nexec sleep 600\n")
+            .await
+            .unwrap();
+        tokio::fs::set_permissions(&hanging, std::fs::Permissions::from_mode(0o755))
+            .await
+            .unwrap();
+        let borg = Borg::with_extra_env(hanging, Vec::new());
+        let destination = dir.path().join("restore").to_string_lossy().into_owned();
+
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        let sent = restore(&borg, &[], &destination).await;
+
+        assert!(started.elapsed() >= Duration::from_hours(7 * 24));
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [AgentToServer::OperationFailed { error, .. }] if error == "borg extract timed out"
+            ),
+            "{sent:?}"
+        );
+    }
+
     /// The extract is logged with how many paths it restores, so a restore
     /// shows up in the agent's log before borg finishes.
     #[tokio::test]

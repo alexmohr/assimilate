@@ -168,7 +168,7 @@ Until something is picked, the bar's place says how: tick files or folders to re
 
 **Restore...** in the selection bar, and **Restore whole archive...** in the archive's **...** menu, open the same dialog. It asks two things and spells out the answer before anything starts:
 
-- **Agent** — every registered agent, with whether it is online. The machine the archive was backed up from is listed first and picked to begin with. An offline agent can be picked too; its restore starts when it next connects.
+- **Agent** — every registered agent, with whether it is online. The machine the archive was backed up from is listed first and picked to begin with. An offline agent can be picked too; its restore starts when it next connects. The agent must be a host of a schedule that writes into the archive's repository, enabled or not: other agents have no access to it, and the restore fails with `repo not found in agent config`.
 - **Location** — **Original paths** puts every file back where it was backed up from, replacing what is there. **Into a folder** restores under an absolute folder of your choice, each path keeping its full path inside it: `etc/nginx/nginx.conf` restored into `/srv/restore` lands at `/srv/restore/etc/nginx/nginx.conf`. A relative path, or one with `.` or `..` segments, is refused.
 
 Under both, **Written on *agent* as** lists where the first few items will land. The restore then runs in the background on that agent, with a notification when it starts and when it ends — see [Restoring Files](restore.md#agent-side-restore).

@@ -349,7 +349,7 @@ Every SSH connection the server opens itself, besides [reverse tunnels](ssh-tunn
 
 ## Append-only Repositories
 
-An [append-only repository](append-only.md) limits what a compromised backup machine can do to its own history. The repository host enforces it: the SSH key the agents use is restricted in `authorized_keys` to `borg serve --append-only`, so no setting on the agent can lift it.
+An [append-only repository](append-only.md) limits what a compromised backup machine can do to its own history. The repository host enforces it: the SSH key the agents use is restricted in `authorized_keys` to `borg serve --append-only`, so no setting on the agent can lift it. A host that ignores forced commands offers no such protection; see [Limitations](append-only.md#limitations).
 
 - The server holds a second, unrestricted maintenance key that agents never receive. It is stored in `SSH_KEY_DIR` with mode 0600 and is never loaded into the SSH agent that the relay forwards.
 - Server-side borg uses the maintenance key with `IdentitiesOnly=yes` and no SSH agent, so it cannot fall back to the restricted key.

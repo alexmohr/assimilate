@@ -149,6 +149,22 @@ describe('useWebSocket', () => {
     expect(other).not.toHaveBeenCalled()
   })
 
+  it('delivers to the other listeners when one of them throws', async () => {
+    const mod = await loadModule()
+    const { logger } = await import('../utils/logger')
+    const failure = new TypeError('boom')
+    const later = vi.fn()
+    mountUser(mod).api.onMessage('DataChanged', () => {
+      throw failure
+    })
+    mountUser(mod).api.onMessage('DataChanged', later)
+
+    latestSocket().receive(JSON.stringify({ type: 'DataChanged' }))
+
+    expect(later).toHaveBeenCalledOnce()
+    expect(logger.error).toHaveBeenCalledWith('ws: a DataChanged listener failed', failure)
+  })
+
   it('stops delivering to a component once it unmounts', async () => {
     const mod = await loadModule()
     const first = mountUser(mod)

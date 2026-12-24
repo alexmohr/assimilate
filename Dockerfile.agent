@@ -28,4 +28,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY --from=rust-builder /app/target/release/agent /app/agent
 
+# No USER on purpose: a backup has to read the files of every owner, and a
+# restore has to give them back to their owners, so the agent runs as root.
+# docs/agents.md ("Restricting the container") shows how to limit it with
+# read-only mounts, fewer capabilities or another user.
 ENTRYPOINT ["/app/agent"]

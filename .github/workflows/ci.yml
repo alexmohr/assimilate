@@ -1033,6 +1033,8 @@ jobs:
           docker compose ps
           curl --retry 10 --retry-delay 2 --retry-all-errors -sf http://localhost:8080/ > /dev/null
           echo "Server responding OK"
+      - name: Check the server cannot write to its own image
+        run: docker compose exec -T --user assimilate server sh -s < scripts/check-server-image-tree.sh
       - name: Show logs on failure
         if: failure()
         run: docker compose logs

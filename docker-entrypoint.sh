@@ -8,6 +8,14 @@ SSH_DIR="${SSH_KEY_DIR:-/app/ssh}"
 SSH_KEY="$SSH_DIR/id_ed25519"
 SSH_PUB="$SSH_KEY.pub"
 
+# The user's home used to be /app. Files still mounted there are not read any
+# more, so say so instead of ignoring them.
+for name in .ssh .cache .config; do
+    if [ -e "/app/$name" ]; then
+        echo "==> WARNING: /app/$name is no longer used. Mount it at /var/lib/assimilate/$name instead." >&2
+    fi
+done
+
 # Fix volume ownership (may be root-owned from previous versions)
 chown -R assimilate:assimilate "$SSH_DIR"
 

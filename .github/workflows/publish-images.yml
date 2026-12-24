@@ -17,8 +17,13 @@ on:
           docker/metadata-action tag rules. Each image is first pushed per platform with an -amd64/-arm64 suffix on every tag, then the suffixed pairs are combined into one multi-arch manifest per tag.
         type: string
         required: true
-# Requires the caller to have run build-agent.yml in the same workflow run: the
-# server image bundles its agent-<arch> artifacts.
+      rolling-tag:
+        description: >-
+          A tag to move to this build as well, such as "nightly", unless a newer CI run on main moved it already. "tags" must then name this commit alone.
+        type: string
+        default: ""
+# Requires the caller to grant actions: read and to have run build-agent.yml in
+# the same workflow run: the server image bundles its agent-<arch> artifacts.
 jobs:
   publish:
     name: Publish ${{ matrix.image }} (${{ matrix.platform }})
@@ -87,6 +92,7 @@ jobs:
     needs: [publish]
     runs-on: ubuntu-26.04
     permissions:
+      actions: read
       contents: read
       packages: write
     strategy:
@@ -111,3 +117,18 @@ jobs:
             [ -n "$tag" ] || continue
             docker buildx imagetools create -t "$tag" "${tag}-amd64" "${tag}-arm64"
           done <<< "$TAGS"
+      # A run that finishes late must not replace a newer nightly.
+      - name: Check that no newer nightly is published
+        id: order
+        if: inputs.rolling-tag != ''
+        uses: ./.github/actions/check-nightly-order
+        with:
+          publisher: "Nightly Docker Publish / Multi-Arch Manifest (${{ matrix.image }})"
+      - name: Move the rolling tag to this build
+        if: inputs.rolling-tag != '' && steps.order.outputs.superseded != 'true'
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          ROLLING_TAG: ${{ inputs.rolling-tag }}
+        run: |
+          tag="${TAGS%%$'\n'*}"
+          docker buildx imagetools create -t "${tag%:*}:$ROLLING_TAG" "${tag}-amd64" "${tag}-arm64"

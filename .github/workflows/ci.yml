@@ -629,25 +629,6 @@ jobs:
         run: cargo +nightly-2026-08-21 clippy --locked -p server -- -D warnings
       - name: Test
         run: cargo +nightly-2026-08-21 test --locked -p agent -p shared -p desktop-core
-  # The macOS agent's own code: the launchd daemon. The rest of the agent's
-  # tests run on Linux.
-  macos:
-    name: macOS (clippy + agent service tests)
-    needs: [changes]
-    if: needs.changes.outputs.agent == 'true'
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Install Rust nightly
-        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2
-        with:
-          toolchain: nightly-2026-08-21
-          components: clippy
-      - name: Clippy
-        run: cargo +nightly-2026-08-21 clippy --locked -p agent --all-targets -- -D warnings
-      - name: Test
-        run: >
-          cargo +nightly-2026-08-21 test --locked -p agent -- service_config:: launchd_plist:: service::tests:: systemd:: service_command_lines
   # Builds and smoke-tests the desktop installers for every platform. On a
   # push to main, nightly-release publishes them.
   desktop-installers:
@@ -1011,6 +992,7 @@ jobs:
     # request's build must never pass a host's signature check.
     with:
       packages: ${{ needs.changes.outputs.agent == 'true' }}
+      macos-checks: true
       sign: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     secrets:
       AGENT_SIGNING_KEY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.AGENT_SIGNING_KEY || '' }}
@@ -1106,7 +1088,7 @@ jobs:
   platform-jobs:
     name: Platform jobs
     runs-on: ubuntu-26.04
-    needs: [changes, windows, macos, desktop-installers, build-agent]
+    needs: [changes, windows, desktop-installers, build-agent]
     # Not always(): that would keep a cancelled run waiting for a runner.
     if: ${{ !cancelled() }}
     steps:
@@ -1140,17 +1122,17 @@ jobs:
   nightly:
     name: Nightly Docker Publish
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [rust, windows, macos, frontend, docker, build-agent, nightly-version]
+    needs: [rust, windows, frontend, docker, build-agent, nightly-version]
     permissions:
+      actions: read
       contents: read
       packages: write
     uses: ./.github/workflows/publish-images.yml
     with:
+      rolling-tag: nightly
       server-version: ${{ needs.nightly-version.outputs.server }}
       agent-version: ${{ needs.nightly-version.outputs.agent }}
-      tags: |
-        type=raw,value=nightly
-        type=sha
+      tags: type=sha
   # The image the Codespaces live demo runs (.devcontainer/demo-codespace),
   # rebuilt from every push to main so the demo shows what main does.
   nightly-demo:
@@ -1158,13 +1140,13 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [rust, frontend, demo-codespace]
     permissions:
+      actions: read
       contents: read
       packages: write
     uses: ./.github/workflows/publish-demo-image.yml
     with:
-      tags: |
-        type=raw,value=nightly
-        type=sha
+      rolling-tag: nightly
+      tags: type=sha
   # The public "Nightly" prerelease: the desktop installers and agent binaries
   # of the same commit as the nightly images, published once those are.
   # Queued rather than cancelled, so the newest push to main always ends up
@@ -1177,6 +1159,7 @@ jobs:
       group: nightly-release
       cancel-in-progress: false
     permissions:
+      actions: read
       contents: write
       id-token: write
       attestations: write

@@ -289,6 +289,8 @@ things keep that capacity for runs that matter:
   one of those jobs belongs there. Runs on `main` and in the merge queue start
   all of them, so a problem on one of these systems that a pull request did not
   look affected by shows up there;
+- one macOS job, `Build Agent (macOS)`, lints and tests the agent and builds both
+  macOS packages; only the two desktop installers need further macOS runners;
 - a push to a pull request cancels the CI run of its previous commit. Runs on
   `main` and in the merge queue are never cancelled this way;
 - a push to `main` cancels the unfinished CI runs of older `main` commits
@@ -303,6 +305,11 @@ things keep that capacity for runs that matter:
   if no other job failed and the pull request, or `main`, has no newer run. An
   older run of `main` is still re-run while an open pull request needs its
   coverage.
+
+Runs on `main` can therefore finish in another order than their commits. Each
+one publishes the images of its own commit (`sha-<commit>`), but moves the
+`nightly` image tags and the Nightly release only if no newer run has done so
+already (`.github/scripts/nightly-order.js`).
 
 ## Merge queue
 

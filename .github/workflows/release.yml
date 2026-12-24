@@ -33,6 +33,7 @@ jobs:
     name: Release Docker Publish
     needs: [version, build-agent]
     permissions:
+      actions: read
       contents: read
       packages: write
     uses: ./.github/workflows/publish-images.yml
@@ -50,6 +51,7 @@ jobs:
     name: Release Demo Image Publish
     needs: [version]
     permissions:
+      actions: read
       contents: read
       packages: write
     uses: ./.github/workflows/publish-demo-image.yml
@@ -73,6 +75,7 @@ jobs:
     name: GitHub Release
     needs: [version, build-agent, publish, desktop]
     permissions:
+      actions: read
       contents: write
       id-token: write
       attestations: write

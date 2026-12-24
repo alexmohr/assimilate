@@ -619,6 +619,23 @@ class StageAgentTest(unittest.TestCase):
             assert zipped.read("assimilate-agent/assimilate-agent.exe") == b"agent"
             assert zipped.read("assimilate-agent/borg/borg.exe") == b"borg"
 
+    def test_packs_the_notices_of_the_agents_crates(self) -> None:
+        notices = self.root / "notices.txt"
+        notices.write_text("notices of the crates")
+
+        db.stage_agent(
+            target=WINDOWS,
+            downloads=self.downloads({"borg.exe": b"borg"}),
+            agent=self.agent,
+            cache=self.root / "cache",
+            out=self.out,
+            notices=notices,
+        )
+
+        with zipfile.ZipFile(self.out) as packed:
+            packed_notices = packed.read("assimilate-agent/licenses/third-party-licenses.txt")
+        assert packed_notices == b"notices of the crates"
+
     def test_packs_a_macos_agent_as_a_tarball_that_keeps_executable_bits(self) -> None:
         out = self.root / "dist" / "assimilate-agent.tar.gz"
         db.stage_agent(
@@ -664,6 +681,13 @@ class MainTest(unittest.TestCase):
 
         assert code == 1
         assert "error: no pinned downloads for riscv64" in stderr.getvalue()
+
+    def test_the_agent_package_needs_its_notices(self) -> None:
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), expect_error(SystemExit):
+            db.main(["stage-agent", "--target", WINDOWS, "--agent", "a.exe", "--out", "a.zip"])
+
+        assert "--notices" in stderr.getvalue()
 
     def test_libxml2_source_prints_the_verified_tarball(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

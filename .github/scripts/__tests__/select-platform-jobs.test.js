@@ -44,6 +44,12 @@ test("the bundled borg is in the agent packages and the installers", () => {
   assert.deepEqual(selectJobs(["scripts/desktop_bundle.py"]), expected);
 });
 
+test("the notices of the binaries' crates are in the agent packages and the installers", () => {
+  const expected = { agent: true, windows: false, desktop: true };
+  assert.deepEqual(selectJobs(["scripts/rust_notices.py"]), expected);
+  assert.deepEqual(selectJobs(["scripts/rust-license-texts.toml"]), expected);
+});
+
 test("dependencies and the workflows need every job", () => {
   for (const file of [
     "Cargo.toml",

@@ -23,8 +23,13 @@ const BUILD_INPUTS = [
 
 const AGENT_SOURCES = [/^crates\/(agent|shared)\//, /^testdata\//];
 
-// The script that packages borg, and the versions it downloads.
-const BUNDLE_INPUTS = [/^desktop\/bundle\.toml$/, /^scripts\/desktop_bundle\.py$/];
+// The script that packages borg, the versions it downloads, and the third-party
+// notices of our binaries.
+const BUNDLE_INPUTS = [
+  /^desktop\/bundle\.toml$/,
+  /^scripts\/(desktop_bundle|rust_notices)\.py$/,
+  /^scripts\/rust-license-texts\.toml$/,
+];
 
 /** The files each group of jobs depends on, by the name of its job output. */
 const JOB_INPUTS = Object.freeze({

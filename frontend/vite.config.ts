@@ -6,6 +6,7 @@ import { defineConfig } from 'vitest/config'
 import vue from '@vitejs/plugin-vue'
 import tailwindcss from '@tailwindcss/vite'
 import istanbul from 'vite-plugin-istanbul'
+import { VITE_LICENSES_FILE, thirdPartyLicenses } from './vite.licenses'
 
 const withCoverage = process.env.VITE_COVERAGE === 'true'
 
@@ -13,6 +14,7 @@ export default defineConfig({
   plugins: [
     vue(),
     tailwindcss(),
+    thirdPartyLicenses(fileURLToPath(new URL('node_modules', import.meta.url))),
     ...(withCoverage
       ? [
           istanbul({
@@ -24,6 +26,9 @@ export default defineConfig({
       : []),
   ],
   build: {
+    // Every npm package in the bundle, which thirdPartyLicenses turns into
+    // third-party-licenses.txt.
+    license: { fileName: VITE_LICENSES_FILE },
     sourcemap: withCoverage ? 'inline' : false,
     rolldownOptions: {
       // api-docs.html is the API reference the server answers at /api/docs,

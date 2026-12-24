@@ -7,6 +7,7 @@ import { dismissModal, openModal, openModals, renderWithPlugins } from '../test-
 import SystemView from './SystemView.vue'
 import DurationSetting from '../components/DurationSetting.vue'
 import TimezoneSelect from '../components/TimezoneSelect.vue'
+import { LICENSES_FILE } from '../utils/licensesFile'
 
 vi.mock('../api/client', () => ({
   apiClient: {
@@ -221,6 +222,13 @@ describe('SystemView', () => {
     setupSuccessMocks()
     const wrapper = await mountAll()
     expect(wrapper.text()).toContain('Settings')
+  })
+
+  it('links the third-party notices the build writes', async () => {
+    setupSuccessMocks()
+    const wrapper = await mountAll()
+    const link = wrapper.findAll('a').find((a) => a.text() === 'Third-party notices')
+    expect(link?.attributes('href')).toBe(`/${LICENSES_FILE}`)
   })
 
   it('opens only the first section to begin with, and every section on Expand all', async () => {

@@ -20,6 +20,7 @@ import { useClipboard } from '../composables/useClipboard'
 import { useTimezone } from '../composables/useTimezone'
 import { useTimeout } from '../composables/useTimeout'
 import { extractError } from '../utils/error'
+import { LICENSES_FILE } from '../utils/licensesFile'
 import { badgeClass } from '../utils/badge'
 import { describeDuration, type TimeUnit } from '../utils/duration'
 import { durationsPreview } from '../utils/durationPreview'
@@ -563,6 +564,15 @@ const section = ref<SystemSection>('version')
             <dt>Agent</dt>
             <dd class="mono">{{ versionInfo.agent_version }}</dd>
           </template>
+          <dt>Licenses</dt>
+          <dd>
+            <a
+              :href="`/${LICENSES_FILE}`"
+              target="_blank"
+              rel="noopener"
+              >Third-party notices</a
+            >
+          </dd>
         </dl>
       </template>
 

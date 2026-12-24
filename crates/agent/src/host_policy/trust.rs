@@ -23,9 +23,9 @@ impl TrustedOwner {
     /// Root, who alone may set the host's policy.
     pub const ROOT: Self = Self { uid: 0 };
 
-    /// The user running this process, so tests can make trusted files of
-    /// their own.
-    #[cfg(test)]
+    /// The user running this process: who the agent's own directories belong
+    /// to, and in tests who makes the trusted files.
+    #[cfg(any(target_os = "linux", test))]
     pub fn current() -> Self {
         Self {
             uid: nix::unistd::geteuid().as_raw(),

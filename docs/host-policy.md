@@ -38,7 +38,7 @@ host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9ok
 |---|---|---|---|
 | `updates` | `signed`, `off` | `signed` | Whether the server may update the agent. With `signed`, the host installs only builds signed with the [release key](#signed-agent-updates). With `off`, updates are installed on the host only. |
 | `hooks` | `any`, `local`, `off` | `any` | Which [pre- and post-backup commands](scheduling.md#pre-and-post-backup-commands) run. `local` runs only scripts in `/etc/assimilate/hooks.d`, named by the schedule. `off` runs none. |
-| `restore` | `anywhere`, `staging`, `off` | `anywhere` | Where [file restores](restore.md) may write. `staging` allows only `/var/lib/assimilate/restore` and folders inside it. |
+| `restore` | `anywhere`, `staging`, `off` | `anywhere` | Where [file restores](restore.md) may write. `staging` allows only `/var/lib/assimilate/restore` and folders inside it. [Mounts](mounts.md#safety) follow it too. |
 | `database_dumps` | `true`, `false` | `true` | Whether the agent dumps and restores [databases](database-dumps.md). |
 | `vms` | `true`, `false` | `true` | Whether the agent snapshots and builds [virtual machines](vm-snapshots.md). |
 | `ssh_deploy` | `true`, `false` | `true` | Whether the server may deploy the agent over SSH. |

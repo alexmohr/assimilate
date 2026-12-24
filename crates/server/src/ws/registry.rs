@@ -17,6 +17,8 @@ use tokio::sync::{
 };
 use tokio_util::sync::CancellationToken;
 
+use crate::mounts::ArchiveMounts;
+
 /// How long a message may wait for room in an agent's outbound channel. An
 /// agent whose channel stays full that long has stopped taking messages, and
 /// its connection is closed.
@@ -145,6 +147,8 @@ pub struct AgentRegistry {
     /// agent comes back as a new process. A result nobody is waiting on is
     /// refused (see [`Self::take_awaited`]).
     awaited: Arc<Mutex<AwaitedResults>>,
+    /// The archives mounted on the agents, kept across a reconnect too.
+    mounts: ArchiveMounts,
 }
 
 /// A result an agent reports only when the server asked for it.
@@ -218,6 +222,12 @@ impl AwaitedResults {
 }
 
 impl AgentRegistry {
+    /// The archives mounted on the agents.
+    #[must_use]
+    pub fn mounts(&self) -> &ArchiveMounts {
+        &self.mounts
+    }
+
     /// Create an empty agent registry.
     #[must_use]
     pub fn new() -> Self {
@@ -226,6 +236,7 @@ impl AgentRegistry {
             last_instances: Arc::new(RwLock::new(HashMap::new())),
             revocations: Arc::new(Mutex::new(Revocations::default())),
             awaited: Arc::new(Mutex::new(AwaitedResults::default())),
+            mounts: ArchiveMounts::default(),
         }
     }
 
@@ -304,6 +315,8 @@ impl AgentRegistry {
             .session_token(agent_id, since)?;
         let stalled = connection.stalled.clone();
         let replaced = connections.insert(agent_id, connection).is_some();
+        // Until the agent lists them on this connection.
+        self.mounts.lose_sight_of(agent_id);
         Ok(Registration {
             replaced,
             revoked,

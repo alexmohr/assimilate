@@ -205,6 +205,7 @@ pub async fn run(state: AppState) {
         supervised("maintenance", &state, run_maintenance_ticks),
         supervised("session cleanup", &state, run_session_cleanup_ticks),
         supervised("stale run sweep", &state, run_stale_run_sweeps),
+        supervised("mount sweep", &state, crate::mounts::run_sweeps),
     );
 }
 

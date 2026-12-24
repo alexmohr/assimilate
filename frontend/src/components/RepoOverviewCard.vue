@@ -52,7 +52,8 @@ function classifyLastOpKind(kind: string | null): RepoOpKind | 'unknown' {
     kind === 'agent_check' ||
     kind === 'agent_verify' ||
     kind === 'compact_repo' ||
-    kind === 'maintenance'
+    kind === 'maintenance' ||
+    kind === 'mount'
   ) {
     return kind
   }
@@ -77,6 +78,8 @@ function lastOpLabel(kind: string | null): string {
       return 'Compact repository'
     case 'maintenance':
       return 'Maintenance'
+    case 'mount':
+      return 'Archive mount'
     case 'unknown':
       return kind ?? 'Unknown'
   }

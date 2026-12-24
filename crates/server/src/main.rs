@@ -1347,6 +1347,16 @@ fn archive_routes() -> Router<AppState> {
         )
 }
 
+fn mount_routes() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/repos/{repo_id}/mounts",
+            post(api::mounts::mount_archive),
+        )
+        .route("/api/mounts", get(api::mounts::list_mounts))
+        .route("/api/mounts/{id}", delete(api::mounts::unmount_archive))
+}
+
 fn access_control_routes() -> Router<AppState> {
     Router::new()
         .route(
@@ -1566,6 +1576,7 @@ fn build_router(state: &AppState, login_router: Router<AppState>) -> Router<AppS
         .merge(system_and_audit_routes())
         .merge(stats_routes())
         .merge(archive_routes())
+        .merge(mount_routes())
         .merge(append_only_routes())
         .merge(access_control_routes())
         .merge(tunnel_routes())

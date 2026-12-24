@@ -58,6 +58,9 @@ pub enum ExecutorCommand {
         archive_names: Vec<String>,
         request_id: String,
     },
+    MountArchive(shared::mounts::MountRequest),
+    /// Names the mount by the id it was asked for with.
+    UnmountArchive(String),
     ReadLiveFile(LiveFileRequest),
     UpdateAgent(UpdateAgentRequest),
 }

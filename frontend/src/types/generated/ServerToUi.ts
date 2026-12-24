@@ -263,6 +263,15 @@ export type ServerToUi =
     };
   }
   | {
+    "type": "MountsChanged";
+    "payload": {
+      /**
+       * The repository whose mounts changed.
+       */
+      repo_id: number;
+    };
+  }
+  | {
     "type": "ArchiveDeleted";
     "payload": {
       /**

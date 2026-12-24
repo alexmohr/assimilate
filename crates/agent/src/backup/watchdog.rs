@@ -200,7 +200,7 @@ fn open_source_file(pid: u32) -> std::future::Ready<Option<PathBuf>> {
 
 /// `pid` and every process below it.
 #[cfg(target_os = "linux")]
-async fn process_tree(pid: u32) -> Vec<u32> {
+pub(crate) async fn process_tree(pid: u32) -> Vec<u32> {
     let mut tree = Vec::new();
     let mut pending = vec![pid];
     while let Some(current) = pending.pop() {
@@ -234,7 +234,7 @@ async fn children(pid: u32) -> Vec<u32> {
 /// What `pid`'s file descriptors point at, in descriptor order. Pipes,
 /// sockets and other descriptors without a path are left out.
 #[cfg(target_os = "linux")]
-async fn open_files(pid: u32) -> Vec<PathBuf> {
+pub(crate) async fn open_files(pid: u32) -> Vec<PathBuf> {
     let Ok(mut entries) = tokio::fs::read_dir(format!("/proc/{pid}/fd")).await else {
         return Vec::new();
     };

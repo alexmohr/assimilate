@@ -71,6 +71,8 @@ impl Executor {
             &config.vm_snapshot,
             &config.database_backup,
         );
+        #[cfg(target_os = "linux")]
+        let target = self.leave_out_mounts(target);
         let repo_key = RepoOperationKey::from_backup_target(&target);
         let hostname = config.agent_hostname.clone();
         drop(config_guard);

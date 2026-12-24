@@ -31,6 +31,8 @@ mod tests;
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
+pub use mountinfo::{MOUNTINFO, MountTable};
+#[cfg(target_os = "linux")]
 pub use namespace::MountPlan;
 use shared::{
     protocol::AgentToServer,

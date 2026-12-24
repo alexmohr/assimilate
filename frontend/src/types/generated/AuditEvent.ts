@@ -12,6 +12,7 @@ import type { LoginMethod } from "./LoginMethod";
 import type { QuotaLimits } from "./QuotaLimits";
 import type { RepoPermission } from "./RepoPermission";
 import type { RolePermission } from "./RolePermission";
+import type { UnmountReason } from "./UnmountReason";
 import type { UpgradeRolloutHost } from "./UpgradeRolloutHost";
 
 /**
@@ -132,6 +133,40 @@ export type AuditEvent =
        * The agent that restores it.
        */
       hostname: string;
+    };
+  }
+  | {
+    "action": "mount_archive";
+    "details": {
+      /**
+       * The mounted archive; absent for every archive of the repository.
+       */
+      archive: string | null;
+      /**
+       * The directory asked for; absent when the agent makes its own.
+       */
+      mount_point: string | null;
+      /**
+       * The agent it was mounted on.
+       */
+      hostname: string;
+    };
+  }
+  | {
+    "action": "unmount_archive";
+    "details": {
+      /**
+       * The mounted archive; absent for every archive of the repository.
+       */
+      archive: string | null;
+      /**
+       * The agent it was mounted on.
+       */
+      hostname: string;
+      /**
+       * Why the mount ended.
+       */
+      reason: UnmountReason;
     };
   }
   | { "action": "key_export"; "details": Record<symbol, never> }

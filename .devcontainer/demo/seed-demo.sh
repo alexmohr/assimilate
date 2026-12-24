@@ -1630,6 +1630,8 @@ INSERT INTO audit_log (user_id, username, action, target_type, target_id, detail
     (1, 'admin', 'delete_archive', 'repo', $REPO_HOURLY_ID, '{"archive":"db-server-01-2026-01-04T13:00:00","forced":true}', '192.168.1.10', NOW() - interval '10 days' + interval '10 minutes'),
     (1, 'admin', 'reveal_repo_passphrase', 'repo', $REPO_DAILY_ID, '{}', '192.168.1.10', NOW() - interval '26 days'),
     (1, 'admin', 'export_archive', 'repo', $REPO_DAILY_ID, '{"archive":"web-server-01-2026-01-10T02:00:00","path":"etc"}', '192.168.1.10', NOW() - interval '20 days' + interval '5 minutes'),
+    (1, 'admin', 'mount_archive', 'repo', $REPO_DAILY_ID, '{"archive":"web-server-01-2026-01-10T02:00:00","mount_point":null,"hostname":"web-server-01"}', '192.168.1.10', NOW() - interval '19 days'),
+    (NULL, 'system', 'unmount_archive', 'repo', $REPO_DAILY_ID, '{"archive":"web-server-01-2026-01-10T02:00:00","hostname":"web-server-01","reason":"idle"}', NULL, NOW() - interval '19 days' + interval '47 minutes'),
     (1, 'admin', 'add_archive_tag', 'repo', $REPO_DAILY_ID, '{"archive":"web-server-01-2026-01-10T02:00:00","tag":"pre-upgrade"}', '192.168.1.10', NOW() - interval '18 days'),
     (1, 'admin', 'break_lock', 'repo', $REPO_HOURLY_ID, '{}', '192.168.1.10', NOW() - interval '7 days'),
     (1, 'admin', 'exec_borg', 'repo', $REPO_DAILY_ID, '{"subcommand":"prune","args":["--dry-run","--list","--keep-daily","7"]}', '192.168.1.10', NOW() - interval '6 days'),

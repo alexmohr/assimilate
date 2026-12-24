@@ -51,6 +51,8 @@ pub mod maintenance;
 pub mod metrics;
 /// Axum middleware (CSP headers).
 pub mod middleware;
+/// Archives mounted on agents.
+pub mod mounts;
 /// Notification channels (webhook, email, push).
 pub mod notifications;
 /// `OpenAPI` (utoipa) documentation struct.

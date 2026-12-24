@@ -715,6 +715,8 @@ pub async fn reset_system(
         }
     }
 
+    crate::mounts::stop_all(&state).await;
+
     let cancelled_backups = db::cancel_all_active_backups(&state.pool).await?;
     state.ui_broadcast.stop_all_active_backups();
 

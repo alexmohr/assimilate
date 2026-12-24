@@ -482,7 +482,7 @@ async fn fail_pending(
             },
         )
         .await;
-    if answered {
+    if answered || crate::mounts::failed(state, agent_id, request_id, &error).await {
         return FailedRequest::Answered;
     }
     fail_restore(agent_id, state, request_id, error).await

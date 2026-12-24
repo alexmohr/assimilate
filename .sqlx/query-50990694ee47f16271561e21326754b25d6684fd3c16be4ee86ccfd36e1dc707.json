@@ -1,0 +1,45 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH days AS ( SELECT generate_series( (CURRENT_DATE - make_interval(days => $1))::date, CURRENT_DATE, '1 day'::interval )::date AS date ), daily AS ( SELECT GREATEST(br.started_at::date, (CURRENT_DATE - make_interval(days => $1))::date) AS date, SUM(br.original_size) AS day_original, SUM(br.compressed_size) AS day_compressed, (ARRAY_AGG(br.repo_unique_csize ORDER BY br.started_at DESC) FILTER (WHERE br.repo_unique_csize > 0))[1] AS day_csize FROM backup_reports br WHERE br.repo_id = $2 AND br.status = 'success' GROUP BY 1 ), joined AS ( SELECT d.date, dl.day_original, dl.day_compressed, dl.day_csize, COUNT(dl.day_csize) OVER (ORDER BY d.date) AS fill_grp FROM days d LEFT JOIN daily dl ON dl.date = d.date ) SELECT date AS \"date!\", COALESCE(SUM(day_original) OVER (ORDER BY date), 0)::INT8 AS \"original_size!\", COALESCE(SUM(day_compressed) OVER (ORDER BY date), 0)::INT8 AS \"compressed_size!\", MAX(day_csize) OVER (PARTITION BY fill_grp)::INT8 AS \"deduplicated_size?\" FROM joined ORDER BY date",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "date!",
+        "type_info": "Date",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "original_size!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "compressed_size!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "deduplicated_size?",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "50990694ee47f16271561e21326754b25d6684fd3c16be4ee86ccfd36e1dc707"
+}

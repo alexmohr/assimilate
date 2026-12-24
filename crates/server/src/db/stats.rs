@@ -44,7 +44,8 @@ pub struct DashboardSummaryRow {
     pub next_backup_schedule_id: Option<i64>,
     /// Successful backups in the last 30 days.
     pub success_30d: i64,
-    /// Failed backups in the last 30 days.
+    /// Backups that ended as `failed` in the last 30 days; warnings, cancelled, skipped and
+    /// unfinished runs are not failures.
     pub failed_30d: i64,
     /// Total backups in the last 30 days.
     pub total_30d: i64,
@@ -137,8 +138,8 @@ pub async fn get_dashboard_summary(
          last_success_row.archive_name AS last_backup_archive_name, next_backup_row.id AS \
          next_backup_schedule_id, (SELECT COUNT(*) FROM backup_reports WHERE status = 'success' \
          AND started_at > NOW() - INTERVAL '30 days' AND ($1::BIGINT[] IS NULL OR repo_id = \
-         ANY($1))) AS \"success_30d!\", (SELECT COUNT(*) FROM backup_reports WHERE status != \
-         'success' AND started_at > NOW() - INTERVAL '30 days' AND ($1::BIGINT[] IS NULL OR \
+         ANY($1))) AS \"success_30d!\", (SELECT COUNT(*) FROM backup_reports WHERE status = \
+         'failed' AND started_at > NOW() - INTERVAL '30 days' AND ($1::BIGINT[] IS NULL OR \
          repo_id = ANY($1))) AS \"failed_30d!\", (SELECT COUNT(*) FROM backup_reports WHERE \
          started_at > NOW() - INTERVAL '30 days' AND ($1::BIGINT[] IS NULL OR repo_id = ANY($1))) \
          AS \"total_30d!\", last_failure_general.finished_at AS last_failure_at, \
@@ -257,7 +258,7 @@ pub async fn get_activity_feed_days(
     .map_err(ApiError::Database)
 }
 
-/// A single day's aggregated backup trend data.
+/// A single day's averages over the backups that wrote an archive (`success` or `warning`).
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct TrendRow {
     /// The date of the trend point.
@@ -272,7 +273,7 @@ pub struct TrendRow {
     pub file_count: i64,
     /// Average duration in seconds.
     pub duration_seconds: i64,
-    /// Number of backups on this date.
+    /// Number of backups averaged on this date.
     pub backup_count: i64,
 }
 
@@ -294,8 +295,9 @@ pub async fn get_backup_trends(
              COALESCE(AVG(deduplicated_size), 0)::INT8 AS \"deduplicated_size!\", \
              COALESCE(AVG(files_processed), 0)::INT8 AS \"file_count!\", \
              COALESCE(AVG(duration_secs), 0)::INT8 AS \"duration_seconds!\", COUNT(*)::INT8 AS \
-             \"backup_count!\" FROM backup_reports WHERE repo_id = $1 AND started_at > NOW() - \
-             make_interval(days => $2) GROUP BY started_at::date ORDER BY 1",
+             \"backup_count!\" FROM backup_reports WHERE repo_id = $1 AND status IN ('success', \
+             'warning') AND started_at > NOW() - make_interval(days => $2) GROUP BY \
+             started_at::date ORDER BY 1",
             rid,
             days,
         )
@@ -310,9 +312,9 @@ pub async fn get_backup_trends(
              COALESCE(AVG(deduplicated_size), 0)::INT8 AS \"deduplicated_size!\", \
              COALESCE(AVG(files_processed), 0)::INT8 AS \"file_count!\", \
              COALESCE(AVG(duration_secs), 0)::INT8 AS \"duration_seconds!\", COUNT(*)::INT8 AS \
-             \"backup_count!\" FROM backup_reports WHERE started_at > NOW() - make_interval(days \
-             => $1) AND ($2::BIGINT[] IS NULL OR repo_id = ANY($2)) GROUP BY started_at::date \
-             ORDER BY 1",
+             \"backup_count!\" FROM backup_reports WHERE status IN ('success', 'warning') AND \
+             started_at > NOW() - make_interval(days => $1) AND ($2::BIGINT[] IS NULL OR repo_id \
+             = ANY($2)) GROUP BY started_at::date ORDER BY 1",
             days,
             repo_ids,
         )
@@ -445,6 +447,11 @@ pub struct StorageTrendByRepoRow {
 /// date. Mixing a single archive's per-archive size with the repo-wide deduplicated size would
 /// make the deduplicated line exceed the original/compressed lines, which is impossible.
 ///
+/// Both cover the full history: reports from before the window are folded into its first day,
+/// so a date shows the same figures whichever window it is viewed in. A `repo_unique_csize` of 0
+/// means the size is not known (an archive imported but not measured yet), so the last known
+/// value carries on past it.
+///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
@@ -459,21 +466,23 @@ pub async fn get_storage_trends(
         // Single-pass rewrite: aggregate each day's reports once (`daily`), then derive the
         // cumulative original/compressed totals and the forward-filled latest dedup snapshot
         // via window functions over just the (bounded) `days` series, instead of re-scanning
-        // the entire report history with a correlated subquery per displayed day.
+        // the entire report history with a correlated subquery per displayed day. `GREATEST`
+        // moves everything older than the window onto its first day as the opening balance.
         sqlx::query_as!(
             StorageTrendRow,
             "WITH days AS ( SELECT generate_series( (CURRENT_DATE - make_interval(days => \
              $1))::date, CURRENT_DATE, '1 day'::interval )::date AS date ), daily AS ( SELECT \
-             br.started_at::date AS date, SUM(br.original_size) AS day_original, \
-             SUM(br.compressed_size) AS day_compressed, (ARRAY_AGG(br.repo_unique_csize ORDER BY \
-             br.started_at DESC))[1] AS day_csize FROM backup_reports br WHERE br.repo_id = $2 \
-             AND br.status = 'success' GROUP BY br.started_at::date ), joined AS ( SELECT d.date, \
-             dl.day_original, dl.day_compressed, dl.day_csize, COUNT(dl.date) OVER (ORDER BY \
+             GREATEST(br.started_at::date, (CURRENT_DATE - make_interval(days => $1))::date) AS \
+             date, SUM(br.original_size) AS day_original, SUM(br.compressed_size) AS \
+             day_compressed, (ARRAY_AGG(br.repo_unique_csize ORDER BY br.started_at DESC) FILTER \
+             (WHERE br.repo_unique_csize > 0))[1] AS day_csize FROM backup_reports br WHERE \
+             br.repo_id = $2 AND br.status = 'success' GROUP BY 1 ), joined AS ( SELECT d.date, \
+             dl.day_original, dl.day_compressed, dl.day_csize, COUNT(dl.day_csize) OVER (ORDER BY \
              d.date) AS fill_grp FROM days d LEFT JOIN daily dl ON dl.date = d.date ) SELECT date \
              AS \"date!\", COALESCE(SUM(day_original) OVER (ORDER BY date), 0)::INT8 AS \
              \"original_size!\", COALESCE(SUM(day_compressed) OVER (ORDER BY date), 0)::INT8 AS \
-             \"compressed_size!\", NULLIF(MAX(day_csize) OVER (PARTITION BY fill_grp), 0)::INT8 \
-             AS \"deduplicated_size?\" FROM joined ORDER BY date",
+             \"compressed_size!\", MAX(day_csize) OVER (PARTITION BY fill_grp)::INT8 AS \
+             \"deduplicated_size?\" FROM joined ORDER BY date",
             days,
             rid,
         )
@@ -492,14 +501,15 @@ pub async fn get_storage_trends(
              $1))::date, CURRENT_DATE, '1 day'::interval )::date AS date ), repos_list AS ( \
              SELECT DISTINCT br.repo_id FROM backup_reports br WHERE br.status = 'success' AND \
              ($2::BIGINT[] IS NULL OR br.repo_id = ANY($2)) ), daily AS ( SELECT br.repo_id, \
-             br.started_at::date AS date, SUM(br.original_size) AS day_original, \
-             SUM(br.compressed_size) AS day_compressed, (ARRAY_AGG(br.repo_unique_csize ORDER BY \
-             br.started_at DESC))[1] AS day_csize FROM backup_reports br WHERE br.status = \
-             'success' AND ($2::BIGINT[] IS NULL OR br.repo_id = ANY($2)) GROUP BY br.repo_id, \
-             br.started_at::date ), joined AS ( SELECT rl.repo_id, d.date, dl.day_original, \
-             dl.day_compressed, dl.day_csize, COUNT(dl.date) OVER (PARTITION BY rl.repo_id ORDER \
-             BY d.date) AS fill_grp FROM repos_list rl CROSS JOIN days d LEFT JOIN daily dl ON \
-             dl.repo_id = rl.repo_id AND dl.date = d.date ), per_repo AS ( SELECT repo_id, date, \
+             GREATEST(br.started_at::date, (CURRENT_DATE - make_interval(days => $1))::date) AS \
+             date, SUM(br.original_size) AS day_original, SUM(br.compressed_size) AS \
+             day_compressed, (ARRAY_AGG(br.repo_unique_csize ORDER BY br.started_at DESC) FILTER \
+             (WHERE br.repo_unique_csize > 0))[1] AS day_csize FROM backup_reports br WHERE \
+             br.status = 'success' AND ($2::BIGINT[] IS NULL OR br.repo_id = ANY($2)) GROUP BY 1, \
+             2 ), joined AS ( SELECT rl.repo_id, d.date, dl.day_original, dl.day_compressed, \
+             dl.day_csize, COUNT(dl.day_csize) OVER (PARTITION BY rl.repo_id ORDER BY d.date) AS \
+             fill_grp FROM repos_list rl CROSS JOIN days d LEFT JOIN daily dl ON dl.repo_id = \
+             rl.repo_id AND dl.date = d.date ), per_repo AS ( SELECT repo_id, date, \
              COALESCE(SUM(day_original) OVER (PARTITION BY repo_id ORDER BY date), 0) AS \
              cum_original, COALESCE(SUM(day_compressed) OVER (PARTITION BY repo_id ORDER BY \
              date), 0) AS cum_compressed, MAX(day_csize) OVER (PARTITION BY repo_id, fill_grp) AS \
@@ -540,19 +550,19 @@ pub async fn get_storage_trends_by_repo(
         "WITH days AS ( SELECT generate_series( (CURRENT_DATE - make_interval(days => $1))::date, \
          CURRENT_DATE, '1 day'::interval )::date AS date ), repos_list AS ( SELECT DISTINCT r.id \
          AS repo_id, r.name AS repo_name FROM repos r JOIN backup_reports br ON br.repo_id = r.id \
-         ), daily AS ( SELECT br.repo_id, br.started_at::date AS date, SUM(br.original_size) AS \
-         day_original, SUM(br.compressed_size) AS day_compressed, (ARRAY_AGG(br.repo_unique_csize \
-         ORDER BY br.started_at DESC))[1] AS day_csize FROM backup_reports br WHERE br.status = \
-         'success' GROUP BY br.repo_id, br.started_at::date ), joined AS ( SELECT rl.repo_id, \
-         rl.repo_name, d.date, dl.day_original, dl.day_compressed, dl.day_csize, COUNT(dl.date) \
-         OVER (PARTITION BY rl.repo_id ORDER BY d.date) AS fill_grp FROM repos_list rl CROSS JOIN \
-         days d LEFT JOIN daily dl ON dl.repo_id = rl.repo_id AND dl.date = d.date ) SELECT date \
-         AS \"date!\", repo_id AS \"repo_id!\", repo_name AS \"repo_name!\", \
-         COALESCE(SUM(day_original) OVER (PARTITION BY repo_id ORDER BY date), 0)::INT8 AS \
-         \"original_size!\", COALESCE(SUM(day_compressed) OVER (PARTITION BY repo_id ORDER BY \
-         date), 0)::INT8 AS \"compressed_size!\", NULLIF(MAX(day_csize) OVER (PARTITION BY \
-         repo_id, fill_grp), 0)::INT8 AS \"deduplicated_size?\" FROM joined ORDER BY date, \
-         repo_name",
+         ), daily AS ( SELECT br.repo_id, GREATEST(br.started_at::date, (CURRENT_DATE - \
+         make_interval(days => $1))::date) AS date, SUM(br.original_size) AS day_original, \
+         SUM(br.compressed_size) AS day_compressed, (ARRAY_AGG(br.repo_unique_csize ORDER BY \
+         br.started_at DESC) FILTER (WHERE br.repo_unique_csize > 0))[1] AS day_csize FROM \
+         backup_reports br WHERE br.status = 'success' GROUP BY 1, 2 ), joined AS ( SELECT \
+         rl.repo_id, rl.repo_name, d.date, dl.day_original, dl.day_compressed, dl.day_csize, \
+         COUNT(dl.day_csize) OVER (PARTITION BY rl.repo_id ORDER BY d.date) AS fill_grp FROM \
+         repos_list rl CROSS JOIN days d LEFT JOIN daily dl ON dl.repo_id = rl.repo_id AND \
+         dl.date = d.date ) SELECT date AS \"date!\", repo_id AS \"repo_id!\", repo_name AS \
+         \"repo_name!\", COALESCE(SUM(day_original) OVER (PARTITION BY repo_id ORDER BY date), \
+         0)::INT8 AS \"original_size!\", COALESCE(SUM(day_compressed) OVER (PARTITION BY repo_id \
+         ORDER BY date), 0)::INT8 AS \"compressed_size!\", MAX(day_csize) OVER (PARTITION BY \
+         repo_id, fill_grp)::INT8 AS \"deduplicated_size?\" FROM joined ORDER BY date, repo_name",
         days_i32,
     )
     .fetch_all(pool)

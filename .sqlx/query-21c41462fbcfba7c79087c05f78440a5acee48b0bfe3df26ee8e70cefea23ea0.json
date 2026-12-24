@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT started_at::date AS \"date!\", COALESCE(AVG(original_size), 0)::INT8 AS \"original_size!\", COALESCE(AVG(compressed_size), 0)::INT8 AS \"compressed_size!\", COALESCE(AVG(deduplicated_size), 0)::INT8 AS \"deduplicated_size!\", COALESCE(AVG(files_processed), 0)::INT8 AS \"file_count!\", COALESCE(AVG(duration_secs), 0)::INT8 AS \"duration_seconds!\", COUNT(*)::INT8 AS \"backup_count!\" FROM backup_reports WHERE repo_id = $1 AND started_at > NOW() - make_interval(days => $2) GROUP BY started_at::date ORDER BY 1",
+  "query": "SELECT started_at::date AS \"date!\", COALESCE(AVG(original_size), 0)::INT8 AS \"original_size!\", COALESCE(AVG(compressed_size), 0)::INT8 AS \"compressed_size!\", COALESCE(AVG(deduplicated_size), 0)::INT8 AS \"deduplicated_size!\", COALESCE(AVG(files_processed), 0)::INT8 AS \"file_count!\", COALESCE(AVG(duration_secs), 0)::INT8 AS \"duration_seconds!\", COUNT(*)::INT8 AS \"backup_count!\" FROM backup_reports WHERE status IN ('success', 'warning') AND started_at > NOW() - make_interval(days => $1) AND ($2::BIGINT[] IS NULL OR repo_id = ANY($2)) GROUP BY started_at::date ORDER BY 1",
   "describe": {
     "columns": [
       {
@@ -48,8 +48,8 @@
     ],
     "parameters": {
       "Left": [
-        "Int8",
-        "Int4"
+        "Int4",
+        "Int8Array"
       ]
     },
     "nullable": [
@@ -62,5 +62,5 @@
       null
     ]
   },
-  "hash": "73ccb65ffc30b9126e2e7d7ce6905774c445274ea2dee5c6c8d4b71c0a004829"
+  "hash": "21c41462fbcfba7c79087c05f78440a5acee48b0bfe3df26ee8e70cefea23ea0"
 }

@@ -155,17 +155,45 @@ test("main re-runs the newest run of a pull request", async () => {
   assert.deepEqual(h.calls.at(-1), ["rerun", 42]);
 });
 
-test("main leaves a run on the default branch alone once a newer commit has one", async () => {
-  const h = pullRequestHarness([
-    { id: 43, head_repository: { id: 1 } },
-    { id: 42, head_repository: { id: 1 } },
-  ]);
-  Object.assign(h.context.payload.workflow_run, { event: "push", head_branch: "main" });
-  await main(h);
-  assert.deepEqual(h.calls, [
-    ["list", "latest"],
-    ["runs", 5, "main", "push"],
-  ]);
+/**
+ * A failed run of `main`, whose commit was replaced at 12:00 and again at 13:00,
+ * next to an open pull request whose CI started at `pullStart`.
+ */
+function mainHarness({ pullStart, uploaded }) {
+  const h = pullRequestHarness([]);
+  Object.assign(h.context.payload.workflow_run, {
+    event: "push",
+    head_branch: "main",
+    created_at: "2026-12-23T11:00:00Z",
+  });
+  const mainRuns = [
+    { id: 44, head_repository: { id: 1 }, created_at: "2026-12-23T13:00:00Z" },
+    { id: 43, head_repository: { id: 1 }, created_at: "2026-12-23T12:00:00Z" },
+    { id: 42, head_repository: { id: 1 }, created_at: "2026-12-23T11:00:00Z" },
+  ];
+  const { rest, paginate } = h.github;
+  rest.pulls = { list: () => {} };
+  h.github.paginate = async (fn, params) =>
+    fn === rest.pulls.list ? [{ head: { sha: "pr" } }] : paginate(fn, params);
+  rest.actions.listWorkflowRuns = async ({ event }) => ({
+    data: { workflow_runs: event === "push" ? mainRuns : [{ created_at: pullStart }] },
+  });
+  rest.actions.listWorkflowRunArtifacts = async ({ name }) => ({
+    data: { artifacts: uploaded ? [{ name, expired: false }] : [] },
+  });
+  return h;
+}
+
+test("main re-runs an older run of main only while a pull request needs its coverage", async () => {
+  const reruns = async (options) => {
+    const h = mainHarness(options);
+    await main(h);
+    return h.calls.some(([call]) => call === "rerun");
+  };
+  const whileItWasMain = "2026-12-23T11:30:00Z";
+  assert.equal(await reruns({ pullStart: whileItWasMain, uploaded: false }), true);
+  assert.equal(await reruns({ pullStart: whileItWasMain, uploaded: true }), false);
+  assert.equal(await reruns({ pullStart: "2026-12-23T12:30:00Z", uploaded: false }), false);
 });
 
 test("main re-runs a merge queue run without looking for a newer one", async () => {

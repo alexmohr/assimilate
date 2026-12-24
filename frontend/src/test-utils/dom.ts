@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-import type { VueWrapper } from '@vue/test-utils'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
 
 /**
  * Finding controls by their label rather than by position.
@@ -24,4 +24,17 @@ export function findButton(wrapper: VueWrapper, label: RegExp): ReturnType<VueWr
   const match = wrapper.findAll('button').find((b) => label.test(b.text()))
   if (!match) throw new Error(`no button matching ${label}`)
   return match
+}
+
+/** The first button in the wrapper labelled exactly `label`. */
+export function buttonLabelled(wrapper: VueWrapper, label: string): ReturnType<VueWrapper['find']> {
+  const match = wrapper.findAll('button').find((b) => b.text().trim() === label)
+  if (!match) throw new Error(`no button labelled "${label}"`)
+  return match
+}
+
+/** Clicks the button labelled exactly `label` and waits for what it starts. */
+export async function clickButton(wrapper: VueWrapper, label: string): Promise<void> {
+  await buttonLabelled(wrapper, label).trigger('click')
+  await flushPromises()
 }

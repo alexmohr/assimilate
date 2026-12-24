@@ -143,7 +143,11 @@ pub(super) async fn handle_backup_started(args: BackupStartedArgs<'_>) {
 
 /// Queues content indexing for the archive just backed up, running in the
 /// background so the caller doesn't block on it.
-pub(super) fn spawn_post_backup_indexing(state: &AppState, repo_id: i64, archive_name: String) {
+pub(in crate::ws) fn spawn_post_backup_indexing(
+    state: &AppState,
+    repo_id: i64,
+    archive_name: String,
+) {
     let pool = state.pool.clone();
     let encryption_key = state.encryption_key;
     let repo_lock = state.repo_lock.clone();

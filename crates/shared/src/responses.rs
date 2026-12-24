@@ -1306,6 +1306,11 @@ pub struct ArchiveEntryResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub schedule_id: Option<i64>,
+    /// `true` for an archive whose run lost a backup source, so it lacks
+    /// files the source holds. Left out otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub incomplete: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]

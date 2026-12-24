@@ -601,6 +601,7 @@ mod requests {
             append_only: false,
             remote_borg: None,
             borg_stall_timeout_secs: None,
+            incomplete_archives: shared::types::IncompleteArchives::None,
             schedules: Vec::new(),
         };
         *executor.current_config.lock().await = Some(AgentConfig {

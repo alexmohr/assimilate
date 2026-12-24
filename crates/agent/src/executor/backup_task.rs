@@ -214,6 +214,7 @@ pub(super) async fn report_backup_failure(
         AgentToServer::BackupCompleted {
             report,
             warning_kind: BackupWarningKind::General,
+            incomplete: false,
         },
     )
     .await;
@@ -247,9 +248,11 @@ impl CompletedBackup {
     /// The message that reports this run, and the canary result that is sent
     /// on its own once the report is out.
     fn into_message(self) -> (AgentToServer, Option<CanaryResult>) {
+        let (warning_kind, incomplete) = self.warning_kind.to_wire();
         let msg = AgentToServer::BackupCompleted {
             report: self.report,
-            warning_kind: self.warning_kind,
+            warning_kind,
+            incomplete,
         };
         (msg, self.canary_result)
     }

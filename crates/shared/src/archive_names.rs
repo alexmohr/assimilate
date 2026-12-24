@@ -95,6 +95,33 @@ pub fn host_glob(hostname: &str) -> ArchiveGlob {
     ArchiveGlob(format!("{}-*", escaped(hostname)))
 }
 
+/// Starts the name of an archive that was set aside: its run lost a backup
+/// source, so it lacks files a complete archive holds. No hostname holds a
+/// `:`, so none of the patterns above matches a set-aside archive. A prune
+/// therefore never counts one as the archive to keep for its period.
+pub const SET_ASIDE_PREFIX: &str = "incomplete:";
+
+/// The name the archive `name` gets when it is set aside.
+#[must_use]
+pub fn set_aside_name(name: &str) -> String {
+    format!("{SET_ASIDE_PREFIX}{name}")
+}
+
+/// Whether `name` is the name of an archive that was set aside.
+#[must_use]
+pub fn is_set_aside(name: &str) -> bool {
+    name.starts_with(SET_ASIDE_PREFIX)
+}
+
+impl ArchiveGlob {
+    /// Matches the set-aside archives among those this pattern would match
+    /// under their own names.
+    #[must_use]
+    pub fn set_aside(&self) -> Self {
+        Self(format!("{SET_ASIDE_PREFIX}{}", self.0))
+    }
+}
+
 /// The start of the timestamp [`archive_name`] is given, `YYYY-MM-DDT`, with
 /// `0` standing for any digit.
 const DATE_SHAPE: &[u8] = b"0000-00-00T";
@@ -236,6 +263,34 @@ mod tests {
         assert!(borg_matches(&glob, "db-2026-11-03T02:00:00"));
         assert!(!borg_matches(&glob, "web-db-s12-2026-11-03T02:00:00"));
         assert!(!borg_matches(&glob, "web-db-2026-11-03T02:00:00"));
+    }
+
+    #[test]
+    fn a_set_aside_archive_is_matched_by_its_own_patterns_only() {
+        let complete = "db-s12-2026-11-03T02:00:00";
+        let incomplete = set_aside_name(complete);
+        assert_eq!(incomplete, "incomplete:db-s12-2026-11-03T02:00:00");
+        assert!(is_set_aside(&incomplete));
+        assert!(!is_set_aside(complete));
+        // Not even for a host that is itself called `incomplete`.
+        for host in ["db", "incomplete"] {
+            for glob in [schedule_glob(host, 12), legacy_glob(host), host_glob(host)] {
+                assert!(!borg_matches(&glob, &incomplete), "{}", &*glob);
+            }
+        }
+        assert!(!is_written_by("db", &incomplete));
+
+        let set_aside = schedule_glob("db", 12).set_aside();
+        assert!(borg_matches(&set_aside, &incomplete));
+        assert!(!borg_matches(&set_aside, complete));
+        assert!(!borg_matches(
+            &schedule_glob("db", 1).set_aside(),
+            &incomplete
+        ));
+        assert!(borg_matches(
+            &legacy_glob("db").set_aside(),
+            &set_aside_name("db-2026-11-03T02:00:00")
+        ));
     }
 
     #[test]

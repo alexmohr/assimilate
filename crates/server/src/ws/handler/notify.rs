@@ -21,6 +21,7 @@ pub(super) fn warning_event_type(kind: shared::types::BackupWarningKind) -> Even
     match kind {
         shared::types::BackupWarningKind::General => EventType::BackupWarning,
         shared::types::BackupWarningKind::FileChanged => EventType::BackupFileChanged,
+        shared::types::BackupWarningKind::SourceUnreadable => EventType::BackupIncomplete,
     }
 }
 

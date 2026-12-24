@@ -736,6 +736,7 @@ struct ListArchivesRow {
     agent_hostname: String,
     agent_domain: Option<String>,
     schedule_id: Option<i64>,
+    incomplete: bool,
 }
 
 #[utoipa::path(
@@ -770,11 +771,12 @@ pub async fn list_archives(
         ListArchivesRow,
         "WITH latest_archives AS (SELECT DISTINCT ON (br.archive_name) br.archive_name, \
          br.started_at, br.original_size, br.deduplicated_size, br.matched, c.hostname AS \
-         agent_hostname, c.domain AS agent_domain, br.schedule_id FROM backup_reports br JOIN \
-         agents c ON c.id = br.agent_id WHERE br.repo_id = $1 AND br.archive_name IS NOT NULL AND \
-         br.status IN ('success', 'warning') ORDER BY br.archive_name, br.started_at DESC, br.id \
-         DESC) SELECT archive_name, started_at, original_size, deduplicated_size, matched, \
-         agent_hostname, agent_domain, schedule_id FROM latest_archives ORDER BY started_at DESC",
+         agent_hostname, c.domain AS agent_domain, br.schedule_id, br.incomplete FROM \
+         backup_reports br JOIN agents c ON c.id = br.agent_id WHERE br.repo_id = $1 AND \
+         br.archive_name IS NOT NULL AND br.status IN ('success', 'warning') ORDER BY \
+         br.archive_name, br.started_at DESC, br.id DESC) SELECT archive_name, started_at, \
+         original_size, deduplicated_size, matched, agent_hostname, agent_domain, schedule_id, \
+         incomplete FROM latest_archives ORDER BY started_at DESC",
         repo_id,
     )
     .fetch_all(&state.pool)
@@ -797,6 +799,7 @@ pub async fn list_archives(
                 agent_hostname: Some(row.agent_hostname),
                 agent_domain: row.agent_domain,
                 schedule_id: row.schedule_id,
+                incomplete: row.incomplete.then_some(true),
             }
         })
         .collect();

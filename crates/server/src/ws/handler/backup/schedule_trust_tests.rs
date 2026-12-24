@@ -90,6 +90,7 @@ fn completed_message(
     serde_json::to_string(&AgentToServer::BackupCompleted {
         report,
         warning_kind: shared::types::BackupWarningKind::General,
+        incomplete: false,
     })
     .unwrap()
 }

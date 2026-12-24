@@ -161,7 +161,7 @@ describe('NotificationsView', () => {
     expect(hook.find('.list-row-sub').text()).toBe('Webhook · hooks.example.com')
     expect(hook.text()).not.toContain('hunter2')
     expect(hook.text()).not.toContain('token')
-    expect(hook.find('.channel-events').text()).toBe('1 of 14 events')
+    expect(hook.find('.channel-events').text()).toBe('1 of 15 events')
     expect(hook.find('.channel-scope').text()).toBe('All')
     expect(hook.find('.channel-delivery').text()).toBe('Nothing sent yet')
     // An enabled channel says nothing in its State column; only a paused one does.

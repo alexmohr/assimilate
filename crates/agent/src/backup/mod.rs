@@ -8,6 +8,7 @@ use std::{
 };
 
 use shared::{
+    archive_names,
     borg::{
         env::{EnvParams, rsh_for_target},
         log_json::truncate_chars,
@@ -15,7 +16,7 @@ use shared::{
     database::EXCLUDED_WHILE_DUMPING,
     hooks::{HookCommand, HookPhase},
     task_registry::TaskRegistry,
-    types::{BackupStatus, BackupWarningKind},
+    types::{BackupStatus, BackupWarningKind, IncompleteArchives},
 };
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
@@ -389,6 +390,8 @@ impl BackupEngine {
         };
         let mut create_result =
             created.map_err(|e| e.with_snapshot_warnings(&snapshot_warnings))?;
+        self.set_aside_if_incomplete(target, &mut create_result)
+            .await;
         create_result.note_warnings(snapshot_warnings);
         create_result.note_warnings(scan.warnings());
 
@@ -400,26 +403,16 @@ impl BackupEngine {
             None => None,
         };
 
-        match target.pruning {
-            Pruning::Server => info!(
-                target = %target.target_name,
-                "append-only repository: the server prunes and compacts it during maintenance"
-            ),
-            Pruning::Agent { compact } => {
-                let maintenance_warnings = self.run_agent_maintenance(target, compact).await?;
-                create_result.note_warnings(maintenance_warnings);
-            }
-        }
-
-        for cmd in &target.post_backup_commands {
-            self.run_hook_command(
-                cmd,
-                HookPhase::PostBackup,
-                target.hook_timeout_seconds,
-                log_tx.as_ref(),
-            )
+        self.maintain_after_create(target, &mut create_result)
             .await?;
-        }
+
+        self.run_post_backup_commands(target, &mut create_result, log_tx.as_ref())
+            .await?;
+        // An archive a failed run set aside is told by its name. Under its
+        // ordinary name, only this report can tell that it is incomplete.
+        let archive_name = Some(create_result.archive_name).filter(|name| {
+            create_result.status != BackupStatus::Failed || !archive_names::is_set_aside(name)
+        });
 
         let duration_secs = i64::try_from(start.elapsed().as_secs()).unwrap_or(i64::MAX);
 
@@ -434,7 +427,7 @@ impl BackupEngine {
             error_message: create_result.error_message,
             warnings: create_result.warnings,
             warning_kind: create_result.warning_kind,
-            archive_name: Some(create_result.archive_name),
+            archive_name,
             borg_command: Some(create_result.borg_command),
             canary_result,
         })
@@ -501,6 +494,76 @@ impl BackupEngine {
             }
             checked => Some(Self::canary_result(checked, &archive_name)),
         }
+    }
+
+    /// Runs the post-backup commands up to the first that fails, which fails
+    /// the run. After an incomplete backup the run still has a result: its
+    /// report has to say that the archive it leaves behind is incomplete.
+    async fn run_post_backup_commands(
+        &self,
+        target: &BackupTarget,
+        create_result: &mut CreateResult,
+        log_tx: Option<&mpsc::Sender<String>>,
+    ) -> Result<(), BackupError> {
+        for cmd in &target.post_backup_commands {
+            let ran = self
+                .run_hook_command(
+                    cmd,
+                    HookPhase::PostBackup,
+                    target.hook_timeout_seconds,
+                    log_tx,
+                )
+                .await;
+            if let Err(e) = ran {
+                if !create_result.is_incomplete() {
+                    return Err(e);
+                }
+                create_result.status = BackupStatus::Failed;
+                create_result.error_message = Some(e.to_string());
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Does the maintenance `target` leaves to the agent, unless an incomplete
+    /// archive makes it unsafe: old archives stay when the one just written
+    /// cannot take their place, or when the repository holds an incomplete
+    /// one a prune would mistake for a complete one.
+    async fn maintain_after_create(
+        &self,
+        target: &BackupTarget,
+        create_result: &mut CreateResult,
+    ) -> Result<(), BackupError> {
+        let compact = match target.pruning {
+            Pruning::Server => {
+                info!(
+                    target = %target.target_name,
+                    "append-only repository: the server prunes and compacts it during maintenance"
+                );
+                return Ok(());
+            }
+            Pruning::Agent { compact } => compact,
+        };
+        if create_result.is_incomplete() {
+            create_result.note_warnings(vec![
+                "A backup source went away during the backup, so this archive is incomplete. Old \
+                 archives were not pruned and the repository was not compacted."
+                    .to_owned(),
+            ]);
+            return Ok(());
+        }
+        if target.incomplete_archives == IncompleteArchives::Unmarked {
+            create_result.note_warnings(vec![
+                "The repository holds an incomplete archive of an earlier run that could not be \
+                 set aside yet. Old archives were not pruned and the repository was not compacted."
+                    .to_owned(),
+            ]);
+            return Ok(());
+        }
+        let maintenance_warnings = self.run_agent_maintenance(target, compact).await?;
+        create_result.note_warnings(maintenance_warnings);
+        Ok(())
     }
 
     /// Prunes, then compacts if `compact` is set, once the archive is
@@ -782,6 +845,11 @@ struct CreateResult {
 }
 
 impl CreateResult {
+    /// Whether a backup source went away while borg read it.
+    fn is_incomplete(&self) -> bool {
+        self.warning_kind == BackupWarningKind::SourceUnreadable
+    }
+
     /// Notes `warnings` about the run, such as a source its snapshots left
     /// to be read live or a dump borg did not read. A backup that succeeded
     /// otherwise ends with a warning, and the first of them explains it.

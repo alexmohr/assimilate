@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM incomplete_catch_ups WHERE schedule_id = $1 AND agent_id = $2 AND repo_id = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "07c5e2f8b758f20ccad9f15c4fc78e0d45accf0cbd44e0d8b3b360496e832e00"
+}

@@ -15,8 +15,8 @@ use super::{
     BackupEngine, BackupError, BackupTarget, CreateResult, borg_env,
     parse::{
         describe_borg_failure, filter_file_change_warnings, parse_json_stats,
-        parse_source_not_found_errors, stderr_has_warnings, summarize_warnings,
-        suppressed_error_exit, unexplained_exit, warning_kind,
+        parse_source_not_found_errors, run_warning_kind, source_gone_warnings, stderr_has_warnings,
+        summarize_warnings, suppressed_error_exit, unexplained_exit,
     },
 };
 use crate::{
@@ -30,6 +30,18 @@ pub(super) struct ReadFrom<'a, E: CommandExec> {
     pub dumps: Option<&'a PreparedDumps<E>>,
     /// The filesystem snapshots it reads the sources from.
     pub snapshots: Option<&'a crate::snapshot::Snapshots>,
+}
+
+/// Puts back the messages of `gone` an `ignore` pattern dropped from
+/// `warnings`: an archive that lacks a whole source is never a success, no
+/// matter which file changes the user asked not to hear about.
+fn restore_missing(warnings: &mut Vec<String>, gone: &[String]) {
+    let dropped: Vec<String> = gone
+        .iter()
+        .filter(|message| !warnings.contains(message))
+        .cloned()
+        .collect();
+    warnings.extend(dropped);
 }
 
 /// The time an archive is named after: now.
@@ -237,13 +249,16 @@ impl BackupEngine {
                     file_changed,
                     ..
                 } = parse_diagnostics(&stderr);
-                let warnings = filter_file_change_warnings(warnings, &target.file_change_patterns)?;
+                let gone = source_gone_warnings(&warnings);
+                let mut warnings =
+                    filter_file_change_warnings(warnings, &target.file_change_patterns)?;
+                restore_missing(&mut warnings, &gone);
                 let status = if warnings.is_empty() {
                     BackupStatus::Success
                 } else {
                     BackupStatus::Warning
                 };
-                let warning_kind = warning_kind(&warnings, &file_changed);
+                let warning_kind = run_warning_kind(&warnings, &file_changed, &gone);
                 Ok(CreateResult {
                     status,
                     stats,
@@ -262,6 +277,7 @@ impl BackupEngine {
                     file_changed,
                 } = parse_diagnostics(&stderr);
                 let reported = reported_warnings.len();
+                let gone = source_gone_warnings(&reported_warnings);
                 let mut warnings =
                     filter_file_change_warnings(reported_warnings, &target.file_change_patterns)?;
                 // An `ignore` pattern matches message text alone, so a broad one
@@ -272,6 +288,7 @@ impl BackupEngine {
                 if error_level.iter().any(|m| !warnings.contains(m)) {
                     warnings.push(suppressed_error_exit(exit_code));
                 }
+                restore_missing(&mut warnings, &gone);
                 // rc 1 is borg's "finished, with warnings". Every warning it
                 // reported may have matched an `ignore` pattern, which the user
                 // asked to be silent about; when it reported none at all the run
@@ -286,7 +303,7 @@ impl BackupEngine {
                         vec![unexplained_exit(exit_code, &context)],
                     )
                 };
-                let warning_kind = warning_kind(&warnings, &file_changed);
+                let warning_kind = run_warning_kind(&warnings, &file_changed, &gone);
                 let error_message = summarize_warnings(&warnings, reported);
                 let stats = parse_json_stats(&output.stdout)?;
                 Ok(CreateResult {

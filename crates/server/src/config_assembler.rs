@@ -270,6 +270,7 @@ async fn build_repo_config(
     };
 
     let append_only = db::append_only::is_repo_append_only(pool, repo.id).await?;
+    let incomplete_archives = crate::incomplete::archives_of(pool, repo.id).await?;
 
     Ok(RepoConfig {
         repo_id: RepoId(repo.id),
@@ -286,6 +287,7 @@ async fn build_repo_config(
         append_only,
         remote_borg: repo.provider.defaults().remote_borg,
         borg_stall_timeout_secs: Some(stall_timeout_secs),
+        incomplete_archives,
         schedules,
     })
 }

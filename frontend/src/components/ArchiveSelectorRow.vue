@@ -87,6 +87,12 @@ const time = computed(() =>
       >
       <span>+{{ formatBytes(archive.deduplicated_size) }} new</span>
       <span
+        v-if="archive.incomplete"
+        class="archive-row-incomplete"
+        title="A backup source went away during this backup, so files are missing from it"
+        >Incomplete</span
+      >
+      <span
         v-if="deleting"
         class="archive-row-deleting"
         >Deleting</span
@@ -101,8 +107,9 @@ const time = computed(() =>
 </template>
 
 <style scoped>
-/* borg recorded a hostname no agent claims. */
-.archive-row-unmatched {
+/* borg recorded a hostname no agent claims, or a source went away mid-backup. */
+.archive-row-unmatched,
+.archive-row-incomplete {
   color: var(--warning);
 }
 

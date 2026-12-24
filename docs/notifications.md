@@ -22,6 +22,7 @@ Assimilate can notify you when backups succeed, fail, or produce warnings. Three
 | Backup Success                      | A backup completes without errors or warnings                                                                                                                                    |
 | Backup Warning                      | A backup completes but borg reported warnings — other than, or in addition to, files changing while they were read                                                               |
 | Backup File Changed                 | A backup completes and every warning borg reported was a file changing while it was being read (see [File Change Patterns](file-change-patterns.md))                             |
+| Backup Incomplete                   | A backup source [went away during the backup](scheduling.md#when-a-source-goes-away-during-a-backup), so the archive lacks files — sent instead of Backup Warning, whatever else borg warned about |
 | Backup Failed                       | A backup fails — including an unreachable agent or repository host [expected to always be online](scheduling.md#hosts-that-are-not-always-online)                                |
 | Check Success                       | A repository consistency check passes                                                                                                                                            |
 | Check Failed                        | A repository consistency check fails                                                                                                                                             |
@@ -37,6 +38,8 @@ Assimilate can notify you when backups succeed, fail, or produce warnings. Three
 **Backup Skipped (Dependency Offline)** and **Backup Waiting for Host** are off by default on every existing channel: switch them on where you want to hear about them. **Backup Waiting for Host** is kept apart from the two *Skipped* events, which mean the machine itself is marked as not always online, so a wait a schedule chose can be routed — or left quiet — on its own.
 
 **Backup File Changed** and **Backup Catch Up Abandoned** used to go out as **Backup Warning** and **Backup Failed** respectively. They now have toggles of their own so a channel can, say, alert on real warnings without hearing about every log file that was written to mid-backup. When you upgrade, every channel that had a **Backup Warning** rule gets a matching **Backup File Changed** rule, and every channel with a **Backup Failed** rule gets a matching **Backup Catch Up Abandoned** rule, so nothing goes quiet until you switch it off.
+
+**Backup Incomplete** used to go out as **Backup Warning** too. When you upgrade, every channel that had a **Backup Warning** rule is given a matching **Backup Incomplete** rule.
 
 ## Channels
 

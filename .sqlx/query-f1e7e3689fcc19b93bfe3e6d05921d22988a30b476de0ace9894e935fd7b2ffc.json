@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE backup_reports SET incomplete = true WHERE repo_id = $1 AND NOT incomplete AND starts_with(archive_name, $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f1e7e3689fcc19b93bfe3e6d05921d22988a30b476de0ace9894e935fd7b2ffc"
+}

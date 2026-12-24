@@ -7,7 +7,7 @@ use shared::{
     archive_names::ArchiveGlob,
     hooks::HookCommand,
     prune::Retention,
-    types::{Compression, FileChangePattern},
+    types::{Compression, FileChangePattern, IncompleteArchives},
 };
 
 /// Who prunes and compacts a repository after a backup.
@@ -48,6 +48,8 @@ pub struct BackupTarget {
     pub legacy_retention: Retention,
     /// Who prunes and compacts the repository after a backup.
     pub pruning: Pruning,
+    /// Which incomplete archives the repository held when the run was sent.
+    pub incomplete_archives: IncompleteArchives,
     /// How to stage this host's virtual machines before the backup, when the
     /// schedule opts in and the host has staging enabled.
     pub vm_snapshot: Option<shared::vm::VmSnapshotConfig>,
@@ -111,6 +113,7 @@ impl Default for BackupTarget {
             keep_yearly: 0,
             legacy_retention: Retention::default(),
             pruning: Pruning::Agent { compact: false },
+            incomplete_archives: IncompleteArchives::None,
             vm_snapshot: None,
             database_backup: None,
             fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
@@ -163,6 +166,27 @@ impl BackupTarget {
     /// Spelling out the date keeps it from matching the newer names.
     pub fn legacy_archive_glob(&self) -> ArchiveGlob {
         shared::archive_names::legacy_glob(&self.hostname)
+    }
+
+    /// The patterns a prune after this target's backup covers, each with what
+    /// it keeps. A schedule only prunes its own archives, so another
+    /// schedule's retention in the same repo cannot delete them. Archives set
+    /// aside as incomplete are pruned apart from the others, so one is never
+    /// kept in place of a complete archive.
+    pub fn prunes(&self) -> Vec<(ArchiveGlob, Retention)> {
+        let legacy = self.legacy_archive_glob();
+        let prunes = match self.schedule_archive_glob() {
+            Some(own) => vec![(own, self.retention()), (legacy, self.legacy_retention)],
+            None => vec![(legacy, self.retention())],
+        };
+        let set_aside: Vec<_> = match self.incomplete_archives {
+            IncompleteArchives::SetAside => prunes
+                .iter()
+                .map(|(glob, retention)| (glob.set_aside(), *retention))
+                .collect(),
+            IncompleteArchives::None | IncompleteArchives::Unmarked => Vec::new(),
+        };
+        prunes.into_iter().chain(set_aside).collect()
     }
 
     /// Construct a maintenance target (check/verify) from an existing backup target,

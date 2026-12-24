@@ -181,6 +181,7 @@ pub fn backup_target_from_repo(
                 compact: schedule.is_none_or(|s| s.compact_enabled),
             }
         },
+        incomplete_archives: repo.incomplete_archives,
         vm_snapshot: stages_vms.then(|| vm_snapshot.clone()),
         database_backup: dumps_databases.then(|| database_backup.clone()),
         fs_snapshot: schedule.map_or(FsSnapshotMode::Off, |s| s.fs_snapshot),

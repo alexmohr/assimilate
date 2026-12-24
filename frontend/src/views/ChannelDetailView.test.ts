@@ -4,7 +4,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { fieldByLabel, openModals, dismissModal, renderWithPlugins } from '../test-utils'
-import { dialogButton } from '../test-utils/dom'
+import { buttonLabelled as button, clickButton as click, dialogButton } from '../test-utils/dom'
 import { menuLabels, openMenu } from '../test-utils/overflowMenu'
 import { pushWs, resetWsMock } from '../test-utils/wsMock'
 import {
@@ -100,17 +100,6 @@ async function mountChannel(id: number, section?: string): Promise<ViewWrapper> 
   return wrapper
 }
 
-function button(wrapper: ViewWrapper, label: string): ReturnType<ViewWrapper['find']> {
-  const match = wrapper.findAll('button').find((b) => b.text().trim() === label)
-  if (!match) throw new Error(`no button labelled "${label}"`)
-  return match
-}
-
-async function click(wrapper: ViewWrapper, label: string): Promise<void> {
-  await button(wrapper, label).trigger('click')
-  await flushPromises()
-}
-
 /** Opens or closes a section of the settings rail, as a click on its head does. */
 async function toggleSection(wrapper: ViewWrapper, id: string): Promise<void> {
   await wrapper.find(`#acc-head-${id}`).trigger('click')
@@ -184,7 +173,7 @@ describe('ChannelDetailView', () => {
 
       expect(wrapper.find('.detail-subtitle').text()).toBe('Webhook · hooks.example.com')
       expect(wrapper.find('.detail-header').text()).not.toContain('hunter2')
-      expect(wrapper.find('.detail-meta').text()).toContain('1 of 14 events')
+      expect(wrapper.find('.detail-meta').text()).toContain('1 of 15 events')
     })
 
     it('says so when the channel does not exist', async () => {
@@ -663,7 +652,7 @@ describe('ChannelDetailView', () => {
 
     it('lists every event type as a switch, on for the channel’s rules only', async () => {
       const wrapper = await mountChannel(1, 'events')
-      expect(wrapper.findAll('#acc-body-events .event-item')).toHaveLength(14)
+      expect(wrapper.findAll('#acc-body-events .event-item')).toHaveLength(15)
       expect(isOn(wrapper, 'Backup failed')).toBe(true)
       expect(isOn(wrapper, 'Backup success')).toBe(false)
     })
@@ -702,7 +691,7 @@ describe('ChannelDetailView', () => {
         enabled: true,
       })
       expect(isOn(wrapper, 'Backup success')).toBe(true)
-      expect(wrapper.find('.detail-meta').text()).toContain('2 of 14 events')
+      expect(wrapper.find('.detail-meta').text()).toContain('2 of 15 events')
     })
 
     it('deletes the rule when its event is switched off', async () => {

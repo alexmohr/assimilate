@@ -1712,6 +1712,10 @@ async fn without_a_schedule_only_legacy_archives_are_pruned() {
 
 // The mock borg these drive is a shell script, which only Unix runs.
 #[cfg(unix)]
+mod incomplete;
+
+// So does this one.
+#[cfg(unix)]
 mod maintenance;
 
 // The mock borg logs in through a Unix socket.

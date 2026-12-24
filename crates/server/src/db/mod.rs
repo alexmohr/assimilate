@@ -22,6 +22,8 @@ pub mod dependency_hosts;
 pub mod dispatch;
 /// Enrollment tokens: single-use tokens a new host trades for an agent token.
 pub mod enrollment_tokens;
+/// Archives of runs that lost a backup source, and their one catch-up.
+pub mod incomplete_archives;
 /// Machines: the wake, shutdown and availability settings agents,
 /// repository hosts and dependency hosts share.
 pub mod machines;

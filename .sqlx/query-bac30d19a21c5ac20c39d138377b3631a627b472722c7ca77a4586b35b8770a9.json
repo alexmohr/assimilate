@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE backup_reports SET archive_name = CASE WHEN status = 'failed' THEN NULL ELSE $3 END WHERE repo_id = $1 AND archive_name = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bac30d19a21c5ac20c39d138377b3631a627b472722c7ca77a4586b35b8770a9"
+}

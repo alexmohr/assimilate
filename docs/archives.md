@@ -31,6 +31,8 @@ In **By host** mode each group header carries the hostname, the number of archiv
 
 Each row shows the archive name over a line of facts — the host, the repository when the list spans several, and how much new data it added (*+1.2 GB new*) — with its original size and start time on the right. A list of one machine's archives leaves the host out. A host that borg recorded but no agent claims is shown in amber — see [Re-scanning Unmatched Archives](repositories.md#re-scanning-unmatched-archives).
 
+An archive marked **Incomplete** lacks files, because a backup source [went away while it was written](scheduling.md#when-a-source-goes-away-during-a-backup).
+
 Click a row to open the archive in the card on the right. Nothing on a row acts on the archive itself: downloading, comparing and deleting are in the open archive's menu, so a stray click on a long list can only open an archive. On a phone the two take turns: the open archive replaces the list, and **All archives** at the top goes back to it.
 
 ![Archives](assets/screenshots/archives.png)
@@ -247,7 +249,9 @@ The agent names each archive it creates after its own hostname, the schedule tha
 
 For example: `webserver-s7-2024-03-15T02:00:01`
 
-The schedule id keeps schedules apart when they back up the same host into the same repository: each schedule's [retention](scheduling.md#retention-policy) prunes only archives carrying its own id. Archives created before this naming are `{hostname}-{YYYY-MM-DDTHH:MM:SS}` and do not say which schedule created them; the server records that separately, from the run's backup report. You cannot rename archives after they are created — borg does not support in-place rename.
+The schedule id keeps schedules apart when they back up the same host into the same repository: each schedule's [retention](scheduling.md#retention-policy) prunes only archives carrying its own id. Archives created before this naming are `{hostname}-{YYYY-MM-DDTHH:MM:SS}` and do not say which schedule created them; the server records that separately, from the run's backup report. You cannot rename archives after they are created.
+
+An archive whose run lost a backup source is the one exception: Assimilate puts `incomplete:` in front of its name, which keeps it [out of the way of pruning](scheduling.md#when-a-source-goes-away-during-a-backup).
 
 ## File Search
 

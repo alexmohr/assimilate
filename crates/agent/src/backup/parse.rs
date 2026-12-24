@@ -116,6 +116,72 @@ pub(super) fn warning_kind(warnings: &[String], file_changed: &[String]) -> Back
     }
 }
 
+/// What a finished run's warnings are about. `gone`, the warnings that say a
+/// source went away, outranks the rest: the archive is incomplete.
+pub(super) fn run_warning_kind(
+    warnings: &[String],
+    file_changed: &[String],
+    gone: &[String],
+) -> BackupWarningKind {
+    if gone.is_empty() {
+        warning_kind(warnings, file_changed)
+    } else {
+        BackupWarningKind::SourceUnreadable
+    }
+}
+
+/// The error numbers that say a backup source went away: its host is down or
+/// cannot be reached, its mount is dead, or its disk stopped answering. Not
+/// `EACCES`, `ENOENT` and the like, which say something about one file only
+/// and turn up in healthy runs.
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+const SOURCE_GONE_ERRNOS: [i32; 6] = [
+    5,  // EIO
+    57, // ENOTCONN
+    60, // ETIMEDOUT
+    64, // EHOSTDOWN
+    65, // EHOSTUNREACH
+    70, // ESTALE
+];
+#[cfg(not(any(target_os = "macos", target_os = "freebsd")))]
+const SOURCE_GONE_ERRNOS: [i32; 6] = [
+    5,   // EIO
+    107, // ENOTCONN
+    110, // ETIMEDOUT
+    112, // EHOSTDOWN
+    113, // EHOSTUNREACH
+    116, // ESTALE
+];
+
+/// Whether borg's `message` says it could not read something because its
+/// source went away: `<path>: <operation>: [Errno 112] Host is down`.
+///
+/// A path that itself looks like such an error can only make this answer yes,
+/// which leaves archives unpruned, never the other way round.
+fn says_source_is_gone(message: &str) -> bool {
+    // borg 1.4 reads a file again before it gives up on it, and warns about
+    // each of these tries. Only its last word on the file counts.
+    let will_retry = message
+        .rsplit_once(']')
+        .is_some_and(|(_, tail)| tail.contains(", next: retry: ") && tail.ends_with("..."));
+    !will_retry
+        && message.split("[Errno ").skip(1).any(|rest| {
+            rest.split_once(']')
+                .and_then(|(errno, _)| errno.parse::<i32>().ok())
+                .is_some_and(|errno| SOURCE_GONE_ERRNOS.contains(&errno))
+        })
+}
+
+/// The messages among `warnings` that say a backup source went away while
+/// borg was reading it, so the archive lacks files the source holds.
+pub(super) fn source_gone_warnings(warnings: &[String]) -> Vec<String> {
+    warnings
+        .iter()
+        .filter(|message| says_source_is_gone(message))
+        .cloned()
+        .collect()
+}
+
 /// What to log when `borg <subcommand>` ends with borg's warning status. These
 /// runs report no status of their own, so the log line is the only trace they
 /// leave - and since the `--show-rc` footer is stripped from the diagnostics,

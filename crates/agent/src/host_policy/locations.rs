@@ -163,6 +163,7 @@ mod tests {
             append_only: false,
             remote_borg: None,
             borg_stall_timeout_secs: None,
+            incomplete_archives: shared::types::IncompleteArchives::None,
             schedules,
         }
     }

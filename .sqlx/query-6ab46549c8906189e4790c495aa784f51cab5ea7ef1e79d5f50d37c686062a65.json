@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO incomplete_catch_ups (schedule_id, agent_id, repo_id, run_started_at, not_before, expires_at) SELECT id, $2, $3, $4, $5, COALESCE(next_run_at, $5::timestamptz + INTERVAL '1 day') FROM schedules WHERE id = $1 ON CONFLICT (schedule_id, agent_id, repo_id) DO UPDATE SET run_started_at = EXCLUDED.run_started_at, not_before = EXCLUDED.not_before, expires_at = EXCLUDED.expires_at, dispatched_at = NULL WHERE incomplete_catch_ups.expires_at <= NOW()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6ab46549c8906189e4790c495aa784f51cab5ea7ef1e79d5f50d37c686062a65"
+}

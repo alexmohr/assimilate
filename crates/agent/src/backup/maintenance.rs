@@ -5,27 +5,79 @@ use shared::{archive_names, borg::item_metadata, prune::keep_args};
 use tracing::{error, info, warn};
 
 use super::{
-    BackupEngine, BackupError, BackupTarget, CanaryResult, CanaryToken, Retention, borg_env,
-    warning_status_log,
+    BackupEngine, BackupError, BackupTarget, CanaryResult, CanaryToken, CreateResult, Retention,
+    borg_env, parse::describe_borg_failure, relay_retry::BorgStep, warning_status_log,
 };
 
 impl BackupEngine {
     pub(super) async fn run_borg_prune(&self, target: &BackupTarget) -> Result<(), BackupError> {
-        // A schedule only ever prunes its own archives, so another schedule's
-        // retention in the same repo cannot delete them.
-        if let Some(glob) = target.schedule_archive_glob() {
-            self.prune_matching(target, &glob, target.retention())
-                .await?;
-            return self
-                .prune_matching(
-                    target,
-                    &target.legacy_archive_glob(),
-                    target.legacy_retention,
-                )
-                .await;
+        for (glob, retention) in target.prunes() {
+            self.prune_matching(target, &glob, retention).await?;
         }
-        self.prune_matching(target, &target.legacy_archive_glob(), target.retention())
-            .await
+        Ok(())
+    }
+
+    /// Renames the incomplete archive `name` to `set_aside`, a name no prune
+    /// counts among the complete archives.
+    async fn run_borg_set_aside(
+        &self,
+        target: &BackupTarget,
+        name: &str,
+        set_aside: &str,
+    ) -> Result<(), BackupError> {
+        let archive = format!("::{name}");
+        let args = [
+            "rename",
+            "--lock-wait",
+            "600",
+            "--log-json",
+            &archive,
+            set_aside,
+        ];
+        let output = self
+            .run_borg_command(target, &args, &borg_env(target))
+            .await?;
+        let exit_code = output.status.code().unwrap_or(-1);
+        if matches!(exit_code, 0 | 1) {
+            return Ok(());
+        }
+        Err(BackupError::BorgFailed(format!(
+            "borg rename exited with code {exit_code}: {}",
+            describe_borg_failure(&String::from_utf8_lossy(&output.stderr))
+        )))
+    }
+
+    /// Sets the archive of `created` aside if its run lost a backup source.
+    /// Done before anything else touches the repository: until then only the
+    /// run's report could tell a later prune that the archive is incomplete.
+    /// One that cannot be renamed keeps its name, with a warning; the server
+    /// lets nothing be pruned until it has renamed it.
+    pub(super) async fn set_aside_if_incomplete(
+        &self,
+        target: &BackupTarget,
+        created: &mut CreateResult,
+    ) {
+        if !created.is_incomplete() || archive_names::is_set_aside(&created.archive_name) {
+            return;
+        }
+        let set_aside = archive_names::set_aside_name(&created.archive_name);
+        let renamed = self
+            .retrying_relay_losses(target, BorgStep::SetAside, || {
+                self.run_borg_set_aside(target, &created.archive_name, &set_aside)
+            })
+            .await;
+        match renamed {
+            Ok(()) => {
+                warn!(archive = %set_aside, "a backup source went away; set the archive aside");
+                created.archive_name = set_aside;
+            }
+            Err(e) => {
+                error!(archive = %created.archive_name, error = %e, "could not set aside");
+                created.note_warnings(vec![format!(
+                    "the incomplete archive could not be renamed to '{set_aside}': {e}"
+                )]);
+            }
+        }
     }
 
     async fn prune_matching(

@@ -6,13 +6,14 @@
 //! (in prune, compact, or a post-backup hook) has still changed the
 //! repository, and its own `borg prune` removes archives on every run.
 
-use shared::{protocol::ServerToUi, types::BackupReport};
+use shared::{archive_names, protocol::ServerToUi, types::BackupReport};
 
 use crate::{
     AppState,
     api::repos::{clear_import_progress_state, sync_new_archives},
     db,
     power::{self, PowerHostKey},
+    ws::handler::spawn_post_backup_indexing,
 };
 
 /// The finished run a post-backup sync follows.
@@ -248,6 +249,17 @@ async fn sync(state: &AppState, repo_id: i64, just_written: Option<&str>) {
                 return;
             }
         };
+    let set_aside = crate::incomplete::set_aside_unmarked(state, repo_id).await;
+    for name in &set_aside {
+        spawn_post_backup_indexing(state, repo_id, name.clone());
+    }
+    // The run knows its archive under the name it had before it was set aside.
+    let just_written = just_written.map(|name| {
+        set_aside
+            .iter()
+            .find(|renamed| **renamed == archive_names::set_aside_name(name))
+            .map_or(name, String::as_str)
+    });
     let import_error = match sync_new_archives(state, repo_id, just_written).await {
         Ok((added, removed)) => {
             if let Err(e) = db::update_repo_last_synced(pool, repo_id).await {

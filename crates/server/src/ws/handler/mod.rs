@@ -54,6 +54,8 @@ mod enroll;
 mod failure;
 mod first_message;
 mod host_policy;
+#[cfg(test)]
+mod incomplete_tests;
 mod maintenance;
 mod notify;
 mod quota;
@@ -61,6 +63,7 @@ mod replies;
 mod run_event;
 mod session;
 
+pub(in crate::ws) use backup::spawn_post_backup_indexing;
 pub(crate) use connection::{AuthenticatedAgent, verify_agent_token};
 
 /// WebSocket upgrade handler for agent connections.
@@ -210,6 +213,7 @@ async fn handle_agent_message_impl(
         AgentToServer::BackupCompleted {
             report,
             warning_kind,
+            incomplete,
         } => {
             if completions.admit(CompletionKind::Backup, agent_id, hostname) == Admission::Admitted
             {
@@ -218,7 +222,7 @@ async fn handle_agent_message_impl(
                     agent_id,
                     state,
                     report,
-                    warning_kind,
+                    shared::types::BackupWarningKind::from_wire(warning_kind, incomplete),
                 ))
                 .await;
             }
@@ -648,6 +652,10 @@ mod tests {
             warning_event_type(shared::types::BackupWarningKind::FileChanged),
             EventType::BackupFileChanged
         ));
+        assert!(matches!(
+            warning_event_type(shared::types::BackupWarningKind::SourceUnreadable),
+            EventType::BackupIncomplete
+        ));
     }
 
     #[test]
@@ -834,6 +842,7 @@ exit 0
         let msg = serde_json::to_string(&AgentToServer::BackupCompleted {
             report,
             warning_kind: shared::types::BackupWarningKind::General,
+            incomplete: false,
         })
         .expect("serialize message");
 
@@ -2576,6 +2585,7 @@ exit 0
         serde_json::to_string(&AgentToServer::BackupCompleted {
             report,
             warning_kind: shared::types::BackupWarningKind::General,
+            incomplete: false,
         })
         .expect("serialize message")
     }
@@ -2627,6 +2637,7 @@ exit 0
         serde_json::to_string(&AgentToServer::BackupCompleted {
             report,
             warning_kind: shared::types::BackupWarningKind::General,
+            incomplete: false,
         })
         .expect("serialize message")
     }
@@ -3954,6 +3965,7 @@ exit 0
                 ..report
             },
             warning_kind: shared::types::BackupWarningKind::General,
+            incomplete: false,
         });
         handle_agent_message(&completed, &agent.hostname, agent.id, &state).await;
         state
@@ -4325,6 +4337,7 @@ exit 0
         let completed = wire(&AgentToServer::BackupCompleted {
             report,
             warning_kind: shared::types::BackupWarningKind::General,
+            incomplete: false,
         });
         handle_agent_message(&completed, &agent.hostname, agent.id, &state).await;
 

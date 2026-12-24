@@ -28,6 +28,7 @@ export const EVENT_TYPES: readonly EventType[] = [
   'backup_waiting_for_host',
   'backup_file_changed',
   'backup_catch_up_abandoned',
+  'backup_incomplete',
 ]
 
 export const CHANNEL_TYPES: readonly ChannelType[] = ['email', 'webhook', 'web_push']

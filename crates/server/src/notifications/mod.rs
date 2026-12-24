@@ -689,6 +689,7 @@ pub(crate) fn event_label(event_type_str: &str) -> &'static str {
         EventType::BackupWaitingForHost => "Backup waiting for host",
         EventType::BackupFileChanged => "Files changed during backup",
         EventType::BackupCatchUpAbandoned => "Catch-up abandoned",
+        EventType::BackupIncomplete => "Backup incomplete",
     }
 }
 
@@ -736,7 +737,10 @@ pub(crate) fn build_activity_path(payload: &serde_json::Value) -> Option<String>
     };
     if !matches!(
         event_type,
-        EventType::BackupWarning | EventType::BackupFileChanged | EventType::BackupFailed
+        EventType::BackupWarning
+            | EventType::BackupFileChanged
+            | EventType::BackupIncomplete
+            | EventType::BackupFailed
     ) {
         return None;
     }
@@ -810,6 +814,7 @@ pub(crate) fn build_push_body(payload: &serde_json::Value) -> String {
                 | EventType::BackupSkippedDependencyOffline
                 | EventType::BackupWaitingForHost
                 | EventType::BackupFileChanged
+                | EventType::BackupIncomplete
                 | EventType::BackupCatchUpAbandoned
         )
     });
@@ -2073,6 +2078,7 @@ mod tests {
                 EventType::BackupCatchUpAbandoned,
                 "backup_catch_up_abandoned",
             ),
+            (EventType::BackupIncomplete, "backup_incomplete"),
         ] {
             assert_eq!(event_type.to_string(), name);
             assert_eq!(EventType::from_str(name), Ok(event_type));
@@ -2101,6 +2107,11 @@ mod tests {
             build_push_body(&p),
             "/var/log/app.log: file changed while we backed it up"
         );
+    }
+
+    #[test]
+    fn an_incomplete_backup_has_its_own_label() {
+        assert_eq!(event_label("backup_incomplete"), "Backup incomplete");
     }
 
     /// An abandoned catch-up never produced a backup report, so there is no

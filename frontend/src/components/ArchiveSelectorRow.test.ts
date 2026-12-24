@@ -115,6 +115,11 @@ describe('ArchiveSelectorRow', () => {
     expect(wrapper.find('time').attributes('title')).toBe(formatDate('2026-03-01T02:00:00Z'))
   })
 
+  it('marks an archive whose run lost a source, and no other', () => {
+    expect(facts(row({ archive: archive({ incomplete: true }) }))).toContain('Incomplete')
+    expect(facts(row())).not.toContain('Incomplete')
+  })
+
   it('marks the selected row', () => {
     const selected = row({ selected: true })
     expect(selected.classes()).toContain('browser-row--selected')

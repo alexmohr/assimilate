@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT status, abandoned, incomplete FROM backup_reports",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "backup_reports",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "abandoned",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "backup_reports",
+            "name": "abandoned"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "incomplete",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "backup_reports",
+            "name": "incomplete"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "272d77a2cf7ca2acba3e158bbac193a0d5ab01835e2b3dfb9534fd39189e3f67"
+}

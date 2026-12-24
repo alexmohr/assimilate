@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "WITH latest_archives AS (SELECT DISTINCT ON (br.archive_name) br.archive_name, br.started_at, br.original_size, br.deduplicated_size, br.matched, c.hostname AS agent_hostname, c.domain AS agent_domain, br.schedule_id FROM backup_reports br JOIN agents c ON c.id = br.agent_id WHERE br.repo_id = $1 AND br.archive_name IS NOT NULL AND br.status IN ('success', 'warning') ORDER BY br.archive_name, br.started_at DESC, br.id DESC) SELECT archive_name, started_at, original_size, deduplicated_size, matched, agent_hostname, agent_domain, schedule_id FROM latest_archives ORDER BY started_at DESC",
+  "query": "WITH latest_archives AS (SELECT DISTINCT ON (br.archive_name) br.archive_name, br.started_at, br.original_size, br.deduplicated_size, br.matched, c.hostname AS agent_hostname, c.domain AS agent_domain, br.schedule_id, br.incomplete FROM backup_reports br JOIN agents c ON c.id = br.agent_id WHERE br.repo_id = $1 AND br.archive_name IS NOT NULL AND br.status IN ('success', 'warning') ORDER BY br.archive_name, br.started_at DESC, br.id DESC) SELECT archive_name, started_at, original_size, deduplicated_size, matched, agent_hostname, agent_domain, schedule_id, incomplete FROM latest_archives ORDER BY started_at DESC",
   "describe": {
     "columns": [
       {
@@ -90,6 +90,17 @@
             "name": "schedule_id"
           }
         }
+      },
+      {
+        "ordinal": 8,
+        "name": "incomplete",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "backup_reports",
+            "name": "incomplete"
+          }
+        }
       }
     ],
     "parameters": {
@@ -105,8 +116,9 @@
       false,
       false,
       true,
-      true
+      true,
+      false
     ]
   },
-  "hash": "22e2c01e232feaf9e58fefa9aad81b496d179878f05c75cf47640cf34deab372"
+  "hash": "99ca93a054ed7fce7b2f6d8fa1c10ccaee1d63d688700a54db107082b3b3d755"
 }

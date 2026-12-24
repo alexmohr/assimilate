@@ -1,21 +1,39 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 Alexander Mohr
 name: Release
+# Publishes a version release. How to prepare one, and undo a bad one:
+# docs/contributing/releasing.md.
 on:
   push:
     tags: ["v*"]
+# Two releases at once would race for the `latest` image tag.
+concurrency:
+  group: release
+  cancel-in-progress: false
+permissions:
+  contents: read
 jobs:
+  # Everything below uses the version this job hands out, never the tag's name:
+  # only a tag that passes the check becomes a version.
   version:
-    name: Resolve release version
+    name: Check the tag
     runs-on: ubuntu-26.04
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      version: ${{ steps.check.outputs.version }}
+      latest: ${{ steps.check.outputs.latest }}
+      image-tags: ${{ steps.check.outputs.image-tags }}
     steps:
-      - name: Strip leading "v" from tag
-        id: version
+      # The full history: the commit has to be on main, and other release tags
+      # decide whether this is the latest version.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check that this commit may be released as this tag
+        id: check
         env:
           TAG: ${{ github.ref_name }}
-        run: echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+        run: node .github/scripts/release.js check "$TAG"
 
   # Dockerfile.server bundles prebuilt agent binaries from agents/, so they must
   # be built for every architecture before the server image.
@@ -29,9 +47,19 @@ jobs:
     secrets:
       AGENT_SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY }}
 
+  desktop:
+    name: Build Desktop
+    needs: [version]
+    uses: ./.github/workflows/build-desktop.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
+  # Waits for the installers too, so that no image, and no `latest`, is out
+  # when one of the builds fails. The image tags leave out sha-<commit>: that
+  # is the nightly build of the same commit, which `nightly` may point to.
   publish:
     name: Release Docker Publish
-    needs: [version, build-agent]
+    needs: [version, build-agent, desktop]
     permissions:
       actions: read
       contents: read
@@ -40,33 +68,18 @@ jobs:
     with:
       server-version: ${{ needs.version.outputs.version }}
       agent-version: ${{ needs.version.outputs.version }}
-      tags: |
-        type=semver,pattern={{version}}
-        type=semver,pattern={{major}}.{{minor}}
-        type=semver,pattern={{major}}
-        type=raw,value=latest
-        type=sha
+      tags: ${{ needs.version.outputs.image-tags }}
 
   publish-demo:
     name: Release Demo Image Publish
-    needs: [version]
+    needs: [version, build-agent, desktop]
     permissions:
       actions: read
       contents: read
       packages: write
     uses: ./.github/workflows/publish-demo-image.yml
     with:
-      tags: |
-        type=semver,pattern={{version}}
-        type=raw,value=latest
-        type=sha
-
-  desktop:
-    name: Build Desktop
-    needs: [version]
-    uses: ./.github/workflows/build-desktop.yml
-    with:
-      version: ${{ needs.version.outputs.version }}
+      tags: ${{ needs.version.outputs.image-tags }}
 
   # The GitHub release appears only once every part of it is built and
   # published: the container images, the agent binaries and the desktop
@@ -81,6 +94,7 @@ jobs:
       attestations: write
     uses: ./.github/workflows/publish-release.yml
     with:
-      tag: ${{ github.ref_name }}
+      tag: v${{ needs.version.outputs.version }}
+      latest: ${{ needs.version.outputs.latest == 'true' }}
       agent-version: ${{ needs.version.outputs.version }}
       image-tag: ${{ needs.version.outputs.version }}

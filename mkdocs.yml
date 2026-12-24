@@ -100,4 +100,5 @@ nav:
       - Website: https://alexmohr.github.io/assimilate/
       - How It's Built: how-its-built.md
       - Development: contributing/development.md
+      - Releasing: contributing/releasing.md
       - Style Guide: contributing/style-guide.md

@@ -257,7 +257,7 @@ docker run -d \
   -e BORG_SERVER_URL=https://your-server \
   -e BORG_AGENT_TOKEN=<token> \
   -e BORG_SERVER_KEY=<server key> \
-  ghcr.io/your-org/assimilate-agent:latest
+  ghcr.io/alexmohr/assimilate-agent:latest
 ```
 
 The agent sees only what is mounted into the container. Mount each directory to back up, for example `-v /srv:/srv`, and use the path inside the container as the schedule's source.
@@ -282,7 +282,7 @@ docker run -d \
   -e BORG_SERVER_URL=https://your-server \
   -e BORG_AGENT_TOKEN=<token> \
   -e BORG_SERVER_KEY=<server key> \
-  ghcr.io/your-org/assimilate-agent:latest
+  ghcr.io/alexmohr/assimilate-agent:latest
 ```
 
 | Option | Effect |

@@ -235,6 +235,41 @@ test('a run whose prune lost the SSH relay reads as a warning that names the rel
   await expect(page.locator('.error-pre')).toHaveCount(0)
 })
 
+test('a run whose canary check failed reads as a warning that says why', async ({
+  page,
+}: {
+  page: Page
+}) => {
+  const canary =
+    "canary check of archive 'web-server-01-2026-09-17' failed, it may not restore: " +
+    'borg extract canary exited with code 2'
+  await loginAsAdmin(page)
+  await stubActivityLog(page, {
+    activity: () => [makeActivityRow()],
+    reports: () => ({
+      reports: [
+        {
+          ...makeWarningReport(),
+          error_message: canary,
+          warnings: [canary],
+          canary_passed: false,
+        },
+      ],
+      total: 1,
+    }),
+  })
+
+  await page.goto('/activity')
+
+  const warningRow = warningRows(page)
+  await expect(warningRow.first()).toBeVisible({ timeout: 10_000 })
+  await openRow(warningRow.first())
+
+  await expect(page.locator('.warning-pre')).toContainText(canary)
+  const check = page.locator('dt', { hasText: 'Canary check' })
+  await expect(check.locator('xpath=following-sibling::dd[1]')).toHaveText('Failed')
+})
+
 test('expands failed report row and shows the hook command stdout and stderr', async ({
   page,
 }: {

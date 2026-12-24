@@ -343,6 +343,7 @@ pub(super) async fn handle_backup_completed(
     state: &AppState,
     report: shared::types::BackupReport,
     warning_kind: shared::types::BackupWarningKind,
+    only_canary_failed: bool,
 ) {
     tracing::info!(
         hostname = %hostname,
@@ -439,6 +440,7 @@ pub(super) async fn handle_backup_completed(
         BackupCompletionNotificationArgs {
             status: report_status,
             warning_kind,
+            only_canary_failed,
             hostname,
             repo_name: repo_name.clone(),
             status_str: &report_status.to_string(),

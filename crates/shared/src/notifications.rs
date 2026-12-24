@@ -129,6 +129,9 @@ pub enum EventType {
     /// expected to be online; the schedule chose to wait for it. Caught up
     /// once it answers.
     BackupWaitingForHost,
+    /// The canary check of the archive a backup just wrote failed, so the
+    /// archive may not restore. The run itself ends as a warning.
+    CanaryFailed,
     /// A backup source went away while borg was reading it, so the archive
     /// is incomplete. Old archives were not pruned, and the run is tried once
     /// more.

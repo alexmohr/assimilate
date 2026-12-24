@@ -44,6 +44,7 @@ pub(super) fn spawn_notification_dispatch(state: &AppState, event: NotificationE
 pub(super) struct BackupCompletionNotificationArgs<'a> {
     pub(super) status: shared::types::BackupStatus,
     pub(super) warning_kind: shared::types::BackupWarningKind,
+    pub(super) only_canary_failed: bool,
     pub(super) hostname: &'a str,
     pub(super) repo_name: String,
     pub(super) status_str: &'a str,
@@ -69,6 +70,7 @@ pub(super) async fn dispatch_backup_completion_notification(
     let BackupCompletionNotificationArgs {
         status,
         warning_kind,
+        only_canary_failed,
         hostname,
         repo_name,
         status_str,
@@ -127,6 +129,8 @@ pub(super) async fn dispatch_backup_completion_notification(
         }
         let (event_type, error_message) = match status {
             shared::types::BackupStatus::Success => (EventType::BackupSuccess, error_message),
+            // Told as a failed canary, once its result comes in.
+            shared::types::BackupStatus::Warning if only_canary_failed => return,
             shared::types::BackupStatus::Warning => {
                 (warning_event_type(warning_kind), error_message)
             }

@@ -4,7 +4,11 @@
 //! Repository maintenance results: `borg check`, archive verification and
 //! canary restores.
 
-use shared::{protocol::ServerToUi, time::Timestamp, types::ScheduleType};
+use shared::{
+    protocol::ServerToUi,
+    time::Timestamp,
+    types::{ReportStatus, ScheduleType, canary_failure_warning},
+};
 
 use super::{
     agent_text, completion::refuse_unsolicited, notify::spawn_notification_dispatch,
@@ -206,6 +210,7 @@ pub(super) struct CanaryVerifiedArgs<'a> {
     pub(super) nonce: String,
     pub(super) archive_name: String,
     pub(super) error_message: Option<String>,
+    pub(super) run_id: Option<String>,
 }
 
 pub(super) async fn handle_canary_verified(args: CanaryVerifiedArgs<'_>) {
@@ -218,6 +223,7 @@ pub(super) async fn handle_canary_verified(args: CanaryVerifiedArgs<'_>) {
         nonce,
         archive_name,
         error_message,
+        run_id,
     } = args;
 
     tracing::info!(
@@ -232,53 +238,187 @@ pub(super) async fn handle_canary_verified(args: CanaryVerifiedArgs<'_>) {
     if !was_awaited(state, agent_id, hostname, repo_id.0, AwaitedResult::Canary).await {
         return;
     }
+    // Worded and cut exactly as in the report of an agent that put it there
+    // itself, so it is not added a second time.
+    let failure = (!success).then(|| {
+        agent_text::bounded_warning(canary_failure_warning(
+            &archive_name,
+            error_message.as_deref(),
+        ))
+    });
     let nonce = agent_text::bounded_nonce(nonce);
     let archive_name =
         agent_text::bounded_archive_name(archive_name).filter(|name| !name.is_empty());
     let error_message = agent_text::bounded_error(error_message);
-    let schedule_id =
-        db::get_schedule_for_hostname_repo(&state.pool, hostname, repo_id.0, ScheduleType::Backup)
-            .await
-            .map_err(|e| {
-                tracing::warn!(
-                    hostname = %hostname,
-                    repo_id = ?repo_id,
-                    error = %e,
-                    "failed to look up schedule for canary result"
-                );
-            })
-            .ok()
-            .flatten()
-            .map(|s| s.id);
 
-    if let Some(sid) = schedule_id {
-        if let Err(e) = db::insert_canary_result(
-            &state.pool,
-            sid,
-            success,
-            &nonce,
-            error_message.as_deref(),
-            archive_name.as_deref(),
-        )
-        .await
-        {
-            tracing::error!(error = %e, "failed to insert canary result");
-        }
-    } else {
-        tracing::warn!(
+    let recorded = db::record_canary_on_run(
+        &state.pool,
+        &db::CanaryOutcome {
+            agent_id,
+            repo_id: repo_id.0,
+            run_id: run_id.as_deref(),
+            archive_name: archive_name.as_deref(),
+            failure: failure.as_deref(),
+        },
+    )
+    .await
+    .inspect_err(|e| {
+        tracing::error!(
             hostname = %hostname,
             repo_id = ?repo_id,
+            error = %e,
+            "failed to record canary result on its run"
+        );
+    });
+    if run_id.is_some() && matches!(recorded, Ok(None)) {
+        refuse_unsolicited(agent_id, hostname, AwaitedResult::Canary.into());
+        return;
+    }
+    let run = recorded.ok().flatten();
+    let schedule_id = match &run {
+        Some(run) => run.schedule_id,
+        None => guessed_backup_schedule(state, hostname, repo_id.0).await,
+    };
+
+    let check = CanaryCheck {
+        success,
+        nonce,
+        archive_name,
+        error_message,
+    };
+    store_canary_result(state, hostname, repo_id.0, schedule_id, &check).await;
+    let target_name = db::get_repo_name(&state.pool, repo_id.0)
+        .await
+        .unwrap_or_else(|_| repo_id.0.to_string());
+    if !success {
+        notify_canary_failed(
+            state,
+            hostname,
+            CanaryFailure {
+                agent_id,
+                repo_id: repo_id.0,
+                repo_name: target_name.clone(),
+                schedule_id,
+                check: check.clone(),
+                run,
+            },
+        )
+        .await;
+    }
+    state.ui_broadcast.send(ServerToUi::CanaryVerified {
+        hostname: hostname.to_owned(),
+        agent_id,
+        target_name,
+        success,
+        error_message: check.error_message,
+    });
+    state.ui_broadcast.send(ServerToUi::DataChanged);
+}
+
+/// A canary check as the agent reported it, its text cut to the limits.
+#[derive(Clone)]
+struct CanaryCheck {
+    success: bool,
+    nonce: String,
+    archive_name: Option<String>,
+    error_message: Option<String>,
+}
+
+async fn store_canary_result(
+    state: &AppState,
+    hostname: &str,
+    repo_id: i64,
+    schedule_id: Option<i64>,
+    check: &CanaryCheck,
+) {
+    let Some(schedule_id) = schedule_id else {
+        tracing::warn!(
+            hostname = %hostname,
+            repo_id,
             "no backup schedule found for canary result, skipping insert"
         );
+        return;
+    };
+    if let Err(e) = db::insert_canary_result(
+        &state.pool,
+        schedule_id,
+        check.success,
+        &check.nonce,
+        check.error_message.as_deref(),
+        check.archive_name.as_deref(),
+    )
+    .await
+    {
+        tracing::error!(error = %e, "failed to insert canary result");
     }
-    if let Ok(target_name) = db::get_repo_name(&state.pool, repo_id.0).await {
-        state.ui_broadcast.send(ServerToUi::CanaryVerified {
-            hostname: hostname.to_owned(),
-            agent_id,
-            target_name,
-            success,
-            error_message,
-        });
-    }
-    state.ui_broadcast.send(ServerToUi::DataChanged);
+}
+
+/// The backup schedule a canary result most likely belongs to, for one whose
+/// run could not be found.
+async fn guessed_backup_schedule(state: &AppState, hostname: &str, repo_id: i64) -> Option<i64> {
+    db::get_schedule_for_hostname_repo(&state.pool, hostname, repo_id, ScheduleType::Backup)
+        .await
+        .map_err(|e| {
+            tracing::warn!(
+                hostname = %hostname,
+                repo_id,
+                error = %e,
+                "failed to look up schedule for canary result"
+            );
+        })
+        .ok()
+        .flatten()
+        .map(|s| s.id)
+}
+
+struct CanaryFailure {
+    agent_id: i64,
+    repo_id: i64,
+    repo_name: String,
+    schedule_id: Option<i64>,
+    check: CanaryCheck,
+    run: Option<db::CanaryRun>,
+}
+
+async fn notify_canary_failed(state: &AppState, hostname: &str, failure: CanaryFailure) {
+    let CanaryFailure {
+        agent_id,
+        repo_id,
+        repo_name,
+        schedule_id,
+        check,
+        run,
+    } = failure;
+    let schedule = match schedule_id {
+        Some(sid) => db::get_schedule_name_and_next_run_at(&state.pool, sid, &repo_name)
+            .await
+            .ok(),
+        None => None,
+    };
+    let (schedule_name, next_run_at) =
+        schedule.map_or((None, None), |(name, next)| (Some(name), next));
+    let status = run.as_ref().map_or(ReportStatus::Warning, |run| run.status);
+    let event = NotificationEvent {
+        event_type: EventType::CanaryFailed,
+        hostname: hostname.to_owned(),
+        repo_name,
+        status: status.to_string(),
+        error_message: check.error_message,
+        timestamp: Timestamp::now(),
+        repo_id: Some(repo_id),
+        agent_id: Some(agent_id),
+        schedule_id,
+        schedule_name,
+        archive_name: check.archive_name,
+        run_id: run.and_then(|run| run.run_id),
+        duration_secs: None,
+        original_size: None,
+        compressed_size: None,
+        deduplicated_size: None,
+        files_processed: None,
+        warnings: Vec::new(),
+        next_run_at,
+        activity_url: None,
+    };
+    spawn_notification_dispatch(state, event);
 }

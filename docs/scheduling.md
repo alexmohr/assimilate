@@ -238,6 +238,12 @@ With **Own files** on a multi-host schedule, turn on **Different paths per host*
 !!! note "Schedules from before files modes"
     A schedule that set any paths, excludes, include patterns, file change patterns or commands of its own became **Own files**, with the host values it used to inherit written into its own set, so it reads exactly what it read before. Where its hosts had different values, they are kept per host and listed under the form; **Use the shared values** drops them. Importing a configuration exported before files modes does the same: each schedule gets the mode and the inherited host values it would have had on an upgrade.
 
+### Canary check
+
+With **Canary verification** on, each run writes a small canary file into the first source directory, and extracts it again from the archive right after `borg create`. The extract reads the archive's whole list of files, so it also catches an archive whose metadata was written corrupt, on the day it is written rather than when a later prune or restore trips over it.
+
+A failed check ends the run as a **Warning**: its report names the archive and borg's error, its entry in the [Activity Log](activity.md) shows **Canary check: Failed**, and a [**Canary Failed**](notifications.md#supported-events) notification goes out. The run is not marked failed, because the archive exists and may hold everything but the damaged part, and a repeat of the backup is not what it needs. Check the repository, and run the backup again once it is sound.
+
 ### Virtual machines and databases
 
 **Virtual machines** and **Databases** each take what every host includes under its own Sources tab — see [VM Snapshots](vm-snapshots.md) and [Database Dumps](database-dumps.md). Turn either off to leave it out of this schedule. A host that includes none shows a warning on the schedule page and in this section, naming the host.

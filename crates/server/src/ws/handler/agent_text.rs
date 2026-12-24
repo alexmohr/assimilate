@@ -68,14 +68,16 @@ pub(super) fn bounded_log_line(line: String) -> String {
     truncate_chars(line, MAX_BACKUP_LOG_LINE_CHARS)
 }
 
+/// `warning` cut to [`MAX_WARNING_CHARS`].
+pub(super) fn bounded_warning(warning: String) -> String {
+    truncate_chars(warning, MAX_WARNING_CHARS)
+}
+
 /// At most [`MAX_WARNINGS`] of `warnings`, each cut to
 /// [`MAX_WARNING_CHARS`], followed by a count of any left out.
 fn bounded_warnings(warnings: Vec<String>) -> Vec<String> {
     let left_out = warnings.len().saturating_sub(MAX_WARNINGS);
-    let kept = warnings
-        .into_iter()
-        .take(MAX_WARNINGS)
-        .map(|warning| truncate_chars(warning, MAX_WARNING_CHARS));
+    let kept = warnings.into_iter().take(MAX_WARNINGS).map(bounded_warning);
     let note = match left_out {
         0 => None,
         1 => Some("1 more warning not shown".to_owned()),

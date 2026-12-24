@@ -16,7 +16,7 @@ use shared::{
     database::EXCLUDED_WHILE_DUMPING,
     hooks::{HookCommand, HookPhase},
     task_registry::TaskRegistry,
-    types::{BackupStatus, BackupWarningKind, IncompleteArchives},
+    types::{BackupStatus, BackupWarningKind, IncompleteArchives, canary_failure_warning},
 };
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
@@ -108,16 +108,16 @@ impl BackupError {
         }
     }
 
-    /// This error with `warnings`, from snapshots that could not be removed
-    /// after borg ran, added to its message, so a leftover snapshot still
-    /// shows in the run's report when borg itself failed. A timeout's
+    /// This error with `warnings` added to its message, so what a run found
+    /// before it failed still shows in its report: a snapshot that could not
+    /// be removed after borg ran, or a failed canary check. A timeout's
     /// message names only the command; its warnings reach the agent's log.
     fn with_snapshot_warnings(self, warnings: &[String]) -> Self {
         if warnings.is_empty() {
             return self;
         }
         for warning in warnings {
-            warn!(warning = %warning, "Snapshot left behind by a failed backup");
+            warn!(warning = %warning, "Warning of a failed backup");
         }
         let noted = |message: String| format!("{message}; {}", warnings.join("; "));
         match self {
@@ -402,12 +402,15 @@ impl BackupEngine {
             }
             None => None,
         };
-
-        self.maintain_after_create(target, &mut create_result)
-            .await?;
-
-        self.run_post_backup_commands(target, &mut create_result, log_tx.as_ref())
-            .await?;
+        // A run that fails from here on reports no canary result of its own.
+        let canary_failure: Vec<String> = canary_result
+            .iter()
+            .filter(|canary| !canary.success)
+            .map(|c| canary_failure_warning(&c.archive_name, c.error_message.as_deref()))
+            .collect();
+        self.finish_run(target, log_tx.as_ref(), &mut create_result)
+            .await
+            .map_err(|e| e.with_snapshot_warnings(&canary_failure))?;
         // An archive a failed run set aside is told by its name. Under its
         // ordinary name, only this report can tell that it is incomplete.
         let archive_name = Some(create_result.archive_name).filter(|name| {
@@ -431,6 +434,19 @@ impl BackupEngine {
             borg_command: Some(create_result.borg_command),
             canary_result,
         })
+    }
+
+    /// What follows a written archive: its maintenance, then the post-backup
+    /// commands.
+    async fn finish_run(
+        &self,
+        target: &BackupTarget,
+        log_tx: Option<&mpsc::Sender<String>>,
+        create_result: &mut CreateResult,
+    ) -> Result<(), BackupError> {
+        self.maintain_after_create(target, create_result).await?;
+        self.run_post_backup_commands(target, create_result, log_tx)
+            .await
     }
 
     /// Runs `borg create`, running it again, under a new archive name, as

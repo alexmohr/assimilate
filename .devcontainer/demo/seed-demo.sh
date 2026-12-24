@@ -1708,7 +1708,7 @@ PGPASSWORD=borg_demo psql -h postgres -U borg -d borg <<SQL
 INSERT INTO notification_rules (channel_id, event_type, enabled)
 SELECT c.id, e.event_type, true
 FROM notification_channels c,
-     (VALUES ('backup_failed'), ('backup_warning'), ('agent_disconnected'), ('schedule_auto_disabled'), ('backup_skipped_agent_offline'), ('backup_skipped_repo_offline'), ('backup_waiting_for_host'), ('backup_file_changed'), ('backup_catch_up_abandoned'), ('backup_incomplete'))
+     (VALUES ('backup_failed'), ('backup_warning'), ('agent_disconnected'), ('schedule_auto_disabled'), ('backup_skipped_agent_offline'), ('backup_skipped_repo_offline'), ('backup_waiting_for_host'), ('backup_file_changed'), ('backup_catch_up_abandoned'), ('canary_failed'), ('backup_incomplete'))
          AS e(event_type)
 WHERE c.name = 'Ops Webhook';
 
@@ -2009,6 +2009,34 @@ if [ -z "$MEDIA_RELAY_REPORT_ID" ]; then
     exit 1
 fi
 api POST "/api/stats/activity/$MEDIA_RELAY_REPORT_ID/acknowledge" > /dev/null
+
+echo "==> Seeding a run whose canary check failed on media-store-01..."
+# The archive was written, but borg could not extract the canary file from it,
+# so the run is a warning whose detail shows "Canary check: Failed" (see
+# docs/scheduling.md#canary-check). Older than the runs above and acknowledged
+# like them; archive_name stays NULL for the same reason.
+MEDIA_CANARY_REPORT_ID=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc "
+WITH inserted AS (
+INSERT INTO backup_reports
+    (agent_id, repo_id, schedule_id, started_at, finished_at, status,
+     original_size, compressed_size, deduplicated_size, files_processed,
+     duration_secs, canary_passed, error_message, warnings)
+SELECT $MEDIA_ID, $REPO_WEEKLY_ID, s.id,
+       NOW() - interval '16 days' - interval '12 minutes',
+       NOW() - interval '16 days',
+       'warning',
+       21474836480, 15032385536, 1181116006, 18377, 720, false,
+       w.message, ARRAY[w.message]
+FROM (SELECT id FROM schedules WHERE repo_id = $REPO_WEEKLY_ID ORDER BY id LIMIT 1) s,
+     (VALUES ('canary check of archive ''media-store-01-weekly'' failed, it may not restore: borg command failed: borg extract canary exited with code 2: UnpackException: invalid item metadata')) AS w(message)
+RETURNING id
+)
+SELECT id FROM inserted")
+if [ -z "$MEDIA_CANARY_REPORT_ID" ]; then
+    echo "expected to seed a media-store-01 canary warning report, inserted none" >&2
+    exit 1
+fi
+api POST "/api/stats/activity/$MEDIA_CANARY_REPORT_ID/acknowledge" > /dev/null
 
 echo "==> Seeding a failed pre-backup hook command on media-store-01..."
 # Demonstrates the failure detail view's command-output block (see

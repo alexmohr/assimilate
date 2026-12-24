@@ -213,6 +213,7 @@ async fn handle_agent_message_impl(
         AgentToServer::BackupCompleted {
             report,
             warning_kind,
+            only_canary_failed,
             incomplete,
         } => {
             if completions.admit(CompletionKind::Backup, agent_id, hostname) == Admission::Admitted
@@ -223,6 +224,7 @@ async fn handle_agent_message_impl(
                     state,
                     report,
                     shared::types::BackupWarningKind::from_wire(warning_kind, incomplete),
+                    only_canary_failed,
                 ))
                 .await;
             }
@@ -289,6 +291,7 @@ async fn handle_agent_message_impl(
             nonce,
             archive_name,
             error_message,
+            run_id,
         } => {
             if completions.admit(CompletionKind::Canary, agent_id, hostname) == Admission::Admitted
             {
@@ -301,6 +304,7 @@ async fn handle_agent_message_impl(
                     nonce,
                     archive_name,
                     error_message,
+                    run_id,
                 })
                 .await;
             }
@@ -842,6 +846,7 @@ exit 0
         let msg = serde_json::to_string(&AgentToServer::BackupCompleted {
             report,
             warning_kind: shared::types::BackupWarningKind::General,
+            only_canary_failed: false,
             incomplete: false,
         })
         .expect("serialize message");
@@ -2585,6 +2590,7 @@ exit 0
         serde_json::to_string(&AgentToServer::BackupCompleted {
             report,
             warning_kind: shared::types::BackupWarningKind::General,
+            only_canary_failed: false,
             incomplete: false,
         })
         .expect("serialize message")
@@ -2637,6 +2643,7 @@ exit 0
         serde_json::to_string(&AgentToServer::BackupCompleted {
             report,
             warning_kind: shared::types::BackupWarningKind::General,
+            only_canary_failed: false,
             incomplete: false,
         })
         .expect("serialize message")
@@ -3965,6 +3972,7 @@ exit 0
                 ..report
             },
             warning_kind: shared::types::BackupWarningKind::General,
+            only_canary_failed: false,
             incomplete: false,
         });
         handle_agent_message(&completed, &agent.hostname, agent.id, &state).await;
@@ -4337,6 +4345,7 @@ exit 0
         let completed = wire(&AgentToServer::BackupCompleted {
             report,
             warning_kind: shared::types::BackupWarningKind::General,
+            only_canary_failed: false,
             incomplete: false,
         });
         handle_agent_message(&completed, &agent.hostname, agent.id, &state).await;
@@ -7419,6 +7428,7 @@ exit 0
             nonce: "nonce-1".into(),
             archive_name: archive_name.into(),
             error_message: None,
+            run_id: None,
         })
     }
 

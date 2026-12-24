@@ -79,7 +79,7 @@ The `seed-demo.sh` script populates every documented scenario:
 * **Repositories**: 3 repos with different compression (lz4, zstd), encryption (repokey-blake2), and quotas configured
 * **Config-imported repository**: `offsite-imported`, created by a config import at the end of the seed, so it has no passphrase and stays importing until one is entered with **Set passphrase** (`demo-passphrase-123`)
 * **Schedules**: Daily, hourly, and weekly with varying retention policies, rate limits, pre-backup commands, and backup sources; `Stale cron demo` holds a cron expression the parser now refuses, for the Invalid cron chip
-* **Backup reports**: 30 days of daily backups (including 1 warning, 1 failure), 72 hours of hourly DB backups (1 failure), 12 weeks of weekly media backups (including 1 unexplained warning and 1 failed pre-backup hook command, with its stdout/stderr in `error_message`) — all with realistic sizes/durations
+* **Backup reports**: 30 days of daily backups (including 1 warning, 1 failure), 72 hours of hourly DB backups (1 failure), 12 weeks of weekly media backups (including 1 unexplained warning, 1 failed canary check and 1 failed pre-backup hook command, with its stdout/stderr in `error_message`) — all with realistic sizes/durations
 * **Hostname aliases**: Glob pattern `web-server-*` on `web-server-01` for the unmatched archive scenario
 * **Tags**: Host tags (production, staging) and repo tags (critical, archival)
 * **Access control**: 3 users (admin, operator1, viewer1), groups (backend-team, data-team), built-in roles

@@ -689,6 +689,7 @@ pub(crate) fn event_label(event_type_str: &str) -> &'static str {
         EventType::BackupWaitingForHost => "Backup waiting for host",
         EventType::BackupFileChanged => "Files changed during backup",
         EventType::BackupCatchUpAbandoned => "Catch-up abandoned",
+        EventType::CanaryFailed => "Canary check failed",
         EventType::BackupIncomplete => "Backup incomplete",
     }
 }
@@ -741,6 +742,7 @@ pub(crate) fn build_activity_path(payload: &serde_json::Value) -> Option<String>
             | EventType::BackupFileChanged
             | EventType::BackupIncomplete
             | EventType::BackupFailed
+            | EventType::CanaryFailed
     ) {
         return None;
     }
@@ -816,6 +818,7 @@ pub(crate) fn build_push_body(payload: &serde_json::Value) -> String {
                 | EventType::BackupFileChanged
                 | EventType::BackupIncomplete
                 | EventType::BackupCatchUpAbandoned
+                | EventType::CanaryFailed
         )
     });
     let error_message = payload
@@ -2069,6 +2072,26 @@ mod tests {
     }
 
     #[test]
+    fn canary_failed_links_to_its_run_and_says_why() {
+        let p = payload(serde_json::json!({
+            "event_type": "canary_failed",
+            "hostname": "myhost",
+            "repo_name": "nightly",
+            "run_id": "8f2e1a3c",
+            "error_message": "borg extract canary exited with code 2",
+        }));
+        assert_eq!(
+            build_push_url(&p),
+            "/activity?category=backup&run_id=8f2e1a3c"
+        );
+        assert_eq!(build_push_title(&p), "Canary check failed: myhost");
+        assert_eq!(
+            build_push_body(&p),
+            "nightly - borg extract canary exited with code 2"
+        );
+    }
+
+    #[test]
     fn new_event_types_round_trip_through_their_wire_names() {
         use std::str::FromStr;
 
@@ -2078,6 +2101,7 @@ mod tests {
                 EventType::BackupCatchUpAbandoned,
                 "backup_catch_up_abandoned",
             ),
+            (EventType::CanaryFailed, "canary_failed"),
             (EventType::BackupIncomplete, "backup_incomplete"),
         ] {
             assert_eq!(event_type.to_string(), name);

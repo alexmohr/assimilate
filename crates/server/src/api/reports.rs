@@ -46,6 +46,7 @@ mod tests {
             archive_name: None,
             borg_command: None,
             run_id: None,
+            canary_passed: None,
         }
     }
 
@@ -114,6 +115,7 @@ pub(crate) fn row_to_report_response(
         repo_name: Some(row.repo_name),
         schedule_name: row.schedule_name,
         run_id: row.run_id,
+        canary_passed: row.canary_passed,
     }
 }
 

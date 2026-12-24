@@ -4,7 +4,7 @@
 use shared::{
     protocol::AgentToServer,
     time::Timestamp,
-    types::{BackupWarningKind, RepoId},
+    types::{BackupStatus, BackupWarningKind, RepoId, canary_failure_warning},
 };
 use tokio::sync::mpsc;
 use tracing::{error, warn};
@@ -175,7 +175,8 @@ pub(super) async fn run_backup_task(
     send_outbound(outbound_tx, msg).await;
 
     if let Some(canary) = &canary {
-        send_canary_result(repo_id, canary.nonce.clone(), canary_result, outbound_tx).await;
+        let nonce = canary.nonce.clone();
+        send_canary_result(repo_id, nonce, run_id, canary_result, outbound_tx).await;
         BackupEngine::cleanup_canary(canary).await;
     }
 }
@@ -214,6 +215,7 @@ pub(super) async fn report_backup_failure(
         AgentToServer::BackupCompleted {
             report,
             warning_kind: BackupWarningKind::General,
+            only_canary_failed: false,
             incomplete: false,
         },
     )
@@ -223,6 +225,7 @@ pub(super) async fn report_backup_failure(
 pub(super) async fn send_canary_result(
     repo_id: RepoId,
     nonce: String,
+    run_id: Option<String>,
     result: Option<CanaryResult>,
     outbound_tx: &mpsc::Sender<AgentToServer>,
 ) {
@@ -233,6 +236,7 @@ pub(super) async fn send_canary_result(
         nonce,
         archive_name: result.archive_name,
         error_message: result.error_message,
+        run_id,
     };
     send_outbound(outbound_tx, msg).await;
 }
@@ -246,15 +250,33 @@ pub(super) struct CompletedBackup {
 
 impl CompletedBackup {
     /// The message that reports this run, and the canary result that is sent
-    /// on its own once the report is out.
+    /// on its own once the report is out. A failed canary makes a run that
+    /// was otherwise fine a warning, and leads the run's warnings.
     fn into_message(self) -> (AgentToServer, Option<CanaryResult>) {
-        let (warning_kind, incomplete) = self.warning_kind.to_wire();
-        let msg = AgentToServer::BackupCompleted {
-            report: self.report,
+        let Self {
+            mut report,
             warning_kind,
+            canary_result,
+        } = self;
+        let mut only_canary_failed = false;
+        if let Some(failed) = canary_result.as_ref().filter(|canary| !canary.success) {
+            let warning =
+                canary_failure_warning(&failed.archive_name, failed.error_message.as_deref());
+            if report.status == BackupStatus::Success {
+                report.status = BackupStatus::Warning;
+                only_canary_failed = true;
+            }
+            report.error_message.get_or_insert_with(|| warning.clone());
+            report.warnings.insert(0, warning);
+        }
+        let (warning_kind, incomplete) = warning_kind.to_wire();
+        let msg = AgentToServer::BackupCompleted {
+            report,
+            warning_kind,
+            only_canary_failed,
             incomplete,
         };
-        (msg, self.canary_result)
+        (msg, canary_result)
     }
 }
 
@@ -345,8 +367,6 @@ pub(super) fn build_backup_report(
 
 #[cfg(test)]
 mod tests {
-    use shared::types::BackupStatus;
-
     use super::*;
 
     fn result(status: BackupStatus, warnings: &[&str]) -> BackupResult {
@@ -395,6 +415,84 @@ mod tests {
         let out = with_setup_warnings(result(BackupStatus::Success, &[]), &[]);
         assert_eq!(out.status, BackupStatus::Success);
         assert_eq!(out.warnings, Vec::<String>::new());
+    }
+
+    /// The report and `only_canary_failed` a run ending in `status` sends
+    /// when its canary check ended in `canary_error`.
+    fn sent_with_canary(
+        status: BackupStatus,
+        warnings: &[&str],
+        canary_error: Option<&str>,
+    ) -> (shared::types::BackupReport, bool) {
+        let mut result = result(status, warnings);
+        result.canary_result = Some(CanaryResult {
+            success: canary_error.is_none(),
+            archive_name: "nightly-1".to_owned(),
+            error_message: canary_error.map(ToOwned::to_owned),
+        });
+        let completed = build_backup_report(RepoId(1), None, Timestamp::now(), None, result);
+        let (msg, canary) = completed.into_message();
+        assert!(canary.is_some(), "the result is sent on its own as well");
+        let mut msg = serde_json::to_value(msg).unwrap();
+        let mut sent = |field: &str| msg.pointer_mut(field).unwrap().take();
+        let report = serde_json::from_value(sent("/payload/report")).unwrap();
+        let only_canary_failed = sent("/payload/only_canary_failed") == serde_json::json!(true);
+        (report, only_canary_failed)
+    }
+
+    #[test]
+    fn a_failed_canary_makes_a_clean_run_a_warning_that_says_why() {
+        let (report, only_canary) = sent_with_canary(BackupStatus::Success, &[], Some("exit 2"));
+        assert_eq!(report.status, BackupStatus::Warning);
+        let warning = canary_failure_warning("nightly-1", Some("exit 2"));
+        assert_eq!(report.error_message.as_ref(), Some(&warning));
+        assert_eq!(report.warnings, vec![warning]);
+        assert!(only_canary);
+    }
+
+    #[test]
+    fn a_failed_canary_leads_the_warnings_a_run_already_had() {
+        let (report, only_canary) =
+            sent_with_canary(BackupStatus::Warning, &["file changed"], Some("exit 2"));
+        assert_eq!(report.status, BackupStatus::Warning);
+        assert_eq!(
+            report.warnings,
+            vec![
+                canary_failure_warning("nightly-1", Some("exit 2")),
+                "file changed".to_owned()
+            ]
+        );
+        assert!(!only_canary, "the run's own warning is still notified");
+    }
+
+    #[test]
+    fn a_passed_canary_leaves_the_run_as_it_was() {
+        let (report, only_canary) = sent_with_canary(BackupStatus::Success, &[], None);
+        assert_eq!(report.status, BackupStatus::Success);
+        assert_eq!(report.warnings, Vec::<String>::new());
+        assert!(!only_canary);
+    }
+
+    #[tokio::test]
+    async fn the_canary_result_names_its_run() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let result = CanaryResult {
+            success: true,
+            archive_name: "nightly-1".to_owned(),
+            error_message: None,
+        };
+        send_canary_result(
+            RepoId(1),
+            "nonce".to_owned(),
+            Some("run-1".to_owned()),
+            Some(result),
+            &tx,
+        )
+        .await;
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(AgentToServer::CanaryVerified { run_id: Some(run_id), .. }) if run_id == "run-1"
+        ));
     }
 
     fn failed(reason: &str) -> shared::types::BackupReport {

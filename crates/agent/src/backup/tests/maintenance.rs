@@ -335,3 +335,20 @@ async fn a_failed_canary_extract_fails_the_check() {
         "{message}"
     );
 }
+
+/// A run that fails after a failed canary check has no canary result to send,
+/// so its error says what the check found.
+#[tokio::test]
+async fn a_run_failing_after_a_failed_canary_check_names_both() {
+    let mut target = test_target();
+    target.post_backup_commands = vec![HookCommand::new("exit 3")];
+
+    let error = engine(&[])
+        .run_backup(&target, Some(&canary()), None)
+        .await
+        .unwrap_err()
+        .to_string();
+
+    assert!(error.contains("post-backup"), "{error}");
+    assert!(error.contains("canary check of archive"), "{error}");
+}

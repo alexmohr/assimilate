@@ -562,6 +562,28 @@ describe('ActivityLogView', () => {
       // not render alongside the Warnings box for the same report.
       expect(wrapper.find('pre.error-pre').exists()).toBe(false)
     })
+
+    it.each([
+      [true, 'Passed'],
+      [false, 'Failed'],
+      [undefined, null],
+    ])('shows a canary check that ended with %s as %s', async (canaryPassed, shown) => {
+      setupDefaultMocks()
+      const load = mockGet.getMockImplementation()
+      const reports = WARNING_MOCK_REPORTS.map((r) => ({ ...r, canary_passed: canaryPassed }))
+      mockGet.mockImplementation((url: string) =>
+        url.endsWith('/reports')
+          ? Promise.resolve({ data: { reports, total: reports.length } })
+          : (load?.(url) ?? Promise.resolve({ data: [] })),
+      )
+      const wrapper = mountView()
+      await flushPromises()
+      await toggleRow(findWarningRow(wrapper)[0])
+
+      const label = wrapper.findAll('dt').find((dt) => dt.text() === 'Canary check')
+      expect(label?.element.nextElementSibling?.textContent ?? null).toBe(shown)
+    })
+
     it('closes an open run when its row is clicked again', async () => {
       const wrapper = await mountDefault()
       const [row] = findWarningRow(wrapper)

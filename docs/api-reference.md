@@ -493,7 +493,7 @@ Authentication is performed via the `Hello` message immediately after connection
 | `Pong` | Response to a server `Ping` |
 | `BackupStarted` / `BackupCompleted` / `BackupRejected` / `BackupCancelled` | Backup lifecycle events |
 | `BackupLog` | Streams a log line from an in-progress backup |
-| `CheckCompleted` / `VerifyCompleted` / `CanaryVerified` | Integrity operation results |
+| `CheckCompleted` / `VerifyCompleted` / `CanaryVerified` | Integrity operation results. `CanaryVerified` names the backup's `run_id`, and the server records the outcome on that run (`canary_passed` in its report); without one, from an older agent, the run is found by its archive name |
 | `InitRepoCompleted` | Result of a repository initialization |
 | `StatusUpdate` | Per-repo status change |
 | `SearchResult` / `RestoreCompleted` / `DryRunResult` / `ExportReady` | Results of on-demand operations |

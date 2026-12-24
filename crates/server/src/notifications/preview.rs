@@ -115,6 +115,16 @@ fn sample_payload(event_type: EventType) -> Value {
             "timestamp": "2026-09-18T03:00:00Z",
             "error_message": "host 'laptop-01' did not come back within 1 day",
         }),
+        EventType::CanaryFailed => json!({
+            "event_type": "canary_failed",
+            "hostname": "web-server-01",
+            "repo_name": "daily-backup",
+            "status": "warning",
+            "schedule_name": "Nightly Server Backup",
+            "archive_name": "web-server-01-2026-09-17T03:00:00",
+            "timestamp": "2026-09-17T03:05:03Z",
+            "error_message": "borg extract canary exited with code 2",
+        }),
     }
 }
 
@@ -304,6 +314,7 @@ mod tests {
             EventType::BackupCatchUpAbandoned,
             EventType::BackupSkippedDependencyOffline,
             EventType::BackupWaitingForHost,
+            EventType::CanaryFailed,
             EventType::BackupIncomplete,
         ];
         for event_type in all {

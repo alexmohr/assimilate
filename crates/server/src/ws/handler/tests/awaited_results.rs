@@ -25,6 +25,7 @@ fn canary(repo_id: i64, nonce: String, archive_name: String, error: Option<Strin
         nonce,
         archive_name,
         error_message: error,
+        run_id: None,
     })
 }
 
@@ -347,4 +348,300 @@ async fn a_reconnecting_agent_process_still_owes_what_it_was_asked(pool: PgPool)
         owes_check_and_verify(&state, agent.id, repo.id).await,
         [true, true]
     );
+}
+
+const CANARY_ERROR: &str = "borg extract canary exited with code 2";
+const CANARY_EVENTS: &[&str] = &["backup_success", "backup_warning", "canary_failed"];
+
+/// A failed canary check of `archive_name`, for `run_id` if the agent is new
+/// enough to name it.
+fn failed_canary(repo_id: i64, archive_name: &str, run_id: Option<&str>) -> String {
+    wire(&AgentToServer::CanaryVerified {
+        repo_id: RepoId(repo_id),
+        success: false,
+        nonce: "nonce-1".to_owned(),
+        archive_name: archive_name.to_owned(),
+        error_message: Some(CANARY_ERROR.to_owned()),
+        run_id: run_id.map(str::to_owned),
+    })
+}
+
+/// A finished run of `agent_id` on `repo_id` that wrote `archive_name`.
+async fn finished_run(
+    pool: &PgPool,
+    (agent_id, repo_id, schedule_id): (i64, i64, i64),
+    run_id: &str,
+    status: BackupStatus,
+    archive_name: &str,
+    warnings: &[String],
+) {
+    let id = sqlx::query_scalar!(
+        "INSERT INTO backup_reports (agent_id, repo_id, schedule_id, started_at, finished_at, \
+         status, run_id, archive_name, warnings) VALUES ($1, $2, $3, NOW(), NOW(), $4, $5, $6, \
+         $7) RETURNING id",
+        agent_id,
+        repo_id,
+        schedule_id,
+        status.to_string(),
+        run_id,
+        archive_name,
+        warnings,
+    )
+    .fetch_one(pool)
+    .await
+    .expect("insert the run");
+    assert!(id > 0);
+}
+
+async fn report_of(pool: &PgPool, schedule_id: i64, run_id: &str) -> crate::db::ReportRow {
+    crate::db::list_reports_for_schedule(pool, schedule_id, 50, 0)
+        .await
+        .expect("list reports")
+        .into_iter()
+        .find(|report| report.run_id.as_deref() == Some(run_id))
+        .expect("the run has a report")
+}
+
+/// A failed canary, from an agent that names the run and from one too old to,
+/// turns the run it belongs to into a warning that says why, is filed under
+/// that run's schedule although another one backs up to the same repository,
+/// and goes out as an event of its own.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_failed_canary_marks_its_own_run_and_notifies(pool: PgPool) {
+    let (agent, repo, first) = create_agent_repo_schedule(&pool).await;
+    let second = add_schedule(
+        &pool,
+        repo.id,
+        agent.id,
+        ScheduleType::Backup,
+        "second-backup-schedule",
+    )
+    .await;
+    let mut statuses = Vec::new();
+    for schedule_id in [first.id, second.id] {
+        for named in [true, false] {
+            let run_id = format!("run-{schedule_id}-{named}");
+            let archive = format!("nightly-{schedule_id}-{named}");
+            let ids = (agent.id, repo.id, schedule_id);
+            finished_run(&pool, ids, &run_id, BackupStatus::Success, &archive, &[]).await;
+            let state = build_test_state(pool.clone());
+            state
+                .registry
+                .expect_result(agent.id, repo.id, AwaitedResult::Canary)
+                .await;
+            let msg = failed_canary(repo.id, &archive, named.then_some(run_id.as_str()));
+            let (channel_id, deliveries) =
+                deliver_agent_message_with_state(&state, &agent, &msg, CANARY_EVENTS).await;
+            assert_eq!(deliveries, vec!["canary_failed".to_owned()]);
+            sqlx::query!(
+                "DELETE FROM notification_channels WHERE id = $1",
+                channel_id
+            )
+            .execute(&pool)
+            .await
+            .expect("drop the channel");
+
+            let report = report_of(&pool, schedule_id, &run_id).await;
+            assert_eq!(report.status, shared::types::ReportStatus::Warning);
+            assert_eq!(report.canary_passed, Some(false));
+            let warning = shared::types::canary_failure_warning(&archive, Some(CANARY_ERROR));
+            assert_eq!(report.warnings, vec![warning.clone()]);
+            assert_eq!(report.error_message, Some(warning));
+            statuses.push(report.status);
+        }
+        assert_eq!(canaries_of(&pool, schedule_id).await.len(), 2);
+    }
+    assert_eq!(statuses, [shared::types::ReportStatus::Warning; 4]);
+}
+
+/// The whole exchange of a current agent: its report already carries the
+/// failed canary, so no success or plain warning goes out for it, and the
+/// result that follows sends the one notification without repeating the
+/// warning.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_failed_canary_is_told_once_for_a_run_that_only_failed_that(pool: PgPool) {
+    let (agent, repo, schedule) = create_agent_repo_schedule(&pool).await;
+    let _gate = crate::borg::acquire_test_binary_gate().await;
+    let _borg_guard = crate::borg::override_binary_for_tests(write_fake_borg_binary().await);
+    let warning = shared::types::canary_failure_warning("nightly-1", Some(CANARY_ERROR));
+    expect_backup_run(&pool, agent.id, repo.id, "run-1").await;
+    let mut backup: serde_json::Value = serde_json::from_str(&backup_report_message(
+        agent.id,
+        repo.id,
+        Some(schedule.id),
+        Some("run-1"),
+        BackupStatus::Warning,
+    ))
+    .unwrap();
+    for (pointer, value) in [
+        ("/payload/only_canary_failed", serde_json::json!(true)),
+        ("/payload/report/warnings", serde_json::json!([warning])),
+        (
+            "/payload/report/archive_name",
+            serde_json::json!("nightly-1"),
+        ),
+    ] {
+        *backup.pointer_mut(pointer).expect("the field is sent") = value;
+    }
+    let state = build_test_state(pool.clone());
+    let (channel_id, deliveries) =
+        deliver_agent_message_with_state(&state, &agent, &backup.to_string(), CANARY_EVENTS).await;
+    assert_eq!(deliveries, Vec::<String>::new());
+
+    let canary_state = AppState {
+        task_registry: build_test_state(pool.clone()).task_registry,
+        ..state
+    };
+    let result = failed_canary(repo.id, "nightly-1", Some("run-1"));
+    handle_agent_message(&result, &agent.hostname, agent.id, &canary_state).await;
+    canary_state
+        .background_task_tracker
+        .assert_idle(Duration::from_secs(30))
+        .await;
+    canary_state
+        .task_registry
+        .shutdown(Duration::from_secs(30))
+        .await;
+    let deliveries: Vec<String> = sqlx::query_scalar!(
+        "SELECT event_type FROM notification_deliveries WHERE channel_id = $1",
+        channel_id,
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(deliveries, vec!["canary_failed".to_owned()]);
+    let report = report_of(&pool, schedule.id, "run-1").await;
+    assert_eq!(report.warnings, vec![warning]);
+    assert_eq!(report.canary_passed, Some(false));
+}
+
+/// A canary result naming a run that is another agent's, on another
+/// repository, or still running is refused: no run changes and nothing is
+/// stored or pushed.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_canary_result_for_a_foreign_run_is_refused(pool: PgPool) {
+    let (agent, repo, schedule) = create_agent_repo_schedule(&pool).await;
+    let other = crate::db::insert_agent(&pool, "other-canary-host", None, "hash", None, None)
+        .await
+        .expect("insert agent");
+    let other_repo = insert_test_repo(&pool, "other-canary-repo", "/o", "u", "h").await;
+    let success = BackupStatus::Success;
+    let sid = schedule.id;
+    finished_run(&pool, (other.id, repo.id, sid), "theirs", success, "a", &[]).await;
+    let elsewhere = (agent.id, other_repo.id, sid);
+    finished_run(&pool, elsewhere, "elsewhere", success, "b", &[]).await;
+    expect_backup_run(&pool, agent.id, repo.id, "running").await;
+    let state = build_test_state(pool.clone());
+    let mut ui = state.ui_broadcast.subscribe();
+
+    for run_id in ["theirs", "elsewhere", "running", "unknown"] {
+        state
+            .registry
+            .expect_result(agent.id, repo.id, AwaitedResult::Canary)
+            .await;
+        let logs = logs_of(&state, &agent, &failed_canary(repo.id, "a", Some(run_id))).await;
+        assert!(logs.contains("kind=canary"), "{run_id}: {logs}");
+        assert!(!logs.contains(CANARY_ERROR), "{run_id}: {logs}");
+    }
+
+    assert!(canaries_of(&pool, sid).await.is_empty());
+    assert!(drain_ui(&mut ui).is_empty());
+    for run_id in ["theirs", "elsewhere"] {
+        let report = report_of(&pool, sid, run_id).await;
+        assert_eq!(report.status, shared::types::ReportStatus::Success);
+        assert_eq!(report.canary_passed, None);
+    }
+}
+
+/// A passed canary is noted on its run and changes nothing else; a failed one
+/// joins the warnings a run already had, and never softens a failed run.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_canary_result_keeps_what_its_run_already_said(pool: PgPool) {
+    let (agent, repo, schedule) = create_agent_repo_schedule(&pool).await;
+    let ids = (agent.id, repo.id, schedule.id);
+    let had = ["file changed".to_owned()];
+    let expected = [
+        (BackupStatus::Success, None, vec!["file changed"]),
+        (
+            BackupStatus::Warning,
+            Some("bad canary"),
+            vec!["bad canary", "file changed"],
+        ),
+        (
+            BackupStatus::Failed,
+            Some("bad canary"),
+            vec!["bad canary", "file changed"],
+        ),
+    ];
+    for (status, failure, warnings) in expected {
+        let run_id = status.to_string();
+        finished_run(&pool, ids, &run_id, status, &run_id, &had).await;
+        let outcome = crate::db::CanaryOutcome {
+            agent_id: agent.id,
+            repo_id: repo.id,
+            run_id: Some(&run_id),
+            archive_name: None,
+            failure,
+        };
+        crate::db::record_canary_on_run(&pool, &outcome)
+            .await
+            .expect("record the canary")
+            .expect("the run is found");
+        let report = report_of(&pool, schedule.id, &run_id).await;
+        assert_eq!(report.status.to_string(), status.to_string());
+        assert_eq!(report.warnings, warnings);
+        assert_eq!(report.canary_passed, Some(failure.is_none()));
+    }
+}
+
+/// A failed canary is told even when its run cannot be read from the
+/// database, or when the run belongs to no schedule to file the result under.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_failed_canary_is_told_without_a_run_or_a_schedule(pool: PgPool) {
+    let (agent, repo, schedule) = create_agent_repo_schedule(&pool).await;
+    let ids = (agent.id, repo.id, schedule.id);
+    finished_run(&pool, ids, "manual", BackupStatus::Success, "manual-1", &[]).await;
+    sqlx::query!("UPDATE backup_reports SET schedule_id = NULL WHERE run_id = 'manual'")
+        .execute(&pool)
+        .await
+        .expect("make it a run of no schedule");
+
+    let msg = failed_canary(repo.id, "manual-1", Some("manual"));
+    for unreadable in [false, true] {
+        if unreadable {
+            hide_table(&pool, Hidden::BackupReports).await;
+        }
+        let state = build_test_state(pool.clone());
+        state
+            .registry
+            .expect_result(agent.id, repo.id, AwaitedResult::Canary)
+            .await;
+        let ((channel_id, deliveries), logs) = crate::test_support::formatted_logs_while(Box::pin(
+            deliver_agent_message_with_state(&state, &agent, &msg, CANARY_EVENTS),
+        ))
+        .await;
+        assert_eq!(deliveries, vec!["canary_failed".to_owned()]);
+        assert_eq!(
+            logs.contains("failed to record canary result on its run"),
+            unreadable
+        );
+        let stored = canaries_of(&pool, schedule.id).await.len();
+        assert_eq!(
+            stored,
+            usize::from(unreadable),
+            "filed by the schedule guess only"
+        );
+        sqlx::query!(
+            "DELETE FROM notification_channels WHERE id = $1",
+            channel_id
+        )
+        .execute(&pool)
+        .await
+        .expect("drop the channel");
+    }
 }

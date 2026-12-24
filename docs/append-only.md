@@ -31,7 +31,45 @@ sshd runs one forced command per key per login, so append-only covers an SSH log
 
 - Admin access. The settings, and every endpoint behind them, are admin-only.
 - A [repository](repositories.md) whose host the server can already log in to with its own key. If it cannot, the setup asks for the login's SSH password once.
-- borg 1.x on the repository host. borg 2 replaces `--append-only` with `--permissions`, which this feature does not use.
+- A repository host that enforces the restriction, and a repository path that is absolute. See [Limitations](#limitations): Hetzner Storage Boxes, rsync.net and BorgBase are not suitable.
+- borg 1.x, 1.1 or later, installed as `borg` on the repository host. borg 2 replaces `--append-only` with `--permissions`, which this feature does not use.
+
+## Limitations
+
+Append-only is only as good as the host's SSH server. It has to run the command that `authorized_keys` forces on the agents' key, as OpenSSH does. On a host that ignores the `command=` option, nothing is restricted: the setting has no effect on what agents can do, and neither turning it on nor **Check now** notices. Both check that the keys are accepted and that the line is in the file, not that the host obeys it.
+
+| Host | Append-only in Assimilate |
+|------|---------------------------|
+| Your own machine with OpenSSH | Works, with an absolute repository path. See the [setup guide](provider-guides.md#self-hosted-repository-host) |
+| Hetzner Storage Box | Does not protect the repository. The box has been reported to ignore `command=`. If it does obey it, borg refuses the usual `./backups` paths |
+| rsync.net | Not suitable. The restriction runs `borg`, while rsync.net selects the version by names such as `borg14` |
+| BorgBase | Not available, since `authorized_keys` cannot be edited. Assign the server's key with BorgBase's own [append-only access](provider-guides.md#append-only-keys) |
+
+### Repository paths that start with `./`
+
+A path such as `./backups/web` is relative to the login's home directory. The restriction Assimilate writes names it as an absolute path, so the two do not match. On a host that enforces the restriction, borg then refuses every backup to that repository with `Repository path not allowed`. Give the repository its absolute path, for example `/home/borg/backups/web`, before you turn append-only on. If you already turned it on, turn it off to let backups through again.
+
+### What agents can do on a host that does not enforce it
+
+Agents log in with the server's own key, through [SSH agent forwarding](ssh-agent-forwarding.md). On a host that ignores the restriction, that key has the server's full access to the login. A compromised backup machine can use it to delete or overwrite everything that login can reach, the repositories of other machines included.
+
+The server [signs a login only for the SSH users of the agent's own repositories](ssh-agent-forwarding.md#which-logins-the-relay-signs). A separate SSH user or sub-account for each backup machine therefore keeps one machine away from the others' repositories. It does not protect a machine's own history from that machine.
+
+As a stopgap, use snapshots that the provider or the host's filesystem takes and that the SSH login cannot delete, such as [Storage Box snapshots](provider-guides.md#append-only-on-a-storage-box). They bring the storage back to the time they were taken. They are not append-only: what was written since the last one is lost, and a deletion nobody notices before the oldest snapshot expires is permanent.
+
+### Check that a host enforces the restriction
+
+After turning append-only on, run a plain command with the agents' key. With the Docker image, on the server:
+
+```bash
+docker compose exec -u assimilate server \
+  ssh -n -i /app/ssh/id_ed25519 -o IdentitiesOnly=yes -p <port> <user>@<host> ls -la
+```
+
+- **An error from borg, or no output**: the host ran `borg serve` instead of `ls`. The restriction is enforced.
+- **A list of files**: the host ignored the restriction. The repository is not append-only. Turn the setting off, so that the interface does not claim a protection that is not there.
+
+ssh may ask to confirm the host key first; compare it with the pinned one.
 
 ## Turning it on
 
@@ -170,6 +208,7 @@ A request that turns append-only on or off, or reapplies it, answers `200` with 
 
 - [Repository Management](repositories.md)
 - [Repository Hosts](repository-hosts.md)
+- [Provider Guides](provider-guides.md)
 - [SSH Agent Forwarding](ssh-agent-forwarding.md)
 - [Scheduling & Retention](scheduling.md#pruning)
 - [Security](security.md#append-only-repositories)

@@ -1,5 +1,5 @@
 {
   "test": "settings pages",
   "pages": ["frontend/src/views/TokensView.vue"],
-  "fingerprint": "c1fc4355bc79fc9685f285adecd19c4745bd764352efe2c48dbba5c478536334"
+  "fingerprint": "7417da559a7c95c6ba85c8b02f9afa7a04f664e1dff639b5b9228503862c7517"
 }

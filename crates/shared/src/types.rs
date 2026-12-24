@@ -1884,7 +1884,7 @@ pub struct AgentConfig {
 
 /// A single repository's configuration as delivered to the agent, including
 /// connection details and its schedules.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct RepoConfig {
     /// Unique database identifier for this repository.
     pub repo_id: RepoId,
@@ -1929,6 +1929,25 @@ pub struct RepoConfig {
     /// Backup schedules configured for this repository.
     pub schedules: Vec<ScheduleConfig>,
 }
+
+crate::redacted_debug!(struct RepoConfig {
+    repo_id,
+    name,
+    repo_path,
+    ssh_user,
+    ssh_host,
+    ssh_port,
+    ssh_host_key,
+    passphrase: _,
+    compression,
+    enabled,
+    accept_relocation,
+    append_only,
+    remote_borg,
+    borg_stall_timeout_secs,
+    incomplete_archives,
+    schedules,
+});
 
 /// What to do when a backup source's set of file changes looks unusually
 /// large or small compared to prior runs (a possible ransomware/corruption signal).

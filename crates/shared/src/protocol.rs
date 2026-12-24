@@ -89,7 +89,7 @@ pub struct ActiveRepoOp {
 }
 
 /// Messages sent from the server to an agent.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum ServerToAgent {
     /// Update the agent's configuration.
@@ -319,8 +319,38 @@ pub enum ServerToAgent {
     },
 }
 
+crate::redacted_debug!(enum ServerToAgent {
+    ConfigUpdate(inner),
+    RunBackupNow { repo_id, schedule_id, request_id, run_id },
+    RunCheckNow { repo_id, request_id },
+    RunVerifyNow { repo_id, request_id },
+    InitRepo { repo_path, ssh_user, ssh_host, ssh_port, passphrase: _, encryption, request_id },
+    SearchArchive { request_id, repo_id, archive_name, pattern, max_archives },
+    RestoreFiles { request_id, repo_id, archive_name, paths, target_path },
+    RestoreDatabase { request_id, repo_id, archive_name, restore },
+    DryRun { request_id, repo_id, schedule_id },
+    ExportArchive { request_id, repo_id, archive_name },
+    KeyExport { request_id, repo_id },
+    KeyImport { request_id, repo_id, key_data: _ },
+    ChangePassphrase { request_id, repo_id, new_passphrase: _ },
+    RestartAgent,
+    DeleteArchives { request_id, repo_id, archive_names },
+    CancelBackup { repo_id },
+    ScanVms { request_id },
+    ScanDatabases { request_id, runtimes },
+    BuildVm { request_id, request },
+    StageVm { request_id, domain },
+    ReadLiveFile { request_id, path },
+    Ping,
+    CheckBorg,
+    ShuttingDown,
+    UpdateAgent { request_id, version },
+    Enrolled { token: _ },
+    EnrollRefused { reason },
+});
+
 /// Messages sent from an agent to the server.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum AgentToServer {
     /// Sent instead of [`AgentToServer::Hello`] by a host that has no agent
@@ -725,6 +755,59 @@ pub enum AgentToServer {
     /// Response to a server ping.
     Pong,
 }
+
+crate::redacted_debug!(enum AgentToServer {
+    Enroll { hostname, domain, enrollment_token: _ },
+    Hello {
+        hostname,
+        token: _,
+        agent_version,
+        agent_git_sha,
+        agent_build_time,
+        agent_commit_count,
+        supports_restart,
+        restart_unavailable_reason,
+        instance_id,
+        snapshot_tools,
+        borg,
+        running_backups,
+    },
+    HostPolicy { report },
+    UpdateStaged { request_id, version },
+    BorgStatus { status },
+    BackupStarted { repo_id, schedule_id, started_at, borg_command, run_id },
+    BackupCompleted { report, warning_kind, only_canary_failed, incomplete },
+    BackupRejected { repo_id, reason },
+    CheckCompleted { repo_id, success, duration_secs, error_message },
+    VerifyCompleted { repo_id, success, duration_secs, error_message, files_verified },
+    CanaryVerified { repo_id, success, nonce, archive_name, error_message, run_id },
+    InitRepoCompleted { repo_path, success, error_message },
+    StatusUpdate { repo_id, status },
+    RestartFailed { error_message },
+    SearchResult { request_id, entries, done },
+    RestoreCompleted { request_id, success, files_restored, error_message },
+    DryRunResult { request_id, files, total_size, error_message },
+    ExportReady { request_id, success, error_message },
+    KeyExportResult { request_id, key_data: _, error_message },
+    KeyImportResult { request_id, success, error_message },
+    PassphraseChanged { request_id, success, error_message },
+    OperationProgress { request_id, percent, message },
+    OperationFailed { request_id, error },
+    MigrateEncryptionCompleted { request_id, success, error_message },
+    DeleteArchivesResult { request_id, success, deleted_count, error_message },
+    BackupCancelled { repo_id },
+    BackupNotRunning { repo_id },
+    BackupLog { repo_id, schedule_id, line },
+    VmScanResult { request_id, vms, error },
+    DatabaseScanResult { request_id, sources, error, failed_runtimes },
+    RunEvent { run_id, repo_id, event_type, message },
+    VmSnapshotReport { schedule_id, outcomes },
+    VmBuildResult { request_id, outcome, error },
+    VmStageResult { request_id, outcome },
+    UnsupportedMessage { request_id, message_type },
+    LiveFileRead { request_id, file },
+    Pong,
+});
 
 /// The connection status of a reverse SSH tunnel.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS, ToSchema)]

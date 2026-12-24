@@ -66,7 +66,7 @@ const LAST_SEEN_UPDATE_THROTTLE_SECONDS: i64 = 60;
 const DUMMY_BCRYPT_HASH: &str = "$2b$12$C6uGFZbRgasN.5dBXeaw8eCCM2.6QkeETDzx5hiCGnRyfvdYRKmIO";
 
 /// Authenticated user extracted from a session cookie or bearer token.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AuthUser {
     /// The user's database ID.
     pub user_id: i64,
@@ -80,6 +80,8 @@ pub struct AuthUser {
     /// `None` for a session or a full token.
     pub token: Option<Arc<ApiTokenPermissions>>,
 }
+
+shared::redacted_debug!(struct AuthUser { user_id, username, session_id: _, token });
 
 impl AuthUser {
     /// Who permission checks for this request are made for.
@@ -354,7 +356,7 @@ pub(super) async fn require_admin(
 }
 
 /// Login credentials.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct LoginRequest {
     /// Username.
     pub username: String,
@@ -364,6 +366,8 @@ pub struct LoginRequest {
     #[serde(default)]
     pub remember_me: bool,
 }
+
+shared::redacted_debug!(struct LoginRequest { username, password: _, remember_me });
 
 /// Response for a session refresh operation.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -830,7 +834,7 @@ pub async fn refresh_session(
 }
 
 /// Request payload for changing the current user's password.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct ChangePasswordRequest {
     /// The password the account has now. Required, except while the account
     /// is being made to change its password.
@@ -842,6 +846,12 @@ pub struct ChangePasswordRequest {
     #[serde(default)]
     pub revoke_api_tokens: bool,
 }
+
+shared::redacted_debug!(struct ChangePasswordRequest {
+    current_password: _,
+    new_password: _,
+    revoke_api_tokens,
+});
 
 #[utoipa::path(
     post,

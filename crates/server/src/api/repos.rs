@@ -306,7 +306,7 @@ pub async fn get_agent_repos(
 }
 
 /// Request payload for adding an existing borg repository.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct CreateRepoRequest {
     /// Display name for the repository.
     pub name: String,
@@ -328,6 +328,17 @@ pub struct CreateRepoRequest {
     #[serde(default)]
     pub provider: Option<HostProvider>,
 }
+
+shared::redacted_debug!(struct CreateRepoRequest {
+    name,
+    repo_path,
+    ssh_user,
+    ssh_host,
+    ssh_port,
+    passphrase: _,
+    compression,
+    provider,
+});
 
 /// Request payload for updating a repository.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -1109,7 +1120,7 @@ fn limit_import_error(response: &mut RepoWithStatsResponse, sees_detail: bool) {
 }
 
 /// Request payload for initializing a new borg repository.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct InitRepoRequest {
     /// Display name for the repository.
     pub name: String,
@@ -1134,6 +1145,18 @@ pub struct InitRepoRequest {
     #[serde(default)]
     pub provider: Option<HostProvider>,
 }
+
+shared::redacted_debug!(struct InitRepoRequest {
+    name,
+    repo_path,
+    ssh_user,
+    ssh_host,
+    ssh_port,
+    passphrase: _,
+    encryption,
+    compression,
+    provider,
+});
 
 /// The provider a repository on this host will have, refusing one that
 /// disagrees with the host or its port. Nothing is written: the host is

@@ -45,7 +45,7 @@ use crate::{
 };
 
 /// Request payload for deploying the agent binary via SSH.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct DeployAgentRequest {
     /// SSH hostname or IP address.
     pub ssh_host: String,
@@ -68,6 +68,15 @@ pub struct DeployAgentRequest {
     #[serde(default)]
     pub force: bool,
 }
+
+shared::redacted_debug!(struct DeployAgentRequest {
+    ssh_host,
+    ssh_user,
+    ssh_port,
+    server_url,
+    ssh_password: _,
+    force,
+});
 
 fn tunnel_server_url(tunnel: &db::SshTunnel) -> Option<String> {
     tunnel

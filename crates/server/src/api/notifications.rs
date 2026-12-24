@@ -161,7 +161,7 @@ fn parse_event_type(event_type: &str) -> Result<EventType, String> {
 }
 
 /// A browser web-push subscription registered by a user, used to deliver push notifications.
-#[derive(Debug, Clone, Serialize, FromRow)]
+#[derive(Clone, Serialize, FromRow)]
 pub struct PushSubscription {
     /// Unique identifier of the subscription.
     pub id: i64,
@@ -179,6 +179,16 @@ pub struct PushSubscription {
     pub created_at: Timestamp,
 }
 
+shared::redacted_debug!(struct PushSubscription {
+    id,
+    user_id,
+    endpoint,
+    p256dh,
+    auth: _,
+    user_agent,
+    created_at,
+});
+
 /// Request body for registering a new web-push subscription.
 #[derive(Debug, Deserialize)]
 pub struct SubscribePushRequest {
@@ -189,13 +199,15 @@ pub struct SubscribePushRequest {
 }
 
 /// Encryption keys for a web-push subscription, as supplied by the browser.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct PushKeys {
     /// Client public key used to encrypt push payloads.
     pub p256dh: String,
     /// Client authentication secret used to encrypt push payloads.
     pub auth: String,
 }
+
+shared::redacted_debug!(struct PushKeys { p256dh, auth: _ });
 
 /// Request body for removing a web-push subscription.
 #[derive(Debug, Deserialize)]
@@ -214,13 +226,15 @@ pub struct VapidKeyResponse {
 }
 
 /// Request body for setting the server's VAPID key pair used for web push.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct SetVapidKeysRequest {
     /// VAPID public key to store.
     pub public_key: String,
     /// VAPID private key to store.
     pub private_key: String,
 }
+
+shared::redacted_debug!(struct SetVapidKeysRequest { public_key, private_key: _ });
 
 /// Query parameters for listing notification deliveries.
 #[derive(Debug, Deserialize)]

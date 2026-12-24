@@ -297,6 +297,8 @@ To run the agent as another user instead, add `--user <uid>:<gid>`. Docker gives
 
 Combine either with a [host policy](host-policy.md) to limit what the server may ask for.
 
+To back up a NAS from a container, see [Unraid](unraid.md#back-up-the-unraid-machine) and [TrueNAS](truenas.md#back-up-the-truenas-machine).
+
 ### Windows
 
 Download `assimilate-agent-<version>-x86_64-pc-windows-msvc.zip` from the assets of a [GitHub release](https://github.com/alexmohr/assimilate/releases) and extract it, for example to `C:\Program Files\Assimilate`. The archive holds `assimilate-agent.exe`, borg 1.4 for Windows (the [marcpope/borg-windows](https://github.com/marcpope/borg-windows) build) in a `borg` folder next to it, and borg's license text. The agent uses that borg unless `BORG_BINARY` names another one. The release's `SHA256SUMS` file lists it, and it carries GitHub build provenance, which `gh attestation verify <file> --repo alexmohr/assimilate` checks.

@@ -27,6 +27,8 @@ The fastest way to get started. Pre-built images for the server and agent are pu
 !!! tip
     Use `nightly` for the latest development build from `main`, or pin to a release tag for stability. The agent binaries and desktop installers of each release, and of the latest build of `main`, are on the [releases page](https://github.com/alexmohr/assimilate/releases).
 
+On a NAS, follow the page for [Unraid](unraid.md) or [TrueNAS](truenas.md) instead of the steps below.
+
 ### Server: docker-compose.yml (pre-built images)
 
 Deploy this on the machine hosting the Assimilate server:

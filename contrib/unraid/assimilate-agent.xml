@@ -1,0 +1,33 @@
+<?xml version="1.0"?>
+<!--
+SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: 2026 Alexander Mohr
+-->
+<Container version="2">
+  <Name>assimilate-agent</Name>
+  <Repository>ghcr.io/alexmohr/assimilate-agent:latest</Repository>
+  <Registry>https://github.com/alexmohr/assimilate/pkgs/container/assimilate-agent</Registry>
+  <DefaultTagDescription>Stable releases</DefaultTagDescription>
+  <Branch>
+    <Tag>nightly</Tag>
+    <TagDescription>The latest build of the main branch</TagDescription>
+  </Branch>
+  <Network>bridge</Network>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/alexmohr/assimilate/issues</Support>
+  <Project>https://alexmohr.github.io/assimilate/</Project>
+  <ReadMe>https://alexmohr.github.io/assimilate/docs/unraid/</ReadMe>
+  <Overview>Backs up this Unraid server with BorgBackup, on the schedules of an Assimilate server. The agent connects out to the server and publishes no port.</Overview>
+  <Category>Backup:</Category>
+  <Icon>https://raw.githubusercontent.com/alexmohr/assimilate/main/frontend/public/icon.png</Icon>
+  <ExtraSearchTerms>borg borgbackup backup restore deduplication</ExtraSearchTerms>
+  <Config Name="Server URL" Target="BORG_SERVER_URL" Default="" Mode="" Description="Address of the Assimilate server, such as https://backup.example.com or http://192.168.1.10:8080." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="Agent Token" Target="BORG_AGENT_TOKEN" Default="" Mode="" Description="Shown once when you add the agent in the web interface of the server." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="Server Key" Target="BORG_SERVER_KEY" Default="" Mode="" Description="Shown with the token, and on the System page of the server." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="Hostname" Target="BORG_HOSTNAME" Default="" Mode="" Description="The hostname the agent was added with on the server." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="User Shares" Target="/mnt/user" Default="/mnt/user" Mode="ro" Description="The data to back up. Read-only, so restores to the original paths fail; change the access mode to restore to them." Type="Path" Display="always" Required="true" Mask="false"/>
+  <Config Name="Boot Device" Target="/boot" Default="/boot" Mode="ro" Description="The Unraid configuration. Clear the path if you do not want to back it up. It holds passwords, such as those in Docker templates." Type="Path" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Borg Data" Target="/root" Default="/mnt/user/appdata/assimilate-agent/home" Mode="rw" Description="The cache and security files of borg." Type="Path" Display="advanced" Required="true" Mask="false"/>
+  <Config Name="Agent State" Target="/var/lib/assimilate" Default="/mnt/user/appdata/assimilate-agent/state" Mode="rw" Description="Restored files, database dumps and pending approvals." Type="Path" Display="advanced" Required="true" Mask="false"/>
+</Container>

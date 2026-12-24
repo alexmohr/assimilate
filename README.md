@@ -77,6 +77,8 @@ The project website is **[alexmohr.github.io/assimilate](https://alexmohr.github
 | Topic | File |
 |---|---|
 | Getting Started | [docs/getting-started.md](docs/getting-started.md) |
+| Unraid | [docs/unraid.md](docs/unraid.md) |
+| TrueNAS | [docs/truenas.md](docs/truenas.md) |
 | How It's Built | [docs/how-its-built.md](docs/how-its-built.md) |
 | Configuration | [docs/configuration.md](docs/configuration.md) |
 | Hosts & Agent Management | [docs/agents.md](docs/agents.md) |

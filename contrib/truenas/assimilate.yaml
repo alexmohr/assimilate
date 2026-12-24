@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+
+# The Assimilate server and its database as a TrueNAS custom app. Save this file
+# as compose.yaml in a directory of its own with a .env file beside it, and
+# include it from the app: see docs/truenas.md. The .env file sets
+# POSTGRES_PASSWORD and ASSIMILATE_SECRET_KEY, neither of which has a default.
+services:
+  postgres:
+    image: postgres:19
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: borg
+      POSTGRES_USER: borg
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env, see docs/truenas.md}
+    volumes:
+      # A missing directory stops the app instead of being created elsewhere.
+      - type: bind
+        source: ./postgres
+        target: /var/lib/postgresql
+        bind:
+          create_host_path: false
+    # No published port: the server reaches PostgreSQL over the app's network.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U borg -d borg"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+  server:
+    image: ghcr.io/alexmohr/assimilate:${ASSIMILATE_TAG:-latest}
+    restart: unless-stopped
+    ports:
+      - "${ASSIMILATE_PORT:-8080}:8080"
+    environment:
+      DATABASE_URL: postgres://borg:${POSTGRES_PASSWORD:?set it in .env, see docs/truenas.md}@postgres:5432/borg
+      ASSIMILATE_SECRET_KEY: ${ASSIMILATE_SECRET_KEY:?set it in .env, see docs/truenas.md}
+      # Set only while rotating ASSIMILATE_SECRET_KEY; see docs/configuration.md.
+      ASSIMILATE_PREVIOUS_SECRET_KEY: ${ASSIMILATE_PREVIOUS_SECRET_KEY:-}
+      # false allows signing in over plain http://
+      ASSIMILATE_SECURE_COOKIES: ${ASSIMILATE_SECURE_COOKIES:-true}
+      ASSIMILATE_TRUSTED_PROXIES: ${ASSIMILATE_TRUSTED_PROXIES:-}
+    volumes:
+      - type: bind
+        source: ./ssh
+        target: /app/ssh
+        bind:
+          create_host_path: false
+    depends_on:
+      postgres:
+        condition: service_healthy

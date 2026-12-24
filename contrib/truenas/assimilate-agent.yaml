@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+
+# The Assimilate agent as a TrueNAS custom app, to back up the TrueNAS system it
+# runs on. Save this file as compose.yaml in a directory of its own with a .env
+# file beside it, and include it from the app: see docs/truenas.md.
+services:
+  agent:
+    image: ghcr.io/alexmohr/assimilate-agent:${ASSIMILATE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      BORG_SERVER_URL: ${BORG_SERVER_URL:?set it in .env, see docs/truenas.md}
+      BORG_AGENT_TOKEN: ${BORG_AGENT_TOKEN:?set it in .env, see docs/truenas.md}
+      BORG_SERVER_KEY: ${BORG_SERVER_KEY:?set it in .env, see docs/truenas.md}
+      # The hostname the agent was added with on the server.
+      BORG_HOSTNAME: ${BORG_HOSTNAME:?set it in .env, see docs/truenas.md}
+    volumes:
+      # The data to back up, under the same path as on TrueNAS.
+      - type: bind
+        source: ${BACKUP_PATH:?set it in .env, see docs/truenas.md}
+        target: ${BACKUP_PATH:?set it in .env, see docs/truenas.md}
+        read_only: true
+        bind:
+          create_host_path: false
+      # The cache and security files of borg.
+      - type: bind
+        source: ./home
+        target: /root
+        bind:
+          create_host_path: false
+      # Restored files, database dumps and pending approvals.
+      - type: bind
+        source: ./state
+        target: /var/lib/assimilate
+        bind:
+          create_host_path: false

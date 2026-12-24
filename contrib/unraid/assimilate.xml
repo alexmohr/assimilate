@@ -1,0 +1,34 @@
+<?xml version="1.0"?>
+<!--
+SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: 2026 Alexander Mohr
+-->
+<Container version="2">
+  <Name>assimilate</Name>
+  <Repository>ghcr.io/alexmohr/assimilate:latest</Repository>
+  <Registry>https://github.com/alexmohr/assimilate/pkgs/container/assimilate</Registry>
+  <DefaultTagDescription>Stable releases</DefaultTagDescription>
+  <Branch>
+    <Tag>nightly</Tag>
+    <TagDescription>The latest build of the main branch</TagDescription>
+  </Branch>
+  <Network>assimilate</Network>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/alexmohr/assimilate/issues</Support>
+  <Project>https://alexmohr.github.io/assimilate/</Project>
+  <ReadMe>https://alexmohr.github.io/assimilate/docs/unraid/</ReadMe>
+  <Overview>Self-hosted control plane for BorgBackup. One dashboard and one scheduler for the backups of every machine you run. Agents connect out to the server, SSH keys stay on it, and every archive can be browsed, searched and restored. Needs a PostgreSQL database, such as the one of the assimilate-postgres template.</Overview>
+  <Requires>A Docker network named assimilate and the assimilate-postgres container. Both are described under Read Me First.</Requires>
+  <Category>Backup:</Category>
+  <WebUI>http://[IP]:[PORT:8080]</WebUI>
+  <Icon>https://raw.githubusercontent.com/alexmohr/assimilate/main/frontend/public/icon.png</Icon>
+  <ExtraSearchTerms>borg borgbackup backup restore deduplication</ExtraSearchTerms>
+  <Config Name="Web UI Port" Target="8080" Default="8080" Mode="tcp" Description="Port of the web interface. Agents connect to it as well." Type="Port" Display="always" Required="true" Mask="false"/>
+  <Config Name="SSH Keys" Target="/app/ssh" Default="/mnt/user/appdata/assimilate/ssh" Mode="rw" Description="The SSH keys the server logs in to repository hosts with. Created at the first start. Keep a copy." Type="Path" Display="always" Required="true" Mask="false"/>
+  <Config Name="Secret Key" Target="ASSIMILATE_SECRET_KEY" Default="" Mode="" Description="Protects every stored passphrase. Generate it in the Unraid terminal with: openssl rand -hex 32. The server does not start with fewer than 32 characters. Keep a copy outside this server: without it the stored passphrases are lost." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="Database URL" Target="DATABASE_URL" Default="" Mode="" Description="postgres://borg:PASSWORD@assimilate-postgres:5432/borg, with PASSWORD replaced by the password of the assimilate-postgres container." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="Secure Cookies" Target="ASSIMILATE_SECURE_COOKIES" Default="true|false" Mode="" Description="true: signing in works over https:// only. Set it to false if you open the web interface over plain http://, on a network you trust." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="Trusted Proxies" Target="ASSIMILATE_TRUSTED_PROXIES" Default="" Mode="" Description="Networks of your reverse proxies, such as 172.18.0.0/16, separated by commas. Leave it empty without a proxy." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Previous Secret Key" Target="ASSIMILATE_PREVIOUS_SECRET_KEY" Default="" Mode="" Description="Only while replacing the secret key: the key used before. Leave it empty otherwise." Type="Variable" Display="advanced" Required="false" Mask="true"/>
+</Container>

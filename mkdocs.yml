@@ -58,6 +58,8 @@ nav:
   - Home:
       - Overview: index.md
       - Getting Started: getting-started.md
+      - Unraid: unraid.md
+      - TrueNAS: truenas.md
       - Desktop App: desktop.md
       - Architecture: architecture.md
       - Configuration: configuration.md

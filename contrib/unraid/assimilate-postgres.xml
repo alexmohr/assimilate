@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<!--
+SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: 2026 Alexander Mohr
+-->
+<Container version="2">
+  <Name>assimilate-postgres</Name>
+  <Repository>postgres:19</Repository>
+  <Registry>https://hub.docker.com/_/postgres</Registry>
+  <Network>assimilate</Network>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/alexmohr/assimilate/issues</Support>
+  <Project>https://www.postgresql.org/</Project>
+  <ReadMe>https://alexmohr.github.io/assimilate/docs/unraid/</ReadMe>
+  <Overview>PostgreSQL database for the Assimilate server. It publishes no port: only containers on the Docker network named assimilate can reach it.</Overview>
+  <Requires>A Docker network named assimilate, described under Read Me First.</Requires>
+  <Category>Backup:</Category>
+  <Icon>https://raw.githubusercontent.com/alexmohr/assimilate/main/frontend/public/icon.png</Icon>
+  <ExtraParams>--health-cmd="pg_isready -U borg -d borg" --health-interval=5s --health-timeout=3s --health-retries=5</ExtraParams>
+  <Config Name="Database Files" Target="/var/lib/postgresql" Default="/mnt/user/appdata/assimilate-postgres" Mode="rw" Description="Where PostgreSQL keeps the database." Type="Path" Display="always" Required="true" Mask="false"/>
+  <Config Name="Database Password" Target="POSTGRES_PASSWORD" Default="" Mode="" Description="Generate it in the Unraid terminal with: openssl rand -hex 24. PostgreSQL stores it when it first creates the database; changing it here later has no effect." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="Database Name" Target="POSTGRES_DB" Default="borg" Mode="" Description="Name of the database, as used in the Database URL of the server." Type="Variable" Display="advanced" Required="true" Mask="false"/>
+  <Config Name="Database User" Target="POSTGRES_USER" Default="borg" Mode="" Description="User of the database, as used in the Database URL of the server." Type="Variable" Display="advanced" Required="true" Mask="false"/>
+</Container>

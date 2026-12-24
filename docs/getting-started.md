@@ -105,6 +105,38 @@ export BORG_SERVER_KEY=<server key from server UI>
 docker compose up -d
 ```
 
+## Linux Packages
+
+Each [release](https://github.com/alexmohr/assimilate/releases) also carries the server as a `.deb` and a `.rpm`, for Debian 13, Ubuntu 26.04, Fedora 44 and newer versions of each. It runs as the system user `assimilate-server` and needs a PostgreSQL database. These steps use one on the same machine; run them as root.
+
+1. Install PostgreSQL and the package:
+
+    ```bash
+    # Debian, Ubuntu
+    apt install postgresql ./assimilate-server-<version>-linux-x86_64.deb
+    # Fedora
+    dnf install postgresql-server ./assimilate-server-<version>-linux-x86_64.rpm
+    postgresql-setup --initdb && systemctl enable --now postgresql
+    ```
+
+2. Create the database. PostgreSQL recognizes the system user, so there is no password:
+
+    ```bash
+    runuser -u postgres -- createuser assimilate-server
+    runuser -u postgres -- createdb -O assimilate-server assimilate
+    ```
+
+3. Set `ASSIMILATE_SECRET_KEY` in `/etc/assimilate/server.env` to the output of `openssl rand -hex 32`, and keep a copy somewhere safe: without it, the stored passphrases cannot be recovered. Only root can read this file. It also takes the other [settings](configuration.md#server-environment-variables).
+4. Start the server, now and at every boot:
+
+    ```bash
+    systemctl enable --now assimilate-server
+    ```
+
+The web UI is at `http://<server-address>:8080`; continue with the [first login](#first-login). To install the agent on the machines to back up, see [Linux packages](agents.md#linux-packages) for agents.
+
+To upgrade, install the newer package. Your settings stay, and a running server restarts. The server's SSH keys are in `/var/lib/assimilate-server`. `apt remove` keeps them and the settings; `apt purge` deletes both. `dnf remove` keeps the keys, and keeps the edited settings as `server.env.rpmsave`. No command deletes the database.
+
 ## Docker Compose Quickstart (build from source)
 
 ### Environment variables

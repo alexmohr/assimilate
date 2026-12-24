@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+
+[Unit]
+Description=Assimilate Backup Agent
+Documentation=https://alexmohr.github.io/assimilate/docs/agents/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/assimilate-agent
+EnvironmentFile=/etc/assimilate/agent.env
+# "Restart agent" on the server makes the agent exit with success.
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

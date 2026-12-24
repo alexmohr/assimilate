@@ -71,6 +71,7 @@ jobs:
             latest=false
             suffix=-${{ matrix.arch }}
       - name: Build and push
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -86,6 +87,32 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.platform }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.platform }}
           platforms: ${{ matrix.platform }}
+      # The Linux packages hold the files of the image pushed above, so nothing
+      # is compiled again. linux-packages.yml tests them on more distributions.
+      - name: Build the Linux packages
+        if: matrix.image == 'assimilate'
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/assimilate@${{ steps.build.outputs.digest }}
+          SERVER_VERSION: ${{ inputs.server-version }}
+          AGENT_VERSION: ${{ inputs.agent-version }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y rpm
+          container="$(docker create "$IMAGE")"
+          docker cp "$container:/app" "$RUNNER_TEMP/app"
+          docker rm "$container"
+          scripts/build-linux-packages.sh "$RUNNER_TEMP/app" "$(uname -m)" "$SERVER_VERSION" "$AGENT_VERSION" "$RUNNER_TEMP/packages"
+          FAST=1 scripts/build-linux-packages.sh "$RUNNER_TEMP/app" "$(uname -m)" "$SERVER_VERSION.1" "$AGENT_VERSION.1" "$RUNNER_TEMP/newer"
+      - name: Test the Linux packages
+        if: matrix.image == 'assimilate'
+        run: scripts/test-linux-packages.sh "$RUNNER_TEMP/packages" "$RUNNER_TEMP/newer" debian:13
+      - name: Upload the Linux packages
+        if: matrix.image == 'assimilate'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: packages-${{ matrix.arch }}
+          path: ${{ runner.temp }}/packages/assimilate-*
+          if-no-files-found: error
+          compression-level: 0
 
   manifest:
     name: Multi-Arch Manifest (${{ matrix.image }})

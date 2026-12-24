@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+
+[Unit]
+Description=Assimilate Backup Server
+Documentation=https://alexmohr.github.io/assimilate/docs/getting-started/
+After=network-online.target postgresql.service assimilate-server-ssh-agent.service
+# Not Requires=: the server would restart whenever its SSH agent does.
+Wants=network-online.target assimilate-server-ssh-agent.service
+
+[Service]
+Type=simple
+User=assimilate-server
+Group=assimilate-server
+ExecStart=/usr/lib/assimilate-server/assimilate-server
+WorkingDirectory=/var/lib/assimilate-server
+Environment=ASSIMILATE_STATIC_DIR=/usr/share/assimilate-server/static
+Environment=ASSIMILATE_DOCS_DIR=/usr/share/assimilate-server/docs
+Environment=AGENT_BINARY_DIR=/usr/lib/assimilate-server
+Environment=SSH_KEY_DIR=/var/lib/assimilate-server/ssh
+Environment=SSH_AUTH_SOCK=/run/assimilate-server-ssh-agent/agent.sock
+EnvironmentFile=/etc/assimilate/server.env
+Restart=on-failure
+RestartSec=10
+# The server stops its own borg processes when it is told to stop.
+KillMode=mixed
+StateDirectory=assimilate-server assimilate-server/ssh
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -248,6 +248,46 @@ Keep the token out of the unit itself: `systemctl show` gives every user on the 
 
 Put any other setting for the service, such as `SupplementaryGroups=`, in a [drop-in file](#custom-service-settings) and leave this unit as it is.
 
+### Linux packages
+
+Each release also carries the agent as a `.deb` and a `.rpm`, for `x86_64` and `aarch64`. The packages support Debian 13, Ubuntu 26.04, Fedora 44 and newer versions of each. They install borg, a systemd unit and the settings under `/etc/assimilate`, and start nothing.
+
+1. Install the package:
+
+    ```bash
+    apt install ./assimilate-agent-<version>-linux-x86_64.deb   # Debian, Ubuntu
+    dnf install ./assimilate-agent-<version>-linux-x86_64.rpm   # Fedora
+    ```
+
+2. Add the host under **Agents**, and enter the server's address, the server key and the token in `/etc/assimilate/agent.env`. Only root can read this file.
+3. Start the agent, now and at every boot:
+
+    ```bash
+    systemctl enable --now assimilate-agent
+    ```
+
+**Upgrade** the agent by installing the newer package. Your settings stay, and a running agent restarts, which interrupts a backup in progress. The server does not upgrade a packaged agent: the [host policy](host-policy.md) in `/etc/assimilate/policy.toml` sets `updates = "off"` and `ssh_deploy = false`, and the dashboard shows the host as **Locked by host**. Keep both lines. Do not use the install command or **Deploy agent** on such a host before the agent has connected for the first time: they install a second agent that takes the place of the packaged one.
+
+**Remove** it with `apt remove`, which keeps `/etc/assimilate/agent.env`, or `apt purge`, which deletes it. `dnf remove` keeps an edited file with `.rpmsave` added to its name. That file still holds the token.
+
+The desktop app's package contains the same agent program, so the two cannot be installed together.
+
+#### Moving to the package
+
+The package leaves an agent alone that the install command, a deploy or the manual steps above set up: that agent's unit in `/etc/systemd/system` keeps running. To change over, install the package and then:
+
+1. Copy `BORG_SERVER_URL`, `BORG_SERVER_KEY` and, if it is there, `BORG_HOSTNAME` from the output of `systemctl cat assimilate-agent` to `/etc/assimilate/agent.env`, and `BORG_AGENT_TOKEN` from `/etc/assimilate-agent.env`.
+2. If the host already had an `/etc/assimilate/policy.toml`, set `updates = "off"` and `ssh_deploy = false` in it.
+3. Remove the old agent and start the packaged one:
+
+    ```bash
+    systemctl disable --now assimilate-agent assimilate-agent-update.path
+    rm -f /etc/systemd/system/assimilate-agent.service /etc/systemd/system/assimilate-agent-update.* \
+      /etc/assimilate-agent.env /usr/local/bin/assimilate-agent
+    systemctl daemon-reload
+    systemctl enable --now assimilate-agent
+    ```
+
 ### Docker
 
 ```bash

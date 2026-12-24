@@ -111,7 +111,9 @@ On a Windows server, without `SSH_AUTH_SOCK` set, the server uses the Windows Op
 
 ### Systemd
 
-Load the borg SSH private key into an ssh-agent on the server host and make `SSH_AUTH_SOCK` available to the Assimilate service process.
+The [server's Linux package](getting-started.md#linux-packages) needs none of this: its `assimilate-server-ssh-agent.service` starts an SSH agent and loads the repository key.
+
+For a server installed another way, load the borg SSH private key into an ssh-agent on the server host and make `SSH_AUTH_SOCK` available to the Assimilate service process.
 
 ```bash
 # Start an ssh-agent and load the key

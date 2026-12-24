@@ -2,14 +2,18 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, RwLock},
 };
 
-use shared::{protocol::ServerToUi, time::Timestamp};
+use shared::{hooks::AgentLogLine, protocol::ServerToUi, time::Timestamp};
 use tokio::sync::broadcast;
 
 const CHANNEL_CAPACITY: usize = 128;
+
+/// How many script output lines are kept per running backup for a client that
+/// connects mid-run. Matches what the UI's progress card keeps.
+const MAX_REPLAYED_HOOK_LINES: usize = 200;
 
 /// Snapshot of a repository import operation's progress.
 #[derive(Debug, Clone)]
@@ -39,6 +43,8 @@ pub struct ActiveBackupSnapshot {
     pub repo_id: i64,
     /// Most recent archive progress line from the agent.
     pub progress_line: Option<String>,
+    /// The newest lines the pre- and post-backup commands printed.
+    pub hook_lines: VecDeque<String>,
     /// When the backup actually started.
     pub started_at: Timestamp,
 }
@@ -225,7 +231,8 @@ impl UiBroadcast {
                         .is_some_and(serde_json::Value::is_number)
                     && value.get("path").is_some_and(serde_json::Value::is_string)
             });
-        if !is_complete_archive_progress {
+        let is_hook_output = serde_json::from_str::<AgentLogLine>(line).is_ok();
+        if !is_complete_archive_progress && !is_hook_output {
             return;
         }
         if let Ok(mut map) = self.active_backups.write() {
@@ -239,11 +246,19 @@ impl UiBroadcast {
                     schedule_id,
                     repo_id,
                     progress_line: None,
+                    hook_lines: VecDeque::new(),
                     started_at: Timestamp::now(),
                 });
             hostname.clone_into(&mut entry.hostname);
             entry.schedule_id = schedule_id;
-            entry.progress_line = Some(line.to_owned());
+            if is_hook_output {
+                if entry.hook_lines.len() == MAX_REPLAYED_HOOK_LINES {
+                    entry.hook_lines.pop_front();
+                }
+                entry.hook_lines.push_back(line.to_owned());
+            } else {
+                entry.progress_line = Some(line.to_owned());
+            }
         }
     }
 }
@@ -266,6 +281,7 @@ mod tests {
             schedule_id: Some(8),
             repo_id: 20,
             progress_line: None,
+            hook_lines: VecDeque::new(),
             started_at: Timestamp::now(),
         });
         broadcast.send(ServerToUi::BackupLog {
@@ -419,6 +435,42 @@ mod tests {
         });
 
         assert_eq!(broadcast.current_active_backups().len(), 0);
+    }
+
+    /// A client connecting mid-run is replayed what the scripts printed, newest
+    /// lines only, without losing the last progress line.
+    #[test]
+    fn hook_output_is_kept_up_to_the_cap_next_to_progress() {
+        let broadcast = UiBroadcast::new();
+        seed_running_backup(&broadcast);
+        let hook_line = |n: usize| {
+            format!(
+                r#"{{"type":"hook_output","phase":"pre_backup","stream":"stdout","line":"{n}"}}"#
+            )
+        };
+
+        for n in 0..=MAX_REPLAYED_HOOK_LINES {
+            broadcast.send(ServerToUi::BackupLog {
+                hostname: "web-server-01".to_string(),
+                agent_id: 4,
+                schedule_id: Some(8),
+                repo_id: 20,
+                line: hook_line(n),
+            });
+        }
+
+        let snapshots = broadcast.current_active_backups();
+        let snapshot = snapshots.first().unwrap();
+        assert_eq!(snapshot.hook_lines.len(), MAX_REPLAYED_HOOK_LINES);
+        assert_eq!(snapshot.hook_lines.front(), Some(&hook_line(1)));
+        assert_eq!(
+            snapshot.hook_lines.back(),
+            Some(&hook_line(MAX_REPLAYED_HOOK_LINES))
+        );
+        assert_eq!(
+            snapshot.progress_line.as_deref(),
+            Some(RUNNING_PROGRESS_LINE)
+        );
     }
 
     #[test]

@@ -795,6 +795,7 @@ mod tests {
                 schedule_id: None,
                 repo_id,
                 progress_line: None,
+                hook_lines: std::collections::VecDeque::new(),
                 started_at: Timestamp::now(),
             });
         let mut ui = state.ui_broadcast.subscribe();

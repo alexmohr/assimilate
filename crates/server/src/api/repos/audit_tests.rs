@@ -80,6 +80,7 @@ async fn a_repository_is_not_removed_when_the_removal_cannot_be_audited(pool: Pg
 #[ignore = "requires DATABASE_URL"]
 #[sqlx::test(migrations = "./migrations")]
 async fn a_borg_console_command_is_audited_with_the_callers_address(pool: PgPool) {
+    let _gate = crate::borg::acquire_test_binary_gate().await;
     let state = build_test_state(pool.clone(), b"audit-exec-borg");
     let repo_id = insert_test_repo(&state, "audit-exec").await;
     let (_dir, _guard) = test_helpers::install_fake_script("#!/bin/sh\nexit 0\n").await;

@@ -2711,6 +2711,7 @@ mod tests {
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn an_admin_borg_command_runs_the_providers_borg(pool: PgPool) {
+        let _gate = crate::borg::acquire_test_binary_gate().await;
         let state = crate::test_support::build_test_state(pool.clone(), b"exec-remote-borg");
         let repo_id =
             provider_repo(&pool, &state, "ab1.rsync.net", 22, HostProvider::RsyncNet).await;
@@ -2726,6 +2727,7 @@ mod tests {
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn an_admin_borg_command_does_not_see_the_servers_environment(pool: PgPool) {
+        let _gate = crate::borg::acquire_test_binary_gate().await;
         let state = crate::test_support::build_test_state(pool.clone(), b"exec-clean-env");
         let repo_id = provider_repo(
             &pool,
@@ -2755,6 +2757,7 @@ mod tests {
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
     async fn the_deferred_import_detects_encryption_with_the_providers_borg(pool: PgPool) {
+        let _gate = crate::borg::acquire_test_binary_gate().await;
         let state = crate::test_support::build_test_state(pool.clone(), b"import-remote-borg");
         let repo_id = provider_repo(
             &pool,

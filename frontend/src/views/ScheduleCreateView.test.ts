@@ -393,6 +393,14 @@ describe('ScheduleCreateView', () => {
     expect(wrapper.text()).not.toContain('an LVM snapshot size')
   })
 
+  it('asks for a usable hook command timeout', async () => {
+    const wrapper = await open()
+    const vm = wrapper.vm as unknown as { form: { hook_timeout_seconds: number } }
+    vm.form.hook_timeout_seconds = NaN
+    await wrapper.findAll('.wizard-step').at(-1)!.trigger('click')
+    expect(wrapper.text()).toContain('a valid hook command timeout (Advanced)')
+  })
+
   it('asks for a retention count in range', async () => {
     const wrapper = await open()
     const vm = wrapper.vm as unknown as { form: { keep_yearly: number } }

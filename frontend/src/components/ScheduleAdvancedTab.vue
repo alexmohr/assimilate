@@ -6,10 +6,12 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 <script setup lang="ts">
 import { computed } from 'vue'
 import BaseSegmented, { type SegmentedOption } from './BaseSegmented.vue'
+import DurationInput from './DurationInput.vue'
 import ToggleSwitch from './ToggleSwitch.vue'
 import PaneRow from './PaneRow.vue'
 import type { AgentRow } from '../types/agent'
 import { isFsSnapshotOn } from '../utils/fsSnapshot'
+import { MAX_HOOK_TIMEOUT_SECONDS } from '../utils/hookCommands'
 import type { FsSnapshotMode } from '../types/generated'
 import type { ScheduleFormState } from '../types/scheduleForm'
 
@@ -177,7 +179,7 @@ const hostsWithoutSnapshotTools = computed(() =>
           />
         </PaneRow>
         <PaneRow
-          title="Hook command timeout (seconds)"
+          title="Hook command timeout"
           label-for="schedule-hook-timeout"
           help="the default per-command budget"
         >
@@ -185,13 +187,14 @@ const hostsWithoutSnapshotTools = computed(() =>
             The default for every pre- and post-backup command that does not set its own. A command
             still running past its timeout is killed and the backup fails.
           </template>
-          <input
+          <DurationInput
             id="schedule-hook-timeout"
-            v-model.number="form.hook_timeout_seconds"
-            type="number"
-            min="1"
-            max="3600"
-            class="input"
+            v-model="form.hook_timeout_seconds"
+            label="Hook command timeout"
+            base-unit="seconds"
+            :units="['seconds', 'minutes', 'hours']"
+            :min="1"
+            :max="MAX_HOOK_TIMEOUT_SECONDS"
           />
         </PaneRow>
       </div>

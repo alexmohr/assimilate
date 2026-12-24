@@ -692,6 +692,24 @@ describe('ScheduleDetailView - edit mode', () => {
     }
   })
 
+  it.each([
+    ['hook_timeout_seconds', 'Enter a valid hook command timeout under Advanced.'],
+    ['catch_up_min_lead_minutes', 'Enter a valid catch-up cutoff under General.'],
+  ])('refuses to save while %s is not a length of time', async (field, message) => {
+    const wrapper = await createEditWrapper()
+    const vm = wrapper.vm as unknown as {
+      save: () => Promise<void>
+      saveError: string | null
+      form: Record<string, number>
+    }
+    vm.form[field] = NaN
+    await vm.save()
+    await flushPromises()
+
+    expect(vm.saveError).toBe(message)
+    expect(mockApiClient.put).not.toHaveBeenCalled()
+  })
+
   it('refuses to save a schedule with a retention count out of range', async () => {
     const wrapper = await createEditWrapper()
     const vm = wrapper.vm as unknown as {

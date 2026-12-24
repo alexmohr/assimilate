@@ -57,7 +57,7 @@ test.describe('catch-up on the host', () => {
       section.getByRole('switch', { name: 'Host is not always online' }),
     ).toHaveAttribute('aria-checked', 'true')
     await section.locator('#availability-recheck').fill('30')
-    await section.getByLabel('Give-up window unit').selectOption('weeks')
+    await section.getByLabel('Stop waiting after unit').selectOption('weeks')
     await section.locator('#availability-give-up').fill('1')
     await section.getByRole('button', { name: 'Save' }).click()
 

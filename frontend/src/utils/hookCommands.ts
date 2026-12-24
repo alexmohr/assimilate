@@ -11,6 +11,9 @@ import type { HookCommand } from '../types/generated'
  */
 export const MAX_HOOK_COMMAND_TIMEOUT_SECONDS = 86_400
 
+/** The server's bound on a schedule's own hook timeout (`MAX_HOOK_TIMEOUT_SECONDS`), one hour. */
+export const MAX_HOOK_TIMEOUT_SECONDS = 3_600
+
 /** Builds a hook command that inherits the schedule's hook timeout. */
 export function hookCommand(command: string, timeoutSeconds: number | null = null): HookCommand {
   return { command, timeout_seconds: timeoutSeconds }

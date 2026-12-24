@@ -60,11 +60,6 @@ export function inUnit(minutes: number, unit: DurationUnit): number {
   return minutes / MINUTES_IN[unit]
 }
 
-/** `value` of `unit`, as the whole minutes the column stores. */
-export function toMinutes(value: number, unit: DurationUnit): number {
-  return Math.round(value * MINUTES_IN[unit])
-}
-
 /**
  * A minute count as prose - "2 hours", "3 days", "45 minutes".
  *
@@ -106,4 +101,29 @@ export function naturalTimeUnit(
 /** `unit` as it reads after `amount`: "1 day", "2 days". */
 export function timeUnitLabel(unit: TimeUnit, amount: number | null): string {
   return amount === 1 ? unit.slice(0, -1) : unit
+}
+
+/** `amount` of `from`, counted in `to`. */
+export function convertTime(amount: number, from: TimeUnit, to: TimeUnit): number {
+  return (amount * SECONDS_IN[from]) / SECONDS_IN[to]
+}
+
+/** `value` of `baseUnit`, in the coarsest of `units` (finest first) it fits exactly. */
+export function durationIn(
+  value: number,
+  baseUnit: TimeUnit,
+  units: readonly [TimeUnit, ...TimeUnit[]],
+): { amount: number; unit: TimeUnit } {
+  const unit = naturalTimeUnit(value * SECONDS_IN[baseUnit], units)
+  return { amount: convertTime(value, baseUnit, unit), unit }
+}
+
+/** `value` of `baseUnit` as prose: "1 hour", "45 minutes". */
+export function describeDuration(
+  value: number,
+  baseUnit: TimeUnit,
+  units: readonly [TimeUnit, ...TimeUnit[]],
+): string {
+  const { amount, unit } = durationIn(value, baseUnit, units)
+  return `${amount} ${timeUnitLabel(unit, amount)}`
 }

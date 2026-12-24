@@ -33,6 +33,8 @@ const props = defineProps<{
   editing: boolean
   canEdit: boolean
   saving: boolean
+  /** Something typed cannot be saved; its own field says why. */
+  invalid: boolean
   error: string | null
   /** `HelpHint` label for the switch, e.g. "what an unreachable host means". */
   intermittentHelpLabel: string
@@ -65,6 +67,7 @@ const giveUpText = computed(() => {
       :editing="editing"
       :can-edit="canEdit"
       :saving="saving"
+      :invalid="invalid"
       :error="error"
       @edit="emit('edit')"
       @cancel="emit('cancel')"

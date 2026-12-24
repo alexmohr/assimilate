@@ -34,7 +34,7 @@ test.describe('Power management', () => {
     await powerEdit(pane).click()
     await expect(page.locator('#machine-wake-mac')).toHaveValue('3C:97:0E:2B:9A:44')
 
-    await page.locator('#machine-wake-timeout').fill('300')
+    await page.locator('#machine-wake-timeout').fill('5')
     await pane.getByRole('button', { name: 'Save' }).first().click()
 
     // Back in view mode with the new value, and it survives a reload.
@@ -83,7 +83,7 @@ test.describe('Power management', () => {
     await powerEdit(hostPane).click()
     await expect(page.locator('#machine-wake-mac')).toHaveValue('9C:B6:D0:1A:44:7F')
 
-    await page.locator('#machine-wake-timeout').fill('360')
+    await page.locator('#machine-wake-timeout').fill('6')
     await hostPane.getByRole('button', { name: 'Save' }).first().click()
 
     await expect(powerEdit(hostPane)).toBeVisible()

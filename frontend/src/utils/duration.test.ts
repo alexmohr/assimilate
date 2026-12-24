@@ -2,7 +2,14 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import { describe, expect, it } from 'vitest'
-import { type DurationUnit, humanizeMinutes, inUnit, naturalUnit, toMinutes } from './duration'
+import {
+  type DurationUnit,
+  convertTime,
+  describeDuration,
+  humanizeMinutes,
+  inUnit,
+  naturalUnit,
+} from './duration'
 
 const ALL: readonly DurationUnit[] = ['minutes', 'hours', 'days', 'weeks']
 
@@ -44,15 +51,20 @@ describe('conversion', () => {
       [4320, 'days'],
       [20_160, 'weeks'],
     ] as const) {
-      expect(toMinutes(inUnit(minutes, unit), unit)).toBe(minutes)
+      expect(convertTime(inUnit(minutes, unit), unit, 'minutes')).toBe(minutes)
     }
   })
 
-  /** The column is an integer, so a typed 1.5 has to land on a whole minute. */
-  it('rounds a fractional entry to whole minutes', () => {
-    expect(toMinutes(1.5, 'hours')).toBe(90)
-    expect(toMinutes(0.5, 'minutes')).toBe(1)
-    expect(toMinutes(2.5, 'days')).toBe(3600)
+  /** Unrounded: `DurationInput` refuses what is not a whole number of the stored unit. */
+  it('converts a fractional entry exactly', () => {
+    expect(convertTime(1.5, 'hours', 'minutes')).toBe(90)
+    expect(convertTime(0.5, 'minutes', 'minutes')).toBe(0.5)
+    expect(convertTime(2.5, 'days', 'minutes')).toBe(3600)
+  })
+
+  it('describes a stored value in the coarsest unit offered', () => {
+    expect(describeDuration(3600, 'seconds', ['seconds', 'minutes', 'hours'])).toBe('1 hour')
+    expect(describeDuration(90, 'seconds', ['seconds', 'minutes'])).toBe('90 seconds')
   })
 })
 

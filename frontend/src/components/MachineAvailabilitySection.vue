@@ -72,14 +72,24 @@ function startEdit(): void {
   editing.value = true
 }
 
+const durationsInvalid = computed(
+  () => Number.isNaN(recheckMinutes.value) || Number.isNaN(giveUpMinutes.value),
+)
+
 async function save(): Promise<void> {
   saving.value = true
   error.value = null
   try {
     const updated = await updateMachineAvailability(props.machine.id, {
       intermittent: intermittent.value,
-      catch_up_recheck_minutes: recheckMinutes.value,
-      catch_up_give_up_minutes: giveUpMinutes.value,
+      // Switched off, the two fields are hidden: one left invalid there keeps
+      // what the machine has instead of blocking a save nobody could fix.
+      catch_up_recheck_minutes: Number.isNaN(recheckMinutes.value)
+        ? props.machine.availability.catch_up_recheck_minutes
+        : recheckMinutes.value,
+      catch_up_give_up_minutes: Number.isNaN(giveUpMinutes.value)
+        ? props.machine.availability.catch_up_give_up_minutes
+        : giveUpMinutes.value,
     })
     editing.value = false
     emit('saved', updated)
@@ -163,6 +173,7 @@ function waitDetail(wait: MachineWaitResponse): string {
     :editing="editing"
     :can-edit="canEdit"
     :saving="saving"
+    :invalid="intermittent && durationsInvalid"
     :error="error"
     intermittent-help-label="what an unreachable machine means"
     @edit="startEdit"

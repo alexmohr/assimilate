@@ -30,6 +30,8 @@ defineProps<{
   /** Hides the Edit button entirely, e.g. for read-only imported hosts. */
   canEdit?: boolean
   saving?: boolean
+  /** Something typed cannot be saved; its own field says why. */
+  invalid?: boolean
   error?: string | null
 }>()
 
@@ -117,7 +119,7 @@ const emit = defineEmits<{
         <button
           class="btn btn-sm btn-primary"
           type="button"
-          :disabled="saving"
+          :disabled="saving || invalid"
           @click="emit('save')"
         >
           {{ saving ? 'Saving...' : 'Save' }}

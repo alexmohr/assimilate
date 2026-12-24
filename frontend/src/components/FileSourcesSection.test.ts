@@ -307,6 +307,14 @@ describe('FileSourcesSection', () => {
     expect(value.postCommands).toEqual([{ command: 'systemctl start app', timeout_seconds: 30 }])
   })
 
+  it('does not offer to save a command timeout that is not a number', async () => {
+    const wrapper = mountSection()
+    await button(wrapper, 'Edit')!.trigger('click')
+    expect(button(wrapper, 'Save')!.attributes('disabled')).toBeUndefined()
+    await wrapper.find('.duration input').setValue('')
+    expect(button(wrapper, 'Save')!.attributes('disabled')).toBeDefined()
+  })
+
   it('shows the error and locks the buttons while saving', async () => {
     const wrapper = mountSection()
     await button(wrapper, 'Edit')!.trigger('click')

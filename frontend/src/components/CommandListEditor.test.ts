@@ -192,51 +192,68 @@ describe('CommandListEditor', () => {
     )
   })
 
-  it('renders a timeout field alongside every command', () => {
+  /** Each command's timeout as the picker shows it. */
+  function timeoutsShown(wrapper: ReturnType<typeof mount>): string[] {
+    return wrapper.findAll('.duration').map((picker) => {
+      const amount = picker.find('input')
+      const unit = (picker.find('select').element as HTMLSelectElement).selectedOptions[0].text
+      return amount.exists()
+        ? `${(amount.element as HTMLInputElement).value} ${unit.trim()}`
+        : unit.trim()
+    })
+  }
+
+  // An inherited timeout has to read as "inherits", not as "no timeout", or
+  // the state looks like a bug.
+  it('renders a timeout picker alongside every command', () => {
     const wrapper = mount([hookCommand('first'), hookCommand('second', 900)])
-    const timeouts = wrapper.findAll('input[type="number"]')
-    expect(timeouts).toHaveLength(2)
-    expect((timeouts[0].element as HTMLInputElement).value).toBe('')
-    expect((timeouts[1].element as HTMLInputElement).value).toBe('900')
+    expect(timeoutsShown(wrapper)).toEqual(['Schedule default', '15 minutes'])
   })
 
-  // The point of the field: an inherited timeout has to read as "inherits
-  // that number", not as "no timeout", or the empty state looks like a bug.
-  it("shows the schedule's timeout as the placeholder for an inherited one", () => {
+  it("names the schedule's timeout beside a command that inherits it", () => {
     const wrapper = renderWithPlugins(CommandListEditor, {
       props: {
-        modelValue: [hookCommand('first')],
+        modelValue: [hookCommand('first'), hookCommand('second', 900)],
         defaultTimeoutSeconds: 60,
         'onUpdate:modelValue': () => {},
       },
     })
-    expect(wrapper.find('input[type="number"]').attributes('placeholder')).toBe('60')
+    const rows = wrapper.findAll('.cmd-list-timeout')
+    expect(rows[0].text()).toContain('The schedule default is 1 minute.')
+    expect(rows[1].text()).not.toContain('The schedule default is')
   })
 
-  it('falls back to naming the schedule default when none is given', () => {
+  it('leaves the inherited number out when none is given', () => {
     const wrapper = mount([hookCommand('first')])
-    expect(wrapper.find('input[type="number"]').attributes('placeholder')).toBe('schedule default')
+    expect(wrapper.text()).not.toContain('The schedule default is')
   })
 
   it('writes an edited timeout back on its own command', async () => {
-    const wrapper = mount([hookCommand('first'), hookCommand('second')])
-    await wrapper.findAll('input[type="number"]')[1].setValue('7200')
+    const wrapper = mount([hookCommand('first'), hookCommand('second', 3600)])
+    await wrapper.find('input[type="number"]').setValue('2')
     expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([
       [hookCommand('first'), hookCommand('second', 7200)],
     ])
   })
 
-  // Clearing the field must mean "inherit the schedule's timeout" rather than
+  // "Schedule default" must mean "inherit the schedule's timeout" rather than
   // "run without one" - a hook with no timeout at all can stall a schedule
   // forever, which is exactly what the bound is for.
-  it('treats a cleared timeout as inherited, not as unlimited', async () => {
+  it('stores the schedule default as inherited, not as unlimited', async () => {
     const wrapper = mount([hookCommand('first', 7200)])
-    await wrapper.find('input[type="number"]').setValue('')
+    await wrapper.find('.duration select').setValue('default')
     expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([[hookCommand('first', null)]])
   })
 
+  it('hands back NaN for a cleared timeout, once, and says why', async () => {
+    const wrapper = mount([hookCommand('first', 7200)])
+    await wrapper.find('input[type="number"]').setValue('')
+    expect(wrapper.emitted('update:modelValue')).toEqual([[[hookCommand('first', NaN)]]])
+    expect(wrapper.find('[role="alert"]').text()).toBe('Enter a number.')
+  })
+
   it('caps the timeout field at the bound the server enforces', () => {
-    const wrapper = mount([hookCommand('first')])
+    const wrapper = mount([hookCommand('first', 1)])
     expect(wrapper.find('input[type="number"]').attributes('max')).toBe(
       String(MAX_HOOK_COMMAND_TIMEOUT_SECONDS),
     )
@@ -245,14 +262,15 @@ describe('CommandListEditor', () => {
   it('numbers each row timeout field so they are distinguishable', () => {
     const wrapper = renderWithPlugins(CommandListEditor, {
       props: {
-        modelValue: [hookCommand('first'), hookCommand('second')],
+        modelValue: [hookCommand('first', 30), hookCommand('second', 45)],
         ariaLabel: 'Pre-backup commands',
         'onUpdate:modelValue': () => {},
       },
     })
     const timeouts = wrapper.findAll('input[type="number"]')
-    expect(timeouts[0].attributes('aria-label')).toBe('Pre-backup commands 1 timeout in seconds')
-    expect(timeouts[1].attributes('aria-label')).toBe('Pre-backup commands 2 timeout in seconds')
+    expect(timeouts[0].attributes('aria-label')).toBe('Pre-backup commands 1 timeout')
+    expect(timeouts[1].attributes('aria-label')).toBe('Pre-backup commands 2 timeout')
+    expect(timeouts[0].attributes('id')).not.toBe(timeouts[1].attributes('id'))
   })
 
   // A row whose script is untouched but whose timeout changed still has to be
@@ -261,7 +279,7 @@ describe('CommandListEditor', () => {
   it('regenerates a row when only its timeout changes externally', async () => {
     const wrapper = mount([hookCommand('first')])
     await wrapper.setProps({ modelValue: [hookCommand('first', 120)] })
-    expect((wrapper.find('input[type="number"]').element as HTMLInputElement).value).toBe('120')
+    expect(timeoutsShown(wrapper)).toEqual(['2 minutes'])
   })
 
   it('leaves the add button unlabeled when no accessible name is given', () => {

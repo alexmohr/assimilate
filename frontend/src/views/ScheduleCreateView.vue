@@ -157,6 +157,7 @@ function blockers(step: StepId): string[] {
   if (step === 'advanced') {
     const problem = lvmSnapshotPercentProblem(form.value)
     if (problem) missing.push(problem)
+    if (Number.isNaN(form.value.hook_timeout_seconds)) missing.push('a valid hook command timeout')
   }
   return missing
 }

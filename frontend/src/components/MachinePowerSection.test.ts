@@ -118,7 +118,10 @@ describe('MachinePowerSection', () => {
     expect(wrapper.find<HTMLInputElement>('#machine-wake-broadcast').element.value).toBe(
       '192.168.1.255',
     )
-    expect(wrapper.find<HTMLInputElement>('#machine-wake-timeout').element.value).toBe('240')
+    expect(wrapper.find<HTMLInputElement>('#machine-wake-timeout').element.value).toBe('4')
+    expect(wrapper.find<HTMLSelectElement>('#machine-wake-timeout-unit').element.value).toBe(
+      'minutes',
+    )
   })
 
   // A schedule can wake a machine its own toggle leaves alone, with this MAC.
@@ -150,7 +153,7 @@ describe('MachinePowerSection', () => {
     const wrapper = mount()
     await startEditingSection(wrapper)
     await wrapper.find('#machine-wake-broadcast').setValue('10.0.0.255')
-    await wrapper.find('#machine-wake-timeout').setValue('300')
+    await wrapper.find('#machine-wake-timeout').setValue('5')
     await wrapper
       .findAllComponents({ name: 'ToggleSwitch' })[1]!
       .vm.$emit('update:modelValue', false)

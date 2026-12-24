@@ -409,6 +409,7 @@ echo "==> Fetching agent IDs..."
 WEB01_ID=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc "SELECT id FROM agents WHERE hostname='web-server-01'")
 DB01_ID=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc "SELECT id FROM agents WHERE hostname='db-server-01'")
 MEDIA_ID=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc "SELECT id FROM agents WHERE hostname='media-store-01'")
+BUILD_ID=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc "SELECT id FROM agents WHERE hostname='build-runner-01'")
 OFFLINE_DUE_ID=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc "SELECT id FROM agents WHERE hostname='offline-due-01'")
 DISABLED_ONLY_ID=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc "SELECT id FROM agents WHERE hostname='disabled-only-01'")
 STALE_REPORT_ID=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc "SELECT id FROM agents WHERE hostname='stale-report-01'")
@@ -1318,15 +1319,21 @@ END
 \$\$;
 SQL
 
-# A databases-only schedule (Files: Off) on two hosts, only one of which has
-# database sources: web-server-01 includes none, so the schedule's page and its
-# Sources section warn that no databases will be dumped there
-# (docs/database-dumps.md, docs/scheduling.md#sources). Left disabled so it
+# A databases-only schedule (Files: Off) on three hosts, only one of which has
+# database sources. web-server-01 never had its database settings saved, so the
+# schedule's page and its Sources section warn that no databases will be dumped
+# there (docs/database-dumps.md, docs/scheduling.md#sources). build-runner-01
+# has them saved with every runtime off: it has no databases on purpose, and is
+# not named in the warning. Left disabled so it
 # never runs: a run would try to reach db-server-01's database servers, which
 # the demo does not have.
+api PUT "/api/agents/build-runner-01/database-backup" '{
+    "dump_dir": "/var/lib/assimilate/database-dumps",
+    "runtimes": {}
+}' > /dev/null
 api POST "/api/schedules" "{
     \"name\": \"Database dumps\",
-    \"agent_ids\": [$WEB01_ID, $DB01_ID],
+    \"agent_ids\": [$WEB01_ID, $DB01_ID, $BUILD_ID],
     \"repo_id\": $REPO_DAILY_ID,
     \"cron_expression\": \"30 1 * * *\",
     \"enabled\": false,

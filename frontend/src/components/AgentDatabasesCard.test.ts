@@ -607,6 +607,14 @@ describe('AgentDatabasesCard', () => {
       expect(wrapper.find('[data-testid="database-dump-asked"]').exists()).toBe(false)
     })
 
+    it('says nothing when the host was set up with every runtime off', async () => {
+      vi.mocked(apiClient.get).mockResolvedValue({
+        data: { ...response([], { runtimes: NO_RUNTIMES }), all_runtimes_off: true },
+      } as never)
+      const wrapper = await mount({ schedules: [sched(5, 'Nightly', true)] })
+      expect(wrapper.find('[data-testid="database-dump-asked"]').exists()).toBe(false)
+    })
+
     // A host that never found a source has none included either.
     it('also warns a host with no sources found', async () => {
       vi.mocked(apiClient.get).mockResolvedValue({ data: response([]) } as never)

@@ -109,6 +109,17 @@ const sources = computed<AgentDatabaseSourceResponse[]>(() => data.value?.source
 /** The sources a backup dumps; none means every schedule asking gets none. */
 const includedCount = computed(() => sources.value.filter((s) => s.included).length)
 
+/**
+ * Whether to say that schedules ask for dumps this host never makes. Settings
+ * saved with every runtime off mean it has no databases, so none are missing.
+ */
+const dumpsMissing = computed(
+  () =>
+    includedCount.value === 0 &&
+    !data.value?.all_runtimes_off &&
+    schedulesAskingForDumps.value.length > 0,
+)
+
 const summaries = computed<RuntimeSummary[]>(() => runtimeSummaries(runtimesFromForm(form.value)))
 
 const includedHint = computed<string>(() =>
@@ -252,7 +263,7 @@ onMounted(load)
         </dl>
         <!-- The other half of the schedule's warning: they ask, this host has nothing included. -->
         <div
-          v-if="includedCount === 0 && schedulesAskingForDumps.length > 0"
+          v-if="dumpsMissing"
           class="notice-bar"
           role="status"
           data-testid="database-dump-asked"

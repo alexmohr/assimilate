@@ -111,6 +111,7 @@ async fn build_response(
     let settings = db::databases::get_agent_database_backup(&state.pool, agent_id).await?;
     let rows = db::databases::list_agent_database_sources(&state.pool, agent_id).await?;
     let selection = settings.selection;
+    let all_runtimes_off = settings.all_runtimes_off();
     Ok(AgentDatabasesResponse {
         settings: AgentDatabaseSettingsResponse {
             dump_dir: settings.dump_dir,
@@ -121,6 +122,7 @@ async fn build_response(
             .into_iter()
             .map(|row| source_to_response(row, selection))
             .collect(),
+        all_runtimes_off,
         scan_error: None,
     })
 }
@@ -613,6 +615,42 @@ mod tests {
             container: "postgres".to_owned(),
             databases: vec!["orders".to_owned()],
             error: None,
+        }
+    }
+
+    /// Every runtime off means "no databases here" only once somebody saved
+    /// it: a host nobody set up yet starts out the same way.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn all_runtimes_off_is_told_from_never_set_up(pool: PgPool) {
+        let (fixture, _requests) = scan_fixture(&pool).await;
+        let new_host = build_response(&fixture.state, fixture.agent_id)
+            .await
+            .unwrap();
+        assert!(!new_host.settings.runtimes.any());
+        assert!(!new_host.all_runtimes_off);
+
+        let mut mongodb = DatabaseRuntimes::default();
+        mongodb.host_mongodb.enabled = true;
+        for (runtimes, all_off) in [
+            (DatabaseRuntimes::default(), true),
+            (mongodb, false),
+            (DatabaseRuntimes::default(), true),
+        ] {
+            let Json(saved) = update_agent_database_backup(
+                State(fixture.state.clone()),
+                RequireAdmin(fixture.admin.clone()),
+                Path("db-host".to_owned()),
+                Query(DomainQuery { domain: None }),
+                ApiJson(UpdateAgentDatabaseBackupRequest {
+                    dump_dir: "/srv/dumps".to_owned(),
+                    runtimes,
+                    selection: None,
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(saved.all_runtimes_off, all_off);
         }
     }
 

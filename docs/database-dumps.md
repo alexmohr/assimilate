@@ -65,6 +65,8 @@ Every schedule takes **Databases** under its **Settings → Sources** (or the **
 
 A schedule that takes databases on a host that includes no source backs that host up without them, and says so: the schedule's page and its Sources section name every such host with a link to its database settings, and the host's **Databases** section names the schedules asking. The same applies to [virtual machines](vm-snapshots.md) on a host that includes no domain.
 
+A host whose settings were saved with every place above turned off has no databases on purpose, so neither page warns about it: the schedule's table shows **No databases (all runtimes off)** for it instead. A host whose settings were never saved also starts with everything off, but still gets the warning, because it may only be waiting to be set up. If it has no databases, open its **Databases** section, click **Edit**, leave everything off and click **Save**.
+
 ## How sources are found
 
 The agent groups what it finds into **sources**, one per database workload:

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT database_dump_dir, database_selection AS \"database_selection: DatabaseSelectionMode\", database_kubernetes_enabled, database_kubeconfig_path, database_docker_enabled, database_docker_socket, database_host_enabled, database_host_os_user, database_host_socket_dir, database_host_port, database_host_bin_dir, database_host_mysql_enabled, database_host_mysql_engine AS \"database_host_mysql_engine: MysqlEngine\", database_host_mysql_os_user, database_host_mysql_socket, database_host_mysql_port, database_host_mysql_bin_dir, database_host_mongodb_enabled, database_host_mongodb_os_user, database_host_mongodb_port, database_host_mongodb_config_file, database_host_mongodb_bin_dir, database_host_sqlite_enabled, database_host_sqlite_os_user, database_host_sqlite_files, database_host_sqlite_bin_dir FROM agents WHERE id = $1",
+  "query": "SELECT database_dump_dir, database_selection AS \"database_selection: DatabaseSelectionMode\", database_kubernetes_enabled, database_kubeconfig_path, database_docker_enabled, database_docker_socket, database_host_enabled, database_host_os_user, database_host_socket_dir, database_host_port, database_host_bin_dir, database_host_mysql_enabled, database_host_mysql_engine AS \"database_host_mysql_engine: MysqlEngine\", database_host_mysql_os_user, database_host_mysql_socket, database_host_mysql_port, database_host_mysql_bin_dir, database_host_mongodb_enabled, database_host_mongodb_os_user, database_host_mongodb_port, database_host_mongodb_config_file, database_host_mongodb_bin_dir, database_host_sqlite_enabled, database_host_sqlite_os_user, database_host_sqlite_files, database_host_sqlite_bin_dir, database_settings_saved FROM agents WHERE id = $1",
   "describe": {
     "columns": [
       {
@@ -288,6 +288,17 @@
             "name": "database_host_sqlite_bin_dir"
           }
         }
+      },
+      {
+        "ordinal": 26,
+        "name": "database_settings_saved",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "database_settings_saved"
+          }
+        }
       }
     ],
     "parameters": {
@@ -321,8 +332,9 @@
       false,
       true,
       false,
-      true
+      true,
+      false
     ]
   },
-  "hash": "60db8d635f012062e9ae80da48354ccf4139d81e1c585d4d32a16190d1c40c91"
+  "hash": "6cbc83856945394b30e0c3ce28a878d36ceaf8923fa47a36255ad13a4193de2c"
 }

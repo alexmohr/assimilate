@@ -314,6 +314,10 @@ pub struct AgentDatabasesResponse {
     pub settings: AgentDatabaseSettingsResponse,
     /// The sources of this host, by runtime, namespace and name.
     pub sources: Vec<AgentDatabaseSourceResponse>,
+    /// Whether the host has no databases by configuration: its settings were
+    /// saved with every runtime off. `false` for a host whose settings nobody
+    /// saved yet, although it also starts with every runtime off.
+    pub all_runtimes_off: bool,
     /// Why a runtime could not be searched, when a scan found sources in the
     /// others but not in every runtime. Only a scan sets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

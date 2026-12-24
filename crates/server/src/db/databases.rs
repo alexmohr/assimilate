@@ -28,6 +28,18 @@ pub struct AgentDatabaseBackupRow {
     pub runtimes: DatabaseRuntimes,
     /// Which direction the per-source flags are read in.
     pub selection: DatabaseSelectionMode,
+    /// Whether anyone ever saved these settings, rather than them still being
+    /// the ones a new host starts with.
+    pub saved: bool,
+}
+
+impl AgentDatabaseBackupRow {
+    /// Whether the host has no databases by configuration: its settings were
+    /// saved with every runtime off.
+    #[must_use]
+    pub const fn all_runtimes_off(&self) -> bool {
+        self.saved && !self.runtimes.any()
+    }
 }
 
 /// New dump settings for a host. A `None` selection keeps the stored mode,
@@ -182,8 +194,8 @@ pub async fn get_agent_database_backup(
          database_host_mongodb_enabled, database_host_mongodb_os_user, \
          database_host_mongodb_port, database_host_mongodb_config_file, \
          database_host_mongodb_bin_dir, database_host_sqlite_enabled, \
-         database_host_sqlite_os_user, database_host_sqlite_files, database_host_sqlite_bin_dir \
-         FROM agents WHERE id = $1",
+         database_host_sqlite_os_user, database_host_sqlite_files, database_host_sqlite_bin_dir, \
+         database_settings_saved FROM agents WHERE id = $1",
         agent_id,
     )
     .fetch_one(pool)
@@ -192,6 +204,7 @@ pub async fn get_agent_database_backup(
     Ok(AgentDatabaseBackupRow {
         dump_dir: row.database_dump_dir,
         selection: row.database_selection,
+        saved: row.database_settings_saved,
         runtimes: DatabaseRuntimes {
             kubernetes: row.database_kubernetes_enabled,
             kubeconfig_path: row.database_kubeconfig_path,
@@ -254,8 +267,8 @@ pub async fn update_agent_database_backup(
          database_host_mongodb_os_user = $20, database_host_mongodb_port = $21, \
          database_host_mongodb_config_file = $22, database_host_mongodb_bin_dir = $23, \
          database_host_sqlite_enabled = $24, database_host_sqlite_os_user = $25, \
-         database_host_sqlite_files = $26, database_host_sqlite_bin_dir = $27 WHERE id = $1 \
-         RETURNING id",
+         database_host_sqlite_files = $26, database_host_sqlite_bin_dir = $27, \
+         database_settings_saved = TRUE WHERE id = $1 RETURNING id",
         agent_id,
         patch.dump_dir,
         patch.selection.map(|selection| selection.to_string()) as Option<String>,

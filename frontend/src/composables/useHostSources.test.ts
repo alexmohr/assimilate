@@ -135,6 +135,26 @@ describe('useHostSources', () => {
     expect(hostsWithout('databases')).toEqual([])
   })
 
+  // A host set up with every runtime off has no databases on purpose. Sources an
+  // earlier scan found are still listed there, but no backup dumps them.
+  it('does not count a host with every database runtime off as missing databases', async () => {
+    included = { 'host-1': [[], []], 'host-2': [[], [true]], 'host-3': [[], []] }
+    vi.mocked(getAgentDatabases).mockImplementation(
+      async (hostname) =>
+        ({
+          sources: flags(hostname)[1].map((inc, i) => ({ id: i, included: inc })),
+          all_runtimes_off: hostname !== 'host-3',
+        }) as unknown as AgentDatabasesResponse,
+    )
+    const { counts, hostsWithout } = useHostSources(() => [host(1), host(2), host(3)], admin)
+    await flushPromises()
+
+    expect(counts.value.get(1)).toEqual({ vms: 0, databases: 'runtimes_off' })
+    expect(counts.value.get(2)).toEqual({ vms: 0, databases: 'runtimes_off' })
+    expect(hostsWithout('databases').map((h) => h.id)).toEqual([3])
+    expect(hostsWithout('vms').map((h) => h.id)).toEqual([1, 2, 3])
+  })
+
   // One list failing (say, the database list refused) never hides the other.
   it('keeps the count it could read when the other list fails', async () => {
     included = { 'host-1': [[true], []] }

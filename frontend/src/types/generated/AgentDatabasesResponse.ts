@@ -16,6 +16,12 @@ export type AgentDatabasesResponse = {
    */
   sources: Array<AgentDatabaseSourceResponse>;
   /**
+   * Whether the host has no databases by configuration: its settings were
+   * saved with every runtime off. `false` for a host whose settings nobody
+   * saved yet, although it also starts with every runtime off.
+   */
+  all_runtimes_off: boolean;
+  /**
    * Why a runtime could not be searched, when a scan found sources in the
    * others but not in every runtime. Only a scan sets it.
    */

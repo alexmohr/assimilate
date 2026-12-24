@@ -578,6 +578,21 @@ describe('ScheduleSourcesPane', () => {
       expect(cell.classes()).toContain('source-missing')
     })
 
+    it('says a host has no databases when all its runtimes are off, without a warning', async () => {
+      vi.mocked(getAgentDatabases).mockResolvedValue({
+        sources: [],
+        all_runtimes_off: true,
+      } as unknown as AgentDatabasesResponse)
+      const wrapper = mount({ form: form({ database_backup_enabled: true }) })
+      await flushPromises()
+
+      const cell = wrapper.findAll('tbody tr')[0].findAll('td')[4]
+      expect(cell.text()).toBe('No databases (all runtimes off)')
+      expect(cell.classes()).toContain('muted')
+      expect(cell.classes()).not.toContain('source-missing')
+      expect(wrapper.find('[data-testid="source-not-set-up-databases"]').exists()).toBe(false)
+    })
+
     // A schedule editor who is not an admin may read each host's VMs but not
     // its database list: the table says the schedule takes databases, without
     // a count it cannot know, and never calls that "None set up".

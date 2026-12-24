@@ -280,7 +280,7 @@ no issue. npm packages are not covered.
 
 ## CI runs and runner capacity
 
-GitHub runs a limited number of jobs at a time, and few of them on macOS. Five
+GitHub runs a limited number of jobs at a time, and few of them on macOS. Six
 things keep that capacity for runs that matter:
 
 - a pull request starts the macOS, Windows and desktop installer jobs only when

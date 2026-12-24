@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+name: Set up the Linux package build
+description: >-
+  Installs rpmbuild and copies /app out of a server image to $RUNNER_TEMP/app, where scripts/build-linux-packages.sh takes the files of the .deb and .rpm packages from.
+inputs:
+  image:
+    description: The server image, with a tag or a digest.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install rpmbuild
+      shell: bash
+      run: sudo apt-get update && sudo apt-get install -y rpm
+    - name: Copy the files out of the image
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+      run: |
+        container="$(docker create "$IMAGE")"
+        docker cp "$container:/app" "$RUNNER_TEMP/app"
+        docker rm "$container"

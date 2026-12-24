@@ -89,17 +89,17 @@ jobs:
           platforms: ${{ matrix.platform }}
       # The Linux packages hold the files of the image pushed above, so nothing
       # is compiled again. linux-packages.yml tests them on more distributions.
+      - name: Set up the Linux package build
+        if: matrix.image == 'assimilate'
+        uses: ./.github/actions/setup-linux-package-build
+        with:
+          image: ghcr.io/${{ github.repository_owner }}/assimilate@${{ steps.build.outputs.digest }}
       - name: Build the Linux packages
         if: matrix.image == 'assimilate'
         env:
-          IMAGE: ghcr.io/${{ github.repository_owner }}/assimilate@${{ steps.build.outputs.digest }}
           SERVER_VERSION: ${{ inputs.server-version }}
           AGENT_VERSION: ${{ inputs.agent-version }}
         run: |
-          sudo apt-get update && sudo apt-get install -y rpm
-          container="$(docker create "$IMAGE")"
-          docker cp "$container:/app" "$RUNNER_TEMP/app"
-          docker rm "$container"
           scripts/build-linux-packages.sh "$RUNNER_TEMP/app" "$(uname -m)" "$SERVER_VERSION" "$AGENT_VERSION" "$RUNNER_TEMP/packages"
           FAST=1 scripts/build-linux-packages.sh "$RUNNER_TEMP/app" "$(uname -m)" "$SERVER_VERSION.1" "$AGENT_VERSION.1" "$RUNNER_TEMP/newer"
       - name: Test the Linux packages

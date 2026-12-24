@@ -129,4 +129,70 @@ test.describe('New schedule wizard', () => {
       expect(removed.ok()).toBe(true)
     }
   })
+
+  test('a paused schedule from the database host template', async ({ page }) => {
+    await loginAsAdmin(page)
+    await page.goto('/schedules/new')
+    const foot = page.locator('.wizard-foot')
+    const next = foot.getByRole('button', { name: 'Continue' })
+    const current = page.locator('.wizard-step--current')
+
+    const name = `e2e wizard template ${Date.now()}`
+    await page.locator('#schedule-name').fill(name)
+    await page.getByRole('switch', { name: 'Enabled' }).click()
+    await page.locator('#schedule-template').selectOption({ label: 'Database host' })
+    await expect(page.getByTestId('template-kept')).toHaveCount(0)
+    await next.click()
+
+    // The template's paths are filled in, with what to know about them, and
+    // web-server-01 has no databases to dump.
+    await expect(current).toContainText('Sources')
+    await page.locator('.multi-select-trigger').click()
+    await page.getByRole('checkbox', { name: 'Production Web Server' }).check()
+    await page.locator('.multi-select-trigger').click()
+    await expect(page.locator('.own-files .path-item').first()).toHaveText('/etc')
+    await expect(page.getByTestId('template-paths-exist')).toContainText('/etc')
+    await expect(page.getByTestId('template-notes')).toContainText('private keys')
+    await expect(page.getByTestId('template-databases-dumped')).toContainText('/var/lib/mysql')
+    await expect(page.getByTestId('source-not-set-up-databases')).toBeVisible()
+
+    // Without dumps the excluded live files would be lost without a word.
+    const databases = page.getByRole('switch', { name: 'Databases' })
+    await databases.click()
+    await expect(page.getByTestId('template-databases-lost')).toBeVisible()
+    await databases.click()
+    await expect(page.getByTestId('template-databases-lost')).toHaveCount(0)
+
+    await page
+      .getByRole('navigation', { name: 'Schedule steps' })
+      .getByRole('button', { name: /Review/ })
+      .click()
+    await expect(current).toContainText('Review')
+
+    const [created] = await Promise.all([
+      page.waitForResponse(
+        (resp) => resp.url().endsWith('/api/schedules') && resp.request().method() === 'POST',
+      ),
+      foot.getByRole('button', { name: 'Create schedule', exact: true }).click(),
+    ])
+    expect(created.ok()).toBe(true)
+    const { id } = (await created.json()) as { id: number }
+    try {
+      expect(created.request().postDataJSON()).toMatchObject({
+        name,
+        enabled: false,
+        files_mode: 'own',
+        backup_sources: ['/etc'],
+        exclude_patterns_raw: expect.stringContaining('/var/lib/postgresql'),
+        database_backup_enabled: true,
+        cron_expression: '30 1 * * *',
+        keep_hourly: 0,
+        keep_daily: 14,
+      })
+      await expect(page.getByRole('heading', { name })).toBeVisible()
+    } finally {
+      const removed = await page.request.delete(`/api/schedules/${id}`)
+      expect(removed.ok()).toBe(true)
+    }
+  })
 })

@@ -1357,6 +1357,20 @@ api POST "/api/schedules" "{
     \"keep_monthly\": 6
 }" > /dev/null
 
+# A schedule made from the server's Web server template, the way the wizard
+# fills one in (docs/scheduling.md#start-from-a-template). Left disabled so
+# it never runs: a run fails when one of its folders is missing on the host.
+WEB_TEMPLATE_SCHEDULE=$(api GET "/api/schedules/templates" | jq -ce \
+    --argjson agent_id "$WEB01_ID" --argjson repo_id "$REPO_DAILY_ID" \
+    '.[] | select(.id == "web_server") + {
+        name: "Web server from template",
+        agent_ids: [$agent_id],
+        repo_id: $repo_id,
+        enabled: false,
+        files_mode: "own"
+    }')
+api POST "/api/schedules" "$WEB_TEMPLATE_SCHEDULE" > /dev/null
+
 # A schedule taking each host's files that was moved onto web-server-01, which
 # lists no backup paths yet. Creating it there is refused, but moving it there
 # is allowed so the host's paths can be set up afterwards; until then the

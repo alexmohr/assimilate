@@ -298,6 +298,7 @@ The request also takes `archive_name` (left out, all archives are mounted), `mou
 | `GET` | `/api/schedules` | List all schedules |
 | `POST` | `/api/schedules` | Create a schedule |
 | `GET` | `/api/schedules/cron-preview` | Check a cron expression (`cron_expression`) with the validator saving a schedule uses and, if it is valid, list its next runs (`count`, 1-10, default 3) in the server's timezone |
+| `GET` | `/api/schedules/templates` | List the [workload templates](scheduling.md#start-from-a-template) a new schedule can start from |
 | `GET` / `PUT` / `DELETE` | `/api/schedules/{id}` | Get, update, or delete a schedule |
 | `POST` | `/api/schedules/{id}/run` | Trigger an immediate run for this schedule |
 | `POST` | `/api/schedules/{id}/cancel` | Cancel a running backup for this schedule |

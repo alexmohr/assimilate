@@ -20,6 +20,7 @@ import type {
   ScheduleBackupSourcesResponse,
   ScheduleRepoResponse,
   ScheduleTargetResponse,
+  ScheduleTemplate,
   ScheduleWakeOverride,
   HealthSummaryResponse,
 } from '../types/generated'
@@ -126,6 +127,12 @@ export async function previewCron(cronExpression: string): Promise<CronPreviewRe
   const response = await apiClient.get<CronPreviewResponse>('/schedules/cron-preview', {
     params: { cron_expression: cronExpression },
   })
+  return response.data
+}
+
+/** The workload templates a new backup schedule can start from. */
+export async function listScheduleTemplates(): Promise<ScheduleTemplate[]> {
+  const response = await apiClient.get<ScheduleTemplate[]>('/schedules/templates')
   return response.data
 }
 

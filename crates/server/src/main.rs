@@ -1032,6 +1032,10 @@ fn schedule_and_config_routes() -> Router<AppState> {
             get(api::schedules::preview_cron),
         )
         .route(
+            "/api/schedules/templates",
+            get(api::schedules::templates::list_schedule_templates),
+        )
+        .route(
             "/api/schedules/{id}",
             get(api::schedules::get_schedule)
                 .put(api::schedules::update_schedule)

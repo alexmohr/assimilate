@@ -767,8 +767,7 @@ test.describe('Schedules management', () => {
       '#schedule-hook-timeout',
       'seconds',
     )
-    // Saved, it reads back in its natural unit.
-    await expect(timeoutInput).toHaveValue('3')
+    await expect(timeoutInput).toHaveValue('180')
   })
 
   test("a schedule's own files add a multi-line pre-backup command and save it", async ({

@@ -124,7 +124,8 @@ test.describe('catch-up on the host', () => {
 
     await section.getByRole('button', { name: 'Edit' }).click()
     await expect(section.locator('#availability-recheck')).toHaveCount(0)
-    await expect(section.locator('#availability-give-up')).toBeVisible()
+    // By name: a window of "Never" has no number, only the choice itself.
+    await expect(section.getByLabel('Stop waiting after', { exact: true })).toBeVisible()
   })
 
   /** Off is the default: an unreachable always-on host is simply a failure. */

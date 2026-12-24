@@ -87,7 +87,8 @@ test("nothing is published before everything is built", () => {
     const needs = JOBS.get(id).match(/needs: \[(.*)\]/)[1].split(", ");
     assert.ok(needs.includes("build-agent") && needs.includes("desktop"), id);
   }
-  assert.match(JOBS.get("release"), /needs: \[.*\bpublish\b/);
+  const release = JOBS.get("release").match(/needs: \[(.*)\]/)[1].split(", ");
+  assert.ok(release.includes("publish") && release.includes("publish-demo"));
 });
 
 test("a release leaves the nightly's images alone", () => {

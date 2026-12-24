@@ -37,7 +37,7 @@ const COPY: Record<SourceKind, { title: string; takes: string; missing: string; 
     title: 'No databases will be dumped',
     takes: 'databases',
     missing: 'none are set up on',
-    fix: "Scan or select them in each host's Sources tab, or turn databases off for this schedule.",
+    fix: "Scan or select them in each host's Sources tab, or turn databases off for this schedule. If a host has no databases, save its database settings with everything turned off.",
   },
 }
 

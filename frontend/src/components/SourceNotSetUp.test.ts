@@ -47,6 +47,13 @@ describe('SourceNotSetUp', () => {
     )
   })
 
+  // Saving the settings is what tells a host with none from one not set up yet.
+  it('says how to mark a host as having no databases', () => {
+    expect(text(render([host(1, 'web-01')]))).toContain(
+      'If a host has no databases, save its database settings with everything turned off.',
+    )
+  })
+
   it('says the same of virtual machines, under its own test id', () => {
     const wrapper = render([host(1, 'virt-01')], 'vms')
     expect(wrapper.find('[data-testid="source-not-set-up-vms"]').exists()).toBe(true)

@@ -27,8 +27,12 @@ export function hostsWithoutPaths(hosts: readonly AgentRow[]): AgentRow[] {
 export interface HostSourceCounts {
   /** `null` when the list could not be read. */
   vms: number | null
-  /** `null` when the list could not be read, or the viewer may not read it. */
-  databases: number | null
+  /**
+   * `null` when the list could not be read, or the viewer may not read it;
+   * `'runtimes_off'` when the host's settings were saved with every database
+   * runtime off, so it has none on purpose and none are missing.
+   */
+  databases: number | null | 'runtimes_off'
 }
 
 /** What the viewer may read. A host's database list names its servers' sockets and users, so only an admin reads it. */
@@ -43,7 +47,8 @@ export interface HostSourcesAccess {
  * whatever it includes, and each schedule takes that or opts out. So "this
  * schedule asks for databases but gets none" now means the host includes no
  * database source (none found, or none selected), which only the host's own
- * VM and database lists say. A host whose lists could not be read is left
+ * VM and database lists say. A host set up with every database runtime off has
+ * no databases on purpose and is not one of them. A host whose lists could not be read is left
  * out of `counts` rather than reported as having nothing.
  */
 export function useHostSources(
@@ -60,13 +65,19 @@ export function useHostSources(
   const unreadable = ref(new Set<number>())
 
   /** Each list is read on its own, so one that fails or is not the viewer's to read never hides the other. */
-  async function countOf(read: () => Promise<number>): Promise<number | null> {
+  async function countOf<T>(read: () => Promise<T>): Promise<T | null> {
     try {
       return await read()
     } catch (e: unknown) {
       logger.error('loading host sources failed', e)
       return null
     }
+  }
+
+  async function countDatabases(host: AgentRow): Promise<number | 'runtimes_off'> {
+    const { all_runtimes_off, sources } = await getAgentDatabases(host.hostname, host.domain)
+    // Sources an earlier scan found stay listed, but no backup dumps them now.
+    return all_runtimes_off ? 'runtimes_off' : sources.filter((source) => source.included).length
   }
 
   async function countFor(host: AgentRow): Promise<HostSourceCounts | null> {
@@ -76,14 +87,7 @@ export function useHostSources(
         async () =>
           (await getAgentVms(host.hostname, host.domain)).vms.filter((vm) => vm.included).length,
       ),
-      access.canReadDatabases()
-        ? countOf(
-            async () =>
-              (await getAgentDatabases(host.hostname, host.domain)).sources.filter(
-                (source) => source.included,
-              ).length,
-          )
-        : Promise.resolve(null),
+      access.canReadDatabases() ? countOf(() => countDatabases(host)) : Promise.resolve(null),
     ])
     return vms === null && databases === null ? null : { vms, databases }
   }

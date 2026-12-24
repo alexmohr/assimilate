@@ -248,7 +248,7 @@ A failed check ends the run as a **Warning**: its report names the archive and b
 
 ### Virtual machines and databases
 
-**Virtual machines** and **Databases** each take what every host includes under its own Sources tab — see [VM Snapshots](vm-snapshots.md) and [Database Dumps](database-dumps.md). Turn either off to leave it out of this schedule. A host that includes none shows a warning on the schedule page and in this section, naming the host.
+**Virtual machines** and **Databases** each take what every host includes under its own Sources tab — see [VM Snapshots](vm-snapshots.md) and [Database Dumps](database-dumps.md). Turn either off to leave it out of this schedule. A host that includes none shows a warning on the schedule page and in this section, naming the host. A host whose database settings were saved with everything turned off has no databases on purpose and is not named; see [Configure a host](database-dumps.md#configure-a-host).
 
 ### What each host will back up
 

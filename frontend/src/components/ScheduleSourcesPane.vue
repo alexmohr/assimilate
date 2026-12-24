@@ -167,7 +167,7 @@ const hostsWithoutDatabases = computed(() =>
   form.value.database_backup_enabled ? hostsWithout('databases') : [],
 )
 
-/** "2 VMs", "None set up", or "Off" when this schedule leaves them out. */
+/** "2 VMs", "None set up", "No databases (all runtimes off)", or "Off" when this schedule leaves them out. */
 interface SourceCell {
   text: string
   muted: boolean
@@ -179,17 +179,19 @@ interface SourceCell {
 function countOf(
   hostCounts: HostSourceCounts | 'failed' | undefined,
   kind: HostSourceKind,
-): number | null | undefined | 'failed' {
+): HostSourceCounts[HostSourceKind] | undefined | 'failed' {
   return hostCounts === 'failed' ? 'failed' : hostCounts?.[kind]
 }
 
 function sourceCell(
   on: boolean,
-  count: number | null | undefined | 'failed',
+  count: ReturnType<typeof countOf>,
   units: { one: string; many: string },
 ): SourceCell {
   if (!on) return { text: 'Off', muted: true, missing: false }
   if (count === 'failed') return { text: 'Could not read', muted: true, missing: false }
+  if (count === 'runtimes_off')
+    return { text: 'No databases (all runtimes off)', muted: true, missing: false }
   if (count === undefined) return { text: '...', muted: true, missing: false }
   // Taken, but the list is not one this viewer can read (or it alone failed to load).
   if (count === null) return { text: 'Yes', muted: false, missing: false }

@@ -60,4 +60,25 @@ test.describe('Databases a host has none of', () => {
     await sources.getByRole('switch', { name: 'Databases' }).click()
     await expect(sources.getByTestId('source-not-set-up-databases')).toHaveCount(0)
   })
+
+  // build-runner-01's database settings are saved with every runtime off: it
+  // has no databases on purpose, so nothing is missing on either page.
+  test('a host with every database runtime off is not warned about', async ({ page }) => {
+    await loginAsAdmin(page)
+    const id = await scheduleIdByName(page, 'Database dumps')
+    await page.goto(`/schedules/${id}?tab=settings&section=sources`)
+
+    const sources = await openSettingsSection(page, 'Sources')
+    const row = sources.getByRole('row', { name: /build-runner-01|Build Runner/ })
+    await expect(row).toContainText('No databases (all runtimes off)', { timeout: 15_000 })
+    await expect(sources.getByTestId('source-not-set-up-databases')).not.toContainText(
+      /build-runner-01|Build Runner/,
+    )
+
+    await page.goto('/agents/build-runner-01?tab=sources&section=databases')
+    await expect(page.getByText('Every source except the ones excluded below')).toBeVisible({
+      timeout: 15_000,
+    })
+    await expect(page.getByTestId('database-dump-asked')).toHaveCount(0)
+  })
 })

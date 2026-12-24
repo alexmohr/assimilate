@@ -814,7 +814,7 @@ test.describe('Schedules management', () => {
       timeout_seconds: 7200,
     })
 
-    await expect(own.getByText('Timeout: 7200s')).toBeVisible()
+    await expect(own.getByText('Timeout: 2 hours')).toBeVisible()
   })
 
   // Include patterns rescue a path from a broader exclude - the happy path

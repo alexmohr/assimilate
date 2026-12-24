@@ -14,6 +14,7 @@ import {
   updateAgentVmSnapshot,
 } from '../api/vms'
 import { badgeClass, type BadgeTone } from '../utils/badge'
+import { TIMEOUT_UNITS, humanizeTimeout } from '../utils/duration'
 import { extractError } from '../utils/error'
 import { formatBytes, listSeparator } from '../utils/format'
 import { useSchedulesAsking } from '../composables/useHostSources'
@@ -430,7 +431,7 @@ onMounted(load)
             <dt>New full image after</dt>
             <dd>{{ fullInterval }} increments</dd>
             <dt>Snapshot timeout</dt>
-            <dd>{{ timeoutSeconds }} seconds per domain</dd>
+            <dd>{{ humanizeTimeout(timeoutSeconds) }} per domain</dd>
             <dt>Default limit per domain</dt>
             <dd>{{ defaultLimitGib === 0 ? 'No limit' : `${defaultLimitGib} GiB` }}</dd>
           </dl>
@@ -534,7 +535,7 @@ onMounted(load)
                 v-model="timeoutSeconds"
                 label="Snapshot timeout"
                 base-unit="seconds"
-                :units="['seconds', 'minutes', 'hours']"
+                :units="TIMEOUT_UNITS"
                 :min="1"
               />
             </PaneRow>

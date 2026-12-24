@@ -7,7 +7,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 import { computed, ref, useId, watch } from 'vue'
 import { X } from '@lucide/vue'
 import DurationInput from './DurationInput.vue'
-import { describeDuration } from '../utils/duration'
+import { TIMEOUT_UNITS, humanizeTimeout } from '../utils/duration'
 import { MAX_HOOK_COMMAND_TIMEOUT_SECONDS } from '../utils/hookCommands'
 import type { HookCommand } from '../types/generated'
 
@@ -130,8 +130,6 @@ function removeCommand(index: number): void {
   rows.value = next
 }
 
-const TIMEOUT_UNITS = ['seconds', 'minutes', 'hours'] as const
-
 const idPrefix = useId()
 
 /** The picker's 0 is "Schedule default", stored as `null`: inherit, not "no timeout". */
@@ -141,7 +139,7 @@ function updateTimeout(row: CommandRow, seconds: number): void {
 
 const inheritedText = computed<string | null>(() =>
   props.defaultTimeoutSeconds
-    ? `The schedule default is ${describeDuration(props.defaultTimeoutSeconds, 'seconds', TIMEOUT_UNITS)}.`
+    ? `The schedule default is ${humanizeTimeout(props.defaultTimeoutSeconds)}.`
     : null,
 )
 </script>

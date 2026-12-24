@@ -70,7 +70,7 @@ describe('FileSourcesView', () => {
   it('says what a command without its own timeout runs under', () => {
     const groups = viewGroups(mountView({ inheritedTimeout: 'the host default (60s)' }))
     expect(groups['Pre-backup commands']).toContain('Timeout: the host default (60s)')
-    expect(groups['Post-backup commands']).toContain('Timeout: 30s')
+    expect(groups['Post-backup commands']).toContain('Timeout: 30 seconds')
     expect(viewGroups(mountView())['Pre-backup commands']).toContain(
       "Timeout: the schedule's hook command timeout",
     )

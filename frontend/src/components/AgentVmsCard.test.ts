@@ -82,7 +82,7 @@ describe('AgentVmsCard', () => {
     const text = (await mount()).text()
     expect(text).toContain('/srv/vm-staging')
     expect(text).toContain('7 increments')
-    expect(text).toContain('1800 seconds per domain')
+    expect(text).toContain('30 minutes per domain')
     expect(text).toContain('200 GiB')
   })
 

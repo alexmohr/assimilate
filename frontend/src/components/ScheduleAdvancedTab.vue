@@ -10,6 +10,7 @@ import DurationInput from './DurationInput.vue'
 import ToggleSwitch from './ToggleSwitch.vue'
 import PaneRow from './PaneRow.vue'
 import type { AgentRow } from '../types/agent'
+import { TIMEOUT_UNITS } from '../utils/duration'
 import { isFsSnapshotOn } from '../utils/fsSnapshot'
 import { MAX_HOOK_TIMEOUT_SECONDS } from '../utils/hookCommands'
 import type { FsSnapshotMode } from '../types/generated'
@@ -192,7 +193,7 @@ const hostsWithoutSnapshotTools = computed(() =>
             v-model="form.hook_timeout_seconds"
             label="Hook command timeout"
             base-unit="seconds"
-            :units="['seconds', 'minutes', 'hours']"
+            :units="TIMEOUT_UNITS"
             :min="1"
             :max="MAX_HOOK_TIMEOUT_SECONDS"
           />

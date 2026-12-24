@@ -7,6 +7,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 import { computed, ref, watch } from 'vue'
 import { ChevronRight, CornerDownRight } from '@lucide/vue'
 import { updateMachinePower, type Machine } from '../api/machines'
+import { TIMEOUT_UNITS, humanizeTimeout } from '../utils/duration'
 import { extractError } from '../utils/error'
 import { scheduleChoiceText, scheduleLabel } from '../utils/machine'
 import DurationInput from './DurationInput.vue'
@@ -145,7 +146,7 @@ async function save(): Promise<void> {
             {{ power.wake_broadcast_address ?? (wakeSecretsHidden ? 'Hidden' : 'Default') }}
           </dd>
           <dt>Wait after waking</dt>
-          <dd>{{ power.wake_timeout_seconds }} seconds</dd>
+          <dd>{{ humanizeTimeout(power.wake_timeout_seconds) }}</dd>
         </template>
         <template v-if="machine.can_shut_down">
           <dt>Shut down after backup</dt>
@@ -252,7 +253,7 @@ async function save(): Promise<void> {
               v-model="wakeTimeout"
               label="Wait after waking"
               base-unit="seconds"
-              :units="['seconds', 'minutes', 'hours']"
+              :units="TIMEOUT_UNITS"
               :min="1"
             />
           </PaneRow>

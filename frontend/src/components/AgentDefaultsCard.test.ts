@@ -118,7 +118,7 @@ describe('AgentDefaultsCard', () => {
       },
     })
     const text = wrapper.text()
-    expect(text).toContain('Timeout: 7200s')
+    expect(text).toContain('Timeout: 2 hours')
     expect(text).toContain("Timeout: the schedule's hook command timeout")
   })
 

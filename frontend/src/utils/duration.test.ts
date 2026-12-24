@@ -7,6 +7,7 @@ import {
   convertTime,
   describeDuration,
   humanizeMinutes,
+  humanizeTimeout,
   inUnit,
   naturalUnit,
 } from './duration'
@@ -60,6 +61,16 @@ describe('conversion', () => {
     expect(convertTime(1.5, 'hours', 'minutes')).toBe(90)
     expect(convertTime(0.5, 'minutes', 'minutes')).toBe(0.5)
     expect(convertTime(2.5, 'days', 'minutes')).toBe(3600)
+  })
+
+  it('reads a timeout as its picker shows it, in hours at most', () => {
+    expect([30, 90, 240, 7200, 86_400].map(humanizeTimeout)).toEqual([
+      '30 seconds',
+      '90 seconds',
+      '4 minutes',
+      '2 hours',
+      '24 hours',
+    ])
   })
 
   it('describes a stored value in the coarsest unit offered', () => {

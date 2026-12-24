@@ -7,7 +7,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 import { computed, onMounted, ref, watch } from 'vue'
 import { getMachine, type Machine } from '../api/machines'
 import type { RepoWithStats } from '../types/repo'
-import { humanizeMinutes } from '../utils/duration'
+import { humanizeMinutes, humanizeTimeout } from '../utils/duration'
 import { extractError } from '../utils/error'
 import { relativeTime } from '../utils/format'
 import { scheduleLabel } from '../utils/machine'
@@ -92,7 +92,7 @@ const macText = computed(() => power.value.wake_mac_address ?? 'Hidden')
         <dt>MAC address</dt>
         <dd class="mono">{{ macText }}</dd>
         <dt>Wait for host</dt>
-        <dd>{{ power.wake_timeout_seconds }} seconds</dd>
+        <dd>{{ humanizeTimeout(power.wake_timeout_seconds) }}</dd>
       </template>
       <dt>Shut down host after backup</dt>
       <dd>{{ power.shutdown_after_backup ? 'Enabled' : 'Disabled' }}</dd>

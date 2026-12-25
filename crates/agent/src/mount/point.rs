@@ -374,6 +374,13 @@ mod tests {
         assert!(!tokio::fs::try_exists(target.join("archive")).await.unwrap());
     }
 
+    /// Most mount points lie below directories of the system, which belong to
+    /// root whoever the agent runs as.
+    #[tokio::test]
+    async fn a_directory_of_root_is_trusted_on_the_way() {
+        check_owned(Path::new("/usr")).await.unwrap();
+    }
+
     #[tokio::test]
     async fn a_file_in_the_way_leaves_nothing_behind() {
         let (_dir, host) = host().await;

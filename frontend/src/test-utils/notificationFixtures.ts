@@ -26,6 +26,7 @@ export const WEBHOOK_CHANNEL: NotificationChannelResponse = {
   enabled: true,
   scope: {},
   link: { target: 'automatic' },
+  report: { frequency: 'off', weekday: 'monday', time: '07:00' },
   created_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z',
 }
@@ -48,6 +49,7 @@ export const EMAIL_CHANNEL: NotificationChannelResponse = {
   enabled: true,
   scope: {},
   link: { target: 'automatic' },
+  report: { frequency: 'off', weekday: 'monday', time: '07:00' },
   created_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z',
 }
@@ -78,6 +80,7 @@ export const NTFY_CHANNEL: NotificationChannelResponse = {
   enabled: true,
   scope: {},
   link: { target: 'automatic' },
+  report: { frequency: 'off', weekday: 'monday', time: '07:00' },
   created_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z',
 }

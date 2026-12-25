@@ -14,6 +14,7 @@ export const CHANNEL_SECTIONS = [
   'scope',
   'link',
   'content',
+  'report',
   'history',
 ] as const
 

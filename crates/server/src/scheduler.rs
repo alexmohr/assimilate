@@ -207,6 +207,7 @@ pub async fn run(state: AppState) {
         supervised("session cleanup", &state, run_session_cleanup_ticks),
         supervised("stale run sweep", &state, run_stale_run_sweeps),
         supervised("mount sweep", &state, crate::mounts::run_sweeps),
+        supervised("restore tests", &state, crate::restore_tests::run_ticks),
     );
 }
 
@@ -754,6 +755,7 @@ async fn run_retention_cleanup(pool: &PgPool) -> Result<(), crate::error::ApiErr
     let mut notification_deliveries_deleted: u64 = 0;
     let mut run_events_deleted: u64 = 0;
     let mut restore_runs_deleted: u64 = 0;
+    let mut restore_tests_deleted: u64 = 0;
 
     if let Some(cutoff) =
         Timestamp::now().checked_sub(shared::time::days(LOGIN_ATTEMPT_RETENTION_DAYS))
@@ -775,6 +777,7 @@ async fn run_retention_cleanup(pool: &PgPool) -> Result<(), crate::error::ApiErr
         events_deleted = db::delete_system_events_before(pool, cutoff).await?;
         restore_runs_deleted =
             db::restore_runs::delete_finished_restore_runs_before(pool, cutoff).await?;
+        restore_tests_deleted = db::restore_tests::delete_before(pool, cutoff).await?;
     }
 
     if let Some(cutoff) = retention_cutoff(
@@ -797,6 +800,7 @@ async fn run_retention_cleanup(pool: &PgPool) -> Result<(), crate::error::ApiErr
         || notification_deliveries_deleted > 0
         || run_events_deleted > 0
         || restore_runs_deleted > 0
+        || restore_tests_deleted > 0
     {
         tracing::info!(
             events_deleted,
@@ -806,6 +810,7 @@ async fn run_retention_cleanup(pool: &PgPool) -> Result<(), crate::error::ApiErr
             notification_deliveries_deleted,
             run_events_deleted,
             restore_runs_deleted,
+            restore_tests_deleted,
             report_days,
             failed_days,
             event_days,

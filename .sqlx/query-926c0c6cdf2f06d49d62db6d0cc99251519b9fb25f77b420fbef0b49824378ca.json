@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM restore_tests WHERE status = 'not_run'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "926c0c6cdf2f06d49d62db6d0cc99251519b9fb25f77b420fbef0b49824378ca"
+}

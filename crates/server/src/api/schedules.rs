@@ -16,6 +16,7 @@ use shared::{
         PerAgentIncludePatternsResponse, ReportListResponse, ScheduleBackupSourcesResponse,
         ScheduleCatchUpSourcesResponse, ScheduleRepoResponse, ScheduleTargetResponse,
     },
+    restore_test::MAX_RESTORE_TEST_INTERVAL_DAYS,
     schedule::{calculate_next_run, cron_status, validate_cron},
     snapshot::{DEFAULT_LVM_SNAPSHOT_PERCENT, FsSnapshotMode, is_valid_lvm_snapshot_percent},
     time::Timestamp,
@@ -252,6 +253,10 @@ pub struct ScheduleSettingsRequest {
     pub post_backup_commands: Option<Vec<HookCommand>>,
     /// Timeout in seconds applied to each pre/post-backup hook command.
     pub hook_timeout_seconds: Option<i32>,
+    /// Days between two tests that restore a sample of the newest archives,
+    /// 0 to 365. 0, the default on create, turns them off.
+    #[schema(minimum = 0, maximum = 365)]
+    pub restore_test_interval_days: Option<i32>,
 }
 
 impl ScheduleSettingsRequest {
@@ -387,6 +392,7 @@ struct EffectiveScheduleValues {
     hook_timeout_seconds: i32,
     missed_backup_threshold: i32,
     catch_up_min_lead_minutes: i32,
+    restore_test_interval_days: i32,
     on_failure: OnFailure,
     file_change_patterns_raw: String,
 }
@@ -432,6 +438,11 @@ fn resolve_effective_schedule_values(
         catch_up_min_lead_minutes: validate_catch_up_min_lead_minutes(
             req.catch_up_min_lead_minutes
                 .unwrap_or(existing.catch_up_min_lead_minutes),
+        )?,
+        restore_test_interval_days: validate_restore_test_interval(
+            req.settings
+                .restore_test_interval_days
+                .unwrap_or(existing.restore_test_interval_days),
         )?,
         on_failure: req.on_failure.unwrap_or(existing.on_failure),
         file_change_patterns_raw: effective_raw(
@@ -797,10 +808,6 @@ pub async fn create_schedule(
         validate_missed_backup_threshold(req.missed_backup_threshold.unwrap_or(3))?;
     let catch_up_min_lead_minutes =
         validate_catch_up_min_lead_minutes(req.catch_up_min_lead_minutes.unwrap_or(120))?;
-    let lvm_percent = settings
-        .lvm_snapshot_percent
-        .unwrap_or(DEFAULT_LVM_SNAPSHOT_PERCENT);
-    let lvm_snapshot_percent = validate_lvm_snapshot_percent(lvm_percent)?;
 
     let params = ScheduleParams {
         wake_override: req.wake_override.unwrap_or_default(),
@@ -812,7 +819,7 @@ pub async fn create_schedule(
         vm_snapshot_enabled: settings.vm_snapshot_enabled.unwrap_or(false),
         database_backup_enabled: settings.database_backup_enabled.unwrap_or(false),
         fs_snapshot: settings.fs_snapshot.unwrap_or_default(),
-        lvm_snapshot_percent,
+        lvm_snapshot_percent: new_lvm_snapshot_percent(settings)?,
         files_mode: settings
             .files_mode
             .unwrap_or_else(|| default_files_mode(&req)),
@@ -833,6 +840,7 @@ pub async fn create_schedule(
         hook_timeout_seconds,
         missed_backup_threshold,
         catch_up_min_lead_minutes,
+        restore_test_interval_days: new_restore_test_interval(settings)?,
         on_failure,
     };
 
@@ -1157,6 +1165,7 @@ pub async fn update_schedule(
         hook_timeout_seconds: values.hook_timeout_seconds,
         missed_backup_threshold: values.missed_backup_threshold,
         catch_up_min_lead_minutes: values.catch_up_min_lead_minutes,
+        restore_test_interval_days: values.restore_test_interval_days,
         on_failure: values.on_failure,
     };
 
@@ -1460,6 +1469,29 @@ pub(crate) fn validate_hook_commands(commands: &[HookCommand]) -> Result<(), Api
 /// config's value into the same bound the REST create/update paths enforce.
 pub(crate) const MAX_MISSED_BACKUP_THRESHOLD: i32 = 1000;
 
+fn new_lvm_snapshot_percent(settings: &ScheduleSettingsRequest) -> Result<i16, ApiError> {
+    validate_lvm_snapshot_percent(
+        settings
+            .lvm_snapshot_percent
+            .unwrap_or(DEFAULT_LVM_SNAPSHOT_PERCENT),
+    )
+}
+
+/// The interval of a new schedule: restore tests are off unless asked for.
+fn new_restore_test_interval(settings: &ScheduleSettingsRequest) -> Result<i32, ApiError> {
+    validate_restore_test_interval(settings.restore_test_interval_days.unwrap_or(0))
+}
+
+fn validate_restore_test_interval(days: i32) -> Result<i32, ApiError> {
+    if (0..=MAX_RESTORE_TEST_INTERVAL_DAYS).contains(&days) {
+        Ok(days)
+    } else {
+        Err(ApiError::BadRequest(format!(
+            "restore_test_interval_days must be between 0 and {MAX_RESTORE_TEST_INTERVAL_DAYS}"
+        )))
+    }
+}
+
 fn validate_missed_backup_threshold(threshold: i32) -> Result<i32, ApiError> {
     if threshold <= 0 || threshold > MAX_MISSED_BACKUP_THRESHOLD {
         return Err(ApiError::BadRequest(format!(
@@ -1727,7 +1759,7 @@ async fn schedule_run_repo_ids(
 /// The schedule `id`, once it is known to write to a repository whose
 /// schedules the caller may modify - what starting or cancelling one of its
 /// runs takes.
-async fn schedule_the_caller_may_run(
+pub(super) async fn schedule_the_caller_may_run(
     pool: &PgPool,
     auth: &AuthUser,
     id: i64,

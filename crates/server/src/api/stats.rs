@@ -19,6 +19,7 @@ use shared::{
         StorageRepoEntryResponse, StorageTrendByRepoEntryResponse, StorageTrendEntryResponse,
         TrendEntryResponse,
     },
+    restore_test::RestoreTestState,
     time::{Date, Timestamp},
     types::{AcknowledgedFilter, FindingKind, FindingSeverity, FindingStatus, ReportStatus},
 };
@@ -153,6 +154,7 @@ pub async fn dashboard_overview(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<DashboardOverviewResponse>, ApiError> {
+    let restore_tests = super::restore_tests::visible_targets(&state, &auth).await?;
     let (targets, hosts, upcoming, repositories, dismissed, repos, agents) = tokio::try_join!(
         db::dashboard::targets(&state.pool),
         db::dashboard::eligible_hosts(&state.pool),
@@ -197,6 +199,7 @@ pub async fn dashboard_overview(
 
     let mut findings = dashboard_findings(
         &targets,
+        &restore_tests,
         &hosts,
         &repositories,
         &connected,
@@ -239,6 +242,7 @@ pub async fn dashboard_overview(
 )]
 fn dashboard_findings(
     targets: &[db::dashboard::TargetRow],
+    tests: &[db::restore_tests::TargetTests],
     hosts: &[db::dashboard::EligibleAgentRow],
     repositories: &[db::dashboard::RepositoryRow],
     connected: &HashSet<i64>,
@@ -252,6 +256,11 @@ fn dashboard_findings(
         .filter(|target| target.schedule_enabled)
         .filter_map(|target| target_finding(target, connected, now, due_soon, timezone))
         .collect::<Vec<_>>();
+    findings.extend(
+        tests
+            .iter()
+            .filter_map(|tests| restore_test_finding(tests, now)),
+    );
 
     findings.extend(
         hosts
@@ -593,6 +602,60 @@ fn target_finding(
         occurred_at,
         deadline,
         destination,
+    })
+}
+
+/// A failed or stale restore test of a schedule that runs.
+fn restore_test_finding(
+    tests: &db::restore_tests::TargetTests,
+    now: Timestamp,
+) -> Option<DashboardFindingResponse> {
+    if !tests.schedule_enabled {
+        return None;
+    }
+    let (kind, severity, status, reason, occurred_at) =
+        match crate::restore_tests::state_of(tests, now) {
+            RestoreTestState::Failed => (
+                FindingKind::RestoreTestFailed,
+                FindingSeverity::Critical,
+                FindingStatus::Failed,
+                finding_reason(
+                    tests.last_error.as_deref(),
+                    "The latest restore test did not get every file back",
+                ),
+                tests.last_finished_at,
+            ),
+            RestoreTestState::Stale => (
+                FindingKind::RestoreTestStale,
+                FindingSeverity::Warning,
+                FindingStatus::Overdue,
+                finding_reason(
+                    tests.last_error.as_deref(),
+                    "No restore test has passed for more than two intervals",
+                ),
+                tests.verified_at,
+            ),
+            RestoreTestState::Verified | RestoreTestState::Pending => return None,
+        };
+    Some(DashboardFindingResponse {
+        id: format!(
+            "restore-test:{}:{}:{}:{kind}",
+            tests.schedule_id, tests.agent_id, tests.repo_id
+        ),
+        kind,
+        severity,
+        status,
+        hostname: Some(tests.hostname.clone()),
+        schedule_id: Some(tests.schedule_id),
+        schedule_name: Some(tests.schedule_name.clone()),
+        repo_id: Some(tests.repo_id),
+        repo_name: Some(tests.repo_name.clone()),
+        reason,
+        occurred_at,
+        deadline: None,
+        destination: DashboardDestinationResponse::Schedule {
+            schedule_id: tests.schedule_id,
+        },
     })
 }
 
@@ -2172,6 +2235,7 @@ mod tests {
         let findings = super::dashboard_findings(
             &[],
             &[],
+            &[],
             &[repo],
             &std::collections::HashSet::new(),
             now,
@@ -2429,6 +2493,80 @@ mod tests {
         assert_eq!(finding.kind, FindingKind::BackupWarning);
         assert_eq!(finding.severity, FindingSeverity::Warning);
         assert_eq!(finding.reason, "low disk space");
+    }
+
+    fn target_tests(verified_days_ago: i64, failed: bool) -> crate::db::restore_tests::TargetTests {
+        crate::db::restore_tests::TargetTests {
+            schedule_id: 1,
+            schedule_name: "nightly".to_owned(),
+            schedule_enabled: true,
+            interval_days: 7,
+            agent_id: 2,
+            hostname: "host-a".to_owned(),
+            repo_id: 3,
+            repo_name: "repo-a".to_owned(),
+            running: false,
+            verified_at: Timestamp::now().checked_sub(shared::time::days(verified_days_ago)),
+            tried_since: None,
+            failed,
+            last_status: None,
+            last_finished_at: Some(Timestamp::now()),
+            last_archive_name: None,
+            last_files: None,
+            last_bytes: None,
+            last_error: None,
+        }
+    }
+
+    #[test]
+    fn a_failed_or_stale_restore_test_needs_attention() {
+        let (now, due_soon) = now_and_due_soon();
+        let failed = crate::db::restore_tests::TargetTests {
+            last_error: Some("etc/hosts: size differs".to_owned()),
+            ..target_tests(1, true)
+        };
+        let paused = crate::db::restore_tests::TargetTests {
+            schedule_enabled: false,
+            ..failed.clone()
+        };
+        let findings = super::dashboard_findings(
+            &[],
+            &[
+                target_tests(20, false),
+                failed,
+                target_tests(1, false),
+                paused,
+            ],
+            &[],
+            &[],
+            &std::collections::HashSet::new(),
+            now,
+            due_soon,
+            &jiff::tz::TimeZone::UTC,
+            &std::collections::HashSet::new(),
+        );
+
+        let shown: Vec<_> = findings
+            .iter()
+            .map(|f| (f.kind, f.severity, f.id.as_str(), f.reason.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    FindingKind::RestoreTestFailed,
+                    FindingSeverity::Critical,
+                    "restore-test:1:2:3:restore_test_failed",
+                    "etc/hosts: size differs"
+                ),
+                (
+                    FindingKind::RestoreTestStale,
+                    FindingSeverity::Warning,
+                    "restore-test:1:2:3:restore_test_stale",
+                    "No restore test has passed for more than two intervals"
+                ),
+            ]
+        );
     }
 
     #[test]

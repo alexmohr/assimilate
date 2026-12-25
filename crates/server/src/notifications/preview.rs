@@ -140,6 +140,7 @@ fn sample_payload(event_type: EventType) -> Value {
             "timestamp": "2026-09-17T03:05:03Z",
             "error_message": "borg extract canary exited with code 2",
         }),
+        EventType::RestoreTestFailed => restore_test_failed_sample(),
         EventType::OffsiteCopyFailed => offsite_sample(
             "offsite_copy_failed",
             "the repository was changed from outside Assimilate during the copy",
@@ -185,6 +186,19 @@ fn backup_warning_sample() -> Value {
         "files_processed": 184_310,
         "timestamp": "2026-09-17T03:05:01Z",
         "warnings": ["file changed while reading: /var/log/app.log"],
+    })
+}
+
+fn restore_test_failed_sample() -> Value {
+    json!({
+        "event_type": "restore_test_failed",
+        "hostname": "web-server-01",
+        "repo_name": "daily-backup",
+        "status": "failed",
+        "schedule_name": "Nightly Server Backup",
+        "archive_name": "web-server-01-2026-09-17T03:00:00",
+        "timestamp": "2026-09-17T05:00:21Z",
+        "error_message": "borg extract: Data integrity error: Segment entry checksum mismatch",
     })
 }
 
@@ -339,6 +353,7 @@ mod tests {
             EventType::BackupWaitingForHost,
             EventType::CanaryFailed,
             EventType::BackupIncomplete,
+            EventType::RestoreTestFailed,
             EventType::OffsiteCopyFailed,
             EventType::OffsiteCopyBehind,
         ];

@@ -365,6 +365,9 @@ async fn a_source_that_stays_broken_gets_one_catch_up_per_regular_run(pool: PgPo
     queue_again(&fx).await;
     assert_eq!(fx.due().await, 0);
 
+    // The dispatch set the next run by the schedule's own time, 03:00: shortly
+    // before it, no catch-up would fit in between.
+    fx.next_run_in(shared::time::days(1)).await;
     // The next regular run may have one of its own.
     sqlx::query!("UPDATE incomplete_catch_ups SET expires_at = NOW() - INTERVAL '1 minute'")
         .execute(&fx.state.pool)

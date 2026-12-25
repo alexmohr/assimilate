@@ -5,6 +5,7 @@
 mod audit_tests;
 mod service_channel;
 mod smtp_password;
+mod summary_report;
 mod text_limits;
 mod webhook_headers;
 
@@ -28,6 +29,7 @@ use shared::{
 };
 use sqlx::{FromRow, types::Json as JsonColumn};
 
+pub use self::summary_report::{preview_report, send_report, update_report};
 use super::{
     audit_trail::{self, Actor, AuditTarget, ClientIp},
     auth::{AuthUser, RequireAdmin},
@@ -40,6 +42,7 @@ use crate::{
         ChannelSecrets,
         email::{EncryptedSmtpPassword, EnteredSmtpPassword, SmtpLogin, SmtpPassword},
         secret::StoredSecret,
+        summary_report::stored_settings,
         vapid, webhook,
     },
 };
@@ -61,6 +64,9 @@ struct ChannelRow {
     scope: serde_json::Value,
     link_target: String,
     link_url: Option<String>,
+    report_frequency: String,
+    report_weekday: String,
+    report_time: String,
     created_at: Timestamp,
     updated_at: Timestamp,
 }
@@ -78,6 +84,8 @@ impl TryFrom<ChannelRow> for NotificationChannelResponse {
             .link_target
             .parse::<NotificationLinkTarget>()
             .map_err(|e| ApiError::Internal(format!("channel {id} has an invalid link: {e}")))?;
+        let report = stored_settings(&row.report_frequency, &row.report_weekday, &row.report_time)
+            .map_err(|e| ApiError::Internal(format!("channel {id} has an invalid report: {e}")))?;
         Ok(Self {
             id,
             name: row.name,
@@ -91,6 +99,7 @@ impl TryFrom<ChannelRow> for NotificationChannelResponse {
                 target,
                 url: row.link_url,
             },
+            report,
             created_at: row.created_at,
             updated_at: row.updated_at,
         })
@@ -323,7 +332,9 @@ async fn channel_rows(
                     WHERE h.channel_id = nc.id),
                    '[]'::jsonb
                ) AS "webhook_headers!: JsonColumn<Vec<WebhookHeaderStatus>>",
-               nc.enabled, nc.scope, nc.link_target, nc.link_url, nc.created_at, nc.updated_at
+               nc.enabled, nc.scope, nc.link_target, nc.link_url,
+               nc.report_frequency, nc.report_weekday, nc.report_time,
+               nc.created_at, nc.updated_at
         FROM notification_channels nc
         WHERE $1::bigint IS NULL OR nc.id = $1
         ORDER BY nc.id
@@ -564,6 +575,9 @@ pub async fn update_channel(
             secret_encrypted = CASE WHEN $9::bool THEN $10::bytea ELSE secret_encrypted END,
             link_url = CASE WHEN $7::text IS NULL THEN link_url ELSE $8::text END,
             link_target = COALESCE($7::text, link_target),
+            -- The reports of the time it was off are not owed.
+            report_covered_until = CASE WHEN $3::bool AND NOT enabled THEN NOW()
+                                        ELSE report_covered_until END,
             updated_at = NOW()
         WHERE id = $6
         "#,
@@ -708,6 +722,11 @@ pub async fn create_rule(
     ip: ClientIp,
     ApiJson(req): ApiJson<CreateRuleRequest>,
 ) -> Result<(StatusCode, Json<NotificationRuleResponse>), ApiError> {
+    if !req.event_type.is_routable() {
+        return Err(ApiError::BadRequest(
+            "summary reports are switched on in the channel, not with a rule".to_owned(),
+        ));
+    }
     let row = sqlx::query_as!(
         RuleRow,
         r#"

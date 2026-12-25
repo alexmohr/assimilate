@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use utoipa::ToSchema;
 
-use crate::time::Timestamp;
+use crate::{summary_report::SummaryReportSettings, time::Timestamp};
 
 /// Supported notification channel types.
 #[derive(
@@ -172,6 +172,17 @@ pub enum EventType {
     OffsiteCopyFailed,
     /// A repository's offsite copy is older than its settings allow.
     OffsiteCopyBehind,
+    /// A channel's scheduled summary report. Sent by the channel's report
+    /// schedule, so no rule can ask for it.
+    SummaryReport,
+}
+
+impl EventType {
+    /// Whether a rule can route events of this type to a channel.
+    #[must_use]
+    pub const fn is_routable(self) -> bool {
+        !matches!(self, Self::SummaryReport)
+    }
 }
 
 /// SMTP security mode for email delivery.
@@ -967,6 +978,9 @@ pub struct NotificationChannelResponse {
     /// Where this channel's notifications link to.
     #[serde(default)]
     pub link: NotificationLink,
+    /// When this channel sends a summary report.
+    #[serde(default)]
+    pub report: SummaryReportSettings,
     /// When the channel was created.
     pub created_at: Timestamp,
     /// When the channel was last updated.
@@ -1283,6 +1297,7 @@ mod tests {
             enabled: true,
             scope: ChannelScope::default(),
             link: NotificationLink::default(),
+            report: SummaryReportSettings::default(),
             created_at: Timestamp::UNIX_EPOCH,
             updated_at: Timestamp::UNIX_EPOCH,
         };

@@ -5,7 +5,7 @@ use std::fmt;
 
 use lettre::{
     AsyncSmtpTransport, AsyncTransport, Tokio1Executor,
-    message::{Mailbox, MessageBuilder, header::ContentType},
+    message::{Mailbox, MessageBuilder, MultiPart, header::ContentType},
     transport::smtp::authentication::Credentials,
 };
 use shared::crypto::CryptoError;
@@ -134,12 +134,43 @@ pub async fn send(
     key: &[u8; 32],
     payload: &serde_json::Value,
 ) -> Result<(), NotificationError> {
+    let (subject, text) = resolve_subject_and_body(config, payload);
+    let content = Content {
+        subject: &subject,
+        text: &text,
+        html: None,
+    };
+    send_content(config, password, key, content).await
+}
+
+/// What an email says.
+#[derive(Debug, Clone, Copy)]
+pub struct Content<'a> {
+    /// The subject line.
+    pub subject: &'a str,
+    /// The plain text.
+    pub text: &'a str,
+    /// The same as HTML, for a mail client that shows it.
+    pub html: Option<&'a str>,
+}
+
+/// Sends `content` to every recipient, logging in with `password` decrypted under `key`.
+///
+/// # Errors
+///
+/// As for [`send`].
+pub async fn send_content(
+    config: &EmailConfig,
+    password: SmtpPassword<'_>,
+    key: &[u8; 32],
+    content: Content<'_>,
+) -> Result<(), NotificationError> {
     let from: Mailbox = config
         .from_address
         .parse()
         .map_err(|e| NotificationError::Config(format!("invalid from address: {e}")))?;
 
-    let (subject, body) = resolve_subject_and_body(config, payload);
+    let subject = sanitize_header_value(content.subject);
 
     let creds = Credentials::new(config.smtp_user.clone(), password.reveal(key)?);
 
@@ -153,10 +184,17 @@ pub async fn send(
         let message = MessageBuilder::new()
             .from(from.clone())
             .to(to)
-            .subject(&subject)
-            .header(ContentType::TEXT_PLAIN)
-            .body(body.clone())
-            .map_err(|e| NotificationError::Config(format!("failed to build email: {e}")))?;
+            .subject(&subject);
+        let message = match content.html {
+            Some(html) => message.multipart(MultiPart::alternative_plain_html(
+                content.text.to_owned(),
+                html.to_owned(),
+            )),
+            None => message
+                .header(ContentType::TEXT_PLAIN)
+                .body(content.text.to_owned()),
+        }
+        .map_err(|e| NotificationError::Config(format!("failed to build email: {e}")))?;
 
         transport.send(message).await?;
     }

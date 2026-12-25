@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE notification_channels\n        SET name = COALESCE($1::text, name),\n            config = COALESCE($2::jsonb, config),\n            enabled = COALESCE($3::bool, enabled),\n            scope = COALESCE($4::jsonb, scope),\n            smtp_password_encrypted = COALESCE($5::bytea, smtp_password_encrypted),\n            secret_encrypted = CASE WHEN $9::bool THEN $10::bytea ELSE secret_encrypted END,\n            link_url = CASE WHEN $7::text IS NULL THEN link_url ELSE $8::text END,\n            link_target = COALESCE($7::text, link_target),\n            -- The reports of the time it was off are not owed.\n            report_covered_until = CASE WHEN $3::bool AND NOT enabled THEN NOW()\n                                        ELSE report_covered_until END,\n            updated_at = NOW()\n        WHERE id = $6\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Jsonb",
+        "Bool",
+        "Jsonb",
+        "Bytea",
+        "Int8",
+        "Text",
+        "Text",
+        "Bool",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "101390b81084e53c8c85be840e4c28582f33e6c4bde6f67ffc8bde30dd1068c2"
+}

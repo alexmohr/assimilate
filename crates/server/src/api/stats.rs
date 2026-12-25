@@ -475,6 +475,33 @@ fn acknowledgment_covers_schedule(
         .is_some_and(|covered_until| now <= covered_until)
 }
 
+/// When `target` went overdue, if it has: its latest success is older than
+/// its schedule allows, and nobody has just reviewed a failure that explains
+/// it. The dashboard and the summary reports share this rule.
+pub(crate) fn overdue_since(
+    target: &db::dashboard::TargetRow,
+    now: Timestamp,
+    timezone: &jiff::tz::TimeZone,
+) -> Option<Timestamp> {
+    target
+        .last_success_at
+        .and_then(|success| run_deadline_after(&target.cron_expression, success, timezone))
+        .filter(|deadline| now > *deadline)
+        .filter(|_| !acknowledgment_covers_schedule(target, now, timezone))
+}
+
+/// Whether `target`'s schedule has run without the target ever succeeding,
+/// and nobody has just reviewed why.
+pub(crate) fn never_succeeded(
+    target: &db::dashboard::TargetRow,
+    now: Timestamp,
+    timezone: &jiff::tz::TimeZone,
+) -> bool {
+    target.last_success_at.is_none()
+        && target.schedule_last_run_at.is_some()
+        && !acknowledgment_covers_schedule(target, now, timezone)
+}
+
 fn target_finding(
     target: &db::dashboard::TargetRow,
     connected: &HashSet<i64>,
@@ -492,11 +519,7 @@ fn target_finding(
     // warning - stay muted until the next run files a fresh report.
     let latest_acknowledged = target.latest_acknowledged == Some(true);
 
-    let overdue_at = target.last_success_at.and_then(|last_success| {
-        run_deadline_after(&target.cron_expression, last_success, timezone)
-    });
-
-    let acknowledgment_covers_schedule = acknowledgment_covers_schedule(target, now, timezone);
+    let overdue_since = overdue_since(target, now, timezone);
 
     let (kind, severity, status, reason, occurred_at, deadline, destination) =
         if target.latest_failed == Some(true) && !latest_acknowledged {
@@ -511,16 +534,14 @@ fn target_finding(
                     report_id: target.latest_report_id?,
                 },
             )
-        } else if !acknowledgment_covers_schedule
-            && overdue_at.is_some_and(|deadline| now > deadline)
-        {
+        } else if overdue_since.is_some() {
             (
                 FindingKind::ScheduleTargetOverdue,
                 FindingSeverity::Critical,
                 FindingStatus::Overdue,
                 "No successful backup completed in the expected cron window".to_owned(),
                 target.last_success_at,
-                overdue_at,
+                overdue_since,
                 DashboardDestinationResponse::Schedule {
                     schedule_id: target.schedule_id,
                 },
@@ -540,10 +561,7 @@ fn target_finding(
                     report_id: target.latest_report_id?,
                 },
             )
-        } else if !acknowledgment_covers_schedule
-            && target.last_success_at.is_none()
-            && target.schedule_last_run_at.is_some()
-        {
+        } else if never_succeeded(target, now, timezone) {
             (
                 FindingKind::ScheduleTargetNeverSucceeded,
                 FindingSeverity::Critical,
@@ -633,7 +651,8 @@ fn severity_rank(severity: FindingSeverity) -> u8 {
     }
 }
 
-fn repository_quota_status(repo: &db::dashboard::RepositoryRow) -> DashboardQuotaStatus {
+/// Where `repo` stands against its own quota.
+pub(crate) fn repository_quota_status(repo: &db::dashboard::RepositoryRow) -> DashboardQuotaStatus {
     if repo.quota_enabled != Some(true) {
         return DashboardQuotaStatus::Unconfigured;
     }

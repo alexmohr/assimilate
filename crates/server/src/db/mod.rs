@@ -55,6 +55,8 @@ pub mod schedule_pause;
 pub mod server_quota;
 /// The SSH host key pinned for each host and port.
 pub mod ssh_host_keys;
+/// Scheduled summary reports: when each channel sends one, and what is in it.
+pub mod summary_reports;
 /// Tag database queries.
 pub mod tags;
 /// Queries for a host's virtual-machine staging settings and its domains.

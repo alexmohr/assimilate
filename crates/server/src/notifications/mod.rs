@@ -15,6 +15,8 @@ mod rule_scope;
 pub mod secret;
 /// Startup move of legacy plaintext SMTP passwords into the encrypted column.
 pub mod smtp_migration;
+/// The daily or weekly summary report a channel can send.
+pub mod summary_report;
 /// Per-channel `{{placeholder}}` content template shared by every channel type.
 pub(crate) mod template;
 /// The server's VAPID key pair: generated, or seeded once from the environment.
@@ -477,34 +479,37 @@ pub async fn deliver_to_channel(
             let password = secrets.smtp_password.as_ref().into();
             email::send(cfg, password, &service.encryption_key, payload).await
         }
-        ChannelConfig::Webhook(cfg) => {
-            let headers = webhook::load_headers(&service.pool, channel_id).await?;
-            webhook::send(
-                cfg,
-                &headers,
-                &service.encryption_key,
-                payload,
-                net::HttpTimeouts::DEFAULT,
-            )
-            .await
-        }
         ChannelConfig::WebPush(cfg) => deliver_web_push(cfg, payload, &service.pool).await,
-        ChannelConfig::Ntfy(_)
+        ChannelConfig::Webhook(_)
+        | ChannelConfig::Ntfy(_)
         | ChannelConfig::Gotify(_)
         | ChannelConfig::Telegram(_)
         | ChannelConfig::Pushover(_)
         | ChannelConfig::Slack(_)
         | ChannelConfig::Discord(_) => {
-            messaging::send(
-                &config,
-                secrets.service.as_ref(),
-                &service.encryption_key,
-                &messaging::Message::from_event(&config, payload),
-                net::HttpTimeouts::DEFAULT,
-            )
-            .await
+            let message = messaging::Message::from_event(&config, payload);
+            deliver_plain(service, channel_id, &config, secrets, payload, &message).await
         }
     }
+}
+
+/// Sends through a channel that takes plain text: a webhook gets `payload`,
+/// with its own templates applied, and a messaging service gets `message`.
+async fn deliver_plain(
+    service: &NotificationService,
+    channel_id: i64,
+    config: &ChannelConfig,
+    secrets: &ChannelSecrets,
+    payload: &serde_json::Value,
+    message: &messaging::Message,
+) -> Result<(), NotificationError> {
+    let key = &service.encryption_key;
+    let timeouts = net::HttpTimeouts::DEFAULT;
+    if let ChannelConfig::Webhook(config) = config {
+        let headers = webhook::load_headers(&service.pool, channel_id).await?;
+        return webhook::send(config, &headers, key, payload, timeouts).await;
+    }
+    messaging::send(config, secrets.service.as_ref(), key, message, timeouts).await
 }
 
 /// Resolves the push notification's title and body: each channel's own
@@ -731,6 +736,7 @@ pub(crate) fn event_label(event_type_str: &str) -> &'static str {
         EventType::BackupIncomplete => "Backup incomplete",
         EventType::OffsiteCopyFailed => "Offsite copy failed",
         EventType::OffsiteCopyBehind => "Offsite copy behind",
+        EventType::SummaryReport => "Summary report",
     }
 }
 
@@ -2180,10 +2186,18 @@ mod tests {
             (EventType::BackupIncomplete, "backup_incomplete"),
             (EventType::OffsiteCopyFailed, "offsite_copy_failed"),
             (EventType::OffsiteCopyBehind, "offsite_copy_behind"),
+            (EventType::SummaryReport, "summary_report"),
         ] {
             assert_eq!(event_type.to_string(), name);
             assert_eq!(EventType::from_str(name), Ok(event_type));
         }
+    }
+
+    #[test]
+    fn only_a_summary_report_cannot_be_routed_by_a_rule() {
+        assert!(!EventType::SummaryReport.is_routable());
+        assert!(EventType::BackupFailed.is_routable());
+        assert_eq!(event_label("summary_report"), "Summary report");
     }
 
     /// A file-changed warning is still a backup report, so it links to its run

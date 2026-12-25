@@ -19,6 +19,7 @@ mod text;
 use reqwest::{StatusCode, header::HeaderValue};
 use shared::notifications::{ChannelConfig, ChannelType, EventType};
 
+pub(super) use self::text::escape_angle;
 use super::{
     NotificationError,
     net::{Destination, HttpTimeouts, Reach, pinned_client, redact_url_parts, validate_url_within},
@@ -49,7 +50,7 @@ impl From<EventType> for Severity {
     fn from(event_type: EventType) -> Self {
         match event_type {
             EventType::BackupSuccess | EventType::CheckSuccess => Self::Success,
-            EventType::AgentConnected => Self::Info,
+            EventType::AgentConnected | EventType::SummaryReport => Self::Info,
             EventType::BackupWarning
             | EventType::BackupFileChanged
             | EventType::BackupIncomplete

@@ -88,6 +88,8 @@ pub mod ssh;
 pub mod ssh_host_keys;
 /// Single sign-on types shared by the server API and the frontend.
 pub mod sso;
+/// A notification channel's scheduled summary report.
+pub mod summary_report;
 /// Tracks fire-and-forget background tasks so shutdown can join them.
 pub mod task_registry;
 /// The instant type shared by every crate, built on jiff, with its Postgres, TypeScript

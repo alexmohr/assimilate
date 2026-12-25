@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO notification_deliveries (channel_id, event_type, payload, status) VALUES ($1, 'summary_report', '{}', 'pending')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "78bc688829e0b09252bc24d10cbe52615a407e5e34fd94fe358c1726057ff13f"
+}

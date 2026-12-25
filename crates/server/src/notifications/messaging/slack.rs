@@ -14,23 +14,15 @@ const MAX_SECTION: usize = 3000;
 const MAX_LINK: usize = 2048;
 
 /// Sent as Block Kit blocks: the title as a header, the body and the link as sections. Title
-/// and body are `plain_text` objects, which Slack shows as written.
+/// and body are shown as written; see [`body_block`].
 pub(super) fn request(webhook_url: &str, message: &Message) -> ServiceRequest {
     let title = fit(&message.title, MAX_HEADER, Unit::Utf16);
     let header = json!({
         "type": "header",
         "text": { "type": "plain_text", "text": title, "emoji": false },
     });
-    let body = (!message.body.is_empty()).then(|| {
-        json!({
-            "type": "section",
-            "text": {
-                "type": "plain_text",
-                "text": fit(&message.body, MAX_SECTION, Unit::Utf16),
-                "emoji": false,
-            },
-        })
-    });
+    let body = (!message.body.is_empty())
+        .then(|| body_block(&fit(&message.body, MAX_SECTION, Unit::Utf16)));
     let link = message.link_within(MAX_LINK).map(|link| {
         // `|` ends the address in Slack's link syntax.
         let link = escape_angle(link).replace('|', "%7C");
@@ -47,6 +39,41 @@ pub(super) fn request(webhook_url: &str, message: &Message) -> ServiceRequest {
         // notification. It is read as `mrkdwn`.
         body: json!({ "text": escape_angle(&title), "blocks": blocks }),
     }
+}
+
+/// The body as a `plain_text` section, or, since Slack makes no links of the
+/// addresses in one, as rich text if there are any. Neither gives characters
+/// of the text a meaning.
+fn body_block(body: &str) -> serde_json::Value {
+    if !body.split_whitespace().any(is_address) {
+        return json!({
+            "type": "section",
+            "text": { "type": "plain_text", "text": body, "emoji": false },
+        });
+    }
+    let elements: Vec<_> = body
+        .split_inclusive(char::is_whitespace)
+        .flat_map(|word| {
+            let address = word.trim_end();
+            let link = is_address(address).then(|| json!({ "type": "link", "url": address }));
+            let rest = if link.is_some() {
+                word.strip_prefix(address).unwrap_or_default()
+            } else {
+                word
+            };
+            // Slack refuses a message with an empty text in it.
+            let rest = (!rest.is_empty()).then(|| json!({ "type": "text", "text": rest }));
+            link.into_iter().chain(rest)
+        })
+        .collect();
+    json!({
+        "type": "rich_text",
+        "elements": [{ "type": "rich_text_section", "elements": elements }],
+    })
+}
+
+fn is_address(word: &str) -> bool {
+    word.starts_with("http://") || word.starts_with("https://")
 }
 
 #[cfg(test)]
@@ -97,6 +124,41 @@ mod tests {
             Some(&json!("<https://example.com/?a%7Cb|Open in Assimilate>"))
         );
         assert_eq!(request.body.pointer("/blocks/2"), None);
+    }
+
+    #[test]
+    fn addresses_in_the_body_become_links_and_names_stay_as_written() {
+        let message = Message {
+            body: "*web* <!channel> https://example.com/a?b=1&c=2\n- done".to_owned(),
+            ..message()
+        };
+        let request = request(URL, &message);
+        let text = |text: &str| json!({ "type": "text", "text": text });
+        assert_eq!(
+            request.body.pointer("/blocks/1"),
+            Some(&json!({
+                "type": "rich_text",
+                "elements": [{ "type": "rich_text_section", "elements": [
+                    text("*web* "),
+                    text("<!channel> "),
+                    { "type": "link", "url": "https://example.com/a?b=1&c=2" },
+                    text("\n"),
+                    text("- "),
+                    text("done"),
+                ] }],
+            }))
+        );
+    }
+
+    #[test]
+    fn an_address_that_ends_the_body_is_followed_by_nothing() {
+        assert_eq!(
+            body_block("see http://example.com").pointer("/elements/0/elements"),
+            Some(&json!([
+                { "type": "text", "text": "see " },
+                { "type": "link", "url": "http://example.com" },
+            ]))
+        );
     }
 
     #[test]

@@ -502,6 +502,14 @@ impl FromStr for SmtpCommand {
 /// Accepts one connection, answers like a server offering AUTH PLAIN, and returns the
 /// `user\0password` it was sent, if any.
 pub(crate) async fn fake_smtp_server() -> (u16, tokio::task::JoinHandle<Option<String>>) {
+    let (port, server) = fake_mailbox().await;
+    let credentials = async move { server.await.unwrap().0 };
+    (port, tokio::spawn(credentials))
+}
+
+/// [`fake_smtp_server`], also returning the messages it was sent: headers and bodies as they
+/// came, but for the soft line breaks and `=3D` of quoted-printable text.
+pub(crate) async fn fake_mailbox() -> (u16, tokio::task::JoinHandle<(Option<String>, String)>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = tokio::spawn(async move {
@@ -511,6 +519,7 @@ pub(crate) async fn fake_smtp_server() -> (u16, tokio::task::JoinHandle<Option<S
         write.write_all(b"220 fake ESMTP\r\n").await.unwrap();
         let mut credentials = None;
         let mut in_data = false;
+        let mut mail = String::new();
         while let Ok(Some(line)) = lines.next_line().await {
             let command: SmtpCommand = line.parse().unwrap();
             let reply: &[u8] = match (in_data, command) {
@@ -518,7 +527,11 @@ pub(crate) async fn fake_smtp_server() -> (u16, tokio::task::JoinHandle<Option<S
                     in_data = false;
                     b"250 queued\r\n"
                 }
-                (true, _) => continue,
+                (true, _) => {
+                    mail.push_str(&line);
+                    mail.push('\n');
+                    continue;
+                }
                 (false, SmtpCommand::Hello) => b"250-fake\r\n250 AUTH PLAIN\r\n",
                 (false, SmtpCommand::AuthPlain(encoded)) => {
                     let decoded = base64::engine::general_purpose::STANDARD
@@ -545,7 +558,7 @@ pub(crate) async fn fake_smtp_server() -> (u16, tokio::task::JoinHandle<Option<S
             };
             write.write_all(reply).await.unwrap();
         }
-        credentials
+        (credentials, mail.replace("=\n", "").replace("=3D", "="))
     });
     (port, server)
 }

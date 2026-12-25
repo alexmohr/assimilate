@@ -315,6 +315,7 @@ mod tests {
             enabled: true,
             scope: shared::notifications::ChannelScope::default(),
             link: shared::notifications::NotificationLink::default(),
+            report: shared::summary_report::SummaryReportSettings::default(),
             created_at: shared::time::Timestamp::UNIX_EPOCH,
             updated_at: shared::time::Timestamp::UNIX_EPOCH,
         }

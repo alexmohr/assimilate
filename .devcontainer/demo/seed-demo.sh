@@ -958,7 +958,8 @@ api POST "/api/schedules" "{
     \"keep_weekly\": 4,
     \"keep_monthly\": 6,
     \"catch_up_min_lead_minutes\": 2880,
-    \"backup_sources\": [\"/srv/repo-catch-up-demo\"]
+    \"backup_sources\": [\"/srv/repo-catch-up-demo\"],
+    \"pre_backup_commands\": [{\"command\": \"echo Preparing the media snapshot\", \"timeout_seconds\": null}]
 }" > /dev/null
 
 # The repository half of catch-up (docs/scheduling.md#catch-up-runs):
@@ -2060,7 +2061,10 @@ echo "==> Seeding a failed pre-backup hook command on media-store-01..."
 # code alone rarely explains anything, so the agent now folds both its
 # stdout and stderr into error_message, one labelled section each, the same
 # shape run_hook_command in crates/agent/src/backup.rs produces for a real
-# failure. Left unacknowledged, unlike the warning above, so it shows up in
+# failure. The message also says where the command is defined: media-store-01
+# has commands of its own, but this schedule has its own files, so only the
+# schedule's run, and "Edit command" (failed_command_source) opens the
+# schedule. Left unacknowledged, unlike the warning above, so it shows up in
 # the Activity Log's default Needs Attention view without switching filters.
 # Being newer than the warning run above, it is also the schedule's latest
 # completed run: the Agents list must still report that earlier warning run as
@@ -2070,17 +2074,21 @@ echo "==> Seeding a failed pre-backup hook command on media-store-01..."
 MEDIA_HOOK_FAILURE_REPORT_ID=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc "
 WITH inserted AS (
 INSERT INTO backup_reports
-    (agent_id, repo_id, schedule_id, started_at, finished_at, status, error_message)
+    (agent_id, repo_id, schedule_id, started_at, finished_at, status, failed_command_source,
+     error_message)
 SELECT $MEDIA_ID, $REPO_WEEKLY_ID, s.id,
        NOW() - interval '1 day' - interval '20 seconds',
        NOW() - interval '1 day',
        'failed',
-       'pre-backup hook command exited with code 1' || chr(10) ||
+       'schedule',
+       'pre-backup command 1 of 1 failed with exit code 1' || chr(10) ||
+       'Defined in: schedule \"' || s.name || '\" (own files). ' ||
+       'The commands set on host media-store-01 are not used.' || chr(10) ||
        'stdout:' || chr(10) ||
        'creating LVM snapshot media-snap-1768000000' || chr(10) ||
        'stderr:' || chr(10) ||
        'lvcreate: Snapshot origin volume /dev/vg0/media not found.'
-FROM (SELECT id FROM schedules WHERE repo_id = $REPO_WEEKLY_ID ORDER BY id LIMIT 1) s
+FROM (SELECT id, name FROM schedules WHERE repo_id = $REPO_WEEKLY_ID ORDER BY id LIMIT 1) s
 RETURNING id
 )
 SELECT id FROM inserted")

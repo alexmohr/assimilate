@@ -221,6 +221,7 @@ async fn an_archive_that_cannot_be_renamed_is_still_reported_incomplete() {
 async fn a_failing_post_backup_hook_does_not_lose_that_the_archive_is_incomplete() {
     let mut target = compacting_target();
     target.post_backup_commands = vec![HookCommand::new("exit 3")];
+    target.hook_source = Some(HookSource::Host);
     let warned = ("MOCK_BORG_CREATE_WARNING", HOST_DOWN);
 
     let (set_aside, _) = run(&target, &[warned]).await;
@@ -228,6 +229,7 @@ async fn a_failing_post_backup_hook_does_not_lose_that_the_archive_is_incomplete
     assert_eq!(set_aside.status, BackupStatus::Failed);
     assert_eq!(set_aside.warning_kind, BackupWarningKind::SourceUnreadable);
     assert_eq!(set_aside.archive_name, None);
+    assert_eq!(set_aside.failed_command_source, Some(HookSource::Host));
 
     let (unmarked, _) = run(&target, &[warned, ("MOCK_BORG_EXIT_SUBCOMMAND", "rename")]).await;
     let unmarked = unmarked.unwrap();

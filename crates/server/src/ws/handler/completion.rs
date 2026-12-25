@@ -131,6 +131,7 @@ pub(super) async fn persist_backup_completed_report(
         archive_name: report.archive_name,
         borg_command: report.borg_command,
         run_id: report.run_id,
+        failed_command_source: report.failed_command_source,
     };
     match db::settle_in_flight_backup_report(&state.pool, &params).await {
         Ok(true) => BackupSettlement::Recorded,

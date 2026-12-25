@@ -18,6 +18,7 @@ use crate::{
     database::{
         DatabaseEngine, DatabaseRuntime, DatabaseSelectionMode, DatabaseSourceKind, MysqlEngine,
     },
+    hooks::HookSource,
     protocol::RepoOpKind,
     provider::HostProvider,
     snapshot::FsSnapshotMode,
@@ -61,6 +62,7 @@ text_column!(
     DatabaseSourceKind,
     ExecutionMode,
     FsSnapshotMode,
+    HookSource,
     HostProvider,
     MachineWakeMode,
     MysqlEngine,

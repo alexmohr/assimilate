@@ -39,6 +39,30 @@ impl std::fmt::Display for HookPhase {
     }
 }
 
+/// Whose file set a run's hook commands come from: the two are never combined.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    TS,
+    ToSchema,
+    strum_macros::Display,
+    strum_macros::EnumString,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+#[ts(export)]
+pub enum HookSource {
+    /// The host's own files (Sources > Files).
+    Host,
+    /// The schedule's own files, which replace the host's.
+    Schedule,
+}
+
 /// Which stream of a hook a line of output came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
 #[serde(rename_all = "snake_case")]

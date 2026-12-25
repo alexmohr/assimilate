@@ -10,7 +10,7 @@ use utoipa::ToSchema;
 
 use crate::{
     audit::{RepoPermission, RolePermission},
-    hooks::HookCommand,
+    hooks::{HookCommand, HookSource},
     repo_address::SshHost,
     time::Timestamp,
 };
@@ -554,6 +554,18 @@ pub enum ScheduleFilesMode {
     Own,
     /// Read no files: the schedule only dumps databases or snapshots VMs.
     Off,
+}
+
+impl ScheduleFilesMode {
+    /// Whose hook commands a schedule in this mode runs; none without files.
+    #[must_use]
+    pub const fn hook_source(self) -> Option<HookSource> {
+        match self {
+            Self::Host => Some(HookSource::Host),
+            Self::Own => Some(HookSource::Schedule),
+            Self::Off => None,
+        }
+    }
 }
 
 impl ScheduleWakeOverride {
@@ -1857,6 +1869,10 @@ pub struct BackupReport {
     /// Correlation ID linking this report to related log lines and events.
     #[serde(default)]
     pub run_id: Option<String>,
+    /// Where the pre- or post-backup command that failed the run is defined;
+    /// absent when none did, or the agent is too old to say.
+    #[serde(default)]
+    pub failed_command_source: Option<HookSource>,
 }
 
 /// The full backup configuration an agent receives from the server, describing
@@ -2095,6 +2111,13 @@ pub struct ScheduleConfig {
     /// their own.
     #[serde(default = "default_hook_timeout_seconds")]
     pub hook_timeout_seconds: u32,
+    /// Where the hook commands are defined, for the error of one that fails.
+    /// Absent from a server too old to say.
+    #[serde(default)]
+    pub hook_source: Option<HookSource>,
+    /// The schedule's display name, for that same error.
+    #[serde(default)]
+    pub name: String,
     /// Patterns used to flag unusually large file-change volumes as a possible incident.
     #[serde(default)]
     pub file_change_patterns: Vec<FileChangePattern>,
@@ -2103,6 +2126,19 @@ pub struct ScheduleConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hook_commands_come_from_whoever_the_files_come_from() {
+        assert_eq!(
+            [
+                ScheduleFilesMode::Host,
+                ScheduleFilesMode::Own,
+                ScheduleFilesMode::Off,
+            ]
+            .map(ScheduleFilesMode::hook_source),
+            [Some(HookSource::Host), Some(HookSource::Schedule), None]
+        );
+    }
 
     /// A schedule from a server older than filesystem snapshots reads its
     /// sources live, and would size an LVM snapshot by the default.

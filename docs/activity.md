@@ -32,7 +32,7 @@ Click any row to open it and see detailed statistics:
 - **Stats** — files processed, borg version, and whether the archive's [canary check](scheduling.md#canary-check) passed or failed, if the run made one
 - **Command** — the borg command that ran
 - **Warnings** — a list of warning messages (if the run completed with warnings). borg's own `terminating with warning status, rc 1` footer is left out: it restates the exit code without saying what caused it. If borg ends a run with a warning status but reports no message at all, the entry says exactly that and carries the last output borg produced, so a flagged run always states a reason — see [File Change Patterns](file-change-patterns.md) for suppressing the warnings you have already decided to live with
-- **Error** — error message, shown only for a failed run — a warning-only run's message already appears in the Warnings section above, so it isn't duplicated here
+- **Error** — error message, shown only for a failed run — a warning-only run's message already appears in the Warnings section above, so it isn't duplicated here. When a [pre- or post-backup command](scheduling.md#pre-and-post-backup-commands) failed the run, the message says where that command is defined, and **Edit command** opens it
 
 ### Acknowledging a warning or failure
 

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use shared::{
     archive_names::ArchiveGlob,
-    hooks::HookCommand,
+    hooks::{HookCommand, HookSource},
     prune::Retention,
     types::{Compression, FileChangePattern, IncompleteArchives},
 };
@@ -66,6 +66,10 @@ pub struct BackupTarget {
     pub pre_backup_commands: Vec<HookCommand>,
     pub post_backup_commands: Vec<HookCommand>,
     pub hook_timeout_seconds: u32,
+    /// Where the commands above are defined, unless the server did not say.
+    pub hook_source: Option<HookSource>,
+    /// Display name of the schedule; empty when it has none.
+    pub schedule_name: String,
     pub skip_targets: Vec<String>,
     pub exclude_patterns: Vec<String>,
     /// Patterns rescued from `exclude_patterns` - checked first, so a path
@@ -130,6 +134,8 @@ impl Default for BackupTarget {
             pre_backup_commands: Vec::new(),
             post_backup_commands: Vec::new(),
             hook_timeout_seconds: 60,
+            hook_source: None,
+            schedule_name: String::new(),
             skip_targets: Vec::new(),
             exclude_patterns: Vec::new(),
             include_patterns: Vec::new(),

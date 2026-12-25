@@ -47,6 +47,7 @@ pub(crate) fn make_failed_report(
         archive_name: None,
         borg_command,
         run_id,
+        failed_command_source: None,
     }
 }
 
@@ -140,6 +141,7 @@ pub(super) async fn run_backup_task(
             with_setup_warnings(result, &target.setup_warnings),
         ),
         Err(e) => {
+            let failed_command_source = e.failed_command_source();
             let (reason, command) = match e {
                 BackupError::Skipped(reason) => {
                     error!(repo_id = ?repo_id, reason = %reason, "backup skipped, treating as failure");
@@ -154,7 +156,7 @@ pub(super) async fn run_backup_task(
                     (e.to_string(), command)
                 }
             };
-            let report = make_failed_report(
+            let mut report = make_failed_report(
                 repo_id,
                 schedule_id,
                 started_at,
@@ -162,6 +164,7 @@ pub(super) async fn run_backup_task(
                 run_id.clone(),
                 command,
             );
+            report.failed_command_source = failed_command_source;
             failed_with_setup_warnings(report, &target.setup_warnings).into()
         }
     };
@@ -435,6 +438,7 @@ pub(super) fn build_backup_report(
         archive_name: result.archive_name,
         borg_command: result.borg_command,
         run_id,
+        failed_command_source: result.failed_command_source,
     };
     CompletedBackup {
         report,
@@ -461,6 +465,7 @@ mod tests {
             warning_kind: BackupWarningKind::General,
             archive_name: None,
             borg_command: None,
+            failed_command_source: None,
             canary_result: None,
         }
     }

@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE backup_reports SET schedule_id = COALESCE($1, schedule_id), finished_at = $2, status = $3, original_size = $4, compressed_size = $5, deduplicated_size = $6, repo_unique_csize = $7, files_processed = $8, duration_secs = $9, error_message = $10, warnings = $11, borg_version = $12, matched = $13, archive_name = $14, borg_command = COALESCE($15, borg_command), started_at = $16, acknowledged = acknowledged AND NOT abandoned, abandoned = false, failed_command_source = $21 WHERE agent_id = $18 AND repo_id = $19 AND CASE WHEN $20 THEN abandoned ELSE status IN ('pending', 'started') END AND (run_id = $17 OR ($17::text IS NULL AND run_id IS NULL AND (status = 'started' OR abandoned) AND started_at = $16))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Timestamptz",
+        "Text",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Text",
+        "TextArray",
+        "Text",
+        "Bool",
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Text",
+        "Int8",
+        "Int8",
+        "Bool",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "aca10a450300cfe1c4d041d360eb145f6f5610eb30ccfa6f8f188a110814285d"
+}

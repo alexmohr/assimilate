@@ -508,7 +508,7 @@ Authentication is performed via the `Hello` message immediately after connection
 |------|-------------|
 | `Hello` | Sent immediately after connect; carries hostname, token, agent version/capabilities, and an `instance_id` that is new each time the agent process starts, so the server can tell a reconnect from a restart |
 | `Pong` | Response to a server `Ping` |
-| `BackupStarted` / `BackupCompleted` / `BackupRejected` / `BackupCancelled` | Backup lifecycle events |
+| `BackupStarted` / `BackupCompleted` / `BackupRejected` / `BackupCancelled` | Backup lifecycle events. When a pre- or post-backup command failed the run, the report of `BackupCompleted` says where that command is defined (`failed_command_source`: `host` or `schedule`) |
 | `BackupLog` | Streams a log line from an in-progress backup |
 | `CheckCompleted` / `VerifyCompleted` / `CanaryVerified` | Integrity operation results. `CanaryVerified` names the backup's `run_id`, and the server records the outcome on that run (`canary_passed` in its report); without one, from an older agent, the run is found by its archive name |
 | `InitRepoCompleted` | Result of a repository initialization |

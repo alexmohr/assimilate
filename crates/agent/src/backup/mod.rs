@@ -2,19 +2,15 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 use std::{
-    fmt::Write as _,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use shared::{
     archive_names,
-    borg::{
-        env::{EnvParams, rsh_for_target},
-        log_json::truncate_chars,
-    },
+    borg::env::{EnvParams, rsh_for_target},
     database::EXCLUDED_WHILE_DUMPING,
-    hooks::{HookCommand, HookPhase},
+    hooks::{HookPhase, HookSource},
     task_registry::TaskRegistry,
     types::{BackupStatus, BackupWarningKind, IncompleteArchives, canary_failure_warning},
 };
@@ -31,6 +27,7 @@ mod canary;
 mod checkpoint;
 mod create;
 mod hook;
+mod hook_run;
 mod maintenance;
 mod parse;
 mod relay_retry;
@@ -43,7 +40,7 @@ pub use shared::prune::Retention;
 
 pub(crate) use self::parse::{keep_diagnostics, warning_status_log};
 use self::{
-    parse::MAX_FAILURE_CHARS,
+    hook_run::HookRun,
     relay_retry::{BorgStep, Next},
     user_excludes::UserExcludes,
 };
@@ -85,6 +82,12 @@ pub enum BackupError {
          time(s))"
     )]
     RelayLost { step: BorgStep, tries: u32 },
+    /// A pre- or post-backup command failed or ran past its timeout.
+    #[error("{message}")]
+    HookFailed {
+        message: String,
+        defined_in: Option<HookSource>,
+    },
     /// The host's policy refuses what the backup would run.
     #[error("{0}")]
     HostPolicy(String),
@@ -107,7 +110,26 @@ impl BackupError {
             | Self::DumpFailed(_)
             | Self::SnapshotFailed(_)
             | Self::RelayLost { .. }
+            | Self::HookFailed { .. }
             | Self::HostPolicy(_) => None,
+        }
+    }
+
+    /// Where the command that failed the run is defined, if one did.
+    pub fn failed_command_source(&self) -> Option<HookSource> {
+        match self {
+            Self::HookFailed { defined_in, .. } => *defined_in,
+            Self::Skipped(_)
+            | Self::BorgFailed(_)
+            | Self::Io(_)
+            | Self::BorgIo { .. }
+            | Self::StatsParse(_)
+            | Self::Timeout { .. }
+            | Self::DumpFailed(_)
+            | Self::SnapshotFailed(_)
+            | Self::RelayLost { .. }
+            | Self::HostPolicy(_)
+            | Self::Stalled { .. } => None,
         }
     }
 
@@ -130,6 +152,13 @@ impl BackupError {
             Self::DumpFailed(message) => Self::DumpFailed(noted(message)),
             Self::SnapshotFailed(message) => Self::SnapshotFailed(noted(message)),
             Self::HostPolicy(message) => Self::HostPolicy(noted(message)),
+            Self::HookFailed {
+                message,
+                defined_in,
+            } => Self::HookFailed {
+                message: noted(message),
+                defined_in,
+            },
             Self::Io(error) => {
                 Self::Io(std::io::Error::new(error.kind(), noted(error.to_string())))
             }
@@ -160,6 +189,8 @@ pub struct BackupResult {
     pub warning_kind: BackupWarningKind,
     pub archive_name: Option<String>,
     pub borg_command: Option<String>,
+    /// Where the command that failed a run with a result is defined.
+    pub failed_command_source: Option<HookSource>,
     pub canary_result: Option<CanaryResult>,
 }
 
@@ -352,14 +383,8 @@ impl BackupEngine {
             )));
         }
 
-        for cmd in &target.pre_backup_commands {
-            self.run_hook_command(
-                cmd,
-                HookPhase::PreBackup,
-                target.hook_timeout_seconds,
-                log_tx.as_ref(),
-            )
-            .await?;
+        for hook in HookRun::all_of(target, HookPhase::PreBackup) {
+            self.run_hook_command(&hook, log_tx.as_ref()).await?;
         }
 
         let exclude_file = Self::write_exclude_file(&exclude_patterns(target, dumps.is_some()))?;
@@ -439,6 +464,7 @@ impl BackupEngine {
             warning_kind: create_result.warning_kind,
             archive_name,
             borg_command: Some(create_result.borg_command),
+            failed_command_source: create_result.failed_command_source,
             canary_result,
         })
     }
@@ -528,21 +554,14 @@ impl BackupEngine {
         create_result: &mut CreateResult,
         log_tx: Option<&mpsc::Sender<String>>,
     ) -> Result<(), BackupError> {
-        for cmd in &target.post_backup_commands {
-            let ran = self
-                .run_hook_command(
-                    cmd,
-                    HookPhase::PostBackup,
-                    target.hook_timeout_seconds,
-                    log_tx,
-                )
-                .await;
-            if let Err(e) = ran {
+        for hook in HookRun::all_of(target, HookPhase::PostBackup) {
+            if let Err(e) = self.run_hook_command(&hook, log_tx).await {
                 if !create_result.is_incomplete() {
                     return Err(e);
                 }
                 create_result.status = BackupStatus::Failed;
                 create_result.error_message = Some(e.to_string());
+                create_result.failed_command_source = e.failed_command_source();
                 break;
             }
         }
@@ -635,13 +654,12 @@ impl BackupEngine {
 
     async fn run_hook_command(
         &self,
-        cmd: &HookCommand,
-        phase: HookPhase,
-        default_timeout_seconds: u32,
+        hook: &HookRun<'_>,
         log_tx: Option<&mpsc::Sender<String>>,
     ) -> Result<(), BackupError> {
+        let HookRun { cmd, phase, .. } = *hook;
         let label = phase.to_string();
-        let timeout_seconds = cmd.timeout_or(default_timeout_seconds);
+        let timeout_seconds = hook.timeout_seconds();
         info!("Running {label} hook command (timeout {timeout_seconds}s)");
 
         let live = log_tx.map(|log_tx| hook::LiveOutput { log_tx, phase });
@@ -674,37 +692,13 @@ impl BackupEngine {
         )
         .await?
         else {
-            return Err(BackupError::BorgFailed(format!(
-                "{label} hook command timed out after {timeout_seconds} seconds"
-            )));
+            return Err(hook.timed_out());
         };
 
         if !output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let exit_code = output.status.code().unwrap_or(-1);
-            error!("{label} hook command failed (exit {exit_code})");
-            let mut message = format!("{label} hook command exited with code {exit_code}");
-            let stdout_trimmed = stdout.trim();
-            let stderr_trimmed = stderr.trim();
-            // Truncate each stream independently rather than the combined
-            // message: stderr usually carries the actual error, and a large
-            // stdout must not be able to push it past the cutoff entirely.
-            if !stdout_trimmed.is_empty() {
-                let _ = write!(
-                    message,
-                    "\nstdout:\n{}",
-                    truncate_chars(stdout_trimmed.to_owned(), MAX_FAILURE_CHARS)
-                );
-            }
-            if !stderr_trimmed.is_empty() {
-                let _ = write!(
-                    message,
-                    "\nstderr:\n{}",
-                    truncate_chars(stderr_trimmed.to_owned(), MAX_FAILURE_CHARS)
-                );
-            }
-            return Err(BackupError::BorgFailed(message));
+            // Not what it printed, which may hold a secret.
+            error!("{label} hook command failed ({})", output.status);
+            return Err(hook.failed(&output));
         }
 
         Ok(())
@@ -865,6 +859,7 @@ struct CreateResult {
     warning_kind: BackupWarningKind,
     archive_name: String,
     borg_command: String,
+    failed_command_source: Option<HookSource>,
 }
 
 impl CreateResult {

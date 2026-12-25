@@ -86,6 +86,7 @@ fn completed_message(
         archive_name: None,
         borg_command: None,
         run_id: None,
+        failed_command_source: None,
     };
     serde_json::to_string(&AgentToServer::BackupCompleted {
         report,

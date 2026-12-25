@@ -216,6 +216,8 @@ pub(super) fn make_schedule(id: i64, sources: Vec<&str>) -> shared::types::Sched
         pre_backup_commands: Vec::new(),
         post_backup_commands: Vec::new(),
         hook_timeout_seconds: 60,
+        hook_source: None,
+        name: String::new(),
         file_change_patterns: Vec::new(),
     }
 }
@@ -973,6 +975,31 @@ mod database_dumps {
                 _ => None,
             })
             .expect("the run reports how it ended")
+    }
+
+    /// The report links to where the failed command is defined, so it has to
+    /// carry that next to the message.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_run_failed_by_its_command_reports_where_the_command_is_defined() {
+        let engine = BackupEngine::with_config(mock_borg(), Vec::new());
+        let target = |command: &str| BackupTarget {
+            hostname: "hostname".to_owned(),
+            pre_backup_commands: vec![shared::hooks::HookCommand::new(command)],
+            hook_source: Some(shared::hooks::HookSource::Schedule),
+            ..BackupTarget::default()
+        };
+
+        let sent = run(target("exit 1"), &engine).await;
+        let report = completed(&sent);
+        assert_eq!(report.status, BackupStatus::Failed);
+        assert_eq!(
+            report.failed_command_source,
+            Some(shared::hooks::HookSource::Schedule)
+        );
+
+        let sent = run(target("true"), &engine).await;
+        assert_eq!(completed(&sent).failed_command_source, None);
     }
 
     /// Runs a backup of schedule 4 that dumps databases with `runtimes`,

@@ -860,6 +860,7 @@ exit 0
             archive_name: Some("archive-2".to_string()),
             borg_command: Some("borg create".to_string()),
             run_id: None,
+            failed_command_source: None,
         };
         expect_backup(&pool, agent.id, repo.id).await;
         let msg = serde_json::to_string(&AgentToServer::BackupCompleted {
@@ -2166,6 +2167,7 @@ exit 0
                 archive_name: Some("pruned-archive".to_owned()),
                 borg_command: None,
                 run_id: None,
+                failed_command_source: None,
             },
         )
         .await
@@ -2642,6 +2644,7 @@ exit 0
             archive_name: None,
             borg_command: None,
             run_id: None,
+            failed_command_source: None,
         };
         serde_json::to_string(&AgentToServer::BackupCompleted {
             report,
@@ -2695,6 +2698,7 @@ exit 0
             archive_name: None,
             borg_command: None,
             run_id: run_id.map(str::to_owned),
+            failed_command_source: None,
         };
         serde_json::to_string(&AgentToServer::BackupCompleted {
             report,

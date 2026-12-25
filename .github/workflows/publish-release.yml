@@ -27,9 +27,10 @@ on:
         description: Tag of this build's ghcr.io/<owner>/assimilate and assimilate-agent images, named in the release notes.
         type: string
         required: true
-# Requires the caller to have run build-agent.yml and build-desktop.yml in the
-# same workflow run, and to grant actions: read, contents: write, id-token: write
-# and attestations: write. Attaches the desktop installers, the agent binaries
+# Requires the caller to have run build-agent.yml, build-desktop.yml and
+# publish-images.yml in the same workflow run, and to grant actions: read,
+# contents: write, id-token: write and attestations: write. Attaches the desktop
+# installers, the .deb and .rpm packages, the agent binaries
 # (the Windows one as a zip and the macOS ones as tarballs, with borg), a SHA256SUMS file and their build
 # provenance to the tag's GitHub release.
 jobs:
@@ -47,10 +48,10 @@ jobs:
           sparse-checkout: |
             .github/actions
             .github/scripts
-      - name: Download the desktop installers
+      - name: Download the desktop installers and the Linux packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: desktop-*
+          pattern: "{desktop,packages}-*"
           merge-multiple: true
           path: dist
       - name: Download the agent binaries

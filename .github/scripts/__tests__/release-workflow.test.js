@@ -84,11 +84,36 @@ test("each job may only do what it needs to", () => {
 
 test("nothing is published before everything is built", () => {
   for (const id of ["publish", "publish-demo", "release"]) {
-    const needs = JOBS.get(id).match(/needs: \[(.*)\]/)[1].split(", ");
+    const needs = JOBS.get(id)
+      .match(/needs: \[(.*)\]/)[1]
+      .split(", ");
     assert.ok(needs.includes("build-agent") && needs.includes("desktop"), id);
   }
-  const release = JOBS.get("release").match(/needs: \[(.*)\]/)[1].split(", ");
+  const release = JOBS.get("release")
+    .match(/needs: \[(.*)\]/)[1]
+    .split(", ");
   assert.ok(release.includes("publish") && release.includes("publish-demo"));
+});
+
+test("a release has the installers and the Linux packages", () => {
+  const uploads = ["build-desktop.yml", "publish-images.yml"].map(
+    (name) =>
+      code(read(name))
+        .match(/^ {10}name: ([a-z]+)-\$\{\{.*\}\}$/gm)
+        ?.map((n) => n.trim()) ?? [],
+  );
+  assert.ok(
+    uploads[0].some((name) => name.startsWith("name: desktop-")),
+    uploads[0].join(),
+  );
+  assert.ok(
+    uploads[1].some((name) => name.startsWith("name: packages-")),
+    uploads[1].join(),
+  );
+  assert.match(
+    code(PUBLISH),
+    /^ {10}pattern: "\{desktop,packages\}-\*"\n {10}merge-multiple: true\n {10}path: dist$/m,
+  );
 });
 
 test("a release leaves the nightly's images alone", () => {

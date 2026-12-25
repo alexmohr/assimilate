@@ -551,6 +551,11 @@ fn is_staged_image(path: &Path) -> bool {
         .is_some_and(|ext| ext == "qcow2" || ext == "img" || ext == "part")
 }
 
+/// Whether a file in a domain's directory is an image a run was still writing.
+fn is_unfinished_image(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "part")
+}
+
 /// Deletes a file, treating one that is already gone as deleted.
 async fn remove_if_present(path: &Path) -> std::io::Result<()> {
     match tokio::fs::remove_file(path).await {
@@ -722,6 +727,41 @@ impl DomainXml {
                 &format!("{quote}{to}{quote}"),
             );
         }
+    }
+
+    /// Describes one disk as an image file, which is what a restore puts in its
+    /// place. A `type='block'` disk, such as an LVM volume, would otherwise
+    /// keep telling QEMU that its source is a block device, and QEMU refuses
+    /// to start a domain on a regular file given that way.
+    fn use_image_file(&mut self, target: &str) {
+        let Some((disk, block)) = self
+            .disk_range(target)
+            .and_then(|disk| Some((disk.clone(), self.text.get(disk)?)))
+        else {
+            return;
+        };
+        let block = Self::rewrite_tag(block, "<disk ", |tag| {
+            tag.replacen("type='block'", "type='file'", 1).replacen(
+                "type=\"block\"",
+                "type=\"file\"",
+                1,
+            )
+        });
+        let block = Self::rewrite_tag(&block, "<source ", |tag| tag.replacen(" dev=", " file=", 1));
+        self.text.replace_range(disk, &block);
+    }
+
+    /// `block` with its first tag that starts with `open` replaced by what
+    /// `edit` makes of it.
+    fn rewrite_tag(block: &str, open: &str, edit: impl FnOnce(&str) -> String) -> String {
+        block
+            .split_once(open)
+            .and_then(|(before, rest)| {
+                let (attributes, after) = rest.split_once('>')?;
+                let tag = edit(&format!("{open}{attributes}"));
+                Some(format!("{before}{tag}>{after}"))
+            })
+            .unwrap_or_else(|| block.to_owned())
     }
 
     /// Points `<nvram>` at the restored copy of the variables file. Its path is
@@ -1118,6 +1158,7 @@ impl VmStager {
             };
             xml.remove_backing_store(&entry.target);
             xml.repath(&old, &placed.to_string_lossy());
+            xml.use_image_file(&entry.target);
             images.push(placed.to_string_lossy().into_owned());
         }
 
@@ -1383,6 +1424,14 @@ impl VmStager {
         // definition, its disks and even the mode it is captured in are those
         // of the overlay rather than its own.
         let hold = self.finish_earlier_run(domain, dest).await?;
+
+        // An agent that was killed while it wrote an image leaves it behind,
+        // and each copy has a name of its own. Waiting for a run to complete
+        // before clearing them would let every failed or killed run add one
+        // more disk's worth, on a filesystem that may be what fails the runs.
+        // Nothing can be restored from a half-written image, and the
+        // directory is held, so none of them is being written.
+        Self::remove_files(dest, is_unfinished_image).await;
 
         self.save_definition(domain, dest).await?;
 
@@ -2286,12 +2335,17 @@ impl VmStager {
     /// an agent killed while `backup-begin` ran. Each job's documents carry
     /// its own name, so nothing else would ever replace them.
     async fn remove_stale_documents(dest: &Path) {
+        Self::remove_files(dest, JobDocument::is_one).await;
+    }
+
+    /// Removes the files of a domain's directory that `unwanted` picks.
+    async fn remove_files(dest: &Path, unwanted: fn(&Path) -> bool) {
         let Ok(mut entries) = tokio::fs::read_dir(dest).await else {
             return;
         };
         while let Ok(Some(entry)) = entries.next_entry().await {
             let path = entry.path();
-            if JobDocument::is_one(&path) {
+            if unwanted(&path) {
                 let _ = tokio::fs::remove_file(path).await;
             }
         }
@@ -3645,6 +3699,35 @@ mod tests {
         assert!(
             is_file(&dest.join(".assimilate-notes.xml")).await,
             "only job documents are removed"
+        );
+    }
+
+    /// Every copy a killed agent leaves has a name of its own, so a run that
+    /// only cleared them once it completed would let failing runs pile them up.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn copies_a_killed_agent_left_are_removed_even_by_a_run_that_fails() {
+        let host = FakeHost::new().await;
+        host.define("build01", "running", "build01.raw", 16).await;
+        host.stager(host.config()).stage_all().await.unwrap();
+        let dest = host.staged("build01");
+        let left = [
+            dest.join("vda.20200101T000000000Z.img.part"),
+            dest.join("vda.full.qcow2.part"),
+        ];
+        for image in &left {
+            tokio::fs::write(image, b"half").await.unwrap();
+        }
+
+        let outcomes = host.stage_with(&[("MOCK_VIRT_FAIL_SNAPSHOT", "1")]).await;
+
+        assert!(only(&outcomes).error.is_some(), "the run must fail");
+        for image in &left {
+            assert!(!is_file(image).await, "{} was left", image.display());
+        }
+        assert!(
+            is_file(&dest.join("vda.img")).await,
+            "the previous copy stays"
         );
     }
 
@@ -5226,6 +5309,66 @@ mod tests {
         assert_eq!(
             tokio::fs::read(&staged).await.expect("read nvram"),
             vec![7u8; 2048]
+        );
+    }
+
+    /// The restored image of an LVM volume is a regular file. Defined as a
+    /// block device, it would keep the restored domain from starting.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_restored_block_device_disk_is_defined_as_an_image_file() {
+        let host = FakeHost::new().await;
+        let source = restored_domain(&host, "vda vda.full.qcow2\nvdc vdc.img\n").await;
+        let images = host.root.path().join("images-restored");
+
+        host.stager(host.config())
+            .build(&restore_request(
+                &source,
+                &images,
+                shared::vm::VmBuildAction::Define,
+            ))
+            .await
+            .expect("build");
+
+        let defined = DomainXml::new(
+            tokio::fs::read_to_string(host.state().join("last-defined.xml"))
+                .await
+                .expect("definition"),
+        );
+        let disk = defined.disk_block("vdc").expect("the volume's disk");
+        let image = images.join("web01-restored-vdc.img");
+        assert!(
+            disk.starts_with("<disk type='file' device='disk'>"),
+            "{disk}"
+        );
+        assert!(
+            disk.contains(&format!("<source file='{}'/>", image.display())),
+            "{disk}"
+        );
+        assert!(
+            disk.contains("<target dev='vdc' bus='virtio'/>"),
+            "the guest still sees the disk as vdc: {disk}"
+        );
+    }
+
+    #[test]
+    fn only_a_block_device_disk_is_rewritten_as_a_file() {
+        let mut xml = DomainXml::new(DOMAIN_XML.to_owned());
+        xml.use_image_file("vda");
+        xml.use_image_file("vdb");
+        xml.use_image_file("vdz");
+        assert_eq!(xml.text, DOMAIN_XML);
+
+        let mut quoted = DomainXml::new(
+            "<disk type=\"block\" device=\"disk\">\n  <source dev=\"/dev/vg/lv\" index=\"1\"/>\n  \
+             <target dev=\"vda\"/>\n</disk>"
+                .to_owned(),
+        );
+        quoted.use_image_file("vda");
+        assert_eq!(
+            quoted.text,
+            "<disk type=\"file\" device=\"disk\">\n  <source file=\"/dev/vg/lv\" index=\"1\"/>\n  \
+             <target dev=\"vda\"/>\n</disk>"
         );
     }
 

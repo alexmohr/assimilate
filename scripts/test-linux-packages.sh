@@ -104,7 +104,7 @@ assert_idle() {
 set_env() {
     # set_env FILE NAME VALUE; a "sed" with the value would show it in the process list.
     local line
-    while IFS= read -r line; do
+    while IFS= read -r line || [ -n "$line" ]; do
         case "$line" in "$2="*) printf '%s=%s\n' "$2" "$3" ;; *) printf '%s\n' "$line" ;; esac
     done <"$1" >"$WORK/env"
     cat "$WORK/env" >"$1"

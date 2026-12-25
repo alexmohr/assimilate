@@ -102,7 +102,7 @@ package() {
 Package: $name
 Version: $package_version
 Architecture: $DEB_ARCH
-Maintainer: Alexander Mohr
+Maintainer: Alexander Mohr <alexmohr@users.noreply.github.com>
 Section: admin
 Priority: optional
 Homepage: $HOMEPAGE

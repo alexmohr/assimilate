@@ -30,6 +30,7 @@ use crate::time::Timestamp;
     ToSchema,
     strum_macros::Display,
     strum_macros::EnumString,
+    strum_macros::EnumIter,
 )]
 #[ts(export)]
 #[serde(rename_all = "snake_case")]
@@ -42,6 +43,36 @@ pub enum ChannelType {
     Webhook,
     /// Web push notification via browser push API.
     WebPush,
+    /// Message published to an ntfy topic.
+    Ntfy,
+    /// Message sent as a Gotify application.
+    Gotify,
+    /// Message sent by a Telegram bot.
+    Telegram,
+    /// Message sent through Pushover.
+    Pushover,
+    /// Message posted to a Slack incoming webhook.
+    Slack,
+    /// Message posted to a Discord webhook.
+    Discord,
+}
+
+impl ChannelType {
+    /// The transport's name as people write it, for messages about a channel.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Email => "Email",
+            Self::Webhook => "Webhook",
+            Self::WebPush => "Web push",
+            Self::Ntfy => "ntfy",
+            Self::Gotify => "Gotify",
+            Self::Telegram => "Telegram",
+            Self::Pushover => "Pushover",
+            Self::Slack => "Slack",
+            Self::Discord => "Discord",
+        }
+    }
 }
 
 /// Outcome of a single attempt to deliver a notification event through a
@@ -398,6 +429,127 @@ pub struct WebPushConfig {
     pub settings: WebPushSettings,
 }
 
+/// The title and message templates of a messaging service channel (ntfy, Gotify,
+/// Telegram, Pushover, Slack, Discord).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[ts(export)]
+pub struct MessageTemplates {
+    /// This channel's own title template, in place of the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title_template: Option<String>,
+    /// This channel's own message template, in place of the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub body_template: Option<String>,
+}
+
+/// How urgently ntfy presents a message.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum NtfyPriority {
+    /// No sound or vibration, folded away.
+    Min,
+    /// No sound or vibration.
+    Low,
+    /// Short sound and vibration.
+    #[default]
+    Default,
+    /// Long vibration burst and a pop-over.
+    High,
+    /// Very long vibration bursts and a pop-over.
+    Urgent,
+}
+
+/// Configuration of an ntfy channel. Its access token is a secret of the
+/// channel, see [`NotificationChannelResponse::has_secret`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[ts(export)]
+pub struct NtfyConfig {
+    /// Address of the ntfy server, e.g. `https://ntfy.sh`.
+    pub server_url: String,
+    /// The topic messages are published to.
+    pub topic: String,
+    /// How urgently messages are presented.
+    #[serde(default)]
+    pub priority: NtfyPriority,
+    /// Tags shown with every message; an emoji short code shows as the emoji.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// This channel's content templates.
+    #[serde(flatten)]
+    pub templates: MessageTemplates,
+}
+
+/// Configuration of a Gotify channel. Its application token is a secret of
+/// the channel, see [`NotificationChannelResponse::has_secret`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[ts(export)]
+pub struct GotifyConfig {
+    /// Address of the Gotify server, with its path if it is served below one.
+    pub server_url: String,
+    /// Message priority, 0 to 10.
+    pub priority: u8,
+    /// This channel's content templates.
+    #[serde(flatten)]
+    pub templates: MessageTemplates,
+}
+
+/// Configuration of a Telegram channel. Its bot token is a secret of the
+/// channel, see [`NotificationChannelResponse::has_secret`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[ts(export)]
+pub struct TelegramConfig {
+    /// The chat the bot writes to: a numeric ID, or `@name` for a public
+    /// channel or group.
+    pub chat_id: String,
+    /// This channel's content templates.
+    #[serde(flatten)]
+    pub templates: MessageTemplates,
+}
+
+/// Configuration of a Pushover channel. Its application token is a secret of
+/// the channel, see [`NotificationChannelResponse::has_secret`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[ts(export)]
+pub struct PushoverConfig {
+    /// The user or group key messages are delivered to.
+    pub user_key: String,
+    /// This channel's content templates.
+    #[serde(flatten)]
+    pub templates: MessageTemplates,
+}
+
+/// A secret a client submits for a messaging service channel: an access token,
+/// or the webhook URL of a Slack or Discord channel. Write-only: it is stored
+/// encrypted, never returned, and its `Debug` output never shows it.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[ts(export, type = "string")]
+#[serde(transparent)]
+pub struct EnteredChannelSecret(String);
+
+impl std::fmt::Debug for EnteredChannelSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EnteredChannelSecret([REDACTED])")
+    }
+}
+
+impl EnteredChannelSecret {
+    /// Wraps a secret taken from a request.
+    #[must_use]
+    pub fn new(plaintext: String) -> Self {
+        Self(plaintext)
+    }
+
+    /// The plaintext without surrounding whitespace, for validating and
+    /// encrypting it. Blank on a saved channel means "keep the stored secret".
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        self.0.trim()
+    }
+}
+
 /// A channel's transport and that transport's configuration, stored and sent
 /// as the adjacent `channel_type` and `config` fields of the channel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
@@ -410,6 +562,18 @@ pub enum ChannelConfig {
     Webhook(WebhookConfig),
     /// Web push to the owning user's subscribed browsers.
     WebPush(WebPushConfig),
+    /// Message published to an ntfy topic.
+    Ntfy(NtfyConfig),
+    /// Message sent as a Gotify application.
+    Gotify(GotifyConfig),
+    /// Message sent by a Telegram bot.
+    Telegram(TelegramConfig),
+    /// Message sent through Pushover.
+    Pushover(PushoverConfig),
+    /// Message posted to a Slack incoming webhook, whose URL is the channel's secret.
+    Slack(MessageTemplates),
+    /// Message posted to a Discord webhook, whose URL is the channel's secret.
+    Discord(MessageTemplates),
 }
 
 /// A channel configuration as a client submits it. Identical to
@@ -425,6 +589,18 @@ pub enum ChannelConfigInput {
     Webhook(WebhookConfigInput),
     /// Web push to the owning user's subscribed browsers.
     WebPush(WebPushSettings),
+    /// Message published to an ntfy topic.
+    Ntfy(NtfyConfig),
+    /// Message sent as a Gotify application.
+    Gotify(GotifyConfig),
+    /// Message sent by a Telegram bot.
+    Telegram(TelegramConfig),
+    /// Message sent through Pushover.
+    Pushover(PushoverConfig),
+    /// Message posted to a Slack incoming webhook, whose URL is the channel's secret.
+    Slack(MessageTemplates),
+    /// Message posted to a Discord webhook, whose URL is the channel's secret.
+    Discord(MessageTemplates),
 }
 
 /// A configuration submitted for a channel of a different transport. A
@@ -462,6 +638,12 @@ impl ChannelConfig {
             ChannelType::Email => serde_json::from_value(config).map(Self::Email),
             ChannelType::Webhook => serde_json::from_value(config).map(Self::Webhook),
             ChannelType::WebPush => serde_json::from_value(config).map(Self::WebPush),
+            ChannelType::Ntfy => serde_json::from_value(config).map(Self::Ntfy),
+            ChannelType::Gotify => serde_json::from_value(config).map(Self::Gotify),
+            ChannelType::Telegram => serde_json::from_value(config).map(Self::Telegram),
+            ChannelType::Pushover => serde_json::from_value(config).map(Self::Pushover),
+            ChannelType::Slack => serde_json::from_value(config).map(Self::Slack),
+            ChannelType::Discord => serde_json::from_value(config).map(Self::Discord),
         }
     }
 
@@ -476,23 +658,15 @@ impl ChannelConfig {
             current: self.channel_type(),
             submitted: input.channel_type(),
         };
-        match (self, input) {
-            (Self::Email(_), ChannelConfigInput::Email(input)) => Ok(Self::Email(input.config)),
-            (Self::Webhook(_), ChannelConfigInput::Webhook(input)) => {
-                Ok(Self::Webhook(input.config))
-            }
-            (Self::WebPush(current), ChannelConfigInput::WebPush(settings)) => {
-                Ok(Self::WebPush(WebPushConfig {
-                    user_id: current.user_id,
-                    settings,
-                }))
-            }
-            (Self::Email(_), ChannelConfigInput::Webhook(_) | ChannelConfigInput::WebPush(_))
-            | (Self::Webhook(_), ChannelConfigInput::Email(_) | ChannelConfigInput::WebPush(_))
-            | (Self::WebPush(_), ChannelConfigInput::Email(_) | ChannelConfigInput::Webhook(_)) => {
-                Err(mismatch)
-            }
+        if mismatch.current != mismatch.submitted {
+            return Err(mismatch);
         }
+        let push_user_id = if let Self::WebPush(current) = self {
+            current.user_id
+        } else {
+            0
+        };
+        Ok(input.into_config(push_user_id))
     }
 
     /// The configuration to store alongside [`Self::channel_type`]: the
@@ -506,6 +680,11 @@ impl ChannelConfig {
             Self::Email(cfg) => serde_json::to_value(cfg),
             Self::Webhook(cfg) => serde_json::to_value(cfg),
             Self::WebPush(cfg) => serde_json::to_value(cfg),
+            Self::Ntfy(cfg) => serde_json::to_value(cfg),
+            Self::Gotify(cfg) => serde_json::to_value(cfg),
+            Self::Telegram(cfg) => serde_json::to_value(cfg),
+            Self::Pushover(cfg) => serde_json::to_value(cfg),
+            Self::Slack(templates) | Self::Discord(templates) => serde_json::to_value(templates),
         }
     }
 
@@ -516,6 +695,12 @@ impl ChannelConfig {
             Self::Email(_) => ChannelType::Email,
             Self::Webhook(_) => ChannelType::Webhook,
             Self::WebPush(_) => ChannelType::WebPush,
+            Self::Ntfy(_) => ChannelType::Ntfy,
+            Self::Gotify(_) => ChannelType::Gotify,
+            Self::Telegram(_) => ChannelType::Telegram,
+            Self::Pushover(_) => ChannelType::Pushover,
+            Self::Slack(_) => ChannelType::Slack,
+            Self::Discord(_) => ChannelType::Discord,
         }
     }
 
@@ -526,6 +711,12 @@ impl ChannelConfig {
             Self::Email(cfg) => (&cfg.title_template, &cfg.body_template),
             Self::Webhook(cfg) => (&cfg.title_template, &cfg.body_template),
             Self::WebPush(cfg) => (&cfg.settings.title_template, &cfg.settings.body_template),
+            Self::Ntfy(NtfyConfig { templates, .. })
+            | Self::Gotify(GotifyConfig { templates, .. })
+            | Self::Telegram(TelegramConfig { templates, .. })
+            | Self::Pushover(PushoverConfig { templates, .. })
+            | Self::Slack(templates)
+            | Self::Discord(templates) => (&templates.title_template, &templates.body_template),
         };
         (title.as_deref(), body.as_deref())
     }
@@ -546,6 +737,15 @@ impl ChannelConfig {
                 title: &mut cfg.settings.title_template,
                 body: &mut cfg.settings.body_template,
             },
+            Self::Ntfy(NtfyConfig { templates, .. })
+            | Self::Gotify(GotifyConfig { templates, .. })
+            | Self::Telegram(TelegramConfig { templates, .. })
+            | Self::Pushover(PushoverConfig { templates, .. })
+            | Self::Slack(templates)
+            | Self::Discord(templates) => ContentTemplates {
+                title: &mut templates.title_template,
+                body: &mut templates.body_template,
+            },
         }
     }
 }
@@ -555,23 +755,23 @@ impl ChannelConfigInput {
     /// unless it was left blank. Call it before [`Self::into_config`] or
     /// [`ChannelConfig::replace_with`], which drop the password.
     pub fn take_smtp_password(&mut self) -> Option<EnteredSmtpPassword> {
-        match self {
-            Self::Email(input) => input
-                .smtp_password
-                .take()
-                .filter(|entered| !entered.is_empty()),
-            Self::Webhook(_) | Self::WebPush(_) => None,
-        }
+        let Self::Email(input) = self else {
+            return None;
+        };
+        input
+            .smtp_password
+            .take()
+            .filter(|entered| !entered.is_empty())
     }
 
     /// Takes out the headers a webhook configuration was submitted with, or `None` when it
     /// left them out (or is not a webhook configuration). Call it before
     /// [`Self::into_config`] or [`ChannelConfig::replace_with`], which drop the headers.
     pub fn take_webhook_headers(&mut self) -> Option<BTreeMap<String, Option<EnteredHeaderValue>>> {
-        match self {
-            Self::Webhook(input) => input.headers.take(),
-            Self::Email(_) | Self::WebPush(_) => None,
-        }
+        let Self::Webhook(input) = self else {
+            return None;
+        };
+        input.headers.take()
     }
 
     /// The transport this configuration is for.
@@ -581,6 +781,12 @@ impl ChannelConfigInput {
             Self::Email(_) => ChannelType::Email,
             Self::Webhook(_) => ChannelType::Webhook,
             Self::WebPush(_) => ChannelType::WebPush,
+            Self::Ntfy(_) => ChannelType::Ntfy,
+            Self::Gotify(_) => ChannelType::Gotify,
+            Self::Telegram(_) => ChannelType::Telegram,
+            Self::Pushover(_) => ChannelType::Pushover,
+            Self::Slack(_) => ChannelType::Slack,
+            Self::Discord(_) => ChannelType::Discord,
         }
     }
 
@@ -595,6 +801,12 @@ impl ChannelConfigInput {
                 user_id: push_user_id,
                 settings,
             }),
+            Self::Ntfy(config) => ChannelConfig::Ntfy(config),
+            Self::Gotify(config) => ChannelConfig::Gotify(config),
+            Self::Telegram(config) => ChannelConfig::Telegram(config),
+            Self::Pushover(config) => ChannelConfig::Pushover(config),
+            Self::Slack(config) => ChannelConfig::Slack(config),
+            Self::Discord(config) => ChannelConfig::Discord(config),
         }
     }
 }
@@ -750,6 +962,10 @@ pub struct NotificationChannelResponse {
     /// A webhook channel's custom HTTP headers, by name. Their values are
     /// stored encrypted and never returned. Empty for other transports.
     pub webhook_headers: Vec<WebhookHeaderStatus>,
+    /// Whether a messaging service channel has its secret stored: the access
+    /// token, or the webhook URL of a Slack or Discord channel. The secret
+    /// itself is stored encrypted and never returned.
+    pub has_secret: bool,
     /// Whether this channel is eligible for delivery.
     pub enabled: bool,
     /// Which repositories, agents and schedules trigger this channel.
@@ -816,6 +1032,12 @@ pub struct CreateChannelRequest {
     /// The channel's transport and its configuration.
     #[serde(flatten)]
     pub config: ChannelConfigInput,
+    /// The secret of a messaging service channel: the ntfy access token
+    /// (optional), the Gotify or Pushover application token, the Telegram bot
+    /// token, or the Slack or Discord webhook URL. Not for other transports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub secret: Option<EnteredChannelSecret>,
     /// Whether the channel is enabled immediately; defaults to `true`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -849,6 +1071,13 @@ pub struct UpdateChannelRequest {
     /// New configuration.
     #[serde(flatten)]
     pub config: Option<ChannelConfigInput>,
+    /// New secret of a messaging service channel. Missing or blank keeps the
+    /// stored one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret: Option<EnteredChannelSecret>,
+    /// Removes the stored secret. Only an ntfy channel works without one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub clear_secret: bool,
     /// New enabled state.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
@@ -871,6 +1100,10 @@ struct UpdateChannelRequestWire {
     #[serde(default)]
     config: Option<serde_json::Value>,
     #[serde(default)]
+    secret: Option<EnteredChannelSecret>,
+    #[serde(default)]
+    clear_secret: bool,
+    #[serde(default)]
     enabled: Option<bool>,
     #[serde(default)]
     scope: Option<ChannelScope>,
@@ -892,6 +1125,8 @@ impl TryFrom<UpdateChannelRequestWire> for UpdateChannelRequest {
         Ok(Self {
             name: wire.name,
             config,
+            secret: wire.secret,
+            clear_secret: wire.clear_secret,
             enabled: wire.enabled,
             scope: wire.scope,
             link: wire.link,
@@ -907,6 +1142,12 @@ fn parse_config_input(
         ChannelType::Email => serde_json::from_value(config).map(ChannelConfigInput::Email),
         ChannelType::Webhook => serde_json::from_value(config).map(ChannelConfigInput::Webhook),
         ChannelType::WebPush => serde_json::from_value(config).map(ChannelConfigInput::WebPush),
+        ChannelType::Ntfy => serde_json::from_value(config).map(ChannelConfigInput::Ntfy),
+        ChannelType::Gotify => serde_json::from_value(config).map(ChannelConfigInput::Gotify),
+        ChannelType::Telegram => serde_json::from_value(config).map(ChannelConfigInput::Telegram),
+        ChannelType::Pushover => serde_json::from_value(config).map(ChannelConfigInput::Pushover),
+        ChannelType::Slack => serde_json::from_value(config).map(ChannelConfigInput::Slack),
+        ChannelType::Discord => serde_json::from_value(config).map(ChannelConfigInput::Discord),
     };
     parsed.map_err(|e| format!("invalid {channel_type} channel config: {e}"))
 }
@@ -964,7 +1205,7 @@ pub struct CreateRuleRequest {
 pub mod ts_shapes {
     use ts_rs::TS;
 
-    use super::{ChannelConfigInput, ChannelScope};
+    use super::{ChannelConfigInput, ChannelScope, EnteredChannelSecret};
 
     /// The TypeScript shape of [`super::UpdateChannelRequest`]: its plain
     /// fields, plus either a complete `channel_type`/`config` pair or neither.
@@ -983,6 +1224,12 @@ pub mod ts_shapes {
         /// New link setting.
         #[ts(optional)]
         pub link: Option<crate::notifications::NotificationLink>,
+        /// New secret of a messaging service channel; blank keeps the stored one.
+        #[ts(optional)]
+        pub secret: Option<EnteredChannelSecret>,
+        /// Whether to remove the stored secret. Only an ntfy channel works without one.
+        #[ts(optional)]
+        pub clear_secret: Option<bool>,
         /// Replacement configuration, or none.
         #[ts(flatten)]
         pub config: ConfigChange,
@@ -1038,6 +1285,7 @@ mod tests {
             }),
             has_password: false,
             webhook_headers: Vec::new(),
+            has_secret: false,
             enabled: true,
             scope: ChannelScope::default(),
             link: NotificationLink::default(),
@@ -1368,6 +1616,8 @@ mod tests {
         let req = UpdateChannelRequest {
             name: Some("Ops".to_owned()),
             config: Some(ChannelConfigInput::WebPush(WebPushSettings::default())),
+            secret: None,
+            clear_secret: false,
             enabled: None,
             scope: Some(ChannelScope {
                 repo_ids: Some(vec![1]),
@@ -1395,5 +1645,98 @@ mod tests {
         assert_eq!(event.event_type, EventType::BackupFailed);
         assert_eq!(event.warnings, Vec::<String>::new());
         assert_eq!(event.activity_url, None);
+    }
+
+    /// One submitted configuration per messaging service, with every field set.
+    fn service_configs() -> Vec<(ChannelType, serde_json::Value)> {
+        vec![
+            (
+                ChannelType::Ntfy,
+                json!({
+                    "server_url": "https://ntfy.sh",
+                    "topic": "backups",
+                    "priority": "high",
+                    "tags": ["floppy_disk"],
+                }),
+            ),
+            (
+                ChannelType::Gotify,
+                json!({ "server_url": "https://gotify.example.com", "priority": 5 }),
+            ),
+            (ChannelType::Telegram, json!({ "chat_id": "-100123" })),
+            (ChannelType::Pushover, json!({ "user_key": "u123" })),
+            (ChannelType::Slack, json!({})),
+            (ChannelType::Discord, json!({})),
+        ]
+    }
+
+    #[test]
+    fn a_messaging_service_config_goes_from_request_to_storage_and_back() {
+        for (channel_type, config) in service_configs() {
+            let input = parse_config_input(channel_type, config.clone()).unwrap();
+            assert_eq!(input.channel_type(), channel_type);
+            let current = ChannelConfig::from_stored(channel_type, config.clone()).unwrap();
+            let mut stored = current.replace_with(input).unwrap();
+            assert_eq!(stored.channel_type(), channel_type);
+            assert_eq!(stored.to_stored().unwrap(), config);
+            assert_eq!(stored.templates(), (None, None));
+
+            *stored.templates_mut().title = Some("t".to_owned());
+            *stored.templates_mut().body = Some("b".to_owned());
+            let reread =
+                ChannelConfig::from_stored(channel_type, stored.to_stored().unwrap()).unwrap();
+            assert_eq!(reread.templates(), (Some("t"), Some("b")));
+        }
+    }
+
+    #[test]
+    fn a_messaging_service_input_carries_no_password_and_no_headers() {
+        for (channel_type, config) in service_configs() {
+            let mut input = parse_config_input(channel_type, config).unwrap();
+            assert_eq!(input.take_smtp_password(), None);
+            assert_eq!(input.take_webhook_headers(), None);
+        }
+    }
+
+    #[test]
+    fn an_ntfy_config_defaults_its_priority_and_tags() {
+        let config: NtfyConfig =
+            serde_json::from_value(json!({ "server_url": "https://ntfy.sh", "topic": "t" }))
+                .unwrap();
+        assert_eq!(config.priority, NtfyPriority::Default);
+        assert_eq!(config.tags, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_channel_secret_is_trimmed_and_never_shows_in_debug_output() {
+        let req: UpdateChannelRequest =
+            serde_json::from_value(json!({ "secret": " hunter2\n", "clear_secret": true }))
+                .unwrap();
+        assert!(req.clear_secret);
+        assert_eq!(req.secret.as_ref().unwrap().expose(), "hunter2");
+        let debug = format!("{req:?}");
+        assert!(!debug.contains("hunter2"), "{debug}");
+        assert_eq!(
+            format!("{:?}", EnteredChannelSecret::new("hunter2".to_owned())),
+            "EnteredChannelSecret([REDACTED])"
+        );
+    }
+
+    #[test]
+    fn every_channel_type_has_a_label() {
+        let labels = [
+            (ChannelType::Email, "Email"),
+            (ChannelType::Webhook, "Webhook"),
+            (ChannelType::WebPush, "Web push"),
+            (ChannelType::Ntfy, "ntfy"),
+            (ChannelType::Gotify, "Gotify"),
+            (ChannelType::Telegram, "Telegram"),
+            (ChannelType::Pushover, "Pushover"),
+            (ChannelType::Slack, "Slack"),
+            (ChannelType::Discord, "Discord"),
+        ];
+        for (channel_type, label) in labels {
+            assert_eq!(channel_type.label(), label);
+        }
     }
 }

@@ -185,6 +185,7 @@ async fn every_kind_of_secret_moves_to_the_current_key(pool: PgPool) {
             totp_secrets: 1,
             smtp_passwords: 1,
             webhook_header_values: 1,
+            channel_secrets: 0,
             borgbase_api_tokens: 1,
             sso_client_secrets: 1,
             offsite_copy_keys: 1,
@@ -483,6 +484,61 @@ async fn an_undecryptable_client_secret_names_the_provider(pool: PgPool) {
         error
             .to_string()
             .starts_with("the client secret of the single sign-on provider"),
+        "{error}"
+    );
+}
+
+async fn insert_service_channel(pool: &PgPool, name: &str, secret: &[u8]) -> i64 {
+    sqlx::query_scalar!(
+        "INSERT INTO notification_channels (name, channel_type, config, secret_encrypted) VALUES \
+         ($1, 'slack', '{}'::jsonb, $2) RETURNING id",
+        name,
+        secret,
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_messaging_service_secret_moves_to_the_current_key(pool: PgPool) {
+    let channel =
+        insert_service_channel(&pool, "rotate-slack", &encrypt("hook-url", &previous())).await;
+    insert_service_channel(&pool, "rotated-slack", &encrypt("other-url", &current())).await;
+
+    let rotated = rotate_stored_secrets(&pool, &keys()).await.unwrap();
+
+    assert_eq!((rotated.channel_secrets, rotated.total()), (1, 1));
+    let stored = sqlx::query_scalar!(
+        r#"SELECT secret_encrypted AS "secret!" FROM notification_channels WHERE id = $1"#,
+        channel,
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        decrypts_to(&stored, &current()).as_deref(),
+        Some("hook-url")
+    );
+}
+
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn an_undecryptable_messaging_service_secret_names_its_channel(pool: PgPool) {
+    let foreign = encrypt("hook-url", &key(b"some other server"));
+    insert_service_channel(&pool, "rotate-foreign-slack", &foreign).await;
+
+    let error = rotate_stored_secrets(&pool, &keys()).await.unwrap_err();
+
+    assert!(
+        matches!(
+            &error,
+            SecretRotationError::Undecryptable {
+                kind: StoredSecretKind::ChannelSecret,
+                owner,
+            } if owner.contains("rotate-foreign-slack")
+        ),
         "{error}"
     );
 }

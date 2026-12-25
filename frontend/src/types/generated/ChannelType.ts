@@ -3,4 +3,13 @@
 /**
  * Supported notification channel types.
  */
-export type ChannelType = "email" | "webhook" | "web_push";
+export type ChannelType =
+  | "email"
+  | "webhook"
+  | "web_push"
+  | "ntfy"
+  | "gotify"
+  | "telegram"
+  | "pushover"
+  | "slack"
+  | "discord";

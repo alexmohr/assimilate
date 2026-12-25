@@ -32,10 +32,10 @@ impl From<&str> for Scheme {
     }
 }
 
-/// How long an outbound notification request (webhook POST, web push) may take: `connect`
-/// bounds opening the TCP (and TLS) connection, `request` the whole exchange from connect to
-/// the last byte of the answer. Without them, an endpoint that accepts the connection and
-/// never answers would hold its delivery task, and the channel's test request, forever.
+/// How long an outbound notification request (webhook POST, web push, messaging service) may take:
+/// `connect` bounds opening the TCP (and TLS) connection, `request` the whole exchange from
+/// connect to the last byte of the answer. Without them, an endpoint that accepts the connection
+/// and never answers would hold its delivery task, and the channel's test request, forever.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HttpTimeouts {
     /// The longest opening the connection may take.

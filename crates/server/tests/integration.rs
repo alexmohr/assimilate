@@ -22428,3 +22428,178 @@ async fn invalid_quota_thresholds_are_refused(pool: sqlx::PgPool) {
     );
     assert_eq!(quota_audit_entries(&pool).await, Vec::new());
 }
+
+const SERVICE_SECRET: &str = "tk_MARKERMARKERMARKER";
+
+/// The settings a messaging service channel is created with, without its secret.
+#[cfg(test)]
+fn ntfy_channel(name: &str) -> Value {
+    json!({
+        "name": name,
+        "channel_type": "ntfy",
+        "config": { "server_url": "http://127.0.0.1:1", "topic": "backups", "tags": ["ops"] },
+    })
+}
+
+#[cfg(test)]
+async fn create_ntfy_channel_with_token(app: &mut Router) -> i64 {
+    let mut body = ntfy_channel("service-ntfy");
+    body.as_object_mut()
+        .unwrap()
+        .insert("secret".to_owned(), json!(SERVICE_SECRET));
+    let created = create_channel(app, body).await;
+    assert!(!created.to_string().contains("MARKER"), "{created}");
+    assert_eq!(created.get("has_secret"), Some(&json!(true)));
+    created.get("id").unwrap().as_i64().unwrap()
+}
+
+#[cfg(test)]
+async fn update_service_channel(app: &mut Router, id: i64, body: Value) -> (StatusCode, Value) {
+    let path = format!("/api/notifications/channels/{id}");
+    let resp = oneshot(app, json_request("PUT", &path, Some(body))).await;
+    let status = resp.status();
+    (status, body_json(resp).await)
+}
+
+#[cfg(test)]
+async fn stored_service_secret(pool: &PgPool, id: i64) -> Option<Vec<u8>> {
+    sqlx::query_scalar("SELECT secret_encrypted FROM notification_channels WHERE id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_every_messaging_service_channel_is_created_without_returning_its_secret() {
+    let (pool, mut app) = authed_test_app().await;
+    let services = [
+        (
+            "gotify",
+            json!({ "server_url": "https://gotify.example.com", "priority": 5 }),
+            "MARKERMARKER",
+        ),
+        (
+            "telegram",
+            json!({ "chat_id": "-1001" }),
+            "123456:MARKERMARKER",
+        ),
+        ("pushover", json!({ "user_key": "userkey" }), "MARKERMARKER"),
+        (
+            "slack",
+            json!({}),
+            "https://hooks.slack.com/services/MARKER",
+        ),
+        (
+            "discord",
+            json!({}),
+            "https://discord.com/api/webhooks/1/MARKER",
+        ),
+    ];
+    for (channel_type, config, secret) in services {
+        let without = json!({
+            "name": format!("svc-{channel_type}"),
+            "channel_type": channel_type,
+            "config": config,
+        });
+        let path = "/api/notifications/channels";
+        let refused = oneshot(&mut app, json_request("POST", path, Some(without.clone()))).await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+
+        let mut with = without;
+        with.as_object_mut()
+            .unwrap()
+            .insert("secret".to_owned(), json!(secret));
+        let created = create_channel(&mut app, with).await;
+        assert_eq!(created.get("channel_type"), Some(&json!(channel_type)));
+        assert_eq!(created.get("has_secret"), Some(&json!(true)));
+        assert!(!created.to_string().contains("MARKER"), "{created}");
+
+        let id = created.get("id").unwrap().as_i64().unwrap();
+        let stored = stored_service_secret(&pool, id).await.unwrap();
+        assert!(!String::from_utf8_lossy(&stored).contains("MARKER"));
+    }
+    let listed = oneshot(&mut app, get_request("/api/notifications/channels")).await;
+    assert!(!body_json(listed).await.to_string().contains("MARKER"));
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_a_messaging_service_secret_is_kept_replaced_and_removed_on_update() {
+    let (pool, mut app) = authed_test_app().await;
+    let id = create_ntfy_channel_with_token(&mut app).await;
+    let created = stored_service_secret(&pool, id).await.unwrap();
+
+    let (status, _) = update_service_channel(&mut app, id, json!({ "name": "renamed" })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        stored_service_secret(&pool, id).await.as_ref(),
+        Some(&created)
+    );
+
+    // Moving to another server without entering the token again would hand it to that server.
+    let moved = json!({
+        "channel_type": "ntfy",
+        "config": { "server_url": "https://ntfy.attacker.example", "topic": "backups" },
+    });
+    let (status, body) = update_service_channel(&mut app, id, moved).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.to_string().contains("again"), "{body}");
+
+    let (status, body) =
+        update_service_channel(&mut app, id, json!({ "secret": "tk_MARKERsecond" })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!body.to_string().contains("MARKER"), "{body}");
+    let replaced = stored_service_secret(&pool, id).await.unwrap();
+    assert_ne!(replaced, created);
+
+    let (status, body) =
+        update_service_channel(&mut app, id, json!({ "clear_secret": true })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.get("has_secret"), Some(&json!(false)));
+    assert_eq!(stored_service_secret(&pool, id).await, None);
+
+    let (status, _) = update_service_channel(&mut app, id, json!({ "name": " " })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = update_service_channel(&mut app, 999_999, json!({ "name": "x" })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_a_messaging_service_test_reports_the_failure_and_audits_no_secret() {
+    let (pool, mut app) = authed_test_app().await;
+    let id = create_ntfy_channel_with_token(&mut app).await;
+
+    let path = format!("/api/notifications/channels/{id}/test");
+    let resp = oneshot(&mut app, json_request("POST", &path, None)).await;
+    assert!(!resp.status().is_success());
+    let body = body_json(resp).await.to_string();
+    assert!(body.contains("private/reserved"), "{body}");
+    assert!(!body.contains("MARKER"), "{body}");
+
+    let audited: String = sqlx::query_scalar(
+        "SELECT COALESCE(string_agg(to_jsonb(a)::text, ' '), '') FROM audit_log a",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(audited.contains("service-ntfy"), "{audited}");
+    assert!(!audited.contains("MARKER"), "{audited}");
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_messaging_service_settings_are_validated() {
+    let mut app = authed_app().await;
+    let mut body = ntfy_channel("bad-topic");
+    body.as_object_mut().unwrap().insert(
+        "config".to_owned(),
+        json!({ "server_url": "https://ntfy.sh", "topic": "a/b" }),
+    );
+    let req = json_request("POST", "/api/notifications/channels", Some(body));
+    let resp = oneshot(&mut app, req).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(body_json(resp).await.to_string().contains("topic"));
+}

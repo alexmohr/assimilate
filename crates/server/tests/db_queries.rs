@@ -21272,3 +21272,25 @@ async fn the_delivery_error_url_migration_redacts_only_the_url(pool: PgPool) {
             .unwrap();
     assert_eq!(stored, cases.map(|(_, redacted)| redacted));
 }
+
+/// Every channel type the wire knows must be storable, with its secret beside the config.
+#[sqlx::test(migrations = "./migrations")]
+async fn every_channel_type_can_be_stored_and_others_cannot(pool: PgPool) {
+    for channel_type in <shared::notifications::ChannelType as strum::IntoEnumIterator>::iter() {
+        sqlx::query!(
+            "INSERT INTO notification_channels (name, channel_type, secret_encrypted) VALUES ($1, \
+             $1, $2)",
+            channel_type.to_string(),
+            b"encrypted".as_slice(),
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let unknown = sqlx::query!(
+        "INSERT INTO notification_channels (name, channel_type) VALUES ('x', 'pager')"
+    )
+    .execute(&pool)
+    .await;
+    assert!(unknown.unwrap_err().to_string().contains("channel_type"));
+}

@@ -29,6 +29,9 @@ pub enum StoredSecretKind {
     /// `notification_channel_headers.value_encrypted`.
     #[strum(to_string = "webhook header value")]
     WebhookHeaderValue,
+    /// `notification_channels.secret_encrypted`.
+    #[strum(to_string = "messaging service secret")]
+    ChannelSecret,
     /// `borgbase_account.api_token_encrypted`.
     #[strum(to_string = "BorgBase API token")]
     BorgbaseApiToken,
@@ -113,6 +116,8 @@ pub struct RotatedSecrets {
     pub smtp_passwords: u64,
     /// Webhook header values.
     pub webhook_header_values: u64,
+    /// Messaging service tokens and webhook URLs.
+    pub channel_secrets: u64,
     /// `BorgBase` API tokens.
     pub borgbase_api_tokens: u64,
     /// Client secrets at the single sign-on provider.
@@ -130,6 +135,7 @@ impl RotatedSecrets {
             self.totp_secrets,
             self.smtp_passwords,
             self.webhook_header_values,
+            self.channel_secrets,
             self.borgbase_api_tokens,
             self.sso_client_secrets,
             self.offsite_copy_keys,
@@ -157,6 +163,7 @@ pub async fn rotate_stored_secrets(
         totp_secrets: rotate_totp_secrets(&mut tx, keys).await?,
         smtp_passwords: rotate_smtp_passwords(&mut tx, keys).await?,
         webhook_header_values: rotate_webhook_header_values(&mut tx, keys).await?,
+        channel_secrets: rotate_channel_secrets(&mut tx, keys).await?,
         borgbase_api_tokens: rotate_borgbase_api_tokens(&mut tx, keys).await?,
         sso_client_secrets: rotate_sso_client_secrets(&mut tx, keys).await?,
         offsite_copy_keys: rotate_offsite_copy_keys(&mut tx, keys).await?,
@@ -296,6 +303,40 @@ async fn rotate_webhook_header_values(
              AND name = $2",
             row.channel_id,
             row.name,
+            encrypted,
+        )
+        .execute(&mut **tx)
+        .await?;
+        rotated = rotated.saturating_add(1);
+    }
+    Ok(rotated)
+}
+
+async fn rotate_channel_secrets(
+    tx: &mut Tx<'_>,
+    keys: &RotationKeys,
+) -> Result<u64, SecretRotationError> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT id, name, secret_encrypted AS "secret!"
+        FROM notification_channels
+        WHERE secret_encrypted IS NOT NULL
+        FOR UPDATE
+        "#,
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut rotated = 0u64;
+    for row in rows {
+        let Some(encrypted) = keys.rekey(&row.secret, StoredSecretKind::ChannelSecret, || {
+            format!("notification channel {:?}", row.name)
+        })?
+        else {
+            continue;
+        };
+        sqlx::query!(
+            "UPDATE notification_channels SET secret_encrypted = $2 WHERE id = $1",
+            row.id,
             encrypted,
         )
         .execute(&mut **tx)

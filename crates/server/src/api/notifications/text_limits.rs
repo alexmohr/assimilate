@@ -5,8 +5,8 @@
 //! checked on create and update before anything is encrypted or written.
 
 use shared::notifications::{
-    ChannelConfigInput, EmailConfigInput, TemplatePreviewRequest, WebPushSettings,
-    WebhookConfigInput,
+    ChannelConfigInput, EmailConfigInput, MessageTemplates, TemplatePreviewRequest,
+    WebPushSettings, WebhookConfigInput,
 };
 
 use crate::{
@@ -25,6 +25,27 @@ pub(super) fn validate(input: &ChannelConfigInput) -> Result<(), ApiError> {
         ChannelConfigInput::Email(email) => validate_email(email),
         ChannelConfigInput::Webhook(webhook) => validate_webhook(webhook),
         ChannelConfigInput::WebPush(settings) => validate_web_push(settings),
+        ChannelConfigInput::Ntfy(config) => {
+            helpers::validate_max_len(&config.server_url, "config.server_url", MaxLen::Url)?;
+            helpers::validate_max_len(&config.topic, "config.topic", MaxLen::Name)?;
+            helpers::validate_each_max_len(&config.tags, "config.tags", MaxLen::Name)?;
+            validate_message(&config.templates)
+        }
+        ChannelConfigInput::Gotify(config) => {
+            helpers::validate_max_len(&config.server_url, "config.server_url", MaxLen::Url)?;
+            validate_message(&config.templates)
+        }
+        ChannelConfigInput::Telegram(config) => {
+            helpers::validate_max_len(&config.chat_id, "config.chat_id", MaxLen::Name)?;
+            validate_message(&config.templates)
+        }
+        ChannelConfigInput::Pushover(config) => {
+            helpers::validate_max_len(&config.user_key, "config.user_key", MaxLen::Name)?;
+            validate_message(&config.templates)
+        }
+        ChannelConfigInput::Slack(templates) | ChannelConfigInput::Discord(templates) => {
+            validate_message(templates)
+        }
     }
 }
 
@@ -65,6 +86,13 @@ fn validate_web_push(settings: &WebPushSettings) -> Result<(), ApiError> {
     validate_templates(
         settings.title_template.as_deref(),
         settings.body_template.as_deref(),
+    )
+}
+
+fn validate_message(templates: &MessageTemplates) -> Result<(), ApiError> {
+    validate_templates(
+        templates.title_template.as_deref(),
+        templates.body_template.as_deref(),
     )
 }
 
@@ -245,6 +273,100 @@ mod tests {
         for (transport, path, max, field) in FIELDS {
             let body = with(transport.body(), path, over(max));
             let message = rejection_message(validate(&input(body)));
+            assert!(message.starts_with(field), "{field}: {message}");
+        }
+    }
+
+    /// Every capped string of each messaging service, on top of a config with the rest filled in.
+    fn service_fields() -> Vec<(Value, &'static [&'static str], MaxLen, &'static str)> {
+        let ntfy = json!({
+            "channel_type": "ntfy",
+            "config": { "server_url": "https://ntfy.sh", "topic": "t", "tags": ["a"] },
+        });
+        let gotify = json!({
+            "channel_type": "gotify",
+            "config": { "server_url": "https://gotify.example.com", "priority": 5 },
+        });
+        let telegram = json!({ "channel_type": "telegram", "config": { "chat_id": "1" } });
+        let pushover = json!({ "channel_type": "pushover", "config": { "user_key": "u" } });
+        let slack = json!({ "channel_type": "slack", "config": {} });
+        let discord = json!({ "channel_type": "discord", "config": {} });
+        vec![
+            (
+                ntfy.clone(),
+                &["server_url"],
+                MaxLen::Url,
+                "config.server_url ",
+            ),
+            (ntfy.clone(), &["topic"], MaxLen::Name, "config.topic "),
+            (
+                ntfy.clone(),
+                &["tags", "0"],
+                MaxLen::Name,
+                "config.tags[0] ",
+            ),
+            (
+                ntfy,
+                &["title_template"],
+                MaxLen::Text,
+                "config.title_template ",
+            ),
+            (
+                gotify.clone(),
+                &["server_url"],
+                MaxLen::Url,
+                "config.server_url ",
+            ),
+            (
+                gotify,
+                &["body_template"],
+                MaxLen::Text,
+                "config.body_template ",
+            ),
+            (
+                telegram.clone(),
+                &["chat_id"],
+                MaxLen::Name,
+                "config.chat_id ",
+            ),
+            (
+                telegram,
+                &["title_template"],
+                MaxLen::Text,
+                "config.title_template ",
+            ),
+            (
+                pushover.clone(),
+                &["user_key"],
+                MaxLen::Name,
+                "config.user_key ",
+            ),
+            (
+                pushover,
+                &["body_template"],
+                MaxLen::Text,
+                "config.body_template ",
+            ),
+            (
+                slack,
+                &["body_template"],
+                MaxLen::Text,
+                "config.body_template ",
+            ),
+            (
+                discord,
+                &["title_template"],
+                MaxLen::Text,
+                "config.title_template ",
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_messaging_service_config_is_accepted_up_to_each_limit_and_refused_past_it() {
+        for (body, path, max, field) in service_fields() {
+            assert!(validate(&input(with(body.clone(), path, at(max)))).is_ok());
+            let message = rejection_message(validate(&input(with(body, path, over(max)))));
             assert!(message.starts_with(field), "{field}: {message}");
         }
     }

@@ -38,6 +38,18 @@ test("the desktop app needs the installers", () => {
   });
 });
 
+test("the packages for other distributions are tested with the installers", () => {
+  for (const file of [
+    "packaging/arch/desktop.pkgbuild.in",
+    "scripts/arch_pkgbuild.py",
+    "scripts/test-desktop-package.sh",
+    "scripts/with-unlocked-keyring.sh",
+  ]) {
+    assert.deepEqual(selectJobs([file]), { ...NONE, desktop: true }, file);
+  }
+  assert.deepEqual(selectJobs(["packaging/linux/assimilate-agent/agent.env"]), NONE);
+});
+
 test("the bundled borg is in the agent packages and the installers", () => {
   const expected = { agent: true, windows: false, desktop: true };
   assert.deepEqual(selectJobs(["desktop/bundle.toml"]), expected);

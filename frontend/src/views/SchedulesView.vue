@@ -46,6 +46,7 @@ import EmptyState from '../components/EmptyState.vue'
 import SortControls from '../components/SortControls.vue'
 import BaseSegmented, { type SegmentedOption } from '../components/BaseSegmented.vue'
 import FilterSyntaxHelp from '../components/FilterSyntaxHelp.vue'
+import SchedulePauseBanner from '../components/SchedulePauseBanner.vue'
 import type { AgentRow } from '../types/agent'
 import { scheduleCronError, scheduleDisabledLabel } from '../utils/scheduleStatus'
 import type { ScheduleRow, ScheduleView } from '../types/schedule'
@@ -787,6 +788,8 @@ useQueryOverride(() => route.query.filter, isFilterHealth, filterHealth)
     >
       {{ error }}
     </div>
+
+    <SchedulePauseBanner class="page-notice" />
 
     <div class="toolbar">
       <input

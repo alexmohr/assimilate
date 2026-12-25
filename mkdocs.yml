@@ -96,6 +96,7 @@ nav:
       - Overview: security.md
       - Host Policy: host-policy.md
       - Access Control: access-control.md
+      - Single Sign-On: sso.md
       - Audit Log: audit-log.md
       - Profile & Preferences: profile.md
   - Reference:

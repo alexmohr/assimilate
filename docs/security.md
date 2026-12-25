@@ -278,6 +278,20 @@ Security properties:
 - Setup (`/api/auth/totp/setup`) is rejected with `400 Bad Request` while TOTP is already enabled, so an authenticated-but-compromised session (e.g. via XSS) cannot silently overwrite a legitimate secret; disabling first requires the current password.
 - In desktop mode (`ASSIMILATE_DEPLOYMENT_MODE=desktop`), setup (`/api/auth/totp/setup`) and enabling (`/api/auth/totp/verify`) are rejected with `403 Forbidden`. The desktop app signs in as its built-in admin with only a password, so turning TOTP on would stop it at the second step on every start. Signing in with TOTP, recovery codes and disabling still work for an account that already has it.
 
+## Single Sign-On
+
+[Single sign-on](sso.md) uses the OpenID Connect authorization code flow with PKCE (`S256`):
+
+- **Every sign-in is used once, by the browser that started it, within 10 minutes.** The server creates a random state, nonce and PKCE verifier for it, and a secret in an `HttpOnly` cookie. The callback needs both the state and the cookie. The database holds only their hashes, and the sign-in is deleted as the callback reads it, so a replayed or forwarded callback does nothing.
+- **ID tokens are verified strictly.** The signature must match a key from the provider's key set, with an algorithm from a fixed list of asymmetric ones that is taken from that key, not from the token. Issuer, audience, authorized party, expiry, issue time and nonce are all required to match. The clock may be off by a minute.
+- **Requests to the provider** follow the rules of [outbound notification requests](#outbound-notification-requests): public addresses only, no redirects, the same timeouts, and answers of at most 512 KiB. An unknown key ID makes the server fetch the key set again at most once a minute.
+- **Accounts are matched by issuer and `sub` only**, never by username or email address. Linking an account needs its user's password or an admin.
+- **After signing in**, the server redirects to its own pages only.
+- **The client secret** is encrypted like a passphrase, and the API never returns it. Changing the issuer needs it entered again, so nobody can have the stored one sent to a server of theirs. Tokens, codes and the secret are never logged. The server keeps no token of the provider.
+- **Rate limit:** starting a sign-in and the callback share a limit of 30 requests per minute per IP address.
+
+A session opened through the provider lasts 24 hours at most. Signing out of Assimilate does not sign the user out at the provider.
+
 ## Session Management
 
 Users can view and manage their active sessions from the **Sessions** section of their Profile page.
@@ -309,10 +323,10 @@ Borg repository passphrases are encrypted at rest using **AES-256-GCM**.
 
 The encryption key is derived from `ASSIMILATE_SECRET_KEY` using HKDF-SHA256. A random 96-bit nonce is generated for each encryption operation, so identical passphrases produce different ciphertexts.
 
-The same scheme protects the other secrets Assimilate stores: TOTP secrets, the SMTP password of an [email notification channel](notifications.md#stored-smtp-password), and every header value of a [webhook notification channel](notifications.md#stored-header-values). Both notification secrets are kept apart from the channel's configuration, are decrypted only when the server sends the notification, and are never returned by the API. The API reports only `has_password` and, for webhook headers, each header's name with a `has_value` flag. A saved secret is only ever sent to the server it was entered for: changing an email channel's SMTP host, port or security mode, or a webhook URL's scheme, host or port, requires entering it again.
+The same scheme protects the other secrets Assimilate stores: TOTP secrets, the [single sign-on](sso.md) client secret, the SMTP password of an [email notification channel](notifications.md#stored-smtp-password), and every header value of a [webhook notification channel](notifications.md#stored-header-values). Both notification secrets are kept apart from the channel's configuration, are decrypted only when the server sends the notification, and are never returned by the API. The API reports only `has_password` and, for webhook headers, each header's name with a `has_value` flag. A saved secret is only ever sent to the server it was entered for: changing an email channel's SMTP host, port or security mode, or a webhook URL's scheme, host or port, requires entering it again.
 
 !!! warning "Security"
-    If you lose `ASSIMILATE_SECRET_KEY`, or replace it without rotating it, all stored passphrases, TOTP secrets, SMTP passwords and webhook header values become unrecoverable. Back up this value. To replace it, follow [Rotating the secret key](configuration.md#rotating-the-secret-key), which re-encrypts every stored secret under the new one.
+    If you lose `ASSIMILATE_SECRET_KEY`, or replace it without rotating it, all stored passphrases, TOTP secrets, SMTP passwords, webhook header values and the single sign-on client secret become unrecoverable. Back up this value. To replace it, follow [Rotating the secret key](configuration.md#rotating-the-secret-key), which re-encrypts every stored secret under the new one.
 
 The secret must be at least 32 bytes long. The server refuses to start with an empty or shorter one, because a guessable secret would let anyone who gets hold of the database decrypt all of this. A server that already runs with a shorter secret can [rotate it](configuration.md#upgrading-with-a-short-secret-key).
 
@@ -436,6 +450,8 @@ Every HTTP response from the server carries a standard set of hardening headers:
 
 ## Outbound Notification Requests
 
+These rules cover webhooks, Web Push and requests to a [single sign-on](sso.md) provider.
+
 Webhook URLs and Web Push endpoints are chosen by users, and any signed-in user can register a push endpoint, so the server checks every address such a request would go to. Before each request it resolves the host, refuses the request if any resolved address is not public, and then connects only to the addresses it checked. Redirects are not followed. Each request must connect within 5 seconds and complete within 15 seconds, so an endpoint that accepts the connection and never answers cannot hold a delivery, or the server's resources, open.
 
 The blocked addresses are:
@@ -447,7 +463,7 @@ The blocked addresses are:
 
 An IPv6 address that carries an IPv4 address is judged by that IPv4 address: IPv4-mapped (`::ffff:a.b.c.d`), IPv4-translated (`::ffff:0:a.b.c.d`), NAT64 (`64:ff9b::a.b.c.d`) and 6to4 (`2002::/16`).
 
-A delivery to a blocked address fails with an error saying the URL resolves to a private or reserved address. There is no setting to allow one, so a webhook receiver on your own network or on a Tailscale address has to be reachable at a public address.
+A delivery to a blocked address fails with an error saying the URL resolves to a private or reserved address. There is no setting to allow one, so a webhook receiver or sign-in provider on your own network or on a Tailscale address has to be reachable at a public address.
 
 ## Sensitive Data Handling
 

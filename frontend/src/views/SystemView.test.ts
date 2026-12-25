@@ -236,12 +236,14 @@ describe('SystemView', () => {
       'Settings',
       'Deployment',
       'Prometheus metrics',
+      'Single sign-on',
       'BorgBase',
       'Configuration export / import',
       'Danger zone',
     ])
     expect(heads.map((h) => h.attributes('aria-expanded'))).toEqual([
       'true',
+      'false',
       'false',
       'false',
       'false',

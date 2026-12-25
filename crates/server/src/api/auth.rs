@@ -9,7 +9,7 @@ use std::{
 use axum::{
     Json,
     extract::{ConnectInfo, FromRequestParts, Path, State},
-    http::{HeaderMap, StatusCode, header, request::Parts},
+    http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
@@ -563,7 +563,11 @@ async fn check_password(
 
     // The lockout lets a right password through from an IP that has logged
     // in to the account before; see `LoginAttempt::refused_by_lockout`.
-    if !valid || attempt.refused_by_lockout() {
+    // While single sign-on is required, a right password of anyone but the
+    // emergency account gets the same answer as a wrong one, so the login
+    // page does not confirm passwords it does not accept.
+    let allowed = db::oidc::password_login_allowed(&state.pool, user.id).await?;
+    if !valid || !allowed || attempt.refused_by_lockout() {
         return Ok(PasswordVerdict::Rejected);
     }
     upgrade_password_hash(&state.pool, user.id, &req.password, &hash).await;
@@ -604,17 +608,25 @@ pub(super) struct SessionOrigin {
     pub method: LoginMethod,
 }
 
-/// Create a new user session, audit the login, and return the response with a
-/// Set-Cookie header.
+/// A session a completed login opened.
+pub(super) struct OpenedSession {
+    /// When it expires.
+    pub expires_at: Timestamp,
+    /// The `Set-Cookie` header that signs the browser in.
+    pub cookie: HeaderValue,
+}
+
+/// Creates a new user session and audits the login.
 ///
-/// This is the single point of session creation shared by the normal login path,
-/// the TOTP verify-login path, and the recovery-code login path.
-pub(super) async fn create_session_response(
+/// This is the single point of session creation shared by every way to log
+/// in: password, TOTP, recovery code and single sign-on.
+pub(super) async fn open_session(
     state: &AppState,
-    user: UserResponse,
+    user_id: i64,
+    username: &str,
     remember_me: bool,
     origin: SessionOrigin,
-) -> Result<Response, ApiError> {
+) -> Result<OpenedSession, ApiError> {
     let pool = &state.pool;
     let session_id = Uuid::new_v4().to_string();
     let (ttl_hours, max_age_secs) = if remember_me {
@@ -627,36 +639,43 @@ pub(super) async fn create_session_response(
         .unwrap_or_else(Timestamp::now);
 
     let hashed_id = hash_token(&session_id);
-    db::insert_session(pool, &hashed_id, user.id, expires_at, remember_me, false).await?;
-    db::update_last_login(pool, user.id).await?;
+    db::insert_session(pool, &hashed_id, user_id, expires_at, remember_me, false).await?;
+    db::update_last_login(pool, user_id).await?;
     audit_trail::record(
         pool,
         Actor {
-            user_id: user.id,
-            username: &user.username,
+            user_id,
+            username,
             ip: Some(origin.ip),
         },
-        Some(AuditTarget::User(user.id)),
+        Some(AuditTarget::User(user_id)),
         AuditEvent::Login {
             method: origin.method,
         },
     )
     .await;
+    let cookie =
+        cookies::session_set_cookie(Some(&session_id), max_age_secs, state.cookie_security)?;
+    Ok(OpenedSession { expires_at, cookie })
+}
 
+/// Opens a session with [`open_session`] and returns the login response that
+/// carries its cookie.
+pub(super) async fn create_session_response(
+    state: &AppState,
+    user: UserResponse,
+    remember_me: bool,
+    origin: SessionOrigin,
+) -> Result<Response, ApiError> {
+    let session = open_session(state, user.id, &user.username, remember_me, origin).await?;
     let body = Json(LoginResponse {
         user,
-        session_expires_at: expires_at,
+        session_expires_at: session.expires_at,
         remember_me,
         totp_required: false,
         temp_token: None,
     });
-    let mut response = body.into_response();
-    response.headers_mut().insert(
-        header::SET_COOKIE,
-        cookies::session_set_cookie(Some(&session_id), max_age_secs, state.cookie_security)
-            .map_err(|e| ApiError::Internal(format!("failed to build cookie header: {e}")))?,
-    );
-    Ok(response)
+    Ok(([(header::SET_COOKIE, session.cookie)], body).into_response())
 }
 
 #[utoipa::path(

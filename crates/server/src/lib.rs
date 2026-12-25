@@ -55,6 +55,8 @@ pub mod middleware;
 pub mod mounts;
 /// Notification channels (webhook, email, push).
 pub mod notifications;
+/// Signing in with an `OpenID` Connect provider.
+pub mod oidc;
 /// `OpenAPI` (utoipa) documentation struct.
 pub mod openapi;
 /// Requests sent to one agent that the server is waiting on.

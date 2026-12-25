@@ -32,6 +32,9 @@ pub enum StoredSecretKind {
     /// `borgbase_account.api_token_encrypted`.
     #[strum(to_string = "BorgBase API token")]
     BorgbaseApiToken,
+    /// `oidc_provider.client_secret_encrypted`.
+    #[strum(to_string = "client secret")]
+    SsoClientSecret,
 }
 
 /// Why a rotation failed. Nothing is changed in any of these cases.
@@ -109,6 +112,8 @@ pub struct RotatedSecrets {
     pub webhook_header_values: u64,
     /// `BorgBase` API tokens.
     pub borgbase_api_tokens: u64,
+    /// Client secrets at the single sign-on provider.
+    pub sso_client_secrets: u64,
 }
 
 impl RotatedSecrets {
@@ -121,6 +126,7 @@ impl RotatedSecrets {
             self.smtp_passwords,
             self.webhook_header_values,
             self.borgbase_api_tokens,
+            self.sso_client_secrets,
         ]
         .iter()
         .sum()
@@ -146,6 +152,7 @@ pub async fn rotate_stored_secrets(
         smtp_passwords: rotate_smtp_passwords(&mut tx, keys).await?,
         webhook_header_values: rotate_webhook_header_values(&mut tx, keys).await?,
         borgbase_api_tokens: rotate_borgbase_api_tokens(&mut tx, keys).await?,
+        sso_client_secrets: rotate_sso_client_secrets(&mut tx, keys).await?,
     };
     tx.commit().await?;
     Ok(rotated)
@@ -310,6 +317,34 @@ async fn rotate_borgbase_api_tokens(
     };
     sqlx::query!(
         "UPDATE borgbase_account SET api_token_encrypted = $1",
+        encrypted,
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(1)
+}
+
+async fn rotate_sso_client_secrets(
+    tx: &mut Tx<'_>,
+    keys: &RotationKeys,
+) -> Result<u64, SecretRotationError> {
+    let stored = sqlx::query_scalar!(
+        "SELECT client_secret_encrypted AS \"secret!\" FROM oidc_provider WHERE \
+         client_secret_encrypted IS NOT NULL FOR UPDATE"
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(stored) = stored else {
+        return Ok(0);
+    };
+    let Some(encrypted) = keys.rekey(&stored, StoredSecretKind::SsoClientSecret, || {
+        "the single sign-on provider".to_owned()
+    })?
+    else {
+        return Ok(0);
+    };
+    sqlx::query!(
+        "UPDATE oidc_provider SET client_secret_encrypted = $1",
         encrypted,
     )
     .execute(&mut **tx)

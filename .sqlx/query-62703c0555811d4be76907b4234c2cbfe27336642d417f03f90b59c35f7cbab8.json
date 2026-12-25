@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO user_roles (user_id, role_id) SELECT DISTINCT $1::BIGINT, role_id FROM oidc_group_mappings WHERE role_id IS NOT NULL AND claim_value = ANY($2) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "62703c0555811d4be76907b4234c2cbfe27336642d417f03f90b59c35f7cbab8"
+}

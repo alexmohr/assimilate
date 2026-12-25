@@ -40,6 +40,7 @@ lettre = { version = "0.11", default-features = false, features = ["builder", "h
 web-push-native = { version = "0.6", default-features = false, features = ["vapid"] }
 p256 = { version = "0.14", features = ["ecdsa"] }
 base64 = "0.23"
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 snow = "0.10"
 glob-match = "0.2"
 which = "8"

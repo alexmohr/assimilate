@@ -98,6 +98,8 @@ pub mod server_quotas;
 pub mod ssh;
 /// Scanning and pinning SSH host keys.
 pub mod ssh_host_keys;
+/// Single sign-on through an `OpenID` Connect provider.
+pub mod sso;
 /// Statistics and dashboard endpoints.
 pub mod stats;
 /// System management endpoints.

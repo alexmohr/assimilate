@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO user_groups (user_id, group_id) SELECT DISTINCT $1::BIGINT, group_id FROM oidc_group_mappings WHERE group_id IS NOT NULL AND claim_value = ANY($2) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dfc357fbaa4a465b993f5c9bddf46b9d9ef85e4f3463364ede562662f17de0b9"
+}

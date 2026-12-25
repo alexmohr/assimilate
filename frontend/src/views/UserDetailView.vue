@@ -47,6 +47,7 @@ import EditableSection from '../components/EditableSection.vue'
 import OverflowMenu from '../components/OverflowMenu.vue'
 import PaneRow from '../components/PaneRow.vue'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
+import UserSsoPanel from '../components/UserSsoPanel.vue'
 import SettingsRail, { type SettingsSections } from '../components/SettingsRail.vue'
 
 /**
@@ -84,6 +85,7 @@ const sections: SettingsSections<UserSection> = [
   { id: 'access', label: 'Roles & groups' },
   { id: 'permissions', label: 'Repository permissions' },
   { id: 'password', label: 'Password' },
+  { id: 'sso', label: 'Single sign-on' },
 ]
 
 const baseRole = computed((): BaseRole => baseRoleOf(user.value?.role ?? ''))
@@ -733,6 +735,12 @@ async function confirmDelete(): Promise<void> {
               </div>
             </template>
           </EditableSection>
+
+          <UserSsoPanel
+            v-else-if="current === 'sso'"
+            :key="user.id"
+            :user-id="user.id"
+          />
         </SettingsRail>
       </div>
 

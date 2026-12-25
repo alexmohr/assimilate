@@ -99,6 +99,8 @@ DELETE FROM repo_hosts h WHERE NOT EXISTS (SELECT 1 FROM repos r WHERE r.repo_ho
 DELETE FROM system_events;
 DELETE FROM audit_log;
 DELETE FROM borgbase_account;
+DELETE FROM oidc_provider;
+DELETE FROM oidc_group_mappings;
 DELETE FROM login_attempts;
 DELETE FROM users WHERE username IN ('operator1','viewer1');
 -- Reset admin password to 'admin' (bcrypt cost 10, pre-computed)
@@ -2410,6 +2412,26 @@ api PUT /api/borgbase/token '{"token":"demo-token"}' | jq -e '.token_set == true
 }
 api GET /api/borgbase/repos | jq -e 'length >= 2' > /dev/null || {
     echo "ERROR: the BorgBase stand-in should list its repositories" >&2
+    exit 1
+}
+
+echo "==> Filling in the single sign-on settings..."
+# Left off: the server only turns it on once the provider answers at a public
+# address, and the demo has none.
+sso_role=$(api GET /api/roles | jq '.[] | select(.name == "operator") | .id')
+sso_group=$(api GET /api/groups | jq '.[] | select(.name == "backend-team") | .id')
+sso_settings=$(jq -n --argjson role "$sso_role" --argjson group "$sso_group" '{
+    enabled: false, issuer: "https://id.example.com/application/o/assimilate/",
+    client_id: "assimilate", client_secret: "demo-client-secret",
+    scopes: "openid profile", button_label: "Sign in with Example ID",
+    username_claim: "preferred_username", groups_claim: "groups",
+    auto_provision: true, break_glass_user_id: null,
+    mappings: [
+        {claim_value: "backup-operators", target: {kind: "role", id: $role}},
+        {claim_value: "backend", target: {kind: "group", id: $group}}
+    ]}')
+api PUT /api/system/sso "$sso_settings" | jq -e '.client_secret_set == true' > /dev/null || {
+    echo "ERROR: the single sign-on settings should be stored" >&2
     exit 1
 }
 

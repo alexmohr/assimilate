@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT client_secret_encrypted AS \"secret!\" FROM oidc_provider WHERE client_secret_encrypted IS NOT NULL FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "secret!",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "oidc_provider",
+            "name": "client_secret_encrypted"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "90fd1531938b8dd233207e2e49bdf777b1b8a57e009326f5b9e6846585b375e2"
+}

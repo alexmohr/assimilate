@@ -2,7 +2,7 @@
 
 The Profile page lets you manage your account settings, API tokens, and UI preferences. Access it from **Settings → Profile** in the sidebar.
 
-The page shows your username, then its sections as collapsible rows stacked in one card: **Change password**, **API tokens**, **Two-factor auth**, **Sessions** and **Appearance**. Click a section's title to open or fold it; several can be open at once, and **Expand all** opens every one. The page opens with **Change password** open.
+The page shows your username, then its sections as collapsible rows stacked in one card: **Change password**, **API tokens**, **Two-factor auth**, **Single sign-on**, **Sessions** and **Appearance**. Click a section's title to open or fold it; several can be open at once, and **Expand all** opens every one. The page opens with **Change password** open.
 
 ![Profile](assets/screenshots/profile.png)
 
@@ -83,6 +83,12 @@ Click the delete button in its **Actions** column to revoke a token. Any integra
 ### Admin Token Management
 
 Admins can view and delete all users' tokens from **Settings → Access Control → Users**. Regular users can only manage their own tokens. See [Security](security.md) for more details.
+
+## Single Sign-On
+
+The **Single sign-on** section links your account to the user you are at your organisation's sign-in provider. Enter your current password and select **Link account**; the provider asks you to sign in and sends you back. From then on you can use the provider's button on the login page.
+
+**Unlink account** undoes it. It is refused while the provider is your only way to sign in: for an account created at a first sign-in, which has no password, and while an admin [requires single sign-on](sso.md#require-single-sign-on).
 
 ## Appearance
 

@@ -33,6 +33,8 @@ pub enum LoginMethod {
     Totp,
     /// A password followed by a single-use recovery code.
     RecoveryCode,
+    /// Single sign-on: the `OpenID` Connect provider vouched for them.
+    Sso,
 }
 
 /// How an agent deploy ended.
@@ -604,6 +606,65 @@ pub enum AuditEvent {
         /// The fingerprint of the key it replaced, if one was pinned before.
         previous_fingerprint: Option<String>,
     },
+    /// The single sign-on settings were changed. The client secret is not
+    /// recorded.
+    UpdateSsoSettings {
+        /// Whether single sign-on is on now.
+        enabled: bool,
+        /// The provider's issuer URL.
+        issuer: String,
+        /// Whether a new client secret was stored.
+        client_secret_changed: bool,
+        /// Whether users nobody linked get a new account.
+        auto_provision: bool,
+        /// The one account that can still sign in with a password; absent
+        /// while everyone can.
+        break_glass_user: Option<String>,
+    },
+    /// An account was linked to a user at the single sign-on provider.
+    LinkSsoIdentity {
+        /// The account.
+        username: String,
+        /// The provider's issuer URL.
+        issuer: String,
+        /// The user's permanent ID there.
+        subject: String,
+    },
+    /// An account was unlinked from the single sign-on provider.
+    UnlinkSsoIdentity {
+        /// The account.
+        username: String,
+        /// The provider's issuer URL.
+        issuer: String,
+        /// The user's permanent ID there.
+        subject: String,
+    },
+    /// An account was created at a first sign-in through the provider.
+    ProvisionSsoUser {
+        /// The new account's username.
+        username: String,
+        /// The provider's issuer URL.
+        issuer: String,
+        /// The user's permanent ID there.
+        subject: String,
+    },
+    /// The groups a user has at the provider changed their roles or groups
+    /// here when they signed in.
+    SyncSsoAccess {
+        /// The user.
+        username: String,
+        /// The roles they held.
+        roles_before: Vec<String>,
+        /// The roles they hold now.
+        roles_after: Vec<String>,
+        /// The groups they were in.
+        groups_before: Vec<String>,
+        /// The groups they are in now.
+        groups_after: Vec<String>,
+        /// Whether they kept a role the provider no longer gives them,
+        /// because without it no admin would be left.
+        admin_role_kept: bool,
+    },
 }
 
 impl AuditEvent {
@@ -808,6 +869,54 @@ mod tests {
         .unwrap();
         assert_eq!(action, "login");
         assert_eq!(details, json!({ "method": "recovery_code" }));
+    }
+
+    #[test]
+    fn single_sign_on_events_round_trip() {
+        let (_, details) = AuditEvent::Login {
+            method: LoginMethod::Sso,
+        }
+        .to_stored()
+        .unwrap();
+        assert_eq!(details, json!({ "method": "sso" }));
+
+        let identity = |event: fn(String, String, String) -> AuditEvent| {
+            event(
+                "erin".to_owned(),
+                "https://idp.example".to_owned(),
+                "user-1".to_owned(),
+            )
+        };
+        let events = [
+            identity(|username, issuer, subject| AuditEvent::LinkSsoIdentity {
+                username,
+                issuer,
+                subject,
+            }),
+            identity(|username, issuer, subject| AuditEvent::UnlinkSsoIdentity {
+                username,
+                issuer,
+                subject,
+            }),
+            identity(|username, issuer, subject| AuditEvent::ProvisionSsoUser {
+                username,
+                issuer,
+                subject,
+            }),
+        ];
+        let names = [
+            "link_sso_identity",
+            "unlink_sso_identity",
+            "provision_sso_user",
+        ];
+        for (event, name) in events.into_iter().zip(names) {
+            let (action, details) = event.to_stored().unwrap();
+            assert_eq!(action, name);
+            assert_eq!(
+                AuditEvent::from_stored(&action, Some(details)).unwrap(),
+                event
+            );
+        }
     }
 
     #[test]

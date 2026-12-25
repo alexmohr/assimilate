@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE oidc_provider SET issuer = 'http://127.0.0.1:1'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "c8a7278aee42163f1cda5a7d906622f284a71aaf5db31332169aca221724ab8c"
+}

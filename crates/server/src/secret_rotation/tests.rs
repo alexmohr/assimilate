@@ -150,6 +150,7 @@ async fn every_kind_of_secret_moves_to_the_current_key(pool: PgPool) {
     crate::db::borgbase_account::set_api_token(&pool, &encrypt("bb-token", &previous()))
         .await
         .unwrap();
+    save_client_secret(&pool, &encrypt("sso-secret", &previous())).await;
 
     let rotated = rotate_stored_secrets(&pool, &keys()).await.unwrap();
 
@@ -161,9 +162,14 @@ async fn every_kind_of_secret_moves_to_the_current_key(pool: PgPool) {
             smtp_passwords: 1,
             webhook_header_values: 1,
             borgbase_api_tokens: 1,
+            sso_client_secrets: 1,
         }
     );
-    assert_eq!(rotated.total(), 5);
+    assert_eq!(rotated.total(), 6);
+    assert_eq!(
+        decrypts_to(&client_secret(&pool).await, &current()).as_deref(),
+        Some("sso-secret")
+    );
     let repo = repo_passphrase(&pool, repo).await;
     assert_eq!(decrypts_to(&repo, &current()).as_deref(), Some("repo-pass"));
     assert_eq!(decrypts_to(&repo, &previous()), None);
@@ -389,6 +395,61 @@ async fn an_undecryptable_borgbase_token_names_the_account(pool: PgPool) {
                 owner,
             } if owner.contains("BorgBase")
         ),
+        "{error}"
+    );
+}
+
+/// Stores `encrypted` as the client secret of a single sign-on provider.
+async fn save_client_secret(pool: &PgPool, encrypted: &[u8]) {
+    let provider = crate::db::oidc::ProviderRow {
+        enabled: false,
+        issuer: "https://idp.example".to_owned(),
+        client_id: "assimilate".to_owned(),
+        client_secret_encrypted: Some(encrypted.to_vec()),
+        scopes: "openid".to_owned(),
+        button_label: "SSO".to_owned(),
+        username_claim: "preferred_username".to_owned(),
+        groups_claim: None,
+        auto_provision: false,
+        break_glass_user_id: None,
+    };
+    crate::db::oidc::save_provider(pool, &provider, &[])
+        .await
+        .unwrap();
+}
+
+async fn client_secret(pool: &PgPool) -> Vec<u8> {
+    crate::db::oidc::get_provider(pool)
+        .await
+        .unwrap()
+        .unwrap()
+        .client_secret_encrypted
+        .unwrap()
+}
+
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_client_secret_already_under_the_current_key_is_left_untouched(pool: PgPool) {
+    let secret = encrypt("saved-after-rotation", &current());
+    save_client_secret(&pool, &secret).await;
+
+    let rotated = rotate_stored_secrets(&pool, &keys()).await.unwrap();
+
+    assert_eq!(rotated, RotatedSecrets::default());
+    assert_eq!(client_secret(&pool).await, secret);
+}
+
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn an_undecryptable_client_secret_names_the_provider(pool: PgPool) {
+    save_client_secret(&pool, &encrypt("secret", &key(b"some other server"))).await;
+
+    let error = rotate_stored_secrets(&pool, &keys()).await.unwrap_err();
+
+    assert!(
+        error
+            .to_string()
+            .starts_with("the client secret of the single sign-on provider"),
         "{error}"
     );
 }

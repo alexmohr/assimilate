@@ -4,10 +4,14 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 -->
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
+import { getSsoLoginOptions, startSsoLogin } from '../api/sso'
 import { useAsyncAction } from '../composables/useAsyncAction'
+import { ssoErrorMessage } from '../utils/sso'
+import type { SsoLoginOptions } from '../types/generated'
+
 const authStore = useAuthStore()
 const route = useRoute()
 const router = useRouter()
@@ -19,18 +23,38 @@ const totpCode = ref('')
 const useRecoveryCode = ref(false)
 const { loading: submitting, error, run } = useAsyncAction('Login failed')
 
+/** Where to go after signing in: the page that asked for it. */
+const next = computed(() =>
+  typeof route.query.next === 'string' && route.query.next.startsWith('/') ? route.query.next : '/',
+)
+
+const sso = ref<SsoLoginOptions | null>(null)
+const { loading: ssoStarting, error: ssoError, run: runSso } = useAsyncAction('Sign-in failed')
+/** Why the server sent the browser back here from the provider. */
+const ssoReturnError = computed(() => ssoErrorMessage(route.query.sso_error))
+
+onMounted(async () => {
+  try {
+    sso.value = await getSsoLoginOptions()
+  } catch {
+    // The password form works without it.
+  }
+})
+
+async function signInWithSso(): Promise<void> {
+  await runSso(async () => {
+    window.location.assign(await startSsoLogin(next.value))
+  })
+}
+
 watch(
   () => authStore.user,
   (newUser) => {
     if (newUser) {
-      const next =
-        typeof route.query.next === 'string' && route.query.next.startsWith('/')
-          ? route.query.next
-          : '/'
       if (newUser.must_change_password) {
-        router.push({ path: '/change-password', query: { next } })
+        router.push({ path: '/change-password', query: { next: next.value } })
       } else {
-        router.push(next)
+        router.push(next.value)
       }
     }
   },
@@ -76,6 +100,39 @@ function toggleRecoveryCode(): void {
           height="128"
         />
         <h1 class="login-title">Assimilate</h1>
+      </div>
+
+      <div
+        v-if="!authStore.totpRequired && (sso?.button_label || ssoReturnError)"
+        class="login-form login-sso"
+      >
+        <div
+          v-if="ssoError || ssoReturnError"
+          class="form-error"
+          role="alert"
+        >
+          {{ ssoError || ssoReturnError }}
+        </div>
+        <button
+          v-if="sso?.button_label"
+          type="button"
+          class="login-btn"
+          data-testid="sso-login"
+          :disabled="ssoStarting"
+          @click="signInWithSso"
+        >
+          {{ ssoStarting ? 'Opening the provider...' : sso.button_label }}
+        </button>
+        <p
+          v-if="sso?.button_label"
+          class="login-sso-hint"
+        >
+          {{
+            sso.required
+              ? 'Only the emergency account can sign in with a password.'
+              : 'Or sign in with your password'
+          }}
+        </p>
       </div>
 
       <form
@@ -239,6 +296,16 @@ function toggleRecoveryCode(): void {
 <style scoped>
 .login-icon {
   border-radius: var(--radius-sm);
+}
+
+.login-sso {
+  margin-bottom: var(--space-7);
+}
+
+.login-sso-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
 }
 
 .remember-me {

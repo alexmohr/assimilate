@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-import { expect, loginAsAdmin, openSettingsSection, test } from './fixtures'
+import { expect, loginAsAdmin, openSettingsSection, submitNewChannel, test } from './fixtures'
 
 /**
  * A new notification channel is made on a page of its own, a wizard of five
@@ -68,13 +68,7 @@ test.describe('New notification channel wizard', () => {
     await expect(review).toContainText('Backup failed')
     await expect(review).toContainText('https://status.example.com/e2e-wizard')
 
-    const [created] = await Promise.all([
-      page.waitForResponse(
-        (resp) =>
-          resp.url().endsWith('/api/notifications/channels') && resp.request().method() === 'POST',
-      ),
-      foot.getByRole('button', { name: 'Create channel', exact: true }).click(),
-    ])
+    const created = await submitNewChannel(page)
     expect(created.ok()).toBe(true)
     const { id } = (await created.json()) as { id: number }
     try {

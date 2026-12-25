@@ -3,7 +3,7 @@
 
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { test as base, expect, type Locator, type Page } from '@playwright/test'
+import { test as base, expect, type Locator, type Page, type Response } from '@playwright/test'
 
 /**
  * Minimal failed backup report satisfying the agent/schedule reports
@@ -650,4 +650,19 @@ export async function openSettingsSection(page: Page, label: string): Promise<Lo
   if ((await head.getAttribute('aria-expanded')) !== 'true') await head.click()
   await expect(head).toHaveAttribute('aria-expanded', 'true')
   return page.getByRole('region', { name: label, exact: true })
+}
+
+/** Saves the new notification channel on the wizard's review step and returns the server's answer. */
+export async function submitNewChannel(page: Page): Promise<Response> {
+  const [created] = await Promise.all([
+    page.waitForResponse(
+      (resp) =>
+        resp.url().endsWith('/api/notifications/channels') && resp.request().method() === 'POST',
+    ),
+    page
+      .locator('.wizard-foot')
+      .getByRole('button', { name: 'Create channel', exact: true })
+      .click(),
+  ])
+  return created
 }

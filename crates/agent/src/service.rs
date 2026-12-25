@@ -424,6 +424,18 @@ fn report(
     Ok(())
 }
 
+/// The agent's folder, `%ProgramData%\Assimilate\agent`, made so that only
+/// `LocalSystem` and administrators can open it or anything in it.
+///
+/// # Errors
+///
+/// Fails if it can't be created, or one that exists isn't trusted.
+pub async fn private_dir() -> Result<PathBuf, ServiceError> {
+    let paths = ServicePaths::from_env()?;
+    create_service_dir(&paths.dir).await?;
+    Ok(paths.dir)
+}
+
 /// Creates the service's folder so that only `LocalSystem` and administrators
 /// can open it or anything in it: the config and the log alike. Its parent,
 /// `%ProgramData%\Assimilate`, gets the same treatment: any user may create

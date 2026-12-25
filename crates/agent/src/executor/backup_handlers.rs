@@ -21,6 +21,9 @@ impl Executor {
     /// Adds what the server's repository config does not say to `target`.
     pub(super) async fn complete_target(&self, mut target: BackupTarget) -> BackupTarget {
         target.dump_stall_timeout_secs = *self.dump_stall_timeout_secs.lock().await;
+        target
+            .exclude_patterns
+            .extend(crate::backup::never_backed_up(cfg!(windows)));
         #[cfg(target_os = "linux")]
         {
             target = self.leave_out_mounts(target);

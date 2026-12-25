@@ -224,15 +224,16 @@ describe('ScheduleAdvancedTab filesystem snapshots', () => {
       agent(2, true, ['zfs']),
       agent(3, false, []),
       agent(4, true, []),
+      agent(5, true, ['vss']),
     ]
     const hint = (mode: ScheduleFormState['fs_snapshot']) =>
-      mount({ form: form({ fs_snapshot: mode }), agentIds: [1, 2, 3], agents })
+      mount({ form: form({ fs_snapshot: mode }), agentIds: [1, 2, 3, 5], agents })
         .findAll('.pane-row')
         .find((row) => row.find('.field-title').text() === 'Filesystem snapshots')!
         .find('.field-hint')
     // host-04 is not on this schedule, host-03 is offline and has said nothing.
     expect(hint('best_effort').text()).toBe(
-      'No zfs, btrfs or LVM tools reported by host-01. An agent older than this server reports none: update it if the tools are installed.',
+      'No zfs, btrfs or LVM tools or volume shadow copies reported by host-01. An agent older than this server reports none: update it if the host has them.',
     )
     expect(hint('off').exists()).toBe(false)
   })

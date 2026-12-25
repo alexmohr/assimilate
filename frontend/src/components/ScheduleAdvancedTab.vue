@@ -114,16 +114,17 @@ const hostsWithoutSnapshotTools = computed(() =>
           help="reading a frozen copy of the sources"
           :hint="
             snapshotsOn && hostsWithoutSnapshotTools.length > 0
-              ? `No zfs, btrfs or LVM tools reported by ${hostsWithoutSnapshotTools.join(', ')}. An agent older than this server reports none: update it if the tools are installed.`
+              ? `No zfs, btrfs or LVM tools or volume shadow copies reported by ${hostsWithoutSnapshotTools.join(', ')}. An agent older than this server reports none: update it if the host has them.`
               : undefined
           "
         >
           <template #help>
             Right before the backup, snapshots the ZFS dataset, btrfs subvolume or LVM volume under
-            each source, and backs up the snapshot under the original paths, so every file is read
-            as it was at one moment. <strong>Required</strong> fails the run when a source cannot be
-            snapshotted; <strong>If possible</strong> backs such a source up live and ends the run
-            with a warning.
+            each source, or its drive on Windows, and backs up the snapshot under the original
+            paths, so every file is read as it was at one moment, even one that is in use on
+            Windows. <strong>Required</strong> fails the run when a source cannot be snapshotted;
+            <strong>If possible</strong> backs such a source up live and ends the run with a
+            warning.
           </template>
           <BaseSegmented
             v-model="form.fs_snapshot"

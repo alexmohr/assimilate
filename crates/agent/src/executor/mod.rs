@@ -179,6 +179,9 @@ impl Executor {
             )
             .await;
         }));
+        #[cfg(windows)]
+        self.task_registry
+            .register(tokio::spawn(crate::snapshot::remove_vss_leftovers()));
         // Ends with this function: there is nobody left to tell then.
         #[cfg(target_os = "linux")]
         let mut tending = tokio::task::JoinSet::new();

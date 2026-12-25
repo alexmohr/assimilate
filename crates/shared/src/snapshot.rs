@@ -6,7 +6,8 @@
 //! With a schedule's snapshots on, the agent snapshots the ZFS dataset,
 //! btrfs subvolume or LVM logical volume under each backup source right
 //! before `borg create`, runs borg against the snapshots under the sources'
-//! original paths, and removes them again once borg is done.
+//! original paths, and removes them again once borg is done. On Windows it
+//! takes volume shadow copies of the drives the sources lie on.
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -59,7 +60,7 @@ impl FsSnapshotMode {
 }
 
 /// The kind of filesystem snapshot an agent can take, named after the tool
-/// that takes it.
+/// or service that takes it.
 #[derive(
     Debug,
     Clone,
@@ -86,6 +87,8 @@ pub enum FsSnapshotKind {
     Btrfs,
     /// An LVM logical volume snapshot (`lvcreate --snapshot`).
     Lvm,
+    /// A volume shadow copy, on Windows.
+    Vss,
 }
 
 /// Whether `percent` can size an LVM snapshot: 1 to 100 percent of the
@@ -115,6 +118,7 @@ mod tests {
             (FsSnapshotKind::Zfs, "zfs"),
             (FsSnapshotKind::Btrfs, "btrfs"),
             (FsSnapshotKind::Lvm, "lvm"),
+            (FsSnapshotKind::Vss, "vss"),
         ] {
             assert_eq!(kind.to_string(), name);
             assert_eq!(name.parse::<FsSnapshotKind>().ok(), Some(kind));

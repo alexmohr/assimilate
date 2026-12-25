@@ -32,17 +32,21 @@ mod maintenance;
 mod parse;
 mod relay_retry;
 mod special_files;
+mod system_files;
 mod target;
 mod user_excludes;
 pub(crate) mod watchdog;
 
 pub use shared::prune::Retention;
 
-pub(crate) use self::parse::{keep_diagnostics, warning_status_log};
 use self::{
     hook_run::HookRun,
     relay_retry::{BorgStep, Next},
     user_excludes::UserExcludes,
+};
+pub(crate) use self::{
+    parse::{keep_diagnostics, warning_status_log},
+    system_files::never_backed_up,
 };
 pub use self::{
     relay_retry::RelayRetry,
@@ -355,7 +359,7 @@ impl BackupEngine {
         };
         Self::write_patterns_file(
             &special_files::exclusions(&scan.special),
-            &target.include_patterns,
+            &matching_snapshots(target, target.include_patterns.clone()),
         )
         .map(|file| (file, scan))
     }
@@ -748,7 +752,7 @@ impl BackupEngine {
 /// Names one run's snapshots, its record and its mount directory: the
 /// schedule (or `manual`), the time and a random part, as two runs of one
 /// schedule, one per target, can start on a host in the same second.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn snapshot_tag(schedule_id: Option<i64>) -> String {
     let run = schedule_id.map_or_else(|| "manual".to_owned(), |id| format!("schedule-{id}"));
     let unique = uuid::Uuid::new_v4().simple().to_string();
@@ -787,7 +791,27 @@ async fn take_snapshots(
         .await
         .map(Some)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        // Databases are only dumped on Unix, and no LVM snapshot is sized.
+        let _ = (dumps_dir, target.lvm_snapshot_percent);
+        let repository = shared::types::build_repo_url(
+            &target.ssh_user,
+            &target.ssh_host,
+            target.ssh_port,
+            &target.repo_path,
+        );
+        crate::snapshot::take_vss(
+            target.backup_sources.clone(),
+            target.fs_snapshot,
+            snapshot_tag(target.schedule_id),
+            &repository,
+            target.run_events.clone(),
+        )
+        .await
+        .map(Some)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         // Nothing to keep live, and no LVM snapshot to size.
         let _ = (dumps_dir, target.lvm_snapshot_percent);
@@ -805,12 +829,20 @@ fn exclude_patterns(target: &BackupTarget, dumps_databases: bool) -> Vec<String>
         .into_iter()
         .flatten()
         .map(|dir| format!("pp:{dir}"));
-    target
+    let patterns = target
         .exclude_patterns
         .iter()
         .cloned()
         .chain(guards)
-        .collect()
+        .collect();
+    matching_snapshots(target, patterns)
+}
+
+/// `patterns` of `target`'s run, so that they match what it reads from a
+/// snapshot: on Windows, a file has another path there.
+fn matching_snapshots(target: &BackupTarget, patterns: Vec<String>) -> Vec<String> {
+    let snapshotted = cfg!(windows) && target.fs_snapshot.is_on();
+    crate::snapshot::drive_patterns::for_run(patterns, snapshotted)
 }
 
 /// The `--rsh` command for `target`: pinned to its `known_hosts_path` when

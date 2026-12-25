@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-//! What each run has snapshotted, written down before the snapshot is taken
-//! so that one an agent crash or restart left behind is removed the next
-//! time the agent starts.
+//! What each run has snapshotted, and how to remove it: from the run itself,
+//! or from its record (see [`journal`]) after an agent crash or restart.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::{
+    journal,
     mountinfo::MountTable,
     tools::{self, ToolError, Tools},
 };
@@ -119,14 +119,8 @@ fn is_listed(listing: &str, name: &str) -> bool {
     listing.lines().any(|line| line.trim() == name)
 }
 
-/// The record of one run's snapshots, a JSON file in the agent's state
-/// directory.
-#[derive(Debug)]
-pub struct Record {
-    dir: PathBuf,
-    path: PathBuf,
-    taken: Vec<Taken>,
-}
+/// The record of one run's snapshots.
+pub type Record = journal::Record<Taken>;
 
 impl Record {
     /// The directory the records live in.
@@ -136,73 +130,6 @@ impl Record {
             .map_or_else(|| PathBuf::from(DEFAULT_STATE_DIR), PathBuf::from)
             .join("snapshots")
     }
-
-    /// An empty record for the run `tag`, in `dir`. Nothing is written until
-    /// the first snapshot is noted.
-    #[must_use]
-    pub fn new(dir: &Path, tag: &str) -> Self {
-        Self {
-            dir: dir.to_path_buf(),
-            path: dir.join(format!("{tag}.json")),
-            taken: Vec::new(),
-        }
-    }
-
-    /// Notes `taken` before it is taken, so a crash in between still finds
-    /// it.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the record cannot be written.
-    pub async fn note(&mut self, taken: Taken) -> std::io::Result<()> {
-        self.taken.push(taken);
-        let written = match tokio::fs::create_dir_all(&self.dir).await {
-            Ok(()) => write(&self.path, &self.taken).await,
-            Err(e) => Err(e),
-        };
-        // A snapshot that could not be noted is not taken, so a later note
-        // must not write it down either.
-        if written.is_err() {
-            self.taken.pop();
-        }
-        written
-    }
-
-    /// Forgets the record once every snapshot in it is removed.
-    pub async fn discard(self) {
-        if let Err(e) = tokio::fs::remove_file(&self.path).await
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            let path = self.path.display();
-            tracing::warn!("could not remove the snapshot record {path}: {e}");
-        }
-    }
-}
-
-/// The files a record directory holds, by their extension.
-#[derive(Debug, Clone, Copy, strum_macros::EnumString)]
-enum RecordFile {
-    /// A run's record.
-    #[strum(serialize = "json")]
-    Record,
-    /// A record [`write`] had not finished.
-    #[strum(serialize = "partial")]
-    Partial,
-}
-
-/// Writes `taken` to `path` through a temporary file, so a crash never
-/// leaves a half-written record.
-async fn write(path: &Path, taken: &[Taken]) -> std::io::Result<()> {
-    let partial = path.with_extension("json.partial");
-    let text = serde_json::to_vec_pretty(taken).map_err(std::io::Error::other)?;
-    tokio::fs::write(&partial, text).await?;
-    tokio::fs::rename(&partial, path).await
-}
-
-/// Reads the snapshots a record names.
-async fn read(path: &Path) -> std::io::Result<Vec<Taken>> {
-    let text = tokio::fs::read(path).await?;
-    serde_json::from_slice(&text).map_err(std::io::Error::other)
 }
 
 /// Removes every snapshot the records in `dir` name, newest first within a
@@ -210,44 +137,16 @@ async fn read(path: &Path) -> std::io::Result<Vec<Taken>> {
 /// mounted. A record whose snapshots cannot all be removed is kept for the
 /// next attempt. Returns why each removal failed.
 pub async fn remove_leftovers(dir: &Path, tools: &Tools, mounts: &MountTable) -> Vec<String> {
-    let mut failures = Vec::new();
-    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
-        return failures;
-    };
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let path = entry.path();
-        match path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .and_then(|extension| extension.parse::<RecordFile>().ok())
-        {
-            Some(RecordFile::Record) => {}
-            // A record the agent stopped while writing. The snapshot it was
-            // about to name was never taken, so there is nothing to remove.
-            Some(RecordFile::Partial) => {
-                let _ = tokio::fs::remove_file(&path).await;
-                continue;
-            }
-            None => continue,
-        }
-        let taken = match read(&path).await {
-            Ok(taken) => taken,
-            Err(e) => {
-                let path = path.display();
-                failures.push(format!("could not read the snapshot record {path}: {e}"));
-                continue;
-            }
-        };
+    let (records, mut failures) = journal::leftovers::<Taken>(dir).await;
+    for record in records {
         let before = failures.len();
-        for snapshot in taken.iter().rev() {
+        for snapshot in record.taken.iter().rev() {
             if let Err(e) = snapshot.remove(tools, mounts).await {
                 failures.push(format!("could not remove a leftover snapshot: {e}"));
             }
         }
         if failures.len() == before {
-            let path_text = path.display();
-            tracing::info!("Removed the snapshots a stopped run left behind ({path_text})");
-            let _ = tokio::fs::remove_file(&path).await;
+            record.forget().await;
         }
     }
     failures

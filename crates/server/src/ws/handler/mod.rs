@@ -2034,6 +2034,7 @@ exit 0
             restart_unavailable_reason: None,
             instance_id: Some("instance-a".into()),
             snapshot_tools: Vec::new(),
+            vss_snapshots: false,
             borg: None,
             running_backups: None,
         };
@@ -4877,6 +4878,7 @@ exit 0
                 restart_unavailable_reason: None,
                 instance_id: None,
                 snapshot_tools: Vec::new(),
+                vss_snapshots: false,
                 borg: None,
                 running_backups: None,
             }),
@@ -5000,6 +5002,7 @@ exit 0
                 restart_unavailable_reason: None,
                 instance_id: Some("instance-1".into()),
                 snapshot_tools: Vec::new(),
+                vss_snapshots: false,
                 borg: None,
                 running_backups,
             })

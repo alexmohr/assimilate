@@ -10,6 +10,7 @@ use futures_util::{Sink, Stream, StreamExt};
 use shared::{
     agent_channel::{ChannelError, ws::WsChannelError},
     protocol::AgentToServer,
+    snapshot::FsSnapshotKind,
 };
 
 use super::close::{send_close, send_retry_later};
@@ -36,7 +37,7 @@ pub(super) struct HelloFields {
     pub(super) supports_restart: bool,
     pub(super) restart_unavailable_reason: Option<String>,
     pub(super) instance_id: Option<String>,
-    pub(super) snapshot_tools: Vec<shared::snapshot::FsSnapshotKind>,
+    pub(super) snapshot_tools: Vec<FsSnapshotKind>,
     pub(super) borg: Option<shared::borg::BorgStatus>,
     pub(super) running_backups: Option<Vec<String>>,
 }
@@ -136,6 +137,7 @@ where
                 restart_unavailable_reason,
                 instance_id,
                 snapshot_tools,
+                vss_snapshots,
                 borg,
                 running_backups,
             }) => Ok(FirstMessage::Hello(Box::new(HelloFields {
@@ -148,7 +150,10 @@ where
                 supports_restart,
                 restart_unavailable_reason,
                 instance_id,
-                snapshot_tools,
+                snapshot_tools: snapshot_tools
+                    .into_iter()
+                    .chain(vss_snapshots.then_some(FsSnapshotKind::Vss))
+                    .collect(),
                 borg,
                 running_backups,
             }))),

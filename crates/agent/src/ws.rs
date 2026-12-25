@@ -324,6 +324,9 @@ fn hello_message(
     running_backups: Vec<String>,
 ) -> AgentToServer {
     let hostname = local_hostname();
+    let (vss, snapshot_tools): (Vec<_>, Vec<_>) = snapshot_tools
+        .into_iter()
+        .partition(|&kind| kind == FsSnapshotKind::Vss);
 
     let agent_git_sha = non_empty(build.git_sha);
     let agent_version = agent_git_sha.as_ref().map_or_else(
@@ -345,6 +348,7 @@ fn hello_message(
             .map(|reason| truncate_chars(reason, MAX_HELLO_DETAIL_CHARS)),
         instance_id: Some(instance_id.to_owned()),
         snapshot_tools,
+        vss_snapshots: !vss.is_empty(),
         borg: Some(borg),
         running_backups: shared::protocol::running_backups_for_hello(running_backups),
     }
@@ -1044,6 +1048,43 @@ pub(crate) mod tests {
             ),
             "{hello:?}"
         );
+    }
+
+    /// A server that does not know the kind would refuse the `Hello`.
+    #[test]
+    fn the_hello_names_shadow_copies_apart_from_the_snapshot_tools() {
+        let capability = RestartCapability {
+            supported: true,
+            unavailable_reason: None,
+        };
+        for (kinds, expected) in [
+            (vec![FsSnapshotKind::Vss], (Vec::new(), true)),
+            (
+                vec![FsSnapshotKind::Zfs],
+                (vec![FsSnapshotKind::Zfs], false),
+            ),
+        ] {
+            let hello = hello_message(
+                "token",
+                &BuildInfo::CURRENT,
+                &capability,
+                "instance-1",
+                kinds,
+                BorgStatus::missing("borg".to_owned()),
+                Vec::new(),
+            );
+            assert!(
+                matches!(
+                    &hello,
+                    AgentToServer::Hello {
+                        snapshot_tools,
+                        vss_snapshots,
+                        ..
+                    } if (snapshot_tools, *vss_snapshots) == (&expected.0, expected.1)
+                ),
+                "{hello:?}"
+            );
+        }
     }
 
     #[test]

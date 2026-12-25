@@ -12,7 +12,13 @@
 //! they always do. Once borg is done the snapshots are removed, also when
 //! the run fails or is cancelled, and a record of each one survives an
 //! agent crash so the next start removes it.
+//!
+//! On Windows they are volume shadow copies of the drives instead (see
+//! [`vss`]).
 
+pub mod drive_patterns;
+#[cfg(any(target_os = "linux", windows, test))]
+mod journal;
 #[cfg(target_os = "linux")]
 mod mountinfo;
 #[cfg(target_os = "linux")]
@@ -22,6 +28,8 @@ mod origin;
 #[cfg(target_os = "linux")]
 mod record;
 mod tools;
+#[cfg(any(windows, test))]
+mod vss;
 
 #[cfg(test)]
 #[cfg(target_os = "linux")]
@@ -34,13 +42,16 @@ use std::path::{Path, PathBuf};
 pub use mountinfo::{MOUNTINFO, MountTable};
 #[cfg(target_os = "linux")]
 pub use namespace::MountPlan;
+#[cfg(not(windows))]
+use shared::snapshot::FsSnapshotMode;
 use shared::{
     protocol::AgentToServer,
-    snapshot::FsSnapshotMode,
     types::{RepoId, RunEventType},
 };
 use tokio::sync::mpsc;
 pub use tools::Tools;
+#[cfg(windows)]
+pub use vss::host::{Snapshots, remove_leftovers as remove_vss_leftovers, take as take_vss};
 
 /// Where a run's steps go on the run's timeline.
 #[derive(Debug, Clone)]
@@ -130,6 +141,7 @@ pub fn borg_dirs(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<PathBu
 /// The snapshots a run took. Remove them with [`Self::remove`] once borg is
 /// done; dropped without that, as a cancelled run is, they are removed in
 /// the background once borg has had time to stop.
+#[cfg(not(windows))]
 #[derive(Debug)]
 pub struct Snapshots {
     #[cfg(target_os = "linux")]
@@ -148,6 +160,7 @@ pub struct Snapshots {
     events: Option<RunEvents>,
 }
 
+#[cfg(not(windows))]
 impl Snapshots {
     /// What borg's namespace mounts, when a snapshot was taken.
     #[cfg(target_os = "linux")]
@@ -253,8 +266,15 @@ impl Drop for Leftover {
 
 /// Extra time after borg's kill escalation before a cancelled run's
 /// snapshots are removed.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 const REAP_MARGIN: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long a dropped run waits for borg to stop before its snapshots are
+/// removed.
+#[cfg(any(target_os = "linux", windows))]
+fn reap_after() -> std::time::Duration {
+    shared::borg::kill_escalation_delay().saturating_add(REAP_MARGIN)
+}
 
 /// Where each run's record of its snapshots is kept.
 #[cfg(target_os = "linux")]
@@ -290,19 +310,19 @@ pub async fn take(request: Request) -> Result<Snapshots, String> {
     take_between(request, &table, mountinfo::MountTable::read).await
 }
 
-/// Without Linux there is nothing to snapshot with: a run that requires
+/// Without Linux or Windows there is nothing to snapshot with: a run that requires
 /// snapshots fails, and one that takes them where it can reads its sources
 /// live.
 ///
 /// # Errors
 ///
 /// Returns an error when `mode` requires snapshots.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub async fn unavailable(
     mode: FsSnapshotMode,
     events: Option<&RunEvents>,
 ) -> Result<Snapshots, String> {
-    let reason = "filesystem snapshots need a Linux host".to_owned();
+    let reason = "filesystem snapshots need a Linux or Windows host".to_owned();
     report(events, RunEventType::SnapshotFailed, &reason).await;
     match mode {
         FsSnapshotMode::Required => Err(reason),
@@ -338,7 +358,7 @@ where
         taken: Vec::new(),
         record: Some(record::Record::new(&request.record_dir, &request.tag)),
         plan: None,
-        reap_after: shared::borg::kill_escalation_delay().saturating_add(REAP_MARGIN),
+        reap_after: reap_after(),
         warnings: Vec::new(),
         tools: request.tools.clone(),
         events: request.events.clone(),

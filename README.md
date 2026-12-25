@@ -11,7 +11,7 @@
 [![Docs](https://img.shields.io/badge/docs-read-blue)](https://alexmohr.github.io/assimilate/docs/)
 [![Live demo](https://img.shields.io/badge/live%20demo-Codespaces-blue)](https://codespaces.new/alexmohr/assimilate?devcontainer_path=.devcontainer/demo-codespace/devcontainer.json&quickstart=1)
 
-**Self-hosted BorgBackup for every machine you run.** One dashboard, one scheduler, and SSH keys that stay on the server.
+**Self-hosted BorgBackup for every machine you run: Linux, Windows and macOS.** One dashboard, one scheduler, and SSH keys that stay on the server.
 
 A small Rust agent runs on each machine and dials out to the server. The server schedules backups, checks and prunes, indexes every archive, and lends its SSH key to agents through an ssh-agent relay for the duration of a job.
 

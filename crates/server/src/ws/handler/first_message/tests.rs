@@ -2,10 +2,13 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 use axum::extract::ws::Message;
-use shared::agent_channel::{ChannelError, ws::WsChannelError};
+use shared::{
+    agent_channel::{ChannelError, ws::WsChannelError},
+    snapshot::FsSnapshotKind,
+};
 use sqlx::PgPool;
 
-use super::{HELLO_TIMEOUT_REASON, UNREADABLE_HELLO_REASON};
+use super::{FirstMessage, HELLO_TIMEOUT_REASON, UNREADABLE_HELLO_REASON, read_first_message};
 use crate::{
     api::audit_trail::ClientIp,
     ws::handler::{
@@ -118,5 +121,26 @@ async fn a_first_frame_that_fails_the_channels_checks_is_refused() {
 
         assert_eq!(reason.as_deref(), Some("expected Hello message"));
         assert_eq!(code, Some(REFUSED));
+    }
+}
+
+/// An agent says apart from the kinds in `snapshot_tools` that it can take
+/// volume shadow copies, so that an older server can still read its `Hello`.
+#[tokio::test]
+async fn shadow_copies_join_the_snapshot_tools_of_a_hello() {
+    for (vss, expected) in [
+        (true, vec![FsSnapshotKind::Vss]),
+        (false, Vec::<FsSnapshotKind>::new()),
+    ] {
+        let hello = format!(
+            r#"{{"type":"Hello","payload":{{"hostname":"h","token":"t","agent_version":"1",
+                "vss_snapshots":{vss}}}}}"#
+        );
+        let mut stream =
+            futures_util::stream::iter([Ok::<_, std::io::Error>(Message::Text(hello.into()))]);
+        let Ok(FirstMessage::Hello(hello)) = read_first_message(&mut stream).await else {
+            panic!("not read as a Hello");
+        };
+        assert_eq!(hello.snapshot_tools, expected);
     }
 }

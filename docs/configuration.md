@@ -315,6 +315,7 @@ Each schedule is associated with a repository and controls when and how backups 
 | `hook_timeout_seconds` | Default timeout, in seconds, for every pre- and post-backup command that does not set its own `timeout_seconds`. A command still running past its timeout is killed and treated as a failure. Defaults to `60`, up to a maximum of `3600`. |
 | `missed_backup_threshold` | Number of consecutive missed backups (agent or target unreachable at trigger time) tolerated before the schedule is marked failed and automatically disabled — see [Agent status and auto-disable](agents.md#agent-status). Below this count, a miss only shows as a warning. Defaults to `3`. |
 | `catch_up_min_lead_minutes` | Minimum time, in minutes, that must remain before the next scheduled run for a catch-up to still start. A host coming back closer than this to the next run has its pending miss dropped instead, so the catch-up never collides with the regular run. Between `1` and `10080` (7 days). Defaults to `120`. The schedule's only catch-up setting — whether a host is waited for at all is set on the [agent or repository](scheduling.md#hosts-that-are-not-always-online). |
+| `restore_test_interval_days` | Number of days between [restore tests](restore-tests.md) of each host's newest archive, from `0` to `365`. Defaults to `0`, which leaves them off. |
 
 ## Repository Configuration
 

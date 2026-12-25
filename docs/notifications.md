@@ -41,12 +41,15 @@ Assimilate can notify you when backups succeed, fail, or produce warnings. Email
 | Backup Skipped (Dependency Offline) | A scheduled backup was skipped because a [dependency host](dependency-hosts.md) it needs, marked as not always online, did not answer. A dependency that should always be there and does not answer is a **Backup Failed** instead |
 | Backup Waiting for Host             | A scheduled backup target was skipped, to be caught up later, because its schedule is set to [wait for a machine](power-management.md#waiting-for-a-machine) — a repository host or a dependency — that did not answer |
 | Canary Failed                       | The [canary check](scheduling.md#canary-check) of the archive a backup just wrote failed, so the archive may not restore. The run itself ends as a warning |
+| Restore Test Failed                 | A [restore test](restore-tests.md) could not get every sampled file back from an archive as it was backed up |
 | Offsite Copy Failed                 | An [offsite copy](offsite-copies.md) of a repository failed, or stopped because the repository lost data |
 | Offsite Copy Behind                 | An [offsite copy](offsite-copies.md) got older than its **Alert when behind** setting. Sent once until a copy succeeds |
 
 **Offsite Copy Failed** and **Offsite Copy Behind** are only sent for repositories that have an offsite copy. When you upgrade, every channel with a **Backup Failed** rule gets matching rules for both.
 
 **Canary Failed** is as urgent as a failed backup: when you upgrade, every channel with a **Backup Failed** rule gets a matching **Canary Failed** rule. A run whose only problem is its canary sends **Canary Failed** alone; one that also warned about something else sends its warning event too. A host whose agent is older than the server still reports the backup itself as a **Backup Success** first.
+
+**Restore Test Failed** is set up like that too: when you upgrade, every channel with a **Backup Failed** rule gets a matching rule.
 
 **Backup Skipped (Dependency Offline)** and **Backup Waiting for Host** are off by default on every existing channel: switch them on where you want to hear about them. **Backup Waiting for Host** is kept apart from the two *Skipped* events, which mean the machine itself is marked as not always online, so a wait a schedule chose can be routed — or left quiet — on its own.
 
@@ -77,7 +80,7 @@ The **Channels** tab lists every channel as one row in a single panel. Each row 
 | Column            | Shows                                                                                                                                |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | **Channel**       | A dot for the last delivery's outcome, the channel's name, its type, and where it delivers: the first recipient of an email channel, only the host name of a webhook URL, the server and topic of ntfy, the server of Gotify, or the chat ID of Telegram |
-| **Events**        | How many event types the channel is subscribed to, e.g. `9 of 18 events`                                                             |
+| **Events**        | How many event types the channel is subscribed to, e.g. `9 of 19 events`                                                             |
 | **Scope**         | `All`, or what the channel is narrowed to, e.g. `2 repos, 1 host` — see [Channel Scope](#channel-scope)                              |
 | **Last delivery** | The newest delivery in the loaded history: `Sent 1d ago`, `Failed 2h ago` with a short error in red, or `Nothing sent yet`           |
 | **State**         | **Paused** for a channel that sends nothing until it is resumed; empty for a channel that is on                                      |

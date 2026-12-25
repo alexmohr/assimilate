@@ -7,10 +7,12 @@ import { defineComponent, h, type Component } from 'vue'
 import { createRouter, createMemoryHistory, type Router } from 'vue-router'
 import App from './App.vue'
 import { collectHookOutput } from './composables/useHookOutputCache'
+import { collectProtection } from './composables/useProtection'
 import { collectRestoreTests } from './composables/useRestoreTests'
 import { storeErrorDetails } from './utils/errorDetails'
 
 vi.mock('./composables/useHookOutputCache', () => ({ collectHookOutput: vi.fn() }))
+vi.mock('./composables/useProtection', () => ({ collectProtection: vi.fn() }))
 vi.mock('./composables/useRestoreTests', () => ({ collectRestoreTests: vi.fn() }))
 vi.mock('./layouts/AppLayout.vue', () => ({ default: { render: () => 'app layout' } }))
 vi.mock('./components/ToastContainer.vue', () => ({ default: { render: () => null } }))
@@ -65,6 +67,12 @@ describe('App', () => {
     await mountApp('/')
 
     expect(collectRestoreTests).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the protection scores current for as long as the app is open', async () => {
+    await mountApp('/')
+
+    expect(collectProtection).toHaveBeenCalledOnce()
   })
 
   it('renders a full page route without the layout', async () => {

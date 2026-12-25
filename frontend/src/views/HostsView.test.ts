@@ -14,9 +14,10 @@ import { apiClient } from '../api/client'
 import { useAuthStore } from '../stores/auth'
 import { useSystemModeStore } from '../stores/systemMode'
 import type { CurrentUserResponse } from '../stores/auth'
-import type { DeploymentMode } from '../types/generated'
+import type { DeploymentMode, HostProtection } from '../types/generated'
 import HostsView from './HostsView.vue'
 import { dialogButton } from '../test-utils/dom'
+import { makeProtection } from '../test-utils/protection'
 
 vi.mock('../api/client', () => mockApiClientRw())
 
@@ -33,6 +34,13 @@ const ws = vi.hoisted(() => {
     ),
   }
 })
+
+// The app collects the scores, so the view alone would never show any.
+const scores = vi.hoisted(() => ({ hosts: [] as HostProtection[] }))
+
+vi.mock('../composables/useProtection', () => ({
+  useProtection: (): { value: HostProtection[] } => ({ value: scores.hosts }),
+}))
 
 vi.mock('../composables/useWebSocket', () => ({
   useWebSocket: (): { onMessage: ReturnType<typeof vi.fn>; status: ReturnType<typeof ref> } => ({
@@ -1399,6 +1407,32 @@ describe('HostsView issue rows', () => {
     await sortButton('Name').trigger('click')
     await sortButton('Name').trigger('click')
     expect(rowNames(wrapper)).toEqual(['c-host', 'b-host', 'a-host'])
+  })
+
+  it('shows the protection score and sorts by it, unknown ones last', async () => {
+    const attention = ['strong', 'weak', 'unknown', 'imported'].map((hostname, index) => ({
+      ...agents[0],
+      id: index + 1,
+      hostname,
+    }))
+    scores.hosts = [
+      makeProtection({ agent_id: 1, score: 90 }),
+      makeProtection({ agent_id: 2, score: 5 }),
+      makeProtection({ agent_id: 3, score: null }),
+    ]
+    stubGet({ '/agents': attention, '/stats/dashboard-overview': emptyOverview })
+    const { wrapper } = await mountAtAgents()
+    scores.hosts = []
+
+    const badges = wrapper.findAll('[data-testid="protection-badge"]').map((b) => b.text())
+    expect(badges).toEqual(['90%', '5%'])
+
+    await openFilters(wrapper)
+    const button = wrapper.findAll('.sort-controls button').find((b) => b.text() === 'Protection')
+    await button?.trigger('click')
+    expect(rowNames(wrapper).slice(0, 2)).toEqual(['weak', 'strong'])
+    await button?.trigger('click')
+    expect(rowNames(wrapper).slice(0, 2)).toEqual(['strong', 'weak'])
   })
 
   it('sorts online agents first by status, within the attention group', async () => {

@@ -63,6 +63,8 @@ pub mod mounts;
 pub mod notifications;
 /// Offsite copies of a repository to S3-compatible storage.
 pub mod offsite;
+/// How well a host is protected: its score and what it misses.
+pub mod protection;
 /// Message types exchanged over the agent/server WebSocket connection.
 pub mod protocol;
 /// Provider presets for repository hosts: Hetzner, rsync.net, BorgBase.

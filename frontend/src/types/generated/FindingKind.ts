@@ -16,5 +16,6 @@ export type FindingKind =
   | "host_offline_due_soon"
   | "restore_test_failed"
   | "restore_test_stale"
+  | "low_protection_score"
   | "server_backup_missing"
   | "recovery_kit_missing";

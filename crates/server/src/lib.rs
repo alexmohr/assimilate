@@ -68,6 +68,8 @@ pub mod pending;
 /// Waking, starting, stopping, and shutting down power-managed hosts around
 /// a backup.
 pub mod power;
+/// Extracting samples of archives to prove that they restore.
+pub mod protection;
 /// Quota enforcement logic run after each backup.
 pub mod quota_enforcement;
 /// IP-based rate limiter middleware.
@@ -85,7 +87,6 @@ pub mod repo_op_tracker;
 pub mod repo_wait;
 /// Handing restores to agents and recording how they end.
 pub mod restore_runs;
-/// Extracting samples of archives to prove that they restore.
 pub mod restore_tests;
 /// Dispatching a schedule's targets outside the scheduler's tick (Run now,
 /// catch-up runs).

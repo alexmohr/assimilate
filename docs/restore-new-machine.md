@@ -166,7 +166,7 @@ Under the old hostname, retention goes on from here, over the old archives and t
 
 ## If the server is gone too
 
-The archives do not need the server. They are plain borg repositories on the repository host, and borg opens them with the passphrase. The server does not back itself up, though, so keep copies of these somewhere that is neither the server nor a repository it manages:
+The archives do not need the server. They are plain borg repositories on the repository host, and borg opens them with the passphrase. If the server [backed itself up](server-backup.md) and you have the recovery kit, [recover it](server-backup.md#recover-the-server) first and continue with [step 2](#2-install-the-agent). Without a server backup, you depend on copies of these, kept somewhere that is neither the server nor a repository it manages:
 
 | Keep | Where it is | Without it |
 |------|-------------|------------|

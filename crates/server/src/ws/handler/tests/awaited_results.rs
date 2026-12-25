@@ -111,6 +111,38 @@ async fn a_verify_result_counts_only_for_a_verify_that_was_sent(pool: PgPool) {
     );
 }
 
+/// How a check and a verify ended is kept for the protection score, but only
+/// if the server asked for it.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn an_awaited_check_or_verify_result_is_remembered(pool: PgPool) {
+    let (agent, repo, _schedule) = create_agent_repo_schedule(&pool).await;
+    let state = build_test_state(pool.clone());
+    let checks = async || {
+        let checks = crate::db::repo_checks::list(&pool).await.expect("checks");
+        let of_repo = checks.into_iter().find(|c| c.repo_id == repo.id);
+        let checks = of_repo.expect("the repository is listed");
+        (checks.failed, checks.last_passed_at.is_some())
+    };
+
+    let passed = check_completed(repo.id, true);
+    handle_agent_message(&passed, &agent.hostname, agent.id, &state).await;
+    assert_eq!(checks().await, (false, false), "nobody asked");
+
+    for (kind, message, expected) in [
+        (AwaitedResult::Check, passed, (false, true)),
+        (
+            AwaitedResult::Verify,
+            verify_completed(repo.id),
+            (true, true),
+        ),
+    ] {
+        state.registry.expect_result(agent.id, repo.id, kind).await;
+        handle_agent_message(&message, &agent.hostname, agent.id, &state).await;
+        assert_eq!(checks().await, expected);
+    }
+}
+
 /// A canary result with no backup before it is refused: nothing is stored
 /// or pushed. The one that follows a backup's result is stored, and a second
 /// one after the same backup is refused.

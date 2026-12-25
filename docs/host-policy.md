@@ -94,7 +94,7 @@ With `hooks = "off"`, a backup that has any command fails the same way, before a
 
 With `restore = "staging"`, the agent restores files only into `/var/lib/assimilate/restore` or a folder inside it, and refuses a restore to the files' original paths. An admin on the host moves the files into place. The agent creates the staging folder, readable by its own user only, and checks the real path of the target, so a symbolic link cannot lead a restore out of it.
 
-With `restore = "off"`, the agent refuses every file restore. [Database restores](database-dumps.md) follow `database_dumps`.
+With `restore = "off"`, the agent refuses every file restore, and no [restore test](restore-tests.md) runs. With `restore = "staging"`, a restore test extracts its sample only inside the staging folder, and deletes it afterwards. [Database restores](database-dumps.md) follow `database_dumps`.
 
 ## Where backups go
 

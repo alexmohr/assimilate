@@ -283,6 +283,10 @@ With **Canary verification** on, each run writes a small canary file into the fi
 
 A failed check ends the run as a **Warning**: its report names the archive and borg's error, its entry in the [Activity Log](activity.md) shows **Canary check: Failed**, and a [**Canary Failed**](notifications.md#supported-events) notification goes out. The run is not marked failed, because the archive exists and may hold everything but the damaged part, and a repeat of the backup is not what it needs. Check the repository, and run the backup again once it is sound.
 
+### Restore tests
+
+**Restore tests** on **Advanced** extracts a random sample of files from the newest archive on the interval you set, and compares it with the archive. Unlike the canary check, it reads files that were in the backup's own sources, long after the backup ran. See [Restore Tests](restore-tests.md).
+
 ### Virtual machines and databases
 
 **Virtual machines** and **Databases** each take what every host includes under its own Sources tab — see [VM Snapshots](vm-snapshots.md) and [Database Dumps](database-dumps.md). Turn either off to leave it out of this schedule. A host that includes none shows a warning on the schedule page and in this section, naming the host. A host whose database settings were saved with everything turned off has no databases on purpose and is not named; see [Configure a host](database-dumps.md#configure-a-host).

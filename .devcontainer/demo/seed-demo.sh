@@ -1776,7 +1776,7 @@ PGPASSWORD=borg_demo psql -h postgres -U borg -d borg <<SQL
 INSERT INTO notification_rules (channel_id, event_type, enabled)
 SELECT c.id, e.event_type, true
 FROM notification_channels c,
-     (VALUES ('backup_failed'), ('backup_warning'), ('agent_disconnected'), ('schedule_auto_disabled'), ('backup_skipped_agent_offline'), ('backup_skipped_repo_offline'), ('backup_waiting_for_host'), ('backup_file_changed'), ('backup_catch_up_abandoned'), ('canary_failed'), ('backup_incomplete'), ('offsite_copy_failed'), ('offsite_copy_behind'))
+     (VALUES ('backup_failed'), ('backup_warning'), ('agent_disconnected'), ('schedule_auto_disabled'), ('backup_skipped_agent_offline'), ('backup_skipped_repo_offline'), ('backup_waiting_for_host'), ('backup_file_changed'), ('backup_catch_up_abandoned'), ('canary_failed'), ('backup_incomplete'), ('offsite_copy_failed'), ('offsite_copy_behind'), ('restore_test_failed'))
          AS e(event_type)
 WHERE c.name = 'Ops Webhook';
 
@@ -2695,6 +2695,51 @@ PENDING_DELETIONS=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc \
     "SELECT COUNT(*) FROM repo_pending_deletions WHERE repo_id = $VAULT_ID")
 if [ "$PENDING_DELETIONS" != "1" ]; then
     echo "expected one queued deletion for vault-offsite, found: $PENDING_DELETIONS" >&2
+    exit 1
+fi
+
+echo "==> Seeding restore tests..."
+# Two schedules test their archives (docs/restore-tests.md): the dual-target one
+# passed in both repositories, so its pages show "Verified restorable", and the
+# media store's latest test failed after an earlier one passed, for the red badge
+# and the Needs attention finding. The interval and the results go in together,
+# so the server never finds a test that is due while the demo is being set up.
+PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -v ON_ERROR_STOP=1 <<SQL > /dev/null
+BEGIN;
+INSERT INTO restore_tests
+    (id, schedule_id, agent_id, repo_id, archive_name, status, files_verified,
+     bytes_verified, error_message, started_at, finished_at)
+SELECT gen_random_uuid(), sr.schedule_id, st.agent_id, sr.repo_id,
+       'web-server-01-2026-01-10T02:00:00', 'passed', 50, 187432960, NULL,
+       NOW() - interval '1 day' - interval '40 seconds', NOW() - interval '1 day'
+FROM schedule_repos sr JOIN schedule_targets st ON st.schedule_id = sr.schedule_id
+WHERE sr.schedule_id = $DUAL_TARGET_SCHEDULE_ID;
+
+WITH media AS (
+    SELECT s.id FROM schedules s JOIN schedule_targets st ON st.schedule_id = s.id
+    WHERE s.repo_id = $REPO_WEEKLY_ID AND st.agent_id = $MEDIA_ID AND s.schedule_type = 'backup'
+    ORDER BY s.id LIMIT 1
+)
+INSERT INTO restore_tests
+    (id, schedule_id, agent_id, repo_id, archive_name, status, files_verified,
+     bytes_verified, error_message, started_at, finished_at)
+SELECT gen_random_uuid(), media.id, $MEDIA_ID, $REPO_WEEKLY_ID, t.archive, t.status,
+       t.files, t.bytes, t.error, NOW() - t.age - interval '95 seconds', NOW() - t.age
+FROM media, (VALUES
+    ('media-store-01-2026-01-04T03:00:00', 'passed', 38, 268107776, NULL, interval '32 days'),
+    ('media-store-01-2026-01-11T03:00:00', 'failed', 0, 0,
+     'borg could not extract: Data integrity error: Segment entry checksum mismatch [segment 17, offset 4194312]',
+     interval '2 days')
+) AS t(archive, status, files, bytes, error, age);
+
+UPDATE schedules s SET restore_test_interval_days = 30
+WHERE EXISTS (SELECT 1 FROM restore_tests rt WHERE rt.schedule_id = s.id);
+COMMIT;
+SQL
+RESTORE_TESTED=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc \
+    "SELECT COUNT(DISTINCT schedule_id) FROM restore_tests")
+if [ "$RESTORE_TESTED" != "2" ]; then
+    echo "expected restore tests of two schedules, found: $RESTORE_TESTED" >&2
     exit 1
 fi
 

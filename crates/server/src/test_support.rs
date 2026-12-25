@@ -978,15 +978,21 @@ pub(crate) async fn start_graphql_stand_in(
     (format!("http://{addr}/graphql"), seen)
 }
 
+/// Held by every test that changes `AGENT_BINARY_DIR`, so that one running in
+/// parallel does not take the variable away from another.
+/// [`TestAgentBinaryDir`] holds it for its whole life.
+pub(crate) static AGENT_BINARY_DIR_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Points `AGENT_BINARY_DIR` at a fresh tempdir holding an agent binary that
 /// reports `version` when asked, for the server's architecture and for the
 /// `x86_64` the stand-in SSH host reports, with a minisign signature beside
-/// it if `signed`. Like [`TestSshKeyDir`], only for
-/// `#[ignore = "requires DATABASE_URL"]` tests, which run one at a time, so
-/// no other test sees the variable change.
+/// it if `signed`. Holds [`AGENT_BINARY_DIR_GATE`], so a test can only have one
+/// at a time.
 #[cfg(unix)]
 pub(crate) struct TestAgentBinaryDir {
     _dir: tempfile::TempDir,
+    // Released after `drop` has removed the variable.
+    _gate: tokio::sync::MutexGuard<'static, ()>,
 }
 
 #[cfg(unix)]
@@ -1001,6 +1007,7 @@ impl TestAgentBinaryDir {
         use std::os::unix::fs::PermissionsExt as _;
 
         let dir = tempfile::tempdir().expect("create tempdir");
+        let gate = AGENT_BINARY_DIR_GATE.lock().await;
         let script = format!("#!/bin/sh\nsleep {seconds}\necho 'agent {version}'\n");
         for arch in [std::env::consts::ARCH, "x86_64"] {
             let binary = dir.path().join(format!("agent-{arch}"));
@@ -1020,7 +1027,10 @@ impl TestAgentBinaryDir {
             }
         }
         unsafe { std::env::set_var("AGENT_BINARY_DIR", dir.path()) };
-        Self { _dir: dir }
+        Self {
+            _dir: dir,
+            _gate: gate,
+        }
     }
 }
 

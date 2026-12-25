@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE backup_reports SET status = 'warning', warnings = ARRAY['/var/log/a: file changed while we backed it up']",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "75abdafadb6261dd3fb973eaccc3105218cc512b3dc99672872c14efa3f397bb"
+}

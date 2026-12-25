@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH s AS (INSERT INTO schedules (name, schedule_type, cron_expression, repo_id) VALUES ('hidden check', 'check', '0 3 * * *', $1) RETURNING id) INSERT INTO schedule_repos (schedule_id, repo_id, execution_order) SELECT id, $1, 0 FROM s",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ff5a9b2270b1965d3a3a0f945bd10ff946e987248aa0352c001b8615fd60cb18"
+}

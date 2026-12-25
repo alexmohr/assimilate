@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO repo_checks (repo_id, kind, passed, last_passed_at) VALUES ($1, $2, $3, CASE WHEN $3 THEN NOW() END) ON CONFLICT (repo_id, kind) DO UPDATE SET passed = EXCLUDED.passed, finished_at = NOW(), last_passed_at = COALESCE(EXCLUDED.last_passed_at, repo_checks.last_passed_at)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1bb562c83615fba0aca95b80f935818a834d100080c4dc794c0fb4a82bd860cd"
+}

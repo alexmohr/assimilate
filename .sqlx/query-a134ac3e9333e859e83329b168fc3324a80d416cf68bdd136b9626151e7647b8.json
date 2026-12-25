@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE offsite_copies SET last_run_at = NOW(), last_outcome = $2, last_error = NULL, last_synced_at = $3, synced_files = $4, synced_bytes = $5, uploaded_bytes = $6, behind_notified_at = NULL WHERE repo_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Timestamptz",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a134ac3e9333e859e83329b168fc3324a80d416cf68bdd136b9626151e7647b8"
+}

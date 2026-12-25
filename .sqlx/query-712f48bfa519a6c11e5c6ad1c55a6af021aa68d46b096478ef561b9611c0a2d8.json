@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE offsite_copies SET behind_notified_at = $1\n           WHERE enabled AND behind_notified_at IS NULL\n             AND COALESCE(last_synced_at, created_at)\n                 < $1::timestamptz - make_interval(hours => max_lag_hours)\n           RETURNING repo_id, last_synced_at, max_lag_hours AS \"max_lag_hours!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "repo_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "offsite_copies",
+            "name": "repo_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "last_synced_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "offsite_copies",
+            "name": "last_synced_at"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "max_lag_hours!",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "offsite_copies",
+            "name": "max_lag_hours"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "712f48bfa519a6c11e5c6ad1c55a6af021aa68d46b096478ef561b9611c0a2d8"
+}

@@ -57,6 +57,29 @@ async fn repo_passphrase(pool: &PgPool, id: i64) -> Vec<u8> {
         .unwrap()
 }
 
+async fn insert_offsite_copy(pool: &PgPool, repo_id: i64, secret: &[u8]) {
+    sqlx::query!(
+        "INSERT INTO offsite_copies (repo_id, enabled, endpoint, region, bucket, prefix, \
+         access_key_id, secret_access_key_encrypted, cron_expression, after_maintenance)
+         VALUES ($1, true, 'https://s3.example.com', 'r', 'b', 'p', 'k', $2, '0 5 * * *', false)",
+        repo_id,
+        secret,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn offsite_copy_key(pool: &PgPool, repo_id: i64) -> Vec<u8> {
+    sqlx::query_scalar!(
+        "SELECT secret_access_key_encrypted FROM offsite_copies WHERE repo_id = $1",
+        repo_id,
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 async fn insert_totp_user(pool: &PgPool, username: &str, secret: Option<&[u8]>) -> i64 {
     let user = crate::test_support::insert_auth_user(pool, username).await;
     sqlx::query!(
@@ -151,6 +174,7 @@ async fn every_kind_of_secret_moves_to_the_current_key(pool: PgPool) {
         .await
         .unwrap();
     save_client_secret(&pool, &encrypt("sso-secret", &previous())).await;
+    insert_offsite_copy(&pool, repo, &encrypt("s3-secret", &previous())).await;
 
     let rotated = rotate_stored_secrets(&pool, &keys()).await.unwrap();
 
@@ -163,13 +187,22 @@ async fn every_kind_of_secret_moves_to_the_current_key(pool: PgPool) {
             webhook_header_values: 1,
             borgbase_api_tokens: 1,
             sso_client_secrets: 1,
+            offsite_copy_keys: 1,
         }
     );
-    assert_eq!(rotated.total(), 6);
+    assert_eq!(rotated.total(), 7);
     assert_eq!(
         decrypts_to(&client_secret(&pool).await, &current()).as_deref(),
         Some("sso-secret")
     );
+    let offsite = offsite_copy_key(&pool, repo).await;
+    assert_eq!(
+        decrypts_to(&offsite, &current()).as_deref(),
+        Some("s3-secret")
+    );
+    let again = rotate_stored_secrets(&pool, &keys()).await.unwrap();
+    assert_eq!(again, RotatedSecrets::default());
+    assert_eq!(offsite_copy_key(&pool, repo).await, offsite);
     let repo = repo_passphrase(&pool, repo).await;
     assert_eq!(decrypts_to(&repo, &current()).as_deref(), Some("repo-pass"));
     assert_eq!(decrypts_to(&repo, &previous()), None);
@@ -450,6 +483,26 @@ async fn an_undecryptable_client_secret_names_the_provider(pool: PgPool) {
         error
             .to_string()
             .starts_with("the client secret of the single sign-on provider"),
+        "{error}"
+    );
+}
+
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn an_undecryptable_offsite_copy_key_names_its_repository(pool: PgPool) {
+    let repo = insert_repo(&pool, "rotate-offsite", &encrypt("p", &current())).await;
+    insert_offsite_copy(&pool, repo, &encrypt("s", &key(b"some other server"))).await;
+
+    let error = rotate_stored_secrets(&pool, &keys()).await.unwrap_err();
+
+    assert!(
+        matches!(
+            &error,
+            SecretRotationError::Undecryptable {
+                kind: StoredSecretKind::OffsiteCopyKey,
+                owner,
+            } if owner.contains("rotate-offsite")
+        ),
         "{error}"
     );
 }

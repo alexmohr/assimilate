@@ -89,6 +89,7 @@ The `seed-demo.sh` script populates every documented scenario:
 * **System events**: Agent connect/disconnect, backup failures/warnings
 * **Audit log**: Repository creation, host registration, schedule creation, login events, quota configuration, a Borg console run (`exec_borg`), a passphrase shown (`reveal_repo_passphrase`), an archive export, a mounted archive (`mount_archive`) and its idle unmount, a forced archive deletion, an archive tag, a broken lock, and the config import at the end of the seed
 * **Archives**: Real borg archives with browsable file trees for archive browsing, diff, and export screenshots; `media-store-01`'s media archives also hold symbolic links under `mnt/media` (to a folder, to a file, and to a path outside the archive); web-server-01's `server-daily` archive from four days ago holds a release tarball and a debug log no other archive has, and its Growth breakdown is worked out by the seed
+* **Offsite copy**: `vault-offsite`, with a finished last copy written straight to the database and the next one days away, since nothing answers at its endpoint
 * **Incomplete archive**: an archive set aside after its source went away mid-backup, in `stale-report-repo`
 * **Archive tags**: `pre-upgrade` and `weekly-baseline` tags on archives
 * **Notifications**: Webhook and email channels with rules for failures, warnings, and agent events

@@ -71,6 +71,7 @@ nav:
       - Repository Hosts: repository-hosts.md
       - Provider Guides: provider-guides.md
       - Append-only Repositories: append-only.md
+      - Offsite Copies: offsite-copies.md
       - Dependency Hosts: dependency-hosts.md
       - SSH Agent Forwarding: ssh-agent-forwarding.md
       - SSH Host Keys: ssh-host-keys.md

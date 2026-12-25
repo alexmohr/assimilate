@@ -228,6 +228,8 @@ See [Agent Management](agents.md) for setup and configuration details.
 | `PUT` | `/api/repos/{repo_id}/append-only/maintenance` | Set the maintenance schedule (admin only) |
 | `POST` | `/api/repos/{repo_id}/append-only/maintenance/run` | Run maintenance now (admin only) |
 | `POST` | `/api/repos/{repo_id}/append-only/maintenance/resume` | Accept vanished archives and resume a stopped repository (admin only) |
+| `GET` / `PUT` / `DELETE` | `/api/repos/{repo_id}/offsite-copy` | Get, set or remove the repository's [offsite copy](offsite-copies.md). `GET` returns `null` if there is none, and never the secret access key (admin only) |
+| `POST` | `/api/repos/{repo_id}/offsite-copy/run` | Copy the repository now. `accept_changes` copies one that lost data (admin only) |
 | `DELETE` | `/api/repos/{repo_id}/archives/{archive_name}/deletion` | Take an archive off the deletion queue of an append-only repository |
 | `GET` | `/api/repos/{repo_id}/permissions` | List per-repo user permissions |
 | `PUT` | `/api/repos/{repo_id}/permissions/{user_id}` | Grant or update a user's repo permission |

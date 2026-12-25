@@ -76,7 +76,7 @@ The repository detail page opens with a header naming the repository, its SSH ta
 - **Overview** — archives, deduplicated and original size, last write and disk-sync cadence, plus the repository's schedules
 - **Archives** — the archive list and the file browser
 - **Schedules** — every schedule writing to this repository
-- **Settings** — collapsible sections, stacked in one card: **Repository** (its own connection fields), and for admins **Append-only** (see [append-only](append-only.md)), **Power & dependencies**, **Storage quota** (see [quotas](quotas.md)), **Tags**, **Borg console** and **Danger zone** (Confirm relocation, Break lock, Remove repository, Delete repository, Reset and re-import)
+- **Settings** — collapsible sections, stacked in one card: **Repository** (its own connection fields), and for admins **Append-only** (see [append-only](append-only.md)), **Offsite copy** (see [offsite copies](offsite-copies.md)), **Power & dependencies**, **Storage quota** (see [quotas](quotas.md)), **Tags**, **Borg console** and **Danger zone** (Confirm relocation, Break lock, Remove repository, Delete repository, Reset and re-import)
 
 !!! warning "Break lock"
     **Break lock** clears a stale `borg` lock on the repository. It also detects and clears a

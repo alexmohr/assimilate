@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH channel AS (\n             INSERT INTO notification_channels (name, channel_type, config, enabled)\n             VALUES ('hook', 'webhook', '{\"url\": \"http://127.0.0.1:1/\"}', true) RETURNING id\n         )\n         INSERT INTO notification_rules (channel_id, event_type, enabled)\n         SELECT id, $1, true FROM channel",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b9b8136f0c6ad604303524857c9d642736a3a568bfeea9fd20d64daa64f31e61"
+}

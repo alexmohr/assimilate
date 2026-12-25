@@ -308,6 +308,10 @@ pub async fn run(state: &AppState, repo_id: i64, actor: &str) {
         tracing::warn!(repo_id, error = %e, "failed to persist last_op for maintenance");
     }
     alert_unless_ok(state, repo_id, &finished).await;
+    if finished.outcome == MaintenanceOutcome::Ok {
+        // Waits for this run to release the repository.
+        crate::offsite::after_maintenance(state, repo_id).await;
+    }
 
     state.repo_op_tracker.clear(repo_id).await;
     broadcast_op(state, repo_id).await;
@@ -328,16 +332,37 @@ async fn alert_unless_ok(state: &AppState, repo_id: i64, finished: &Finished) {
         .await
         .map(|repo| (repo.name, repo.ssh_host))
         .unwrap_or_default();
-    let event = NotificationEvent {
-        event_type: EventType::CheckFailed,
+    let event = repo_alert(
+        EventType::CheckFailed,
+        (repo_id, repo_name),
         hostname,
-        repo_name,
-        status: shared::types::ReportStatus::Failed.to_string(),
-        error_message: Some(format!(
+        format!(
             "maintenance {}: {}",
             finished.outcome,
             finished.detail.as_deref().unwrap_or("no detail")
-        )),
+        ),
+    );
+    if let Err(e) =
+        notifications::dispatch(&state.notification_service, event, &state.task_registry).await
+    {
+        tracing::error!(repo_id, error = %e, "failed to dispatch the maintenance alert");
+    }
+}
+
+/// The alert for something the server did to a repository by itself, which no
+/// agent, schedule or run belongs to.
+pub(crate) fn repo_alert(
+    event_type: EventType,
+    (repo_id, repo_name): (i64, String),
+    hostname: String,
+    message: String,
+) -> NotificationEvent {
+    NotificationEvent {
+        event_type,
+        hostname,
+        repo_name,
+        status: shared::types::ReportStatus::Failed.to_string(),
+        error_message: Some(message),
         timestamp: Timestamp::now(),
         repo_id: Some(repo_id),
         agent_id: None,
@@ -353,11 +378,6 @@ async fn alert_unless_ok(state: &AppState, repo_id: i64, finished: &Finished) {
         warnings: Vec::new(),
         next_run_at: None,
         activity_url: None,
-    };
-    if let Err(e) =
-        notifications::dispatch(&state.notification_service, event, &state.task_registry).await
-    {
-        tracing::error!(repo_id, error = %e, "failed to dispatch the maintenance alert");
     }
 }
 

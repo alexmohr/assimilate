@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM offsite_copies\n         WHERE repo_id = $1 AND (endpoint, bucket, prefix) IS DISTINCT FROM ($2, $3, $4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b821f8675647078fab58f173b88418fd3d8810d9512e25c3dccd39e58d27da40"
+}

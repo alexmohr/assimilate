@@ -25,5 +25,7 @@ export function repoOpLabel(op: ActiveRepoOp): string {
       return `Archive mounted on ${op.actor}${queued}`
     case 'maintenance':
       return `Running maintenance (started by ${op.actor})${queued}`
+    case 'offsite_copy':
+      return `Copying offsite (started by ${op.actor})${queued}`
   }
 }

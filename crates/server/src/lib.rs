@@ -55,6 +55,8 @@ pub mod middleware;
 pub mod mounts;
 /// Notification channels (webhook, email, push).
 pub mod notifications;
+/// Copying repositories to S3-compatible storage.
+pub mod offsite;
 /// Signing in with an `OpenID` Connect provider.
 pub mod oidc;
 /// `OpenAPI` (utoipa) documentation struct.

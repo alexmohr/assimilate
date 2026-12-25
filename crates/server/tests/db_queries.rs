@@ -15753,6 +15753,7 @@ async fn enum_columns_read_their_stored_names_and_reject_unknown_values(pool: Pg
         shared::types::ExecutionMode => shared::types::ExecutionMode::Sequential,
         shared::types::OnFailure => shared::types::OnFailure::Continue,
         QuotaAction => QuotaAction::DisableSchedule,
+        shared::offsite::OffsiteCopyOutcome => shared::offsite::OffsiteCopyOutcome::Failed,
         shared::protocol::RepoOpKind => shared::protocol::RepoOpKind::CompactRepo,
         shared::types::ReportStatus => shared::types::ReportStatus::Cancelled,
         shared::types::RunEventTarget => shared::types::RunEventTarget::Repository,

@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE offsite_copies SET prefix = 'a//b'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "9b8d29d5bdc0330aa42f49d3e548982593b6cf671eec70b67eaf7f8f44430883"
+}

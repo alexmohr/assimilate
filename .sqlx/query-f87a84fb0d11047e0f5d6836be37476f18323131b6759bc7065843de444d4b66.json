@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE offsite_copies SET last_run_at = NOW(), last_outcome = $2, last_error = $3 WHERE repo_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f87a84fb0d11047e0f5d6836be37476f18323131b6759bc7065843de444d4b66"
+}

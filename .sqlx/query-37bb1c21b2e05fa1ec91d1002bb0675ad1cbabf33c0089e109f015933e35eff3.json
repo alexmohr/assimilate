@@ -1,0 +1,244 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT enabled, endpoint, region, bucket, prefix, access_key_id,\n             secret_access_key_encrypted, cron_expression, after_maintenance, max_lag_hours,\n             next_run_at, last_run_at, last_outcome AS \"last_outcome: OffsiteCopyOutcome\",\n             last_error, last_synced_at, synced_files, synced_bytes, uploaded_bytes, created_at\n           FROM offsite_copies WHERE repo_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "enabled",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "offsite_copies",
+            "name": "enabled"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "endpoint",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "offsite_copies",
+            "name": "endpoint"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "region",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "offsite_copies",
+            "name": "region"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "bucket",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "offsite_copies",
+            "name": "bucket"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "prefix",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "offsite_copies",
+            "name": "prefix"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "access_key_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "offsite_copies",
+            "name": "access_key_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "secret_access_key_encrypted",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "offsite_copies",
+            "name": "secret_access_key_encrypted"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "cron_expression",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "offsite_copies",
+            "name": "cron_expression"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "after_maintenance",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "offsite_copies",
+            "name": "after_maintenance"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "max_lag_hours",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "offsite_copies",
+            "name": "max_lag_hours"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "next_run_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "offsite_copies",
+            "name": "next_run_at"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "last_run_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "offsite_copies",
+            "name": "last_run_at"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "last_outcome: OffsiteCopyOutcome",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "offsite_copies",
+            "name": "last_outcome"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "last_error",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "offsite_copies",
+            "name": "last_error"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "last_synced_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "offsite_copies",
+            "name": "last_synced_at"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "synced_files",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "offsite_copies",
+            "name": "synced_files"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "synced_bytes",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "offsite_copies",
+            "name": "synced_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "uploaded_bytes",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "offsite_copies",
+            "name": "uploaded_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "offsite_copies",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "37bb1c21b2e05fa1ec91d1002bb0675ad1cbabf33c0089e109f015933e35eff3"
+}

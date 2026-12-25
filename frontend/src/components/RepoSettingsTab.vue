@@ -12,6 +12,7 @@ import RepoBorgConsole from './RepoBorgConsole.vue'
 import RepoDangerZone from './RepoDangerZone.vue'
 import RepoOverviewCard from './RepoOverviewCard.vue'
 import RepoHostSettingsSummary from './RepoHostSettingsSummary.vue'
+import RepoOffsitePane from './RepoOffsitePane.vue'
 import SettingsRail, { type SettingsSections } from './SettingsRail.vue'
 import type { ActiveRepoOp, RepoWithStats } from '../types/repo'
 import type { RepoSettingsSection } from '../utils/repoSettings'
@@ -45,6 +46,7 @@ const sections = computed<SettingsSections<RepoSettingsSection>>(() => [
     ? [
         { id: 'power', label: 'Power & dependencies' } as const,
         { id: 'append-only', label: 'Append-only' } as const,
+        { id: 'offsite', label: 'Offsite copy' } as const,
         { id: 'quota', label: 'Storage quota' } as const,
         { id: 'tags', label: 'Tags' } as const,
         { id: 'console', label: 'Borg console' } as const,
@@ -81,6 +83,12 @@ const sections = computed<SettingsSections<RepoSettingsSection>>(() => [
       :repo="repo"
       :current-op="currentOp"
       @changed="emit('changed')"
+    />
+
+    <RepoOffsitePane
+      v-else-if="currentSection === 'offsite'"
+      :repo="repo"
+      :current-op="currentOp"
     />
 
     <QuotaPanel

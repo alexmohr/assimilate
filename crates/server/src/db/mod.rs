@@ -29,6 +29,8 @@ pub mod incomplete_archives;
 pub mod machines;
 /// What the Prometheus `/metrics` endpoint reads.
 pub mod metrics;
+/// Offsite copies: settings and how the last one went.
+pub mod offsite;
 /// Single sign-on: the provider, linked identities and sign-ins under way.
 pub mod oidc;
 /// Hostname pattern-matching queries.

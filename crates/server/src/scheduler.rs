@@ -333,6 +333,7 @@ async fn session_cleanup_tick(pool: &sqlx::PgPool) {
 
 /// Runs the maintenance of append-only repositories as it comes due: the
 /// agents' key cannot delete from them, so the server prunes and compacts them.
+/// Offsite copies come due on the same tick.
 async fn run_maintenance_ticks(
     state: AppState,
     shutdown_token: tokio_util::sync::CancellationToken,
@@ -345,6 +346,7 @@ async fn run_maintenance_ticks(
             _ = interval.tick() => {}
         }
         crate::maintenance::run_due(&state).await;
+        crate::offsite::run_due(&state).await;
     }
 }
 

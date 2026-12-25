@@ -1760,7 +1760,7 @@ PGPASSWORD=borg_demo psql -h postgres -U borg -d borg <<SQL
 INSERT INTO notification_rules (channel_id, event_type, enabled)
 SELECT c.id, e.event_type, true
 FROM notification_channels c,
-     (VALUES ('backup_failed'), ('backup_warning'), ('agent_disconnected'), ('schedule_auto_disabled'), ('backup_skipped_agent_offline'), ('backup_skipped_repo_offline'), ('backup_waiting_for_host'), ('backup_file_changed'), ('backup_catch_up_abandoned'), ('canary_failed'), ('backup_incomplete'))
+     (VALUES ('backup_failed'), ('backup_warning'), ('agent_disconnected'), ('schedule_auto_disabled'), ('backup_skipped_agent_offline'), ('backup_skipped_repo_offline'), ('backup_waiting_for_host'), ('backup_file_changed'), ('backup_catch_up_abandoned'), ('canary_failed'), ('backup_incomplete'), ('offsite_copy_failed'), ('offsite_copy_behind'))
          AS e(event_type)
 WHERE c.name = 'Ops Webhook';
 
@@ -2675,5 +2675,22 @@ if [ "$PENDING_DELETIONS" != "1" ]; then
     echo "expected one queued deletion for vault-offsite, found: $PENDING_DELETIONS" >&2
     exit 1
 fi
+
+echo "==> Setting up an offsite copy of the vault-offsite repository..."
+# docs/offsite-copies.md. The endpoint is a documentation address nothing
+# answers at, so the next copy is moved well into the future and the last one is
+# written as finished. The stored secret is the repository's passphrase, only
+# there because the column needs an encrypted value.
+PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -v ON_ERROR_STOP=1 > /dev/null <<SQL
+INSERT INTO offsite_copies
+    (repo_id, enabled, endpoint, region, bucket, prefix, access_key_id,
+     secret_access_key_encrypted, cron_expression, after_maintenance, max_lag_hours, next_run_at,
+     last_run_at, last_outcome, last_synced_at, synced_files, synced_bytes, uploaded_bytes)
+SELECT $VAULT_ID, true, 'https://s3.example.com', 'eu-central-1', 'example-backups',
+       'assimilate/vault-offsite', 'DEMOACCESSKEY', passphrase_encrypted, '0 5 * * *', true, 48,
+       NOW() + interval '6 days', NOW() - interval '9 hours', 'ok', NOW() - interval '9 hours',
+       412, 214748364800, 536870912
+FROM repos WHERE id = $VAULT_ID;
+SQL
 
 echo "==> Demo data seeded successfully."

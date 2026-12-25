@@ -82,7 +82,7 @@ DELETE FROM append_only_logins WHERE ssh_user = 'borg-ao';
 DELETE FROM repos WHERE name IN ('vault-offsite','server-self-backup');
 DELETE FROM backup_reports WHERE agent_id IN (SELECT id FROM agents WHERE hostname IN ('web-server-01','db-server-01','media-store-01','old-webserver','legacy-db-prod'));
 DELETE FROM schedules WHERE id IN (SELECT st.schedule_id FROM schedule_targets st JOIN agents c ON c.id = st.agent_id WHERE c.hostname IN ('web-server-01','db-server-01','media-store-01'));
-DELETE FROM schedules WHERE name = 'Stale nightly report';
+DELETE FROM schedules WHERE name IN ('Stale nightly report', 'Edge proxy, two offsite copies');
 DELETE FROM schedules WHERE name = 'Auto-disabled demo';
 DELETE FROM schedules WHERE name = 'Missed backups warning demo';
 DELETE FROM schedules WHERE name = 'Windows file server';
@@ -2742,6 +2742,83 @@ if [ "$RESTORE_TESTED" != "2" ]; then
     echo "expected restore tests of two schedules, found: $RESTORE_TESTED" >&2
     exit 1
 fi
+
+echo "==> Seeding hosts with different protection scores..."
+# docs/protection-score.md. edge-proxy (DC1) misses nothing: its backup went to
+# vault-offsite, which is append-only, and to offsite-hetzner at a hosting
+# provider, and both were checked and restore-tested. stale-report-01 is overdue
+# and has a single repository, so its score is low although that one passed a
+# check and has a current copy in S3 storage, and
+# unassigned-01 has no schedule at all. The yearly cron and an agent that never
+# connects keep the schedule from running. Its reports name no archive, so the
+# two repositories list no more archives than they hold.
+EDGE_ID=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc \
+    "SELECT id FROM agents WHERE hostname = 'edge-proxy' AND domain = 'dc1.example.com'")
+HETZNER_ID=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc \
+    "SELECT id FROM repos WHERE name = 'offsite-hetzner'")
+# Written directly because creating a schedule logs in to its repositories, and
+# the storage box cannot be reached.
+EDGE_SCHEDULE_ID=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -v ON_ERROR_STOP=1 -qtAc \
+    "INSERT INTO schedules (name, repo_id, cron_expression, last_run_at, next_run_at)
+     VALUES ('Edge proxy, two offsite copies', $VAULT_ID, '0 6 1 1 *', NOW() - interval '1 hour',
+             date_trunc('year', NOW()) + interval '1 year 6 hours')
+     RETURNING id")
+PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -v ON_ERROR_STOP=1 <<SQL > /dev/null
+BEGIN;
+INSERT INTO schedule_targets (schedule_id, agent_id) VALUES ($EDGE_SCHEDULE_ID, $EDGE_ID);
+INSERT INTO schedule_repos (schedule_id, repo_id, execution_order)
+VALUES ($EDGE_SCHEDULE_ID, $VAULT_ID, 0), ($EDGE_SCHEDULE_ID, $HETZNER_ID, 1);
+INSERT INTO backup_sources (schedule_id, path) VALUES ($EDGE_SCHEDULE_ID, '/etc/haproxy');
+
+INSERT INTO backup_reports
+    (agent_id, repo_id, schedule_id, started_at, finished_at, status, original_size,
+     compressed_size, deduplicated_size, files_processed, duration_secs)
+SELECT $EDGE_ID, repo_id, $EDGE_SCHEDULE_ID, NOW() - interval '61 minutes',
+       NOW() - interval '1 hour', 'success', 1048576, 262144, 131072, 42, 60
+FROM (VALUES ($VAULT_ID), ($HETZNER_ID)) AS r(repo_id);
+
+INSERT INTO restore_tests
+    (id, schedule_id, agent_id, repo_id, archive_name, status, files_verified,
+     bytes_verified, started_at, finished_at)
+SELECT gen_random_uuid(), $EDGE_SCHEDULE_ID, $EDGE_ID, repo_id, 'edge-proxy-haproxy',
+       'passed', 42, 1048576, NOW() - interval '51 minutes', NOW() - interval '50 minutes'
+FROM (VALUES ($VAULT_ID), ($HETZNER_ID)) AS r(repo_id);
+
+UPDATE schedules SET restore_test_interval_days = 30 WHERE id = $EDGE_SCHEDULE_ID;
+
+-- The media store's weekly repository did not pass, like its restore test.
+INSERT INTO repo_checks (repo_id, kind, passed, finished_at, last_passed_at)
+SELECT r.id, 'check', r.name <> 'media-weekly', NOW() - interval '3 days',
+       NOW() - CASE r.name WHEN 'media-weekly' THEN interval '34 days' ELSE interval '3 days' END
+FROM repos r
+WHERE r.name IN ('server-daily', 'media-weekly', 'vault-offsite', 'offsite-hetzner',
+                 'stale-report-repo')
+ON CONFLICT (repo_id, kind) DO UPDATE
+SET passed = EXCLUDED.passed, finished_at = EXCLUDED.finished_at,
+    last_passed_at = EXCLUDED.last_passed_at;
+
+-- Set up like the copy of vault-offsite below, whose comment explains it.
+INSERT INTO offsite_copies
+    (repo_id, enabled, endpoint, region, bucket, prefix, access_key_id,
+     secret_access_key_encrypted, cron_expression, after_maintenance, max_lag_hours, next_run_at,
+     last_run_at, last_outcome, last_synced_at, synced_files, synced_bytes, uploaded_bytes)
+SELECT id, true, 'https://s3.example.com', 'eu-central-1', 'example-backups',
+       'assimilate/stale-report-repo', 'DEMOACCESSKEY', passphrase_encrypted, '30 5 * * *', false,
+       NULL, NOW() + interval '6 days', NOW() - interval '8 hours', 'ok',
+       NOW() - interval '8 hours', 96, 910000000, 0
+FROM repos WHERE name = 'stale-report-repo';
+COMMIT;
+SQL
+PROTECTION=$(api GET /api/protection)
+echo "$PROTECTION" | jq -e '
+    (map(select(.hostname == "edge-proxy" and .domain == "dc1.example.com"))[0].score == 100)
+    and (map(select(.hostname == "stale-report-01"))[0].score | . > 0 and . < 50)
+    and (map(select(.hostname == "stale-report-01"))[0].rules
+         | map(select(.rule == "offsite_copy"))[0].outcome == "met")
+    and (map(select(.hostname == "unassigned-01"))[0].score == 0)' > /dev/null || {
+    echo "the protection scores are not what the seed sets up: $PROTECTION" >&2
+    exit 1
+}
 
 echo "==> Backing up the server itself..."
 # docs/server-backup.md. A repository of its own, which no agent backs up into

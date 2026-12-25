@@ -29,7 +29,7 @@ pub(super) fn warning_event_type(kind: shared::types::BackupWarningKind) -> Even
 /// `task_registry`, so shutdown can join it instead of the runtime abandoning a
 /// still-in-flight webhook/email/push delivery. Shared by every call site that builds
 /// a [`NotificationEvent`] and fires it off in the background.
-pub(super) fn spawn_notification_dispatch(state: &AppState, event: NotificationEvent) {
+pub(crate) fn spawn_notification_dispatch(state: &AppState, event: NotificationEvent) {
     let service = state.notification_service.clone();
     let task_registry = state.task_registry.clone();
     state.background_task_tracker.spawn_tracked(async move {

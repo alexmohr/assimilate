@@ -178,7 +178,9 @@ fn records_a_borg_failure(event: SystemEventType) -> bool {
     match event {
         SystemEventType::RepoSyncFailed
         | SystemEventType::ArchiveDeleteFailed
-        | SystemEventType::ArchiveCompactFailed => true,
+        | SystemEventType::ArchiveCompactFailed
+        | SystemEventType::RestoreTestFailed
+        | SystemEventType::RestoreTestNotRun => true,
         SystemEventType::AuthFailed
         | SystemEventType::RepoSync
         | SystemEventType::RepoSyncCancelled
@@ -199,7 +201,8 @@ fn records_a_borg_failure(event: SystemEventType) -> bool {
         | SystemEventType::MachineMigrated
         | SystemEventType::PowerReleaseAbandoned
         | SystemEventType::SshHostKeyRefused
-        | SystemEventType::SshHostKeyUnpinned => false,
+        | SystemEventType::SshHostKeyUnpinned
+        | SystemEventType::RestoreTestPassed => false,
     }
 }
 

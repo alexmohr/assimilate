@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM restore_tests",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "d161e4a0a8e029bd8b1292c854e0e2c6f9858b88c02425d79b0ec106b02ef555"
+}

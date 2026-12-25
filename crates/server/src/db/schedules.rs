@@ -37,7 +37,8 @@ macro_rules! query_schedule_rows {
                    compact_enabled, rate_limit_kbps, pre_backup_commands AS \
                    \"pre_backup_commands: HookCommands\", post_backup_commands AS \
                    \"post_backup_commands: HookCommands\", hook_timeout_seconds, \
-                   missed_backup_threshold, catch_up_min_lead_minutes, execution_mode AS \
+                   missed_backup_threshold, catch_up_min_lead_minutes, \
+                   restore_test_interval_days, execution_mode AS \
                    \"execution_mode: ExecutionMode\", on_failure AS \"on_failure: OnFailure\", \
                    owner_id, visibility AS \"visibility: Visibility\", wake_override AS \
                    \"wake_override: ScheduleWakeOverride\", consecutive_failures, \
@@ -91,6 +92,7 @@ macro_rules! write_schedule_row {
             $p.lvm_snapshot_percent,
             $p.files_mode.to_string(),
             $p.run_host_commands,
+            $p.restore_test_interval_days,
         )
     };
 }
@@ -113,7 +115,8 @@ macro_rules! query_aliased_schedule_rows {
              s.compact_enabled, s.rate_limit_kbps, s.pre_backup_commands AS \
              \"pre_backup_commands: HookCommands\", s.post_backup_commands AS \
              \"post_backup_commands: HookCommands\", s.hook_timeout_seconds, \
-             s.missed_backup_threshold, s.catch_up_min_lead_minutes, s.execution_mode AS \
+             s.missed_backup_threshold, s.catch_up_min_lead_minutes, \
+             s.restore_test_interval_days, s.execution_mode AS \
              \"execution_mode: ExecutionMode\", s.on_failure AS \"on_failure: OnFailure\", \
              s.owner_id, s.visibility AS \"visibility: Visibility\", s.wake_override AS \
              \"wake_override: ScheduleWakeOverride\", s.consecutive_failures, \
@@ -243,6 +246,9 @@ pub struct ScheduleRow {
     /// instead. The only catch-up setting a schedule has: whether a host is
     /// waited for at all is the host's own setting.
     pub catch_up_min_lead_minutes: i32,
+    /// Days between two restore tests of this schedule's archives; 0 when
+    /// they are not tested.
+    pub restore_test_interval_days: i32,
     /// Execution mode (e.g. "sequential").
     pub execution_mode: ExecutionMode,
     /// On-failure behaviour (e.g. "continue", "abort").
@@ -559,6 +565,8 @@ pub struct ScheduleParams<'a> {
     /// How much time must be left before the next scheduled run for a catch-up
     /// to still start.
     pub catch_up_min_lead_minutes: i32,
+    /// Days between two restore tests; 0 for none.
+    pub restore_test_interval_days: i32,
     /// On-failure behaviour.
     pub on_failure: OnFailure,
     /// Raw file-change detection pattern text.
@@ -607,6 +615,7 @@ impl<'a> ScheduleParams<'a> {
             hook_timeout_seconds: 60,
             missed_backup_threshold: 3,
             catch_up_min_lead_minutes: 120,
+            restore_test_interval_days: 0,
             on_failure: OnFailure::Stop,
         }
     }
@@ -651,9 +660,10 @@ pub async fn insert_schedule_in(
          rate_limit_kbps, pre_backup_commands, post_backup_commands, execution_mode, on_failure, \
          owner_id, hook_timeout_seconds, missed_backup_threshold, vm_snapshot_enabled, \
          catch_up_min_lead_minutes, wake_override, include_patterns_raw, database_backup_enabled, \
-         fs_snapshot, lvm_snapshot_percent, files_mode, run_host_commands) VALUES ($1, $2, $3, \
-         $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, 'sequential', $19, \
-         $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31) RETURNING ",
+         fs_snapshot, lvm_snapshot_percent, files_mode, run_host_commands, \
+         restore_test_interval_days) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, \
+         $13, $14, $15, $16, $17, $18, 'sequential', $19, $20, $21, $22, $23, $24, $25, $26, $27, \
+         $28, $29, $30, $31, $32) RETURNING ",
         params,
         [repo_id, params.name, params.schedule_type.to_string(),],
         [owner_id,],
@@ -715,8 +725,8 @@ pub async fn update_schedule(
          $4 THEN 0 ELSE consecutive_failures END, failure_streak_pure_connectivity = CASE WHEN \
          enabled IS DISTINCT FROM $4 THEN true ELSE failure_streak_pure_connectivity END, \
          include_patterns_raw = $24, database_backup_enabled = $25, fs_snapshot = $26, \
-         lvm_snapshot_percent = $27, files_mode = $28, run_host_commands = $29 WHERE id = $1 \
-         RETURNING ",
+         lvm_snapshot_percent = $27, files_mode = $28, run_host_commands = $29, \
+         restore_test_interval_days = $30 WHERE id = $1 RETURNING ",
         params,
         [id, params.name,],
         [],

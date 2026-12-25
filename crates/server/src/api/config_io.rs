@@ -16,6 +16,7 @@ use shared::{
     hooks::{HookCommand, MAX_HOOK_COMMAND_TIMEOUT_SECONDS},
     provider::HostProvider,
     responses::{ScheduleBackupPolicy, ScheduleCaptureOptions},
+    restore_test::MAX_RESTORE_TEST_INTERVAL_DAYS,
     time::Timestamp,
     types::ScheduleFilesMode,
 };
@@ -243,6 +244,7 @@ async fn build_schedule_export(
         },
         hook_timeout_seconds: sched.hook_timeout_seconds,
         missed_backup_threshold: sched.missed_backup_threshold,
+        restore_test_interval_days: sched.restore_test_interval_days,
         wake_override: sched.wake_override,
         catch_up_min_lead_minutes: sched.catch_up_min_lead_minutes,
         repo_name,
@@ -656,6 +658,9 @@ async fn import_schedule(
         catch_up_min_lead_minutes: sched
             .catch_up_min_lead_minutes
             .clamp(1, super::schedules::MAX_CATCH_UP_MIN_LEAD_MINUTES),
+        restore_test_interval_days: sched
+            .restore_test_interval_days
+            .clamp(0, MAX_RESTORE_TEST_INTERVAL_DAYS),
         on_failure: sched.on_failure,
     };
 
@@ -988,6 +993,7 @@ mod tests {
             hook_timeout_seconds: 60,
             missed_backup_threshold: 3,
             catch_up_min_lead_minutes: 120,
+            restore_test_interval_days: 0,
             wake_override: shared::types::ScheduleWakeOverride::default(),
             repo_name: Some("primary".to_owned()),
             repo_targets: targets

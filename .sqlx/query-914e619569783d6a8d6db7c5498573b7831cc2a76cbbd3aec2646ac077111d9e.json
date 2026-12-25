@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH channel AS (INSERT INTO notification_channels (name, channel_type, config, enabled) VALUES ('hook', 'webhook', $1, true) RETURNING id) INSERT INTO notification_rules (channel_id, event_type, enabled) SELECT id, 'restore_test_failed', true FROM channel",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "914e619569783d6a8d6db7c5498573b7831cc2a76cbbd3aec2646ac077111d9e"
+}

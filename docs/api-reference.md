@@ -434,6 +434,7 @@ See [Access Control](access-control.md) for roles, groups, and permissions manag
 |--------|------|-------------|
 | `GET` | `/api/stats/summary` | Top-level dashboard summary |
 | `GET` | `/api/stats/dashboard-overview` | Dashboard overview (coverage, success rates, findings) |
+| `GET` | `/api/protection` | The [protection score](protection-score.md) of every host the caller can see, with the outcome of each rule (`met`, `missing`, `unknown` or `not_applicable`) and where to fix what is missing. `limited_view` is `true` for a caller who may not see every repository |
 | `GET` | `/api/stats/health` | Aggregate backup health (`?schedule_id=` narrows it to one schedule) |
 | `GET` | `/api/stats/activity` | Backup activity entries (`?acknowledged=all\|unacknowledged\|acknowledged`; `limit`, default 20, 1 to 1000; or `days`, 1 to 3650, with an optional `limit_per_schedule`, 1 to 1000) |
 | `POST` / `DELETE` | `/api/stats/activity/{id}/acknowledge` | Acknowledge or clear a warning/failed run |

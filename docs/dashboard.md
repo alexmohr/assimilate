@@ -6,7 +6,7 @@ The Dashboard is an operational summary of current backup risk, fleet protection
 
 ## Layout
 
-Below the counter tiles, Backup Stats and Protection Coverage sit side by side. The panels under them are arranged in two columns: Needs Attention and Backup Calendar on the left; Upcoming Work, Recent Activity and Repository Capacity on the right. Each column is an independent stack, so a hidden or short panel is followed by the next panel in its column rather than leaving a gap beside a taller neighbour.
+Below the counter tiles, Backup Stats and Protection Coverage sit side by side. The panels under them are arranged in two columns: Needs Attention, Protection Scores and Backup Calendar on the left; Upcoming Work, Recent Activity and Repository Capacity on the right. Each column is an independent stack, so a hidden or short panel is followed by the next panel in its column rather than leaving a gap beside a taller neighbour.
 
 The Backup Calendar needs the full width of a half-page column to render a seven-day month grid, so below 1024px the two columns fold into a single full-width column.
 
@@ -58,7 +58,7 @@ Two limits keep the button from reaching past what it says:
 
 ## Needs Attention
 
-Needs Attention contains only actionable findings. Critical findings appear before warnings. For one schedule target, overlapping failed, warning, overdue, never-succeeded, and offline-due-soon symptoms collapse to the highest-priority finding.
+Needs Attention contains only actionable findings. Critical findings appear before warnings, and low protection scores come last. For one schedule target, overlapping failed, warning, overdue, never-succeeded, and offline-due-soon symptoms collapse to the highest-priority finding.
 
 Findings include the affected agent, schedule, or repository, the reason, an age or deadline when available, and a direct link to the relevant detail or activity record. Current finding types cover:
 
@@ -71,6 +71,7 @@ Findings include the affected agent, schedule, or repository, the reason, an age
 - Repository quota warning and critical states.
 - Repository import failures with reliable persisted error state.
 - Failed [restore tests](restore-tests.md), and those that have not passed for more than two intervals.
+- Hosts with a [protection score](protection-score.md) below 50%, with what they miss. These come last. A host without a schedule is listed once, as having none. If you dismiss the finding, it returns when the host misses something else.
 
 A finding reason that comes from an agent or a repository import (Borg output can run to kilobytes of stderr) is normalized to a single line and capped at 200 characters, with an ellipsis marking the cut. Each row additionally clamps the reason to two lines, so one verbose failure cannot stretch the panel. Hovering the reason shows it in full, and the finding's link opens the activity record that carries the untruncated message.
 
@@ -87,6 +88,10 @@ Protection Coverage compares protected agents with all eligible visible agents. 
 Select the coverage score or any reported condition to open the Agents page with the corresponding coverage filter applied.
 
 Disabled schedules do not protect an agent. An imported placeholder or intentionally hidden agent is excluded rather than silently reducing fleet coverage.
+
+## Protection Scores
+
+Protection Scores lists the hosts with the lowest [protection score](protection-score.md) and names the rules each one misses. Sort it by **Score** or **Name**; the choice is remembered. The panel shows ten hosts, with a link to the Agents page when there are more. Select a host to open its breakdown.
 
 ## Upcoming Work
 

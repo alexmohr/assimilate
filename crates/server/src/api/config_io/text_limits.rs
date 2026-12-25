@@ -120,6 +120,15 @@ fn validate_schedule(schedule: &ScheduleExport, at: &str) -> Result<(), ApiError
         MaxLen::Name,
     )?;
     KeepCounts::from(&schedule.policy).validate(&format!("{at}."))?;
+    if schedule
+        .policy
+        .rate_limit_kbps
+        .is_some_and(i32::is_negative)
+    {
+        return Err(ApiError::BadRequest(format!(
+            "{at}.rate_limit_kbps must not be negative"
+        )));
+    }
     helpers::validate_max_len(
         &schedule.exclude_patterns_raw,
         &format!("{at}.exclude_patterns_raw"),

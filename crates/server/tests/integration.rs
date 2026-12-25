@@ -6955,6 +6955,58 @@ async fn test_schedule_writes_reject_out_of_range_keep_counts(pool: sqlx::PgPool
     assert_eq!(imported_hosts, 0);
 }
 
+/// A negative rate limit used to be stored by an import and then broke config
+/// assembly for every agent the schedule targets. Zero means no limit.
+#[sqlx::test(migrations = "./migrations")]
+async fn test_import_config_refuses_a_negative_rate_limit(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+    insert_test_agent(&pool, "rate-host").await;
+    insert_test_repo(&pool, "rate-repo").await;
+    let payload = |limit: i32| {
+        json!({
+            "version": 1,
+            "exported_at": "2026-01-01T00:00:00Z",
+            "repos": [],
+            "hosts": [],
+            "schedules": [exported_schedule(json!({
+                "name": "rate-import",
+                "repo_name": "rate-repo",
+                "backup_sources": ["/etc"],
+                "targets": [{
+                    "hostname": "rate-host",
+                    "execution_order": 0,
+                    "backup_sources": [],
+                    "exclude_patterns": "",
+                }],
+                "rate_limit_kbps": limit,
+            }))],
+        })
+    };
+
+    let refused = oneshot(
+        &mut app,
+        json_request("POST", "/api/config/import", Some(payload(-1))),
+    )
+    .await;
+
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let error = body_json(refused).await.to_string();
+    assert!(
+        error.contains("schedules[0].rate_limit_kbps must not be negative"),
+        "{error}"
+    );
+    let limits = async || -> Vec<Option<i32>> {
+        sqlx::query_scalar("SELECT rate_limit_kbps FROM schedules")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+    assert!(limits().await.is_empty(), "nothing is imported");
+
+    import_config(&mut app, payload(0)).await;
+    assert_eq!(limits().await, [Some(0)]);
+}
+
 /// Both ends of the range are stored as sent.
 #[sqlx::test(migrations = "./migrations")]
 async fn test_schedule_update_accepts_keep_count_bounds(pool: sqlx::PgPool) {

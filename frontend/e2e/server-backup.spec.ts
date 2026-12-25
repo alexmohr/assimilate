@@ -6,14 +6,14 @@ import { expect, loginAsAdmin, seededIdByName, test } from './fixtures'
 
 /**
  * The server's backup of itself (docs/server-backup.md). The demo seeds the
- * repository `assimilate-server` for it, one finished run and an exported
+ * repository `server-self-backup` for it, one finished run and an exported
  * recovery kit (`seed-demo.sh`).
  */
 test.describe('Server backup', () => {
   test('an admin backs the server up and takes a recovery kit away', async ({ page }) => {
     await loginAsAdmin(page)
     await page.goto('/server-backup')
-    await expect(page.getByRole('checkbox', { name: 'assimilate-server' })).toBeChecked()
+    await expect(page.getByRole('checkbox', { name: 'server-self-backup' })).toBeChecked()
     await expect(page.getByText('Every chosen repository holds a recent backup')).toBeVisible()
 
     const runs = page.locator('.panel').filter({ hasText: 'Recent runs' }).locator('tbody tr')
@@ -39,7 +39,7 @@ test.describe('Server backup', () => {
 
   test('its archives are not offered for browsing', async ({ page }) => {
     await loginAsAdmin(page)
-    const repo = await seededIdByName(page, '/api/repos', 'assimilate-server')
+    const repo = await seededIdByName(page, '/api/repos', 'server-self-backup')
     const status = (await (await page.request.get('/api/server-backup')).json()) as {
       runs: { archive_name: string | null }[]
     }

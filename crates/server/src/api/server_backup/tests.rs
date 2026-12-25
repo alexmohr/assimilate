@@ -205,7 +205,7 @@ async fn an_exported_kit_opens_with_its_passphrase_and_is_never_stored(pool: PgP
     assert!(exported.file_name.starts_with("assimilate-recovery-kit-"));
     let contents = kit::open(&exported.content, PASSPHRASE).unwrap();
     assert_eq!(contents.secret_key, state.secret_key.as_str());
-    assert_eq!(contents.repos[0].passphrase, "secret");
+    assert_eq!(contents.repos.first().unwrap().passphrase, "secret");
     assert_audited(&state.pool, "export_recovery_kit", None).await;
     assert_eq!(kit_state().await, RecoveryKitState::Current);
 

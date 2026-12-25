@@ -309,7 +309,7 @@ pub(crate) mod tests {
         let kit = seal(&contents(), PASSPHRASE, TEST_COST).unwrap();
         let changed = |key: &str, value: serde_json::Value| {
             let mut kit: serde_json::Value = serde_json::from_str(&kit).unwrap();
-            kit[key] = value;
+            *kit.get_mut(key).unwrap() = value;
             kit.to_string()
         };
         assert!(matches!(open("{}", PASSPHRASE), Err(KitError::Malformed)));
@@ -355,7 +355,7 @@ pub(crate) mod tests {
         let before = fingerprint(&contents(), &key);
 
         let mut renamed = contents();
-        renamed.repos[0].name = "renamed".to_owned();
+        renamed.repos.first_mut().unwrap().name = "renamed".to_owned();
         assert_eq!(fingerprint(&renamed, &key), before);
 
         assert_ne!(fingerprint(&contents(), &[2; 32]), before, "secret key");
@@ -367,7 +367,7 @@ pub(crate) mod tests {
         ];
         for (index, change) in changes.into_iter().enumerate() {
             let mut changed = contents();
-            change(&mut changed.repos[0]);
+            change(changed.repos.first_mut().unwrap());
             assert_ne!(fingerprint(&changed, &key), before, "change {index}");
         }
         let mut fewer = contents();

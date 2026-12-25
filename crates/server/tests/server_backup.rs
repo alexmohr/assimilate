@@ -54,6 +54,7 @@ struct Machine {
     database_url: String,
 }
 
+#[cfg(test)]
 impl Machine {
     async fn new(pool: &PgPool) -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -173,6 +174,7 @@ struct Serving {
     client: reqwest::Client,
 }
 
+#[cfg(test)]
 impl Serving {
     async fn api(&self, method: Method, path: &str, body: Option<Value>) -> Value {
         let mut request = self
@@ -196,7 +198,7 @@ impl Serving {
     async fn finish_backup(&self) -> Value {
         for _ in 0..600 {
             let status = self.server_backup().await;
-            if status["running"] == false && status["runs"][0]["outcome"].is_string() {
+            if at(&status, "/running") == false && at(&status, "/runs/0/outcome").is_string() {
                 return status;
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -267,6 +269,7 @@ impl Serving {
 }
 
 /// An encrypted repository in `dir`.
+#[cfg(test)]
 async fn init_repo(dir: &Path) -> String {
     let repo = dir.join("repo").display().to_string();
     let init = Command::new("borg")
@@ -282,6 +285,7 @@ async fn init_repo(dir: &Path) -> String {
 
 /// Gives the server a repository, a host with an agent, and a schedule.
 /// Returns the repository's ID.
+#[cfg(test)]
 async fn set_up(pool: &PgPool, repo_path: &str) -> i64 {
     let key = shared::crypto::derive_key(SECRET.as_bytes()).unwrap();
     let passphrase = shared::crypto::encrypt_passphrase(REPO_PASSPHRASE, &key).unwrap();
@@ -323,6 +327,13 @@ async fn set_up(pool: &PgPool, repo_path: &str) -> i64 {
     repo_id
 }
 
+/// The value `pointer` leads to, which is null where there is none.
+#[cfg(test)]
+fn at<'a>(value: &'a Value, pointer: &str) -> &'a Value {
+    value.pointer(pointer).unwrap_or(&Value::Null)
+}
+
+#[cfg(test)]
 fn names(list: &Value, field: &str) -> Vec<String> {
     list.as_array()
         .or_else(|| list.get("items")?.as_array())
@@ -334,6 +345,7 @@ fn names(list: &Value, field: &str) -> Vec<String> {
 
 /// What the server says when `args` cannot work, with the passphrase and a kit
 /// that is none.
+#[cfg(test)]
 async fn refusal(args: &[&str], passphrase: Option<&str>) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_server"));
     command
@@ -404,9 +416,9 @@ async fn a_lost_server_comes_back_from_its_backup_and_the_recovery_kit(pool: PgP
         .api(Method::POST, "/api/server-backup/run", None)
         .await;
     let status = server.finish_backup().await;
-    assert_eq!(status["health"], "current", "{status}");
+    assert_eq!(at(&status, "/health"), "current", "{status}");
     let status = server.server_backup().await;
-    assert_eq!(status["recovery_kit"]["state"], "current", "{status}");
+    assert_eq!(at(&status, "/recovery_kit/state"), "current", "{status}");
     server.stop().await;
     let mut left = tokio::fs::read_dir(lost.path("tmp")).await.unwrap();
     assert!(
@@ -477,7 +489,7 @@ async fn a_lost_server_comes_back_from_its_backup_and_the_recovery_kit(pool: PgP
     assert_eq!(repo.passphrase, REPO_PASSPHRASE);
     assert_eq!(repo.schedules.len(), 1);
     let status = server.server_backup().await;
-    assert_eq!(status["enabled"], true, "{status}");
-    assert_eq!(status["recovery_kit"]["state"], "current", "{status}");
+    assert_eq!(at(&status, "/enabled"), true, "{status}");
+    assert_eq!(at(&status, "/recovery_kit/state"), "current", "{status}");
     server.stop().await;
 }

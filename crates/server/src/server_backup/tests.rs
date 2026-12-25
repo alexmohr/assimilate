@@ -181,7 +181,7 @@ async fn nothing_is_pruned_without_a_retention_or_where_it_cannot_be(pool: PgPoo
     sqlx::query!(
         "INSERT INTO append_only_logins (repo_host_id, ssh_user) SELECT repo_host_id, ssh_user \
          FROM repos WHERE id = $1",
-        repo_ids[0]
+        *repo_ids.first().unwrap()
     )
     .execute(&server.state.pool)
     .await
@@ -211,16 +211,24 @@ async fn a_backup_that_cannot_be_pruned_still_counts(pool: PgPool) {
 
     let runs = server.run().await;
 
-    assert_eq!(runs[0].outcome, Some(ServerBackupOutcome::Warning));
-    assert!(runs[0].archive_name.is_some());
+    assert_eq!(
+        runs.first().unwrap().outcome,
+        Some(ServerBackupOutcome::Warning)
+    );
+    assert!(runs.first().unwrap().archive_name.is_some());
     assert!(
-        runs[0].error.as_ref().unwrap().contains("no space left"),
+        runs.first()
+            .unwrap()
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("no space left"),
         "{runs:?}"
     );
     let repos = db::server_backup::list_destinations(&server.state.pool)
         .await
         .unwrap();
-    assert!(repos[0].last_success_at.is_some());
+    assert!(repos.first().unwrap().last_success_at.is_some());
 }
 
 #[ignore = "requires DATABASE_URL"]
@@ -259,9 +267,12 @@ async fn a_repository_that_lost_its_encryption_gets_nothing(pool: PgPool) {
 
     let runs = server.run().await;
 
-    assert_eq!(runs[0].outcome, Some(ServerBackupOutcome::Failed));
     assert_eq!(
-        runs[0].error.as_deref(),
+        runs.first().unwrap().outcome,
+        Some(ServerBackupOutcome::Failed)
+    );
+    assert_eq!(
+        runs.first().unwrap().error.as_deref(),
         Some(ServerBackupRefusal::NotEncrypted.to_string().as_str())
     );
     assert_eq!(server.noted("calls").await, "");
@@ -331,7 +342,13 @@ async fn a_stopped_backup_leaves_no_files_and_no_borg_behind(pool: PgPool) {
     assert!(!tokio::fs::try_exists(staging.trim()).await.unwrap());
     // The second repository was never touched, and the first is free again.
     assert_eq!(server.noted("calls").await.lines().count(), 1);
-    drop(server.state.repo_lock.acquire(repo_ids[0]).await);
+    drop(
+        server
+            .state
+            .repo_lock
+            .acquire(*repo_ids.first().unwrap())
+            .await,
+    );
 }
 
 #[ignore = "requires DATABASE_URL"]
@@ -341,17 +358,24 @@ async fn a_backup_can_be_stopped_while_it_waits_or_dumps(pool: PgPool) {
     let server = Fixture::new(pool, BORG).await;
     let repo_ids = server.choose(&["one"]).await;
 
-    let busy = server.state.repo_lock.acquire(repo_ids[0]).await;
+    let busy = server
+        .state
+        .repo_lock
+        .acquire(*repo_ids.first().unwrap())
+        .await;
     let queued = async || {
         server
             .state
             .repo_op_tracker
-            .get(repo_ids[0])
+            .get(*repo_ids.first().unwrap())
             .await
             .is_some()
     };
     let runs = cancel_when(&server, queued).await;
-    assert_eq!(runs[0].outcome, Some(ServerBackupOutcome::Cancelled));
+    assert_eq!(
+        runs.first().unwrap().outcome,
+        Some(ServerBackupOutcome::Cancelled)
+    );
     drop(busy);
 
     write_script(
@@ -360,7 +384,10 @@ async fn a_backup_can_be_stopped_while_it_waits_or_dumps(pool: PgPool) {
     )
     .await;
     let runs = cancel_when(&server, async || !server.runs().await.is_empty()).await;
-    assert_eq!(runs[0].outcome, Some(ServerBackupOutcome::Cancelled));
+    assert_eq!(
+        runs.first().unwrap().outcome,
+        Some(ServerBackupOutcome::Cancelled)
+    );
     assert_eq!(server.noted("calls").await, "");
 }
 
@@ -406,7 +433,7 @@ async fn a_restart_ends_the_runs_it_cut_short(pool: PgPool) {
     let _gate = acquire_test_binary_gate().await;
     let server = Fixture::new(pool, BORG).await;
     let repo_ids = server.choose(&["one"]).await;
-    db::server_backup::start_run(&server.state.pool, repo_ids[0])
+    db::server_backup::start_run(&server.state.pool, *repo_ids.first().unwrap())
         .await
         .unwrap();
 
@@ -414,8 +441,11 @@ async fn a_restart_ends_the_runs_it_cut_short(pool: PgPool) {
     recover_interrupted(&server.state).await;
 
     let runs = server.runs().await;
-    assert_eq!(runs[0].outcome, Some(ServerBackupOutcome::Cancelled));
-    assert!(runs[0].finished_at.is_some());
+    assert_eq!(
+        runs.first().unwrap().outcome,
+        Some(ServerBackupOutcome::Cancelled)
+    );
+    assert!(runs.first().unwrap().finished_at.is_some());
 }
 
 #[ignore = "requires DATABASE_URL"]
@@ -458,7 +488,7 @@ async fn the_dashboard_asks_for_a_backup_and_then_for_a_kit(pool: PgPool) {
         "server-backup:never".to_owned(),
         FindingKind::ServerBackupMissing,
     );
-    assert_eq!(ids(&nothing).await, [never.clone()]);
+    assert_eq!(ids(&nothing).await, std::slice::from_ref(&never));
     assert_eq!(ids(&HashSet::from([never.0])).await, []);
 
     let repo_ids = server.choose(&["one"]).await;

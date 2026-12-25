@@ -570,6 +570,10 @@ where
         ServerToAgent::MountArchive(request) => {
             hand_over(exec_cmd_tx, ExecutorCommand::MountArchive(request)).await;
         }
+        ServerToAgent::RestoreTest(request) => {
+            info!("Received RestoreTest");
+            hand_over(exec_cmd_tx, ExecutorCommand::RestoreTest(request)).await;
+        }
         ServerToAgent::UnmountArchive { request_id } => {
             hand_over(exec_cmd_tx, ExecutorCommand::UnmountArchive(request_id)).await;
         }
@@ -926,6 +930,27 @@ pub(crate) mod tests {
         assert_eq!(sink.0.len(), 0, "the executor answers, not the socket loop");
 
         assert_a_closed_executor_is_logged(&request, exec_cmd_tx, exec_cmd_rx, &mut sink).await;
+    }
+
+    #[tokio::test]
+    async fn a_restore_test_reaches_the_executor() {
+        let (exec_cmd_tx, mut exec_cmd_rx) = mpsc::channel(1);
+        let mut sink = RecordingSink::default();
+        let asked = shared::restore_test::RestoreTestRequest {
+            request_id: "req-test".to_owned(),
+            repo_id: shared::types::RepoId(3),
+            archive_name: "web-01-2026-12-01".to_owned(),
+            files: Vec::new(),
+        };
+        let request = serde_json::to_string(&ServerToAgent::RestoreTest(asked.clone())).unwrap();
+
+        let result = handle_text_message(&request, &exec_cmd_tx, &mut sink).await;
+
+        assert!(result.is_ok());
+        assert!(matches!(
+            exec_cmd_rx.recv().await,
+            Some(ExecutorCommand::RestoreTest(request)) if request == asked
+        ));
     }
 
     #[tokio::test]

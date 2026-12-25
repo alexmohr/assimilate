@@ -86,6 +86,7 @@ impl Executor {
             &config.database_backup,
         );
         let target = self.complete_target(target).await;
+        let target = self.leave_out_restore_tests(target).await;
         let repo_key = RepoOperationKey::from_backup_target(&target);
         let hostname = config.agent_hostname.clone();
         drop(config_guard);

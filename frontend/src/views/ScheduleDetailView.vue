@@ -428,6 +428,7 @@ function populateForm(s: ScheduleRow): void {
     missed_backup_threshold: s.missed_backup_threshold,
     wake_override: s.wake_override,
     catch_up_min_lead_minutes: s.catch_up_min_lead_minutes,
+    restore_test_interval_days: s.restore_test_interval_days,
     backup_sources: '',
     files_mode: s.files_mode,
     run_host_commands: s.run_host_commands,
@@ -772,6 +773,10 @@ async function save(): Promise<void> {
       }
       if (Number.isNaN(form.value.hook_timeout_seconds)) {
         saveError.value = 'Enter a valid hook command timeout under Advanced.'
+        return
+      }
+      if (Number.isNaN(form.value.restore_test_interval_days)) {
+        saveError.value = 'Enter a valid restore test interval under Advanced.'
         return
       }
       if (Number.isNaN(form.value.catch_up_min_lead_minutes)) {

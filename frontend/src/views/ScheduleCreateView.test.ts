@@ -402,6 +402,14 @@ describe('ScheduleCreateView', () => {
     expect(wrapper.text()).toContain('a valid hook command timeout (Advanced)')
   })
 
+  it('asks for a usable restore test interval', async () => {
+    const wrapper = await open()
+    const vm = wrapper.vm as unknown as { form: { restore_test_interval_days: number } }
+    vm.form.restore_test_interval_days = NaN
+    await wrapper.findAll('.wizard-step').at(-1)!.trigger('click')
+    expect(wrapper.text()).toContain('a valid restore test interval (Advanced)')
+  })
+
   it('asks for a retention count in range', async () => {
     const wrapper = await open()
     const vm = wrapper.vm as unknown as { form: { keep_yearly: number } }

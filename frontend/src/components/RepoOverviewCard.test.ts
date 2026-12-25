@@ -75,6 +75,7 @@ describe('RepoOverviewCard', () => {
       ['agent_verify', 'Verify'],
       ['compact_repo', 'Compact repository'],
       ['maintenance', 'Maintenance'],
+      ['restore_test', 'Restore test'],
       ['server_backup', 'Server backup'],
       ['offsite_copy', 'Offsite copy'],
     ])('labels a %s last operation', (kind, label) => {

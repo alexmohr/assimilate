@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE check_results SET finished_at = $1 WHERE success",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "816792b65290028ba440a7af783f754344990f450b94294bf99c5699560b763b"
+}

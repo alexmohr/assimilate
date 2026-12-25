@@ -55,7 +55,7 @@ pub(super) fn fit_pieces(pieces: impl Iterator<Item = String>, limit: usize, uni
 }
 
 /// `text` with the three characters HTML and Slack's `mrkdwn` give a meaning replaced.
-pub(super) fn escape_angle(text: &str) -> String {
+pub(in crate::notifications) fn escape_angle(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

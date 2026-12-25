@@ -15,7 +15,8 @@ use super::{
     validate_agent_repo,
 };
 use crate::{
-    AppState, db,
+    AppState,
+    db::{self, summary_reports::CheckResult},
     notifications::{EventType, NotificationEvent},
     ws::{completion_bus::OperationOutcome, registry::AwaitedResult},
 };
@@ -35,6 +36,14 @@ async fn was_awaited(
         refuse_unsolicited(agent_id, hostname, kind.into());
     }
     awaited
+}
+
+/// Keeps a check's or verification's result for the summary reports. Failing
+/// to is logged: the result itself has already been passed on.
+async fn record_result(pool: &sqlx::PgPool, result: CheckResult) {
+    if let Err(e) = db::summary_reports::insert_check_result(pool, result).await {
+        tracing::error!(error = %e, ?result, "failed to record a check result");
+    }
 }
 
 pub(super) struct CheckCompletedArgs<'a> {
@@ -79,6 +88,16 @@ pub(super) async fn handle_check_completed(args: CheckCompletedArgs<'_>) {
         run_id: None,
         success,
     });
+    record_result(
+        &state.pool,
+        CheckResult {
+            agent_id,
+            repo_id: repo_id.0,
+            kind: ScheduleType::Check,
+            success,
+        },
+    )
+    .await;
     let repo_name = db::get_repo_name(&state.pool, repo_id.0)
         .await
         .unwrap_or_else(|_| repo_id.0.to_string());
@@ -189,6 +208,16 @@ pub(super) async fn handle_verify_completed(args: VerifyCompletedArgs<'_>) {
         run_id: None,
         success,
     });
+    record_result(
+        &state.pool,
+        CheckResult {
+            agent_id,
+            repo_id: repo_id.0,
+            kind: ScheduleType::Verify,
+            success,
+        },
+    )
+    .await;
     if let Ok(target_name) = db::get_repo_name(&state.pool, repo_id.0).await {
         state.ui_broadcast.send(ServerToUi::VerifyCompleted {
             hostname: hostname.to_owned(),
@@ -426,4 +455,89 @@ async fn notify_canary_failed(state: &AppState, hostname: &str, failure: CanaryF
         activity_url: None,
     };
     spawn_notification_dispatch(state, event);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{
+        build_test_state, formatted_logs_while, insert_agent_schedule, insert_test_repo,
+    };
+
+    const KEY: &[u8] = b"maintenance-test-key";
+
+    /// The recorded results as (schedule, is it a verification, success),
+    /// latest first.
+    async fn recorded(pool: &sqlx::PgPool) -> Vec<(Option<i64>, bool, bool)> {
+        db::summary_reports::check_results(pool, Timestamp::UNIX_EPOCH, Timestamp::MAX)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.schedule_id, row.is_verify, row.success))
+            .collect()
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn checks_and_verifications_are_kept_for_the_reports(pool: sqlx::PgPool) {
+        let state = build_test_state(pool.clone(), KEY);
+        let repo = insert_test_repo(&state, "offsite").await;
+        let agent = db::insert_agent(&pool, "web-01", None, "hash", None, None)
+            .await
+            .unwrap()
+            .id;
+        let schedule = insert_agent_schedule(&pool, repo, agent, "Weekly check").await;
+        sqlx::query!(
+            "UPDATE schedules SET schedule_type = 'check' WHERE id = $1",
+            schedule
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let repo_id = shared::types::RepoId(repo);
+        for kind in [AwaitedResult::Check, AwaitedResult::Verify] {
+            state.registry.expect_result(agent, repo, kind).await;
+        }
+
+        handle_check_completed(CheckCompletedArgs {
+            hostname: "web-01",
+            agent_id: agent,
+            state: &state,
+            repo_id,
+            success: true,
+            duration_secs: 1,
+            error_message: None,
+        })
+        .await;
+        handle_verify_completed(VerifyCompletedArgs {
+            hostname: "web-01",
+            agent_id: agent,
+            state: &state,
+            repo_id,
+            success: false,
+            duration_secs: 1,
+            error_message: Some("damaged".to_owned()),
+            files_verified: 3,
+        })
+        .await;
+
+        assert_eq!(
+            recorded(&pool).await,
+            [(None, true, false), (Some(schedule), false, true)]
+        );
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_result_that_cannot_be_kept_is_logged(pool: sqlx::PgPool) {
+        let result = CheckResult {
+            agent_id: 1,
+            repo_id: 1,
+            kind: ScheduleType::Check,
+            success: true,
+        };
+        let ((), log) = formatted_logs_while(record_result(&pool, result)).await;
+        assert!(log.contains("failed to record a check result"), "{log}");
+        assert_eq!(recorded(&pool).await.len(), 0);
+    }
 }

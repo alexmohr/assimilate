@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT nc.id, nc.name, nc.channel_type, nc.config - 'smtp_password' AS \"config!\",\n               nc.smtp_password_encrypted IS NOT NULL AS \"has_password!\",\n               nc.secret_encrypted IS NOT NULL AS \"has_secret!\",\n               COALESCE(\n                   (SELECT jsonb_agg(\n                               jsonb_build_object(\n                                   'name', h.name,\n                                   'has_value', h.value_encrypted IS NOT NULL\n                               ) ORDER BY lower(h.name))\n                    FROM notification_channel_headers h\n                    WHERE h.channel_id = nc.id),\n                   '[]'::jsonb\n               ) AS \"webhook_headers!: JsonColumn<Vec<WebhookHeaderStatus>>\",\n               nc.enabled, nc.scope, nc.link_target, nc.link_url, nc.created_at, nc.updated_at\n        FROM notification_channels nc\n        WHERE $1::bigint IS NULL OR nc.id = $1\n        ORDER BY nc.id\n        ",
+  "query": "\n        SELECT nc.id, nc.name, nc.channel_type, nc.config - 'smtp_password' AS \"config!\",\n               nc.smtp_password_encrypted IS NOT NULL AS \"has_password!\",\n               nc.secret_encrypted IS NOT NULL AS \"has_secret!\",\n               COALESCE(\n                   (SELECT jsonb_agg(\n                               jsonb_build_object(\n                                   'name', h.name,\n                                   'has_value', h.value_encrypted IS NOT NULL\n                               ) ORDER BY lower(h.name))\n                    FROM notification_channel_headers h\n                    WHERE h.channel_id = nc.id),\n                   '[]'::jsonb\n               ) AS \"webhook_headers!: JsonColumn<Vec<WebhookHeaderStatus>>\",\n               nc.enabled, nc.scope, nc.link_target, nc.link_url,\n               nc.report_frequency, nc.report_weekday, nc.report_time,\n               nc.created_at, nc.updated_at\n        FROM notification_channels nc\n        WHERE $1::bigint IS NULL OR nc.id = $1\n        ORDER BY nc.id\n        ",
   "describe": {
     "columns": [
       {
@@ -106,6 +106,39 @@
       },
       {
         "ordinal": 11,
+        "name": "report_frequency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "notification_channels",
+            "name": "report_frequency"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "report_weekday",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "notification_channels",
+            "name": "report_weekday"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "report_time",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "notification_channels",
+            "name": "report_time"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -116,7 +149,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 15,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -145,8 +178,11 @@
       false,
       true,
       false,
+      false,
+      false,
+      false,
       false
     ]
   },
-  "hash": "56cef357d66b0a639a7e9e1d2f0501f79cd77ecaa912835e6b111024f26e82e3"
+  "hash": "e674bb6afe2f7a9f133f30dc5f2c0f511022f4f350a24f91d6c443a6a79a1235"
 }

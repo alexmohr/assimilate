@@ -51,6 +51,7 @@ fn sample_payload(event_type: EventType) -> Value {
         EventType::BackupWarning => backup_warning_sample(),
         EventType::BackupIncomplete => backup_incomplete_sample(),
         EventType::BackupFailed => backup_failed_sample(),
+        EventType::SummaryReport => summary_report_sample(),
         EventType::CheckSuccess => json!({
             "event_type": "check_success",
             "hostname": "web-server-01",
@@ -149,6 +150,14 @@ fn sample_payload(event_type: EventType) -> Value {
             "the offsite copy is more than 48 hours behind: it was never copied",
         ),
     }
+}
+
+fn summary_report_sample() -> Value {
+    json!({
+        "event_type": "summary_report",
+        "status": "success",
+        "timestamp": "2026-09-17T07:00:00Z",
+    })
 }
 
 fn backup_success_sample() -> Value {
@@ -341,6 +350,7 @@ mod tests {
             EventType::BackupIncomplete,
             EventType::OffsiteCopyFailed,
             EventType::OffsiteCopyBehind,
+            EventType::SummaryReport,
         ];
         for event_type in all {
             let payload = sample_payload(event_type);

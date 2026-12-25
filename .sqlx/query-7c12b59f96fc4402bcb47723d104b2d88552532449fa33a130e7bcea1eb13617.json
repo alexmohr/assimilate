@@ -1,0 +1,65 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.id AS repo_id, r.name AS repo_name, before.size AS \"size_before?\", after.size AS \"size_after!\" FROM repos r JOIN LATERAL (SELECT br.repo_unique_csize AS size FROM backup_reports br WHERE br.repo_id = r.id AND br.status = 'success' AND br.repo_unique_csize > 0 AND br.finished_at <= $2 ORDER BY br.finished_at DESC LIMIT 1) after ON true LEFT JOIN LATERAL (SELECT br.repo_unique_csize AS size FROM backup_reports br WHERE br.repo_id = r.id AND br.status = 'success' AND br.repo_unique_csize > 0 AND br.finished_at <= $1 ORDER BY br.finished_at DESC LIMIT 1) before ON true WHERE r.enabled ORDER BY r.name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "repo_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "repos",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "repo_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repos",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "size_before?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "backup_reports",
+            "name": "repo_unique_csize"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "size_after!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "backup_reports",
+            "name": "repo_unique_csize"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "7c12b59f96fc4402bcb47723d104b2d88552532449fa33a130e7bcea1eb13617"
+}

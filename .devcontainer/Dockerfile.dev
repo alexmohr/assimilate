@@ -4,13 +4,20 @@ FROM rust:1.100-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a
 
 RUN rustup default nightly && rustup component add rustfmt clippy
 
+# pg_dump for the server backup has to be as new as the PostgreSQL in
+# docker-compose.dev.yml, as in Dockerfile.server.
+COPY --from=postgres:19@sha256:f8f9045d6c44914ba11f543c384de341695e210d2af440c6b82a409de20a80c6 \
+    /usr/local/share/keyrings/postgres.gpg.asc /usr/share/keyrings/postgresql.asc
+RUN echo "deb [signed-by=/usr/share/keyrings/postgresql.asc] http://apt.postgresql.org/pub/repos/apt trixie-pgdg main" \
+    > /etc/apt/sources.list.d/pgdg.list
+
 RUN curl -fsSL https://deb.nodesource.com/setup_26.x | bash - && \
     apt-get install -y --no-install-recommends \
         nodejs \
         borgbackup \
         openssh-client \
         openssh-server \
-        postgresql-client \
+        postgresql-client-19 \
         git \
         pkg-config \
         libssl-dev \

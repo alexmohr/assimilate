@@ -69,6 +69,11 @@ export type ScheduleExportResponse = {
    */
   missed_backup_threshold: number;
   /**
+   * Days between two restore tests; 0, as for exports predating the field,
+   * for none.
+   */
+  restore_test_interval_days: number;
+  /**
    * Whether this schedule wakes the hosts it needs, overriding what those
    * hosts default to. Defaulted for exports predating the field.
    */

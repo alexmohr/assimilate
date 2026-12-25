@@ -1342,6 +1342,14 @@ pub enum SystemEventType {
     /// over SSH had no SSH host key pinned for its address, so those steps
     /// will be refused until an admin pins one.
     SshHostKeyUnpinned,
+    /// A restore test brought back every file of its sample.
+    RestoreTestPassed,
+    /// A restore test found files that do not come back as the archive
+    /// describes them.
+    RestoreTestFailed,
+    /// A restore test could not be carried out, so nothing is known about
+    /// the archive.
+    RestoreTestNotRun,
 }
 
 impl std::fmt::Display for SystemEventType {
@@ -1373,6 +1381,9 @@ impl std::fmt::Display for SystemEventType {
             Self::PowerReleaseAbandoned => write!(f, "power_release_abandoned"),
             Self::SshHostKeyRefused => write!(f, "ssh_host_key_refused"),
             Self::SshHostKeyUnpinned => write!(f, "ssh_host_key_unpinned"),
+            Self::RestoreTestPassed => write!(f, "restore_test_passed"),
+            Self::RestoreTestFailed => write!(f, "restore_test_failed"),
+            Self::RestoreTestNotRun => write!(f, "restore_test_not_run"),
         }
     }
 }
@@ -1406,6 +1417,9 @@ impl FromStr for SystemEventType {
             "power_release_abandoned" => Ok(Self::PowerReleaseAbandoned),
             "ssh_host_key_refused" => Ok(Self::SshHostKeyRefused),
             "ssh_host_key_unpinned" => Ok(Self::SshHostKeyUnpinned),
+            "restore_test_passed" => Ok(Self::RestoreTestPassed),
+            "restore_test_failed" => Ok(Self::RestoreTestFailed),
+            "restore_test_not_run" => Ok(Self::RestoreTestNotRun),
             other => Err(format!("unknown system event type: {other}")),
         }
     }
@@ -1461,7 +1475,7 @@ pub enum SystemEventSeverity {
 impl SystemEventType {
     /// Every variant, so callers can enumerate the closed set the
     /// `system_events_event_type_check` constraint locks the column to.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 27] = [
         Self::AuthFailed,
         Self::RepoSync,
         Self::RepoSyncCancelled,
@@ -1486,6 +1500,9 @@ impl SystemEventType {
         Self::PowerReleaseAbandoned,
         Self::SshHostKeyRefused,
         Self::SshHostKeyUnpinned,
+        Self::RestoreTestPassed,
+        Self::RestoreTestFailed,
+        Self::RestoreTestNotRun,
     ];
 
     /// How this event reads in the activity feed. Drives both the badge the
@@ -1494,9 +1511,10 @@ impl SystemEventType {
     #[must_use]
     pub const fn severity(self) -> SystemEventSeverity {
         match self {
-            Self::RepoSync | Self::ScheduleReenabled | Self::ScheduleCatchUp => {
-                SystemEventSeverity::Success
-            }
+            Self::RepoSync
+            | Self::ScheduleReenabled
+            | Self::ScheduleCatchUp
+            | Self::RestoreTestPassed => SystemEventSeverity::Success,
             Self::RepoSyncCancelled | Self::BackupWaitingForHost => SystemEventSeverity::Info,
             Self::RepoSyncSlow
             | Self::ScheduleAutoDisabled
@@ -1508,7 +1526,8 @@ impl SystemEventType {
             | Self::MachineMigrated
             | Self::PowerReleaseAbandoned
             | Self::SshHostKeyRefused
-            | Self::SshHostKeyUnpinned => SystemEventSeverity::Warning,
+            | Self::SshHostKeyUnpinned
+            | Self::RestoreTestNotRun => SystemEventSeverity::Warning,
             Self::RepoSyncFailed
             | Self::ArchiveDeleteFailed
             | Self::ArchiveCompactFailed
@@ -1516,6 +1535,7 @@ impl SystemEventType {
             | Self::ScheduleCatchUpAbandoned
             | Self::BackupFailedAgentOffline
             | Self::BackupFailedDependencyOffline
+            | Self::RestoreTestFailed
             | Self::SecurityViolation => SystemEventSeverity::Failed,
         }
     }
@@ -1655,6 +1675,10 @@ pub enum FindingKind {
     ScheduleTargetNeverSucceeded,
     /// A host is offline and a schedule is due soon.
     HostOfflineDueSoon,
+    /// The latest restore test of a schedule target failed.
+    RestoreTestFailed,
+    /// No restore test of a schedule target passed for too long.
+    RestoreTestStale,
     /// The server has no backup of itself, or only one older than its
     /// schedule promises.
     ServerBackupMissing,
@@ -1676,6 +1700,8 @@ impl std::fmt::Display for FindingKind {
             Self::ScheduleTargetOverdue => write!(f, "schedule_target_overdue"),
             Self::ScheduleTargetNeverSucceeded => write!(f, "schedule_target_never_succeeded"),
             Self::HostOfflineDueSoon => write!(f, "host_offline_due_soon"),
+            Self::RestoreTestFailed => write!(f, "restore_test_failed"),
+            Self::RestoreTestStale => write!(f, "restore_test_stale"),
             Self::ServerBackupMissing => write!(f, "server_backup_missing"),
             Self::RecoveryKitMissing => write!(f, "recovery_kit_missing"),
         }
@@ -1697,6 +1723,8 @@ impl FromStr for FindingKind {
             "schedule_target_overdue" => Ok(Self::ScheduleTargetOverdue),
             "schedule_target_never_succeeded" => Ok(Self::ScheduleTargetNeverSucceeded),
             "host_offline_due_soon" => Ok(Self::HostOfflineDueSoon),
+            "restore_test_failed" => Ok(Self::RestoreTestFailed),
+            "restore_test_stale" => Ok(Self::RestoreTestStale),
             "server_backup_missing" => Ok(Self::ServerBackupMissing),
             "recovery_kit_missing" => Ok(Self::RecoveryKitMissing),
             other => Err(format!("unknown finding kind: {other}")),
@@ -2615,6 +2643,9 @@ mod tests {
             ),
             (SystemEventType::SshHostKeyRefused, "ssh_host_key_refused"),
             (SystemEventType::SshHostKeyUnpinned, "ssh_host_key_unpinned"),
+            (SystemEventType::RestoreTestPassed, "restore_test_passed"),
+            (SystemEventType::RestoreTestFailed, "restore_test_failed"),
+            (SystemEventType::RestoreTestNotRun, "restore_test_not_run"),
         ];
         for (variant, expected) in variants {
             assert_eq!(variant.to_string(), expected);
@@ -2653,6 +2684,9 @@ mod tests {
             "power_release_abandoned",
             "ssh_host_key_refused",
             "ssh_host_key_unpinned",
+            "restore_test_passed",
+            "restore_test_failed",
+            "restore_test_not_run",
         ];
         assert_eq!(SystemEventType::ALL.len(), persisted.len());
         for raw in persisted {
@@ -2776,6 +2810,26 @@ mod tests {
     }
 
     #[test]
+    fn a_restore_test_that_did_not_run_is_no_failure() {
+        for (event_type, severity) in [
+            (
+                SystemEventType::RestoreTestPassed,
+                SystemEventSeverity::Success,
+            ),
+            (
+                SystemEventType::RestoreTestNotRun,
+                SystemEventSeverity::Warning,
+            ),
+            (
+                SystemEventType::RestoreTestFailed,
+                SystemEventSeverity::Failed,
+            ),
+        ] {
+            assert_eq!(event_type.severity(), severity);
+        }
+    }
+
+    #[test]
     fn finding_severity_display_roundtrip() {
         assert_eq!(FindingSeverity::Critical.to_string(), "critical");
         assert_eq!(FindingSeverity::Warning.to_string(), "warning");
@@ -2824,6 +2878,8 @@ mod tests {
             FindingKind::BackupFailed
         );
         for (kind, name) in [
+            (FindingKind::RestoreTestFailed, "restore_test_failed"),
+            (FindingKind::RestoreTestStale, "restore_test_stale"),
             (FindingKind::ServerBackupMissing, "server_backup_missing"),
             (FindingKind::RecoveryKitMissing, "recovery_kit_missing"),
         ] {

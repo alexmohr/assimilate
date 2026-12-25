@@ -7,7 +7,7 @@ use sqlx::PgPool;
 use super::*;
 use crate::{
     api::auth::AuthUser,
-    server_backup::kit::tests::TEST_COST,
+    server_backup::kit::tests::TEST_WORK,
     test_support::{
         TEST_CLIENT_IP, assert_audited, build_test_state, insert_auth_user, insert_test_repo,
         make_admin,
@@ -183,7 +183,7 @@ async fn an_exported_kit_opens_with_its_passphrase_and_is_never_stored(pool: PgP
     let (state, admin, repo_id) = setup(pool).await;
     let export_with = async |passphrase: &str| {
         let actor = Actor::new(&admin, TEST_CLIENT_IP);
-        export(&state, actor, passphrase.to_owned(), TEST_COST).await
+        export(&state, actor, passphrase.to_owned(), TEST_WORK).await
     };
     let kit_state = async || status::response(&state).await.unwrap().recovery_kit.state;
     assert!(matches!(

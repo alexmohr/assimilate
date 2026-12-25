@@ -169,7 +169,7 @@ Recover into a second installation without network access to your agents once in
 
 - The dump and the other files are staged in a directory only the server's user can enter, with files only that user can read. They are removed when the backup ends, fails or is stopped. What a killed server left behind is removed when it starts again.
 - The database password reaches `pg_dump` through its environment, not as an argument, so it is not in the process list.
-- The kit's encryption key is derived from the passphrase with bcrypt at cost 14 and a random salt. The kit is encrypted with AES-256-GCM.
+- The kit's encryption key is derived from the passphrase with Argon2id (256 MiB of memory, 3 passes, 4 lanes) and a random salt. The kit is encrypted with AES-256-GCM.
 - Changing the settings, starting and stopping a backup, and exporting the kit are recorded in the [audit log](audit-log.md). A kit is not handed out if that entry cannot be written.
 
 ## Related Pages

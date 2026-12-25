@@ -8,6 +8,7 @@
 //! passphrase in a form anyone could read without that key, so both have to be
 //! kept somewhere else. The kit is a small text file for that place.
 
+use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -21,9 +22,32 @@ use crate::{db, error::ApiError, secret_key::SecretKey};
 /// The kit layout this version writes, and the newest it reads.
 const FORMAT: u32 = 1;
 
-/// How much work a guess at the recovery passphrase takes: 2 to this power
-/// rounds of bcrypt, about a second.
-pub const KDF_COST: u32 = 14;
+/// How much work a guess at the recovery passphrase takes. Four times the
+/// memory RFC 9106 asks for at least, as a kit is rarely sealed or opened.
+pub const WORK: Work = Work {
+    memory_kib: 256 * 1024,
+    passes: 3,
+    lanes: 4,
+};
+
+/// The most work a kit may ask for: a damaged one must not use up the memory
+/// or run for hours.
+const MAX_WORK: Work = Work {
+    memory_kib: 1024 * 1024,
+    passes: 32,
+    lanes: 64,
+};
+
+/// What Argon2id is told to spend on a passphrase.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct Work {
+    /// Memory to fill, in KiB.
+    pub memory_kib: u32,
+    /// How often to go over the memory.
+    pub passes: u32,
+    /// How many parts of the memory can be filled at the same time.
+    pub lanes: u32,
+}
 
 /// A repository the server backs itself up into, with what it takes to open it.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,10 +99,12 @@ shared::redacted_debug!(struct KitContents { secret_key: _, repos });
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "algorithm", rename_all = "kebab-case")]
 enum Kdf {
-    /// bcrypt over the passphrase's SHA-256 digest, which bcrypt does not cut
-    /// off after 72 bytes as it would a long passphrase; HKDF then makes a key
-    /// of it.
-    BcryptSha256 { cost: u32, salt: String },
+    /// Argon2id, version 1.3.
+    Argon2id {
+        #[serde(flatten)]
+        work: Work,
+        salt: String,
+    },
 }
 
 /// The kit file.
@@ -112,7 +138,7 @@ pub enum KitError {
     WrongPassphrase,
     /// The key could not be derived.
     #[error("could not derive the key: {0}")]
-    Kdf(#[from] bcrypt::BcryptError),
+    Kdf(#[from] argon2::Error),
     /// Encryption failed.
     #[error("could not encrypt the kit: {0}")]
     Crypto(#[from] crypto::CryptoError),
@@ -123,31 +149,42 @@ pub enum KitError {
 
 impl Kdf {
     fn derive(&self, passphrase: &str) -> Result<[u8; 32], KitError> {
-        let Self::BcryptSha256 { cost, salt } = self;
+        let Self::Argon2id { work, salt } = self;
         let salt: [u8; 16] = BASE64
             .decode(salt)
             .ok()
             .and_then(|salt| salt.try_into().ok())
             .ok_or(KitError::Malformed)?;
-        let digest = hex::encode(Sha256::digest(passphrase.as_bytes()));
-        let hash = bcrypt::hash_with_salt(digest, *cost, salt)?;
-        Ok(crypto::derive_key(hash.to_string().as_bytes())?)
+        if work.memory_kib > MAX_WORK.memory_kib
+            || work.passes > MAX_WORK.passes
+            || work.lanes > MAX_WORK.lanes
+        {
+            return Err(KitError::Malformed);
+        }
+        let params = Params::new(work.memory_kib, work.passes, work.lanes, None)?;
+        let mut key = [0; 32];
+        Argon2::new(Algorithm::Argon2id, Version::V0x13, params).hash_password_into(
+            passphrase.as_bytes(),
+            &salt,
+            &mut key,
+        )?;
+        Ok(key)
     }
 }
 
-/// Seals `contents` with `passphrase` into the text of a kit file. Takes about
-/// a second at [`KDF_COST`], so keep it off the async executor.
+/// Seals `contents` with `passphrase` into the text of a kit file. Slow at
+/// [`WORK`], so keep it off the async executor.
 ///
 /// # Errors
 ///
 /// Returns [`KitError::WeakPassphrase`] for a passphrase that is too short, and
 /// another [`KitError`] if the encryption fails.
-pub fn seal(contents: &KitContents, passphrase: &str, cost: u32) -> Result<String, KitError> {
+pub fn seal(contents: &KitContents, passphrase: &str, work: Work) -> Result<String, KitError> {
     if passphrase.trim().chars().count() < MIN_RECOVERY_PASSPHRASE_CHARS {
         return Err(KitError::WeakPassphrase);
     }
-    let kdf = Kdf::BcryptSha256 {
-        cost,
+    let kdf = Kdf::Argon2id {
+        work,
         salt: BASE64.encode(rand::random::<[u8; 16]>()),
     };
     let key = kdf.derive(passphrase)?;
@@ -248,8 +285,12 @@ pub fn fingerprint(contents: &KitContents, encryption_key: &[u8; 32]) -> Vec<u8>
 pub(crate) mod tests {
     use super::*;
 
-    /// The least work bcrypt takes, so that tests are quick.
-    pub(crate) const TEST_COST: u32 = 4;
+    /// The least work Argon2 takes, so that tests are quick.
+    pub(crate) const TEST_WORK: Work = Work {
+        memory_kib: 8,
+        passes: 1,
+        lanes: 1,
+    };
     const PASSPHRASE: &str = "correct horse battery staple";
 
     fn contents() -> KitContents {
@@ -271,7 +312,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_kit_opens_with_its_passphrase_only_and_shows_no_secret() {
-        let kit = seal(&contents(), PASSPHRASE, TEST_COST).unwrap();
+        let kit = seal(&contents(), PASSPHRASE, TEST_WORK).unwrap();
 
         assert!(!kit.contains("0123456789abcdef"));
         assert!(!kit.contains("repo-secret"));
@@ -283,10 +324,24 @@ pub(crate) mod tests {
         ));
     }
 
+    /// Kits of released servers must stay readable.
+    #[test]
+    fn a_kit_names_how_its_key_is_made() {
+        let kdf = Kdf::Argon2id {
+            work: WORK,
+            salt: "c2FsdA==".to_owned(),
+        };
+        let expected = serde_json::json!({
+            "algorithm": "argon2id", "memory_kib": 262_144, "passes": 3, "lanes": 4,
+            "salt": "c2FsdA=="
+        });
+        assert_eq!(serde_json::to_value(kdf).unwrap(), expected);
+    }
+
     #[test]
     fn every_character_of_a_long_passphrase_counts() {
         let long = "x".repeat(100);
-        let kit = seal(&contents(), &format!("{long}1"), TEST_COST).unwrap();
+        let kit = seal(&contents(), &format!("{long}1"), TEST_WORK).unwrap();
         assert!(matches!(
             open(&kit, &format!("{long}2")),
             Err(KitError::WrongPassphrase)
@@ -298,7 +353,7 @@ pub(crate) mod tests {
         let padded = format!("{}short", " ".repeat(20));
         for passphrase in ["", "fifteen letters", padded.as_str()] {
             assert!(matches!(
-                seal(&contents(), passphrase, TEST_COST),
+                seal(&contents(), passphrase, TEST_WORK),
                 Err(KitError::WeakPassphrase)
             ));
         }
@@ -306,7 +361,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_text_that_is_no_usable_kit_is_refused() {
-        let kit = seal(&contents(), PASSPHRASE, TEST_COST).unwrap();
+        let kit = seal(&contents(), PASSPHRASE, TEST_WORK).unwrap();
         let changed = |key: &str, value: serde_json::Value| {
             let mut kit: serde_json::Value = serde_json::from_str(&kit).unwrap();
             *kit.get_mut(key).unwrap() = value;
@@ -321,27 +376,30 @@ pub(crate) mod tests {
             open(&changed("sealed", "%".into()), PASSPHRASE),
             Err(KitError::Malformed)
         ));
-        for (cost, salt) in [(4, "c2hvcnQ="), (4, "%")] {
+        let opened = |memory_kib: u32, passes: u32, lanes: u32, salt: &str| {
             let kdf = serde_json::json!({
-                "algorithm": "bcrypt-sha256", "cost": cost, "salt": salt
+                "algorithm": "argon2id", "memory_kib": memory_kib, "passes": passes,
+                "lanes": lanes, "salt": salt
             });
-            assert!(matches!(
-                open(&changed("kdf", kdf), PASSPHRASE),
-                Err(KitError::Malformed)
-            ));
+            open(&changed("kdf", kdf), PASSPHRASE)
+        };
+        let salt = BASE64.encode([0; 16]);
+        for refused in [
+            opened(8, 1, 1, "c2hvcnQ="),
+            opened(8, 1, 1, "%"),
+            opened(u32::MAX, 1, 1, &salt),
+            opened(8, u32::MAX, 1, &salt),
+            opened(u32::MAX, 1, u32::MAX, &salt),
+            opened(1024, 1, 65, &salt),
+        ] {
+            assert!(matches!(refused, Err(KitError::Malformed)));
         }
-        let kdf = serde_json::json!({
-            "algorithm": "bcrypt-sha256", "cost": 99, "salt": BASE64.encode([0; 16])
-        });
-        assert!(matches!(
-            open(&changed("kdf", kdf), PASSPHRASE),
-            Err(KitError::Kdf(_))
-        ));
+        assert!(matches!(opened(1, 1, 1, &salt), Err(KitError::Kdf(_))));
     }
 
     #[test]
     fn sealed_contents_of_another_kind_are_refused() {
-        let kit = seal(&contents(), PASSPHRASE, TEST_COST).unwrap();
+        let kit = seal(&contents(), PASSPHRASE, TEST_WORK).unwrap();
         let mut file: KitFile = serde_json::from_str(&kit).unwrap();
         let key = file.kdf.derive(PASSPHRASE).unwrap();
         file.sealed = BASE64.encode(crypto::encrypt_passphrase("[]", &key).unwrap());

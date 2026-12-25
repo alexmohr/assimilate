@@ -289,14 +289,9 @@ pub async fn export_recovery_kit(
     ip: ClientIp,
     ApiJson(req): ApiJson<ExportRecoveryKitRequest>,
 ) -> Result<Json<RecoveryKitResponse>, ApiError> {
-    export(
-        &state,
-        Actor::new(&admin, ip),
-        req.passphrase,
-        kit::KDF_COST,
-    )
-    .await
-    .map(Json)
+    export(&state, Actor::new(&admin, ip), req.passphrase, kit::WORK)
+        .await
+        .map(Json)
 }
 
 /// Only the passphrase is up to whoever exports a kit.
@@ -317,7 +312,7 @@ async fn export(
     state: &AppState,
     actor: Actor<'_>,
     passphrase: String,
-    cost: u32,
+    work: kit::Work,
 ) -> Result<RecoveryKitResponse, ApiError> {
     let repos = selected(state).await?;
     let repo_ids: Vec<i64> = repos.iter().map(|repo| repo.repo_id).collect();
@@ -329,7 +324,7 @@ async fn export(
     )
     .await?;
     let fingerprint = kit::fingerprint(&contents, &state.encryption_key);
-    let content = tokio::task::spawn_blocking(move || kit::seal(&contents, &passphrase, cost))
+    let content = tokio::task::spawn_blocking(move || kit::seal(&contents, &passphrase, work))
         .await
         .map_err(|e| ApiError::Internal(format!("sealing the recovery kit failed: {e}")))?
         .map_err(|error| export_error(&error))?;

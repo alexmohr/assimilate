@@ -1028,6 +1028,7 @@ mod tests {
     // Tests combined into one: both mutate AGENT_BINARY_DIR env var, causing races when parallel.
     #[tokio::test]
     async fn agent_binary_dir_selection() {
+        let _gate = crate::test_support::AGENT_BINARY_DIR_GATE.lock().await;
         unsafe { std::env::set_var("AGENT_BINARY_DIR", "/custom/path") };
         assert_eq!(agent_binary_dir().await, PathBuf::from("/custom/path"));
 

@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT NOT EXISTS (\n               SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace\n               WHERE c.relkind IN ('r', 'p') AND n.nspname <> 'information_schema'\n                 AND n.nspname NOT LIKE 'pg\\_%'\n           ) AS \"empty!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "empty!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "a364115ed96ec1114a738db508f21ab89fac1e553ac4431c167f3d33ce786745"
+}

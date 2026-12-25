@@ -27,4 +27,4 @@ export type DashboardDestinationResponse = {
    * Identifier of the report.
    */
   report_id: number;
-};
+} | { "kind": "server_backup" };

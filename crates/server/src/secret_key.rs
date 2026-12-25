@@ -74,10 +74,25 @@ impl SecretKey {
             VarError::NotPresent => SecretKeyError::Missing,
             VarError::NotUnicode(_) => SecretKeyError::NotUnicode,
         })?;
+        Self::new(value)
+    }
+
+    /// Accepts `value` as the secret unless it is too short.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SecretKeyError::TooShort`] if it is.
+    pub fn new(value: String) -> Result<Self, SecretKeyError> {
         if value.trim().len() < MIN_SECRET_KEY_BYTES {
             return Err(SecretKeyError::TooShort);
         }
         Ok(Self(value))
+    }
+
+    /// The secret exactly as configured.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 
     /// The secret exactly as configured, to derive keys from.

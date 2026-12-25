@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH agent AS (INSERT INTO agents (hostname, agent_token_hash) VALUES ('web-1', $1) RETURNING id), schedule AS (INSERT INTO schedules (name, cron_expression) VALUES ('nightly', '0 2 * * *') RETURNING id), destination AS (INSERT INTO schedule_repos (schedule_id, repo_id) SELECT id, $2 FROM schedule) INSERT INTO schedule_targets (schedule_id, agent_id) SELECT schedule.id, agent.id FROM schedule, agent",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3294c37151f07b10ab2e683e627df31dcd5721e7716ae86a1d2d754efd5e2e7c"
+}

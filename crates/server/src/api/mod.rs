@@ -94,6 +94,8 @@ pub mod restore;
 pub mod schedules;
 /// Archive search endpoints.
 pub mod search;
+/// The server's backup of itself and its recovery kit.
+pub mod server_backup;
 /// Server-level quota endpoints.
 pub mod server_quotas;
 /// SSH connection endpoints.

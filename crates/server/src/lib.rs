@@ -23,6 +23,8 @@ pub mod borg_failure;
 pub mod borgbase;
 /// Catching up runs missed while a host was unreachable.
 pub mod catch_up;
+/// The server's command line.
+pub mod cli;
 /// Client IP resolution from request headers.
 pub mod client_ip;
 /// Assembles per-agent configuration from the database.
@@ -94,6 +96,8 @@ pub mod scheduler;
 pub mod secret_key;
 /// Re-encrypting stored secrets when `ASSIMILATE_SECRET_KEY` is rotated.
 pub mod secret_rotation;
+/// The server's backup of itself and recovering from one.
+pub mod server_backup;
 /// Typed accessors for runtime-tunable `system_settings` values.
 pub mod settings;
 /// The frontend build and the documentation, served beside the API under the
@@ -256,6 +260,11 @@ pub struct AppState {
     pub pool: PgPool,
     /// Derived AES-256-GCM encryption key for passphrases.
     pub encryption_key: [u8; 32],
+    /// The secret [`Self::encryption_key`] is derived from. Kept only for the
+    /// recovery kit, which has to hold it.
+    pub secret_key: secret_key::SecretKey,
+    /// The backup of the server itself that may be running.
+    pub server_backup: server_backup::RunSlot,
     /// The static keys agents' encrypted channel is pinned to, derived from
     /// the same secret as [`Self::encryption_key`] under its own label: the
     /// current one, and while the secret is being rotated, the previous one.

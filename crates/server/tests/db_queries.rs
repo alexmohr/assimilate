@@ -25,6 +25,7 @@ use shared::{
     },
     hooks::HookCommand,
     responses::{Theme, UserPreferences},
+    server_backup::ServerBackupOutcome,
     time::Timestamp,
     types::{
         AcknowledgedFilter, IndexStatus, QuotaAction, ScheduleFilesMode, ScheduleWakeOverride,
@@ -21271,6 +21272,107 @@ async fn the_delivery_error_url_migration_redacts_only_the_url(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(stored, cases.map(|(_, redacted)| redacted));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_server_backup_knows_its_destinations_and_who_shares_them(pool: PgPool) {
+    let (agent, repo, _) = create_test_schedule(&pool).await;
+    let next: Timestamp = "2026-12-26T03:00:00Z".parse().unwrap();
+    let settings = db::server_backup::get_settings(&pool).await.unwrap();
+    assert!(!settings.enabled);
+
+    let mut update = db::server_backup::SettingsUpdate {
+        enabled: true,
+        cron_expression: "0 3 * * *",
+        keep_daily: 1,
+        keep_weekly: 2,
+        keep_monthly: 3,
+        next_run_at: Some(next),
+        repo_ids: &[repo.id],
+    };
+    db::server_backup::update_settings(&pool, update)
+        .await
+        .unwrap();
+    let destinations = db::server_backup::list_destinations(&pool).await.unwrap();
+    assert!(destinations.first().unwrap().selected);
+    assert!(!destinations.first().unwrap().append_only);
+    assert_eq!(destinations.first().unwrap().shared_with, [agent.hostname]);
+    assert_eq!(destinations.first().unwrap().last_success_at, None);
+
+    let early = "2026-12-26T02:59:59Z".parse().unwrap();
+    assert!(
+        !db::server_backup::claim_due(&pool, early, None)
+            .await
+            .unwrap()
+    );
+    assert!(
+        db::server_backup::claim_due(&pool, next, None)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !db::server_backup::claim_due(&pool, next, None)
+            .await
+            .unwrap()
+    );
+
+    update.repo_ids = &[];
+    db::server_backup::update_settings(&pool, update)
+        .await
+        .unwrap();
+    let destinations = db::server_backup::list_destinations(&pool).await.unwrap();
+    assert!(!destinations.first().unwrap().selected);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn old_server_backup_runs_go_but_never_the_last_success(pool: PgPool) {
+    let (_, repo, _) = create_test_schedule(&pool).await;
+    let ended = |outcome| db::server_backup::RunResult {
+        outcome,
+        archive_name: None,
+        size_bytes: Some(1),
+        error: None,
+    };
+    let age = async |id: i64, days: i32| {
+        sqlx::query!(
+            "UPDATE server_backup_runs SET started_at = NOW() - make_interval(days => $2) WHERE \
+             id = $1",
+            id,
+            days
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+    };
+    let ids = async || -> Vec<i64> {
+        let runs = db::server_backup::list_runs(&pool, 10).await.unwrap();
+        runs.into_iter().map(|run| run.id).collect()
+    };
+    let old = db::server_backup::start_run(&pool, repo.id).await.unwrap();
+    db::server_backup::finish_run(&pool, old, &ended(ServerBackupOutcome::Ok))
+        .await
+        .unwrap();
+    age(old, 400).await;
+
+    let last = db::server_backup::start_run(&pool, repo.id).await.unwrap();
+    assert_eq!(ids().await, [last, old], "nothing newer succeeded");
+    db::server_backup::finish_run(&pool, last, &ended(ServerBackupOutcome::Warning))
+        .await
+        .unwrap();
+    let open = db::server_backup::start_run(&pool, repo.id).await.unwrap();
+    assert_eq!(ids().await, [open, last]);
+
+    assert_eq!(
+        db::server_backup::fail_interrupted_runs(&pool)
+            .await
+            .unwrap(),
+        1
+    );
+    let runs = db::server_backup::list_runs(&pool, 1).await.unwrap();
+    assert_eq!(
+        runs.first().unwrap().outcome,
+        Some(ServerBackupOutcome::Cancelled)
+    );
 }
 
 /// Every channel type the wire knows must be storable, with its secret beside the config.

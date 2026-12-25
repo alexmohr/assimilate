@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO server_backup_repos (repo_id) SELECT * FROM UNNEST($1::BIGINT[]) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "08c65d645f8e5b860d0024bbfdbbb16d6d7e08eb2c4b2113b88d7ef1a5f2e4a9"
+}

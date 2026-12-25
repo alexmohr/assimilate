@@ -1,0 +1,110 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT enabled, cron_expression, keep_daily, keep_weekly, keep_monthly, next_run_at, kit_exported_at, kit_fingerprint FROM server_backup_settings",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "enabled",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "server_backup_settings",
+            "name": "enabled"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "cron_expression",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "server_backup_settings",
+            "name": "cron_expression"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "keep_daily",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "server_backup_settings",
+            "name": "keep_daily"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "keep_weekly",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "server_backup_settings",
+            "name": "keep_weekly"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "keep_monthly",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "server_backup_settings",
+            "name": "keep_monthly"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "next_run_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "server_backup_settings",
+            "name": "next_run_at"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "kit_exported_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "server_backup_settings",
+            "name": "kit_exported_at"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "kit_fingerprint",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "server_backup_settings",
+            "name": "kit_fingerprint"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "ab4253346d0bfdb6cb7d591895047102bf9928b2b1e070b6e799d4f9908b82ef"
+}

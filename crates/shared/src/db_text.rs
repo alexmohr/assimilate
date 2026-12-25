@@ -22,6 +22,7 @@ use crate::{
     offsite::OffsiteCopyOutcome,
     protocol::RepoOpKind,
     provider::HostProvider,
+    server_backup::ServerBackupOutcome,
     snapshot::FsSnapshotMode,
     types::{
         ApiTokenScope, BorgEncryption, Compression, ExecutionMode, MachineWakeMode, OnFailure,
@@ -78,6 +79,7 @@ text_column!(
     ScheduleFilesMode,
     ScheduleType,
     ScheduleWakeOverride,
+    ServerBackupOutcome,
     Visibility,
     VmSelectionMode,
     VmSnapshotMode,

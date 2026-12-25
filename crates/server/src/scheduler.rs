@@ -203,6 +203,7 @@ pub async fn run(state: AppState) {
         supervised("repository catch-up", &state, run_repo_catch_up_ticks),
         supervised("power hold sweep", &state, run_power_hold_sweeps),
         supervised("maintenance", &state, run_maintenance_ticks),
+        supervised("server backup", &state, run_server_backup_ticks),
         supervised("session cleanup", &state, run_session_cleanup_ticks),
         supervised("stale run sweep", &state, run_stale_run_sweeps),
         supervised("mount sweep", &state, crate::mounts::run_sweeps),
@@ -347,6 +348,22 @@ async fn run_maintenance_ticks(
         }
         crate::maintenance::run_due(&state).await;
         crate::offsite::run_due(&state).await;
+    }
+}
+
+/// Backs up the server itself whenever its own schedule comes due.
+async fn run_server_backup_ticks(
+    state: AppState,
+    shutdown_token: tokio_util::sync::CancellationToken,
+) {
+    let mut interval = tokio::time::interval(maintenance_check_interval());
+    loop {
+        tokio::select! {
+            biased;
+            () = shutdown_token.cancelled() => return,
+            _ = interval.tick() => {}
+        }
+        crate::server_backup::run_due(&state).await;
     }
 }
 

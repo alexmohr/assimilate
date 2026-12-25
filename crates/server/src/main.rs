@@ -244,6 +244,20 @@ async fn rotate_secret_key(
     ))
 }
 
+fn deployment_mode() -> Result<DeploymentMode, StartupError> {
+    let configured = std::env::var("ASSIMILATE_DEPLOYMENT_MODE").ok();
+    Ok(DeploymentMode::from_env_value(configured.as_deref())?)
+}
+
+/// Ends what an earlier process of the server was stopped in the middle of.
+async fn release_interrupted(state: &AppState) {
+    // Before anything can start indexing again: jobs this process never ran would
+    // otherwise block every future claim on their archive.
+    server::archive_index::release_interrupted(&state.pool).await;
+    server::archive_growth::release_interrupted(&state.pool).await;
+    server::server_backup::recover_interrupted(state).await;
+}
+
 #[tokio::main]
 async fn main() -> Result<(), StartupError> {
     // On Windows this process may be started to stop one of its own borg children.
@@ -251,13 +265,15 @@ async fn main() -> Result<(), StartupError> {
     rustls::crypto::ring::default_provider()
         .install_default()
         .map_err(|_| StartupError::RustlsProvider)?;
+    if server::cli::run_requested().await {
+        return Ok(());
+    }
 
     let log_buffer = init_logging();
 
     let database_url = std::env::var("DATABASE_URL")?;
     let secret_key = server::secret_key::SecretKey::from_env()?;
-    let deployment_mode = std::env::var("ASSIMILATE_DEPLOYMENT_MODE").ok();
-    let deployment_mode = DeploymentMode::from_env_value(deployment_mode.as_deref())?;
+    let deployment_mode = deployment_mode()?;
     let cookie_security = server::cookies::CookieSecurity::from_env();
 
     let max_connections: u32 = std::env::var("ASSIMILATE_DB_MAX_CONN")
@@ -297,6 +313,7 @@ async fn main() -> Result<(), StartupError> {
     let state = build_app_state(BuildAppStateArgs {
         pool,
         encryption_key,
+        secret_key,
         channel_keys,
         ui_broadcast,
         tunnel_manager: tunnel_manager.clone(),
@@ -311,14 +328,7 @@ async fn main() -> Result<(), StartupError> {
     // Load the cached session idle timeout from the database
     state.reload_session_idle_timeout().await;
 
-    // Before anything can start indexing again: jobs this process never ran would
-    // otherwise block every future claim on their archive.
-    match server::archive_index::release_interrupted_jobs(&state.pool).await {
-        Ok(0) => {}
-        Ok(released) => tracing::info!(released, "released interrupted archive index jobs"),
-        Err(e) => tracing::warn!("failed to release interrupted archive index jobs: {e}"),
-    }
-    server::archive_growth::release_interrupted(&state.pool).await;
+    release_interrupted(&state).await;
 
     // Before the scheduler can start a run: a run started on a machine an
     // interrupted run still holds must count that hold, or it would shut the
@@ -412,6 +422,7 @@ fn resolve_bind_addr() -> Result<SocketAddr, StartupError> {
 struct BuildAppStateArgs {
     pool: PgPool,
     encryption_key: [u8; 32],
+    secret_key: server::secret_key::SecretKey,
     channel_keys: shared::agent_channel::ChannelKeys,
     ui_broadcast: server::ws::ui_broadcast::UiBroadcast,
     tunnel_manager: TunnelManager,
@@ -427,6 +438,7 @@ fn build_app_state(args: BuildAppStateArgs) -> AppState {
     let BuildAppStateArgs {
         pool,
         encryption_key,
+        secret_key,
         channel_keys,
         ui_broadcast,
         tunnel_manager,
@@ -445,6 +457,8 @@ fn build_app_state(args: BuildAppStateArgs) -> AppState {
     AppState {
         pool,
         encryption_key,
+        secret_key,
+        server_backup: server::server_backup::RunSlot::default(),
         channel_keys: std::sync::Arc::new(channel_keys),
         registry: server::ws::registry::AgentRegistry::new(),
         ui_broadcast,
@@ -1290,6 +1304,28 @@ fn append_only_routes() -> Router<AppState> {
         )
 }
 
+/// The server's backup of itself.
+fn server_backup_routes() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/server-backup",
+            get(api::server_backup::get_server_backup)
+                .put(api::server_backup::update_server_backup),
+        )
+        .route(
+            "/api/server-backup/run",
+            post(api::server_backup::run_server_backup),
+        )
+        .route(
+            "/api/server-backup/cancel",
+            post(api::server_backup::cancel_server_backup),
+        )
+        .route(
+            "/api/server-backup/recovery-kit",
+            post(api::server_backup::export_recovery_kit),
+        )
+}
+
 fn offsite_routes() -> Router<AppState> {
     Router::new()
         .route(
@@ -1643,6 +1679,10 @@ fn build_router(state: &AppState, login_router: Router<AppState>) -> Router<AppS
         .merge(access_control_routes())
         .merge(tunnel_routes())
         .merge(notification_routes())
+        .merge(server_backup_routes())
+        .layer(axum_middleware::from_fn(
+            server::server_backup::guard::refuse_server_backups,
+        ))
         .layer(axum::Extension(api::borgbase::BorgbaseApiUrl(
             borgbase::api_url(),
         )))
@@ -1912,6 +1952,10 @@ mod tests {
         let encryption_key = shared::crypto::derive_key(b"test-secret-key-for-main").unwrap();
         build_app_state(BuildAppStateArgs {
             encryption_key,
+            secret_key: server::secret_key::SecretKey::new(
+                "test-secret-key-for-main-of-32-bytes".to_owned(),
+            )
+            .unwrap(),
             channel_keys: shared::agent_channel::ChannelPrivateKey::derive(
                 b"test-secret-key-for-main",
             )

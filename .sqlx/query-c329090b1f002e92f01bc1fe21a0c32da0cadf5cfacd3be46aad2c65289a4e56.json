@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE server_backup_settings SET next_run_at = $2 WHERE enabled AND next_run_at <= $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c329090b1f002e92f01bc1fe21a0c32da0cadf5cfacd3be46aad2c65289a4e56"
+}

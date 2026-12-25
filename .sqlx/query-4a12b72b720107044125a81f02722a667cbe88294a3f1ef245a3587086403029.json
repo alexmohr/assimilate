@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE server_backup_settings SET keep_daily = 0, keep_weekly = 0",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "4a12b72b720107044125a81f02722a667cbe88294a3f1ef245a3587086403029"
+}

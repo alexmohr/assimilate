@@ -558,6 +558,26 @@ pub enum AuditEvent {
         /// The pattern text after the change.
         after: String,
     },
+    /// The server's backup of itself was configured.
+    SetServerBackup {
+        /// Whether it runs on its schedule.
+        enabled: bool,
+        /// When it runs.
+        cron_expression: String,
+        /// The repositories it goes into.
+        repos: Vec<String>,
+    },
+    /// The server's backup of itself was started by hand.
+    RunServerBackup {},
+    /// A running backup of the server was stopped.
+    CancelServerBackup {},
+    /// A recovery kit was exported. It holds the server's secret key and the
+    /// passphrases of the server backup's repositories, encrypted under a
+    /// passphrase that is not recorded.
+    ExportRecoveryKit {
+        /// The repositories whose passphrases it holds.
+        repos: Vec<String>,
+    },
     /// The `BorgBase` API token was stored or replaced. The token is not recorded.
     SetBorgbaseToken {},
     /// The `BorgBase` API token was removed.

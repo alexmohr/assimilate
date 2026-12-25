@@ -160,9 +160,23 @@ impl Borg {
         args: &[A],
         env: &HashMap<String, String>,
     ) -> std::io::Result<std::process::Output> {
+        self.run_in(args, env, None).await
+    }
+
+    /// Like [`Self::run`], in the directory `dir` if there is one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the underlying process or I/O operation fails.
+    pub async fn run_in<A: AsRef<OsStr>>(
+        &self,
+        args: &[A],
+        env: &HashMap<String, String>,
+        dir: Option<&Path>,
+    ) -> std::io::Result<std::process::Output> {
         let env = isolated_env(env);
         let binary = self.installed.supported(&self.binary)?;
-        let cmd = borg::command(binary, args, &env, None);
+        let cmd = borg::command(binary, args, &env, dir);
         borg::run_prepared(
             cmd,
             binary,

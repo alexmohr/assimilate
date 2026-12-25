@@ -5,14 +5,17 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import FileSourcesGroup from './FileSourcesGroup.vue'
 import ShellScript from './ShellScript.vue'
 import { parseFileChangePatterns } from '../utils/fileChangePatterns'
 import { humanizeTimeout } from '../utils/duration'
+import { commandPreview } from '../utils/hookCommands'
 import type { HookCommand } from '../types/generated'
 
 /**
  * The read-only face of `FileSourcesEditor`: a file set's paths, excludes,
  * file change patterns and commands, as a host or a schedule has saved them.
+ * Each part is a row that shows its values in one line and opens to all of them.
  */
 const props = withDefaults(
   defineProps<{
@@ -39,34 +42,31 @@ function timeoutLabel(cmd: HookCommand): string {
 
 <template>
   <div class="file-sources-view">
-    <div class="file-sources-group">
-      <span class="group-label group-label--lg">Backup paths</span>
-      <slot name="paths">
-        <div
-          v-if="paths.length > 0"
-          class="paths-list"
+    <FileSourcesGroup
+      v-if="$slots.paths"
+      title="Backup paths"
+    >
+      <slot name="paths" />
+    </FileSourcesGroup>
+    <FileSourcesGroup
+      v-else
+      title="Backup paths"
+      :values="paths"
+    >
+      <div class="paths-list paths-list--plain">
+        <code
+          v-for="(p, idx) in paths"
+          :key="idx"
+          class="path-item mono"
+          >{{ p }}</code
         >
-          <code
-            v-for="(p, idx) in paths"
-            :key="idx"
-            class="path-item mono"
-            >{{ p }}</code
-          >
-        </div>
-        <span
-          v-else
-          class="muted"
-          >No paths configured.</span
-        >
-      </slot>
-    </div>
-
-    <div class="file-sources-group">
-      <span class="group-label group-label--lg">Exclude patterns</span>
-      <div
-        v-if="excludes.length > 0"
-        class="paths-list"
-      >
+      </div>
+    </FileSourcesGroup>
+    <FileSourcesGroup
+      title="Exclude patterns"
+      :values="excludes"
+    >
+      <div class="paths-list paths-list--plain">
         <code
           v-for="(p, idx) in excludes"
           :key="idx"
@@ -74,19 +74,12 @@ function timeoutLabel(cmd: HookCommand): string {
           >{{ p }}</code
         >
       </div>
-      <span
-        v-else
-        class="muted"
-        >No excludes configured.</span
-      >
-    </div>
-
-    <div class="file-sources-group">
-      <span class="group-label group-label--lg">Include patterns</span>
-      <div
-        v-if="includes.length > 0"
-        class="paths-list"
-      >
+    </FileSourcesGroup>
+    <FileSourcesGroup
+      title="Include patterns"
+      :values="includes"
+    >
+      <div class="paths-list paths-list--plain">
         <code
           v-for="(p, idx) in includes"
           :key="idx"
@@ -94,19 +87,12 @@ function timeoutLabel(cmd: HookCommand): string {
           >{{ p }}</code
         >
       </div>
-      <span
-        v-else
-        class="muted"
-        >No include patterns configured.</span
-      >
-    </div>
-
-    <div class="file-sources-group">
-      <span class="group-label group-label--lg">File change patterns</span>
-      <div
-        v-if="fileChangePatterns.length > 0"
-        class="paths-list"
-      >
+    </FileSourcesGroup>
+    <FileSourcesGroup
+      title="File change patterns"
+      :values="fileChangePatterns.map((p) => p.path)"
+    >
+      <div class="paths-list paths-list--plain">
         <code
           v-for="(p, idx) in fileChangePatterns"
           :key="idx"
@@ -115,19 +101,12 @@ function timeoutLabel(cmd: HookCommand): string {
           {{ p.path }} <span class="fcp-action-badge">{{ p.action }}</span>
         </code>
       </div>
-      <span
-        v-else
-        class="muted"
-        >No file change patterns configured.</span
-      >
-    </div>
-
-    <div class="file-sources-group">
-      <span class="group-label group-label--lg">Pre-backup commands</span>
-      <div
-        v-if="preCommands.length > 0"
-        class="cmd-view-list"
-      >
+    </FileSourcesGroup>
+    <FileSourcesGroup
+      title="Pre-backup commands"
+      :values="preCommands.map((c) => commandPreview(c.command))"
+    >
+      <div class="cmd-view-list">
         <div
           v-for="(cmd, idx) in preCommands"
           :key="idx"
@@ -137,19 +116,12 @@ function timeoutLabel(cmd: HookCommand): string {
           <span class="field-hint">{{ timeoutLabel(cmd) }}</span>
         </div>
       </div>
-      <span
-        v-else
-        class="muted"
-        >None configured.</span
-      >
-    </div>
-
-    <div class="file-sources-group">
-      <span class="group-label group-label--lg">Post-backup commands</span>
-      <div
-        v-if="postCommands.length > 0"
-        class="cmd-view-list"
-      >
+    </FileSourcesGroup>
+    <FileSourcesGroup
+      title="Post-backup commands"
+      :values="postCommands.map((c) => commandPreview(c.command))"
+    >
+      <div class="cmd-view-list">
         <div
           v-for="(cmd, idx) in postCommands"
           :key="idx"
@@ -159,29 +131,11 @@ function timeoutLabel(cmd: HookCommand): string {
           <span class="field-hint">{{ timeoutLabel(cmd) }}</span>
         </div>
       </div>
-      <span
-        v-else
-        class="muted"
-        >None configured.</span
-      >
-    </div>
+    </FileSourcesGroup>
   </div>
 </template>
 
 <style scoped>
-.file-sources-view {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
-  margin-bottom: var(--space-4);
-}
-
-.file-sources-group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
 .cmd-view-list {
   display: flex;
   flex-direction: column;

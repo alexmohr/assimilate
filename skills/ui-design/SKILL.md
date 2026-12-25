@@ -172,7 +172,9 @@ Reach for these rather than rebuilding them.
   and keyboard behaviour; a hand-rolled row of buttons does not. Every tab
   panel is `.tab-content fade-in`.
 * **Disclosures** — `BaseDisclosure` (`title`, optional `badge` / `badgeTone`)
-  for a labelled section that opens and closes. It announces its state and
+  for a labelled section that opens and closes. `flush` makes it a row of a
+  card split by hairlines, with a `count` and a one-line `preview` of what is
+  inside while closed (a file set's parts). It announces its state and
   rotates its chevron on the shared duration; the badge says what is inside
   without opening it.
 * **Help** — `HelpHint` (`label`, optional `align="end"`), the `?` beside a

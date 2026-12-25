@@ -955,7 +955,9 @@ describe('AgentDetailView — default file change patterns', () => {
     const wrapper = await mountAsAdmin()
     await openSourcesFiles(wrapper)
 
-    expect(wrapper.text()).toContain('No file change patterns configured.')
+    expect(wrapper.findAll('.file-sources-empty').map((row) => row.text())).toContain(
+      'File change patternsNone',
+    )
   })
 
   it('lists parsed patterns with their action', async () => {

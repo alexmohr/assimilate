@@ -813,6 +813,7 @@ test.describe('Schedules management', () => {
       timeout_seconds: 7200,
     })
 
+    await own.getByRole('button', { name: 'Pre-backup commands' }).click()
     await expect(own.getByText('Timeout: 2 hours')).toBeVisible()
   })
 
@@ -836,6 +837,7 @@ test.describe('Schedules management', () => {
 
     const savedBody = await waitForSave()
     expect(savedBody.include_patterns_raw).toBe('/home/keep')
+    await own.getByRole('button', { name: 'Include patterns' }).click()
     await expect(own.locator('.path-item', { hasText: '/home/keep' })).toBeVisible()
   })
 

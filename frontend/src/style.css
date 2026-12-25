@@ -804,8 +804,32 @@
     background: var(--bg-hover);
   }
 
-  .disclosure-title {
+  .disclosure-label {
     flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+
+  .disclosure-title {
+    overflow-wrap: anywhere;
+  }
+
+  .disclosure-preview {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-secondary);
+    font-size: var(--fs-xs);
+    font-weight: 400;
+  }
+
+  .disclosure-count {
+    flex: none;
+    color: var(--text-secondary);
+    font-size: var(--fs-sm);
+    font-weight: 400;
   }
 
   .disclosure-chevron {
@@ -820,6 +844,33 @@
 
   .disclosure-body {
     margin-top: var(--space-4);
+  }
+
+  /* The same disclosure as a row of a card split by hairlines: the card is the
+     only frame, so the head has none. The chevron points at the title while
+     closed, like the settings section the row sits in. */
+  .disclosure-head--flush {
+    min-height: 2.75rem;
+    padding: var(--space-4) 0;
+    background: none;
+    border: none;
+    border-radius: 0;
+    font-size: var(--fs-md);
+    font-weight: 600;
+  }
+
+  .disclosure-head--flush .disclosure-chevron {
+    transform: rotate(-90deg);
+  }
+
+  .disclosure-head--flush .disclosure-chevron--open {
+    transform: none;
+  }
+
+  /* Lined up with the title: the 14px chevron and the gap after it. */
+  .disclosure-body--flush {
+    margin-top: 0;
+    padding: 0 0 var(--space-5) calc(14px + var(--space-4));
   }
 
   /* --- Icon list -----------------------------------------------------------
@@ -3802,6 +3853,20 @@
     background: var(--bg-input);
     border-radius: var(--radius-sm);
     border: 1px solid var(--border);
+  }
+
+  /* The same list as plain lines, for one that is already inside a ruled
+     group of its own. */
+  .paths-list--plain {
+    margin-bottom: 0;
+  }
+
+  .paths-list--plain .path-item {
+    padding: var(--space-1) 0;
+    background: none;
+    border: none;
+    border-radius: 0;
+    overflow-wrap: anywhere;
   }
 
   /* A per-agent override block inside a schedule form. */

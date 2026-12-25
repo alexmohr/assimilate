@@ -82,6 +82,19 @@ test.describe('Append-only repositories', () => {
     ).toHaveCount(1)
   })
 
+  test("the line for a Storage Box runs the provider's borg and keeps the relative path", async ({
+    page,
+  }) => {
+    await loginAsAdmin(page)
+    const box = await seededIdByName(page, '/api/repos', 'offsite-hetzner')
+    const res = await page.request.get(`/api/repos/${box}/append-only`)
+    expect(res.status()).toBe(200)
+    const body = (await res.json()) as { backup_key: { authorized_keys_line: string } }
+    expect(body.backup_key.authorized_keys_line).toContain(
+      `command="borg-1.4 serve --append-only --restrict-to-repository './backups/offsite-hetzner'",restrict `,
+    )
+  })
+
   test('the switch turns append-only off and on again on the real login', async ({ page }) => {
     await loginAsAdmin(page)
     const vault = await seededIdByName(page, '/api/repos', 'vault-offsite')

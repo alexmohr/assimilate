@@ -31,8 +31,8 @@ sshd runs one forced command per key per login, so append-only covers an SSH log
 
 - Admin access. The settings, and every endpoint behind them, are admin-only.
 - A [repository](repositories.md) whose host the server can already log in to with its own key. If it cannot, the setup asks for the login's SSH password once.
-- A repository host that enforces the restriction, and a repository path that is absolute. See [Limitations](#limitations): Hetzner Storage Boxes, rsync.net and BorgBase are not suitable.
-- borg 1.x, 1.1 or later, installed as `borg` on the repository host. borg 2 replaces `--append-only` with `--permissions`, which this feature does not use.
+- A repository host that enforces the restriction. See [Limitations](#limitations) for the hosting providers.
+- borg 1.x, 1.1 or later, installed as `borg` on the repository host. For a [provider](provider-guides.md) that names it differently, the restriction runs the provider's borg, such as `borg-1.4` on a Hetzner Storage Box. borg 2 replaces `--append-only` with `--permissions`, which this feature does not use.
 
 ## Limitations
 
@@ -40,14 +40,17 @@ Append-only is only as good as the host's SSH server. It has to run the command 
 
 | Host | Append-only in Assimilate |
 |------|---------------------------|
-| Your own machine with OpenSSH | Works, with an absolute repository path. See the [setup guide](provider-guides.md#self-hosted-repository-host) |
-| Hetzner Storage Box | Does not protect the repository. The box has been reported to ignore `command=`. If it does obey it, borg refuses the usual `./backups` paths |
-| rsync.net | Not suitable. The restriction runs `borg`, while rsync.net selects the version by names such as `borg14` |
+| Your own machine with OpenSSH | Works. See the [setup guide](provider-guides.md#self-hosted-repository-host) |
+| Hetzner Storage Box | Works on a sub-account: the box runs the forced command for borg, a shell and SFTP alike. The main account has not been tested. See the [provider guide](provider-guides.md#append-only-on-a-storage-box) |
+| rsync.net | Not tested. The restriction runs `borg14`, the borg Assimilate uses there. [Check that the host enforces it](#check-that-a-host-enforces-the-restriction) |
 | BorgBase | Not available, since `authorized_keys` cannot be edited. Assign the server's key with BorgBase's own [append-only access](provider-guides.md#append-only-keys) |
 
 ### Repository paths that start with `./`
 
-A path such as `./backups/web` is relative to the login's home directory. The restriction Assimilate writes names it as an absolute path, so the two do not match. On a host that enforces the restriction, borg then refuses every backup to that repository with `Repository path not allowed`. Give the repository its absolute path, for example `/home/borg/backups/web`, before you turn append-only on. If you already turned it on, turn it off to let backups through again.
+A path such as `./backups/web` is relative to the login's home directory. The restriction names it the same way, and borg resolves both from the directory the login starts in.
+
+!!! note "Append-only turned on by an earlier version"
+    Earlier versions wrote every path as an absolute one and always ran plain `borg`. For a login with `./` paths, or on a Hetzner Storage Box or rsync.net, **Check now** therefore shows the restriction as missing. Select **Reapply** once to rewrite it.
 
 ### What agents can do on a host that does not enforce it
 
@@ -55,7 +58,7 @@ Agents log in with the server's own key, through [SSH agent forwarding](ssh-agen
 
 The server [signs a login only for the SSH users of the agent's own repositories](ssh-agent-forwarding.md#which-logins-the-relay-signs). A separate SSH user or sub-account for each backup machine therefore keeps one machine away from the others' repositories. It does not protect a machine's own history from that machine.
 
-As a stopgap, use snapshots that the provider or the host's filesystem takes and that the SSH login cannot delete, such as [Storage Box snapshots](provider-guides.md#append-only-on-a-storage-box). They bring the storage back to the time they were taken. They are not append-only: what was written since the last one is lost, and a deletion nobody notices before the oldest snapshot expires is permanent.
+As a stopgap, use snapshots that the provider or the host's filesystem takes and that the SSH login cannot delete, such as [Storage Box snapshots](provider-guides.md#snapshots-on-a-storage-box). They bring the storage back to the time they were taken. They are not append-only: what was written since the last one is lost, and a deletion nobody notices before the oldest snapshot expires is permanent.
 
 ### Check that a host enforces the restriction
 
@@ -83,6 +86,8 @@ The server changes the file in an order that cannot lock it out:
 2. Only then, logging in with the maintenance key, it replaces the server key's line with the restricted one. The restriction names every repository on the login with `--restrict-to-repository`.
 3. It checks that the backup key still authenticates, and undoes the change if it does not.
 
+Every other line that holds the server key is removed, since it would let agents in without the restriction. So is the server key in RFC 4716 format (`---- BEGIN SSH2 PUBLIC KEY ----`), which Hetzner Storage Boxes read for SFTP on port 22: that format cannot carry a restriction. Turning append-only off does not put it back.
+
 Lines it does not manage, comments and blank lines included, are kept. SFTP cannot replace a file atomically, so the file as Assimilate first found it is copied to `~/.ssh/authorized_keys.assimilate-backup` before anything changes, and the copy is never overwritten by later changes.
 
 ### When the change cannot be recorded
@@ -107,6 +112,8 @@ command="borg serve --append-only --restrict-to-repository '/srv/borg/nas-offsit
 ssh-ed25519 AAAA... assimilate-maintenance
 ```
 
+The lines name the borg of the host's provider and the login's repositories, so copy them from the dialog. Remove any other copy of the server key from the file.
+
 Select **Check now** afterwards. Backups fail with a permission error until the maintenance key's line is there.
 
 ### Adding a repository to an append-only login
@@ -125,7 +132,9 @@ The restriction names the repository key, so [regenerating it](ssh-agent-forward
 |--------|---------|
 | **Backup key** | The key the agents use is accepted |
 | **Maintenance key** | The maintenance key is accepted |
-| **Restriction in place** | The file restricts the backup key to append-only access for exactly the login's repositories |
+| **Restriction in place** | The file restricts the backup key to append-only access for exactly the login's repositories, through the provider's borg, and does not hold the key without the restriction as well |
+
+If the file also holds the backup key without the restriction, as another line or in RFC 4716 format, the check says so. Select **Reapply** to remove that copy.
 
 !!! warning "The check cannot prove borg refuses deletions"
     borg gives a client no way to ask whether its connection is append-only: `borg prune` and `borg delete` appear to succeed and `borg compact` silently does nothing. The check reads the file, not borg's behaviour. Assimilate protects itself against a restriction that went missing differently: maintenance notices deletions it did not make (below).

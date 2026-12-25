@@ -47,17 +47,21 @@ Enter the sub-account's name, for example `u123456-sub1`, as both **SSH host** a
 
 ### Append-only on a Storage Box
 
-!!! warning "A Storage Box repository is not protected from its own backup machine"
-    Leave **Settings → Append-only** off for a Storage Box. It does not protect the repository, and it can stop backups from working.
+[Append-only](append-only.md) works on a Storage Box. The box runs the command that `authorized_keys` forces on the agents' key, so that key gets neither a shell nor SFTP, on port 23 or port 22, and reaches only the listed repositories. The restriction runs `borg-1.4`, and `./backups/...` paths work as they are.
 
-[Append-only](append-only.md) relies on the host running the command that `authorized_keys` forces on the agents' key, for exactly the listed repository paths. On a Storage Box that fails either way:
+1. Give the backup machine [a sub-account](#one-sub-account-per-backup-machine) and add its repository.
+2. Open the repository, select **Settings → Append-only** and turn on **Append-only**.
+3. If the section asks for the SSH password, enter the sub-account's. It is used once and is not stored.
+4. [Check that the box enforces the restriction](append-only.md#check-that-a-host-enforces-the-restriction), on port 23.
 
-- **The box ignores the forced command**, as has been reported to the project. The agents' key then keeps full access, although **Check now** shows the restriction in place, because it reads the file only.
-- **The box runs the forced command.** Hetzner's documentation describes an append-only mode with a restricted key. Assimilate writes the path into the restriction as an absolute one, so it does not match a `./backups/...` repository, and borg refuses every backup with `Repository path not allowed`.
+Turning it on removes the server's key in RFC 4716 format from the box's `authorized_keys`, if it is there. The box reads that format for SFTP on port 22, and it cannot carry the restriction.
 
-So Assimilate cannot make a Storage Box append-only, and a compromised backup machine can delete everything its SSH user can reach. [Limitations](append-only.md#limitations) has the details and a command that shows how a host behaves.
+!!! note
+    The forced command was tested on a sub-account, not on the main account of a box. The main account also reaches the directories of all sub-accounts, so keep its password, and any key it accepts, off the backup machines.
 
-Use the box's **snapshots** as a stopgap. Turn on automatic snapshots under **Snapshots** in the Hetzner Console. Nothing can be written to the directory that holds them over SSH, so the key cannot delete them. They are a coarse recovery point, not append-only:
+### Snapshots on a Storage Box
+
+Use the box's **snapshots** as a second line of defence, next to append-only or where it is off. Turn on automatic snapshots under **Snapshots** in the Hetzner Console. Nothing can be written to the directory that holds them over SSH, so the key cannot delete them. They are a coarse recovery point, not append-only:
 
 - Restoring a snapshot takes the whole box back, all repositories included, and deletes everything newer, newer snapshots too. Single directories can be copied out of `/home/.zfs/snapshot` instead.
 - The box keeps 10 to 40 automatic snapshots, depending on the plan, and then drops the oldest. Choose the schedule so that they reach back further than you need to notice a problem.
@@ -74,8 +78,8 @@ rsync.net runs several borg versions side by side and selects one by the name of
 5. Enter the passphrase and select **Create Repo** (or **Import Repo**).
 6. [Verify the first backup and restore](#verify-the-first-backup-and-restore).
 
-!!! warning "Append-only"
-    rsync.net lets you restrict a key in `authorized_keys`, but leave Assimilate's **Settings → Append-only** off there. It writes a restriction that runs `borg`, not `borg14`, and that does not match a path starting with `./`. See [Limitations](append-only.md#limitations).
+!!! note "Append-only"
+    rsync.net lets you restrict a key in `authorized_keys`, and Assimilate's [append-only](append-only.md) writes the restriction with `borg14`. This has not been tested on an rsync.net account. After turning it on, [check that the host enforces it](append-only.md#check-that-a-host-enforces-the-restriction) before you rely on it.
 
 rsync.net's own protection is its ZFS snapshots, which are read-only and cannot be changed by the account's key. Accounts have seven daily snapshots by default and more can be added. The discounted accounts sold for borg do not include snapshots.
 
@@ -214,7 +218,7 @@ Keep the repository's passphrase somewhere other than the Assimilate server and 
 | Repository path | You choose | `./backups` | You choose | `./repo`, entered by hand |
 | `BORG_REMOTE_PATH` | Not set | `borg-1.4` | `borg14` | Not set |
 | Key deploy | SFTP offered first | SFTP | SFTP | In the BorgBase console |
-| Assimilate's append-only | Yes, with an absolute path | No, use snapshots | No, use snapshots | No, use an append-only key |
+| Assimilate's append-only | Yes | Yes | Not tested | No, use an append-only key |
 
 ## Related Pages
 

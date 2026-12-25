@@ -88,6 +88,13 @@ impl RemoteBorg {
     }
 }
 
+/// The executable a remote side runs: the provider's borg where it names one,
+/// plain `borg` otherwise.
+#[must_use]
+pub fn remote_executable(remote_borg: Option<RemoteBorg>) -> &'static str {
+    remote_borg.map_or("borg", RemoteBorg::executable)
+}
+
 /// How the server installs its SSH key on a host.
 #[derive(
     Debug,

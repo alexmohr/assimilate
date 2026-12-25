@@ -10,9 +10,10 @@
 //! edits can be tested without a host. Lines Assimilate does not manage,
 //! comments and blank lines included, are kept as they are.
 
+use shared::provider::{RemoteBorg, remote_executable};
 use ssh_key::PublicKey;
 
-use super::shell_escape;
+use super::{shell_escape, ssh2_keys};
 
 /// The comment on the maintenance key's line, which marks it as Assimilate's.
 pub const MAINTENANCE_COMMENT: &str = "assimilate-maintenance";
@@ -41,22 +42,35 @@ pub enum Restriction {
     Other,
 }
 
-/// The absolute path borg sees for a repository: the URL Assimilate builds
-/// drops any leading slash and borg reads the rest as absolute.
+/// The path borg sees for a repository: the URL Assimilate builds drops any
+/// leading slash and borg reads the rest as absolute, except that `./` stands
+/// for the directory `borg serve` starts in, the login's home. The restriction
+/// names such a path the same way, so that borg resolves both alike.
 #[must_use]
 pub fn borg_repo_path(repo_path: &str) -> String {
-    format!("/{}", repo_path.trim_start_matches('/'))
+    let path = repo_path.trim_start_matches('/');
+    if path.starts_with("./") {
+        path.to_owned()
+    } else {
+        format!("/{path}")
+    }
 }
 
 /// The forced command that makes a connection append-only and limits it to
 /// `repo_paths`.
+///
+/// It replaces the command the client asks for, `BORG_REMOTE_PATH` included,
+/// so it has to name the borg the host's provider needs itself.
 ///
 /// # Errors
 ///
 /// Returns [`AuthorizedKeysError::NoRepositories`] for an empty list, and
 /// [`AuthorizedKeysError::UnsafePath`] for a path with a quote, backslash or
 /// control character, which would end the option's value early.
-pub fn forced_command(repo_paths: &[String]) -> Result<String, AuthorizedKeysError> {
+pub fn forced_command(
+    remote_borg: Option<RemoteBorg>,
+    repo_paths: &[String],
+) -> Result<String, AuthorizedKeysError> {
     if repo_paths.is_empty() {
         return Err(AuthorizedKeysError::NoRepositories);
     }
@@ -74,7 +88,8 @@ pub fn forced_command(repo_paths: &[String]) -> Result<String, AuthorizedKeysErr
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(format!(
-        "borg serve --append-only {}",
+        "{} serve --append-only {}",
+        remote_executable(remote_borg),
         restrictions.join(" ")
     ))
 }
@@ -99,9 +114,10 @@ fn key_line(key: &PublicKey) -> String {
 /// See [`forced_command`].
 pub fn restricted_line(
     backup: &PublicKey,
+    remote_borg: Option<RemoteBorg>,
     repo_paths: &[String],
 ) -> Result<String, AuthorizedKeysError> {
-    let command = forced_command(repo_paths)?;
+    let command = forced_command(remote_borg, repo_paths)?;
     Ok(format!(
         "command=\"{command}\",restrict {}",
         key_line(backup)
@@ -163,7 +179,7 @@ fn holds_key(line: &str, key: &PublicKey) -> bool {
     parse_line(line).is_some_and(|parsed| parsed.key.key_data() == key.key_data())
 }
 
-fn join(lines: &[String]) -> String {
+fn join(lines: &[impl std::borrow::Borrow<str>]) -> String {
     let mut text = lines.join("\n");
     text.push('\n');
     text
@@ -204,17 +220,20 @@ pub fn with_maintenance_key(existing: &str, maintenance: &PublicKey) -> String {
 pub fn with_restricted_backup_key(
     existing: &str,
     backup: &PublicKey,
+    remote_borg: Option<RemoteBorg>,
     repo_paths: &[String],
 ) -> Result<String, AuthorizedKeysError> {
-    let restricted = restricted_line(backup, repo_paths)?;
+    let restricted = restricted_line(backup, remote_borg, repo_paths)?;
     Ok(with_restricted_line(existing, backup, &restricted))
 }
 
 /// Puts `restricted`, the agents' key as [`restricted_line`] built it, in
-/// place of the key's line, or at the end when the file has none.
+/// place of the key's line, or at the end when the file has none. The key in
+/// RFC 4716 format is taken out: that format cannot carry the restriction.
 #[must_use]
 pub fn with_restricted_line(existing: &str, backup: &PublicKey, restricted: &str) -> String {
-    replace_key_lines(existing, backup, restricted)
+    let openssh_only = join(&ssh2_keys::lines_without(existing, backup));
+    replace_key_lines(&openssh_only, backup, restricted)
 }
 
 /// Turns append-only off: the agents' key becomes a plain line again and the
@@ -263,6 +282,18 @@ pub fn restriction_of(existing: &str, backup: &PublicKey) -> Restriction {
         .map_or(Restriction::Absent, |parsed| classify(parsed.options))
 }
 
+/// Whether the agents' key can also be used some other way than append-only: on
+/// a line of its own without the restriction, or in RFC 4716 format.
+#[must_use]
+pub fn has_unrestricted_copy(existing: &str, backup: &PublicKey) -> bool {
+    ssh2_keys::holds(existing, backup)
+        || existing
+            .lines()
+            .filter_map(parse_line)
+            .filter(|parsed| parsed.key.key_data() == backup.key_data())
+            .any(|parsed| classify(parsed.options) != Restriction::AppendOnly)
+}
+
 /// Splits `options` at the commas outside double quotes.
 fn split_options(options: &str) -> Vec<&str> {
     let mut parts = Vec::new();
@@ -303,7 +334,8 @@ fn command_option(options: &str) -> Option<String> {
     })
 }
 
-/// The words `borg serve --append-only` is made of.
+/// The words `borg serve --append-only` is made of, with borg under any name a
+/// provider gives it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ServeWord {
     Borg,
@@ -319,7 +351,10 @@ impl std::str::FromStr for ServeWord {
             "borg" => Ok(Self::Borg),
             "serve" => Ok(Self::Serve),
             "--append-only" => Ok(Self::AppendOnly),
-            _ => Err(()),
+            _ => word
+                .parse::<RemoteBorg>()
+                .map(|_| Self::Borg)
+                .map_err(|_| ()),
         }
     }
 }
@@ -434,7 +469,7 @@ mod tests {
 
     #[test]
     fn forced_command_restricts_to_each_repository() {
-        let command = forced_command(&paths(&["/srv/borg/a", "srv/borg/b"])).unwrap();
+        let command = forced_command(None, &paths(&["/srv/borg/a", "srv/borg/b"])).unwrap();
         assert_eq!(
             command,
             "borg serve --append-only --restrict-to-repository '/srv/borg/a' \
@@ -444,7 +479,7 @@ mod tests {
 
     #[test]
     fn forced_command_quotes_a_path_with_a_space() {
-        let command = forced_command(&paths(&["/srv/my repos/a"])).unwrap();
+        let command = forced_command(None, &paths(&["/srv/my repos/a"])).unwrap();
         assert!(command.ends_with("'/srv/my repos/a'"), "{command}");
     }
 
@@ -452,7 +487,7 @@ mod tests {
     fn forced_command_refuses_a_path_that_could_end_the_option_early() {
         for bad in ["/srv/a\"b", "/srv/a\\b", "/srv/a\nb"] {
             assert_eq!(
-                forced_command(&paths(&[bad])),
+                forced_command(None, &paths(&[bad])),
                 Err(AuthorizedKeysError::UnsafePath(borg_repo_path(bad))),
                 "{bad:?}"
             );
@@ -462,14 +497,14 @@ mod tests {
     #[test]
     fn forced_command_needs_a_repository() {
         assert_eq!(
-            forced_command(&[]),
+            forced_command(None, &[]),
             Err(AuthorizedKeysError::NoRepositories)
         );
     }
 
     #[test]
     fn a_single_quote_in_a_path_is_escaped_for_the_shell() {
-        let command = forced_command(&paths(&["/srv/it's"])).unwrap();
+        let command = forced_command(None, &paths(&["/srv/it's"])).unwrap();
         assert!(command.ends_with("'/srv/it'\\''s'"), "{command}");
     }
 
@@ -479,7 +514,7 @@ mod tests {
         let other = key("alice@laptop");
         let existing = format!("# my keys\n\n{}\n{}\n", key_line(&other), key_line(&backup));
         let updated =
-            with_restricted_backup_key(&existing, &backup, &paths(&["/srv/borg/a"])).unwrap();
+            with_restricted_backup_key(&existing, &backup, None, &paths(&["/srv/borg/a"])).unwrap();
 
         let mut lines = updated.lines();
         assert_eq!(lines.next(), Some("# my keys"));
@@ -495,17 +530,17 @@ mod tests {
     #[test]
     fn restricting_twice_changes_nothing_further() {
         let backup = key("assimilate-server");
-        let once = with_restricted_backup_key("", &backup, &paths(&["/srv/a"])).unwrap();
-        let twice = with_restricted_backup_key(&once, &backup, &paths(&["/srv/a"])).unwrap();
+        let once = with_restricted_backup_key("", &backup, None, &paths(&["/srv/a"])).unwrap();
+        let twice = with_restricted_backup_key(&once, &backup, None, &paths(&["/srv/a"])).unwrap();
         assert_eq!(once, twice);
     }
 
     #[test]
     fn restricting_updates_the_paths() {
         let backup = key("assimilate-server");
-        let once = with_restricted_backup_key("", &backup, &paths(&["/srv/a"])).unwrap();
-        let twice =
-            with_restricted_backup_key(&once, &backup, &paths(&["/srv/a", "/srv/b"])).unwrap();
+        let once = with_restricted_backup_key("", &backup, None, &paths(&["/srv/a"])).unwrap();
+        let twice = with_restricted_backup_key(&once, &backup, None, &paths(&["/srv/a", "/srv/b"]))
+            .unwrap();
         assert_eq!(twice.lines().count(), 1);
         assert!(twice.contains("'/srv/b'"));
     }
@@ -514,14 +549,15 @@ mod tests {
     fn restricting_collapses_duplicate_lines_of_the_key() {
         let backup = key("assimilate-server");
         let existing = format!("{}\n{}\n", key_line(&backup), key_line(&backup));
-        let updated = with_restricted_backup_key(&existing, &backup, &paths(&["/srv/a"])).unwrap();
+        let updated =
+            with_restricted_backup_key(&existing, &backup, None, &paths(&["/srv/a"])).unwrap();
         assert_eq!(updated.lines().count(), 1);
     }
 
     #[test]
     fn restricting_adds_the_key_when_the_file_lacks_it() {
         let backup = key("assimilate-server");
-        let updated = with_restricted_backup_key("", &backup, &paths(&["/srv/a"])).unwrap();
+        let updated = with_restricted_backup_key("", &backup, None, &paths(&["/srv/a"])).unwrap();
         assert_eq!(restriction_of(&updated, &backup), Restriction::AppendOnly);
     }
 
@@ -616,6 +652,7 @@ mod tests {
             &with_restricted_backup_key(
                 &format!("{}\n", key_line(&other)),
                 &backup,
+                None,
                 &paths(&["/srv/a"]),
             )
             .unwrap(),
@@ -647,7 +684,8 @@ mod tests {
     fn a_line_that_is_not_a_key_is_left_alone() {
         let backup = key("assimilate-server");
         let existing = "this is not a key\n";
-        let updated = with_restricted_backup_key(existing, &backup, &paths(&["/srv/a"])).unwrap();
+        let updated =
+            with_restricted_backup_key(existing, &backup, None, &paths(&["/srv/a"])).unwrap();
         assert!(updated.starts_with("this is not a key\n"));
     }
 
@@ -674,7 +712,7 @@ mod tests {
     #[test]
     fn a_path_with_a_quote_and_a_metacharacter_is_still_an_append_only_command() {
         let backup = key("assimilate-server");
-        let command = forced_command(&paths(&["/srv/a';rm"])).unwrap();
+        let command = forced_command(None, &paths(&["/srv/a';rm"])).unwrap();
         assert!(command.contains("'\\''"), "{command}");
         let line = format!("command=\"{command}\",restrict {}", key_line(&backup));
         assert_eq!(restriction_of(&line, &backup), Restriction::AppendOnly);
@@ -734,5 +772,72 @@ mod tests {
             key_line(&backup)
         );
         assert_eq!(restriction_of(&line, &backup), Restriction::AppendOnly);
+    }
+
+    #[test]
+    fn a_path_in_the_home_directory_is_named_relative_to_it() {
+        for typed in ["./backups/web", "/./backups/web"] {
+            assert_eq!(borg_repo_path(typed), "./backups/web");
+        }
+        assert_eq!(borg_repo_path(".backups/web"), "/.backups/web");
+    }
+
+    #[test]
+    fn the_providers_borg_is_forced_and_recognized() {
+        let backup = key("assimilate-server");
+        for (remote_borg, expected) in [
+            (None, "borg serve --append-only "),
+            (
+                Some(RemoteBorg::HetznerBorg14),
+                "borg-1.4 serve --append-only ",
+            ),
+            (
+                Some(RemoteBorg::RsyncNetBorg14),
+                "borg14 serve --append-only ",
+            ),
+        ] {
+            let line = restricted_line(&backup, remote_borg, &paths(&["./a"])).unwrap();
+            assert!(line.starts_with(&format!("command=\"{expected}")), "{line}");
+            assert_eq!(restriction_of(&line, &backup), Restriction::AppendOnly);
+        }
+        let unknown = format!(
+            "command=\"borg-9 serve --append-only\" {}",
+            key_line(&backup)
+        );
+        assert_eq!(restriction_of(&unknown, &backup), Restriction::Other);
+    }
+
+    #[test]
+    fn restricting_takes_out_the_key_in_rfc_4716_format() {
+        let backup = key("assimilate-server");
+        let alice = key("alice");
+        let existing = format!(
+            "{}{}{}\n",
+            ssh2_keys::block(&alice),
+            ssh2_keys::block(&backup),
+            key_line(&backup)
+        );
+        let updated =
+            with_restricted_backup_key(&existing, &backup, None, &paths(&["/srv/a"])).unwrap();
+        assert!(!ssh2_keys::holds(&updated, &backup), "{updated}");
+        assert!(ssh2_keys::holds(&updated, &alice), "{updated}");
+        assert!(!has_unrestricted_copy(&updated, &backup));
+    }
+
+    #[test]
+    fn a_copy_of_the_key_without_the_restriction_is_noticed() {
+        let backup = key("assimilate-server");
+        let restricted = restricted_line(&backup, None, &paths(&["/srv/a"])).unwrap();
+        assert!(!has_unrestricted_copy(&restricted, &backup));
+        for copy in [
+            key_line(&backup),
+            format!("command=\"/bin/true\" {}", key_line(&backup)),
+            ssh2_keys::block(&backup),
+        ] {
+            let text = format!("{restricted}\n{copy}\n");
+            assert!(has_unrestricted_copy(&text, &backup), "{text}");
+        }
+        let someone_else = format!("{restricted}\n{}\n", key_line(&key("alice")));
+        assert!(!has_unrestricted_copy(&someone_else, &backup));
     }
 }

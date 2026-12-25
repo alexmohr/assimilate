@@ -12,23 +12,7 @@ vi.mock('../api/appendOnly', () => ({
 }))
 // The real builder talks to the server's cron preview; the panel only needs
 // its v-model.
-vi.mock('./CronBuilder.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return {
-    default: defineComponent({
-      props: { modelValue: { type: String, required: true } },
-      emits: ['update:modelValue'],
-      setup:
-        (props, { emit }) =>
-        () =>
-          h('input', {
-            class: 'cron-stub',
-            value: props.modelValue,
-            onInput: (e: Event) => emit('update:modelValue', (e.target as HTMLInputElement).value),
-          }),
-    }),
-  }
-})
+vi.mock('./CronBuilder.vue', () => import('../test-utils/cronBuilderStub'))
 
 import {
   keepArchive,

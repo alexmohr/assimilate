@@ -332,6 +332,18 @@ async fn session_cleanup_tick(pool: &sqlx::PgPool) {
     }
 }
 
+/// Waits for the next tick. Returns `false` once the server shuts down.
+async fn ticked(
+    interval: &mut tokio::time::Interval,
+    shutdown_token: &tokio_util::sync::CancellationToken,
+) -> bool {
+    tokio::select! {
+        biased;
+        () = shutdown_token.cancelled() => false,
+        _ = interval.tick() => true,
+    }
+}
+
 /// Runs the maintenance of append-only repositories as it comes due: the
 /// agents' key cannot delete from them, so the server prunes and compacts them.
 /// Offsite copies come due on the same tick.
@@ -340,12 +352,7 @@ async fn run_maintenance_ticks(
     shutdown_token: tokio_util::sync::CancellationToken,
 ) {
     let mut interval = tokio::time::interval(maintenance_check_interval());
-    loop {
-        tokio::select! {
-            biased;
-            () = shutdown_token.cancelled() => return,
-            _ = interval.tick() => {}
-        }
+    while ticked(&mut interval, &shutdown_token).await {
         crate::maintenance::run_due(&state).await;
         crate::offsite::run_due(&state).await;
     }
@@ -357,12 +364,7 @@ async fn run_server_backup_ticks(
     shutdown_token: tokio_util::sync::CancellationToken,
 ) {
     let mut interval = tokio::time::interval(maintenance_check_interval());
-    loop {
-        tokio::select! {
-            biased;
-            () = shutdown_token.cancelled() => return,
-            _ = interval.tick() => {}
-        }
+    while ticked(&mut interval, &shutdown_token).await {
         crate::server_backup::run_due(&state).await;
     }
 }

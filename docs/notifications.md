@@ -103,6 +103,7 @@ Below the header, the channel's settings are collapsible sections stacked in one
 | **Scope** | The repositories, hosts and schedules the channel is limited to; each change applies at once |
 | **Link** | Where its notifications lead; **Edit** to change it |
 | **Content** | The title and message templates, see [Custom Content](#custom-content) |
+| **Summary report** | When the channel sends its [summary report](#summary-report), with a preview; not offered for web push and Pushover |
 | **Delivery history** | This channel's recent deliveries, see [Delivery History](#delivery-history) |
 
 ### Email (SMTP)
@@ -392,6 +393,65 @@ Through the API, a rule can also be scoped to a specific **repository** (`repo_i
 - A rule scoped to a repository fires only for events that name that repository; one scoped to an agent fires only for events that name that agent. A rule scoped to both needs both to match.
 - An event that names no repository or no agent does **not** fire a rule scoped to one. A **Check Failed** alert from the server's own [maintenance of an append-only repository](append-only.md#maintenance), for example, names the repository but no agent, so it fires a rule scoped to that repository and no rule scoped to an agent. This is stricter than [channel scope](#channel-scope), which lets such events through: a rule asks for events *about* a repository or agent, and an event about none is not.
 - A channel with several rules for the same event type is delivered to once if any of them matches.
+
+## Summary Report
+
+A channel can send one message a day, or one a week, that sums up how backups are doing. It is off until you switch it on for a channel, and it works beside the channel's events: a channel can send the report, events, or both.
+
+![Summary report section of a channel's page](assets/screenshots/notification-summary-report.png)
+
+Open the **Summary report** section of the channel's page and click **Edit**:
+
+| Setting | Meaning |
+|---------|---------|
+| **Frequency** | **Off** (the default), **Daily** or **Weekly** |
+| **Day** | The day a weekly report is sent on |
+| **Time** | The time of day it is sent, in the server's timezone (`timezone` in the [system settings](configuration.md)), like every schedule. On the days the clocks change it is still sent once |
+
+**Preview** shows the report as it would look now, and **Send now** sends that one to the channel. Both use the saved settings and work while the report is off. Like a test, a report sent this way is not listed in the delivery history, and the next scheduled one is sent as usual.
+
+![A summary report as an email](assets/screenshots/summary-report-email.png)
+
+### What it contains
+
+A daily report covers the time since the same time the day before, a weekly one the week before:
+
+| Section | Contents | Each line links to |
+|---------|----------|--------------------|
+| **Backups** | How many backups ran, succeeded and failed. Failed ones and those with warnings are listed, once per schedule, host and repository | The latest of those runs in the Activity Log |
+| **Overdue** | Backups that did not succeed when their schedule expected it, or never have, by the same rule as the dashboard | The schedule |
+| **Quotas** | Repositories over the warning or critical threshold of their [quota](quotas.md) | The repository |
+| **Storage** | How much space the repositories take and by how much each grew or shrank | The repository |
+| **Agents** | Agents that are offline, and when each was last seen | The agent |
+| **Checks** | How many repository checks and archive verifications ran, plus the [maintenance runs](append-only.md#maintenance) of append-only repositories, and which failed | The schedule, or the repository |
+
+Overdue backups, quotas and agents are told as they are when the report is sent; the rest is about the period. A failed [canary check](scheduling.md#canary-check) shows up as a backup with warnings. Check and verification results are kept for 90 days, starting with the version that added the report.
+
+The links need the `public_url` setting, as described under [Activity Log Deep Links](#activity-log-deep-links). A channel whose **Link** is set to **No link** sends a report without any, and one with an address of its own uses that for the link at the foot of the report.
+
+An email lists up to 20 lines per section and a message to a messaging service up to 5, or fewer when they would not fit; the rest are counted. The channel's own [title and message templates](#custom-content) are for events and do not change the report.
+
+### Which channels can send it
+
+Email, webhook, ntfy, Gotify, Telegram, Slack and Discord. An email has an HTML and a plain text version. A webhook receives the usual payload with the `event_type` `summary_report`, the headline as `title`, the whole text as `message`, what needs a look as `warnings`, and as `status` `success`, `warning` or `failed`.
+
+Web push and Pushover are left out: a push notification shows a line or two, and Pushover cuts a message at 1024 characters.
+
+### Who sees what
+
+An email address or a chat is not a user of Assimilate, so it has no permissions of its own. What a report may name is decided by the [channel scope](#channel-scope), which only an admin can set. Before you point a channel at people who should not know about every host, limit its scope.
+
+The report applies the scope more strictly than events do, and leaves out whatever is not known to be inside it:
+
+- A backup or a check has to match every category the scope lists. A backup started by hand belongs to no schedule, so a channel limited to schedules does not report it.
+- A repository or a host on its own (its quota, growth or connection) also has to be tied to the rest of the scope by a schedule. A channel limited to one repository, for example, only reports the hosts that a schedule backs up to it.
+- The counts cover only what is in scope too.
+
+### When the server was down
+
+If the server is not running when a report is due, it sends one report a few minutes after it starts, covering everything since the last one. It never sends one per missed day, and restarting it does not send a report again. Pausing the channel, or changing the report's schedule, starts afresh: the next report is the next one on the schedule.
+
+A report that cannot be delivered is marked failed in the [delivery history](#delivery-history) with the reason and is not tried again, like any other notification.
 
 ## VAPID Keys (Web Push)
 

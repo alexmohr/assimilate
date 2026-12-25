@@ -1741,7 +1741,8 @@ api POST "/api/notifications/channels" '{
 # It is left on the shared default content template (which already includes the deduplicated
 # size on a successful backup), and on the automatic link: each message opens the page about
 # what it reports. Ops Webhook links to an own status page instead (docs/notifications.md).
-api POST "/api/notifications/channels" '{
+# It also sends the weekly summary report, whose preview shows the seeded backups.
+ADMIN_EMAIL_ID=$(api POST "/api/notifications/channels" '{
     "name": "Admin Email",
     "channel_type": "email",
     "config": {
@@ -1753,7 +1754,9 @@ api POST "/api/notifications/channels" '{
         "from_address": "backups@example.com",
         "to_addresses": ["admin@example.com"]
     }
-}' > /dev/null
+}' | jq -r '.id')
+api PUT "/api/notifications/channels/$ADMIN_EMAIL_ID/report" \
+    '{"frequency":"weekly","weekday":"monday","time":"07:00"}' > /dev/null
 
 # Phone Alerts is an ntfy channel, created through the API because the server encrypts its access
 # token into notification_channels.secret_encrypted and only reports has_secret. It covers the

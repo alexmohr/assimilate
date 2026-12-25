@@ -371,6 +371,9 @@ See [SSH Tunnels](ssh-tunnels.md) for configuration details.
 | `GET` / `POST` | `/api/notifications/channels` | List or create notification channels |
 | `PUT` / `DELETE` | `/api/notifications/channels/{id}` | Update or delete a channel |
 | `POST` | `/api/notifications/channels/{id}/test` | Send a test notification |
+| `PUT` | `/api/notifications/channels/{id}/report` | Set when a channel sends its [summary report](notifications.md#summary-report): `frequency` (`off`, `daily` or `weekly`), `weekday` (`monday` to `sunday`) and `time` (`HH:MM` in the server's timezone) |
+| `GET` | `/api/notifications/channels/{id}/report/preview` | The summary report the channel would send now: `subject`, `html` (`null` unless it is an email channel) and `text` |
+| `POST` | `/api/notifications/channels/{id}/report/send` | Send that report now |
 | `GET` / `POST` | `/api/notifications/rules` | List or create notification rules |
 | `DELETE` | `/api/notifications/rules/{id}` | Delete a rule |
 | `GET` | `/api/notifications/deliveries` | List recent notification deliveries (`limit`, default 50, 1 to 1000) |

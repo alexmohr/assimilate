@@ -25,7 +25,7 @@ If the page doesn't load yet, the seed is still running; reload it after a minut
 - **Append-only:** `vault-offsite` is an append-only repository (open its **Settings → Append-only**). Its agents cannot delete from it; the server prunes and compacts it on a maintenance schedule, and one archive deletion is queued for the next run.
 - **Server backup:** the server backs itself up into `server-self-backup` every night (open **Server Backup**). Click **Back up now** to watch a run, or export a recovery kit.
 - **Archives:** browse any archive's files, search them, download a file, or restore one to a host. In a `web-server-01-backup-...` archive, open `tmp/tmp.web-server-01/etc/nginx` and click **History** on `nginx.conf` to compare its backups with the file as it is on the host now, read over the encrypted agent channel. Open the one from four days ago and click **Growth** to see where its deduplicated size went: a release tarball and a debug log only it holds.
-- **Notifications:** webhook, email and ntfy channels with rules for failures, warnings and agent events.
+- **Notifications:** webhook, email and ntfy channels with rules for failures, warnings and agent events, and a weekly summary report by email.
 - **Audit log:** every change made in the demo, including the ones you make now.
 - **Users and roles:** log in as `operator1` or `viewer1` (the password is the user name) to see what each built-in role can do.
 

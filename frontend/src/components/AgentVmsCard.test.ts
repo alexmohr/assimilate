@@ -97,6 +97,48 @@ describe('AgentVmsCard', () => {
 
   // The limit box says "Host default" once, as its placeholder, while the
   // domain inherits; an override fills the box with its own figure instead.
+  it('folds the staging settings and counts the domains backed up', async () => {
+    vi.mocked(apiClient.get).mockResolvedValue({
+      data: response([vm(), vm({ name: 'win11', included: false })]),
+    } as never)
+    const wrapper = await mount()
+    expect(wrapper.find('.disclosure-title').text()).toBe('Staging')
+    expect(wrapper.find('.disclosure-preview').text()).toBe('/srv/vm-staging, 200 GiB per domain')
+    expect(wrapper.find('.disclosure-body').isVisible()).toBe(false)
+    expect(wrapper.find('.flush-caption').text()).toContain('Domains, 1 of 2 backed up')
+  })
+
+  it('says in the folded staging settings when domains have no limit', async () => {
+    const data = response()
+    data.settings.default_limit_bytes = 0
+    vi.mocked(apiClient.get).mockResolvedValue({ data } as never)
+    expect((await mount()).find('.disclosure-preview').text()).toBe(
+      '/srv/vm-staging, no limit per domain',
+    )
+  })
+
+  it('opens and folds one domain at a time, previewing its state and size', async () => {
+    vi.mocked(apiClient.get).mockResolvedValue({
+      data: response([vm(), vm({ name: 'win11', state: 'crashed', effective_limit_bytes: 0 })]),
+    } as never)
+    const wrapper = await mount()
+    const previews = wrapper.findAll('.fold-preview')
+    expect(previews.map((p) => p.text())).toEqual([
+      'Running, 42.0 GB of 200.0 GB',
+      'Crashed, 42.0 GB',
+    ])
+    expect(previews[1].find('.status-dot').classes()).toContain('status-dot--danger')
+
+    const toggle = wrapper.find('[aria-label="Details of web01"]')
+    const rows = wrapper.findAll('tbody tr')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(rows.map((r) => r.classes('fold-open'))).toEqual([true, false])
+    await toggle.trigger('click')
+    expect(rows[0].classes('fold-open')).toBe(false)
+  })
+
   it('says a domain inherits the host default until it is overridden', async () => {
     const wrapper = await mount()
     const inherited = wrapper.get<HTMLInputElement>('input.vm-limit')

@@ -5,7 +5,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { MonitorCog, RefreshCw } from '@lucide/vue'
+import { ChevronRight, MonitorCog, RefreshCw } from '@lucide/vue'
 import {
   getAgentVms,
   scanAgentVms,
@@ -18,6 +18,7 @@ import { TIMEOUT_UNITS, humanizeTimeout } from '../utils/duration'
 import { extractError } from '../utils/error'
 import { formatBytes, listSeparator } from '../utils/format'
 import { useSchedulesAsking } from '../composables/useHostSources'
+import BaseDisclosure from './BaseDisclosure.vue'
 import BaseSegmented, { type SegmentedOption } from './BaseSegmented.vue'
 import BaseSpinner from './BaseSpinner.vue'
 import DurationInput from './DurationInput.vue'
@@ -115,6 +116,13 @@ const vms = computed<AgentVmResponse[]>(() => data.value?.vms ?? [])
 /** The domains a backup stages; none means every schedule asking gets none. */
 const includedCount = computed(() => vms.value.filter((vm) => vm.included).length)
 
+/** Names the list and says how much of it is backed up. */
+const domainsLabel = computed<string>(() =>
+  vms.value.length === 0
+    ? 'Domains'
+    : `Domains, ${includedCount.value} of ${vms.value.length} backed up`,
+)
+
 /** Bytes to whole GiB for the form, which is the unit operators think in. */
 function toGib(bytes: number): number {
   return Math.round(bytes / GIB)
@@ -137,6 +145,28 @@ const LIMIT_REJECTED = 'A limit must be zero or more GiB. Leave it empty to inhe
 function limitLabel(vm: AgentVmResponse): string {
   if (vm.effective_limit_bytes === 0) return 'No limit'
   return formatBytes(vm.effective_limit_bytes)
+}
+
+/** What a domain occupies, against its limit if it has one. */
+function stagedLabel(vm: AgentVmResponse): string {
+  const staged = formatBytes(vm.staged_bytes)
+  return vm.effective_limit_bytes === 0 ? staged : `${staged} of ${limitLabel(vm)}`
+}
+
+/** The staging settings in one line, for while they are folded. */
+const stagingPreview = computed<string>(() =>
+  defaultLimitGib.value === 0
+    ? `${stagingDir.value}, no limit per domain`
+    : `${stagingDir.value}, ${defaultLimitGib.value} GiB per domain`,
+)
+
+/** The domains opened on a phone, where each is folded to its name, state and size. */
+const openDomains = ref<ReadonlySet<string>>(new Set())
+
+function toggleDomain(name: string): void {
+  const next = new Set(openDomains.value)
+  if (!next.delete(name)) next.add(name)
+  openDomains.value = next
 }
 
 /**
@@ -201,6 +231,11 @@ const STATE_TONES: Record<VmState, BadgeTone> = {
   // a neutral fact about the host the way a shut off one is.
   crashed: 'danger',
   unknown: 'neutral',
+}
+
+/** The dot beside a folded domain's state; a neutral one is the plain dot. */
+function stateDot(state: VmState): string {
+  return `status-dot--${STATE_TONES[state]}`
 }
 
 function stateBadge(state: VmState): string {
@@ -403,38 +438,23 @@ onMounted(load)
     >
       {{ loadError }}
     </p>
-    <EditableSection
-      lede="Stage this host's virtual machines into a directory before a backup runs, so borg
-          picks them up as ordinary files. Every schedule takes them unless it opts out."
-      :editing="editing"
-      :can-edit="canEdit"
-      :saving="saving"
-      :invalid="Number.isNaN(timeoutSeconds)"
-      :error="saveError"
-      @edit="startEdit"
-      @cancel="cancelEdit"
-      @save="save"
+    <div
+      class="vm-sections"
+      :class="{ 'vm-sections--editing': editing }"
     >
-      <template #view>
-        <section
-          class="pane-section"
-          style="border-top: none; padding-top: 0"
-        >
-          <div class="pane-section-head">
-            <span class="group-label group-label--lg">Staging</span>
-          </div>
-          <dl class="info-grid">
-            <dt>Which domains</dt>
-            <dd>{{ SELECTION_LABELS[selection] }}</dd>
-            <dt>Staging directory</dt>
-            <dd class="mono">{{ stagingDir }}</dd>
-            <dt>New full image after</dt>
-            <dd>{{ fullInterval }} increments</dd>
-            <dt>Snapshot timeout</dt>
-            <dd>{{ humanizeTimeout(timeoutSeconds) }} per domain</dd>
-            <dt>Default limit per domain</dt>
-            <dd>{{ defaultLimitGib === 0 ? 'No limit' : `${defaultLimitGib} GiB` }}</dd>
-          </dl>
+      <EditableSection
+        lede="Stage this host's virtual machines into a directory before a backup runs, so borg
+          picks them up as ordinary files. Every schedule takes them unless it opts out."
+        :editing="editing"
+        :can-edit="canEdit"
+        :saving="saving"
+        :invalid="Number.isNaN(timeoutSeconds)"
+        :error="saveError"
+        @edit="startEdit"
+        @cancel="cancelEdit"
+        @save="save"
+      >
+        <template #view>
           <!-- The other half of the schedule's warning: they ask, this host has nothing included. -->
           <div
             v-if="!loading && includedCount === 0 && schedulesAskingForVms.length > 0"
@@ -468,248 +488,296 @@ onMounted(load)
               </span>
             </div>
           </div>
-        </section>
-      </template>
-
-      <template #edit>
-        <section
-          class="pane-section"
-          style="border-top: none; padding-top: 0"
-        >
-          <div class="pane-section-head">
-            <span class="group-label group-label--lg">Staging</span>
+          <div class="flush-rows">
+            <BaseDisclosure
+              class="flush-row"
+              title="Staging"
+              :preview="stagingPreview"
+              flush
+            >
+              <dl class="info-grid">
+                <dt>Which domains</dt>
+                <dd>{{ SELECTION_LABELS[selection] }}</dd>
+                <dt>Staging directory</dt>
+                <dd class="mono">{{ stagingDir }}</dd>
+                <dt>New full image after</dt>
+                <dd>{{ fullInterval }} increments</dd>
+                <dt>Snapshot timeout</dt>
+                <dd>{{ humanizeTimeout(timeoutSeconds) }} per domain</dd>
+                <dt>Default limit per domain</dt>
+                <dd>{{ defaultLimitGib === 0 ? 'No limit' : `${defaultLimitGib} GiB` }}</dd>
+              </dl>
+            </BaseDisclosure>
           </div>
+        </template>
 
-          <div class="pane-rows">
-            <PaneRow
-              title="Which domains"
-              stack
-            >
-              <BaseSegmented
-                v-model="selection"
-                :options="SELECTION_OPTIONS"
-                label="Which domains to stage"
-              />
-            </PaneRow>
+        <template #edit>
+          <section
+            class="pane-section"
+            style="border-top: none; padding-top: 0"
+          >
+            <div class="pane-section-head">
+              <span class="group-label group-label--lg">Staging</span>
+            </div>
 
-            <PaneRow
-              title="Staging directory"
-              label-for="vm-staging-dir"
-              help="where domains are staged"
-              stack
-            >
-              <template #help>
-                An absolute path with one subdirectory per domain. It must be writable by the user
-                QEMU runs as, and it joins the sources of every schedule that opts in.
-              </template>
-              <input
-                id="vm-staging-dir"
-                v-model="stagingDir"
-                class="input"
-                type="text"
-                placeholder="/home/virt/backups"
-              />
-            </PaneRow>
+            <div class="pane-rows">
+              <PaneRow
+                title="Which domains"
+                stack
+              >
+                <BaseSegmented
+                  v-model="selection"
+                  :options="SELECTION_OPTIONS"
+                  label="Which domains to stage"
+                />
+              </PaneRow>
 
-            <PaneRow
-              title="New full image after"
-              label-for="vm-full-interval"
-              hint="Increments per chain."
-            >
-              <input
-                id="vm-full-interval"
-                v-model.number="fullInterval"
-                class="input field-narrow"
-                type="number"
-                min="1"
-              />
-            </PaneRow>
-
-            <PaneRow
-              title="Snapshot timeout"
-              label-for="vm-timeout"
-              hint="Per domain."
-            >
-              <DurationInput
-                id="vm-timeout"
-                v-model="timeoutSeconds"
-                label="Snapshot timeout"
-                base-unit="seconds"
-                :units="TIMEOUT_UNITS"
-                :min="1"
-              />
-            </PaneRow>
-
-            <PaneRow
-              title="Default limit per domain"
-              label-for="vm-default-limit"
-              hint="GiB. 0 means no limit."
-            >
-              <input
-                id="vm-default-limit"
-                v-model.number="defaultLimitGib"
-                class="input field-narrow"
-                type="number"
-                min="0"
-              />
-            </PaneRow>
-          </div>
-        </section>
-      </template>
-    </EditableSection>
-
-    <section class="pane-section">
-      <div class="pane-section-head">
-        <span class="group-label group-label--lg">Domains</span>
-        <button
-          v-if="canEdit"
-          type="button"
-          class="btn btn-sm"
-          :disabled="scanning"
-          @click="scan"
-        >
-          <RefreshCw
-            :size="14"
-            :class="{ spinning: scanning }"
-          />
-          {{ scanning ? 'Scanning...' : 'Rescan host' }}
-        </button>
-      </div>
-
-      <p class="field-hint">{{ backedUpHint }}</p>
-
-      <p
-        v-if="scanError"
-        class="form-error"
-      >
-        {{ scanError }}
-      </p>
-      <p
-        v-if="rowError"
-        class="form-error"
-      >
-        {{ rowError }}
-      </p>
-
-      <EmptyState
-        v-if="vms.length === 0"
-        :icon="MonitorCog"
-        title="No domains reported"
-        description="Rescan the host to list the libvirt domains it has."
-      />
-
-      <div
-        v-else
-        class="table-wrap"
-      >
-        <table class="data-table data-table--stack">
-          <thead>
-            <tr>
-              <th>Domain</th>
-              <th>State</th>
-              <th>Mode</th>
-              <th>Staged size</th>
-              <th>Limit (GiB)</th>
-              <th>Backed up</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="vm in vms"
-              :key="vm.name"
-            >
-              <td>
-                <div class="cell-mono">{{ vm.name }}</div>
-                <div class="cell-muted">
-                  {{ vm.disk_count }} disk<span v-if="vm.disk_count !== 1">s</span>
-                  <span v-if="vm.chain_length > 0">
-                    &middot; full + {{ vm.chain_length }} increments
-                  </span>
-                </div>
-                <div
-                  v-if="vm.last_error"
-                  class="cell-muted vm-error"
-                >
-                  {{ vm.last_error }}
-                </div>
-              </td>
-              <td data-label="State">
-                <span
-                  class="badge"
-                  :class="stateBadge(vm.state)"
-                >
-                  {{ stateLabel(vm.state) }}
-                </span>
-              </td>
-              <td data-label="Mode">
-                <span
-                  class="badge"
-                  :class="modeBadge(vm.mode)"
-                >
-                  {{ modeLabel(vm.mode) }}
-                </span>
-              </td>
-              <td data-label="Staged size">
-                <div class="cell-size">
-                  {{ formatBytes(vm.staged_bytes)
-                  }}{{ vm.effective_limit_bytes === 0 ? '' : ` of ${limitLabel(vm)}` }}
-                </div>
-                <div
-                  v-if="vm.effective_limit_bytes > 0"
-                  class="progress-track vm-usage"
-                >
-                  <div
-                    class="progress-bar"
-                    :class="usageTone(vm)"
-                    :style="{ width: `${usedPercent(vm)}%` }"
-                  />
-                </div>
-              </td>
-              <td data-label="Limit (GiB)">
+              <PaneRow
+                title="Staging directory"
+                label-for="vm-staging-dir"
+                help="where domains are staged"
+                stack
+              >
+                <template #help>
+                  An absolute path with one subdirectory per domain. It must be writable by the user
+                  QEMU runs as, and it joins the sources of every schedule that opts in.
+                </template>
                 <input
-                  class="input input-sm vm-limit"
+                  id="vm-staging-dir"
+                  v-model="stagingDir"
+                  class="input"
+                  type="text"
+                  placeholder="/home/virt/backups"
+                />
+              </PaneRow>
+
+              <PaneRow
+                title="New full image after"
+                label-for="vm-full-interval"
+                hint="Increments per chain."
+              >
+                <input
+                  id="vm-full-interval"
+                  v-model.number="fullInterval"
+                  class="input field-narrow"
+                  type="number"
+                  min="1"
+                />
+              </PaneRow>
+
+              <PaneRow
+                title="Snapshot timeout"
+                label-for="vm-timeout"
+                hint="Per domain."
+              >
+                <DurationInput
+                  id="vm-timeout"
+                  v-model="timeoutSeconds"
+                  label="Snapshot timeout"
+                  base-unit="seconds"
+                  :units="TIMEOUT_UNITS"
+                  :min="1"
+                />
+              </PaneRow>
+
+              <PaneRow
+                title="Default limit per domain"
+                label-for="vm-default-limit"
+                hint="GiB. 0 means no limit."
+              >
+                <input
+                  id="vm-default-limit"
+                  v-model.number="defaultLimitGib"
+                  class="input field-narrow"
                   type="number"
                   min="0"
-                  :value="limitInput(vm)"
-                  :disabled="!canEdit || rowSaving === vm.name || snapshotting === vm.name"
-                  :aria-label="`Limit for ${vm.name} in GiB`"
-                  placeholder="Host default"
-                  @change="onLimitChange(vm, $event)"
                 />
-              </td>
-              <td data-label="Backed up">
-                <ToggleSwitch
-                  :model-value="vm.included"
-                  :disabled="!canEdit || rowSaving === vm.name || snapshotting === vm.name"
-                  :label="`Back up ${vm.name}`"
-                  @update:model-value="onIncludedChange(vm, $event)"
-                />
-              </td>
-              <td class="td-action">
-                <button
-                  v-if="canEdit"
-                  type="button"
-                  class="btn btn-sm"
-                  :disabled="!vm.included || snapshotting === vm.name || rowSaving === vm.name"
-                  @click="snapshotVm(vm)"
+              </PaneRow>
+            </div>
+          </section>
+        </template>
+      </EditableSection>
+
+      <section class="flush-rows">
+        <div class="flush-caption vm-caption">
+          <span>{{ domainsLabel }}</span>
+          <button
+            v-if="canEdit"
+            type="button"
+            class="btn btn-sm"
+            :disabled="scanning"
+            @click="scan"
+          >
+            <RefreshCw
+              :size="14"
+              :class="{ spinning: scanning }"
+            />
+            {{ scanning ? 'Scanning...' : 'Rescan host' }}
+          </button>
+        </div>
+
+        <div
+          v-if="scanError || rowError"
+          class="flush-row vm-note"
+        >
+          <p
+            v-if="scanError"
+            class="form-error"
+          >
+            {{ scanError }}
+          </p>
+          <p
+            v-if="rowError"
+            class="form-error"
+          >
+            {{ rowError }}
+          </p>
+        </div>
+
+        <div
+          v-if="vms.length === 0"
+          class="flush-row"
+        >
+          <EmptyState
+            :icon="MonitorCog"
+            title="No domains reported"
+            description="Rescan the host to list the libvirt domains it has."
+          />
+        </div>
+
+        <div
+          v-else
+          class="table-wrap"
+        >
+          <table class="data-table data-table--stack data-table--fold">
+            <thead>
+              <tr>
+                <th>Domain</th>
+                <th>State</th>
+                <th>Mode</th>
+                <th>Staged size</th>
+                <th>Limit (GiB)</th>
+                <th>Backed up</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="vm in vms"
+                :key="vm.name"
+                :class="{ 'fold-open': openDomains.has(vm.name) }"
+              >
+                <td class="fold-title">
+                  <button
+                    type="button"
+                    class="fold-toggle"
+                    :aria-expanded="openDomains.has(vm.name)"
+                    :aria-label="`Details of ${vm.name}`"
+                    @click="toggleDomain(vm.name)"
+                  >
+                    <ChevronRight :size="14" />
+                  </button>
+                  <div class="cell-mono">{{ vm.name }}</div>
+                  <div class="fold-preview">
+                    <span
+                      class="status-dot"
+                      :class="stateDot(vm.state)"
+                    />
+                    {{ stateLabel(vm.state) }}, {{ stagedLabel(vm) }}
+                  </div>
+                  <div class="cell-muted fold-detail">
+                    {{ vm.disk_count }} disk<span v-if="vm.disk_count !== 1">s</span>
+                    <span v-if="vm.chain_length > 0">
+                      &middot; full + {{ vm.chain_length }} increments
+                    </span>
+                  </div>
+                  <div
+                    v-if="vm.last_error"
+                    class="cell-muted vm-error"
+                  >
+                    {{ vm.last_error }}
+                  </div>
+                </td>
+                <td data-label="State">
+                  <span
+                    class="badge"
+                    :class="stateBadge(vm.state)"
+                  >
+                    {{ stateLabel(vm.state) }}
+                  </span>
+                </td>
+                <td data-label="Mode">
+                  <span
+                    class="badge"
+                    :class="modeBadge(vm.mode)"
+                  >
+                    {{ modeLabel(vm.mode) }}
+                  </span>
+                </td>
+                <td data-label="Staged size">
+                  <div class="cell-size">
+                    {{ stagedLabel(vm) }}
+                  </div>
+                  <div
+                    v-if="vm.effective_limit_bytes > 0"
+                    class="progress-track vm-usage"
+                  >
+                    <div
+                      class="progress-bar"
+                      :class="usageTone(vm)"
+                      :style="{ width: `${usedPercent(vm)}%` }"
+                    />
+                  </div>
+                </td>
+                <td data-label="Limit (GiB)">
+                  <input
+                    class="input input-sm vm-limit"
+                    type="number"
+                    min="0"
+                    :value="limitInput(vm)"
+                    :disabled="!canEdit || rowSaving === vm.name || snapshotting === vm.name"
+                    :aria-label="`Limit for ${vm.name} in GiB`"
+                    placeholder="Host default"
+                    @change="onLimitChange(vm, $event)"
+                  />
+                </td>
+                <td
+                  data-label="Backed up"
+                  class="fold-switch"
                 >
-                  {{ snapshotting === vm.name ? 'Snapshotting...' : 'Snapshot' }}
-                </button>
-                <button
-                  v-if="canEdit"
-                  type="button"
-                  class="btn btn-sm"
-                  @click="restoring = vm.name"
-                >
-                  Restore
-                </button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+                  <ToggleSwitch
+                    :model-value="vm.included"
+                    :disabled="!canEdit || rowSaving === vm.name || snapshotting === vm.name"
+                    :label="`Back up ${vm.name}`"
+                    @update:model-value="onIncludedChange(vm, $event)"
+                  />
+                </td>
+                <td class="td-action">
+                  <button
+                    v-if="canEdit"
+                    type="button"
+                    class="btn btn-sm"
+                    :disabled="!vm.included || snapshotting === vm.name || rowSaving === vm.name"
+                    @click="snapshotVm(vm)"
+                  >
+                    {{ snapshotting === vm.name ? 'Snapshotting...' : 'Snapshot' }}
+                  </button>
+                  <button
+                    v-if="canEdit"
+                    type="button"
+                    class="btn btn-sm"
+                    @click="restoring = vm.name"
+                  >
+                    Restore
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="field-hint flush-row vm-note">{{ backedUpHint }}</p>
+      </section>
+    </div>
 
     <VmRestoreWizard
       v-if="restoring"
@@ -724,6 +792,29 @@ onMounted(load)
 </template>
 
 <style scoped>
+/* The settings and the domains are one ruled card, so no gap parts them;
+   an open form keeps one under its buttons. */
+.vm-sections {
+  display: flex;
+  flex-direction: column;
+}
+
+.vm-sections--editing {
+  gap: var(--space-6);
+}
+
+.vm-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-5);
+}
+
+.vm-note {
+  margin: 0;
+  padding-block: var(--space-5);
+}
+
 .vm-asked-link {
   font-weight: 600;
   color: var(--accent);

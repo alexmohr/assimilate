@@ -224,6 +224,26 @@ test.describe('Virtual machine staging', () => {
     await expect(dialog).toContainText('Define the domain, leave it shut off')
   })
 
+  test.describe('on a phone', () => {
+    test.use({ viewport: { width: 390, height: 844 } })
+
+    test('each domain folds to its state, size and switch', async ({ page }) => {
+      await loginAsAdmin(page)
+      await page.goto('/agents/db-server-01?tab=sources&section=vms')
+      const row = page.locator('tbody tr', { hasText: 'web01' })
+      await expect(row.locator('.fold-preview')).toContainText('Running')
+      await expect(row.getByRole('switch', { name: 'Back up web01' })).toBeVisible()
+
+      const limit = row.locator('input.vm-limit')
+      await expect(limit).toBeHidden()
+      await row.getByRole('button', { name: 'Details of web01' }).click()
+      await expect(limit).toBeVisible()
+      await expect(row.getByRole('button', { name: 'Restore' })).toBeVisible()
+      await row.getByRole('button', { name: 'Details of web01' }).click()
+      await expect(limit).toBeHidden()
+    })
+  })
+
   test('a schedule takes them from its Sources settings', async ({ page }) => {
     await loginAsAdmin(page)
 

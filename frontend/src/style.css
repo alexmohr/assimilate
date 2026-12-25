@@ -2932,6 +2932,80 @@
     }
   }
 
+  /* A stacked table whose rows also fold on a phone: a row is its title, a
+     one-line preview and its switch until it is opened. On a wide screen it
+     is an ordinary table, so what only folding needs is hidden there. */
+  .fold-toggle,
+  .fold-preview {
+    display: none;
+  }
+
+  @media (max-width: 768px) {
+    .data-table--fold tr {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      column-gap: var(--space-5);
+      padding: var(--space-3) var(--space-6);
+      border-top-color: var(--border);
+    }
+
+    .data-table--fold td {
+      grid-column: 1 / -1;
+      padding-left: calc(14px + var(--space-4));
+    }
+
+    .data-table--fold td.fold-title {
+      position: relative;
+      grid-column: 1;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .data-table--fold td.fold-switch {
+      grid-area: 1 / 2;
+      width: auto;
+      padding: 0;
+    }
+
+    .data-table--fold td.fold-switch::before {
+      content: none;
+    }
+
+    .data-table--fold tr:not(.fold-open) > td:not(.fold-title, .fold-switch),
+    .data-table--fold tr:not(.fold-open) .fold-detail {
+      display: none;
+    }
+
+    /* Covers the title cell, so the whole of it opens the row. */
+    .fold-toggle {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      padding: 0;
+      border: none;
+      background: none;
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+
+    .fold-toggle svg {
+      transition: transform var(--duration-base);
+    }
+
+    .fold-toggle[aria-expanded='true'] svg {
+      transform: rotate(90deg);
+    }
+
+    .fold-preview {
+      display: flex;
+      align-items: center;
+      gap: var(--space-3);
+      color: var(--text-secondary);
+      font-size: var(--fs-xs);
+    }
+  }
+
   /* For a heading that shares its row with controls, in a panel narrow enough
      that wrapping would push them out of line. */
   .panel-title--truncate {

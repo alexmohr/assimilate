@@ -19,7 +19,7 @@ Pushing the tag starts `.github/workflows/release.yml`. It publishes the same fi
 
 | Where | What |
 |---|---|
-| GitHub release `vX.Y.0` | Desktop installers, Linux agent binaries, Windows agent zip, macOS agent tarballs, `SHA256SUMS`, build provenance, and the changelog section as release notes |
+| GitHub release `vX.Y.0` | Desktop installers, `.deb` and `.rpm` packages of the server and the agent, Linux agent binaries, Windows agent zip, macOS agent tarballs, `SHA256SUMS`, build provenance, and the changelog section as release notes |
 | `ghcr.io/alexmohr/assimilate`, `assimilate-agent` and `assimilate-demo` | Tags `X.Y.0`, `X.Y` and `latest`, and from 1.0 on also `X` |
 
 The workflow stops before it builds anything unless the tag has the form above, its commit is on `main`, every version file in the commit carries the same version, and `CHANGELOG.md` has a section for it. The images are published only after every build has passed, and the GitHub release last. Running the workflow of an older release again leaves `latest` where it is. The `nightly` images and the Nightly prerelease are never touched.

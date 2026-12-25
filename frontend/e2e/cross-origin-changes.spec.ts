@@ -6,9 +6,13 @@ import type { AddressInfo } from 'node:net'
 import type { Page } from '@playwright/test'
 import { expect, loginAsAdmin, test } from './fixtures'
 
-/** Status of `GET /api/auth/me`, asked by the app's own page. */
-function sessionStatus(page: Page): Promise<number> {
-  return page.evaluate(async () => (await fetch('/api/auth/me')).status)
+/**
+ * Status of `GET /api/auth/me`, asked with the browser's cookies but not from
+ * inside the page: once logged out, the dashboard may leave for `/login` at any
+ * moment, which would cut off a script running in it.
+ */
+async function sessionStatus(page: Page): Promise<number> {
+  return (await page.request.get('/api/auth/me')).status()
 }
 
 test('a page on another port cannot log the user out, the app itself can', async ({ page }) => {
@@ -39,9 +43,11 @@ test('a page on another port cannot log the user out, the app itself can', async
   other.close()
   expect(await sessionStatus(page)).toBe(200)
 
-  const own = await page.evaluate(
-    async () => (await fetch('/api/auth/logout', { method: 'POST' })).status,
-  )
-  expect(own).toBe(204)
+  // Not awaited in the page, for the reason given at sessionStatus.
+  const [own] = await Promise.all([
+    page.waitForResponse((resp) => resp.url().endsWith('/api/auth/logout')),
+    page.evaluate(() => void fetch('/api/auth/logout', { method: 'POST' })),
+  ])
+  expect(own.status()).toBe(204)
   expect(await sessionStatus(page)).toBe(401)
 })

@@ -2107,7 +2107,11 @@ echo "==> Seeding a recovered outage on db-server-01..."
 # synced repo by deleting reports whose archive_name is absent from a real
 # `borg list`, and `archive_name = ANY(...)` never matches NULL - so unlike
 # the stale-report demo these rows survive in a repo that does get synced.
-PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -v ON_ERROR_STOP=1 <<SQL > /dev/null
+#
+# Only the rows inserted here are counted: the schedule is a real hourly one,
+# so its own run fails too when seeding crosses a full hour.
+INCIDENT_COUNT=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -v ON_ERROR_STOP=1 -tAc "
+WITH inserted AS (
 INSERT INTO backup_reports
     (agent_id, repo_id, schedule_id, started_at, finished_at, status, error_message)
 SELECT $DB01_ID, $REPO_HOURLY_ID, s.id,
@@ -2119,14 +2123,13 @@ SELECT $DB01_ID, $REPO_HOURLY_ID, s.id,
 FROM generate_series(4, 6) AS n
 CROSS JOIN LATERAL (
     SELECT id FROM schedules WHERE repo_id = $REPO_HOURLY_ID ORDER BY id LIMIT 1
-) s;
-SQL
+) s
+RETURNING id)
+SELECT COUNT(*) FROM inserted")
 
 # The strip's Incident chip only appears when the failures are contiguous, so
 # a partial insert would silently demote the scenario to "scattered" and the
 # demo would stop covering the thing it was added for.
-INCIDENT_COUNT=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc \
-    "SELECT COUNT(*) FROM backup_reports WHERE agent_id = $DB01_ID AND status = 'failed' AND archive_name IS NULL")
 if [ "$INCIDENT_COUNT" != "3" ]; then
     echo "expected exactly 3 seeded failure rows for db-server-01, found $INCIDENT_COUNT" >&2
     exit 1

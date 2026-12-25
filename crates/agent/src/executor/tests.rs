@@ -191,7 +191,7 @@ async fn write_dry_run_pattern_files_omits_include_file_when_no_include_patterns
     assert!(include_file.is_none());
 }
 
-fn make_schedule(id: i64, sources: Vec<&str>) -> shared::types::ScheduleConfig {
+pub(super) fn make_schedule(id: i64, sources: Vec<&str>) -> shared::types::ScheduleConfig {
     shared::types::ScheduleConfig {
         id,
         schedule_type: shared::types::ScheduleType::Backup,

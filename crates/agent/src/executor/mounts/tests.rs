@@ -364,6 +364,29 @@ async fn a_request_that_cannot_be_admitted_is_answered() {
     assert_eq!(registry.pending_count(), 0);
 }
 
+/// A dry run lists what the backup would hold, so no mounted archive.
+#[tokio::test]
+async fn a_dry_run_leaves_out_mounted_archives() {
+    let fixture = Fixture::new().await;
+    let executor = executor(&fixture, &TaskRegistry::default()).await;
+    let schedule = crate::executor::tests::make_schedule(10, vec!["/"]);
+    let config = executor.current_config.lock().await.clone().unwrap();
+    let mut repo = config.repos.first().unwrap().clone();
+    repo.schedules = vec![schedule.clone()];
+
+    let params = executor
+        .dry_run_params(&config, &repo, &schedule, "dry".to_owned())
+        .await;
+
+    let expected = [
+        schedule.exclude_patterns,
+        executor.mounted.mounts.exclude_patterns(),
+    ]
+    .concat();
+    assert_eq!(params.exclude_patterns, expected);
+    assert!(expected.contains(&format!("pp:{}", shared::mounts::DEFAULT_MOUNT_BASE)));
+}
+
 /// Reporting ends with the connection for good.
 #[tokio::test]
 async fn mounts_are_reported_until_the_client_is_gone() {

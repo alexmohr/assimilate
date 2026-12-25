@@ -255,6 +255,8 @@ pins. It leaves these to be changed by hand:
   database volume.
 - The `postgres` service in `.github/workflows/ci.yml`, and the default of
   `RUST_TOOLCHAIN` in `.devcontainer/demo/Dockerfile.demo`.
+- The Fedora releases the desktop installer is tested on, in
+  `.github/workflows/build-desktop.yml`; `docs/desktop.md` lists the same ones.
 - The cargo-deny version in `.github/workflows/advisories.yml`.
 - Every action in `.github/workflows/duplicate-code-check.yml`: its checkout of
   the pull request has to stay on v6. Copy the other pins from another workflow.

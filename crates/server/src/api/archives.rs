@@ -2961,6 +2961,33 @@ mod tests {
         }
     }
 
+    /// While an archive's index is still being built, browsing says so rather
+    /// than listing the archive with borg.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn browsing_an_archive_still_to_be_indexed_reports_its_index_status(pool: sqlx::PgPool) {
+        let state = crate::test_support::build_test_state(pool.clone(), b"browse-while-indexing");
+        let (user, repo_id) = crate::test_support::insert_extractor(&state, "browser").await;
+        crate::archive_index::ensure_index_job(&pool, repo_id, "nightly")
+            .await
+            .unwrap();
+
+        let Json(contents) = list_contents(
+            State(state),
+            user,
+            AxumPath((repo_id, "nightly".to_owned())),
+            Query(ContentsQuery {
+                path: None,
+                limit: None,
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(contents.index_status, IndexStatus::Pending);
+        assert!(contents.entries.is_empty());
+    }
+
     /// A file streamed from an archive is the same data a download of its
     /// path gives, so it is recorded as one, before borg is waited on.
     #[ignore = "requires DATABASE_URL"]

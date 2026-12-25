@@ -17,6 +17,7 @@ import { useEscapeKey } from '../composables/useEscapeKey'
 import { useWebSocket } from '../composables/useWebSocket'
 import { useClipboard } from '../composables/useClipboard'
 import { useListSort } from '../composables/useListSort'
+import { useProtection } from '../composables/useProtection'
 import {
   usePersistedRef,
   usePersistedBoolean,
@@ -26,7 +27,8 @@ import { extractError } from '../utils/error'
 import { logger } from '../utils/logger'
 import { borgProblem } from '../utils/borgStatus'
 import { normalizeBackupStatus } from '../utils/backupStatus'
-import { domainParams } from '../utils/agent'
+import { agentLink, domainParams } from '../utils/agent'
+import { compareScores } from '../utils/protection'
 import { ChevronRight, CircleArrowUp, Plus, SlidersHorizontal, Server } from '@lucide/vue'
 import AgentChannelKey from '../components/AgentChannelKey.vue'
 import AgentUpgradeBanner from '../components/AgentUpgradeBanner.vue'
@@ -41,6 +43,7 @@ import BaseSegmented, { type SegmentedOption } from '../components/BaseSegmented
 import BaseSpinner from '../components/BaseSpinner.vue'
 import EmptyState from '../components/EmptyState.vue'
 import PaneRow from '../components/PaneRow.vue'
+import ProtectionBadge from '../components/ProtectionBadge.vue'
 import SortControls from '../components/SortControls.vue'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
 import EntityStatusBadges, {
@@ -63,11 +66,12 @@ interface AgentHealth {
   mostRecentBackupAt: string | null
 }
 
-type SortField = 'hostname' | 'status' | 'last_seen' | 'version'
+type SortField = 'hostname' | 'status' | 'protection' | 'last_seen' | 'version'
 
 const SORT_OPTIONS: readonly { field: SortField; label: string }[] = [
   { field: 'hostname', label: 'Name' },
   { field: 'status', label: 'Status' },
+  { field: 'protection', label: 'Protection' },
   { field: 'last_seen', label: 'Last seen' },
   { field: 'version', label: 'Version' },
 ]
@@ -257,6 +261,11 @@ const statusPills = computed(() =>
   })),
 )
 
+const protection = useProtection()
+const protectionByAgent = computed(
+  () => new Map(protection.value.map((host) => [host.agent_id, host])),
+)
+
 const filteredAgents = computed(() => {
   const list = unstatusedAgents.value.filter((agent) => matchesStatus(agent, filterStatus.value))
 
@@ -269,6 +278,12 @@ const filteredAgents = computed(() => {
       case 'status':
         cmp = Number(b.is_connected) - Number(a.is_connected)
         break
+      case 'protection':
+        return compareScores(
+          protectionByAgent.value.get(a.id),
+          protectionByAgent.value.get(b.id),
+          sortSign(),
+        )
       case 'last_seen':
         cmp = (a.last_seen_at ?? '').localeCompare(b.last_seen_at ?? '')
         break
@@ -938,10 +953,6 @@ function closeAddDialog(): void {
   install.reset()
 }
 
-function agentLink(agent: AgentRow): { path: string; query: Record<string, string> } {
-  return { path: `/agents/${agent.hostname}`, query: domainParams(agent.domain) }
-}
-
 onMounted(() => {
   loadAgents().catch(logger.error)
   getSystemVersion()
@@ -1373,6 +1384,11 @@ useQueryOverride(() => route.query.coverage, isCoverageFilter, filterCoverage)
                 >
                 <span class="list-row-sub list-narrow-only">{{ narrowSummary(agent) }}</span>
               </span>
+              <ProtectionBadge
+                class="agents-row-protection"
+                :host="protectionByAgent.get(agent.id)"
+                compact
+              />
               <span
                 class="list-narrow-only agents-row-when list-row-value"
                 :class="lastBackupClass(agent)"
@@ -1691,8 +1707,18 @@ useQueryOverride(() => route.query.coverage, isCoverageFilter, filterCoverage)
   opacity: 0.7;
 }
 
+/* One under the other at the end of the Agent column. */
+.agents-row-protection {
+  margin-left: auto;
+}
+
+.agents-row-protection + .agents-row-when {
+  margin-left: 0;
+}
+
 .agents-row-when {
   margin-left: auto;
+  white-space: nowrap;
   font-size: var(--fs-xs);
 }
 

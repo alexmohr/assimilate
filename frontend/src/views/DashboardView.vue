@@ -30,6 +30,7 @@ import RecentActivityWidget from '../components/RecentActivityWidget.vue'
 import BackupStatsWidget from '../components/BackupStatsWidget.vue'
 import StorageTrendWidget from '../components/StorageTrendWidget.vue'
 import NeedsAttention from '../components/NeedsAttention.vue'
+import ProtectionScores from '../components/ProtectionScores.vue'
 import ProtectionCoverage from '../components/ProtectionCoverage.vue'
 import UpcomingWork from '../components/UpcomingWork.vue'
 import SchedulePauseBanner from '../components/SchedulePauseBanner.vue'
@@ -722,6 +723,7 @@ async function fetchOverview(): Promise<void> {
             :findings="overview?.findings ?? []"
             @dismissed="fetchOverview().catch(logger.error)"
           />
+          <ProtectionScores />
           <BackupCalendar :repos="repoOptions" />
         </div>
         <!-- Capacity sits under Recent activity so the two columns end at

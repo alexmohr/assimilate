@@ -676,6 +676,17 @@ test.describe('signed in', () => {
       )
     }
 
+    // The email channel's weekly report: when it is sent, and what it says.
+    await visit(page, `/notifications/channels/${email}?section=report`)
+    const report = page
+      .locator('.accordion-list > section')
+      .filter({ has: page.locator('#acc-body-report') })
+    await shotOf(report, 'notification-summary-report')
+    await report.getByRole('button', { name: 'Preview' }).click()
+    const mail = page.locator('iframe[title="Email preview"]')
+    await expect(mail.contentFrame().getByRole('heading', { name: 'Backups' })).toBeVisible()
+    await shotOf(mail, 'summary-report-email')
+
     // New opens the channel wizard on a page of its own, not a dialog.
     await visit(page, '/notifications/new')
     await expect(page.getByRole('navigation', { name: 'Channel steps' })).toBeVisible()

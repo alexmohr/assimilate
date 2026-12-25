@@ -10,11 +10,12 @@ const {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } = require("node:fs");
 const { tmpdir } = require("node:os");
-const { delimiter, join } = require("node:path");
+const { delimiter, join, matchesGlob } = require("node:path");
 
 /**
  * What a version release publishes, without publishing it: the shape of
@@ -35,10 +36,12 @@ const JOBS = new Map(
     .map((job) => [job.slice(0, job.indexOf(":")), job]),
 );
 
-/** The `run: |` script of the step `name`, as the runner executes it. */
+/** The `run` script of the step `name`, as the runner executes it. */
 function script(name) {
   const step = PUBLISH.split(/^ {6}- /m).find((s) => s.startsWith(`name: ${name}\n`));
   assert.ok(step, `no step named "${name}"`);
+  const line = step.match(/^ {8}run: ([^|\n].*)$/m);
+  if (line) return line[1];
   const body = step.split(/^ {8}run: \|\n/m)[1];
   const lines = body.split("\n");
   const end = lines.findIndex((line) => line !== "" && !line.startsWith(" ".repeat(10)));
@@ -96,6 +99,96 @@ test("a release leaves the nightly's images alone", () => {
   for (const id of ["publish", "publish-demo"]) {
     assert.match(JOBS.get(id), /tags: \$\{\{ needs\.version\.outputs\.image-tags \}\}/);
   }
+});
+
+/** The artifacts of the build workflows, with the files each one holds. */
+const ARTIFACTS = {
+  "desktop-x86_64-unknown-linux-gnu": [
+    "assimilate-desktop-0.2.0-x86_64-unknown-linux-gnu.deb",
+    "assimilate-desktop-0.2.0-x86_64-unknown-linux-gnu.rpm",
+  ],
+  "packages-amd64": [
+    "assimilate-agent-0.2.0-linux-x86_64.deb",
+    "assimilate-agent-0.2.0-linux-x86_64.rpm",
+    "assimilate-server-0.2.0-linux-x86_64.deb",
+    "assimilate-server-0.2.0-linux-x86_64.rpm",
+  ],
+  "packages-arm64": [
+    "assimilate-agent-0.2.0-linux-aarch64.deb",
+    "assimilate-agent-0.2.0-linux-aarch64.rpm",
+    "assimilate-server-0.2.0-linux-aarch64.deb",
+    "assimilate-server-0.2.0-linux-aarch64.rpm",
+  ],
+  "agent-x86_64": ["agent", "agent.minisig"],
+  "agent-aarch64": ["agent", "agent.minisig"],
+  "agent-windows-x86_64": ["assimilate-agent-0.2.0-x86_64-pc-windows-msvc.zip"],
+  "agent-macos-aarch64": ["assimilate-agent-0.2.0-aarch64-apple-darwin.tar.gz"],
+  "agent-macos-x86_64": ["assimilate-agent-0.2.0-x86_64-apple-darwin.tar.gz"],
+};
+
+test("a release carries the installers, packages and agents, all in SHA256SUMS", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "release-files-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // What the download steps leave behind.
+  const downloads = PUBLISH.split(/^ {6}- /m).filter((s) =>
+    s.includes("actions/download-artifact@"),
+  );
+  for (const step of downloads) {
+    const pattern = step.match(/^ {10}pattern: "?([^"\n]+)"?$/m)[1];
+    const path = step.match(/^ {10}path: (\S+)$/m)[1];
+    const flat = /^ {10}merge-multiple: true$/m.test(step);
+    for (const [name, files] of Object.entries(ARTIFACTS)) {
+      if (!matchesGlob(name, pattern)) continue;
+      const target = flat ? join(dir, path) : join(dir, path, name);
+      mkdirSync(target, { recursive: true });
+      // "wx" fails when two artifacts hold a file of the same name.
+      for (const file of files) writeFileSync(join(target, file), name, { flag: "wx" });
+    }
+  }
+  const run = (name, cwd) => {
+    const { status, stderr } = spawnSync("bash", ["-e", "-c", script(name)], {
+      cwd,
+      encoding: "utf-8",
+      env: { PATH: process.env.PATH, AGENT_VERSION: "0.2.0" },
+    });
+    assert.equal(status, 0, stderr);
+  };
+  run("Name the agent binaries", dir);
+  run("Write checksums", join(dir, "dist"));
+
+  const expected = Object.values(ARTIFACTS)
+    .flat()
+    .filter((file) => file.startsWith("assimilate-"))
+    .concat(
+      ["x86_64", "aarch64"].flatMap((arch) => [
+        `assimilate-agent-0.2.0-linux-${arch}`,
+        `assimilate-agent-0.2.0-linux-${arch}.minisig`,
+      ]),
+    )
+    .sort();
+  const attached = readdirSync(join(dir, "dist")).sort();
+  assert.deepEqual(attached, ["SHA256SUMS", ...expected].sort());
+  const sums = readFileSync(join(dir, "dist", "SHA256SUMS"), "utf-8")
+    .trim()
+    .split("\n");
+  assert.deepEqual(sums.map((line) => line.split("  ")[1]).sort(), expected);
+  // Every one of them has provenance.
+  const subject = PUBLISH.match(/^ {10}subject-path: (\S+)$/m)[1];
+  for (const file of expected) assert.ok(matchesGlob(`dist/${file}`, subject), file);
+});
+
+test("the Linux packages are built before the release and the nightly need them", () => {
+  const images = read("publish-images.yml");
+  assert.match(
+    images,
+    /^ {10}name: packages-\$\{\{ matrix\.arch \}\}\n.*\n {10}if-no-files-found: error$/m,
+  );
+  assert.match(JOBS.get("publish"), /uses: \.\/\.github\/workflows\/publish-images\.yml/);
+  const ci = read("ci.yml");
+  const job = (id) => ci.split(/^ {2}(?=[a-z-]+:$)/m).find((text) => text.startsWith(`${id}:\n`));
+  assert.match(job("nightly"), /uses: \.\/\.github\/workflows\/publish-images\.yml/);
+  assert.match(job("nightly-release"), /uses: \.\/\.github\/workflows\/publish-release\.yml/);
+  assert.match(job("nightly-release"), /needs: \[nightly, /);
 });
 
 /** Runs the notes and release steps, and returns the notes and `gh` calls. */

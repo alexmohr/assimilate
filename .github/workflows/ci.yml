@@ -1149,8 +1149,9 @@ jobs:
     with:
       rolling-tag: nightly
       tags: type=sha
-  # The public "Nightly" prerelease: the desktop installers and agent binaries
-  # of the same commit as the nightly images, published once those are.
+  # The public "Nightly" prerelease: the desktop installers, Linux packages and
+  # agent binaries of the same commit as the nightly images, published once
+  # those are.
   # Queued rather than cancelled, so the newest push to main always ends up
   # published.
   nightly-release:

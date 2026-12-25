@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-import { expect, loginAsAdmin, openSettingsSection, test } from './fixtures'
+import { expect, loginAsAdmin, openSettingsSection, submitNewChannel, test } from './fixtures'
 
 /**
  * The messaging services, one after another through the wizard and "Send
@@ -85,14 +85,7 @@ test.describe('Messaging service channels', () => {
       await expect(review).toContainText(service.label)
       await expect(review).not.toContainText(SECRET)
 
-      const [created] = await Promise.all([
-        page.waitForResponse(
-          (resp) =>
-            resp.url().endsWith('/api/notifications/channels') &&
-            resp.request().method() === 'POST',
-        ),
-        foot.getByRole('button', { name: 'Create channel', exact: true }).click(),
-      ])
+      const created = await submitNewChannel(page)
       expect(created.ok()).toBe(true)
       expect(await created.text()).not.toContain(SECRET)
       const { id } = (await created.json()) as { id: number }

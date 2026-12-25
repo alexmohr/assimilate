@@ -603,6 +603,32 @@ pub enum ChannelConfigInput {
     Discord(MessageTemplates),
 }
 
+/// Gives a channel configuration enum its `channel_type`, so that the stored and
+/// the submitted form name their transports in one place.
+macro_rules! impl_channel_type {
+    ($($config:ident),+) => {$(
+        impl $config {
+            /// The transport this configuration is for.
+            #[must_use]
+            pub const fn channel_type(&self) -> ChannelType {
+                match self {
+                    Self::Email(_) => ChannelType::Email,
+                    Self::Webhook(_) => ChannelType::Webhook,
+                    Self::WebPush(_) => ChannelType::WebPush,
+                    Self::Ntfy(_) => ChannelType::Ntfy,
+                    Self::Gotify(_) => ChannelType::Gotify,
+                    Self::Telegram(_) => ChannelType::Telegram,
+                    Self::Pushover(_) => ChannelType::Pushover,
+                    Self::Slack(_) => ChannelType::Slack,
+                    Self::Discord(_) => ChannelType::Discord,
+                }
+            }
+        }
+    )+};
+}
+
+impl_channel_type!(ChannelConfig, ChannelConfigInput);
+
 /// A configuration submitted for a channel of a different transport. A
 /// channel's transport is fixed when it is created.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -688,22 +714,6 @@ impl ChannelConfig {
         }
     }
 
-    /// The transport this configuration is for.
-    #[must_use]
-    pub const fn channel_type(&self) -> ChannelType {
-        match self {
-            Self::Email(_) => ChannelType::Email,
-            Self::Webhook(_) => ChannelType::Webhook,
-            Self::WebPush(_) => ChannelType::WebPush,
-            Self::Ntfy(_) => ChannelType::Ntfy,
-            Self::Gotify(_) => ChannelType::Gotify,
-            Self::Telegram(_) => ChannelType::Telegram,
-            Self::Pushover(_) => ChannelType::Pushover,
-            Self::Slack(_) => ChannelType::Slack,
-            Self::Discord(_) => ChannelType::Discord,
-        }
-    }
-
     /// This channel's title and body templates, whichever transport it uses.
     #[must_use]
     pub fn templates(&self) -> (Option<&str>, Option<&str>) {
@@ -772,22 +782,6 @@ impl ChannelConfigInput {
             return None;
         };
         input.headers.take()
-    }
-
-    /// The transport this configuration is for.
-    #[must_use]
-    pub const fn channel_type(&self) -> ChannelType {
-        match self {
-            Self::Email(_) => ChannelType::Email,
-            Self::Webhook(_) => ChannelType::Webhook,
-            Self::WebPush(_) => ChannelType::WebPush,
-            Self::Ntfy(_) => ChannelType::Ntfy,
-            Self::Gotify(_) => ChannelType::Gotify,
-            Self::Telegram(_) => ChannelType::Telegram,
-            Self::Pushover(_) => ChannelType::Pushover,
-            Self::Slack(_) => ChannelType::Slack,
-            Self::Discord(_) => ChannelType::Discord,
-        }
     }
 
     /// The configuration to store, with a web push channel pushing to

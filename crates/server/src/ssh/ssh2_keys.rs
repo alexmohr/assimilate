@@ -48,9 +48,7 @@ fn key_text(body: &[&str]) -> String {
 /// The lines of every block that holds `key`, markers included.
 fn blocks_of(lines: &[&str], key: &PublicKey) -> Vec<RangeInclusive<usize>> {
     let openssh = key.to_openssh().unwrap_or_default();
-    let Some(wanted) = openssh.split_whitespace().nth(1) else {
-        return Vec::new();
-    };
+    let wanted = openssh.split_whitespace().nth(1);
     let markers: Vec<(usize, Marker)> = lines
         .iter()
         .enumerate()
@@ -64,7 +62,7 @@ fn blocks_of(lines: &[&str], key: &PublicKey) -> Vec<RangeInclusive<usize>> {
         .filter(|block| {
             lines
                 .get(block.start().saturating_add(1)..*block.end())
-                .is_some_and(|body| key_text(body) == wanted)
+                .is_some_and(|body| Some(key_text(body).as_str()) == wanted)
         })
         .collect()
 }

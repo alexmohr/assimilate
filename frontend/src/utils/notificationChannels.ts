@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import { relativeTime } from './format'
+import { isServiceConfig, serviceTarget } from './serviceChannels'
 import type {
   DeliveryStatus,
   NotificationChannelResponse,
@@ -113,6 +114,7 @@ export function channelTarget(channel: NotificationChannelResponse): string {
     if (recipients.length === 0) return 'No recipients'
     return recipients.length > 1 ? `${recipients[0]} +${recipients.length - 1} more` : recipients[0]
   }
+  if (isServiceConfig(channel)) return serviceTarget(channel)
   return 'Subscribed browsers'
 }
 

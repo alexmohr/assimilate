@@ -5,7 +5,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { AlertTriangle, BellRing, ChevronRight, Globe, Mail } from '@lucide/vue'
+import { AlertTriangle, BellRing, ChevronRight, Globe, Mail, MessageSquare } from '@lucide/vue'
 import {
   channelFailureSummaries,
   channelTarget,
@@ -16,6 +16,7 @@ import {
   type ChannelFailureSummary,
   type DeliveryTone,
 } from '../utils/notificationChannels'
+import { isServiceChannelType } from '../utils/serviceChannels'
 import type {
   ChannelType,
   NotificationChannelResponse,
@@ -56,7 +57,7 @@ const latest = computed((): Map<number, NotificationDeliveryResponse> =>
 function typeIcon(type: ChannelType): typeof Mail {
   if (type === 'email') return Mail
   if (type === 'webhook') return Globe
-  return BellRing
+  return isServiceChannelType(type) ? MessageSquare : BellRing
 }
 
 function failureTitle(f: ChannelFailureSummary): string {

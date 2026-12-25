@@ -44,6 +44,17 @@ import {
   channelTypeLabel,
   eventTypeLabel,
 } from '../utils/notificationEvents'
+import {
+  blankServiceDraft,
+  isServiceConfig,
+  secretChange,
+  serviceConfigFrom,
+  serviceDraftFrom,
+  serviceDraftProblems,
+  serviceInfo,
+  serviceSettings,
+  type ServiceDraft,
+} from '../utils/serviceChannels'
 import { validateEmailConfig } from '../utils/smtpValidation'
 import {
   duplicateHeaderNames,
@@ -73,6 +84,7 @@ import OverflowMenu from '../components/OverflowMenu.vue'
 import NotificationLinkPicker from '../components/NotificationLinkPicker.vue'
 import PaneRow from '../components/PaneRow.vue'
 import ScopeSelector from '../components/ScopeSelector.vue'
+import ServiceConfigFields from '../components/ServiceConfigFields.vue'
 import SettingsRail, { type SettingsSections } from '../components/SettingsRail.vue'
 
 /**
@@ -192,6 +204,8 @@ const webhookDraft = ref<WebhookConfigInput>({ url: '' })
 const toAddressesDraft = ref('')
 const headerRowsDraft = ref<WebhookHeaderRow[]>([])
 const savedWebhookUrl = ref<string | undefined>(undefined)
+const serviceDraft = ref<ServiceDraft>(blankServiceDraft('email'))
+const savedServerUrl = ref<string | undefined>(undefined)
 
 function startEdit(): void {
   const ch = channel.value
@@ -203,6 +217,9 @@ function startEdit(): void {
     toAddressesDraft.value = ch.config.to_addresses.join(', ')
   } else if (ch.channel_type === 'webhook') {
     webhookDraft.value = { ...ch.config }
+  } else if (isServiceConfig(ch)) {
+    serviceDraft.value = serviceDraftFrom(ch)
+    savedServerUrl.value = serviceDraft.value.serverUrl
   }
   // Header values are never returned either: the rows carry names only, and a
   // blank value keeps the saved one.
@@ -210,6 +227,21 @@ function startEdit(): void {
   savedWebhookUrl.value = ch.channel_type === 'webhook' ? ch.config.url : undefined
   editError.value = null
   editing.value = true
+}
+
+/** The changed settings, or only the name for a web push channel, which has no others. */
+function settingsRequest(ch: NotificationChannelResponse): UpdateChannelRequest {
+  const name = nameDraft.value
+  if (isServiceConfig(ch)) {
+    return {
+      name,
+      ...serviceConfigFrom(ch.channel_type, serviceDraft.value, ch.config),
+      ...secretChange(serviceDraft.value),
+    }
+  }
+  if (ch.channel_type === 'web_push') return { name }
+  const drafts = { email: emailDraft.value, webhook: webhookDraft.value }
+  return { name, ...configInputFor(ch.channel_type, drafts) }
 }
 
 async function saveSettings(): Promise<void> {
@@ -233,6 +265,13 @@ async function saveSettings(): Promise<void> {
     }
     webhookDraft.value.headers = headersForRequest(headerRowsDraft.value)
   }
+  if (isServiceConfig(ch)) {
+    const problems = serviceDraftProblems(ch.channel_type, serviceDraft.value, ch.has_secret)
+    if (problems.length > 0) {
+      editError.value = `Needs ${problems.join(' and ')}.`
+      return
+    }
+  }
   saving.value = true
   editError.value = null
   try {
@@ -243,18 +282,7 @@ async function saveSettings(): Promise<void> {
         return
       }
     }
-    // A web push channel has no settings of its own beyond its name.
-    const req: UpdateChannelRequest =
-      ch.channel_type === 'web_push'
-        ? { name: nameDraft.value }
-        : {
-            name: nameDraft.value,
-            ...configInputFor(ch.channel_type, {
-              email: emailDraft.value,
-              webhook: webhookDraft.value,
-            }),
-          }
-    channel.value = await updateChannel(ch.id, req)
+    channel.value = await updateChannel(ch.id, settingsRequest(ch))
     editing.value = false
     toast.success('Channel saved')
   } catch (e: unknown) {
@@ -539,6 +567,19 @@ async function confirmDelete(): Promise<void> {
                     }}
                   </dd>
                 </template>
+                <template v-else-if="isServiceConfig(channel)">
+                  <template
+                    v-for="setting in serviceSettings(channel)"
+                    :key="setting.label"
+                  >
+                    <dt>{{ setting.label }}</dt>
+                    <dd>{{ setting.value }}</dd>
+                  </template>
+                  <dt>{{ serviceInfo(channel.channel_type).secretLabel }}</dt>
+                  <dd :class="{ muted: !channel.has_secret }">
+                    {{ channel.has_secret ? 'Saved' : 'None' }}
+                  </dd>
+                </template>
                 <template v-else>
                   <dt>Delivers to</dt>
                   <dd>Every browser subscribed to web push</dd>
@@ -558,7 +599,22 @@ async function confirmDelete(): Promise<void> {
                   />
                 </PaneRow>
                 <PaneRow
-                  v-if="channel.channel_type !== 'web_push'"
+                  v-if="isServiceConfig(channel)"
+                  :title="channelTypeLabel(channel.channel_type)"
+                  stack
+                >
+                  <!-- One-way on purpose, as below. -->
+                  <div class="form-stack">
+                    <ServiceConfigFields
+                      :model-value="serviceDraft"
+                      :type="channel.channel_type"
+                      :has-stored-secret="channel.has_secret"
+                      :saved-server-url="savedServerUrl"
+                    />
+                  </div>
+                </PaneRow>
+                <PaneRow
+                  v-else-if="channel.channel_type !== 'web_push'"
                   :title="channel.channel_type === 'email' ? 'SMTP' : 'Webhook'"
                   stack
                 >

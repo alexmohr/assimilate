@@ -17,6 +17,7 @@ import {
   TEMPLATE_PLACEHOLDERS,
 } from '../utils/notificationTemplate'
 import { withTemplates } from '../utils/channelConfig'
+import { isServiceConfig } from '../utils/serviceChannels'
 import type { EventType, NotificationChannelResponse } from '../types/generated'
 
 /**
@@ -39,11 +40,13 @@ const emit = defineEmits<{ updated: [channel: NotificationChannelResponse] }>()
 // shows (and delivers) the shared default until one is saved. A channel that arrives without
 // a config at all (a partial fixture, or a response that never matched its type) falls back
 // to the defaults too rather than throwing, so every other channel card keeps rendering.
-// Web push gets its own short default body -- a push toast is typically clipped to one or two
+// Web push and the messaging services get their own short default body -- a push toast is typically clipped to one or two
 // lines by the browser, so the multi-line email/webhook default would just get cut off. See
 // the matching default in notificationTemplate.ts for the full reasoning.
 const defaultBody = computed((): string =>
-  props.channel.channel_type === 'web_push' ? DEFAULT_PUSH_BODY_TEMPLATE : DEFAULT_BODY_TEMPLATE,
+  props.channel.channel_type === 'web_push' || isServiceConfig(props.channel)
+    ? DEFAULT_PUSH_BODY_TEMPLATE
+    : DEFAULT_BODY_TEMPLATE,
 )
 const savedTitle = computed(
   (): string => props.channel.config?.title_template ?? DEFAULT_TITLE_TEMPLATE,

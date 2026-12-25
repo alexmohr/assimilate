@@ -132,6 +132,14 @@ describe('NotificationContentEditor', () => {
     expect(bodyInput.element.value).not.toBe(DEFAULT_BODY_TEMPLATE)
   })
 
+  it('pre-fills a messaging service channel with the short default', async () => {
+    const wrapper = mount({ channel: channel({ channel_type: 'slack', config: {} }) })
+    await wrapper.find('button.content-toggle').trigger('click')
+    expect(wrapper.find<HTMLTextAreaElement>('textarea').element.value).toBe(
+      DEFAULT_PUSH_BODY_TEMPLATE,
+    )
+  })
+
   it('loads an existing per-channel template instead of the default', async () => {
     const wrapper = mount({
       channel: channel({

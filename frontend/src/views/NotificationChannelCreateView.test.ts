@@ -726,4 +726,47 @@ describe('NotificationChannelCreateView', () => {
       expect(caption(wrapper)).toBe(expected)
     })
   })
+
+  describe('messaging services', () => {
+    it('creates an ntfy channel, its token beside the config and not in the review', async () => {
+      const wrapper = await mountWizard()
+      await chooseType(wrapper, 'ntfy')
+      await type(wrapper, 'Name', 'Phone')
+      expect(footStatus(wrapper)).toContain('Needs a topic')
+      await type(wrapper, 'Topic', 'backups')
+      await type(wrapper, 'Access token', 'tk_secret')
+      await toReview(wrapper)
+
+      const review = reviewBlock(wrapper, 'Delivery').text()
+      expect(review).toContain('https://ntfy.sh')
+      expect(review).toContain('backups')
+      expect(review).not.toContain('tk_secret')
+
+      await click(wrapper, 'Create channel')
+      expect(mockCreateChannel).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'Phone',
+          channel_type: 'ntfy',
+          config: {
+            server_url: 'https://ntfy.sh',
+            topic: 'backups',
+            priority: 'default',
+            tags: [],
+          },
+          secret: 'tk_secret',
+        }),
+      )
+      expect(mockValidateSmtp).not.toHaveBeenCalled()
+    })
+
+    it('forgets a typed token when another service is chosen', async () => {
+      const wrapper = await mountWizard()
+      await type(wrapper, 'Name', 'Team')
+      await chooseType(wrapper, 'slack')
+      await type(wrapper, 'Webhook URL', 'https://hooks.slack.com/services/x')
+      expect(footStatus(wrapper)).not.toContain('Needs')
+      await chooseType(wrapper, 'discord')
+      expect(footStatus(wrapper)).toContain('Needs a webhook URL')
+    })
+  })
 })

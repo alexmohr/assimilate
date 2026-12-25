@@ -64,7 +64,7 @@ export const DEFAULT_BODY_TEMPLATE = [
   'View activity log: {{activity_url}}',
 ].join('\n')
 
-// The default body a new web-push channel starts with -- see the matching constant in
+// The default body a new web-push or messaging service channel starts with -- see the matching constant in
 // crates/server/src/notifications/template.rs for why push gets its own short default instead
 // of the multi-line DEFAULT_BODY_TEMPLATE, and why it leads with {{host}} (so an event with
 // neither {{repository}} nor {{error}}, e.g. agent_connected, still renders something instead

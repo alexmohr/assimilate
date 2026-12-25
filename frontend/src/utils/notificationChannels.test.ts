@@ -151,6 +151,11 @@ describe('channelTarget', () => {
     expect(channelTarget(none)).toBe('No recipients')
   })
 
+  it('names the topic an ntfy channel publishes to', () => {
+    const config = { server_url: 'https://ntfy.sh', topic: 'backups', priority: 'low', tags: [] }
+    expect(channelTarget(channel(1, { channel_type: 'ntfy', config }))).toBe('ntfy.sh/backups')
+  })
+
   it('describes a web push channel without an address', () => {
     expect(channelTarget(channel(1, { channel_type: 'web_push', config: {} }))).toBe(
       'Subscribed browsers',

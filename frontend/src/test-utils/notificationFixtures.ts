@@ -21,6 +21,7 @@ export const WEBHOOK_CHANNEL: NotificationChannelResponse = {
   channel_type: 'webhook',
   config: { url: 'https://hooks.example.com/notify' } as WebhookConfig,
   has_password: false,
+  has_secret: false,
   webhook_headers: [],
   enabled: true,
   scope: {},
@@ -42,6 +43,7 @@ export const EMAIL_CHANNEL: NotificationChannelResponse = {
     security: 'starttls',
   } as EmailConfig,
   has_password: true,
+  has_secret: false,
   webhook_headers: [],
   enabled: true,
   scope: {},
@@ -56,6 +58,28 @@ export const PUSH_CHANNEL: NotificationChannelResponse = {
   name: 'My Browser',
   channel_type: 'web_push',
   config: {} as WebhookConfig,
+}
+
+/** An ntfy channel with a saved access token. */
+export const NTFY_CHANNEL: NotificationChannelResponse = {
+  id: 4,
+  name: 'Phone',
+  channel_type: 'ntfy',
+  config: {
+    server_url: 'https://ntfy.example.com',
+    topic: 'backups',
+    priority: 'high',
+    tags: ['floppy_disk', 'ops'],
+    title_template: '{{event}}',
+  },
+  has_password: false,
+  webhook_headers: [],
+  has_secret: true,
+  enabled: true,
+  scope: {},
+  link: { target: 'automatic' },
+  created_at: '2026-01-01T00:00:00Z',
+  updated_at: '2026-01-01T00:00:00Z',
 }
 
 /** The webhook channel has one event switched on; the email channel none. */

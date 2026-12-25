@@ -196,8 +196,9 @@ test.describe('Session idle timeout', () => {
     await page.goto('/system')
     await page.waitForLoadState('networkidle')
 
-    // Time out after in the System page's Settings section card.
+    // Under Time out after, a folded row in the System page's Settings section card.
     const settings = await openSettingsSection(page, 'Settings')
+    await settings.getByRole('button', { name: 'Time out after' }).click()
     const input = settings.getByLabel('Idle session', { exact: true })
     await expect(input).toBeVisible({ timeout: 10_000 })
     await expect(input).toHaveValue('8')

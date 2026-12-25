@@ -21188,7 +21188,7 @@ async fn the_rate_limit_migration_repairs_negative_limits(pool: PgPool) {
     }
 
     sqlx::raw_sql(include_str!(
-        "../migrations/20261225090000_schedule_rate_limit_bound.sql"
+        "../migrations/20261225091500_schedule_rate_limit_bound.sql"
     ))
     .execute(&pool)
     .await

@@ -198,8 +198,10 @@ chmod -R u=rwX,go=rX "$server/usr/share/assimilate-server"
 package assimilate-server "$SERVER_VERSION" "Assimilate backup server" \
     "Web UI and scheduler for borg backups of many machines. Needs a PostgreSQL database." \
     "Depends: libc6 (>= $GLIBC_FLOOR), libssl3t64, libgcc-s1, borgbackup, openssh-client, passwd
+Recommends: postgresql-client
 Suggests: postgresql" \
     "Requires: borgbackup, openssh-clients, shadow-utils
+Recommends: postgresql
 Suggests: postgresql-server"
 
 ls -l "$OUT"

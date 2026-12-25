@@ -83,11 +83,18 @@ RUN pip install --no-cache-dir -r requirements.txt && mkdocs build
 
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
+# pg_dump for the server backup has to be as new as the demo's PostgreSQL, as
+# in Dockerfile.server.
+COPY --from=postgres:19@sha256:f8f9045d6c44914ba11f543c384de341695e210d2af440c6b82a409de20a80c6 \
+    /usr/local/share/keyrings/postgres.gpg.asc /usr/share/keyrings/postgresql.asc
+RUN echo "deb [signed-by=/usr/share/keyrings/postgresql.asc] http://apt.postgresql.org/pub/repos/apt trixie-pgdg main" \
+    > /etc/apt/sources.list.d/pgdg.list
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
         borgbackup \
         openssh-client \
         openssh-server \
-        postgresql-client \
+        postgresql-client-19 \
         curl \
         jq \
         python3-minimal \

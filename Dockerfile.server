@@ -49,6 +49,14 @@ RUN cargo build --release --locked -p server
 
 # Stage 4: Runtime
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+# The server backs up its own database with pg_dump, which refuses a server
+# newer than itself. Debian's is older than the PostgreSQL in
+# docker-compose.yml, so it comes from the PostgreSQL project, whose signing
+# key is taken from that image. Raise both versions together.
+COPY --from=postgres:19@sha256:f8f9045d6c44914ba11f543c384de341695e210d2af440c6b82a409de20a80c6 \
+    /usr/local/share/keyrings/postgres.gpg.asc /usr/share/keyrings/postgresql.asc
+RUN echo "deb [signed-by=/usr/share/keyrings/postgresql.asc] http://apt.postgresql.org/pub/repos/apt trixie-pgdg main" \
+    > /etc/apt/sources.list.d/pgdg.list
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
@@ -56,6 +64,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libssl3 \
     borgbackup \
     openssh-client \
+    postgresql-client-19 \
     && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd -r assimilate && useradd -r -g assimilate -d /var/lib/assimilate -s /sbin/nologin assimilate

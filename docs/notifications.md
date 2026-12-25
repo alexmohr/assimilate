@@ -5,13 +5,19 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 # Notifications
 
-Assimilate can notify you when backups succeed, fail, or produce warnings. Three delivery channels are supported — all self-hosted, no third-party services required:
+Assimilate can notify you when backups succeed, fail, or produce warnings. Email, webhooks and browser push need no third-party service. Six messaging services have a channel type of their own, with the message laid out for that service:
 
 | Channel      | Use case                                                                  |
 | ------------ | ------------------------------------------------------------------------- |
 | **Email**    | SMTP delivery to one or more addresses (STARTTLS, SSL/TLS, or plain)      |
-| **Webhook**  | HTTP POST to any URL — Slack, Discord, ntfy, Gotify, or your own endpoint |
+| **Webhook**  | JSON sent by HTTP POST to a URL of your own                               |
 | **Web Push** | Browser push notifications via the Web Push protocol (VAPID)              |
+| **ntfy**     | Push notifications to a topic on ntfy.sh or your own ntfy server          |
+| **Gotify**   | Messages to an application on your own Gotify server                      |
+| **Telegram** | Messages from a Telegram bot to a chat, group or channel                  |
+| **Pushover** | Push notifications to a Pushover user or delivery group                   |
+| **Slack**    | Messages to a Slack channel through an incoming webhook                   |
+| **Discord**  | Messages to a Discord channel through a webhook                           |
 
 ![Notifications settings](assets/screenshots/notifications.png)
 
@@ -58,7 +64,7 @@ Click **New** to open the new-channel wizard on its own page (`/notifications/ne
 
 ![New channel wizard, Delivery step](assets/screenshots/notifications-wizard-step1.png)
 
-1. **Delivery** — the channel's type (Email, Webhook or Web Push), its name, and where it delivers; the fields for each type are described below.
+1. **Delivery** — the channel's type (one of those in the table above), its name, and where it delivers; the fields for each type are described below.
 2. **Events** — which events the channel is told about (see [Supported Events](#supported-events)).
 3. **Scope** — the repositories, hosts and schedules it is limited to (see [Channel Scope](#channel-scope)).
 4. **Link** — where its notifications lead (see [Where a channel links to](#where-a-channel-links-to)).
@@ -70,13 +76,13 @@ The **Channels** tab lists every channel as one row in a single panel. Each row 
 
 | Column            | Shows                                                                                                                                |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **Channel**       | A dot for the last delivery's outcome, the channel's name, its type, and where it delivers: the first recipient of an email channel, or only the host name of a webhook URL |
+| **Channel**       | A dot for the last delivery's outcome, the channel's name, its type, and where it delivers: the first recipient of an email channel, only the host name of a webhook URL, the server and topic of ntfy, the server of Gotify, or the chat ID of Telegram |
 | **Events**        | How many event types the channel is subscribed to, e.g. `9 of 18 events`                                                             |
 | **Scope**         | `All`, or what the channel is narrowed to, e.g. `2 repos, 1 host` — see [Channel Scope](#channel-scope)                              |
 | **Last delivery** | The newest delivery in the loaded history: `Sent 1d ago`, `Failed 2h ago` with a short error in red, or `Nothing sent yet`           |
 | **State**         | **Paused** for a channel that sends nothing until it is resumed; empty for a channel that is on                                      |
 
-A row never shows a webhook's path, query string, credentials or header values, since any of them can carry a token.
+A row never shows a webhook's path, query string, credentials or header values, or a messaging service's token or webhook URL, since any of them can carry a token.
 
 A row has no buttons of its own: click it to open the [channel's page](#the-channel-page).
 
@@ -147,7 +153,7 @@ deduplicated ("new data") size, e.g. `Dedup:       500.0 MiB` -- see
 
 Send a JSON POST request to any URL when events fire:
 
-- **URL** — the endpoint to POST to (e.g. `https://hooks.slack.com/services/...`)
+- **URL** — the endpoint to POST to (e.g. `https://hooks.example.com/backups`). For Slack and Discord use their own [channel types](#messaging-services): they don't accept this JSON
 - **Headers** — optional name/value pairs sent with every request (e.g. `Authorization`
   with the value `Bearer ...`). Click **+ Add header** for each one.
 
@@ -239,14 +245,49 @@ once. Each push service gets the same limits as a webhook (5 seconds to connect,
 to answer), so a push service that stalls times out without delaying the user's other
 devices. The delivery counts as sent if any device's push service accepted it.
 
+### Messaging services
+
+ntfy, Gotify, Telegram, Pushover, Slack and Discord each have a channel type of their own. Every message has a title, a text and, where [there is one](#activity-log-deep-links), a link back to Assimilate. Each service needs these settings:
+
+| Service | Settings | Secret |
+|---------|----------|--------|
+| **ntfy** | **Server** (`https://ntfy.sh` or your own), **Topic**, **Priority** (Min to Urgent), **Tags** (optional, comma-separated) | **Access token**, only for a topic that needs one |
+| **Gotify** | **Server**, with its path if it is served below one, and **Priority** (0 to 10) | **App token** of an application on the server's **Apps** page |
+| **Telegram** | **Chat ID**: a number, or `@` and the name of a public channel | **Bot token** from [@BotFather](https://t.me/BotFather) |
+| **Pushover** | **User key**, or the key of a delivery group | **App token** of the application you registered with Pushover |
+| **Slack** | None | **Webhook URL** of an [incoming webhook](https://api.slack.com/messaging/webhooks) |
+| **Discord** | None | **Webhook URL**, from **Integrations → Webhooks** in the settings of the Discord channel |
+
+- The priority and tags apply to every message of the channel. For a louder alert on failures, create a second channel with a higher priority and switch on only those events.
+- Add the Telegram bot to the group or channel first, or start a chat with it. A bot cannot write to someone who never wrote to it.
+- On a public ntfy server a topic without access control is readable by anyone who knows its name. Choose one that is hard to guess, or protect it and enter a token.
+- A Slack message is made of Block Kit blocks. A Discord message is an embed whose colour shows how serious the event is, and it never mentions anyone.
+- A text longer than the service accepts is cut and ends in `…`. Messages can be 4,096 bytes for ntfy, 4,096 characters for Telegram and Discord, 3,000 for Slack and 1,024 for Pushover. Assimilate cuts a Gotify message at 10,000.
+- Formatting characters in host names, paths and error messages are shown as they are, not read as formatting.
+
+An ntfy or Gotify server may be on your own network: private addresses such as `192.168.1.20` and Tailscale addresses work, over `http://` too. An address of the Assimilate server itself (`localhost`, `127.0.0.1`) does not. If both run on one machine, use its network address, or the container name if they share a Docker network. Everything else about a [webhook](#webhook)'s address checks and its time limits applies here too. See [Outbound notification requests](security.md#outbound-notification-requests).
+
+#### Stored tokens and webhook URLs
+
+The secret in the last column is encrypted at rest with AES-256-GCM, like an [SMTP password](#stored-smtp-password), and is decrypted only to send a message. It is never sent back: the channel's **Delivery** section only shows whether one is saved. If the service refuses a message, its explanation is kept in the [delivery history](#delivery-history) with the secret taken out.
+
+![Editing an ntfy channel with a saved access token](assets/screenshots/notification-edit-ntfy.png)
+
+When you edit the channel:
+
+- Leave the field empty to keep the saved secret, or type a new one to replace it.
+- If you change the scheme, host or port of an ntfy or Gotify server, enter the token again. A saved token is never sent to another server than the one it was entered for.
+- To use an ntfy topic without its saved token, tick **Remove the saved token**.
+
 ## Custom Content
 
 Every channel has its own **Title** and **Message** template, in the **Content** section of
 the channel's page -- editing it never affects any other channel, and there's
 no separate toggle to switch on: the fields are always there, pre-filled with Assimilate's
 default content, ready to edit. Email and webhook channels start with the multi-line summary
-described above; Web Push channels start with a much shorter one-line default (repository
-and error message) instead, since a browser push toast has no room for a multi-line body.
+described above; Web Push channels and [messaging services](#messaging-services) start with
+a much shorter one-line default (host, repository and error message) instead, since a push
+notification or a chat has no room for a multi-line body.
 
 Write plain text mixed with `{{placeholder}}` tokens:
 
@@ -279,7 +320,8 @@ shows exactly what the channel will send. **Reset to default content** restores 
 
 Email uses the template as its subject and body; a webhook channel adds it to the JSON
 payload as `title`/`message` fields alongside the raw event data; a Web Push channel uses it
-as the browser notification's title and body.
+as the browser notification's title and body; a messaging service shows them as the message's
+title and text.
 
 ## Activity Log Deep Links
 
@@ -290,7 +332,7 @@ exact error). Web Push notifications build this link automatically -- as precise
 origin. Repository check failures don't get this link: a check run isn't persisted anywhere
 the Activity Log reads from, so those notifications link to the host overview instead.
 
-Email and webhook notifications are delivered outside the browser, so they need to know the
+Email, webhook and messaging service notifications are delivered outside the browser, so they need to know the
 server's externally-reachable address to build a clickable link. Set it once in the
 **Public URL** field under **System → Settings** (the `public_url`
 [system setting](configuration.md#system-settings)) -- for example
@@ -304,7 +346,7 @@ curl -s -X PUT http://localhost:8080/api/system/settings \
   -d '{"retention_days": 7, "public_url": "https://backups.example.com"}'
 ```
 
-Until `public_url` is configured, email and webhook notifications omit the link (everything
+Until `public_url` is configured, those notifications omit the link (everything
 else in this page still applies) -- Web Push is unaffected either way.
 
 ### Where a channel links to
@@ -319,11 +361,11 @@ wizard or in the **Link** section of the channel's page:
 | **Agent**, **Schedule**, **Repository** | That page of the agent, schedule or repository the event is about; an event that names none of them falls back to where the event happened |
 | **Dashboard** | The dashboard |
 | **Your own address** | A fixed `http://` or `https://` address, such as a status page or a ticket queue; it needs no `public_url` |
-| **No link** | Nothing: emails and webhooks carry no link, and a push notification opens Assimilate's start page |
+| **No link** | Nothing: emails, webhooks and messaging services carry no link, and a push notification opens Assimilate's start page |
 
 The link is the one an email shows at its foot, the `activity_url` of a webhook payload (the
-payload also carries it as `link_url`, relative for a page of Assimilate) and the page a push
-notification opens.
+payload also carries it as `link_url`, relative for a page of Assimilate), the link of a
+messaging service's message and the page a push notification opens.
 
 ## Channel Scope
 
@@ -405,7 +447,7 @@ No special volume mounts or environment variables are needed. VAPID keys are sto
 
 ## Testing
 
-Choose **Send test** in the **...** menu of a channel's page to send a sample notification and verify the configuration. A message at the bottom of the screen says whether the test was sent, or why it failed; a webhook or push service that does not answer in time fails the test with a timeout rather than leaving it waiting. Check the channel's **Delivery history** to see delivery status and error messages for recent notifications.
+Choose **Send test** in the **...** menu of a channel's page to send a sample notification and verify the configuration. A message at the bottom of the screen says whether the test was sent, or why it failed, including what a messaging service such as Telegram said was wrong; a service that does not answer in time fails the test with a timeout rather than leaving it waiting. Check the channel's **Delivery history** to see delivery status and error messages for recent notifications.
 
 ## Delivery History
 

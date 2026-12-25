@@ -92,7 +92,7 @@ The `seed-demo.sh` script populates every documented scenario:
 * **Offsite copy**: `vault-offsite`, with a finished last copy written straight to the database and the next one days away, since nothing answers at its endpoint
 * **Incomplete archive**: an archive set aside after its source went away mid-backup, in `stale-report-repo`
 * **Archive tags**: `pre-upgrade` and `weekly-baseline` tags on archives
-* **Notifications**: Webhook and email channels with rules for failures, warnings, and agent events
+* **Notifications**: Webhook, email and ntfy channels with rules for failures, warnings, and agent events
 * **Prometheus metrics**: `/metrics` enabled, with `192.0.2.0/24` allowed to scrape without a token; no API token is seeded, so the token list keeps its empty state
 * **Single sign-on**: the settings of a made-up provider with two group mappings, left off because the server only turns it on once the provider answers
 * **SSH tunnels**: A reverse tunnel configured for `media-store-01`

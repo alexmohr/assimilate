@@ -37,7 +37,7 @@ A small Rust agent runs on each machine and dials out to the server. The server 
 ### Laptops and desktops
 
 - Catch-up runs for hosts that are not always online
-- Browser push, email, and webhook notifications ([notifications](docs/notifications.md))
+- Notifications by browser push, email, webhook, ntfy, Gotify, Telegram, Pushover, Slack, or Discord ([notifications](docs/notifications.md))
 - A missed-backup threshold that flags and disables a failing schedule
 
 ### Teams

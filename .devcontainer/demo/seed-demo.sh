@@ -1755,6 +1755,22 @@ api POST "/api/notifications/channels" '{
     }
 }' > /dev/null
 
+# Phone Alerts is an ntfy channel, created through the API because the server encrypts its access
+# token into notification_channels.secret_encrypted and only reports has_secret. It covers the
+# messaging services: its page shows the server, topic, priority and tags, and "Saved" for the
+# token.
+api POST "/api/notifications/channels" '{
+    "name": "Phone Alerts",
+    "channel_type": "ntfy",
+    "config": {
+        "server_url": "https://ntfy.example.com",
+        "topic": "assimilate-demo",
+        "priority": "high",
+        "tags": ["floppy_disk"]
+    },
+    "secret": "tk_demo_access_token"
+}' > /dev/null
+
 PGPASSWORD=borg_demo psql -h postgres -U borg -d borg <<SQL
 
 INSERT INTO notification_rules (channel_id, event_type, enabled)
@@ -1769,6 +1785,12 @@ SELECT c.id, e.event_type, true
 FROM notification_channels c,
      (VALUES ('backup_failed'), ('backup_success'), ('agent_connected'), ('agent_disconnected')) AS e(event_type)
 WHERE c.name = 'Admin Email';
+
+INSERT INTO notification_rules (channel_id, event_type, enabled)
+SELECT c.id, e.event_type, true
+FROM notification_channels c,
+     (VALUES ('backup_failed'), ('canary_failed'), ('schedule_auto_disabled')) AS e(event_type)
+WHERE c.name = 'Phone Alerts';
 SQL
 
 echo "==> Adding notification delivery history..."

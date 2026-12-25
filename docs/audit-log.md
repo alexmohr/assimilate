@@ -181,7 +181,7 @@ A quota change refused for its [thresholds](quotas.md#quota-options), such as a 
 | `create_borgbase_repo` | none | the repository's `name` on BorgBase |
 
 !!! note
-    No entry ever records a secret: not a password, a repository passphrase, an API or agent token, a VAPID key, or a notification channel's configuration, which can hold a webhook header or an SMTP password. An entry records that the change happened, who made it and what it applied to.
+    No entry ever records a secret: not a password, a repository passphrase, an API or agent token, a VAPID key, or a notification channel's configuration, which can hold a webhook header, an SMTP password or a messaging service's token. An entry records that the change happened, who made it and what it applied to.
 
 ## Filtering
 

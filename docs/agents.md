@@ -656,7 +656,7 @@ The banner names the executable the agent looked for, which is `borg` on `PATH` 
 1. Install borg on the host, for example `apt install borgbackup`, or set `BORG_BINARY` in the agent's environment to the full path of the executable.
 2. Select **Check again** in the banner. The agent looks once more and the banner goes away when it reports a version.
 
-A borg that is present but exits with an error when asked for its version shows **Borg not working** instead, with the reason the agent saw. An agent older than this check reports nothing and shows no banner. Runs started on a host without borg fail at once with the same explanation and the command that was attempted, rather than with an operating system error.
+A borg that is present but exits with an error when asked for its version shows **Borg not working** instead, with the reason the agent saw. So does borg 2: Assimilate needs borg 1.x, and the agent refuses to start a borg 2 rather than run it with a borg 1.x command line. Install borg 1.4 next to it and point `BORG_BINARY` at that one, then select **Check again**. An agent older than this check reports nothing and shows no banner. Runs started on a host without borg fail at once with the same explanation and the command that was attempted, rather than with an operating system error.
 
 ## Agent Detail View
 

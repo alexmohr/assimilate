@@ -4,12 +4,15 @@
 use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{LazyLock, OnceLock},
     time::{Duration, Instant},
 };
 
 use shared::{
-    borg::{BorgStatus, GracefulChild, Keep, ParentEnv, log_run_result},
+    borg::{
+        BorgStatus, CommandLine, GracefulChild, InstalledBorg, Keep, ParentEnv, log_run_result,
+        version::PROBE_TIMEOUT,
+    },
     task_registry::TaskRegistry,
 };
 use tokio::{
@@ -52,10 +55,8 @@ fn default_binary() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("borg"))
 }
 
-/// How long a borg gets to print its version. The probe sits in front of the
-/// agent's `Hello`, so a borg that hangs (a broken mount, a stuck wrapper
-/// script) must not keep the agent from connecting.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// What the last [`probe`] found, which every [`Borg`] goes by.
+static INSTALLED: LazyLock<InstalledBorg> = LazyLock::new(InstalledBorg::default);
 
 /// Asks the borg the agent would run for its version, to tell whether the host
 /// can run backups at all.
@@ -64,57 +65,17 @@ pub async fn probe() -> BorgStatus {
 }
 
 async fn probe_binary(binary: &Path, timeout: Duration) -> BorgStatus {
-    let binary_name = binary.display().to_string();
-    let output = tokio::time::timeout(
-        timeout,
-        tokio::process::Command::new(binary)
-            .arg("--version")
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await;
-    let Ok(output) = output else {
-        return BorgStatus::broken(
-            binary_name,
-            format!(
-                "`--version` did not answer within {} seconds",
-                timeout.as_secs()
-            ),
-        );
-    };
-    match output {
-        Ok(output) if output.status.success() => {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            BorgStatus::version_from_output(&stdout).map_or_else(
-                || {
-                    BorgStatus::broken(
-                        binary_name,
-                        format!("unexpected version output: {}", stdout.trim()),
-                    )
-                },
-                BorgStatus::available,
-            )
-        }
-        Ok(output) => BorgStatus::broken(
-            binary_name,
-            format!(
-                "`--version` exited with {}: {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
-            ),
-        ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            BorgStatus::missing(binary_name)
-        }
-        Err(error) => BorgStatus::broken(binary_name, error.to_string()),
-    }
+    INSTALLED
+        .probe(binary, &[], ParentEnv::Inherited, timeout)
+        .await
 }
 
 /// Wrapper around the borg binary that provides structured logging for every invocation.
 #[derive(Clone)]
 pub struct Borg {
     binary: PathBuf,
+    /// The version `binary` was found to have.
+    installed: InstalledBorg,
     /// Extra environment variables injected at run time, used by tests to override behaviour.
     extra_env: Vec<(String, String)>,
     /// Where a [`GracefulChild`]'s SIGKILL-escalation reaper task registers itself, so
@@ -131,6 +92,7 @@ impl Borg {
     pub fn new(task_registry: TaskRegistry) -> Self {
         Self {
             binary: default_binary(),
+            installed: INSTALLED.clone(),
             extra_env: Vec::new(),
             task_registry,
             #[cfg(target_os = "linux")]
@@ -153,11 +115,37 @@ impl Borg {
     pub fn with_extra_env(binary: PathBuf, extra_env: Vec<(String, String)>) -> Self {
         Self {
             binary,
+            installed: InstalledBorg::default(),
             extra_env,
             task_registry: TaskRegistry::default(),
             #[cfg(target_os = "linux")]
             namespace: None,
         }
+    }
+
+    /// The command line of the installed borg.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if Assimilate does not support the installed borg.
+    pub fn command_line(&self) -> std::io::Result<CommandLine> {
+        Ok(self.installed.command_line()?)
+    }
+
+    /// Like [`Self::run`], with the arguments `build` writes for the installed
+    /// borg.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the installed borg is not supported, or if the
+    /// underlying process or I/O operation fails.
+    pub async fn run_built<A: AsRef<OsStr>>(
+        &self,
+        build: impl FnOnce(CommandLine) -> Vec<A>,
+        env: &[(String, String)],
+    ) -> std::io::Result<std::process::Output> {
+        let args = build(self.command_line()?);
+        self.run(&args, env).await
     }
 
     /// Build a full argument list by joining `flags` with `positional` args using a `--`
@@ -188,12 +176,13 @@ impl Borg {
         env: &[(String, String)],
     ) -> std::io::Result<std::process::Output> {
         let env = self.combined_env(env);
-        let cmd = shared::borg::command(&self.binary, args, &env, None);
+        let binary = self.installed.supported(&self.binary)?;
+        let cmd = shared::borg::command(binary, args, &env, None);
         #[cfg(target_os = "linux")]
         let cmd = self.namespaced(cmd);
         shared::borg::run_watching_stderr(
             cmd,
-            &self.binary,
+            binary,
             args,
             &env,
             ParentEnv::Inherited,
@@ -216,7 +205,8 @@ impl Borg {
         env: &[(String, String)],
     ) -> std::io::Result<std::process::Output> {
         let env = self.combined_env(env);
-        shared::borg::run_command(&self.binary, args, &env, None, &self.task_registry).await
+        let binary = self.installed.supported(&self.binary)?;
+        shared::borg::run_command(binary, args, &env, None, &self.task_registry).await
     }
 
     /// Like [`Self::run`], but streams stderr lines to `log_tx`, when there
@@ -295,9 +285,10 @@ impl Borg {
         on_line: impl FnMut(&str) -> Keep,
     ) -> std::io::Result<std::process::Output> {
         let env = self.combined_env(env);
+        let binary = self.installed.supported(&self.binary)?;
         shared::borg::run_watching_stderr(
-            shared::borg::command(&self.binary, args, &env, Some(dir)),
-            &self.binary,
+            shared::borg::command(binary, args, &env, Some(dir)),
+            binary,
             args,
             &env,
             ParentEnv::Inherited,
@@ -343,16 +334,11 @@ impl Borg {
         env: &[(String, String)],
     ) -> std::io::Result<GracefulChild> {
         let env = self.combined_env(env);
-        let cmd = shared::borg::command(&self.binary, args, &env, None);
+        let binary = self.installed.supported(&self.binary)?;
+        let cmd = shared::borg::command(binary, args, &env, None);
         #[cfg(target_os = "linux")]
         let cmd = self.namespaced(cmd);
-        shared::borg::spawn_guarded(
-            cmd,
-            &self.binary,
-            &env,
-            ParentEnv::Inherited,
-            &self.task_registry,
-        )
+        shared::borg::spawn_guarded(cmd, binary, &env, ParentEnv::Inherited, &self.task_registry)
     }
 
     /// `cmd`, set to enter the mount namespace set with `in_namespace` if
@@ -449,14 +435,9 @@ mod tests {
 
     #[cfg(unix)]
     async fn script(dir: &Path, body: &str) -> PathBuf {
-        let path = dir.join("borg");
-        tokio::fs::write(&path, format!("#!/bin/sh\n{body}\n"))
+        crate::database::script_tests::install(dir, "borg", &format!("#!/bin/sh\n{body}\n"))
             .await
-            .unwrap();
-        tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .await
-            .unwrap();
-        path
+            .into()
     }
 
     #[cfg(unix)]
@@ -470,6 +451,42 @@ mod tests {
                 version: "1.4.1".to_owned()
             }
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn borg_2_is_never_started_with_a_borg_1_command_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = script(dir.path(), "echo 'borg 2.0.0b25'").await;
+        let borg = Borg::with_extra_env(binary.clone(), Vec::new());
+        assert!(matches!(
+            borg.installed
+                .probe(&binary, &[], ParentEnv::Inherited, PROBE_TIMEOUT)
+                .await,
+            BorgStatus::Broken { .. }
+        ));
+
+        let args = ["create", "::a"];
+        let watched = borg
+            .run_watched(&args, &[], None, Duration::from_secs(60))
+            .await;
+        assert!(matches!(
+            watched,
+            Err(WatchedError::Io(error)) if error.kind() == std::io::ErrorKind::Unsupported
+        ));
+        let errors = [
+            borg.run(&args, &[]).await.unwrap_err(),
+            borg.run_listing(&args, &[]).await.unwrap_err(),
+            borg.run_in_dir(&args, &[], dir.path()).await.unwrap_err(),
+            borg.run_built(|line| line.repo_list(&[], None), &[])
+                .await
+                .unwrap_err(),
+            borg.spawn(&args, &[]).err().unwrap(),
+        ];
+        for error in errors {
+            assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+            assert!(error.to_string().contains("borg 2.0.0b25"), "{error}");
+        }
     }
 
     #[cfg(unix)]

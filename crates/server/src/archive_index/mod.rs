@@ -565,7 +565,7 @@ pub(crate) async fn read_borg_lines(
     let mut child = Borg::new()
         .with_registry(task_registry.clone())
         .spawn(args, env)
-        .map_err(|e| ApiError::Internal(format!("failed to spawn borg: {e}")))?;
+        .map_err(ApiError::borg_not_started("failed to spawn borg"))?;
     // Borg::spawn always pipes both; a missing one is a bug in it.
     let missing_pipe = || ApiError::Internal("borg was spawned without piped output".to_owned());
     let stdout = child.take_stdout().ok_or_else(missing_pipe)?;

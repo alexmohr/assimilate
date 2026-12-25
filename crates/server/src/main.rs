@@ -266,6 +266,7 @@ async fn main() -> Result<(), StartupError> {
 
     bootstrap_admin(&pool).await?;
     prepare_ssh(&pool).await?;
+    server::borg::probe().await;
 
     let encryption_key = shared::crypto::derive_key(secret_key.as_bytes())?;
     let channel_key = shared::agent_channel::ChannelPrivateKey::derive(secret_key.as_bytes())?;

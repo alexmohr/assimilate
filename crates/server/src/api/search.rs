@@ -396,19 +396,17 @@ async fn list_archives_sorted(
 ) -> Result<Vec<ArchiveEntryBrief>, ApiError> {
     let output = Borg::new()
         .with_registry(task_registry.clone())
-        .run(
-            &[
-                "list",
-                "--json",
-                "--lock-wait",
-                LOCK_WAIT_SECS,
-                "--",
-                borg_repo,
-            ],
+        .run_built(
+            |line| {
+                line.repo_list(
+                    &["--json", "--lock-wait", LOCK_WAIT_SECS, "--"],
+                    Some(borg_repo),
+                )
+            },
             env,
         )
         .await
-        .map_err(|e| ApiError::Internal(format!("failed to execute borg: {e}")))?;
+        .map_err(ApiError::borg_not_started("failed to execute borg"))?;
     let stdout = ensure_borg_success(output)?;
 
     let json_output: serde_json::Value = serde_json::from_slice(&stdout)

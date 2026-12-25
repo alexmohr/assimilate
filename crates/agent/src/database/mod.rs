@@ -39,7 +39,7 @@ mod progress;
 mod redis;
 mod restore;
 #[cfg(test)]
-mod script_tests;
+pub(crate) mod script_tests;
 mod sqlite;
 mod stdin;
 mod target;

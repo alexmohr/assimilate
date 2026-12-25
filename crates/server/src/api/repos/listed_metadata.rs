@@ -116,8 +116,7 @@ impl MetadataListing<'_> {
 
     async fn read(&self, newest: usize) -> Result<Vec<Value>, ApiError> {
         let newest = newest.to_string();
-        let args = [
-            "list",
+        let options = [
             "--json",
             "--format",
             METADATA_FORMAT,
@@ -126,10 +125,13 @@ impl MetadataListing<'_> {
             "--lock-wait",
             LOCK_WAIT_SECS,
             "--",
-            self.borg_repo,
         ];
         let borg = Borg::new().with_registry(self.task_registry.clone());
-        let output = tokio::time::timeout(self.timeout, borg.run(&args, self.env))
+        let listing = borg.run_built(
+            |line| line.repo_list(&options, Some(self.borg_repo)),
+            self.env,
+        );
+        let output = tokio::time::timeout(self.timeout, listing)
             .await
             .map_err(|_| {
                 ApiError::Internal(format!("timed out after {}s", self.timeout.as_secs()))

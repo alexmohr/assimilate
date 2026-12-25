@@ -22,6 +22,8 @@ pub mod log_json;
 pub mod output;
 /// Whether a host can run borg, as its agent reports it.
 pub mod status;
+/// Which borg is installed, and the command line it takes.
+pub mod version;
 
 /// How long `borg create` may go without progress before the agent stops
 /// it, unless the server's settings say otherwise.
@@ -72,6 +74,7 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt as _},
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
 };
+pub use version::{CommandLine, InstalledBorg};
 
 use crate::{task_registry::TaskRegistry, types::BORG_REPO_ENV_KEY};
 

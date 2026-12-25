@@ -274,30 +274,16 @@ pub mod fake {
     /// Writes an executable script at `dir/name` that appends its name and
     /// arguments to `dir/calls.log` and then runs `body`, which finds that
     /// log as `$log`.
-    ///
-    /// A shell writes it: had this process held the file open for writing,
-    /// a child another test forks meanwhile could inherit that descriptor
-    /// and make running the script fail with "Text file busy".
     pub async fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
-        let path = dir.join(name);
         let log = dir.join("calls.log");
         let text = format!(
             "#!/bin/sh\nlog='{log}'\nprintf '%s' '{name}' >> \"$log\"\nfor a in \"$@\"; do printf \
              ' %s' \"$a\" >> \"$log\"; done\necho >> \"$log\"\n{body}\n",
             log = log.display()
         );
-        let written = tokio::process::Command::new("sh")
-            .args([
-                "-c",
-                r#"printf '%s' "$1" > "$0.new" && chmod 755 "$0.new" && mv "$0.new" "$0""#,
-            ])
-            .arg(&path)
-            .arg(text)
-            .status()
+        crate::database::script_tests::install(dir, name, &text)
             .await
-            .unwrap();
-        assert!(written.success(), "could not write {}", path.display());
-        path
+            .into()
     }
 
     /// Every tool as a script that succeeds and prints nothing, except the

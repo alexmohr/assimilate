@@ -43,6 +43,8 @@ pub mod error;
 pub mod first_admin;
 /// Backups whose source went away while borg was reading it.
 pub mod incomplete;
+/// How many jobs run at once, and the queue the others wait in.
+pub mod job_queue;
 /// Binding the server's address and announcing it to whoever started it.
 pub mod listen;
 /// In-memory ring buffer for log entries.

@@ -23,11 +23,13 @@ import { extractError } from '../utils/error'
 import { badgeClass } from '../utils/badge'
 import { describeDuration, type TimeUnit } from '../utils/duration'
 import { durationsPreview } from '../utils/durationPreview'
+import { jobLimitsPreview } from '../utils/jobQueue'
 import AgentChannelKey from '../components/AgentChannelKey.vue'
 import BaseDisclosure from '../components/BaseDisclosure.vue'
 import BaseSpinner from '../components/BaseSpinner.vue'
 import BorgbaseAccountPanel from '../components/BorgbaseAccountPanel.vue'
 import DurationSetting from '../components/DurationSetting.vue'
+import JobLimitSetting from '../components/JobLimitSetting.vue'
 import MetricsSettingsPanel from '../components/MetricsSettingsPanel.vue'
 import SettingsRail, { type SettingsSections } from '../components/SettingsRail.vue'
 import SshHostKeyScanPanel from '../components/SshHostKeyScanPanel.vue'
@@ -80,6 +82,9 @@ const settingsForm = reactive({
   backup_stall_timeout_secs: 3600,
   dump_stall_timeout_secs: DEFAULT_DUMP_STALL_SECS,
   started_run_limit_hours: 48,
+  max_concurrent_jobs: 0,
+  max_concurrent_jobs_per_repo_host: 0,
+  max_concurrent_jobs_per_agent: 0,
   session_idle_timeout_minutes: 480,
   public_url: '',
 })
@@ -97,8 +102,11 @@ const changedSettings = computed(
 )
 
 /** `DurationSetting` hands back NaN while what is typed cannot be saved. */
-const settingsInvalid = computed(() =>
-  DURATION_GROUPS.some((group) => group.rows.some((row) => Number.isNaN(settingsForm[row.key]))),
+const settingsInvalid = computed(
+  () =>
+    DURATION_GROUPS.some((group) =>
+      group.rows.some((row) => Number.isNaN(settingsForm[row.key])),
+    ) || JOB_LIMITS.some((row) => Number.isNaN(settingsForm[row.key])),
 )
 
 const settingsStatus = computed(() => {
@@ -290,6 +298,28 @@ function groupPreview(rows: readonly DurationRow[]): string {
 
 const publicUrlOpen = ref(false)
 
+/** How many backups, checks, verifies and maintenance runs go at once. */
+const JOB_LIMITS = [
+  {
+    key: 'max_concurrent_jobs',
+    id: 'settings-max-jobs',
+    label: 'On this server',
+    help: 'Backups, checks, verifies and repository maintenance that run at the same time. Others wait in the queue. Restores never wait and are not counted.',
+  },
+  {
+    key: 'max_concurrent_jobs_per_repo_host',
+    id: 'settings-max-jobs-per-repo-host',
+    label: 'Per repository host',
+    help: 'Jobs that use repositories on the same host at the same time.',
+  },
+  {
+    key: 'max_concurrent_jobs_per_agent',
+    id: 'settings-max-jobs-per-agent',
+    label: 'Per agent',
+    help: 'Jobs that run on the same agent at the same time.',
+  },
+] as const
+
 /** Deployment-time configuration the server reports but the form cannot change. */
 const secureCookies = ref<boolean | null>(null)
 
@@ -434,16 +464,19 @@ function fillSettingsForm(res: SettingsResponse): void {
     res.dump_stall_timeout_secs ?? DEFAULT_DUMP_STALL_SECS,
   )
   settingsForm.started_run_limit_hours = Number(res.started_run_limit_hours)
+  for (const { key } of JOB_LIMITS) settingsForm[key] = res[key] ?? 0
   settingsForm.session_idle_timeout_minutes = res.session_idle_timeout_minutes ?? 480
   settingsForm.public_url = res.public_url ?? ''
   savedSettings.value = { ...settingsForm }
   secureCookies.value = res.secure_cookies
 }
 
-/** The limit for a stalled database dump, when it differs from the saved one. */
-function changedDumpStallTimeout(): number | undefined {
-  const secs = settingsForm.dump_stall_timeout_secs
-  return secs === savedSettings.value.dump_stall_timeout_secs ? undefined : secs
+/** A setting that is only sent when it differs from the saved one. */
+function whenChanged(
+  key: 'dump_stall_timeout_secs' | (typeof JOB_LIMITS)[number]['key'],
+): number | undefined {
+  const value = settingsForm[key]
+  return value === savedSettings.value[key] ? undefined : value
 }
 
 async function saveSettings(): Promise<void> {
@@ -462,7 +495,10 @@ async function saveSettings(): Promise<void> {
       timezone: settingsForm.timezone || undefined,
       borg_query_timeout_secs: settingsForm.borg_query_timeout_secs,
       backup_stall_timeout_secs: settingsForm.backup_stall_timeout_secs,
-      dump_stall_timeout_secs: changedDumpStallTimeout(),
+      dump_stall_timeout_secs: whenChanged('dump_stall_timeout_secs'),
+      max_concurrent_jobs: whenChanged('max_concurrent_jobs'),
+      max_concurrent_jobs_per_repo_host: whenChanged('max_concurrent_jobs_per_repo_host'),
+      max_concurrent_jobs_per_agent: whenChanged('max_concurrent_jobs_per_agent'),
       started_run_limit_hours: settingsForm.started_run_limit_hours,
       session_idle_timeout_minutes: settingsForm.session_idle_timeout_minutes,
       public_url: settingsForm.public_url.trim(),
@@ -779,6 +815,25 @@ const section = ref<SystemSection>('version')
                     v-model="settingsForm[key]"
                     v-bind="row"
                     :default-value="defaultOf(row)"
+                  />
+                </div>
+              </BaseDisclosure>
+
+              <BaseDisclosure
+                class="flush-row"
+                role="group"
+                aria-labelledby="settings-jobs-label"
+                title="Jobs at the same time"
+                title-id="settings-jobs-label"
+                :preview="jobLimitsPreview(settingsForm)"
+                flush
+              >
+                <div class="pane-rows settings-body">
+                  <JobLimitSetting
+                    v-for="{ key, ...row } in JOB_LIMITS"
+                    :key="key"
+                    v-model="settingsForm[key]"
+                    v-bind="row"
                   />
                 </div>
               </BaseDisclosure>

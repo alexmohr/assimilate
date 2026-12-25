@@ -998,6 +998,28 @@ describe('SystemView', () => {
     )
   })
 
+  it('sends a job limit once it is changed, and not while it cannot be saved', async () => {
+    setupSuccessMocks()
+    const wrapper = await mountAll()
+    const limit = wrapper.get('#settings-max-jobs-per-agent')
+    const save = wrapper.get('form.form-stack button[type="submit"]')
+    expect((limit.element as HTMLInputElement).value).toBe('')
+
+    await limit.setValue('1.5')
+    expect(save.attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('A limit needs a valid value')
+    await limit.setValue('2')
+    expect(save.attributes('disabled')).toBeUndefined()
+    await wrapper.get('form.form-stack').trigger('submit')
+    await flushPromises()
+
+    expect(mockPut).toHaveBeenCalledWith(
+      '/system/settings',
+      expect.objectContaining({ max_concurrent_jobs_per_agent: 2 }),
+    )
+    expect(mockPut.mock.lastCall?.[1]).toHaveProperty('max_concurrent_jobs', undefined)
+  })
+
   it('updates form values from save response', async () => {
     setupSuccessMocks()
     mockPut.mockResolvedValue({

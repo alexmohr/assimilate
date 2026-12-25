@@ -44,6 +44,11 @@ export const routes: RouteRecordRaw[] = [
     name: 'dependencies',
   },
   {
+    path: '/queue',
+    component: () => import('../views/QueueView.vue'),
+    name: 'queue',
+  },
+  {
     path: '/dependencies/new',
     component: () => import('../views/DependencyCreateView.vue'),
     name: 'dependency-create',

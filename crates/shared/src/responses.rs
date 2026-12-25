@@ -2069,6 +2069,16 @@ pub struct SettingsResponse {
     /// How long a backup run may stay running before the server stops it
     /// and marks it failed, in hours.
     pub started_run_limit_hours: u64,
+    /// How many jobs run at the same time on the whole server; `0` is no limit.
+    #[ts(type = "number")]
+    pub max_concurrent_jobs: u64,
+    /// How many jobs run at the same time per host that holds repositories;
+    /// `0` is no limit.
+    #[ts(type = "number")]
+    pub max_concurrent_jobs_per_repo_host: u64,
+    /// How many jobs run at the same time per agent; `0` is no limit.
+    #[ts(type = "number")]
+    pub max_concurrent_jobs_per_agent: u64,
     /// Whether session cookies carry the `Secure` flag (and HSTS is sent).
     /// Read-only: set by `ASSIMILATE_SECURE_COOKIES` at server startup.
     pub secure_cookies: bool,

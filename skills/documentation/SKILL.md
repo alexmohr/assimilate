@@ -95,6 +95,7 @@ The `seed-demo.sh` script populates every documented scenario:
 * **Notifications**: Webhook, email and ntfy channels with rules for failures, warnings, and agent events
 * **Prometheus metrics**: `/metrics` enabled, with `192.0.2.0/24` allowed to scrape without a token; no API token is seeded, so the token list keeps its empty state
 * **Single sign-on**: the settings of a made-up provider with two group mappings, left off because the server only turns it on once the provider answers
+* **Job limits**: at most 8 jobs at the same time on the server, so the Queue page names a limit; nothing in the demo reaches it, and the screenshot script makes up the waiting jobs it shows
 * **SSH tunnels**: A reverse tunnel configured for `media-store-01`
 * **SSH host keys**: the demo container's own sshd pinned as `demo`, `localhost` and `127.0.0.1` (port 22) before any repository is added; any other loopback address of it (`127.0.0.2`) stays unpinned, for the host key confirmation dialog
 * **Dependency hosts**: `nas-media` (SMB, on the same machine as the `localhost` repository host that `media-weekly` lives on, not always online) required by the `Media share nightly` schedule, whose latest run is skipped with a catch-up waiting; `files-01` required by `media-store-01`'s backup defaults and by every backup to the `localhost` repository host

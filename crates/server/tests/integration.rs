@@ -705,6 +705,7 @@ fn build_test_app_with_idle_timeout(
         .merge(test_app_append_only_routes())
         .merge(test_app_borg_console_routes())
         .merge(test_app_server_ssh_key_routes())
+        .merge(test_app_job_routes())
         .with_state(state.clone());
     (router, state)
 }
@@ -725,6 +726,14 @@ fn test_app_server_ssh_key_routes() -> Router<server::AppState> {
             "/api/system/ssh-regenerate-admin-key",
             post(server::api::system::ssh_regenerate_admin_key),
         )
+}
+
+/// The job queue.
+#[cfg(test)]
+fn test_app_job_routes() -> Router<server::AppState> {
+    Router::new()
+        .route("/api/jobs", get(server::api::jobs::list_jobs))
+        .route("/api/jobs/{id}/cancel", post(server::api::jobs::cancel_job))
 }
 
 /// A repository's Borg console.
@@ -22604,4 +22613,147 @@ async fn test_messaging_service_settings_are_validated() {
     let resp = oneshot(&mut app, req).await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     assert!(body_json(resp).await.to_string().contains("topic"));
+}
+
+/// How many jobs of the queue `body` lists are in `state`.
+#[cfg(test)]
+fn jobs_in_state(body: &Value, state: &str) -> usize {
+    body.get("jobs")
+        .and_then(Value::as_array)
+        .expect("a list of jobs")
+        .iter()
+        .filter(|job| job.get("state").and_then(Value::as_str) == Some(state))
+        .count()
+}
+
+/// Many backups on hosts and in repositories of their own, against a limit of
+/// one: they reach their agents one after the other, the queue says what
+/// waits and for what, and one cancelled while it waits never starts.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_limit_of_one_runs_many_jobs_one_after_the_other(pool: sqlx::PgPool) {
+    const JOBS: usize = 8;
+    create_test_user_and_session(&pool).await;
+    let (mut app, state) = build_test_app_with_state(pool.clone());
+    let settings = json!({ "retention_days": 7, "max_concurrent_jobs": 1 });
+    let resp = put_settings(&mut app, settings).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let saved = body_json(resp).await;
+    assert_eq!(saved.get("max_concurrent_jobs"), Some(&json!(1)));
+    assert_eq!(saved.get("max_concurrent_jobs_per_agent"), Some(&json!(0)));
+
+    // Every agent reports the backups it is told to run into one channel.
+    let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
+    for n in 0..JOBS {
+        let name = format!("limited-{n}");
+        let agent_id = insert_test_agent(&pool, &name).await;
+        let repo_id = insert_test_repo(&pool, &name).await;
+        server::db::update_repo_ssh_host_key(&pool, repo_id, "ssh-ed25519 AAAATEST")
+            .await
+            .unwrap();
+        let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+        state
+            .registry
+            .register(agent_id, tx, false, None, None)
+            .await;
+        let started = started.clone();
+        tokio::spawn(async move {
+            while let Some(message) = rx.recv().await {
+                if matches!(
+                    message,
+                    shared::protocol::ServerToAgent::RunBackupNow { .. }
+                ) {
+                    started.send((agent_id, repo_id)).unwrap();
+                }
+            }
+        });
+        let run = post_request_without_body(&format!("/api/schedules/{schedule_id}/run"));
+        assert_eq!(oneshot(&mut app, run).await.status(), StatusCode::ACCEPTED);
+    }
+
+    let next_start = async |starts: &mut tokio::sync::mpsc::UnboundedReceiver<(i64, i64)>| {
+        tokio::time::timeout(std::time::Duration::from_secs(30), starts.recv())
+            .await
+            .expect("the next backup must start")
+            .expect("an agent is left")
+    };
+    let mut current = next_start(&mut starts).await;
+    while state.repo_lock.jobs().list().len() < JOBS {
+        tokio::task::yield_now().await;
+    }
+    let queue = get_json(&mut app, "/api/jobs").await;
+    assert_eq!(queue.pointer("/limits/overall"), Some(&json!(1)));
+    assert_eq!(jobs_in_state(&queue, "running"), 1);
+    assert_eq!(jobs_in_state(&queue, "waiting"), JOBS - 1);
+    assert_eq!(
+        queue.pointer("/jobs/1/waiting_for"),
+        Some(&json!(["overall_limit"]))
+    );
+
+    let cancelled = queue.pointer("/jobs/1").unwrap();
+    let id = cancelled.get("id").and_then(Value::as_str).unwrap();
+    let cancelled_repo = cancelled.get("repo_id").and_then(Value::as_i64).unwrap();
+    let cancel = post_request_without_body(&format!("/api/jobs/{id}/cancel"));
+    assert_eq!(
+        oneshot(&mut app, cancel).await.status(),
+        StatusCode::ACCEPTED
+    );
+
+    let mut ran = vec![current.1];
+    for _ in 2..JOBS {
+        assert!(starts.is_empty(), "only one backup at a time");
+        let queue = get_json(&mut app, "/api/jobs").await;
+        assert_eq!(jobs_in_state(&queue, "running"), 1);
+        assert_eq!(jobs_in_state(&queue, "starting"), 0);
+        let (agent_id, repo_id) = current;
+        state
+            .completion_bus
+            .publish(server::ws::completion_bus::OperationOutcome {
+                agent_id,
+                repo_id,
+                kind: shared::types::ScheduleType::Backup,
+                run_id: None,
+                success: true,
+            });
+        current = next_start(&mut starts).await;
+        ran.push(current.1);
+    }
+
+    assert!(!ran.contains(&cancelled_repo), "a cancelled job never runs");
+    ran.sort_unstable();
+    ran.dedup();
+    assert_eq!(ran.len(), JOBS - 1, "every other one runs once");
+    let status: String = sqlx::query_scalar("SELECT status FROM backup_reports WHERE repo_id = $1")
+        .bind(cancelled_repo)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "cancelled");
+}
+
+/// A job limit past its range is refused, and changes nothing.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_job_limit_out_of_range_is_refused(pool: sqlx::PgPool) {
+    create_test_user_and_session(&pool).await;
+    let mut app = build_test_app(pool);
+    for key in [
+        "max_concurrent_jobs",
+        "max_concurrent_jobs_per_repo_host",
+        "max_concurrent_jobs_per_agent",
+    ] {
+        let mut body = json!({ "retention_days": 7 });
+        body.as_object_mut()
+            .unwrap()
+            .insert(key.to_owned(), json!(1001));
+
+        let resp = put_settings(&mut app, body).await;
+
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let error = body_json(resp).await.to_string();
+        assert!(error.contains(&format!("{key} must be between 0 and 1000 jobs")));
+        let saved = get_json(&mut app, "/api/system/settings").await;
+        assert_eq!(saved.get(key), Some(&json!(0)));
+    }
 }

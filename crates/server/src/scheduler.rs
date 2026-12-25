@@ -1451,14 +1451,19 @@ async fn run_sequential_target(
     let schedule_id = ctx.schedule_id;
     let schedule_type = target.schedule_type;
 
-    // A repository host this run waits for and never wakes is asked first:
-    // if it is not there, nothing - the agent included - is woken for a
-    // backup that could not be written.
-    if let Some(control) =
-        skip_if_waited_repo_host_is_down(ctx, target, recorded_failure, triggered_tx).await
+    // Kept until the target is done with.
+    let ticket = match take_turn(
+        ctx,
+        target,
+        marked_triggered,
+        recorded_failure,
+        triggered_tx,
+    )
+    .await
     {
-        return control;
-    }
+        Ok(ticket) => ticket,
+        Err(control) => return control,
+    };
 
     // Make sure the source and repository hosts are reachable before anything
     // else that assumes they are, waking each independently and concurrently
@@ -1485,30 +1490,17 @@ async fn run_sequential_target(
     }
 
     // Acquire the per-repo lock to prevent concurrent backups across schedules.
-    let _repo_guard = ctx.repo_lock.acquire(target.repo_id).await;
+    let Ok(_repo_guard) = ticket.lock_repository(ctx.pool, ctx.repo_lock).await else {
+        return skip_cancelled_target(ctx, power, target, marked_triggered, triggered_tx).await;
+    };
 
     ctx.tunnel_manager
         .ensure_agent_tunnel_connected(target.agent_id)
         .await;
 
-    match push_pre_run_config(ctx, target).await {
-        PreRunConfigOutcome::Sent => {}
-        // recorded_failure is not guarded on marked_triggered: an earlier target in
-        // this same tick succeeding must not suppress recording a later target's
-        // failure - each is a distinct target that can fail independently, and a
-        // schedule with `on_failure: Continue` processes every target regardless of
-        // earlier outcomes.
-        PreRunConfigOutcome::AgentUnreachable => {
-            return fail_target_with_teardown(
-                ctx,
-                power,
-                target,
-                TargetFailure::AgentUnreachable,
-                recorded_failure,
-                triggered_tx,
-            )
-            .await;
-        }
+    let config_failure = match push_pre_run_config(ctx, target).await {
+        PreRunConfigOutcome::Sent => None,
+        PreRunConfigOutcome::AgentUnreachable => Some(TargetFailure::AgentUnreachable),
         // A persistent config-assembly error (e.g. a corrupted encrypted passphrase)
         // is just as capable of retrying forever on every tick as an unreachable
         // agent - route it through the same backoff/auto-disable path rather than
@@ -1516,17 +1508,23 @@ async fn run_sequential_target(
         // agent_unreachable), so the disable it may cause won't be silently cleared
         // by an unrelated agent reconnect - see the doc comment on
         // db::record_schedule_failure.
-        PreRunConfigOutcome::ConfigError => {
-            return fail_target_with_teardown(
-                ctx,
-                power,
-                target,
-                TargetFailure::ConfigError,
-                recorded_failure,
-                triggered_tx,
-            )
-            .await;
-        }
+        PreRunConfigOutcome::ConfigError => Some(TargetFailure::ConfigError),
+    };
+    // recorded_failure is not guarded on marked_triggered: an earlier target in
+    // this same tick succeeding must not suppress recording a later target's
+    // failure - each is a distinct target that can fail independently, and a
+    // schedule with `on_failure: Continue` processes every target regardless of
+    // earlier outcomes.
+    if let Some(failure) = config_failure {
+        return fail_target_with_teardown(
+            ctx,
+            power,
+            target,
+            failure,
+            recorded_failure,
+            triggered_tx,
+        )
+        .await;
     }
 
     let repo_id = RepoId(target.repo_id);
@@ -1683,11 +1681,80 @@ async fn skip_cancelled_target(
         "sequential: cancelled before dispatch, not starting this target"
     );
     teardown_power_for_target(power).await;
+    spend_occurrence(ctx, marked_triggered, triggered_tx).await;
+    TargetControl::Continue
+}
+
+/// Marks the schedule triggered, as a dispatched target would have, for one
+/// that will not be dispatched and is not a failure either.
+async fn spend_occurrence(
+    ctx: &SequentialTargetCtx<'_>,
+    marked_triggered: &mut bool,
+    triggered_tx: &mut Option<FirstAttempt>,
+) {
     if !*marked_triggered {
         mark_schedule_triggered_once(ctx, marked_triggered).await;
     }
     signal_first_target_attempted(triggered_tx);
-    TargetControl::Continue
+}
+
+/// Everything that has to happen before the first host of `target` is woken:
+/// its turn in the job queue, so that no host is woken for a backup that could
+/// not start yet, and a look at the repository host. `Err` if the target is
+/// not to be run.
+async fn take_turn(
+    ctx: &SequentialTargetCtx<'_>,
+    target: &DueScheduleRow,
+    marked_triggered: &mut bool,
+    recorded_failure: &mut bool,
+    triggered_tx: &mut Option<FirstAttempt>,
+) -> Result<crate::job_queue::JobTicket, TargetControl> {
+    let Some(ticket) = wait_for_turn(ctx, target).await else {
+        spend_occurrence(ctx, marked_triggered, triggered_tx).await;
+        return Err(TargetControl::Continue);
+    };
+    // A repository host this run waits for and never wakes is asked first:
+    // if it is not there, nothing - the agent included - is woken for a
+    // backup that could not be written.
+    match skip_if_waited_repo_host_is_down(ctx, target, recorded_failure, triggered_tx).await {
+        Some(control) => Err(control),
+        None => Ok(ticket),
+    }
+}
+
+/// Waits in the job queue until `target` may run, however long that takes.
+/// `None` when it will not: it was cancelled there, or its schedule came due
+/// again while it still waited. Its report is settled then.
+async fn wait_for_turn(
+    ctx: &SequentialTargetCtx<'_>,
+    target: &DueScheduleRow,
+) -> Option<crate::job_queue::JobTicket> {
+    let spec = crate::job_queue::JobSpec {
+        kind: repo_op_kind_for(target.schedule_type),
+        origin: shared::job_queue::JobOrigin::Schedule,
+        repo: crate::job_queue::JobRepo::load(ctx.pool, target.repo_id).await,
+        agent: Some(crate::job_queue::JobAgent {
+            id: target.agent_id,
+            hostname: target.hostname.clone(),
+        }),
+        schedule_id: Some(ctx.schedule_id),
+        run_id: Some(ctx.run_id.to_owned()),
+        due_at: target.due_at,
+    };
+    ctx.repo_lock
+        .jobs()
+        .admit(ctx.pool, spec)
+        .await
+        .inspect_err(|why| {
+            tracing::info!(
+                hostname = %target.hostname,
+                repo_id = target.repo_id,
+                schedule_id = ctx.schedule_id,
+                reason = %why,
+                "sequential: not starting this target"
+            );
+        })
+        .ok()
 }
 
 /// The rows and reachability context [`run_sequential_target`] needs to pass
@@ -3748,6 +3815,62 @@ esac
             due_now(&pool).await.is_empty(),
             "the cancelled occurrence is spent, not left due for the next tick"
         );
+    }
+
+    /// A scheduled run taken out of the job queue, whether it waits for its
+    /// turn or for its repository, reaches nobody and is reported cancelled.
+    /// The occurrence is spent.
+    async fn tick_withdrawn_while_waiting_for(
+        pool: sqlx::PgPool,
+        reason: shared::job_queue::JobWaitReason,
+    ) {
+        let (repo_id, schedule_id, agent_id) = setup_due_schedule(&pool, &tick_test_key()).await;
+        let fixture = TickFixture::new(&pool);
+        let mut rx = register_fake_agent(&fixture.registry, agent_id).await;
+        let jobs = fixture.repo_lock.jobs();
+        let turn = crate::test_support::take_the_only_turn(&pool, jobs).await;
+        let limited = reason == shared::job_queue::JobWaitReason::OverallLimit;
+        let _turn = limited.then_some(turn);
+        let held = fixture.repo_lock.acquire(repo_id).await;
+
+        tokio::join!(fixture.run(&pool), async {
+            crate::test_support::wait_until_held_up(jobs, reason).await;
+            assert_eq!(jobs.withdraw_for_schedule(schedule_id), 1);
+        });
+        fixture
+            .background_task_tracker
+            .assert_idle(std::time::Duration::from_secs(30))
+            .await;
+        drop(held);
+
+        assert!(rx.try_recv().is_err(), "nothing may reach the agent");
+        assert!(due_now(&pool).await.is_empty(), "the occurrence is spent");
+        let cancelled = sqlx::query_scalar!(
+            "SELECT error_message FROM backup_reports WHERE schedule_id = $1 AND status = \
+             'cancelled'",
+            schedule_id,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            cancelled.as_deref(),
+            Some("cancelled while it was waiting in the job queue")
+        );
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn tick_drops_a_run_cancelled_while_it_waits_for_a_turn(pool: sqlx::PgPool) {
+        let reason = shared::job_queue::JobWaitReason::OverallLimit;
+        tick_withdrawn_while_waiting_for(pool, reason).await;
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn tick_drops_a_run_cancelled_while_it_waits_for_its_repository(pool: sqlx::PgPool) {
+        let reason = shared::job_queue::JobWaitReason::Repository;
+        tick_withdrawn_while_waiting_for(pool, reason).await;
     }
 
     /// A cancel that covers every target of a sequential run skips each of

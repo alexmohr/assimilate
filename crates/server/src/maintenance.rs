@@ -30,6 +30,7 @@ use shared::{
     append_only::MaintenanceOutcome,
     archive_names::{legacy_glob, schedule_glob},
     borg::{CommandLine, item_metadata},
+    job_queue::JobOrigin,
     protocol::RepoOpKind,
     prune::Retention,
     time::Timestamp,
@@ -45,6 +46,7 @@ use crate::{
     borg::Borg,
     db::{self, append_only::RetentionRow},
     error::ApiError,
+    job_queue::{JobRepo, JobSpec, NotAdmitted},
     notifications::{self, EventType, NotificationEvent},
 };
 
@@ -270,7 +272,41 @@ impl Repo<'_> {
 /// run along; nothing here returns an error, because there is nobody to
 /// return one to.
 pub async fn run(state: &AppState, repo_id: i64, actor: &str) {
-    let _repo_guard = state.repo_lock.acquire(repo_id).await;
+    run_queued(state, repo_id, actor, JobOrigin::Manual).await;
+}
+
+/// [`run`], started for `origin`. Waits for its turn in the job queue first,
+/// and then for the repository.
+async fn run_queued(state: &AppState, repo_id: i64, actor: &str, origin: JobOrigin) {
+    let spec = JobSpec {
+        kind: RepoOpKind::Maintenance,
+        origin,
+        repo: JobRepo::load(&state.pool, repo_id).await,
+        agent: None,
+        schedule_id: None,
+        run_id: None,
+        due_at: Timestamp::now(),
+    };
+    let jobs = state.repo_lock.jobs();
+    let turn = async {
+        let ticket = jobs.admit(&state.pool, spec).await?;
+        let guard = ticket
+            .lock_repository(&state.pool, &state.repo_lock)
+            .await?;
+        Ok::<_, NotAdmitted>((ticket, guard))
+    };
+    match turn.await {
+        Ok((ticket, repo_guard)) => {
+            run_locked(state, repo_id, actor).await;
+            drop(repo_guard);
+            drop(ticket);
+        }
+        // Only a reset of the whole system takes maintenance out of the queue.
+        Err(why) => tracing::warn!(repo_id, reason = %why, "repository maintenance not started"),
+    }
+}
+
+async fn run_locked(state: &AppState, repo_id: i64, actor: &str) {
     state
         .repo_op_tracker
         .set(repo_id, RepoOpKind::Maintenance, actor.to_owned(), None)
@@ -923,7 +959,9 @@ pub async fn run_due(state: &AppState) {
         state
             .background_task_tracker
             .clone()
-            .spawn_tracked(async move { run(&state, repo_id, "scheduler").await });
+            .spawn_tracked(async move {
+                run_queued(&state, repo_id, "scheduler", JobOrigin::Schedule).await;
+            });
     }
 }
 
@@ -941,6 +979,26 @@ mod tests {
             keep_monthly: counts[3],
             keep_yearly: counts[4],
         }
+    }
+
+    /// Maintenance waits for its turn like any job, and a reset of the whole
+    /// system takes it out of the queue without touching the repository.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn maintenance_waits_for_its_turn_and_a_reset_ends_the_wait(pool: sqlx::PgPool) {
+        let state = crate::test_support::build_test_state(pool.clone(), b"maintenance-queue-key");
+        let jobs = state.repo_lock.jobs();
+        let _turn = crate::test_support::take_the_only_turn(&pool, jobs).await;
+        let mut ui = state.ui_broadcast.subscribe();
+
+        tokio::join!(run(&state, 7, "tester"), async {
+            let reason = shared::job_queue::JobWaitReason::OverallLimit;
+            crate::test_support::wait_until_held_up(jobs, reason).await;
+            jobs.reset();
+        });
+
+        assert!(ui.try_recv().is_err(), "nothing was started or announced");
+        assert_eq!(jobs.list().len(), 0);
     }
 
     fn names(names: &[&str]) -> HashSet<String> {

@@ -18,7 +18,7 @@ async function openSystemSettings(page: Page): Promise<Locator> {
 async function openSettingsForm(page: Page): Promise<Locator> {
   const settings = await openSettingsSection(page, 'Settings')
   const heads = settings.locator('.disclosure-head')
-  await expect(heads).toHaveCount(5, { timeout: 10_000 })
+  await expect(heads).toHaveCount(6, { timeout: 10_000 })
   for (const head of await heads.all()) {
     if ((await head.getAttribute('aria-expanded')) !== 'true') await head.click()
   }

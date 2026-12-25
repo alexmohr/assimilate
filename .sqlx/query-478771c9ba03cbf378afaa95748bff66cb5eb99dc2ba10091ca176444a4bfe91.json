@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE backup_reports br SET status = CASE WHEN s.enabled AND s.next_run_at <= $1 THEN 'skipped' ELSE 'failed' END, abandoned = NOT (s.enabled AND COALESCE(s.next_run_at <= $1, false)), finished_at = $1, error_message = CASE WHEN s.enabled AND s.next_run_at <= $1 THEN 'not run: the server restarted before it started; the schedule starts it again' ELSE 'not run: the server restarted before it started' END FROM schedules s WHERE s.id = br.schedule_id AND s.schedule_type = 'backup' AND br.status = 'pending' AND br.automatic",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "478771c9ba03cbf378afaa95748bff66cb5eb99dc2ba10091ca176444a4bfe91"
+}

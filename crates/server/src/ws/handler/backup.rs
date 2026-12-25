@@ -104,6 +104,8 @@ pub(super) async fn handle_backup_started(args: BackupStartedArgs<'_>) {
             "failed to clean up orphaned backup rows"
         );
     }
+    let unsent = state.repo_lock.jobs().unsent_runs(agent_id);
+    crate::job_queue::reports::keep_waiting(&state.pool, agent_id, &unsent).await;
     state
         .repo_op_tracker
         .start_agent_backup(repo_id.0, agent_id, hostname.to_owned())

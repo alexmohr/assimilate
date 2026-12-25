@@ -197,6 +197,54 @@ impl Bounded for StartedRunLimitSpec {
 /// See [`StartedRunLimitSpec`].
 pub type StartedRunLimit = BoundedSetting<StartedRunLimitSpec>;
 
+/// How many jobs a limit can allow at most. Past any real installation, so a
+/// larger number is a typing mistake.
+const MAX_JOB_LIMIT: u64 = 1000;
+
+/// Defines a limit on jobs that run at the same time; zero is no limit.
+macro_rules! job_limit {
+    ($(#[$doc:meta])* $spec:ident, $name:ident, $key:literal) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum $spec {}
+
+        impl Bounded for $spec {
+            const KEY: &'static str = $key;
+            const MIN: u64 = 0;
+            const MAX: u64 = MAX_JOB_LIMIT;
+            const DEFAULT: u64 = 0;
+            const UNIT: &'static str = "jobs";
+            type Error = OutOfRange;
+
+            fn refused(_: u64) -> OutOfRange {
+                OutOfRange::of::<Self>()
+            }
+        }
+
+        $(#[$doc])*
+        pub type $name = BoundedSetting<$spec>;
+    };
+}
+
+job_limit!(
+    /// How many jobs run at the same time on the whole server.
+    MaxJobsSpec,
+    MaxJobs,
+    "max_concurrent_jobs"
+);
+job_limit!(
+    /// How many jobs run at the same time per host that holds repositories.
+    MaxJobsPerRepoHostSpec,
+    MaxJobsPerRepoHost,
+    "max_concurrent_jobs_per_repo_host"
+);
+job_limit!(
+    /// How many jobs run at the same time per agent.
+    MaxJobsPerAgentSpec,
+    MaxJobsPerAgent,
+    "max_concurrent_jobs_per_agent"
+);
+
 /// Upper bound on a single `borg list`/`borg info` invocation.
 ///
 /// The database is the only source: the `ASSIMILATE_BORG_QUERY_TIMEOUT_SECS`
@@ -360,6 +408,18 @@ mod tests {
         assert_eq!(StartedRunLimit::from_stored(None).get(), 48);
         assert_eq!(StartedRunLimit::from_stored(Some(0)).get(), 1);
         assert_eq!(StartedRunLimit::from_stored(Some(u64::MAX)).get(), 720);
+    }
+
+    #[test]
+    fn a_job_limit_is_off_unless_set_and_takes_up_to_a_thousand() {
+        assert_eq!(MaxJobs::from_stored(None).get(), 0);
+        assert_eq!(MaxJobsPerAgent::try_from(0).unwrap().get(), 0);
+        assert_eq!(MaxJobsPerRepoHost::try_from(1000).unwrap().get(), 1000);
+        let message = ApiError::from(MaxJobsPerAgent::try_from(1001).unwrap_err()).to_string();
+        assert!(
+            message.contains("max_concurrent_jobs_per_agent must be between 0 and 1000 jobs"),
+            "{message}"
+        );
     }
 
     #[test]

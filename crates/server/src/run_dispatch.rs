@@ -11,13 +11,16 @@
 use std::fmt;
 
 use shared::{
+    job_queue::JobOrigin,
     protocol::{ServerToAgent, ServerToUi},
     time::Timestamp,
     types::{RepoId, ReportStatus, ScheduleType},
 };
 
 use crate::{
-    AppState, config_assembler, db, power,
+    AppState, config_assembler, db,
+    job_queue::{JobAgent, JobRepo, JobSpec, JobTicket},
+    power,
     repo_op_tracker::RepoOpTracker,
     ws::{
         completion_bus,
@@ -41,6 +44,15 @@ impl fmt::Display for RunOrigin {
         match self {
             Self::Manual => write!(f, "manual run"),
             Self::CatchUp => write!(f, "catch-up run"),
+        }
+    }
+}
+
+impl From<RunOrigin> for JobOrigin {
+    fn from(origin: RunOrigin) -> Self {
+        match origin {
+            RunOrigin::Manual => Self::Manual,
+            RunOrigin::CatchUp => Self::CatchUp,
         }
     }
 }
@@ -154,8 +166,8 @@ async fn run_target(
     // whose host cannot be resolved is not dispatched at all: running it
     // without a reservation on that host would let another run sharing the
     // host shut it down underneath this one.
-    let repo_host_id = match db::get_repo_by_id(&state.pool, repo_id.0).await {
-        Ok(repo) => repo.repo_host_id,
+    let (repo_host_id, repo) = match db::get_repo_by_id(&state.pool, repo_id.0).await {
+        Ok(repo) => (repo.repo_host_id, JobRepo::from(&repo)),
         Err(e) => {
             tracing::error!(
                 repo_id = repo_id.0,
@@ -166,6 +178,10 @@ async fn run_target(
             );
             return false;
         }
+    };
+    // Kept until this target is done with, whichever way that is.
+    let Some(ticket) = wait_for_turn(state, target, request, repo).await else {
+        return false;
     };
 
     // Reserved for the whole duration of this run, before dispatch, for the same
@@ -195,7 +211,11 @@ async fn run_target(
         return false;
     };
 
-    let _repo_guard = state.repo_lock.acquire(repo_id.0).await;
+    let Ok(_repo_guard) = ticket.lock_repository(&state.pool, &state.repo_lock).await else {
+        log_cancelled_before_dispatch(target, request);
+        release_target(state, target, request, &dependencies, released).await;
+        return false;
+    };
 
     // Subscribed only once the repo lock is held, right before the command
     // goes out: a receiver opened before queueing on the lock would buffer
@@ -236,38 +256,7 @@ async fn run_target(
     // reconnected and started it. Nothing here would ever end an operation
     // marked as running for it.
     if command_sent {
-        state
-            .repo_op_tracker
-            .set(
-                repo_id.0,
-                crate::scheduler::repo_op_kind_for(request.schedule_type),
-                target.hostname.clone(),
-                Some(target.agent_id),
-            )
-            .await;
-        state.ui_broadcast.send(ServerToUi::RepoOpChanged {
-            repo_id: repo_id.0,
-            op: state.repo_op_tracker.get(repo_id.0).await,
-        });
-        if matches!(request.schedule_type, ScheduleType::Backup) {
-            broadcast_backup_started(state, target, repo_id, schedule_id).await;
-        }
-
-        let awaited = completion_bus::AwaitedOperation {
-            agent_id: target.agent_id,
-            repo_id: repo_id.0,
-            kind: request.schedule_type,
-            run_id: Some(&request.run_id),
-        };
-        let outcome = completion_bus::wait_for_completion(&state.registry, rx, awaited).await;
-
-        show_run_ended(
-            &state.repo_op_tracker,
-            &state.ui_broadcast,
-            repo_id.0,
-            target.agent_id,
-        )
-        .await;
+        let outcome = show_until_done(state, target, request, repo_id, rx).await;
 
         if outcome == completion_bus::CompletionOutcome::AgentDisconnected {
             tracing::warn!(
@@ -283,6 +272,82 @@ async fn run_target(
 
     release_target(state, target, request, &dependencies, released).await;
     command_sent
+}
+
+/// Shows `target` as running until its agent, which was just sent the run,
+/// reports back or is lost, and says which.
+async fn show_until_done(
+    state: &AppState,
+    target: &db::ScheduleRunTarget,
+    request: &RunRequest,
+    repo_id: RepoId,
+    rx: tokio::sync::broadcast::Receiver<completion_bus::OperationOutcome>,
+) -> completion_bus::CompletionOutcome {
+    state
+        .repo_op_tracker
+        .set(
+            repo_id.0,
+            crate::scheduler::repo_op_kind_for(request.schedule_type),
+            target.hostname.clone(),
+            Some(target.agent_id),
+        )
+        .await;
+    state.ui_broadcast.send(ServerToUi::RepoOpChanged {
+        repo_id: repo_id.0,
+        op: state.repo_op_tracker.get(repo_id.0).await,
+    });
+    if matches!(request.schedule_type, ScheduleType::Backup) {
+        broadcast_backup_started(state, target, repo_id, request.schedule_id).await;
+    }
+
+    let awaited = completion_bus::AwaitedOperation {
+        agent_id: target.agent_id,
+        repo_id: repo_id.0,
+        kind: request.schedule_type,
+        run_id: Some(&request.run_id),
+    };
+    let outcome = completion_bus::wait_for_completion(&state.registry, rx, awaited).await;
+
+    show_run_ended(
+        &state.repo_op_tracker,
+        &state.ui_broadcast,
+        repo_id.0,
+        target.agent_id,
+    )
+    .await;
+
+    outcome
+}
+
+/// Waits in the job queue until `target` may run, however long that takes.
+/// `None` when it was cancelled there, which settles its report.
+async fn wait_for_turn(
+    state: &AppState,
+    target: &db::ScheduleRunTarget,
+    request: &RunRequest,
+    repo: JobRepo,
+) -> Option<JobTicket> {
+    let spec = JobSpec {
+        kind: crate::scheduler::repo_op_kind_for(request.schedule_type),
+        origin: request.origin.into(),
+        repo,
+        agent: Some(JobAgent {
+            id: target.agent_id,
+            hostname: target.hostname.clone(),
+        }),
+        schedule_id: Some(request.schedule_id),
+        run_id: Some(request.run_id.clone()),
+        due_at: request.now,
+    };
+    state
+        .repo_lock
+        .jobs()
+        .admit(&state.pool, spec)
+        .await
+        .inspect_err(|_| {
+            log_cancelled_before_dispatch(target, request);
+        })
+        .ok()
 }
 
 /// Stops showing the run that `agent_id` was doing on `repo_id`, and shows
@@ -1187,6 +1252,47 @@ mod tests {
         complete_backup();
         assert!(finish(second).await, "the second run reached its agent");
         assert!(state.repo_op_tracker.get(repo.id).await.is_none());
+    }
+
+    /// A run started by hand and cancelled in the job queue is not sent,
+    /// whether it was waiting for its turn or for its repository.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_run_cancelled_in_the_job_queue_is_not_sent(pool: sqlx::PgPool) {
+        let (agent, repo, schedule) =
+            insert_schedule_with_target(&pool, "queue-cancel-host", "0 2 * * *").await;
+        let state = test_app_state(pool.clone());
+        let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+        state
+            .registry
+            .register(agent.id, tx, false, None, None)
+            .await;
+        let jobs = state.repo_lock.jobs();
+        let (target, request) = manual_backup(&agent, &repo, &schedule, "queue-cancel");
+        let mut marked = false;
+        let cancelled_while = |reason| async move {
+            crate::test_support::wait_until_held_up(jobs, reason).await;
+            assert_eq!(jobs.withdraw_for_schedule(schedule.id), 1);
+        };
+
+        let turn = crate::test_support::take_the_only_turn(&pool, jobs).await;
+        let _held = state.repo_lock.acquire(repo.id).await;
+        let (sent, ()) = tokio::join!(
+            run_target(&state, &target, &request, RepoId(repo.id), &mut marked),
+            cancelled_while(shared::job_queue::JobWaitReason::OverallLimit),
+        );
+        assert!(!sent);
+
+        drop(turn);
+        let (sent, ()) = tokio::join!(
+            run_target(&state, &target, &request, RepoId(repo.id), &mut marked),
+            cancelled_while(shared::job_queue::JobWaitReason::Repository),
+        );
+        assert!(!sent);
+
+        assert!(!marked, "nothing was dispatched");
+        assert!(rx.try_recv().is_err(), "nothing may reach the agent");
+        assert_eq!(jobs.list().len(), 0);
     }
 
     /// The end of a run takes down only its own backup: another agent that is

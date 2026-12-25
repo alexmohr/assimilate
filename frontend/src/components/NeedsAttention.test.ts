@@ -43,6 +43,13 @@ describe('NeedsAttention destinations', () => {
     expect(href).toBe('/repos/9')
   })
 
+  it('opens a server backup finding on the server backup page', () => {
+    const href = openHref(
+      finding({ kind: 'server_backup_missing', destination: { kind: 'server_backup' } }),
+    )
+    expect(href).toBe('/server-backup')
+  })
+
   it('opens an activity finding that is not a failed run on its schedule in the Activity log', () => {
     const href = openHref(
       finding({

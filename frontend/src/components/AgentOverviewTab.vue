@@ -13,6 +13,7 @@ import { byFinishedDesc, normalizeBackupStatus, filterSettledReports } from '../
 import { backupStatusBadgeClass } from '../utils/badge'
 import { buildRepoOverview, type RepoOverviewState } from '../utils/repoOverview'
 import BackupProgressCard from './BackupProgressCard.vue'
+import ProtectionBreakdown from './ProtectionBreakdown.vue'
 import type { HookOutputEntry } from '../utils/hookOutput'
 import type { ScheduleHealthEntry } from '../utils/scheduleHealth'
 import type { ScheduleRow } from '../types/schedule'
@@ -421,6 +422,8 @@ const REPO_STATE_TONE: Record<RepoOverviewState, Tone | 'info'> = {
         </div>
       </div>
     </section>
+
+    <ProtectionBreakdown :agent-id="agent.id" />
   </div>
 </template>
 

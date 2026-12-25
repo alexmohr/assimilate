@@ -92,6 +92,23 @@ describe('RepoArchivesTab', () => {
     expect(vi.mocked(apiClient.get).mock.calls[0][0]).toContain('/repos/99')
   })
 
+  // A DataChanged event while the page loads starts a refresh, and the list of
+  // the first load is then thrown away.
+  it('opens the linked archive when a refresh replaces the first load', async () => {
+    let finishRefresh: (response: unknown) => void = () => undefined
+    vi.mocked(apiClient.get)
+      .mockResolvedValueOnce({ data: ARCHIVES } as never)
+      .mockReturnValueOnce(new Promise((resolve) => (finishRefresh = resolve)) as never)
+    const wrapper = mount({ filterName: 'db-01-2026-02-01' })
+    void wrapper.vm.loadArchives(true)
+    await flushPromises()
+    expect(wrapper.find('.archive-head-name').exists()).toBe(false)
+
+    finishRefresh({ data: ARCHIVES })
+    await flushPromises()
+    expect(wrapper.find('.archive-head-name').text()).toBe('db-01-2026-02-01')
+  })
+
   it('counts the archives borg could not attribute to an agent', async () => {
     const wrapper = mount()
     await flushPromises()

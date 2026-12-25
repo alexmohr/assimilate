@@ -54,10 +54,13 @@ function clearArchiveFilter(): void {
   emit('clear-filter')
 }
 
+/** Whether the archive the link names was not in the list yet. */
+let linkedArchiveMissing = false
+
 function selectArchiveFromQuery(): void {
   const name = archiveFilterName.value
-  if (!name) return
   const match = repoArchives.value.find((a) => a.name === name)
+  linkedArchiveMissing = name !== null && match === undefined
   if (match) selectedArchive.value = match
 }
 
@@ -89,12 +92,19 @@ watch(
   () => props.repoId,
   async () => {
     explorer.value?.resetList()
+    linkedArchiveMissing = false
     selectedArchive.value = null
     await loadArchives()
     selectArchiveFromQuery()
   },
   { immediate: true },
 )
+
+// A refresh that starts while the first load is under way replaces it, so the
+// list can arrive after that load is over.
+watch(repoArchives, () => {
+  if (linkedArchiveMissing) selectArchiveFromQuery()
+})
 
 /**
  * The parent owns the WebSocket subscription, so it forwards the three events

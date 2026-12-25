@@ -93,6 +93,7 @@ pub struct DesktopRuntime {
     agent: Supervised,
     port: u16,
     session: AdminSession,
+    admin_password: Secret,
 }
 
 impl DesktopRuntime {
@@ -130,6 +131,7 @@ impl DesktopRuntime {
                 agent: started.agent,
                 port: started.port,
                 session: started.session,
+                admin_password,
             }),
             Err(e) => {
                 let _ = postgres
@@ -245,7 +247,8 @@ impl DesktopRuntime {
         &self.session
     }
 
-    /// Asks this stack's server how its backups are doing, for the tray icon.
+    /// Asks this stack's server how its backups are doing, and starts and pauses
+    /// them, for the tray icon.
     ///
     /// # Errors
     ///
@@ -254,6 +257,7 @@ impl DesktopRuntime {
         Ok(BackupStatusSource::new(
             LocalServer::new(self.port)?,
             self.session.clone(),
+            self.admin_password.clone(),
         ))
     }
 
@@ -362,6 +366,8 @@ fn agent_spec(
         ("BORG_AGENT_TOKEN", EnvValue::Secret(token)),
         ("BORG_SERVER_KEY", plain(server_key.to_string())),
         ("BORG_HOSTNAME", plain(hostname)),
+        // The default place to mount archives takes root.
+        ("BORG_MOUNT_DIR", path(&config.paths.mounts())),
     ];
     env.extend(
         config
@@ -472,6 +478,10 @@ mod tests {
             Some(key.to_string().as_str())
         );
         assert_eq!(value(&spec, "BORG_HOSTNAME"), Some("laptop"));
+        assert_eq!(
+            value(&spec, "BORG_MOUNT_DIR").map(Path::new),
+            Some(Path::new("/app").join("mounts").as_path())
+        );
         assert_eq!(value(&spec, "BORG_BINARY"), Some("/bundle/borg"));
         assert_eq!(spec.log_file, PathBuf::from("/app/logs/agent.log"));
     }

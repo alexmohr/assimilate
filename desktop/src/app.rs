@@ -11,23 +11,18 @@ use desktop_core::{
     paths::{DesktopPaths, PathsError},
     runtime::{DesktopRuntime, RuntimeConfig, RuntimeError},
     secrets::{KeychainStore, SecretStore},
+    tray::TrayAction,
 };
-use tauri::{
-    AppHandle, Manager, RunEvent, Url, WebviewWindow, WindowEvent,
-    menu::{Menu, MenuItem},
-    tray::TrayIconBuilder,
-};
+use tauri::{AppHandle, Manager, RunEvent, Url, WebviewWindow, WindowEvent, menu::MenuId};
 
 use crate::{
     layout::BundleLayout,
     lifecycle::{Lifecycle, QuitDecision, Started, finish_or_stop},
     session::session_cookie,
-    tray,
+    tray::{self, Tray},
 };
 
 const MAIN_WINDOW: &str = "main";
-/// The tray icon's id, for finding it again to show backup status.
-pub const TRAY_ID: &str = "main";
 /// Puts all app data under this directory instead of the platform default.
 const DATA_DIR_VAR: &str = "ASSIMILATE_DESKTOP_DATA_DIR";
 /// Debug builds only: keep secrets in memory instead of the OS keychain, so
@@ -88,7 +83,8 @@ pub fn run(paths: Result<DesktopPaths, PathsError>) -> Result<(), AppError> {
     let app = tauri::Builder::default()
         .manage(Desktop::default())
         .setup(move |app| {
-            build_tray(app.handle())?;
+            let tray = Tray::build(app.handle(), on_tray_menu)?;
+            app.manage(tray);
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move { start(handle, paths).await });
             Ok(())
@@ -133,27 +129,24 @@ fn quit(handle: &AppHandle) -> QuitDecision {
     decision
 }
 
-fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Open Assimilate", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Quit Assimilate", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &quit_item])?;
-    let open_id = open.id().clone();
-    let quit_id = quit_item.id().clone();
-    let mut tray = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("Assimilate")
-        .menu(&menu)
-        .on_menu_event(move |app, event| {
-            if *event.id() == open_id {
-                show_main_window(app);
-            } else if *event.id() == quit_id {
-                quit(app);
-            }
-        });
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
+/// Does what the tray menu entry called `id` stands for.
+fn on_tray_menu(app: &AppHandle, id: &MenuId) {
+    match TrayAction::from_id(id.as_ref()) {
+        Some(TrayAction::Open) => show_main_window(app),
+        Some(TrayAction::Quit) => {
+            quit(app);
+        }
+        Some(TrayAction::Backups(action)) => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                // The menu can't say what went wrong; the window can.
+                if !app.state::<Tray>().perform(action).await {
+                    show_main_window(&app);
+                }
+            });
+        }
+        None => {}
     }
-    tray.build(app)?;
-    Ok(())
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -219,6 +212,7 @@ async fn bring_up(app: &AppHandle, paths: &DesktopPaths) -> Result<DesktopRuntim
     // The tray's backup status is a convenience: the app runs without it.
     match runtime.backup_status() {
         Ok(source) => {
+            app.state::<Tray>().connect(source.clone());
             tauri::async_runtime::spawn(tray::watch(app.clone(), source));
         }
         Err(e) => tracing::warn!(error = %e, "the tray can't show backup status"),

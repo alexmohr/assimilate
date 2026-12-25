@@ -152,6 +152,13 @@ impl DesktopPaths {
         self.root.join("ssh")
     }
 
+    /// Where the agent mounts archives (`BORG_MOUNT_DIR`), unless told to use
+    /// another place.
+    #[must_use]
+    pub fn mounts(&self) -> PathBuf {
+        self.root.join("mounts")
+    }
+
     /// Where the app and its child processes write logs.
     #[must_use]
     pub fn logs(&self) -> PathBuf {

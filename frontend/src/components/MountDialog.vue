@@ -10,6 +10,7 @@ import ModalFormActions from './ModalFormActions.vue'
 import { listAgents } from '../api/agents'
 import { mountArchive } from '../api/mounts'
 import { useAsyncAction } from '../composables/useAsyncAction'
+import { useSystemModeStore } from '../stores/systemMode'
 import type { AgentRow } from '../types/agent'
 import type { ArchiveEntryResponse, ArchiveMount, RestorePolicy } from '../types/generated'
 import { resolveArchiveDomain, resolveArchiveHost } from '../utils/archiveHost'
@@ -34,6 +35,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{ close: []; mounted: [mount: ArchiveMount] }>()
 
+const systemMode = useSystemModeStore()
 const agents = ref<AgentRow[]>([])
 const agentId = ref<number | null>(null)
 const wholeRepo = ref(false)
@@ -64,6 +66,13 @@ const placeIsFixed = computed(() => restorePolicy(picked.value) === 'staging')
 
 const mountPointProblem = computed(() =>
   placeIsFixed.value ? null : mountPointError(mountPoint.value),
+)
+
+/** The desktop app's agent runs as its user, not as root, and mounts below the app's data. */
+const mountPointHint = computed(() =>
+  systemMode.isDesktop
+    ? 'Left empty, the app makes one in its data folder. Only you can read the files.'
+    : 'Left empty, the agent makes one under /run/assimilate/mounts. Only root can read the files.',
 )
 
 const idleProblem = computed(() => idleTimeoutError(idleMinutes.value))
@@ -196,7 +205,7 @@ async function submit(): Promise<void> {
         v-else
         class="field-hint"
       >
-        Left empty, the agent makes one under /run/assimilate/mounts. Only root can read the files.
+        {{ mountPointHint }}
       </p>
     </div>
 

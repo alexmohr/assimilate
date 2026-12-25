@@ -1,15 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-//! The tray icon's backup status: a red dot on the icon while a backup has
-//! failed or is overdue, and a tooltip that says which.
+//! The tray icon: a red dot while a backup has failed or is overdue, and a
+//! menu that says how the backups stand, starts them and pauses them. What it
+//! says is decided in [`desktop_core::tray`].
 
-use std::time::Duration;
+use std::{sync::OnceLock, time::Duration};
 
-use desktop_core::status::BackupStatusSource;
-use tauri::{AppHandle, Manager, image::Image};
+use desktop_core::{
+    status::BackupStatusSource,
+    tray::{BackupAction, Pause, TrayAction, TrayView},
+};
+use tauri::{
+    AppHandle, Manager, Wry,
+    image::Image,
+    menu::{Menu, MenuId, MenuItem, PredefinedMenuItem, Submenu},
+    tray::TrayIconBuilder,
+};
+use tokio::sync::Notify;
 
-use crate::app::{Desktop, TRAY_ID};
+use crate::app::Desktop;
+
+/// The tray icon's id, for finding it again to show backup status.
+const TRAY_ID: &str = "main";
 
 /// How often the tray asks the server how the backups are doing.
 const POLL_INTERVAL: Duration = Duration::from_mins(1);
@@ -18,7 +31,116 @@ const DOT_COLOUR: [u8; 4] = [0xdc, 0x26, 0x26, 0xff];
 /// The dot's radius, as a fraction of the icon's width.
 const DOT_RADIUS: f32 = 0.22;
 
-/// Keeps the tray icon's status current until the app quits.
+/// The tray icon's menu: the entries that change, and what they act on.
+pub struct Tray {
+    status: MenuItem<Wry>,
+    last_backup: MenuItem<Wry>,
+    next_backup: MenuItem<Wry>,
+    back_up_now: MenuItem<Wry>,
+    resume: MenuItem<Wry>,
+    /// Set once the local server is up.
+    source: OnceLock<BackupStatusSource>,
+    /// Tells [`watch`] not to wait for its next look.
+    changed: Notify,
+}
+
+impl Tray {
+    /// Puts the icon and its menu into the tray. `on_menu` gets the id of
+    /// each entry picked.
+    pub fn build(
+        app: &AppHandle,
+        on_menu: impl Fn(&AppHandle, &MenuId) + Send + Sync + 'static,
+    ) -> tauri::Result<Self> {
+        let starting = TrayView::starting();
+        let line = |text: &str| MenuItem::new(app, text, false, None::<&str>);
+        let entry = |action: TrayAction, text: &str, enabled| {
+            MenuItem::with_id(app, action.id(), text, enabled, None::<&str>)
+        };
+        let status = line(&starting.tooltip)?;
+        let last_backup = line(&starting.last_backup)?;
+        let next_backup = line(&starting.next_backup)?;
+        let back_up_now = entry(
+            TrayAction::Backups(BackupAction::BackUpNow),
+            starting.back_up_now,
+            starting.can_back_up,
+        )?;
+        let pause = Submenu::new(app, "Pause backups", true)?;
+        for choice in Pause::ALL {
+            let action = TrayAction::Backups(BackupAction::Pause(choice));
+            pause.append(&entry(action, choice.label(), true)?)?;
+        }
+        let resume = entry(
+            TrayAction::Backups(BackupAction::Resume),
+            "Resume backups",
+            starting.can_resume,
+        )?;
+        let menu = Menu::with_items(
+            app,
+            &[
+                &entry(TrayAction::Open, "Open Assimilate", true)?,
+                &PredefinedMenuItem::separator(app)?,
+                &status,
+                &last_backup,
+                &next_backup,
+                &PredefinedMenuItem::separator(app)?,
+                &back_up_now,
+                &pause,
+                &resume,
+                &PredefinedMenuItem::separator(app)?,
+                &entry(TrayAction::Quit, "Quit Assimilate", true)?,
+            ],
+        )?;
+        let mut icon = TrayIconBuilder::with_id(TRAY_ID)
+            .tooltip(&starting.tooltip)
+            .menu(&menu)
+            .on_menu_event(move |app, event| on_menu(app, event.id()));
+        if let Some(image) = app.default_window_icon() {
+            icon = icon.icon(image.clone());
+        }
+        icon.build(app)?;
+        Ok(Self {
+            status,
+            last_backup,
+            next_backup,
+            back_up_now,
+            resume,
+            source: OnceLock::new(),
+            changed: Notify::new(),
+        })
+    }
+
+    /// Lets the menu act on the backups `source` knows.
+    pub fn connect(&self, source: BackupStatusSource) {
+        // There is one start per app, so nothing is ever replaced.
+        self.source.get_or_init(|| source);
+    }
+
+    /// Starts or pauses backups and has the tray show it. Returns `false` if
+    /// that didn't work.
+    pub async fn perform(&self, action: BackupAction) -> bool {
+        let Some(source) = self.source.get() else {
+            tracing::warn!(?action, "the server isn't up yet");
+            return false;
+        };
+        let done = source.perform(action).await;
+        self.changed.notify_one();
+        if let Err(e) = &done {
+            tracing::warn!(?action, error = %e, "the tray could not do what it was asked");
+        }
+        done.is_ok()
+    }
+
+    fn show(&self, view: &TrayView) -> tauri::Result<()> {
+        self.status.set_text(&view.tooltip)?;
+        self.last_backup.set_text(&view.last_backup)?;
+        self.next_backup.set_text(&view.next_backup)?;
+        self.back_up_now.set_text(view.back_up_now)?;
+        self.back_up_now.set_enabled(view.can_back_up)?;
+        self.resume.set_enabled(view.can_resume)
+    }
+}
+
+/// Keeps the tray icon and its menu current until the app quits.
 pub async fn watch(app: AppHandle, source: BackupStatusSource) {
     let Some(normal) = app.default_window_icon().map(owned) else {
         tracing::warn!("the app has no icon, so the tray can't show backup status");
@@ -27,32 +149,33 @@ pub async fn watch(app: AppHandle, source: BackupStatusSource) {
     let attention = with_dot(&normal);
     let mut shown = None;
     while !app.state::<Desktop>().is_quitting() {
-        match source.fetch().await {
-            Ok(health) if shown != Some(health) => {
-                let icon = if health.needs_attention() {
-                    attention.clone()
-                } else {
-                    normal.clone()
-                };
-                show(&app, &icon, &health.tooltip());
-                shown = Some(health);
+        match source.view().await {
+            Ok(view) if shown.as_ref() != Some(&view) => {
+                show(
+                    &app,
+                    if view.attention { &attention } else { &normal },
+                    &view,
+                );
+                shown = Some(view);
             }
             Ok(_) => {}
             // The server may be restarting, or the app quitting: keep
             // showing the last known status rather than guessing.
             Err(e) => tracing::warn!(error = %e, "failed to read the backup status"),
         }
-        tokio::time::sleep(POLL_INTERVAL).await;
+        // Either way it's time to look again.
+        let _ = tokio::time::timeout(POLL_INTERVAL, app.state::<Tray>().changed.notified()).await;
     }
 }
 
-fn show(app: &AppHandle, icon: &Image<'static>, tooltip: &str) {
+fn show(app: &AppHandle, icon: &Image<'static>, view: &TrayView) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
     let shown = tray
         .set_icon(Some(icon.clone()))
-        .and_then(|()| tray.set_tooltip(Some(tooltip)));
+        .and_then(|()| tray.set_tooltip(Some(&view.tooltip)))
+        .and_then(|()| app.state::<Tray>().show(view));
     if let Err(e) = shown {
         tracing::warn!(error = %e, "failed to update the tray icon");
     }

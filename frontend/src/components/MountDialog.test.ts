@@ -3,6 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import BaseModal from './BaseModal.vue'
 import { makeArchiveMount } from '../test-utils/archiveMount'
 import { policyReport } from '../test-utils/hostPolicyFixtures'
@@ -14,6 +15,7 @@ vi.mock('../api/mounts', () => ({ mountArchive: vi.fn() }))
 
 import { listAgents } from '../api/agents'
 import { mountArchive } from '../api/mounts'
+import { useSystemModeStore } from '../stores/systemMode'
 import MountDialog from './MountDialog.vue'
 
 const ARCHIVE = {
@@ -58,6 +60,7 @@ function canSubmit(w: VueWrapper): boolean {
 
 describe('MountDialog', () => {
   beforeEach(() => {
+    setActivePinia(createPinia())
     vi.resetAllMocks()
   })
 
@@ -166,5 +169,16 @@ describe('MountDialog', () => {
     expect(listAgents).toHaveBeenCalledTimes(1)
     await w.setProps({ open: true })
     expect(listAgents).toHaveBeenCalledTimes(2)
+  })
+
+  it('says where the desktop app mounts, and that its files need no root', async () => {
+    const server = await open([agent(3, 'web-01')])
+    expect(server.text()).toContain('under /run/assimilate/mounts. Only root can read the files.')
+    server.unmount()
+
+    useSystemModeStore().mode = 'desktop'
+    const desktop = await open([agent(3, 'web-01')])
+    expect(desktop.text()).toContain('the app makes one in its data folder')
+    expect(desktop.text()).not.toContain('root')
   })
 })

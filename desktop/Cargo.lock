@@ -1235,6 +1235,7 @@ dependencies = [
 name = "desktop-core"
 version = "0.1.0"
 dependencies = [
+ "jiff 1.0.3",
  "keyring",
  "nix",
  "postgresql_embedded",

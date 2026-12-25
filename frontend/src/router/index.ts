@@ -115,6 +115,12 @@ export const routes: RouteRecordRaw[] = [
     name: 'database-storage',
     meta: { requiresAdmin: true },
   },
+  {
+    path: '/server-backup',
+    component: () => import('../views/ServerBackupView.vue'),
+    name: 'server-backup',
+    meta: { requiresAdmin: true, serverOnly: true },
+  },
   // A server quota is set on its repository host's page now; the hosts are
   // reached from the repository list.
   { path: '/server-quotas', redirect: '/repos' },

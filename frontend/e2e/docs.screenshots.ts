@@ -700,6 +700,7 @@ test.describe('signed in', () => {
       ['/tokens', 'tokens'],
       ['/profile', 'profile'],
       ['/database-storage', 'database-storage'],
+      ['/server-backup', 'server-backup'],
       ['/archives', 'archives-overview'],
       ['/change-password', 'change-password'],
       ['/error?code=500', 'error'],

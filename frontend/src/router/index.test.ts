@@ -35,6 +35,16 @@ describe('router', () => {
     expect(module.default).toBeTruthy()
   })
 
+  it('resolves the server-backup route to ServerBackupView', async () => {
+    const route = router.getRoutes().find((r) => r.name === 'server-backup')
+    expect(route).toBeTruthy()
+    expect(route!.path).toBe('/server-backup')
+
+    const loadComponent = route!.components?.default as () => Promise<{ default: unknown }>
+    const module = await loadComponent()
+    expect(module.default).toBeTruthy()
+  })
+
   it('resolves the dependency-host-detail route to DependencyHostDetailView', async () => {
     const route = router.getRoutes().find((r) => r.name === 'dependency-host-detail')
     expect(route).toBeTruthy()

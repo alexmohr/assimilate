@@ -37,6 +37,8 @@ function destinationRoute(finding: DashboardFinding): RouteLocationRaw {
     case 'activity': {
       return runLogLink({ scheduleId: finding.schedule_id })
     }
+    case 'server_backup':
+      return '/server-backup'
   }
 }
 

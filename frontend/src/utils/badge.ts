@@ -116,6 +116,9 @@ export function auditActionTone(action: AuditEvent['action']): BadgeTone {
     case 'unlink_sso_identity':
     case 'sync_sso_access':
     case 'set_global_excludes':
+    case 'set_server_backup':
+    case 'cancel_server_backup':
+    case 'export_recovery_kit':
     case 'set_repo_quota':
     case 'set_server_quota':
     case 'pin_ssh_host_key':
@@ -150,6 +153,7 @@ export function auditActionTone(action: AuditEvent['action']): BadgeTone {
     case 'read_live_file':
     case 'scan_ssh_host_key':
     case 'key_export':
+    case 'run_server_backup':
     case 'login':
     case 'logout':
       return 'info'

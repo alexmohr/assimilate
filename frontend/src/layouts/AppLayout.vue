@@ -32,6 +32,7 @@ import {
   Network,
   Server,
   Settings,
+  ShieldCheck,
   SlidersHorizontal,
   Users,
   Wrench,
@@ -49,6 +50,7 @@ const iconMap: Record<string, Component> = {
   repos: Database,
   roles: Lock,
   schedules: Clock,
+  'server-backup': ShieldCheck,
   system: Wrench,
   tokens: KeyRound,
   tunnels: Cable,
@@ -116,6 +118,11 @@ const settingsNav = computed((): NavGroup[] => {
       to: '/database-storage',
       label: 'Database',
       icon: 'database-storage',
+    })
+    groups[0].items.push({
+      to: '/server-backup',
+      label: 'Server Backup',
+      icon: 'server-backup',
     })
     groups.push({
       label: 'Access Control',

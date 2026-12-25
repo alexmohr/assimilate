@@ -5,7 +5,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ChevronRight, MonitorCog, RefreshCw } from '@lucide/vue'
+import { MonitorCog, RefreshCw } from '@lucide/vue'
 import {
   getAgentVms,
   scanAgentVms,
@@ -18,12 +18,14 @@ import { TIMEOUT_UNITS, humanizeTimeout } from '../utils/duration'
 import { extractError } from '../utils/error'
 import { formatBytes, listSeparator } from '../utils/format'
 import { useSchedulesAsking } from '../composables/useHostSources'
+import { useOpenRows } from '../composables/useOpenRows'
 import BaseDisclosure from './BaseDisclosure.vue'
 import BaseSegmented, { type SegmentedOption } from './BaseSegmented.vue'
 import BaseSpinner from './BaseSpinner.vue'
 import DurationInput from './DurationInput.vue'
 import EditableSection from './EditableSection.vue'
 import EmptyState from './EmptyState.vue'
+import FoldToggle from './FoldToggle.vue'
 import PaneRow from './PaneRow.vue'
 import ToggleSwitch from './ToggleSwitch.vue'
 import VmRestoreWizard from './VmRestoreWizard.vue'
@@ -161,13 +163,7 @@ const stagingPreview = computed<string>(() =>
 )
 
 /** The domains opened on a phone, where each is folded to its name, state and size. */
-const openDomains = ref<ReadonlySet<string>>(new Set())
-
-function toggleDomain(name: string): void {
-  const next = new Set(openDomains.value)
-  if (!next.delete(name)) next.add(name)
-  openDomains.value = next
-}
+const { isOpen, toggle } = useOpenRows()
 
 /**
  * Share of its limit a domain uses, as a percentage capped at 100. Only called
@@ -439,8 +435,8 @@ onMounted(load)
       {{ loadError }}
     </p>
     <div
-      class="vm-sections"
-      :class="{ 'vm-sections--editing': editing }"
+      class="ruled-sections"
+      :class="{ 'ruled-sections--editing': editing }"
     >
       <EditableSection
         lede="Stage this host's virtual machines into a directory before a backup runs, so borg
@@ -599,7 +595,7 @@ onMounted(load)
       </EditableSection>
 
       <section class="flush-rows">
-        <div class="flush-caption vm-caption">
+        <div class="flush-caption flush-caption--actions">
           <span>{{ domainsLabel }}</span>
           <button
             v-if="canEdit"
@@ -618,7 +614,7 @@ onMounted(load)
 
         <div
           v-if="scanError || rowError"
-          class="flush-row vm-note"
+          class="flush-row flush-note"
         >
           <p
             v-if="scanError"
@@ -665,18 +661,14 @@ onMounted(load)
               <tr
                 v-for="vm in vms"
                 :key="vm.name"
-                :class="{ 'fold-open': openDomains.has(vm.name) }"
+                :class="{ 'fold-open': isOpen(vm.name) }"
               >
                 <td class="fold-title">
-                  <button
-                    type="button"
-                    class="fold-toggle"
-                    :aria-expanded="openDomains.has(vm.name)"
-                    :aria-label="`Details of ${vm.name}`"
-                    @click="toggleDomain(vm.name)"
-                  >
-                    <ChevronRight :size="14" />
-                  </button>
+                  <FoldToggle
+                    :name="vm.name"
+                    :open="isOpen(vm.name)"
+                    @toggle="toggle(vm.name)"
+                  />
                   <div class="cell-mono">{{ vm.name }}</div>
                   <div class="fold-preview">
                     <span
@@ -775,7 +767,7 @@ onMounted(load)
             </tbody>
           </table>
         </div>
-        <p class="field-hint flush-row vm-note">{{ backedUpHint }}</p>
+        <p class="field-hint flush-row flush-note">{{ backedUpHint }}</p>
       </section>
     </div>
 
@@ -792,29 +784,6 @@ onMounted(load)
 </template>
 
 <style scoped>
-/* The settings and the domains are one ruled card, so no gap parts them;
-   an open form keeps one under its buttons. */
-.vm-sections {
-  display: flex;
-  flex-direction: column;
-}
-
-.vm-sections--editing {
-  gap: var(--space-6);
-}
-
-.vm-caption {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-5);
-}
-
-.vm-note {
-  margin: 0;
-  padding-block: var(--space-5);
-}
-
 .vm-asked-link {
   font-weight: 600;
   color: var(--accent);

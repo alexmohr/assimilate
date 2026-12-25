@@ -21,8 +21,10 @@ import { useTimezone } from '../composables/useTimezone'
 import { useTimeout } from '../composables/useTimeout'
 import { extractError } from '../utils/error'
 import { badgeClass } from '../utils/badge'
-import type { TimeUnit } from '../utils/duration'
+import { describeDuration, type TimeUnit } from '../utils/duration'
+import { durationsPreview } from '../utils/durationPreview'
 import AgentChannelKey from '../components/AgentChannelKey.vue'
+import BaseDisclosure from '../components/BaseDisclosure.vue'
 import BaseSpinner from '../components/BaseSpinner.vue'
 import BorgbaseAccountPanel from '../components/BorgbaseAccountPanel.vue'
 import DurationSetting from '../components/DurationSetting.vue'
@@ -267,6 +269,26 @@ const DURATION_GROUPS: readonly { id: string; title: string; rows: readonly Dura
     ],
   },
 ]
+
+/** What the server uses until this setting is saved, in its `baseUnit`. */
+function defaultOf(row: Pick<DurationRow, 'defaultValue'>): number {
+  return row.defaultValue ?? settingsForm.retention_days
+}
+
+function durationText(row: DurationRow, value: number): string | null {
+  if (Number.isNaN(value)) return null
+  if (row.allowForever && value === 0) return 'forever'
+  return describeDuration(value, row.baseUnit, row.units)
+}
+
+/** A group in one line, for while it is folded. */
+function groupPreview(rows: readonly DurationRow[]): string {
+  return durationsPreview(
+    rows.map((row) => ({ label: row.label, text: durationText(row, settingsForm[row.key]) })),
+  )
+}
+
+const publicUrlOpen = ref(false)
 
 /** Deployment-time configuration the server reports but the form cannot change. */
 const secureCookies = ref<boolean | null>(null)
@@ -679,98 +701,114 @@ const section = ref<SystemSection>('version')
           </div>
 
           <form
-            class="form-stack settings-form"
+            class="form-stack"
             @submit.prevent="saveSettings"
           >
-            <div class="field">
-              <label
-                class="field-label"
-                for="settings-timezone"
+            <div class="flush-rows settings-rows">
+              <BaseDisclosure
+                class="flush-row"
+                title="Timezone"
+                :preview="settingsForm.timezone || 'Server\'s local timezone'"
+                flush
               >
-                Timezone
-              </label>
-              <TimezoneSelect
-                id="settings-timezone"
-                v-model="settingsForm.timezone"
-                placeholder="e.g. Europe/Berlin"
-              />
-              <span class="field-hint"
-                >IANA timezone for schedule evaluation and time display. Leave empty to use the
-                server's local timezone.</span
-              >
-            </div>
+                <div class="field settings-body">
+                  <label
+                    class="field-label"
+                    for="settings-timezone"
+                  >
+                    Timezone
+                  </label>
+                  <TimezoneSelect
+                    id="settings-timezone"
+                    v-model="settingsForm.timezone"
+                    placeholder="e.g. Europe/Berlin"
+                  />
+                  <span class="field-hint"
+                    >IANA timezone for schedule evaluation and time display. Leave empty to use the
+                    server's local timezone.</span
+                  >
+                </div>
+              </BaseDisclosure>
 
-            <div class="field">
-              <label
-                class="field-label"
-                for="settings-public-url"
+              <!-- The browser checks the address on Save, and can only point at a field that shows. -->
+              <BaseDisclosure
+                v-model:open="publicUrlOpen"
+                class="flush-row"
+                title="Public URL"
+                :preview="settingsForm.public_url || 'Not set'"
+                flush
+                @invalid.capture="publicUrlOpen = true"
               >
-                Public URL
-              </label>
-              <input
-                id="settings-public-url"
-                v-model="settingsForm.public_url"
-                type="url"
-                placeholder="https://backups.example.com"
-                class="input"
-              />
-              <span class="field-hint"
-                >Address this server is reached at, used for links in email and webhook
-                notifications. Scheme and host only - no path. Leave empty to send notifications
-                without links.</span
-              >
-            </div>
+                <div class="field settings-body">
+                  <label
+                    class="field-label"
+                    for="settings-public-url"
+                  >
+                    Public URL
+                  </label>
+                  <input
+                    id="settings-public-url"
+                    v-model="settingsForm.public_url"
+                    type="url"
+                    placeholder="https://backups.example.com"
+                    class="input"
+                  />
+                  <span class="field-hint"
+                    >Address this server is reached at, used for links in email and webhook
+                    notifications. Scheme and host only - no path. Leave empty to send notifications
+                    without links.</span
+                  >
+                </div>
+              </BaseDisclosure>
 
-            <div
-              v-for="group in DURATION_GROUPS"
-              :key="group.id"
-              role="group"
-              :aria-labelledby="group.id"
-            >
-              <div class="pane-section-head">
-                <h3
-                  :id="group.id"
-                  class="group-label"
+              <BaseDisclosure
+                v-for="group in DURATION_GROUPS"
+                :key="group.id"
+                class="flush-row"
+                role="group"
+                :aria-labelledby="group.id"
+                :title="group.title"
+                :title-id="group.id"
+                :preview="groupPreview(group.rows)"
+                flush
+              >
+                <div class="pane-rows settings-body">
+                  <DurationSetting
+                    v-for="{ key, ...row } in group.rows"
+                    :key="key"
+                    v-model="settingsForm[key]"
+                    v-bind="row"
+                    :default-value="defaultOf(row)"
+                  />
+                </div>
+              </BaseDisclosure>
+
+              <div class="flush-row flush-note info-actions">
+                <span
+                  v-if="settingsSaved"
+                  class="save-success"
                 >
-                  {{ group.title }}
-                </h3>
-              </div>
-              <div class="pane-rows">
-                <DurationSetting
-                  v-for="{ key, ...row } in group.rows"
-                  :key="key"
-                  v-model="settingsForm[key]"
-                  v-bind="row"
-                  :default-value="row.defaultValue ?? settingsForm.retention_days"
-                />
-              </div>
-            </div>
-
-            <div class="info-actions">
-              <span
-                v-if="settingsSaved"
-                class="save-success"
-              >
-                Settings saved
-              </span>
-              <template v-else-if="changedSettings > 0">
-                <span class="field-hint">{{ settingsStatus }}</span>
+                  Settings saved
+                </span>
+                <template v-else-if="changedSettings > 0">
+                  <span class="field-hint">{{ settingsStatus }}</span>
+                  <button
+                    class="btn btn-ghost"
+                    type="button"
+                    :disabled="settingsSaving"
+                    @click="discardSettings"
+                  >
+                    Discard
+                  </button>
+                </template>
                 <button
-                  class="btn btn-ghost"
-                  type="button"
-                  :disabled="settingsSaving"
-                  @click="discardSettings"
+                  class="btn btn-primary"
+                  type="submit"
+                  :disabled="settingsSaving || settingsInvalid || changedSettings === 0"
                 >
-                  Discard
+                  {{ settingsSaving ? 'Saving...' : 'Save' }}
                 </button>
-              </template>
-              <button
-                class="btn btn-primary"
-                type="submit"
-                :disabled="settingsSaving || settingsInvalid || changedSettings === 0"
-              >
-                {{ settingsSaving ? 'Saving...' : 'Save' }}
-              </button>
+              </div>
             </div>
           </form>
         </template>
@@ -1178,8 +1216,13 @@ const section = ref<SystemSection>('version')
     margin-bottom: var(--space-2);
   }
 }
+/* There is no text above the first row, so it starts at the section's head. */
+.settings-rows {
+  margin-top: calc(-1 * var(--space-6));
+}
+
 /* Every row ends at one edge, near enough to its label to read across. */
-.settings-form {
+.settings-body {
   max-width: 40rem;
 }
 </style>

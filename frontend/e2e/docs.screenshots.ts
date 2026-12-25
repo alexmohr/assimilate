@@ -741,6 +741,7 @@ test.describe('signed in', () => {
     // The settings run well past one screen; the docs show all of them open.
     await visit(page, '/system')
     await page.getByRole('button', { name: 'Expand all' }).click()
+    await page.getByRole('button', { name: 'Keep history for' }).click()
     await shot(page, 'system', { fullPage: true })
 
     // The Prometheus section the seed enabled, with its example network.

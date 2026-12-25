@@ -23,6 +23,8 @@ import { ChevronDown } from '@lucide/vue'
 const props = withDefaults(
   defineProps<{
     title: string
+    /** The title's id, for a group that is named by it. */
+    titleId?: string
     /** Short state shown on the closed head, e.g. "Default" or "3 warnings". */
     badge?: string | null
     /** Tone for that badge; neutral unless the state deserves attention. */
@@ -41,6 +43,7 @@ const props = withDefaults(
     count?: number | null
   }>(),
   {
+    titleId: undefined,
     badge: null,
     badgeTone: 'neutral',
     defaultOpen: false,
@@ -72,7 +75,11 @@ const open = computed<boolean>(() => model.value ?? props.defaultOpen)
           :class="{ 'disclosure-chevron--open': open }"
         />
         <span class="disclosure-label">
-          <span class="disclosure-title">{{ title }}</span>
+          <span
+            :id="titleId"
+            class="disclosure-title"
+            >{{ title }}</span
+          >
           <span
             v-if="preview && !open"
             class="disclosure-preview"

@@ -284,7 +284,7 @@ describe('AgentDatabasesCard', () => {
   it('folds each place to a line that says how it is reached', async () => {
     const wrapper = await mount()
     await startEditingSection(wrapper)
-    expect(wrapper.findAll('.flush-caption').map((c) => c.text())).toEqual([
+    expect(wrapper.findAll('.edit-block .flush-caption').map((c) => c.text())).toEqual([
       'Search in',
       'Installed on this host',
       'Storage',
@@ -644,5 +644,33 @@ describe('AgentDatabasesCard', () => {
         'Scan for sources below and include at least one.',
       )
     })
+  })
+
+  it('folds the settings and each source to a line, and opens one source', async () => {
+    vi.mocked(apiClient.get).mockResolvedValue({
+      data: response([
+        source({ namespace: 'shop', name: 'orders', engine: 'postgresql', pod: null }),
+        source({
+          namespace: 'shop',
+          name: 'gone',
+          engine: null,
+          kind: null,
+          pod: null,
+          included: false,
+        }),
+      ]),
+    } as never)
+    const wrapper = await mount()
+    expect(wrapper.find('.disclosure-title').text()).toBe('Settings')
+    expect(wrapper.find('.disclosure-body').isVisible()).toBe(false)
+    expect(wrapper.find('.flush-caption').text()).toContain('Sources, 1 of 2 backed up')
+    expect(wrapper.findAll('.fold-preview').map((p) => p.text())).toEqual([
+      'PostgreSQL',
+      'Not scanned',
+    ])
+
+    const rows = wrapper.findAll('tbody tr')
+    await rows[0].find('.fold-toggle').trigger('click')
+    expect(rows.map((row) => row.classes('fold-open'))).toEqual([true, false])
   })
 })

@@ -95,6 +95,7 @@ nav:
       - Host Storage Quotas: server-quotas.md
   - Monitoring:
       - Dashboard: dashboard.md
+      - Protection Score: protection-score.md
       - Activity Log: activity.md
       - Notifications: notifications.md
       - Prometheus Metrics: metrics.md

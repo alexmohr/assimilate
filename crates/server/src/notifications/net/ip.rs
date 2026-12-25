@@ -4,7 +4,7 @@
 //! Which IP addresses outbound notification requests (webhooks, Web Push endpoints) must
 //! never reach: everything that is not a public unicast address, so a URL cannot be used to
 //! reach the server's own network, the cloud metadata endpoint or a carrier-grade NAT /
-//! Tailscale peer.
+//! Tailscale peer. A service people run themselves may be given [`Reach::PrivateNetworks`].
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -51,8 +51,53 @@ const EMBEDDING_V4_LOW: [(Ipv6Addr, u32); 3] = [
     (Ipv6Addr::new(0x64, 0xFF9B, 0, 0, 0, 0, 0, 0), 96), // NAT64 well-known prefix
 ];
 
+/// The IPv4 blocks [`Reach::PrivateNetworks`] adds to the public addresses.
+const PRIVATE_NETWORKS_V4: [(Ipv4Addr, u32); 4] = [
+    (Ipv4Addr::new(10, 0, 0, 0), 8),     // private (RFC 1918)
+    (Ipv4Addr::new(100, 64, 0, 0), 10),  // shared address space: CGNAT, Tailscale
+    (Ipv4Addr::new(172, 16, 0, 0), 12),  // private (RFC 1918)
+    (Ipv4Addr::new(192, 168, 0, 0), 16), // private (RFC 1918)
+];
+
+/// The IPv6 block [`Reach::PrivateNetworks`] adds: unique local addresses.
+const PRIVATE_NETWORK_V6: (Ipv6Addr, u32) = (Ipv6Addr::new(0xFC00, 0, 0, 0, 0, 0, 0, 0), 7);
+
+/// Cloud metadata endpoints inside those blocks, which stay out of reach: Alibaba Cloud's
+/// and the IPv6 one of AWS.
+const METADATA_V4: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 200);
+const METADATA_V6: Ipv6Addr = Ipv6Addr::new(0xFD00, 0xEC2, 0, 0, 0, 0, 0, 0x254);
+
 /// The 6to4 block, whose bits 16 to 48 are the IPv4 address of the tunnel's other end.
 const SIX_TO_FOUR: (Ipv6Addr, u32) = (Ipv6Addr::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16);
+
+/// Which addresses an outbound request may go to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// Public addresses only.
+    Public,
+    /// Public addresses and private networks, but never this machine itself, a link-local
+    /// address or a cloud metadata endpoint.
+    PrivateNetworks,
+}
+
+impl Reach {
+    /// Whether a request may connect to `ip`.
+    pub(crate) fn allows(self, ip: IpAddr) -> bool {
+        !is_private_ip(ip) || (self == Self::PrivateNetworks && is_on_private_network(ip))
+    }
+}
+
+fn is_on_private_network(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => {
+            v4 != METADATA_V4
+                && PRIVATE_NETWORKS_V4
+                    .iter()
+                    .any(|&block| in_v4_block(v4, block))
+        }
+        IpAddr::V6(v6) => v6 != METADATA_V6 && in_v6_block(v6, PRIVATE_NETWORK_V6),
+    }
+}
 
 /// Whether `ip` is anything but a public unicast address, and so must not be the target of
 /// an outbound request. An IPv6 address that embeds an IPv4 address (IPv4-mapped, NAT64,
@@ -65,10 +110,11 @@ pub(crate) fn is_private_ip(ip: IpAddr) -> bool {
 }
 
 fn is_private_v4(ip: Ipv4Addr) -> bool {
-    let bits = ip.to_bits();
-    BLOCKED_V4
-        .iter()
-        .any(|&(network, len)| bits & v4_mask(len) == network.to_bits())
+    BLOCKED_V4.iter().any(|&block| in_v4_block(ip, block))
+}
+
+fn in_v4_block(ip: Ipv4Addr, (network, len): (Ipv4Addr, u32)) -> bool {
+    ip.to_bits() & v4_mask(len) == network.to_bits()
 }
 
 fn is_private_v6(ip: Ipv6Addr) -> bool {
@@ -115,6 +161,64 @@ mod tests {
             wrong.is_empty(),
             "expected private = {expected} for {wrong:?}"
         );
+    }
+
+    /// The addresses of `addresses` that `reach` allows.
+    fn allowed<'a>(reach: Reach, addresses: &[&'a str]) -> Vec<&'a str> {
+        addresses
+            .iter()
+            .copied()
+            .filter(|a| reach.allows(a.parse().unwrap()))
+            .collect()
+    }
+
+    const NONE: [&str; 0] = [];
+    const ON_PRIVATE_NETWORKS: [&str; 8] = [
+        "10.0.0.1",
+        "172.16.0.1",
+        "172.31.255.254",
+        "192.168.1.20",
+        "100.64.0.1",
+        "fc00::1",
+        "fd12:3456::1",
+        "::ffff:192.168.1.20",
+    ];
+
+    #[test]
+    fn private_networks_are_in_reach_only_when_asked_for() {
+        assert_eq!(
+            allowed(Reach::PrivateNetworks, &ON_PRIVATE_NETWORKS),
+            ON_PRIVATE_NETWORKS
+        );
+        assert_eq!(allowed(Reach::Public, &ON_PRIVATE_NETWORKS), NONE);
+    }
+
+    #[test]
+    fn public_addresses_are_always_in_reach() {
+        let public = ["1.1.1.1", "2606:4700::1"];
+        assert_eq!(allowed(Reach::Public, &public), public);
+        assert_eq!(allowed(Reach::PrivateNetworks, &public), public);
+    }
+
+    #[test]
+    fn this_machine_link_local_and_metadata_addresses_are_never_in_reach() {
+        let never = [
+            "127.0.0.1",
+            "::1",
+            "::ffff:127.0.0.1",
+            "0.0.0.0",
+            "169.254.169.254",
+            "::ffff:169.254.169.254",
+            "64:ff9b::a9fe:a9fe",
+            "fe80::1",
+            "100.100.100.200",
+            "::ffff:100.100.100.200",
+            "fd00:ec2::254",
+            "224.0.0.1",
+            "255.255.255.255",
+        ];
+        assert_eq!(allowed(Reach::PrivateNetworks, &never), NONE);
+        assert_eq!(allowed(Reach::Public, &never), NONE);
     }
 
     #[test]

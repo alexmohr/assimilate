@@ -203,9 +203,27 @@ async fn a_token_that_is_no_header_value_is_refused_without_quoting_it() {
     );
 }
 
-/// The real check refuses a server on a private address, as it does for a webhook.
+#[test]
+fn only_the_services_people_host_themselves_may_be_on_a_private_network() {
+    for service in [ChannelType::Ntfy, ChannelType::Gotify] {
+        assert_eq!(reach(service), Reach::PrivateNetworks, "{service:?}");
+    }
+    for service in [
+        ChannelType::Telegram,
+        ChannelType::Pushover,
+        ChannelType::Slack,
+        ChannelType::Discord,
+        ChannelType::Email,
+        ChannelType::Webhook,
+        ChannelType::WebPush,
+    ] {
+        assert_eq!(reach(service), Reach::Public, "{service:?}");
+    }
+}
+
+/// The real check refuses a server on this machine itself, as it does for a webhook.
 #[tokio::test]
-async fn a_server_on_a_private_address_is_not_connected_to() {
+async fn a_server_on_a_loopback_address_is_not_connected_to() {
     let ntfy = config(
         ChannelType::Ntfy,
         json!({ "server_url": "http://127.0.0.1:1", "topic": "t" }),

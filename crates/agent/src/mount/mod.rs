@@ -19,7 +19,8 @@ mod tests;
 
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
+    ffi::OsString,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
@@ -30,6 +31,19 @@ pub use self::{
     fuse::detach_leftovers,
     session::{MountJob, Timing},
 };
+
+/// Names the directory below which the agent makes mount points, for one that
+/// doesn't run as root and so can't use [`DEFAULT_MOUNT_BASE`].
+const MOUNT_DIR_VAR: &str = "BORG_MOUNT_DIR";
+
+/// The directory `configured` names, or [`DEFAULT_MOUNT_BASE`] when it names
+/// none or one relative to wherever the agent was started.
+fn base_dir(configured: Option<OsString>) -> PathBuf {
+    configured
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_MOUNT_BASE))
+}
 
 /// Where mounts go and how the host is asked about them; everything but the
 /// defaults is for tests.
@@ -48,7 +62,7 @@ pub struct MountHost {
 impl Default for MountHost {
     fn default() -> Self {
         Self {
-            base: PathBuf::from(DEFAULT_MOUNT_BASE),
+            base: base_dir(std::env::var_os(MOUNT_DIR_VAR)),
             trusted_root: PathBuf::from("/"),
             mountinfo: PathBuf::from(crate::snapshot::MOUNTINFO),
             device: PathBuf::from("/dev/fuse"),
@@ -61,7 +75,7 @@ impl MountHost {
     /// A host whose mount points, mount table and FUSE device are all below
     /// `root`, which stands in for `/`.
     #[must_use]
-    pub fn for_tests(root: &std::path::Path) -> Self {
+    pub fn for_tests(root: &Path) -> Self {
         Self {
             base: root.join("mounts"),
             trusted_root: root.to_owned(),
@@ -72,7 +86,7 @@ impl MountHost {
 
     /// This host's own FUSE, with mount points below `root`.
     #[must_use]
-    pub fn real_below(root: &std::path::Path) -> Self {
+    pub fn real_below(root: &Path) -> Self {
         Self {
             base: root.join("mounts"),
             trusted_root: root.to_owned(),
@@ -150,13 +164,17 @@ impl Mounts {
     /// otherwise store them again.
     #[must_use]
     pub fn exclude_patterns(&self) -> Vec<String> {
+        self.exclude_patterns_with(&base_dir(std::env::var_os(MOUNT_DIR_VAR)))
+    }
+
+    fn exclude_patterns_with(&self, base: &Path) -> Vec<String> {
         let elsewhere = self
             .held()
             .values()
             .filter_map(|held| held.mount.mount_point.clone())
-            .filter(|point| !std::path::Path::new(point).starts_with(DEFAULT_MOUNT_BASE))
+            .filter(|point| !Path::new(point).starts_with(base))
             .collect::<Vec<_>>();
-        std::iter::once(DEFAULT_MOUNT_BASE.to_owned())
+        std::iter::once(base.display().to_string())
             .chain(elsewhere)
             .map(|point| format!("pp:{point}"))
             .collect()

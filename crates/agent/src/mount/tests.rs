@@ -67,3 +67,23 @@ fn backups_leave_out_every_mounted_archive() {
         ["pp:/run/assimilate/mounts", "pp:/mnt/archive"]
     );
 }
+
+#[test]
+fn an_agent_can_be_told_where_to_mount() {
+    let home = base_dir(Some("/home/ada/.local/share/assimilate/mounts".into()));
+    assert_eq!(
+        home,
+        PathBuf::from("/home/ada/.local/share/assimilate/mounts")
+    );
+    for unusable in [None, Some("mounts".into()), Some(OsString::new())] {
+        assert_eq!(base_dir(unusable), PathBuf::from(DEFAULT_MOUNT_BASE));
+    }
+
+    let mounts = Mounts::default();
+    let own = mounts.begin(&request("a")).unwrap();
+    own.mounted_at("/home/ada/.local/share/assimilate/mounts/3/web-01");
+    assert_eq!(
+        mounts.exclude_patterns_with(&home),
+        ["pp:/home/ada/.local/share/assimilate/mounts"]
+    );
+}

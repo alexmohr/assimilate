@@ -108,6 +108,7 @@ A completely **empty** secret cannot be rotated, because an empty `ASSIMILATE_PR
 | `BORG_BINARY` | `borg` | No | Path to the `borg` executable on the agent machine. |
 | `BORG_HOSTNAME` | the machine's hostname | No | Hostname the agent reports to the server, for when the OS hostname is not the one the host was registered with. The server compares hostnames without regard to case. **Deploy agent** sets it to the registered hostname. |
 | `BORG_KILL_ESCALATION_SECS` | `30` | No | Seconds a cancelled `borg` process gets after `SIGTERM` before `SIGKILL`. |
+| `BORG_MOUNT_DIR` | `/run/assimilate/mounts` | No | Absolute path of the directory the agent [mounts archives](mounts.md) under when no mount point is given. Set it for an agent that doesn't run as root. The [desktop app](desktop.md) sets it to `mounts` in its data folder. |
 | `VIRSH_BINARY` | `virsh` | No | Path to `virsh`, used for [virtual machine snapshots](vm-snapshots.md). |
 | `QEMU_IMG_BINARY` | `qemu-img` | No | Path to `qemu-img`, used for virtual machine snapshots. |
 

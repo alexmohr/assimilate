@@ -16,7 +16,9 @@ use shared::{
 
 use super::exposition::{Family, Sample};
 use crate::{
-    db::metrics::{AgentMetricsRow, RepositoryMetricsRow, ScheduleTargetMetricsRow},
+    db::metrics::{
+        AgentMetricsRow, QueueWaitMetricsRow, RepositoryMetricsRow, ScheduleTargetMetricsRow,
+    },
     repo_op_tracker::RepoOpTotals,
 };
 
@@ -80,6 +82,20 @@ fn target_labels(sample: Sample, target: &ScheduleTargetMetricsRow) -> Sample {
         )
         .label(LABEL_REPOSITORY, target.repo_name.as_str())
         .label(LABEL_REPOSITORY_HOST, target.repo_host.as_str())
+}
+
+/// The labels of [`target_labels`], for how long that target last waited.
+pub(super) fn queue_wait_labels(sample: Sample, target: &QueueWaitMetricsRow) -> Sample {
+    let host = host_label(&target.hostname, target.domain.as_deref());
+    [
+        (LABEL_SCHEDULE_ID, target.schedule_id.to_string()),
+        (LABEL_SCHEDULE, target.schedule_name.clone()),
+        (LABEL_HOST, host),
+        (LABEL_REPOSITORY, target.repo_name.clone()),
+        (LABEL_REPOSITORY_HOST, target.repo_host.clone()),
+    ]
+    .into_iter()
+    .fold(sample, |sample, (name, value)| sample.label(name, value))
 }
 
 fn repository_labels(sample: Sample, repo: &RepositoryMetricsRow) -> Sample {

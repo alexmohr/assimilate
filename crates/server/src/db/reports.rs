@@ -532,12 +532,28 @@ pub async fn cancel_backup_report(
     agent_id: i64,
     repo_id: i64,
 ) -> Result<Vec<Option<i64>>, ApiError> {
+    cancel_backup_report_except(pool, agent_id, repo_id, &[]).await
+}
+
+/// Cancels as [`cancel_backup_report`] does, but leaves the reports of the runs
+/// in `spared` alone.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn cancel_backup_report_except(
+    pool: &PgPool,
+    agent_id: i64,
+    repo_id: i64,
+    spared: &[String],
+) -> Result<Vec<Option<i64>>, ApiError> {
     sqlx::query_scalar!(
         "UPDATE backup_reports SET status = 'cancelled', finished_at = NOW(), \
          cancellation_acknowledged = false WHERE agent_id = $1 AND repo_id = $2 AND status IN \
-         ('pending', 'started') RETURNING schedule_id",
+         ('pending', 'started') AND (run_id IS NULL OR run_id <> ALL($3)) RETURNING schedule_id",
         agent_id,
         repo_id,
+        spared,
     )
     .fetch_all(pool)
     .await

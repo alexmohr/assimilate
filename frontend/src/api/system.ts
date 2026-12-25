@@ -41,6 +41,10 @@ export interface UpdateSettingsRequest {
   backup_stall_timeout_secs?: number
   dump_stall_timeout_secs?: number
   started_run_limit_hours?: number
+  /** The three job limits; 0 stands for no limit. */
+  max_concurrent_jobs?: number
+  max_concurrent_jobs_per_repo_host?: number
+  max_concurrent_jobs_per_agent?: number
   session_idle_timeout_minutes: number
   /** Empty clears the setting. */
   public_url: string

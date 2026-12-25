@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE backup_reports SET status = 'cancelled', abandoned = false, finished_at = NOW(), cancellation_acknowledged = true, error_message = $4 WHERE run_id = $1 AND agent_id = $2 AND repo_id = $3 AND (status = 'pending' OR abandoned)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "87565f40456d69936e2573ffc40a0ac429934458af585bc9a49d2ac3e140b7fd"
+}

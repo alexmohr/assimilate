@@ -608,6 +608,7 @@ mod tests {
     mod abandoned_runs;
     mod awaited_results;
     mod mounts;
+    mod queued_runs;
     mod shared_repo;
 
     use crate::{

@@ -56,6 +56,8 @@ pub mod health;
 pub mod helpers;
 /// The install scripts and agent download a new host fetches.
 pub mod install;
+/// The job queue: what runs, what waits, and cancelling a job.
+pub mod jobs;
 /// Repository key management endpoints.
 pub mod keys;
 /// Server log endpoints.

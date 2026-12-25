@@ -269,6 +269,49 @@ pub(crate) async fn insert_agent_schedule(
     schedule.id
 }
 
+/// Lets only one job run at a time.
+pub(crate) async fn allow_one_job(pool: &sqlx::PgPool) {
+    crate::settings::MaxJobs::try_from(1)
+        .expect("one is within the limit's range")
+        .store(pool)
+        .await
+        .expect("store the job limit");
+}
+
+/// Lets only one job run at a time and takes that turn, with a job that uses
+/// neither an agent nor a repository of the test. The turn is free again once
+/// the returned ticket is dropped.
+pub(crate) async fn take_the_only_turn(
+    pool: &sqlx::PgPool,
+    jobs: &crate::job_queue::JobQueue,
+) -> crate::job_queue::JobTicket {
+    allow_one_job(pool).await;
+    let spec = crate::job_queue::JobSpec {
+        kind: shared::protocol::RepoOpKind::Maintenance,
+        origin: shared::job_queue::JobOrigin::Manual,
+        repo: crate::job_queue::JobRepo::load(pool, -1).await,
+        agent: None,
+        schedule_id: None,
+        run_id: None,
+        due_at: shared::time::Timestamp::now(),
+    };
+    jobs.admit(pool, spec).await.expect("nothing else runs")
+}
+
+/// Waits until a job in the queue is held up for `reason`.
+pub(crate) async fn wait_until_held_up(
+    jobs: &crate::job_queue::JobQueue,
+    reason: shared::job_queue::JobWaitReason,
+) {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while !jobs.waits().0.contains_key(&reason) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("no job came to wait");
+}
+
 /// Whether `schedule_id` is enabled.
 pub(crate) async fn schedule_enabled(pool: &sqlx::PgPool, schedule_id: i64) -> bool {
     crate::db::get_schedule_by_id(pool, schedule_id)

@@ -16,6 +16,8 @@ use tokio::{
     time::Instant,
 };
 
+use crate::job_queue::JobQueue;
+
 /// How long a caller may wait before its wait is first reported.
 const FIRST_LONG_WAIT_REPORT: Duration = Duration::from_mins(10);
 
@@ -133,9 +135,19 @@ impl Drop for Waiting<'_> {
 pub struct RepoLock {
     locks: Arc<Mutex<HashMap<i64, Arc<RepoLockEntry>>>>,
     policy: LongWaitPolicy,
+    /// Kept with the lock because every job goes through both: its turn here
+    /// first, then its repository's lock.
+    jobs: JobQueue,
 }
 
 impl RepoLock {
+    /// The queue jobs wait in for their turn before they take a repository's
+    /// lock.
+    #[must_use]
+    pub fn jobs(&self) -> &JobQueue {
+        &self.jobs
+    }
+
     /// Acquire the per-repo lock, waiting until the current holder releases
     /// it. A long wait is logged periodically but never gives up.
     pub async fn acquire(&self, repo_id: i64) -> OwnedMutexGuard<()> {
@@ -197,8 +209,10 @@ impl RepoLock {
     /// unlocked mutexes. Stuck tasks that hold an `OwnedMutexGuard` from before
     /// this call continue to own their (now orphaned) guard; they cannot block
     /// any new operations because new callers will receive a different `Arc`.
+    /// The job queue is emptied with them, so no turn stays taken either.
     pub async fn force_reset(&self) {
         self.locks.lock().await.clear();
+        self.jobs.reset();
     }
 }
 

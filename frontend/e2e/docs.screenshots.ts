@@ -640,11 +640,12 @@ test.describe('signed in', () => {
 
     // A channel's own page, which replaced the edit dialog and the row's
     // overflow menu: delivery, events, scope, content and its history, each a
-    // section opened from `?section=`. Seeded channels: Ops Webhook and Admin
-    // Email, looked up by name.
+    // section opened from `?section=`. Seeded channels: Ops Webhook, Admin
+    // Email and Phone Alerts, looked up by name.
     const channelsApi = '/api/notifications/channels'
     const email = await seededIdByName(page, channelsApi, 'Admin Email')
     const webhook = await seededIdByName(page, channelsApi, 'Ops Webhook')
+    const ntfy = await seededIdByName(page, channelsApi, 'Phone Alerts')
     await visit(page, `/notifications/channels/${webhook}`)
     await expect(page.locator('.detail-name')).toBeVisible()
     await shot(page, 'notification-channel-detail')
@@ -658,6 +659,9 @@ test.describe('signed in', () => {
       await page.locator('#acc-body-settings').getByRole('button', { name: 'Edit' }).click()
       await shot(page, name)
     }
+    await visit(page, `/notifications/channels/${ntfy}?section=settings`)
+    await page.locator('#acc-body-settings').getByRole('button', { name: 'Edit' }).click()
+    await shot(page, 'notification-edit-ntfy')
 
     for (const [section, name] of [
       ['events', 'notifications-events-modal'],

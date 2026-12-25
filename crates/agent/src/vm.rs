@@ -52,6 +52,7 @@ use shared::{
 use tokio::sync::Mutex as TokioMutex;
 use tracing::{info, warn};
 
+pub(crate) use self::space::available_bytes;
 use self::{
     image::{DiskImage, ImageFormat, PartFiles},
     job::JobReport,

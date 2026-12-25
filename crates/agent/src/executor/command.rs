@@ -62,6 +62,8 @@ pub enum ExecutorCommand {
         request_id: String,
     },
     MountArchive(shared::mounts::MountRequest),
+    /// Extract a sample of an archive and compare it.
+    RestoreTest(shared::restore_test::RestoreTestRequest),
     /// Names the mount by the id it was asked for with.
     UnmountArchive(String),
     ReadLiveFile(LiveFileRequest),

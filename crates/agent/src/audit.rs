@@ -65,6 +65,7 @@ pub fn describe(msg: &ServerToAgent) -> Option<String> {
             paths.len()
         ),
         ServerToAgent::MountArchive(request) => describe_mount(request),
+        ServerToAgent::RestoreTest(request) => describe_restore_test(request),
         ServerToAgent::UnmountArchive { request_id } => {
             format!("unmount the archive of request {request_id:?}")
         }
@@ -126,6 +127,15 @@ pub fn describe(msg: &ServerToAgent) -> Option<String> {
         ServerToAgent::Enrolled { .. } => "accept an enrollment".to_owned(),
         ServerToAgent::EnrollRefused { .. } => "note a refused enrollment".to_owned(),
     })
+}
+
+fn describe_restore_test(request: &shared::restore_test::RestoreTestRequest) -> String {
+    format!(
+        "test restoring {} file(s) from archive {:?} of repository {:?}",
+        request.files.len(),
+        request.archive_name,
+        request.repo_id
+    )
 }
 
 /// What `request` mounts, and where.
@@ -384,6 +394,20 @@ mod tests {
         assert!(
             restore("/var/lib/assimilate/restore/r")
                 .ends_with("to \"/var/lib/assimilate/restore/r\"")
+        );
+    }
+
+    #[test]
+    fn a_restore_test_says_what_it_extracts() {
+        let request = shared::restore_test::RestoreTestRequest {
+            request_id: "r".to_owned(),
+            repo_id: RepoId(3),
+            archive_name: "web-1".to_owned(),
+            files: Vec::new(),
+        };
+        assert_eq!(
+            describe(&ServerToAgent::RestoreTest(request)).as_deref(),
+            Some("test restoring 0 file(s) from archive \"web-1\" of repository RepoId(3)")
         );
     }
 

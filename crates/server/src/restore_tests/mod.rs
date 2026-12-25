@@ -66,10 +66,21 @@ pub async fn run_ticks(state: AppState, shutdown_token: tokio_util::sync::Cancel
     }
 }
 
+/// The tests due at `now`: none while the schedules are paused. They stay due.
+async fn due_targets(pool: &sqlx::PgPool, now: Timestamp) -> Result<Vec<TestableTarget>, ApiError> {
+    if crate::schedule_pause::paused_until(pool, now)
+        .await?
+        .is_some()
+    {
+        return Ok(Vec::new());
+    }
+    db::restore_tests::testable_targets(pool, Wanted::Due(now)).await
+}
+
 /// Starts every test due at `now` whose agent is connected. The others stay
 /// due: a host is not woken for a test.
 async fn start_due(state: &AppState, now: Timestamp) {
-    let due = match db::restore_tests::testable_targets(&state.pool, Wanted::Due(now)).await {
+    let due = match due_targets(&state.pool, now).await {
         Ok(due) => due,
         Err(e) => {
             tracing::error!(error = %e, "failed to look for due restore tests");

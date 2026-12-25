@@ -318,6 +318,19 @@ pub(crate) fn panic_description(task: &str, payload: &(dyn std::any::Any + Send)
         )
 }
 
+/// Removes the content-index jobs an earlier server process left unfinished,
+/// see [`release_interrupted_jobs`].
+///
+/// Logs how many were removed, or why removing them did not work: the server
+/// starts either way.
+pub async fn release_interrupted(pool: &PgPool) {
+    match release_interrupted_jobs(pool).await {
+        Ok(0) => {}
+        Ok(released) => tracing::info!(released, "released interrupted archive index jobs"),
+        Err(e) => tracing::warn!("failed to release interrupted archive index jobs: {e}"),
+    }
+}
+
 /// Removes content-index jobs that an earlier server process left `pending`
 /// or `indexing`. Indexing only ever runs inside the server process, so at
 /// startup nothing can still be working on them, yet their rows would keep
@@ -1303,6 +1316,30 @@ mod tests {
         assert!(
             error_message.is_some_and(|message| message.contains("database went away")),
             "the failure reason must be kept for the UI"
+        );
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_starting_server_logs_what_it_released(pool: PgPool) {
+        let released = async || {
+            let ((), logs) =
+                crate::test_support::formatted_logs_while(release_interrupted(&pool)).await;
+            logs
+        };
+        claimed_job(&pool, "indexing", None).await;
+        let logs = released().await;
+        assert!(
+            logs.contains("released interrupted archive index jobs"),
+            "{logs}"
+        );
+        assert!(!released().await.contains("archive index jobs"));
+
+        pool.close().await;
+        let logs = released().await;
+        assert!(
+            logs.contains("failed to release interrupted archive index jobs"),
+            "{logs}"
         );
     }
 

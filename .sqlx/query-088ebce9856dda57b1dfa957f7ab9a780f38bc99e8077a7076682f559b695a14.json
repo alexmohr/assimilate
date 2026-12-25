@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE server_backup_settings SET enabled = $1, cron_expression = $2, keep_daily = $3, keep_weekly = $4, keep_monthly = $5, next_run_at = $6",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "Text",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "088ebce9856dda57b1dfa957f7ab9a780f38bc99e8077a7076682f559b695a14"
+}

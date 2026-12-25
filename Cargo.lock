@@ -4903,6 +4903,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "bcrypt",
+ "clap",
  "futures-util",
  "glob-match",
  "hex",

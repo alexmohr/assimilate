@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE repos SET encryption = 'none'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "b5dc208ba9866d3675c3107f37f59cd866582865a63a7e9ab7ffc1e1f503236e"
+}

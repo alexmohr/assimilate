@@ -330,6 +330,9 @@ pub(crate) fn build_test_state(pool: sqlx::PgPool, key_material: &[u8]) -> crate
     crate::AppState {
         pool: pool.clone(),
         encryption_key,
+        secret_key: crate::secret_key::SecretKey::new("0123456789abcdef".repeat(4))
+            .expect("valid test secret"),
+        server_backup: crate::server_backup::RunSlot::default(),
         channel_keys: std::sync::Arc::new(test_channel_key().into()),
         registry: crate::ws::registry::AgentRegistry::new(),
         ui_broadcast,
@@ -443,27 +446,30 @@ pub(crate) async fn wait_for_blocked_query(pool: &sqlx::PgPool) {
     .expect("a query blocks");
 }
 
+/// Writes `script` to `path` as an executable.
+pub(crate) async fn write_script(path: &std::path::Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    tokio::fs::write(path, script).await.expect("write script");
+    let mut permissions = tokio::fs::metadata(path)
+        .await
+        .expect("stat script")
+        .permissions();
+    permissions.set_mode(0o755);
+    tokio::fs::set_permissions(path, permissions)
+        .await
+        .expect("make script executable");
+}
+
 /// Installs `script` as the borg binary until the returned guard is dropped; keep the
 /// returned directory alive as long as the guard. Hold
 /// [`acquire_test_binary_gate`](crate::borg::acquire_test_binary_gate) for the whole test.
 pub(crate) async fn install_fake_borg(
     script: &str,
 ) -> (tempfile::TempDir, crate::borg::TestBinaryOverrideGuard) {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let tempdir = tempfile::tempdir().expect("create temp dir");
     let borg_path = tempdir.path().join("borg");
-    tokio::fs::write(&borg_path, script)
-        .await
-        .expect("write fake borg");
-    let mut permissions = tokio::fs::metadata(&borg_path)
-        .await
-        .expect("stat fake borg")
-        .permissions();
-    permissions.set_mode(0o755);
-    tokio::fs::set_permissions(&borg_path, permissions)
-        .await
-        .expect("make fake borg executable");
+    write_script(&borg_path, script).await;
     let guard = crate::borg::override_binary_for_tests(borg_path);
     (tempdir, guard)
 }

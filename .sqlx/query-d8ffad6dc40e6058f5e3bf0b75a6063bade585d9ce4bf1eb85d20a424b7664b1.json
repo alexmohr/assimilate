@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE server_backup_settings SET kit_exported_at = NOW(), kit_fingerprint = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d8ffad6dc40e6058f5e3bf0b75a6063bade585d9ce4bf1eb85d20a424b7664b1"
+}

@@ -585,7 +585,7 @@ async fn list_repo_archives(
     )
     .await;
 
-    let archives = run_borg_list_with_retry(BorgListRetryArgs {
+    let mut archives = run_borg_list_with_retry(BorgListRetryArgs {
         borg_repo: &borg_repo,
         env: &env,
         timeout,
@@ -597,6 +597,15 @@ async fn list_repo_archives(
         task_registry,
     })
     .await?;
+    // The server's own backups belong to no agent and have a run history of
+    // their own. Imported, they would be offered to everybody who may browse
+    // the repository.
+    archives.retain(|archive| {
+        !archive
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(shared::server_backup::is_server_backup)
+    });
 
     Ok(ListedRepo {
         borg_repo,

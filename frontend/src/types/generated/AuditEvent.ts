@@ -837,6 +837,34 @@ export type AuditEvent =
       after: string;
     };
   }
+  | {
+    "action": "set_server_backup";
+    "details": {
+      /**
+       * Whether it runs on its schedule.
+       */
+      enabled: boolean;
+      /**
+       * When it runs.
+       */
+      cron_expression: string;
+      /**
+       * The repositories it goes into.
+       */
+      repos: Array<string>;
+    };
+  }
+  | { "action": "run_server_backup"; "details": Record<symbol, never> }
+  | { "action": "cancel_server_backup"; "details": Record<symbol, never> }
+  | {
+    "action": "export_recovery_kit";
+    "details": {
+      /**
+       * The repositories whose passphrases it holds.
+       */
+      repos: Array<string>;
+    };
+  }
   | { "action": "set_borgbase_token"; "details": Record<symbol, never> }
   | { "action": "delete_borgbase_token"; "details": Record<symbol, never> }
   | {

@@ -195,7 +195,7 @@ pub async fn dashboard_overview(
     let now = Timestamp::now();
     let due_soon = now.checked_add(shared::time::hours(2)).unwrap_or(now);
 
-    let findings = dashboard_findings(
+    let mut findings = dashboard_findings(
         &targets,
         &hosts,
         &repositories,
@@ -205,6 +205,10 @@ pub async fn dashboard_overview(
         &timezone,
         &dismissed,
     );
+    if sees_detail {
+        findings.extend(crate::server_backup::status::findings(&state, &dismissed).await?);
+        findings.sort_by_key(|finding| severity_rank(finding.severity));
+    }
     let running_operations = dashboard_running_operations(&targets);
     let protection = dashboard_protection_coverage(&targets, &hosts);
     let upcoming_schedules = dashboard_upcoming_schedules(upcoming, &targets, &connected);

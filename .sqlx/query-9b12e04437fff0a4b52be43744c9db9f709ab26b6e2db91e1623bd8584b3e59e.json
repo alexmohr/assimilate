@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM server_backup_runs old WHERE old.repo_id = $1 AND old.started_at < NOW() - make_interval(days => $2) AND EXISTS (SELECT 1 FROM server_backup_runs newer WHERE newer.repo_id = old.repo_id AND newer.started_at > old.started_at AND newer.outcome IN ('ok', 'warning'))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9b12e04437fff0a4b52be43744c9db9f709ab26b6e2db91e1623bd8584b3e59e"
+}

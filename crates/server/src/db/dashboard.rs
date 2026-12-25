@@ -253,7 +253,9 @@ pub async fn repositories(pool: &PgPool) -> Result<Vec<RepositoryRow>, ApiError>
                q.warn_bytes,
                q.critical_bytes,
                COALESCE(q.enabled, false) AS quota_enabled,
-               COUNT(DISTINCT s.id) FILTER (WHERE s.enabled = true) AS enabled_schedule_count,
+               COUNT(DISTINCT s.id) FILTER (WHERE s.enabled = true)
+                   + (SELECT COUNT(*) FROM server_backup_repos sb, server_backup_settings ss
+                      WHERE sb.repo_id = r.id AND ss.enabled) AS enabled_schedule_count,
                COALESCE(ris.importing, false) AS "importing!",
                ris.error AS import_error,
                rs.last_synced_at

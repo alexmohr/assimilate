@@ -2697,6 +2697,9 @@ pub enum DashboardDestinationResponse {
         #[ts(type = "number")]
         report_id: i64,
     },
+    /// Navigation to the server backup page.
+    #[serde(rename = "server_backup")]
+    ServerBackup,
 }
 
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]

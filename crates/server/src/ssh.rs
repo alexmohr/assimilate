@@ -398,7 +398,7 @@ tokio::task_local! {
 }
 
 /// Directory holding the server's own SSH keypair (`id_ed25519`/`id_ed25519.pub`).
-fn ssh_key_dir() -> PathBuf {
+pub(crate) fn ssh_key_dir() -> PathBuf {
     #[cfg(test)]
     if let Ok(dir) = TEST_KEY_DIR.try_with(PathBuf::clone) {
         return dir;

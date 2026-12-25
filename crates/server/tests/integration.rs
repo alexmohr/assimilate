@@ -141,6 +141,8 @@ fn build_test_state(pool: PgPool) -> server::AppState {
     server::AppState {
         pool: pool.clone(),
         encryption_key,
+        secret_key: server::secret_key::SecretKey::new("0123456789abcdef".repeat(4)).unwrap(),
+        server_backup: server::server_backup::RunSlot::default(),
         channel_keys: std::sync::Arc::new(
             shared::agent_channel::ChannelPrivateKey::derive(b"test-secret-key-for-integration")
                 .unwrap()

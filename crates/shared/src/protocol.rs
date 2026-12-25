@@ -73,6 +73,8 @@ pub enum RepoOpKind {
     Maintenance,
     /// An archive mounted on an agent, which holds the repository's lock.
     Mount,
+    /// The server backing itself up into the repository.
+    ServerBackup,
     /// Copying the repository's directory to S3-compatible storage.
     OffsiteCopy,
 }
@@ -1791,6 +1793,7 @@ mod tests {
             RepoOpKind::DeleteArchive,
             RepoOpKind::CompactRepo,
             RepoOpKind::Maintenance,
+            RepoOpKind::ServerBackup,
             RepoOpKind::OffsiteCopy,
         ];
         for variant in variants {

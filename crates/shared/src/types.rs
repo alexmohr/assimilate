@@ -1655,6 +1655,12 @@ pub enum FindingKind {
     ScheduleTargetNeverSucceeded,
     /// A host is offline and a schedule is due soon.
     HostOfflineDueSoon,
+    /// The server has no backup of itself, or only one older than its
+    /// schedule promises.
+    ServerBackupMissing,
+    /// The server backs itself up, but nobody holds a recovery kit that opens
+    /// the backups.
+    RecoveryKitMissing,
 }
 
 impl std::fmt::Display for FindingKind {
@@ -1670,6 +1676,8 @@ impl std::fmt::Display for FindingKind {
             Self::ScheduleTargetOverdue => write!(f, "schedule_target_overdue"),
             Self::ScheduleTargetNeverSucceeded => write!(f, "schedule_target_never_succeeded"),
             Self::HostOfflineDueSoon => write!(f, "host_offline_due_soon"),
+            Self::ServerBackupMissing => write!(f, "server_backup_missing"),
+            Self::RecoveryKitMissing => write!(f, "recovery_kit_missing"),
         }
     }
 }
@@ -1689,6 +1697,8 @@ impl FromStr for FindingKind {
             "schedule_target_overdue" => Ok(Self::ScheduleTargetOverdue),
             "schedule_target_never_succeeded" => Ok(Self::ScheduleTargetNeverSucceeded),
             "host_offline_due_soon" => Ok(Self::HostOfflineDueSoon),
+            "server_backup_missing" => Ok(Self::ServerBackupMissing),
+            "recovery_kit_missing" => Ok(Self::RecoveryKitMissing),
             other => Err(format!("unknown finding kind: {other}")),
         }
     }
@@ -2813,6 +2823,13 @@ mod tests {
             "backup_failed".parse::<FindingKind>().unwrap(),
             FindingKind::BackupFailed
         );
+        for (kind, name) in [
+            (FindingKind::ServerBackupMissing, "server_backup_missing"),
+            (FindingKind::RecoveryKitMissing, "recovery_kit_missing"),
+        ] {
+            assert_eq!(kind.to_string(), name);
+            assert_eq!(name.parse::<FindingKind>().unwrap(), kind);
+        }
         assert!("bogus".parse::<FindingKind>().is_err());
     }
 

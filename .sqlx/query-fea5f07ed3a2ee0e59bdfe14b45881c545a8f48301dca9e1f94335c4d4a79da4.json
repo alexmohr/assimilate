@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE server_backup_runs SET finished_at = NOW(), outcome = $2, archive_name = $3, size_bytes = $4, error = $5 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fea5f07ed3a2ee0e59bdfe14b45881c545a8f48301dca9e1f94335c4d4a79da4"
+}

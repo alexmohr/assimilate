@@ -177,6 +177,13 @@ Reach for these rather than rebuilding them.
   inside while closed (a file set's parts). It announces its state and
   rotates its chevron on the shared duration; the badge says what is inside
   without opening it.
+* **Ruled rows** — `.flush-rows` holding `.flush-row`s, for a section long
+  enough to need folding: each row a `BaseDisclosure` with `flush`, so the
+  closed section is a list of titles and one-line previews. `.flush-caption`
+  names the rows under it. Inside a settings section the rules run edge to
+  edge. A row with its own switch is a `RuntimeRow` (a host's database
+  settings), whose fields sit in `.pane-fields`: hints below the control, and
+  `.pane-row--half` for two short fields on one line.
 * **Help** — `HelpHint` (`label`, optional `align="end"`), the `?` beside a
   label, a field title, or a pane head, disclosing prose that explains what a
   setting *does* rather than what to type into it - the sentence a reader

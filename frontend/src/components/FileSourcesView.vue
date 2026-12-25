@@ -41,7 +41,7 @@ function timeoutLabel(cmd: HookCommand): string {
 </script>
 
 <template>
-  <div class="file-sources-view">
+  <div class="flush-rows">
     <FileSourcesGroup
       v-if="$slots.paths"
       title="Backup paths"

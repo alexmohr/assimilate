@@ -9,6 +9,7 @@ import {
   formProblem,
   hostPortProblem,
   runtimeForm,
+  runtimePreviews,
   runtimeSummaries,
   runtimesFromForm,
   sourceKey,
@@ -125,6 +126,41 @@ describe('runtime settings', () => {
     expect(host[2]?.value).toBe(
       'Dumped as pgadmin through /var/run/postgresql on port 5433 with /opt/pg/bin',
     )
+  })
+})
+
+describe('runtimePreviews', () => {
+  it('says Off for every place that is off', () => {
+    expect(new Set(Object.values(runtimePreviews(runtimeForm(NONE))))).toEqual(new Set(['Off']))
+  })
+
+  it('sums up each place that is on, from what the form holds', () => {
+    const previews = runtimePreviews({
+      ...runtimeForm(NONE),
+      kubernetes: true,
+      docker: true,
+      dockerSocket: '/run/podman/podman.sock',
+      host: true,
+      hostPort: '5433',
+      hostMysql: true,
+      hostMongodb: true,
+      hostMongodbConfigFile: '/etc/mongo.yaml',
+      hostSqlite: true,
+      hostSqliteFiles: '/a.db\n/b.db',
+    })
+    expect(previews).toEqual({
+      kubernetes: 'Searched with the agent default kubeconfig',
+      docker: '/run/podman/podman.sock',
+      postgresql: 'Dumped as postgres on port 5433',
+      mysql: 'Dumped as root',
+      mongodb: 'Dumped as root with the server named in /etc/mongo.yaml',
+      sqlite: '2 files dumped as root',
+    })
+  })
+
+  it('says what is wrong with a port that is folded away', () => {
+    const form = { ...runtimeForm(NONE), host: true, hostPort: 'abc' }
+    expect(runtimePreviews(form).postgresql).toContain('must be a whole number')
   })
 })
 

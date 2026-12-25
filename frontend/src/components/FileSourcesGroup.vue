@@ -21,7 +21,7 @@ defineProps<{
 </script>
 
 <template>
-  <div class="file-sources-group">
+  <div class="flush-row">
     <div
       v-if="values?.length === 0"
       class="file-sources-empty"
@@ -43,8 +43,9 @@ defineProps<{
 </template>
 
 <style scoped>
-.file-sources-group {
-  border-top: 1px solid var(--border);
+/* Paths, patterns and commands, as the rows they open to show them. */
+.flush-row :deep(.disclosure-preview) {
+  font-family: var(--mono);
 }
 
 /* The row of a `.disclosure-head--flush` without its chevron, whose 14px and

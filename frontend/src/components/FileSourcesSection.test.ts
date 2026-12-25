@@ -29,7 +29,7 @@ function button(wrapper: ReturnType<typeof renderWithPlugins>, label: string) {
 /** The rows of the read-only view by title, each with the text it opens to, or "None". */
 function viewGroups(wrapper: ReturnType<typeof renderWithPlugins>): Record<string, string> {
   return Object.fromEntries(
-    wrapper.findAll('.file-sources-group').map((group) => {
+    wrapper.findAll('.flush-row').map((group) => {
       const body = group.find('.disclosure-body')
       const content = body.exists() ? body : group.find('.disclosure-count')
       return [group.find('.disclosure-title').text(), content.text().replace(/\s+/g, ' ').trim()]
@@ -93,7 +93,7 @@ describe('FileSourcesView', () => {
 
   it('offers nothing to open on an empty part', () => {
     const wrapper = mountView({ includes: [] })
-    const group = wrapper.findAll('.file-sources-group')[2]
+    const group = wrapper.findAll('.flush-row')[2]
     expect(group.text()).toContain('Include patterns')
     expect(group.find('button').exists()).toBe(false)
   })

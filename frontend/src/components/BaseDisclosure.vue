@@ -4,7 +4,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 -->
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed } from 'vue'
 import { ChevronDown } from '@lucide/vue'
 
 /**
@@ -50,43 +50,49 @@ const props = withDefaults(
   },
 )
 
-const open = ref(props.defaultOpen)
+/** Whether it is open, for a caller that also opens it itself; `defaultOpen` until then. */
+const model = defineModel<boolean | undefined>('open', { default: undefined })
+const open = computed<boolean>(() => model.value ?? props.defaultOpen)
 </script>
 
 <template>
   <div>
-    <button
-      type="button"
-      class="disclosure-head"
-      :class="{ 'disclosure-head--flush': flush }"
-      :aria-expanded="open"
-      @click="open = !open"
-    >
-      <ChevronDown
-        :size="14"
-        class="disclosure-chevron"
-        :class="{ 'disclosure-chevron--open': open }"
-      />
-      <span class="disclosure-label">
-        <span class="disclosure-title">{{ title }}</span>
+    <!-- Controls beside the head, not in it: a button cannot hold another. -->
+    <div class="disclosure-row">
+      <button
+        type="button"
+        class="disclosure-head"
+        :class="{ 'disclosure-head--flush': flush }"
+        :aria-expanded="open"
+        @click="model = !open"
+      >
+        <ChevronDown
+          :size="14"
+          class="disclosure-chevron"
+          :class="{ 'disclosure-chevron--open': open }"
+        />
+        <span class="disclosure-label">
+          <span class="disclosure-title">{{ title }}</span>
+          <span
+            v-if="preview && !open"
+            class="disclosure-preview"
+            >{{ preview }}</span
+          >
+        </span>
         <span
-          v-if="preview && !open"
-          class="disclosure-preview mono"
-          >{{ preview }}</span
+          v-if="count !== null"
+          class="disclosure-count"
+          >{{ count }}</span
         >
-      </span>
-      <span
-        v-if="count !== null"
-        class="disclosure-count"
-        >{{ count }}</span
-      >
-      <span
-        v-if="badge"
-        class="badge"
-        :class="`badge--${badgeTone}`"
-        >{{ badge }}</span
-      >
-    </button>
+        <span
+          v-if="badge"
+          class="badge"
+          :class="`badge--${badgeTone}`"
+          >{{ badge }}</span
+        >
+      </button>
+      <slot name="aside" />
+    </div>
     <div
       v-show="open"
       class="disclosure-body"

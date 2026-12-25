@@ -804,6 +804,12 @@
     background: var(--bg-hover);
   }
 
+  .disclosure-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-5);
+  }
+
   .disclosure-label {
     flex: 1;
     min-width: 0;
@@ -865,6 +871,64 @@
 
   .disclosure-head--flush .disclosure-chevron--open {
     transform: none;
+  }
+
+  /* Rows of a card split by hairlines. A settings section stretches them to
+     its edges, so a hairline runs across the whole card. */
+  .flush-rows {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .flush-row {
+    border-top: 1px solid var(--border);
+  }
+
+  .flush-row > .pane-row {
+    border-bottom: none;
+  }
+
+  /* Names the rows under it, between two hairlines. */
+  .flush-caption {
+    margin: 0;
+    padding-block: var(--space-4);
+    border-top: 1px solid var(--border);
+    background: var(--bg-hover);
+    color: var(--text-secondary);
+    font-size: var(--fs-sm);
+    font-weight: 600;
+  }
+
+  /* The settings of one such row, as fields rather than rows of their own:
+     no rules between them, and short ones share a line. The hint moves below
+     its control, so two controls side by side start level. */
+  .pane-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-6);
+    padding-top: var(--space-2);
+  }
+
+  .pane-fields > .pane-row {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-3);
+    padding: 0;
+    border-bottom: none;
+  }
+
+  .pane-fields > .pane-row--half {
+    grid-column: auto;
+  }
+
+  .pane-fields .field-body {
+    display: contents;
+  }
+
+  .pane-fields .field-hint {
+    order: 1;
   }
 
   /* Lined up with the title: the 14px chevron and the gap after it. */

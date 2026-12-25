@@ -1679,6 +1679,8 @@ pub enum FindingKind {
     RestoreTestFailed,
     /// No restore test of a schedule target passed for too long.
     RestoreTestStale,
+    /// A host has a low protection score.
+    LowProtectionScore,
     /// The server has no backup of itself, or only one older than its
     /// schedule promises.
     ServerBackupMissing,
@@ -1702,6 +1704,7 @@ impl std::fmt::Display for FindingKind {
             Self::HostOfflineDueSoon => write!(f, "host_offline_due_soon"),
             Self::RestoreTestFailed => write!(f, "restore_test_failed"),
             Self::RestoreTestStale => write!(f, "restore_test_stale"),
+            Self::LowProtectionScore => write!(f, "low_protection_score"),
             Self::ServerBackupMissing => write!(f, "server_backup_missing"),
             Self::RecoveryKitMissing => write!(f, "recovery_kit_missing"),
         }
@@ -1725,6 +1728,7 @@ impl FromStr for FindingKind {
             "host_offline_due_soon" => Ok(Self::HostOfflineDueSoon),
             "restore_test_failed" => Ok(Self::RestoreTestFailed),
             "restore_test_stale" => Ok(Self::RestoreTestStale),
+            "low_protection_score" => Ok(Self::LowProtectionScore),
             "server_backup_missing" => Ok(Self::ServerBackupMissing),
             "recovery_kit_missing" => Ok(Self::RecoveryKitMissing),
             other => Err(format!("unknown finding kind: {other}")),
@@ -2880,6 +2884,7 @@ mod tests {
         for (kind, name) in [
             (FindingKind::RestoreTestFailed, "restore_test_failed"),
             (FindingKind::RestoreTestStale, "restore_test_stale"),
+            (FindingKind::LowProtectionScore, "low_protection_score"),
             (FindingKind::ServerBackupMissing, "server_backup_missing"),
             (FindingKind::RecoveryKitMissing, "recovery_kit_missing"),
         ] {

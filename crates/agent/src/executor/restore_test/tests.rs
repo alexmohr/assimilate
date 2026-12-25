@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 //! Restore tests against a real borg repository on this host, and against a
-//! stand-in for borg where the test is about how borg ends. `BORG_BINARY`
-//! picks the borg.
+//! stand-in for borg where the test is about how borg ends.
+//! `ASSIMILATE_TEST_BORG` or `BORG_BINARY` picks the borg.
 
 use std::{path::PathBuf, time::Duration};
 
@@ -146,7 +146,9 @@ impl Repo {
             });
         }
         let path = host.root.join("repo");
-        let binary = std::env::var_os("BORG_BINARY").unwrap_or_else(|| "borg".into());
+        let binary = std::env::var_os("ASSIMILATE_TEST_BORG")
+            .or_else(|| std::env::var_os("BORG_BINARY"))
+            .unwrap_or_else(|| "borg".into());
         let env = [
             ("BORG_REPO", path.clone()),
             ("BORG_BASE_DIR", host.root.join("base")),

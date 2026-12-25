@@ -19,7 +19,7 @@ use crate::backup::BackupTarget;
 
 impl Executor {
     /// Adds what the server's repository config does not say to `target`.
-    async fn complete_target(&self, mut target: BackupTarget) -> BackupTarget {
+    pub(super) async fn complete_target(&self, mut target: BackupTarget) -> BackupTarget {
         target.dump_stall_timeout_secs = *self.dump_stall_timeout_secs.lock().await;
         #[cfg(target_os = "linux")]
         {

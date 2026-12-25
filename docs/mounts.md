@@ -63,7 +63,7 @@ A mount an agent left behind when it was killed is removed when it starts again.
 
 - The files are read-only, and only the user the agent runs as (usually root) can open them, whatever their own permissions say. FUSE's `allow_other` is never used.
 - A mount point must be an absolute path that is missing or an empty directory. The agent refuses system directories, symbolic links anywhere in the path, and folders another user could change. Directories it creates are readable by root only, and it removes them again.
-- The agent leaves mounted archives out of its backups, so a source such as `/` does not back up a backup.
+- The agent leaves mounted archives out of its backups and dry runs, so a source such as `/` does not back up a backup.
 - The passphrase is handed to borg in its environment, never on the command line.
 - Mounts and unmounts are recorded in the [audit log](audit-log.md#archives).
 - A [host policy](host-policy.md) with `restore = "off"` refuses mounts, and `restore = "staging"` allows them only in the agent's own directory.

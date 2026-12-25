@@ -4,7 +4,7 @@
 use shared::{
     host_policy::RepoLocation,
     protocol::AgentToServer,
-    types::{RepoId, build_repo_url},
+    types::{AgentConfig, RepoConfig, RepoId, ScheduleConfig, build_repo_url},
 };
 use tokio::sync::mpsc;
 use tracing::{info, warn};
@@ -155,17 +155,10 @@ impl Executor {
             return;
         };
 
-        let backup_sources = schedule.backup_sources.clone();
-        let exclude_patterns = schedule.exclude_patterns.clone();
-        let include_patterns = schedule.include_patterns.clone();
-        let target = backup_target_from_repo(
-            repo,
-            &config.agent_hostname,
-            Some(schedule_id),
-            &config.vm_snapshot,
-            &config.database_backup,
-        );
-        let repo_key = RepoOperationKey::from_backup_target(&target);
+        let params = self
+            .dry_run_params(config, repo, schedule, request_id)
+            .await;
+        let repo_key = RepoOperationKey::from_backup_target(&params.target);
         let hostname = config.agent_hostname.clone();
         drop(config_guard);
 
@@ -174,21 +167,36 @@ impl Executor {
         info!(repo_id = ?repo_id, repo = %repo_key.repo_url(), "queued borg dry-run");
 
         self.spawn_queued(repo_id, repo_key, async move {
-            run_dry_run_task(
-                DryRunTaskParams {
-                    repo_id,
-                    target,
-                    backup_sources,
-                    exclude_patterns,
-                    include_patterns,
-                    request_id,
-                },
-                ctx.borrowed(),
-                &ctx.borg,
-            )
-            .await;
+            run_dry_run_task(params, ctx.borrowed(), &ctx.borg).await;
         })
         .await;
+    }
+
+    /// What a dry run of `schedule` looks at: the same as its backup would,
+    /// so never what is mounted from an archive.
+    pub(super) async fn dry_run_params(
+        &self,
+        config: &AgentConfig,
+        repo: &RepoConfig,
+        schedule: &ScheduleConfig,
+        request_id: String,
+    ) -> DryRunTaskParams {
+        let target = backup_target_from_repo(
+            repo,
+            &config.agent_hostname,
+            Some(schedule.id),
+            &config.vm_snapshot,
+            &config.database_backup,
+        );
+        let target = self.complete_target(target).await;
+        DryRunTaskParams {
+            repo_id: repo.repo_id,
+            backup_sources: schedule.backup_sources.clone(),
+            exclude_patterns: target.exclude_patterns.clone(),
+            include_patterns: schedule.include_patterns.clone(),
+            target,
+            request_id,
+        }
     }
 
     pub(super) async fn handle_restore_files(

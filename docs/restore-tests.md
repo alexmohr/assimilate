@@ -67,6 +67,8 @@ Failed and overdue tests of enabled schedules are listed under [Needs Attention]
 !!! note
     A test reads a sample, so it can miss damage in files it did not pick. Run a [check](scheduling.md) to verify the whole repository. Database dumps in the sample are compared as files and are not loaded into a database.
 
+Restore tests also count towards the host's [protection score](protection-score.md).
+
 ## Related pages
 
 - [Restoring Files](restore.md)

@@ -432,6 +432,9 @@ async fn list_archives_sorted(
                 .collect()
         });
 
+    // What the server's own backups hold is nobody's to search.
+    archives.retain(|archive| !shared::server_backup::is_server_backup(&archive.name));
+
     // Sort by start time descending (most recent first)
     archives.sort_by(|a, b| b.start.cmp(&a.start));
 
@@ -619,6 +622,25 @@ done
         let inside = list_matches(&few.listing(), Some("etc/f1")).await.unwrap();
         let paths: Vec<&str> = inside.entries.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, ["etc/f1"]);
+    }
+
+    #[tokio::test]
+    async fn a_search_across_archives_leaves_the_servers_own_backups_out() {
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let (_dir, _borg) = crate::test_support::install_fake_borg(
+            r#"#!/bin/sh
+echo '{"archives":[{"name":"daily-1","start":"2026-01-01"},
+{"name":"assimilate-server:2026-01-03","start":"2026-01-03"},
+{"name":"daily-2","start":"2026-01-02"}]}'
+"#,
+        )
+        .await;
+        let registry = shared::task_registry::TaskRegistry::default();
+        let archives = list_archives_sorted("ssh://host/repo", &HashMap::new(), &registry)
+            .await
+            .unwrap();
+        let names: Vec<&str> = archives.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["daily-2", "daily-1"]);
     }
 
     /// Archives named `names`, newest first.

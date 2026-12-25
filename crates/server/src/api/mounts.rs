@@ -19,12 +19,14 @@ use super::{
     audit_trail::{self, Actor, AuditTarget, ClientIp},
     auth::{AuthUser, require_admin},
     permissions::{check_agents_visible, check_repo_permission},
+    principal::{administers_repos, effective_permissions},
     read_scope::{readable_repos, visible_agents},
 };
 use crate::{
     AppState, db,
     error::{ApiError, ApiJson},
     mounts::{self, NewMount},
+    server_backup::guard::refuse_server_backup,
 };
 
 #[utoipa::path(
@@ -42,7 +44,8 @@ use crate::{
         (status = 400, description = "Invalid mount point, idle timeout or agent"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden -- extract permission required, and admin for a \
-                                      mount point"),
+                                      mount point or for all archives of a repository that \
+                                      holds server backups"),
         (status = 404, description = "Repository, archive or agent not found"),
         (status = 409, description = "The repository is in use, or the agent not connected"),
     )
@@ -78,8 +81,12 @@ pub async fn mount_archive(
         }
         None => None,
     };
-    if let Some(name) = archive_name.as_deref() {
-        ensure_archive_known(&state.pool, repo_id, name).await?;
+    match archive_name.as_deref() {
+        Some(name) => {
+            refuse_server_backup(name)?;
+            ensure_archive_known(&state.pool, repo_id, name).await?;
+        }
+        None => check_may_mount_all(&state, &auth, repo_id).await?,
     }
     let agent = db::get_agent_by_id(&state.pool, agent_id).await?;
     if !db::check_agent_repo_access(&state.pool, agent_id, repo_id).await? {
@@ -110,6 +117,26 @@ pub async fn mount_archive(
     };
     record(&state, &auth, ip, repo_id, event).await;
     Ok((StatusCode::ACCEPTED, Json(mount)))
+}
+
+/// Mounting a whole repository shows every archive in it, the server's own
+/// backups included, and those hold every user's password hash.
+async fn check_may_mount_all(
+    state: &AppState,
+    auth: &AuthUser,
+    repo_id: i64,
+) -> Result<(), ApiError> {
+    let permissions = effective_permissions(&state.pool, auth.principal()).await?;
+    if administers_repos(auth.principal(), &permissions)
+        || !db::server_backup::may_hold_server_backups(&state.pool, repo_id).await?
+    {
+        return Ok(());
+    }
+    Err(ApiError::Forbidden(
+        "this repository holds backups of the server itself, so only an admin can mount all of \
+         its archives at once; name a single archive to mount that one"
+            .to_owned(),
+    ))
 }
 
 async fn record(state: &AppState, auth: &AuthUser, ip: ClientIp, repo_id: i64, event: AuditEvent) {

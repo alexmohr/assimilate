@@ -297,3 +297,77 @@ async fn mounts_of_other_repositories_stay_out_of_the_way(pool: PgPool) {
     fixture.mount().await;
     assert!(fixture.state.repo_lock.try_acquire(other).await.is_some());
 }
+
+async fn choose_for_server_backup(fixture: &Fixture, repo_ids: &[i64]) {
+    db::server_backup::update_settings(
+        &fixture.state.pool,
+        db::server_backup::SettingsUpdate {
+            enabled: false,
+            cron_expression: "0 3 * * *",
+            keep_daily: 7,
+            keep_weekly: 4,
+            keep_monthly: 6,
+            next_run_at: None,
+            repo_ids,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn mounting_all_archives_takes_an_admin_where_server_backups_may_be(pool: PgPool) {
+    let mut fixture = Fixture::new(pool).await;
+    let user = viewer(&fixture, "alice", true).await;
+    let whole = request(fixture.agent_id);
+
+    choose_for_server_backup(&fixture, &[fixture.repo_id]).await;
+    let (status, message) = refusal(mount(&fixture, &user, whole.clone()).await);
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(message.contains("name a single archive"), "{message}");
+
+    // No longer chosen, but what was written there still is.
+    db::server_backup::start_run(&fixture.state.pool, fixture.repo_id)
+        .await
+        .unwrap();
+    choose_for_server_backup(&fixture, &[]).await;
+    let (status, _) = refusal(mount(&fixture, &user, whole.clone()).await);
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(fixture.sent(), Vec::<Value>::new());
+
+    record_archive(&fixture, "monday").await;
+    let single = MountArchiveRequest {
+        archive_name: Some("monday".to_owned()),
+        ..whole
+    };
+    mount(&fixture, &user, single).await.unwrap();
+}
+
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn an_admin_may_mount_all_archives_beside_server_backups(pool: PgPool) {
+    let fixture = Fixture::new(pool).await;
+    let admin = admin(&fixture).await;
+    choose_for_server_backup(&fixture, &[fixture.repo_id]).await;
+    let mounted = mount(&fixture, &admin, request(fixture.agent_id)).await;
+    assert_eq!(mounted.unwrap().archive_name, None);
+}
+
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_server_backup_named_in_the_body_is_not_mounted(pool: PgPool) {
+    let mut fixture = Fixture::new(pool).await;
+    let admin = admin(&fixture).await;
+    for name in ["assimilate-server:2026", "{user:.0}assimilate-server:2026"] {
+        // Even if an agent claims to have written it.
+        record_archive(&fixture, name).await;
+        let asked = MountArchiveRequest {
+            archive_name: Some(name.to_owned()),
+            ..request(fixture.agent_id)
+        };
+        let (status, _) = refusal(mount(&fixture, &admin, asked).await);
+        assert_eq!(status, StatusCode::FORBIDDEN, "{name}");
+    }
+    assert_eq!(fixture.sent(), Vec::<Value>::new());
+}

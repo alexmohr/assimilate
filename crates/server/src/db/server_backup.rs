@@ -196,6 +196,24 @@ pub async fn record_kit_export(pool: &PgPool, fingerprint: &[u8]) -> Result<(), 
     Ok(())
 }
 
+/// Whether `repo_id` may hold backups of the server: it is chosen for them, or
+/// one was ever started there. A run that failed or was stopped counts, as it
+/// may have left an archive behind.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the query fails.
+pub async fn may_hold_server_backups(pool: &PgPool, repo_id: i64) -> Result<bool, ApiError> {
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM server_backup_repos WHERE repo_id = $1)
+                  OR EXISTS (SELECT 1 FROM server_backup_runs WHERE repo_id = $1) AS "held!""#,
+        repo_id
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(ApiError::Database)
+}
+
 /// Every repository, with what matters for choosing it, by name.
 ///
 /// # Errors

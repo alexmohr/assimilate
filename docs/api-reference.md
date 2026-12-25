@@ -297,7 +297,7 @@ Restore `paths` are archive paths, checked like download paths: no `..`, no lead
 | `POST` | `/api/repos/{repo_id}/mounts` | Mount an archive on `agent_id`; returns `202 Accepted` with the mount. Needs the **extract** permission |
 | `DELETE` | `/api/mounts/{id}` | Unmount, or take a failed mount off the list. Needs the **extract** permission |
 
-The request also takes `archive_name` (left out, all archives are mounted), `mount_point` (administrators only; left out, the agent makes one) and `idle_timeout_minutes` (5 to 240, 30 by default). `409 Conflict` means that the repository is in use or the agent is not connected. A mount's `status` is `mounting`, `mounted`, `unmounting` or `failed`, with the reason in `error_message`; a mount that ended is gone from the list. Every change is pushed as a `MountsChanged` event with the `repo_id`.
+The request also takes `archive_name` (left out, all archives are mounted, which takes an administrator if the repository holds [server backups](server-backup.md)), `mount_point` (administrators only; left out, the agent makes one) and `idle_timeout_minutes` (5 to 240, 30 by default). `409 Conflict` means that the repository is in use or the agent is not connected. A mount's `status` is `mounting`, `mounted`, `unmounting` or `failed`, with the reason in `error_message`; a mount that ended is gone from the list. Every change is pushed as a `MountsChanged` event with the `repo_id`.
 
 ### Schedules
 

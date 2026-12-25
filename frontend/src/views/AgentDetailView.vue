@@ -42,6 +42,7 @@ import { normalizeBackupStatus } from '../utils/backupStatus'
 import { agentPowerPhase, type AgentPowerPhase } from '../utils/badge'
 import { parseArchiveProgress } from '../utils/archiveProgress'
 import { cachedHookOutput } from '../composables/useHookOutputCache'
+import { describeDump, runningDump, type RunningDump } from '../utils/databaseDump'
 import { appendHookOutput, parseHookOutput, type HookOutputEntry } from '../utils/hookOutput'
 import type { ScheduleHealthEntry } from '../utils/scheduleHealth'
 import { isSettingsSection, type SettingsSection } from '../utils/agentSettings'
@@ -556,6 +557,7 @@ async function loadTabData(isCurrent: IsCurrent): Promise<void> {
           hookOutput: cachedHookOutput(
             (o) => o.agentId === agent.value?.id && o.repoId === r.repo_id,
           ),
+          dump: null,
         },
       ]
     })
@@ -732,6 +734,7 @@ interface ActiveBackup {
   startedAt: number
   progress: ArchiveProgressData | null
   hookOutput: HookOutputEntry[]
+  dump: RunningDump | null
 }
 
 const activeBackups = ref<ActiveBackup[]>([])
@@ -747,6 +750,7 @@ const liveBackups = computed<LiveBackup[]>(() =>
     elapsedSecs: Math.max(0, Math.floor((now.value - b.startedAt) / 1000)),
     progress: b.progress,
     hookOutput: b.hookOutput,
+    dump: b.dump && describeDump(b.dump, now.value),
   })),
 )
 
@@ -767,6 +771,7 @@ onMessage('BackupStarted', (payload) => {
       startedAt: Date.parse(payload.started_at),
       progress: null,
       hookOutput: [],
+      dump: null,
     },
   ]
 })
@@ -787,11 +792,21 @@ function dropActiveBackup(agentId: number, targetName: string): void {
   activeBackups.value = activeBackups.value.filter((b) => b.targetName !== targetName)
 }
 
+/** The backup into `repoId` this page shows as running, if any. */
+function activeBackupInto(repoId: number): ActiveBackup | undefined {
+  const targetName = repos.value.find((r) => r.id === repoId)?.name
+  return activeBackups.value.find((b) => b.targetName === targetName)
+}
+
+onMessage('DatabaseDump', (payload) => {
+  if (!isThisAgent(payload.agent_id)) return
+  const backup = activeBackupInto(payload.repo_id)
+  if (backup) backup.dump = runningDump(payload.dump, backup.dump)
+})
+
 onMessage('BackupLog', (payload) => {
   if (!isThisAgent(payload.agent_id)) return
-  const targetName = repos.value.find((r) => r.id === payload.repo_id)?.name
-  if (!targetName) return
-  const backup = activeBackups.value.find((b) => b.targetName === targetName)
+  const backup = activeBackupInto(payload.repo_id)
   if (!backup) return
   const progress = parseArchiveProgress(payload.line)
   if (progress !== null) {

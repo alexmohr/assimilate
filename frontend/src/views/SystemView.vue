@@ -62,6 +62,8 @@ const settingsError = ref('')
 const settingsSaving = ref(false)
 const settingsSaved = ref(false)
 const settingsSavedTimeout = useTimeout()
+/** The limit for a stalled database dump until one is saved: six hours. */
+const DEFAULT_DUMP_STALL_SECS = 6 * 60 * 60
 const settingsForm = reactive({
   timezone: '',
   retention_days: 7,
@@ -73,6 +75,7 @@ const settingsForm = reactive({
   archive_index_retention_days: 0,
   borg_query_timeout_secs: 300,
   backup_stall_timeout_secs: 3600,
+  dump_stall_timeout_secs: DEFAULT_DUMP_STALL_SECS,
   started_run_limit_hours: 48,
   session_idle_timeout_minutes: 480,
   public_url: '',
@@ -245,6 +248,23 @@ const DURATION_GROUPS: readonly { id: string; title: string; rows: readonly Dura
       },
     ],
   },
+  {
+    id: 'settings-database-dumps-label',
+    title: 'Database dumps',
+    rows: [
+      {
+        key: 'dump_stall_timeout_secs',
+        id: 'settings-dump-stall-timeout',
+        label: 'Stalled dump',
+        help: 'An agent stops a backup whose database dump sends no data for this long, and names the dump. Some engines prepare the whole dump before they send any of it. Never shorter than Stalled backup. Sent to every connected agent when saved.',
+        baseUnit: 'seconds',
+        units: ['seconds', 'minutes', 'hours', 'days'],
+        min: 900,
+        max: 604800,
+        defaultValue: DEFAULT_DUMP_STALL_SECS,
+      },
+    ],
+  },
 ]
 
 /** Deployment-time configuration the server reports but the form cannot change. */
@@ -387,11 +407,20 @@ function fillSettingsForm(res: SettingsResponse): void {
   settingsForm.archive_index_retention_days = Number(res.archive_index_retention_days)
   settingsForm.borg_query_timeout_secs = Number(res.borg_query_timeout_secs)
   settingsForm.backup_stall_timeout_secs = Number(res.backup_stall_timeout_secs)
+  settingsForm.dump_stall_timeout_secs = Number(
+    res.dump_stall_timeout_secs ?? DEFAULT_DUMP_STALL_SECS,
+  )
   settingsForm.started_run_limit_hours = Number(res.started_run_limit_hours)
   settingsForm.session_idle_timeout_minutes = res.session_idle_timeout_minutes ?? 480
   settingsForm.public_url = res.public_url ?? ''
   savedSettings.value = { ...settingsForm }
   secureCookies.value = res.secure_cookies
+}
+
+/** The limit for a stalled database dump, when it differs from the saved one. */
+function changedDumpStallTimeout(): number | undefined {
+  const secs = settingsForm.dump_stall_timeout_secs
+  return secs === savedSettings.value.dump_stall_timeout_secs ? undefined : secs
 }
 
 async function saveSettings(): Promise<void> {
@@ -410,6 +439,7 @@ async function saveSettings(): Promise<void> {
       timezone: settingsForm.timezone || undefined,
       borg_query_timeout_secs: settingsForm.borg_query_timeout_secs,
       backup_stall_timeout_secs: settingsForm.backup_stall_timeout_secs,
+      dump_stall_timeout_secs: changedDumpStallTimeout(),
       started_run_limit_hours: settingsForm.started_run_limit_hours,
       session_idle_timeout_minutes: settingsForm.session_idle_timeout_minutes,
       public_url: settingsForm.public_url.trim(),

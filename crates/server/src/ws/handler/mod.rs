@@ -34,7 +34,7 @@ use self::{
         handle_check_completed, handle_verify_completed,
     },
     replies::{
-        answer_pending, handle_backup_log, handle_database_scan_result,
+        answer_pending, handle_backup_log, handle_database_dump, handle_database_scan_result,
         handle_delete_archives_result, handle_dry_run_result, handle_live_file_read,
         handle_migrate_encryption_completed, handle_operation_failed, handle_restore_completed,
         handle_unsupported_message, handle_update_staged, handle_vm_scan_result,
@@ -315,6 +315,13 @@ async fn handle_agent_message_impl(
             line,
         } => {
             handle_backup_log(hostname, agent_id, state, repo_id, schedule_id, line).await;
+        }
+        AgentToServer::DatabaseDump {
+            repo_id,
+            schedule_id,
+            dump,
+        } => {
+            handle_database_dump(hostname, agent_id, state, repo_id, schedule_id, dump).await;
         }
         AgentToServer::DatabaseScanResult {
             request_id,
@@ -2410,6 +2417,43 @@ exit 0
         // Verify a security_violation was logged (BackupLog is guarded)
         let security_events = security_violations(&pool).await;
         assert_eq!(security_events.len(), 1);
+    }
+
+    /// A dump report reaches the browsers and is kept for later ones, unless
+    /// it names a repository the agent does not back up into.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_dump_report_is_shown_unless_it_names_another_agents_repo(pool: PgPool) {
+        let (agent, repo, schedule) = create_agent_repo_schedule(&pool).await;
+        let rogue = crate::db::insert_agent(&pool, "rogue-dump-agent", None, "hash", None, None)
+            .await
+            .expect("insert rogue agent");
+        let state = build_test_state(pool.clone());
+        let mut events = state.ui_broadcast.subscribe();
+        let dump = crate::test_support::running_dump("influxdb");
+        let msg = serde_json::to_string(&AgentToServer::DatabaseDump {
+            repo_id: RepoId(repo.id),
+            schedule_id: Some(schedule.id),
+            dump: dump.clone(),
+        })
+        .expect("serialize");
+
+        handle_agent_message(&msg, &rogue.hostname, rogue.id, &state).await;
+        assert_eq!(security_violations(&pool).await.len(), 1);
+        assert_eq!(state.ui_broadcast.running_dump(repo.id, rogue.id), None);
+
+        handle_agent_message(&msg, &agent.hostname, agent.id, &state).await;
+        let shown: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|event| {
+                matches!(event, ServerToUi::DatabaseDump { agent_id, repo_id, dump: shown, .. }
+                    if (*agent_id, *repo_id) == (agent.id, repo.id) && *shown == dump)
+            })
+            .collect();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(
+            state.ui_broadcast.running_dump(repo.id, agent.id),
+            Some(dump)
+        );
     }
 
     #[ignore = "requires DATABASE_URL"]

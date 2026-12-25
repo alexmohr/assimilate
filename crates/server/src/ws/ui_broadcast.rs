@@ -3,10 +3,11 @@
 
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, RwLock},
+    sync::{Arc, PoisonError, RwLock},
+    time::Instant,
 };
 
-use shared::{hooks::AgentLogLine, protocol::ServerToUi, time::Timestamp};
+use shared::{database::DumpProgress, hooks::AgentLogLine, protocol::ServerToUi, time::Timestamp};
 use tokio::sync::broadcast;
 
 const CHANNEL_CAPACITY: usize = 128;
@@ -49,6 +50,10 @@ pub struct ActiveBackupSnapshot {
     pub started_at: Timestamp,
 }
 
+/// The last report on the running dump of each `(repo_id, agent_id)`, and when
+/// it came in.
+type RunningDumps = HashMap<(i64, i64), (DumpProgress, Instant)>;
+
 /// Broadcast channel for real-time UI events sent to all connected browser clients.
 #[derive(Debug, Clone)]
 pub struct UiBroadcast {
@@ -57,6 +62,8 @@ pub struct UiBroadcast {
     /// By repository and agent: several agents can back up into one
     /// repository, and none may take down another's progress.
     active_backups: Arc<RwLock<HashMap<(i64, i64), ActiveBackupSnapshot>>>,
+    /// The database dump each of those backups runs.
+    running_dumps: Arc<RwLock<RunningDumps>>,
 }
 
 impl Default for UiBroadcast {
@@ -74,6 +81,7 @@ impl UiBroadcast {
             sender: Arc::new(sender),
             import_progress: Arc::new(RwLock::new(HashMap::new())),
             active_backups: Arc::new(RwLock::new(HashMap::new())),
+            running_dumps: Arc::default(),
         }
     }
 
@@ -120,6 +128,15 @@ impl UiBroadcast {
                     *schedule_id,
                     line,
                 );
+            }
+            ServerToUi::DatabaseDump {
+                hostname,
+                agent_id,
+                schedule_id,
+                repo_id,
+                dump,
+            } => {
+                self.update_running_dump(*repo_id, hostname, *agent_id, *schedule_id, dump);
             }
             _ => {}
         }
@@ -169,8 +186,61 @@ impl UiBroadcast {
             .map_or_else(|_| Vec::new(), |map| map.values().cloned().collect())
     }
 
+    /// The database dump `agent_id`'s backup into `repo_id` runs, if any,
+    /// with its elapsed time as of now.
+    #[must_use]
+    pub fn running_dump(&self, repo_id: i64, agent_id: i64) -> Option<DumpProgress> {
+        let map = self
+            .running_dumps
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (dump, reported) = map.get(&(repo_id, agent_id))?;
+        Some(DumpProgress {
+            elapsed_secs: dump
+                .elapsed_secs
+                .saturating_add(reported.elapsed().as_secs()),
+            ..dump.clone()
+        })
+    }
+
+    fn update_running_dump(
+        &self,
+        repo_id: i64,
+        hostname: &str,
+        agent_id: i64,
+        schedule_id: Option<i64>,
+        dump: &DumpProgress,
+    ) {
+        if dump.is_running() {
+            // A server that restarted mid-dump saw no start of the backup.
+            self.track_active_backup(repo_id, hostname, agent_id, schedule_id, |_| {});
+        }
+        let mut map = self
+            .running_dumps
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let key = (repo_id, agent_id);
+        if dump.is_running() {
+            map.insert(key, (dump.clone(), Instant::now()));
+        } else if map
+            .get(&key)
+            .is_some_and(|(last, _)| last.is_same_dump(dump))
+        {
+            map.remove(&key);
+        }
+    }
+
+    fn clear_running_dumps(&self, mut ended: impl FnMut(i64, i64) -> bool) {
+        self.running_dumps
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|&(repo_id, agent_id), _| !ended(repo_id, agent_id));
+    }
+
     /// Record a new active backup of an agent into a repo.
     pub fn set_active_backup(&self, snapshot: ActiveBackupSnapshot) {
+        let started = (snapshot.repo_id, snapshot.agent_id);
+        self.clear_running_dumps(|repo_id, agent_id| (repo_id, agent_id) == started);
         if let Ok(mut map) = self.active_backups.write() {
             map.insert((snapshot.repo_id, snapshot.agent_id), snapshot);
         }
@@ -197,6 +267,7 @@ impl UiBroadcast {
         if let Ok(mut map) = self.active_backups.write() {
             map.remove(&(repo_id, agent_id));
         }
+        self.clear_running_dumps(|repo, agent| (repo, agent) == (repo_id, agent_id));
     }
 
     /// Remove every active backup entry of an agent that was deleted, and so
@@ -205,6 +276,7 @@ impl UiBroadcast {
         if let Ok(mut map) = self.active_backups.write() {
             map.retain(|_, backup| backup.agent_id != agent_id);
         }
+        self.clear_running_dumps(|_, agent| agent == agent_id);
     }
 
     fn update_active_backup_progress(
@@ -235,6 +307,28 @@ impl UiBroadcast {
         if !is_complete_archive_progress && !is_hook_output {
             return;
         }
+        self.track_active_backup(repo_id, hostname, agent_id, schedule_id, |entry| {
+            if is_hook_output {
+                if entry.hook_lines.len() == MAX_REPLAYED_HOOK_LINES {
+                    entry.hook_lines.pop_front();
+                }
+                entry.hook_lines.push_back(line.to_owned());
+            } else {
+                entry.progress_line = Some(line.to_owned());
+            }
+        });
+    }
+
+    /// Applies `update` to the snapshot of a running backup, creating it for
+    /// one the server saw no start for.
+    fn track_active_backup(
+        &self,
+        repo_id: i64,
+        hostname: &str,
+        agent_id: i64,
+        schedule_id: Option<i64>,
+        update: impl FnOnce(&mut ActiveBackupSnapshot),
+    ) {
         if let Ok(mut map) = self.active_backups.write() {
             let entry = map
                 .entry((repo_id, agent_id))
@@ -251,14 +345,7 @@ impl UiBroadcast {
                 });
             hostname.clone_into(&mut entry.hostname);
             entry.schedule_id = schedule_id;
-            if is_hook_output {
-                if entry.hook_lines.len() == MAX_REPLAYED_HOOK_LINES {
-                    entry.hook_lines.pop_front();
-                }
-                entry.hook_lines.push_back(line.to_owned());
-            } else {
-                entry.progress_line = Some(line.to_owned());
-            }
+            update(entry);
         }
     }
 }
@@ -291,6 +378,70 @@ mod tests {
             repo_id: 20,
             line: RUNNING_PROGRESS_LINE.to_string(),
         });
+    }
+
+    fn report_dump(broadcast: &UiBroadcast, dump: DumpProgress) {
+        broadcast.send(ServerToUi::DatabaseDump {
+            hostname: "web-server-01".to_owned(),
+            agent_id: 4,
+            schedule_id: Some(8),
+            repo_id: 20,
+            dump,
+        });
+    }
+
+    /// A dump is kept while it runs, with its time moving on, and only its
+    /// own end removes it.
+    #[test]
+    fn a_running_dump_is_kept_until_it_ends() {
+        use shared::database::DumpPhase;
+
+        let broadcast = UiBroadcast::new();
+        let influx = crate::test_support::running_dump("influxdb");
+        report_dump(&broadcast, influx.clone());
+        assert_eq!(broadcast.running_dump(20, 4), Some(influx.clone()));
+        assert_eq!(broadcast.running_dump(20, 5), None);
+        let backups: Vec<_> = broadcast
+            .current_active_backups()
+            .into_iter()
+            .map(|backup| (backup.repo_id, backup.agent_id, backup.schedule_id))
+            .collect();
+        assert_eq!(backups, [(20, 4, Some(8))]);
+
+        let other = DumpProgress {
+            phase: DumpPhase::Finished,
+            ..crate::test_support::running_dump("postgres")
+        };
+        report_dump(&broadcast, other);
+        assert!(broadcast.running_dump(20, 4).is_some());
+
+        report_dump(
+            &broadcast,
+            DumpProgress {
+                phase: DumpPhase::Failed,
+                ..influx
+            },
+        );
+        assert_eq!(broadcast.running_dump(20, 4), None);
+    }
+
+    #[test]
+    fn a_running_dump_is_forgotten_with_its_backup() {
+        let broadcast = UiBroadcast::new();
+        let report = || report_dump(&broadcast, crate::test_support::running_dump("influxdb"));
+
+        report();
+        broadcast.clear_active_backup(20, 4);
+        assert_eq!(broadcast.running_dump(20, 4), None);
+
+        report();
+        broadcast.clear_active_backups_of(4);
+        assert_eq!(broadcast.running_dump(20, 4), None);
+
+        report();
+        // Another run starting on the repository dumps nothing yet.
+        seed_running_backup(&broadcast);
+        assert_eq!(broadcast.running_dump(20, 4), None);
     }
 
     /// A client that reconnects mid-backup still gets progress for a run the server

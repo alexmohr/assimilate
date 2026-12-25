@@ -608,43 +608,37 @@ async fn trigger_target(
 ) -> TargetDispatch {
     let origin = request.origin;
     let schedule_id = request.schedule_id;
-    let config_pushed = match config_assembler::assemble_config(
-        &state.pool,
-        &state.encryption_key,
-        target.agent_id,
-    )
-    .await
-    {
-        Ok(config) => {
-            if state
-                .registry
-                .send_to(
-                    target.agent_id,
-                    ServerToAgent::ConfigUpdate(Box::new(config)),
-                )
-                .await
-                .is_ok()
-            {
-                Ok(())
-            } else {
+    let config_pushed =
+        match config_assembler::config_message(&state.pool, &state.encryption_key, target.agent_id)
+            .await
+        {
+            Ok(config) => {
+                if state
+                    .registry
+                    .send_to(target.agent_id, config)
+                    .await
+                    .is_ok()
+                {
+                    Ok(())
+                } else {
+                    tracing::warn!(
+                        hostname = %target.hostname,
+                        %origin,
+                        "agent not connected for config push"
+                    );
+                    Err(Unsent::AgentNotConnected)
+                }
+            }
+            Err(e) => {
                 tracing::warn!(
                     hostname = %target.hostname,
+                    error = %e,
                     %origin,
-                    "agent not connected for config push"
+                    "failed to assemble config"
                 );
-                Err(Unsent::AgentNotConnected)
+                Err(Unsent::ConfigError)
             }
-        }
-        Err(e) => {
-            tracing::warn!(
-                hostname = %target.hostname,
-                error = %e,
-                %origin,
-                "failed to assemble config"
-            );
-            Err(Unsent::ConfigError)
-        }
-    };
+        };
 
     if let Err(unsent) = config_pushed {
         return TargetDispatch::NotSent(unsent);

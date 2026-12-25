@@ -30,7 +30,7 @@ pub fn running_backups_for_hello(run_ids: Vec<String>) -> Option<Vec<String>> {
 use crate::{
     time::Timestamp,
     types::{
-        AgentConfig, AgentStatus, BackupReport, BackupWarningKind, BorgEncryption, DryRunFile,
+        AgentStatus, BackupReport, BackupWarningKind, BorgEncryption, ConfigUpdate, DryRunFile,
         RepoId, RestoreRunStatus, RunEventTarget, RunEventType, SearchEntry,
     },
     vm::{DiscoveredVm, VmBuildOutcome, VmBuildRequest, VmSnapshotOutcome},
@@ -95,7 +95,7 @@ pub struct ActiveRepoOp {
 #[serde(tag = "type", content = "payload")]
 pub enum ServerToAgent {
     /// Update the agent's configuration.
-    ConfigUpdate(Box<AgentConfig>),
+    ConfigUpdate(Box<ConfigUpdate>),
     /// Instruct the agent to run a backup immediately.
     RunBackupNow {
         /// The repository to back up.
@@ -677,6 +677,18 @@ pub enum AgentToServer {
         /// The log line content.
         line: String,
     },
+    /// Where a database dump of a running backup is. Sent only to a server
+    /// whose [`ServerToAgent::ConfigUpdate`] carries a dump stall limit,
+    /// since an older one does not know this message.
+    DatabaseDump {
+        /// The repository being backed up.
+        repo_id: RepoId,
+        /// The schedule that triggered the backup, if any.
+        #[serde(default)]
+        schedule_id: Option<i64>,
+        /// The dump, and how far it is.
+        dump: crate::database::DumpProgress,
+    },
     /// The domains found on the agent's host, in response to
     /// [`ServerToAgent::ScanVms`].
     VmScanResult {
@@ -833,6 +845,7 @@ crate::redacted_debug!(enum AgentToServer {
     BackupCancelled { repo_id },
     BackupNotRunning { repo_id },
     BackupLog { repo_id, schedule_id, line },
+    DatabaseDump { repo_id, schedule_id, dump },
     VmScanResult { request_id, vms, error },
     DatabaseScanResult { request_id, sources, error, failed_runtimes },
     RunEvent { run_id, repo_id, event_type, message },
@@ -1067,6 +1080,24 @@ pub enum ServerToUi {
         /// The log line content.
         line: String,
     },
+    /// Where a database dump of a running backup is.
+    DatabaseDump {
+        /// The hostname of the agent running the backup.
+        hostname: String,
+        /// The agent's id. A hostname is unique only per domain, so this,
+        /// not the hostname, is what identifies the agent.
+        #[ts(type = "number")]
+        agent_id: i64,
+        /// The schedule that triggered the backup, if any.
+        #[serde(default)]
+        #[ts(type = "number | null")]
+        schedule_id: Option<i64>,
+        /// The repository being backed up.
+        #[ts(type = "number")]
+        repo_id: i64,
+        /// The dump, and how far it is.
+        dump: crate::database::DumpProgress,
+    },
     /// One step of a run's power-management timeline (reachability check,
     /// wake, agent start, shutdown), pushed live so an open run detail view
     /// updates without polling.
@@ -1113,7 +1144,67 @@ pub enum ServerToUi {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{DryRunFile, SearchEntry};
+    use crate::types::{AgentConfig, DryRunFile, SearchEntry};
+
+    fn agent_config() -> AgentConfig {
+        AgentConfig {
+            agent_hostname: "web-01".to_owned(),
+            vm_snapshot: crate::vm::VmSnapshotConfig::default(),
+            database_backup: crate::database::DatabaseBackupConfig::default(),
+            skip_targets: Vec::new(),
+            repos: Vec::new(),
+        }
+    }
+
+    /// The dump limit rides next to the config, so either side may be older
+    /// than the setting: an old agent reads the config and skips the limit, a
+    /// new agent finds no limit in an old server's config.
+    #[test]
+    fn a_config_update_reads_the_same_with_and_without_the_dump_limit() {
+        let update = serde_json::to_value(ConfigUpdate {
+            config: agent_config(),
+            dump_stall_timeout_secs: Some(1800),
+        })
+        .unwrap();
+        assert_eq!(update.get("dump_stall_timeout_secs").unwrap(), 1800);
+        let read_by_old_agent: AgentConfig = serde_json::from_value(update.clone()).unwrap();
+        assert_eq!(read_by_old_agent.agent_hostname, "web-01");
+        let read_back: ConfigUpdate = serde_json::from_value(update).unwrap();
+        assert_eq!(read_back.dump_stall_timeout_secs, Some(1800));
+        assert!(format!("{read_back:?}").ends_with("}, dump_stall_timeout_secs: Some(1800)"));
+
+        let from_old_server = serde_json::to_value(agent_config()).unwrap();
+        let read: ConfigUpdate = serde_json::from_value(from_old_server).unwrap();
+        assert_eq!(read.dump_stall_timeout_secs, None);
+        assert_eq!(read.agent_hostname, "web-01");
+    }
+
+    #[test]
+    fn a_dump_report_round_trips_to_the_server_and_the_ui() {
+        let dump = crate::database::DumpProgress {
+            source: crate::database::DatabaseSourceId {
+                runtime: crate::database::DatabaseRuntime::Kubernetes,
+                namespace: "shop".to_owned(),
+                name: "orders-db".to_owned(),
+            },
+            database: "orders".to_owned(),
+            phase: crate::database::DumpPhase::Sending,
+            elapsed_secs: 90,
+            bytes: 1 << 30,
+        };
+        assert_round_trips(&AgentToServer::DatabaseDump {
+            repo_id: RepoId(7),
+            schedule_id: Some(3),
+            dump: dump.clone(),
+        });
+        assert_round_trips(&ServerToUi::DatabaseDump {
+            hostname: "web-01".to_owned(),
+            agent_id: 5,
+            schedule_id: Some(3),
+            repo_id: 7,
+            dump,
+        });
+    }
 
     /// An incomplete backup reaches a server that does not know the kind as a
     /// general warning, and one that does as what it is.

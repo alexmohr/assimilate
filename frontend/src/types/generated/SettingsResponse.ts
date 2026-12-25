@@ -47,6 +47,11 @@ export type SettingsResponse = {
    */
   backup_stall_timeout_secs: number;
   /**
+   * How long a database dump may go without sending data before the agent
+   * stops the backup, in seconds.
+   */
+  dump_stall_timeout_secs: number;
+  /**
    * How long a backup run may stay running before the server stops it
    * and marks it failed, in hours.
    */

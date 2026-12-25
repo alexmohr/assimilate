@@ -35,6 +35,28 @@ pub(super) async fn handle_backup_log(
     });
 }
 
+/// Shows where a database dump of a running backup is, and keeps it for a
+/// browser that opens the page later.
+pub(super) async fn handle_database_dump(
+    hostname: &str,
+    agent_id: i64,
+    state: &AppState,
+    repo_id: shared::types::RepoId,
+    schedule_id: Option<i64>,
+    dump: shared::database::DumpProgress,
+) {
+    if !validate_agent_repo(&state.pool, agent_id, repo_id.0, hostname, "DatabaseDump").await {
+        return;
+    }
+    state.ui_broadcast.send(ServerToUi::DatabaseDump {
+        hostname: hostname.to_owned(),
+        agent_id,
+        schedule_id,
+        repo_id: repo_id.0,
+        dump: agent_text::bounded_dump(dump),
+    });
+}
+
 /// Records the domains an agent reported and hands them to whoever asked for
 /// the scan. A scan that failed still resolves the waiter, so the UI reports
 /// the reason rather than timing out.

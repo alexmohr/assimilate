@@ -40,11 +40,26 @@ const props = withDefaults(
      * to show for a while - and what explains a run that seems to hang.
      */
     hookOutput?: readonly HookOutputEntry[]
+    /**
+     * The database dump that runs right now, in words. Some engines prepare a
+     * dump for a long time before they send any of it, and borg reports
+     * nothing meanwhile, so without this the run seems to hang.
+     */
+    dump?: string | null
   }>(),
-  { repoId: null, cancelLoading: false, clampPath: false, waitingFor: null, hookOutput: () => [] },
+  {
+    repoId: null,
+    cancelLoading: false,
+    clampPath: false,
+    waitingFor: null,
+    hookOutput: () => [],
+    dump: null,
+  },
 )
 
-const queued = computed(() => props.waitingFor != null && props.progress === null)
+const queued = computed(
+  () => props.waitingFor != null && props.progress === null && props.dump === null,
+)
 
 const hookLog = ref<HTMLElement | null>(null)
 
@@ -102,7 +117,7 @@ const emit = defineEmits<{
         {{ waitingFor }} is offline. The backup starts as soon as it reconnects.
       </div>
       <div
-        v-else-if="!progress && hookOutput.length === 0"
+        v-else-if="!progress && dump === null && hookOutput.length === 0"
         class="live-log-empty"
       >
         Waiting for progress...
@@ -146,6 +161,13 @@ const emit = defineEmits<{
           >
         </div>
       </template>
+      <div
+        v-if="dump !== null"
+        class="live-stat-row live-stat-row-wrap"
+      >
+        <span class="live-stat-label">Dumping</span>
+        <span class="live-stat-value dump-status">{{ dump }}</span>
+      </div>
       <div
         v-if="!queued && hookOutput.length > 0"
         class="hook-output"
@@ -258,6 +280,12 @@ const emit = defineEmits<{
   -webkit-line-clamp: 2;
   line-clamp: 2;
   overflow: hidden;
+}
+
+/* A SQLite database is named after its file, so the name can be a long path. */
+.dump-status {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .progress-mono {

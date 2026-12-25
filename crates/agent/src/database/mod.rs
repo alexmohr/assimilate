@@ -35,6 +35,7 @@ mod mysql;
 #[cfg(unix)]
 mod pipes;
 mod postgres;
+mod progress;
 mod redis;
 mod restore;
 #[cfg(test)]
@@ -52,6 +53,7 @@ pub use self::{
     docker::{DockerExec, find_containers},
     exec::{ExecError, KubeExec, read_tail},
     host::{HostExec, host_sources},
+    progress::{DumpMonitor, ReportDump, RunningDumps, dump_limit},
     restore::{RestoreError, restore_dump},
     stdin::Stdin,
     target::{CommandExec, DumpTarget, RuntimeClients},
@@ -84,6 +86,7 @@ pub struct PreparedDumps<E> {
     #[cfg(unix)]
     pipes: pipes::DumpPipes,
     dir: PathBuf,
+    monitor: DumpMonitor,
 }
 
 impl<E: CommandExec> PreparedDumps<E> {
@@ -96,7 +99,12 @@ impl<E: CommandExec> PreparedDumps<E> {
     #[cfg(unix)]
     pub async fn create(exec: E, dir: PathBuf, jobs: Vec<DumpJob>) -> std::io::Result<Self> {
         let pipes = pipes::DumpPipes::create(dir.clone(), jobs).await?;
-        Ok(Self { exec, pipes, dir })
+        Ok(Self {
+            exec,
+            pipes,
+            dir,
+            monitor: DumpMonitor::default(),
+        })
     }
 
     /// See the Unix version: here it always fails, without touching `dir`.
@@ -115,6 +123,19 @@ impl<E: CommandExec> PreparedDumps<E> {
             std::io::ErrorKind::Unsupported,
             "database dumps reach borg through named pipes, which this platform does not have",
         )))
+    }
+
+    /// These dumps, watched by `monitor`.
+    #[must_use]
+    pub fn monitored(mut self, monitor: DumpMonitor) -> Self {
+        self.monitor = monitor;
+        self
+    }
+
+    /// Tells how many of the dumps run right now, for the watchdog over borg.
+    #[must_use]
+    pub fn running(&self) -> RunningDumps {
+        self.monitor.running()
     }
 
     /// The directory borg must archive.
@@ -136,11 +157,13 @@ impl<E: CommandExec> PreparedDumps<E> {
     ) -> Result<StreamOutcome<F::Output>, Box<DumpFailure>> {
         #[cfg(unix)]
         {
-            self.pipes.stream(&self.exec, borg, hold).await
+            self.pipes
+                .stream_watched(&self.exec, &self.monitor, borg, hold)
+                .await
         }
         #[cfg(not(unix))]
         {
-            let _ = (&self.exec, hold);
+            let _ = (&self.exec, &self.monitor, hold);
             Ok(StreamOutcome {
                 borg: borg.await,
                 unread: Vec::new(),
@@ -506,6 +529,9 @@ pub(crate) mod fake {
         /// Writes these bytes, then fails.
         #[cfg(unix)]
         FailAfter(Vec<u8>),
+        /// Waits before writing each of these, then succeeds.
+        #[cfg(unix)]
+        Paced(Vec<(std::time::Duration, Vec<u8>)>),
     }
 
     #[derive(Clone, Default)]
@@ -556,6 +582,15 @@ pub(crate) mod fake {
                 Some(Script::Output(bytes)) => {
                     out.write_all(&bytes).await?;
                     out.flush().await?;
+                    Ok(())
+                }
+                #[cfg(unix)]
+                Some(Script::Paced(parts)) => {
+                    for (pause, bytes) in parts {
+                        tokio::time::sleep(pause).await;
+                        out.write_all(&bytes).await?;
+                        out.flush().await?;
+                    }
                     Ok(())
                 }
                 #[cfg(unix)]

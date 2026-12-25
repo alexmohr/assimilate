@@ -1046,6 +1046,57 @@ mod database_dumps {
         assert!(cleared, "the pipes are gone once the run is over");
     }
 
+    /// The dump's reports carry the run's repository and schedule, and go only
+    /// to a server that sent a limit for dumps: an older one would log each as
+    /// a message it does not know.
+    #[tokio::test]
+    async fn dumps_are_reported_only_to_a_server_that_knows_the_reports() {
+        let dump = shared::database::DumpProgress {
+            source: shared::database::DatabaseSourceId {
+                runtime: shared::database::DatabaseRuntime::Docker,
+                namespace: String::new(),
+                name: "influxdb".to_owned(),
+            },
+            database: "instance".to_owned(),
+            phase: shared::database::DumpPhase::Preparing,
+            elapsed_secs: 0,
+            bytes: 0,
+        };
+        let (tx, mut rx) = mpsc::channel(4);
+        let repo_id = shared::types::RepoId(1);
+        let target = |dump_stall_timeout_secs| BackupTarget {
+            schedule_id: Some(4),
+            dump_stall_timeout_secs,
+            ..BackupTarget::default()
+        };
+
+        assert!(backup_task::dump_reports(repo_id, &target(None), &tx).is_none());
+
+        let report = backup_task::dump_reports(repo_id, &target(Some(21_600)), &tx).unwrap();
+        report(dump.clone());
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(AgentToServer::DatabaseDump { repo_id: sent_for, schedule_id: Some(4), dump: sent })
+                if sent_for == repo_id && sent == dump
+        ));
+    }
+
+    /// The dump limit a config update brings applies to the runs after it.
+    #[tokio::test]
+    async fn the_dump_limit_is_kept_for_the_next_run() {
+        let executor = Executor::new(
+            crate::endpoint::test_support::endpoint("ws://localhost"),
+            TaskRegistry::default(),
+        );
+        let (tx, _rx) = mpsc::channel(1);
+        assert_eq!(*executor.dump_stall_timeout_secs.lock().await, None);
+
+        let limit = ExecutorCommand::SetDumpStallTimeout(Some(7200));
+        executor.dispatch(limit, &tx).await;
+
+        assert_eq!(*executor.dump_stall_timeout_secs.lock().await, Some(7200));
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_backup_streams_a_containers_dump() {

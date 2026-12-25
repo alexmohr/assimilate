@@ -213,6 +213,16 @@ async fn replay_snapshots(
             started_at: snap.started_at,
         };
         send(sink, &started).await?;
+        if let Some(dump) = state.ui_broadcast.running_dump(snap.repo_id, snap.agent_id) {
+            let dump = ServerToUi::DatabaseDump {
+                hostname: snap.hostname.clone(),
+                agent_id: snap.agent_id,
+                schedule_id: snap.schedule_id,
+                repo_id: snap.repo_id,
+                dump,
+            };
+            send(sink, &dump).await?;
+        }
         for line in snap.hook_lines.into_iter().chain(snap.progress_line) {
             let log = ServerToUi::BackupLog {
                 hostname: snap.hostname.clone(),
@@ -966,6 +976,49 @@ mod tests {
         assert_eq!(started.pointer("/type"), Some(&json!("BackupStarted")));
         let replayed = read_event(&mut socket).await;
         assert_eq!(replayed.pointer("/payload/line"), Some(&json!(line)));
+    }
+
+    /// A page reloaded while a dump sends nothing shows the dump again.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_connecting_user_is_replayed_the_running_dump(pool: sqlx::PgPool) {
+        let state =
+            crate::test_support::build_test_state(pool.clone(), b"ui-handler-test-key-material");
+        let viewer = insert_auth_user(&pool, "dump-viewer").await;
+        let owner = Some(viewer.user_id);
+        let agent = db::insert_agent(&pool, "dump-host", None, "token-d", owner, None)
+            .await
+            .expect("insert agent");
+        let repo_id = insert_repo(&pool, "dump-repo", owner).await;
+        crate::test_support::let_user_see_agent(&pool, viewer.user_id, agent.id, repo_id).await;
+        state.ui_broadcast.send(ServerToUi::DatabaseDump {
+            hostname: "dump-host".to_owned(),
+            agent_id: agent.id,
+            schedule_id: None,
+            repo_id,
+            dump: crate::test_support::running_dump("influxdb"),
+        });
+        let cookie = insert_session(&pool, viewer.user_id, false).await;
+        let addr = serve_ui_socket(state, Duration::from_secs(30)).await;
+
+        let mut socket = connect(addr, &cookie).await.expect("upgrade");
+
+        let started = read_event(&mut socket).await;
+        assert_eq!(started.pointer("/type"), Some(&json!("BackupStarted")));
+        let dump = read_event(&mut socket).await;
+        assert_eq!(dump.pointer("/type"), Some(&json!("DatabaseDump")));
+        assert_eq!(
+            dump.pointer("/payload/dump/source/name"),
+            Some(&json!("influxdb"))
+        );
+        assert_eq!(
+            dump.pointer("/payload/dump/phase"),
+            Some(&json!("preparing"))
+        );
+        let elapsed = dump
+            .pointer("/payload/dump/elapsed_secs")
+            .and_then(serde_json::Value::as_u64);
+        assert!(elapsed >= Some(2160), "{elapsed:?}");
     }
 
     /// An agent becoming visible to a user reaches a socket they already

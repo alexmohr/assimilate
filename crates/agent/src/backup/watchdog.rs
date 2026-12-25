@@ -17,6 +17,8 @@ use std::{path::PathBuf, time::Duration};
 use serde::Deserialize;
 use tokio::sync::mpsc;
 
+use crate::database::RunningDumps;
+
 /// Why the watchdog stopped borg.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stalled {
@@ -123,25 +125,53 @@ impl Progress {
     }
 }
 
+/// How long borg may go without progress, and what pauses that limit.
+#[derive(Debug, Clone)]
+pub struct StallLimit {
+    /// How long borg may go without progress.
+    pub after: Duration,
+    /// The database dumps borg reads. While one runs, borg is not timed: the
+    /// dump has a limit of its own, and a failure of it names the dump.
+    pub dumps: Option<RunningDumps>,
+}
+
+impl From<Duration> for StallLimit {
+    fn from(after: Duration) -> Self {
+        Self { after, dumps: None }
+    }
+}
+
 /// Watches the stderr lines borg sends on `lines`, passing each on to
 /// `forward` (dropping it if that is full, as borg's own log channel does).
 /// Returns once `limit` passes without progress; never returns while borg
-/// keeps making progress, nor after it closed its stderr.
+/// keeps making progress or reads a running dump, nor after it closed its
+/// stderr.
 pub async fn watch(
     lines: &mut mpsc::Receiver<String>,
     forward: Option<&mpsc::Sender<String>>,
-    limit: Duration,
+    limit: impl Into<StallLimit>,
     pid: Option<u32>,
 ) -> Stalled {
+    let StallLimit {
+        after: limit,
+        mut dumps,
+    } = limit.into();
     let mut progress = Progress::default();
     let mut deadline = deadline_after(limit);
     loop {
-        let received = match deadline {
-            Some(deadline) => tokio::time::timeout_at(deadline, lines.recv()).await,
-            None => Ok(lines.recv().await),
+        let dumping = dumps.as_ref().is_some_and(|dumps| *dumps.borrow() > 0);
+        let received = tokio::select! {
+            biased;
+            () = dumps_changed(dumps.as_mut()) => {
+                // borg's own time starts anew once the dump is over.
+                deadline = deadline_after(limit);
+                continue;
+            }
+            line = lines.recv() => Some(line),
+            () = reached(deadline.filter(|_| !dumping)) => None,
         };
         match received {
-            Ok(Some(line)) => {
+            Some(Some(line)) => {
                 if progress.observe(&line) {
                     deadline = deadline_after(limit);
                 }
@@ -151,8 +181,8 @@ pub async fn watch(
             }
             // borg is exiting: whatever it does now, it does without the
             // watchdog.
-            Ok(None) => std::future::pending::<()>().await,
-            Err(_) => {
+            Some(None) => std::future::pending::<()>().await,
+            None => {
                 let reading = match pid {
                     Some(pid) => open_source_file(pid).await,
                     None => None,
@@ -164,6 +194,24 @@ pub async fn watch(
                 };
             }
         }
+    }
+}
+
+/// Waits until a dump starts or ends; for good when there are none to come.
+async fn dumps_changed(dumps: Option<&mut RunningDumps>) {
+    if let Some(dumps) = dumps
+        && dumps.changed().await.is_ok()
+    {
+        return;
+    }
+    std::future::pending::<()>().await;
+}
+
+/// Waits for `deadline`; for good without one.
+async fn reached(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
     }
 }
 

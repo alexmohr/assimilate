@@ -1350,6 +1350,41 @@ mod database_dumps {
         assert!(!calls.contains(" prune "));
     }
 
+    /// borg reports nothing while it waits for the first byte of a dump. With
+    /// a stall limit that dump outlasts, the run goes on, since the dump has
+    /// a limit of its own; and the dump that outlasts that one fails the run
+    /// by name.
+    #[tokio::test]
+    async fn a_slow_dump_is_held_to_its_own_limit_not_to_borgs() {
+        use crate::database::DumpMonitor;
+
+        let stall = Duration::from_millis(1500);
+        let target = BackupTarget {
+            stall_timeout: stall,
+            ..test_target()
+        };
+        for (sending, finishes) in [(Duration::from_mins(1), true), (stall, false)] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("dumps");
+            let exec = FakeExec::default();
+            let script = Script::Paced(vec![(Duration::from_secs(3), b"dump".to_vec())]);
+            exec.script("pg-1", "--dbname=app", script);
+            let dumps = prepared(exec, &dir)
+                .await
+                .monitored(DumpMonitor::new(sending, stall, None));
+
+            let result = engine(&dir, &root.path().join("borg.log"))
+                .run_backup_with_dumps(&target, None, None, Some(&dumps))
+                .await;
+
+            let failure = result.err().map(|e| e.to_string());
+            assert_eq!(failure.is_none(), finishes, "{failure:?}");
+            assert!(failure.is_none_or(
+                |e| e.contains("dumping database app of apps/pg failed") && !e.contains("FIFO")
+            ),);
+        }
+    }
+
     #[tokio::test]
     async fn a_dump_borg_never_read_turns_the_run_into_a_warning() {
         let root = tempfile::tempdir().unwrap();

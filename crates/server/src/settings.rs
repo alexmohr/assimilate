@@ -151,6 +151,27 @@ impl Bounded for BackupStallTimeoutSpec {
 /// See [`BackupStallTimeoutSpec`].
 pub type BackupStallTimeout = BoundedSetting<BackupStallTimeoutSpec>;
 
+/// How long a database dump may go without sending data before the agent
+/// stops the backup. Sent to agents next to their configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DumpStallTimeoutSpec {}
+
+impl Bounded for DumpStallTimeoutSpec {
+    const KEY: &'static str = "dump_stall_timeout_secs";
+    const MIN: u64 = shared::borg::MIN_STALL_TIMEOUT_SECS;
+    const MAX: u64 = shared::borg::MAX_STALL_TIMEOUT_SECS;
+    const DEFAULT: u64 = shared::borg::DEFAULT_DUMP_STALL_TIMEOUT_SECS;
+    const UNIT: &'static str = "seconds";
+    type Error = OutOfRange;
+
+    fn refused(_: u64) -> OutOfRange {
+        OutOfRange::of::<Self>()
+    }
+}
+
+/// See [`DumpStallTimeoutSpec`].
+pub type DumpStallTimeout = BoundedSetting<DumpStallTimeoutSpec>;
+
 /// How long a backup run may stay `started` before the server stops it and
 /// marks it failed: the backstop for a run its agent no longer reports on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -319,6 +340,17 @@ mod tests {
             "{message}"
         );
         assert!(StartedRunLimit::try_from(721).is_err());
+    }
+
+    #[test]
+    fn the_dump_limit_has_a_default_of_its_own_and_the_stall_limits_range() {
+        assert_eq!(DumpStallTimeout::from_stored(None).get(), 21_600);
+        assert_eq!(DumpStallTimeout::try_from(604_800).unwrap().get(), 604_800);
+        let message = ApiError::from(DumpStallTimeout::try_from(899).unwrap_err()).to_string();
+        assert!(
+            message.contains("dump_stall_timeout_secs must be between 900 and 604800 seconds"),
+            "{message}"
+        );
     }
 
     #[test]

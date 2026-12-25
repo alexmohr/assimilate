@@ -5,6 +5,9 @@ use shared::types::{AgentConfig, BorgEncryption, RepoId};
 
 pub enum ExecutorCommand {
     UpdateConfig(Box<AgentConfig>),
+    /// How long a database dump may go without sending data, in seconds;
+    /// `None` from a server that does not know the setting.
+    SetDumpStallTimeout(Option<u64>),
     RunNow {
         repo_id: RepoId,
         schedule_id: Option<i64>,

@@ -15,12 +15,18 @@ use std::{
     time::Duration,
 };
 
-use futures_util::{StreamExt as _, stream::FuturesUnordered};
+use futures_util::{Stream, StreamExt as _, stream::FuturesUnordered};
 use nix::{fcntl::OFlag, sys::stat::Mode};
 use shared::database::MANIFEST_FILE_NAME;
 use tokio::sync::watch;
 
-use super::{CommandExec, DumpFailure, DumpJob, ExecError, Stdin, StreamOutcome, manifest};
+use super::{
+    CommandExec, DumpFailure, DumpJob, DumpMonitor, ExecError, Stdin, StreamOutcome, manifest,
+    progress::RunningDump,
+};
+
+/// How often writers that still wait for borg are woken once it is gone.
+const RELEASE_EVERY: Duration = Duration::from_millis(100);
 
 /// The dump pipes of one backup, below one schedule's dump directory.
 #[derive(Debug)]
@@ -80,7 +86,20 @@ impl DumpPipes {
         Ok(Self { pipes })
     }
 
-    /// Runs `borg` while feeding every pipe from its dump.
+    /// [`Self::stream_watched`] with nobody told about the dumps.
+    #[cfg(test)]
+    async fn stream<E: CommandExec, F: Future>(
+        &self,
+        exec: &E,
+        borg: F,
+        hold: Duration,
+    ) -> Result<StreamOutcome<F::Output>, Box<DumpFailure>> {
+        self.stream_watched(exec, &DumpMonitor::default(), borg, hold)
+            .await
+    }
+
+    /// Runs `borg` while feeding every pipe from its dump, each watched by
+    /// `monitor`.
     ///
     /// When a dump fails, `borg` is dropped while the failed dump's pipe is
     /// still open, which stops borg through its graceful termination, and the
@@ -90,9 +109,10 @@ impl DumpPipes {
     ///
     /// Returns the first dump that failed. borg was stopped before it could
     /// commit the archive.
-    pub async fn stream<E, F>(
+    pub async fn stream_watched<E, F>(
         &self,
         exec: &E,
+        monitor: &DumpMonitor,
         borg: F,
         hold: Duration,
     ) -> Result<StreamOutcome<F::Output>, Box<DumpFailure>>
@@ -104,7 +124,7 @@ impl DumpPipes {
         let mut feeders: FuturesUnordered<_> = self
             .pipes
             .iter()
-            .map(|(job, path)| feed(exec, job, path, done_rx.clone()))
+            .map(|(job, path)| feed(exec, job, path, done_rx.clone(), monitor))
             .collect();
         let mut borg = Box::pin(borg);
         let mut settled = Vec::new();
@@ -122,8 +142,7 @@ impl DumpPipes {
         match first {
             Ok(result) => {
                 let _ = done_tx.send(true);
-                self.release_waiting_writers().await;
-                while let Some(fed) = feeders.next().await {
+                while let Some(fed) = self.next_released(&mut feeders).await {
                     match fed {
                         Ok(fed) => settled.push(fed),
                         // borg is done, so the archive is decided either way;
@@ -143,15 +162,26 @@ impl DumpPipes {
                 let _ = done_tx.send(true);
                 tokio::time::sleep(hold).await;
                 drop(held_pipe);
-                self.release_waiting_writers().await;
                 // The run fails on the first failure; any later one is still
                 // logged, the way the successful branch above logs it.
-                while let Some(fed) = feeders.next().await {
+                while let Some(fed) = self.next_released(&mut feeders).await {
                     if let Err(later) = fed {
                         tracing::warn!("{}", later.0);
                     }
                 }
                 Err(Box::new(failure))
+            }
+        }
+    }
+
+    /// The next of `feeders` to end once borg is gone, waking the ones that
+    /// still wait for it. A writer that had not reached its pipe yet misses
+    /// that, so it is repeated until one ends.
+    async fn next_released<S: Stream + Unpin>(&self, feeders: &mut S) -> Option<S::Item> {
+        loop {
+            self.release_waiting_writers().await;
+            if let Ok(next) = tokio::time::timeout(RELEASE_EVERY, feeders.next()).await {
+                return next;
             }
         }
     }
@@ -172,12 +202,14 @@ impl DumpPipes {
     }
 }
 
-/// Waits for borg to open `path`, then streams `job`'s dump into it.
+/// Waits for borg to open `path`, then streams `job`'s dump into it until it
+/// ends, or `monitor` finds it stuck.
 async fn feed<E: CommandExec>(
     exec: &E,
     job: &DumpJob,
     path: &Path,
     done: watch::Receiver<bool>,
+    monitor: &DumpMonitor,
 ) -> Result<Fed, HeldFailure> {
     let failure = |error: ExecError| DumpFailure {
         source: job.entry.source.to_string(),
@@ -197,10 +229,16 @@ async fn feed<E: CommandExec>(
         job.entry.database,
         job.entry.source
     );
-    match exec
-        .run(&job.target, job.command(), Stdin::Closed, &mut pipe)
-        .await
-    {
+    let dump = RunningDump::start(monitor, &job.entry);
+    let result = {
+        let mut out = dump.metered(&mut pipe);
+        tokio::select! {
+            result = exec.run(&job.target, job.command(), Stdin::Closed, &mut out) => result,
+            stuck = dump.overdue() => Err(stuck),
+        }
+    };
+    dump.finish(&result);
+    match result {
         Ok(()) => Ok(Fed::Dumped),
         Err(e) => Err(Box::new((failure(e), Some(pipe)))),
     }
@@ -213,7 +251,7 @@ async fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use shared::database::DatabaseManifest;
+    use shared::database::{DatabaseManifest, DumpPhase};
     use tokio::io::AsyncReadExt as _;
 
     use super::{
@@ -303,6 +341,126 @@ mod tests {
         assert!(failure.to_string().contains("exit status 1"));
         // The other dump never started.
         assert_eq!(*exec.calls.lock().unwrap(), ["pg-1 --dbname=app"]);
+    }
+
+    fn seconds(secs: f64) -> Duration {
+        Duration::from_secs_f64(secs)
+    }
+
+    /// Streams the dump `script` of database app into a borg that reads it to
+    /// its end, watched with the limits `sending` and `reading`. Returns how
+    /// that went, and every report on the dump.
+    async fn stream_reported<F: Future>(
+        script: Script,
+        sending: Duration,
+        borg_reads: impl FnOnce(PathBuf) -> F,
+        reading: Duration,
+    ) -> (
+        Option<Box<DumpFailure>>,
+        Vec<shared::database::DumpProgress>,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let exec = FakeExec::default();
+        exec.script("pg-1", "--dbname=app", script);
+        let dir = root.path().join("s");
+        let pipes = DumpPipes::create(dir.clone(), vec![job("app")])
+            .await
+            .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let report: super::super::ReportDump = Box::new(move |dump| tx.send(dump).unwrap());
+        let monitor = DumpMonitor::new(sending, reading, Some(report));
+        let borg = borg_reads(dir.join("apps/pg/app.pgdump"));
+
+        let failure = pipes
+            .stream_watched(&exec, &monitor, borg, HOLD)
+            .await
+            .err();
+
+        assert_eq!(*monitor.running().borrow(), 0, "no dump runs any more");
+        let reports = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        (failure, reports)
+    }
+
+    fn phases(reports: &[shared::database::DumpProgress]) -> Vec<(DumpPhase, u64)> {
+        reports
+            .iter()
+            .map(|report| (report.phase, report.bytes))
+            .collect()
+    }
+
+    async fn read_to_end(pipe: PathBuf) {
+        read_like_borg(vec![pipe]).await;
+    }
+
+    #[tokio::test]
+    async fn a_dump_reports_its_start_its_first_byte_and_its_end() {
+        let script = Script::Paced(vec![
+            (seconds(0.1), b"first ".to_vec()),
+            (seconds(0.0), b"second".to_vec()),
+        ]);
+        let (failure, reports) =
+            stream_reported(script, seconds(60.0), read_to_end, seconds(60.0)).await;
+        assert!(failure.is_none());
+        assert_eq!(
+            phases(&reports),
+            [
+                (DumpPhase::Preparing, 0),
+                (DumpPhase::Sending, 6),
+                (DumpPhase::Finished, 12),
+            ]
+        );
+        assert!(reports.iter().all(|report| report.database == "app"));
+    }
+
+    #[tokio::test]
+    async fn a_dump_that_sends_nothing_past_its_limit_is_stopped_and_named() {
+        let script = Script::Paced(vec![(seconds(600.0), b"too late".to_vec())]);
+        let (failure, reports) =
+            stream_reported(script, seconds(1.0), read_to_end, seconds(60.0)).await;
+        assert_eq!(
+            failure.unwrap().to_string(),
+            "dumping database app of apps/pg failed: it sent no data for 1 seconds and was \
+             stopped; raise the stalled dump limit on the System page if it only needs longer to \
+             prepare"
+        );
+        assert_eq!(phases(&reports).last(), Some(&(DumpPhase::Failed, 0)));
+    }
+
+    /// A writer that reaches its pipe only after borg is gone is let go too.
+    #[tokio::test]
+    async fn a_writer_that_comes_late_is_released() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("s");
+        let pipes = DumpPipes::create(dir.clone(), vec![job("app")])
+            .await
+            .unwrap();
+        let mut late = FuturesUnordered::from_iter([async {
+            tokio::time::sleep(RELEASE_EVERY.saturating_mul(2)).await;
+            let pipe = dir.join("apps/pg/app.pgdump");
+            tokio::fs::OpenOptions::new().write(true).open(pipe).await
+        }]);
+
+        let released = pipes.next_released(&mut late).await;
+
+        assert!(released.unwrap().is_ok());
+    }
+
+    /// borg hangs, for example on a repository that no longer answers, while
+    /// the dump has data for it. That is timed like any borg that hangs.
+    #[tokio::test]
+    async fn a_dump_borg_stops_reading_ends_after_borgs_limit() {
+        let script = Script::Paced(vec![(seconds(0.0), vec![b'x'; 1 << 20])]);
+        let opens_only = |pipe| {
+            futures_util::future::join(tokio::fs::File::open(pipe), std::future::pending::<()>())
+        };
+        let (failure, _) = stream_reported(script, seconds(600.0), opens_only, seconds(1.0)).await;
+        let message = failure.unwrap().to_string();
+        assert!(
+            message.starts_with(
+                "dumping database app of apps/pg failed: borg read none of its data for 1 seconds"
+            ),
+            "{message}"
+        );
     }
 
     #[tokio::test]

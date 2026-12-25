@@ -302,6 +302,22 @@ pub(crate) fn test_channel_key() -> shared::agent_channel::ChannelPrivateKey {
         .expect("derive test channel key")
 }
 
+/// A database dump of the container `name` that has sent nothing for 36
+/// minutes.
+pub(crate) fn running_dump(name: &str) -> shared::database::DumpProgress {
+    shared::database::DumpProgress {
+        source: shared::database::DatabaseSourceId {
+            runtime: shared::database::DatabaseRuntime::Docker,
+            namespace: String::new(),
+            name: name.to_owned(),
+        },
+        database: shared::database::INSTANCE_DATABASE.to_owned(),
+        phase: shared::database::DumpPhase::Preparing,
+        elapsed_secs: 2160,
+        bytes: 0,
+    }
+}
+
 pub(crate) fn build_test_state(pool: sqlx::PgPool, key_material: &[u8]) -> crate::AppState {
     let ui_broadcast = crate::ws::ui_broadcast::UiBroadcast::new();
     let tunnel_manager = crate::tunnel::TunnelManager::new(

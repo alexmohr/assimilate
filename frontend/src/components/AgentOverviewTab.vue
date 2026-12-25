@@ -36,6 +36,8 @@ export interface LiveBackup {
   elapsedSecs: number
   progress: { nfiles: number; originalSize: number; currentPath: string } | null
   hookOutput: readonly HookOutputEntry[]
+  /** The database dump running right now, in words. */
+  dump?: string | null
 }
 
 const props = defineProps<{
@@ -227,6 +229,7 @@ const REPO_STATE_TONE: Record<RepoOverviewState, Tone | 'info'> = {
       :estimated-remaining-secs="null"
       :progress="b.progress"
       :hook-output="b.hookOutput"
+      :dump="b.dump"
       :cancel-loading="b.repoId !== null && cancellingRepoIds.includes(b.repoId)"
       :waiting-for="agent.is_connected === false ? (agent.display_name ?? agent.hostname) : null"
       clamp-path

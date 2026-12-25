@@ -59,6 +59,7 @@ import {
 } from '../utils/scheduleDependencies'
 import { parseArchiveProgress } from '../utils/archiveProgress'
 import { cachedHookOutput } from '../composables/useHookOutputCache'
+import { describeDump, runningDump, type RunningDump } from '../utils/databaseDump'
 import { appendHookOutput, parseHookOutput, type HookOutputEntry } from '../utils/hookOutput'
 import ScheduleHeader from '../components/ScheduleHeader.vue'
 import ScheduleOverviewTab from '../components/ScheduleOverviewTab.vue'
@@ -190,6 +191,7 @@ interface ArchiveProgressData {
 }
 const archiveProgress = ref<ArchiveProgressData | null>(null)
 const hookOutput = ref<HookOutputEntry[]>([])
+const backupDump = ref<RunningDump | null>(null)
 const backupHostname = ref<string | null>(null)
 const backupArchiveName = ref<string | null>(null)
 const backupStartedAt = ref<number | null>(null)
@@ -201,12 +203,13 @@ const backupStartedAt = ref<number | null>(null)
 const backupAgentId = ref<number | null>(null)
 const backupQueued = computed(() => {
   if (!backupRunning.value || backupAgentId.value === null) return false
-  // A run that has reported progress got going; losing its connection after
+  // A run that has reported progress or a dump got going; losing its connection after
   // that does not make it queued (BackupProgressCard applies the same rule).
-  if (archiveProgress.value !== null) return false
+  if (archiveProgress.value !== null || backupDump.value !== null) return false
   return agentMap.value.get(backupAgentId.value)?.is_connected === false
 })
 const { now } = useElapsedClock(backupRunning)
+const backupDumpText = computed(() => backupDump.value && describeDump(backupDump.value, now.value))
 const backupElapsedSecs = computed(() =>
   backupStartedAt.value === null
     ? 0
@@ -478,6 +481,7 @@ function clearScheduleState(): void {
   backupAgentId.value = null
   archiveProgress.value = null
   hookOutput.value = []
+  backupDump.value = null
   scheduleDependencies.value = normalizeScheduleDependencies(null)
 }
 
@@ -930,6 +934,7 @@ onMessage('BackupStarted', (payload) => {
   backupArchiveName.value = payload.archive_name ?? null
   archiveProgress.value = null
   hookOutput.value = []
+  backupDump.value = null
   backupStartedAt.value = Date.parse(payload.started_at)
 })
 
@@ -971,6 +976,7 @@ function endBackup(
   backupHostname.value = null
   backupArchiveName.value = null
   backupAgentId.value = null
+  backupDump.value = null
 }
 
 // A queued run's host coming back (or a running one's dropping away) changes
@@ -1005,14 +1011,25 @@ onMessage('DataChanged', () => {
   void loadDependencies()
 })
 
+/**
+ * Whether a report on a running backup is about this schedule. Prefers
+ * schedule_id, so progress arrives even before loadData() resolves the target
+ * list; falls back to repo_id when schedule_id is absent.
+ */
+function isThisSchedule(scheduleId: number | null | undefined, repoId: number): boolean {
+  if (scheduleId != null) return scheduleId === Number(props.id)
+  return repoTargets.value.some((t) => t.repo_id === repoId)
+}
+
+onMessage('DatabaseDump', (payload) => {
+  if (!isThisSchedule(payload.schedule_id, payload.repo_id)) return
+  // Another host's dump is not part of the backup shown here.
+  if (payload.agent_id !== backupAgentId.value) return
+  backupDump.value = runningDump(payload.dump, backupDump.value)
+})
+
 onMessage('BackupLog', (payload) => {
-  // Prefer schedule_id matching so progress arrives even before loadData()
-  // resolves the target list; fall back to repo_id when schedule_id is absent.
-  if (payload.schedule_id != null) {
-    if (payload.schedule_id !== Number(props.id)) return
-  } else if (!repoTargets.value.some((t) => t.repo_id === payload.repo_id)) {
-    return
-  }
+  if (!isThisSchedule(payload.schedule_id, payload.repo_id)) return
   const progress = parseArchiveProgress(payload.line)
   if (progress !== null) {
     archiveProgress.value = {
@@ -1173,6 +1190,7 @@ watch(activeTab, (tab) => {
           :estimated-remaining-secs="estimatedRemainingSecs"
           :archive-progress="archiveProgress"
           :hook-output="hookOutput"
+          :dump="backupDumpText"
           :dependencies="scheduleDependencies.dependencies"
           :dependency-waits="dependencyWaits"
           :can-check-dependencies="isAdmin"

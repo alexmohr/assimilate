@@ -374,14 +374,19 @@ where
     crate::audit::record(&server_msg);
 
     match server_msg {
-        ServerToAgent::ConfigUpdate(config) => {
+        ServerToAgent::ConfigUpdate(update) => {
             info!("Received config update");
-            if exec_cmd_tx
-                .send(ExecutorCommand::UpdateConfig(config))
-                .await
-                .is_err()
-            {
-                warn!("Executor command channel closed");
+            let shared::types::ConfigUpdate {
+                config,
+                dump_stall_timeout_secs,
+            } = *update;
+            for command in [
+                ExecutorCommand::SetDumpStallTimeout(dump_stall_timeout_secs),
+                ExecutorCommand::UpdateConfig(Box::new(config)),
+            ] {
+                if exec_cmd_tx.send(command).await.is_err() {
+                    warn!("Executor command channel closed");
+                }
             }
         }
         ServerToAgent::RunBackupNow {
@@ -856,6 +861,38 @@ pub(crate) mod tests {
             Some("/etc/assimilate/kubeconfig")
         );
         assert_eq!(sink.0.len(), 0, "the executor answers, not the socket loop");
+    }
+
+    #[tokio::test]
+    async fn a_config_update_brings_the_executor_the_dump_limit_first() {
+        let (exec_cmd_tx, mut exec_cmd_rx) = mpsc::channel(2);
+        let mut sink = RecordingSink::default();
+        let update = shared::types::ConfigUpdate {
+            config: shared::types::AgentConfig {
+                agent_hostname: "web-01".to_owned(),
+                vm_snapshot: shared::vm::VmSnapshotConfig::default(),
+                database_backup: shared::database::DatabaseBackupConfig::default(),
+                skip_targets: Vec::new(),
+                repos: Vec::new(),
+            },
+            dump_stall_timeout_secs: Some(7200),
+        };
+        let request =
+            serde_json::to_string(&ServerToAgent::ConfigUpdate(Box::new(update))).unwrap();
+
+        let result = handle_text_message(&request, &exec_cmd_tx, &mut sink).await;
+
+        assert!(result.is_ok());
+        assert!(matches!(
+            exec_cmd_rx.recv().await,
+            Some(ExecutorCommand::SetDumpStallTimeout(Some(7200)))
+        ));
+        assert!(matches!(
+            exec_cmd_rx.recv().await,
+            Some(ExecutorCommand::UpdateConfig(config)) if config.agent_hostname == "web-01"
+        ));
+
+        assert_a_closed_executor_is_logged(&request, exec_cmd_tx, exec_cmd_rx, &mut sink).await;
     }
 
     #[tokio::test]

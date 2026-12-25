@@ -104,6 +104,9 @@ impl VisibleScope {
             ServerToUi::BackupLog {
                 agent_id, repo_id, ..
             }
+            | ServerToUi::DatabaseDump {
+                agent_id, repo_id, ..
+            }
             | ServerToUi::RunEvent {
                 agent_id, repo_id, ..
             } => self.agent(*agent_id) && self.repo(*repo_id),
@@ -329,6 +332,21 @@ mod tests {
         for event in &agent_events(MINE) {
             assert!(audience.may_see(event), "{event:?}");
         }
+    }
+
+    #[test]
+    fn a_dump_report_is_seen_by_who_sees_both_the_agent_and_the_repo() {
+        let audience = limited();
+        let dump = |agent_id, repo_id| ServerToUi::DatabaseDump {
+            hostname: SHARED_HOST.to_owned(),
+            agent_id,
+            schedule_id: None,
+            repo_id,
+            dump: crate::test_support::running_dump("influxdb"),
+        };
+        assert!(audience.may_see(&dump(MINE, 10)));
+        assert!(!audience.may_see(&dump(THEIRS, 10)));
+        assert!(!audience.may_see(&dump(MINE, 99)));
     }
 
     /// Two agents report the same hostname from different domains, and the

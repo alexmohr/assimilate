@@ -946,6 +946,21 @@ describe('SystemView', () => {
     })
   })
 
+  it('sends the limit for a stalled dump once it is changed', async () => {
+    setupSuccessMocks()
+    const wrapper = await mountAll()
+    expect(shown(wrapper, 'Stalled dump')).toBe('6 hours')
+
+    await setDuration(wrapper, 'Stalled dump', '12', 'hours')
+    await wrapper.find('form.form-stack').trigger('submit')
+    await flushPromises()
+
+    expect(mockPut).toHaveBeenCalledWith(
+      '/system/settings',
+      expect.objectContaining({ dump_stall_timeout_secs: 43_200 }),
+    )
+  })
+
   it('updates form values from save response', async () => {
     setupSuccessMocks()
     mockPut.mockResolvedValue({

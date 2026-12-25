@@ -74,6 +74,19 @@ pub enum ExecError {
     Io(#[from] std::io::Error),
     #[error("could not read the input of the command: {0}")]
     Input(#[source] std::io::Error),
+    /// Only named pipes, which Windows lacks, carry a dump into a backup.
+    #[cfg(unix)]
+    #[error(
+        "it sent no data for {0} seconds and was stopped; raise the stalled dump limit on the \
+         System page if it only needs longer to prepare"
+    )]
+    DumpStalled(u64),
+    #[cfg(unix)]
+    #[error(
+        "borg read none of its data for {0} seconds, so the backup was stopped; the repository \
+         may not be responding"
+    )]
+    DumpNotRead(u64),
     #[error("{command} failed in {target}: {message}")]
     Failed {
         command: String,

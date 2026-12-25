@@ -255,6 +255,27 @@ test('admin sets the stalled-backup and longest-backup limits and they persist',
   }
 })
 
+test('admin sets the limit for a stalled database dump and it persists', async ({ page }) => {
+  await loginAsAdmin(page)
+  const original = await storedSettings(page)
+  const settings = await openSystemSettings(page)
+  const limit = settings
+    .getByRole('group', { name: 'Database dumps' })
+    .getByLabel('Stalled dump', { exact: true })
+  await expect(limit).toBeVisible({ timeout: 10_000 })
+
+  try {
+    await setDuration(settings, 'Stalled dump', '12', 'hours')
+    await saveSettings(page, settings)
+    await page.reload()
+    await openSettingsSection(page, 'Settings')
+    await expect(limit).toHaveValue('12', { timeout: 10_000 })
+    expect((await storedSettings(page)).dump_stall_timeout_secs).toBe(43_200)
+  } finally {
+    await restoreSettings(page, original)
+  }
+})
+
 test('a limit that is out of range cannot be saved and can be discarded', async ({ page }) => {
   await loginAsAdmin(page)
   await interceptSystemApis(page)

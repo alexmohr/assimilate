@@ -221,7 +221,8 @@ impl Borg {
 
     /// Like [`Self::run`], but streams stderr lines to `log_tx`, when there
     /// is one, as they are emitted, and stops borg once its `--log-json`
-    /// lines show no progress for `limit`; see [`crate::backup::watchdog`].
+    /// lines show no progress for `limit`, not counting the time a database
+    /// dump runs; see [`crate::backup::watchdog`].
     ///
     /// Lines are sent with [`mpsc::Sender::try_send`] so the pipe drain is
     /// never blocked by a slow receiver; excess lines are dropped. The
@@ -237,7 +238,7 @@ impl Borg {
         args: &[A],
         env: &[(String, String)],
         log_tx: Option<mpsc::Sender<String>>,
-        limit: Duration,
+        limit: impl Into<crate::backup::watchdog::StallLimit>,
     ) -> Result<std::process::Output, WatchedError> {
         let subcommand = shared::borg::subcommand_of(args);
         tracing::info!(subcommand, "borg: starting");

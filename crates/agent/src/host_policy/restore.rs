@@ -71,7 +71,9 @@ async fn prepare_staged(staging: &Path, path: &Path) -> Result<PathBuf, RestoreE
     let Ok(below) = path.strip_prefix(staging) else {
         return Err(outside());
     };
-    create_private_dir(staging).await?;
+    create_private_dir(staging)
+        .await
+        .map_err(RestoreError::Create)?;
     let resolved_staging = tokio::fs::canonicalize(staging)
         .await
         .map_err(RestoreError::Create)?;
@@ -106,12 +108,12 @@ async fn create_one_private_dir(path: &Path) -> Result<(), RestoreError> {
 
 /// Creates `path` and its missing parents readable by the agent's user only:
 /// restored files are whatever the archive held, secrets included.
-async fn create_private_dir(path: &Path) -> Result<(), RestoreError> {
+pub(crate) async fn create_private_dir(path: &Path) -> std::io::Result<()> {
     let mut builder = tokio::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
     builder.mode(0o700);
-    builder.create(path).await.map_err(RestoreError::Create)
+    builder.create(path).await
 }
 
 #[cfg(test)]

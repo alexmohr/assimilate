@@ -37,6 +37,7 @@ mod maintenance;
 mod mounts;
 mod queue;
 mod repo_handlers;
+mod restore_test;
 mod transport;
 #[cfg(any(target_os = "linux", all(test, unix)))]
 pub(crate) use transport::setup_ssh_forward;
@@ -79,6 +80,8 @@ pub struct Executor {
     /// The operator's virtual machine requests, run one after another off
     /// the command loop.
     vm_queue: vms::VmQueue,
+    /// Where restore tests put their files.
+    restore_tests: restore_test::TestPlaces,
     /// The archives mounted on this host.
     #[cfg(target_os = "linux")]
     mounted: mounts::MountState,
@@ -100,6 +103,7 @@ impl Executor {
             server_link: None,
             running_backups: crate::running::RunningBackups::default(),
             vm_queue: vms::VmQueue::default(),
+            restore_tests: restore_test::TestPlaces::default(),
             #[cfg(target_os = "linux")]
             mounted: mounts::MountState::default(),
         }
@@ -179,6 +183,12 @@ impl Executor {
             )
             .await;
         }));
+        // Likewise for the files of a restore test, which are copies of what
+        // was backed up.
+        let restore_tests = self.restore_tests.clone();
+        self.task_registry.register(tokio::spawn(async move {
+            restore_tests.remove_leftovers().await;
+        }));
         #[cfg(windows)]
         self.task_registry
             .register(tokio::spawn(crate::snapshot::remove_vss_leftovers()));
@@ -220,9 +230,7 @@ impl Executor {
                 self.handle_run_now(repo_id, schedule_id, run_id, outbound_tx)
                     .await;
             }
-            ExecutorCommand::ScanVms { request_id } => {
-                self.handle_scan_vms(request_id, outbound_tx);
-            }
+            ExecutorCommand::ScanVms { request_id: id } => self.handle_scan_vms(id, outbound_tx),
             ExecutorCommand::ReadLiveFile(r) => self.handle_read_live_file(r, outbound_tx).await,
             ExecutorCommand::ScanDatabases(request) => {
                 self.handle_scan_databases(request, outbound_tx).await;
@@ -299,6 +307,7 @@ impl Executor {
                 self.handle_delete_archives(repo_id, archive_names, request_id, outbound_tx)
                     .await;
             }
+            ExecutorCommand::RestoreTest(r) => self.handle_restore_test(r, outbound_tx).await,
             ExecutorCommand::MountArchive(r) => mounts::mount(self, r, outbound_tx).await,
             ExecutorCommand::UnmountArchive(id) => mounts::unmount(self, id, outbound_tx).await,
             ExecutorCommand::CancelBackup { repo_id } => {

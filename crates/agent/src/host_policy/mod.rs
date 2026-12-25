@@ -27,6 +27,7 @@ pub use self::approvals::Approvals;
 pub use self::approvals::{ApproveError, approve_command};
 #[cfg(all(unix, test))]
 pub use self::hooks::LocalHooks;
+pub(crate) use self::restore::create_private_dir;
 #[cfg(target_os = "linux")]
 pub use self::trust::{Expect, check_path};
 #[cfg(unix)]

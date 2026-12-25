@@ -222,7 +222,9 @@ pub(super) fn make_schedule(id: i64, sources: Vec<&str>) -> shared::types::Sched
     }
 }
 
-fn make_repo(schedules: Vec<shared::types::ScheduleConfig>) -> shared::types::RepoConfig {
+pub(super) fn make_repo(
+    schedules: Vec<shared::types::ScheduleConfig>,
+) -> shared::types::RepoConfig {
     shared::types::RepoConfig {
         repo_id: shared::types::RepoId(1),
         name: "test-repo".to_owned(),
@@ -545,7 +547,7 @@ fn repo_key_for(repo: &shared::types::RepoConfig) -> RepoOperationKey {
 }
 
 /// Hands `executor` a config naming only `repo`, as the server would.
-async fn configure_single_repo(executor: &Executor, repo: &shared::types::RepoConfig) {
+pub(super) async fn configure_single_repo(executor: &Executor, repo: &shared::types::RepoConfig) {
     let config = shared::types::AgentConfig {
         agent_hostname: "hostname".to_owned(),
         vm_snapshot: VmSnapshotConfig::default(),
@@ -812,7 +814,7 @@ async fn maintenance_without_a_config_queues_nothing() {
 
 /// A repository no borg can reach: SSH to it is refused at once, and where
 /// borg is not installed the command fails before that.
-fn unreachable_repo() -> shared::types::RepoConfig {
+pub(super) fn unreachable_repo() -> shared::types::RepoConfig {
     shared::types::RepoConfig {
         ssh_host: "127.0.0.1".to_owned(),
         ssh_port: 1,
@@ -820,7 +822,7 @@ fn unreachable_repo() -> shared::types::RepoConfig {
     }
 }
 
-async fn next_reply(rx: &mut mpsc::Receiver<AgentToServer>) -> AgentToServer {
+pub(super) async fn next_reply(rx: &mut mpsc::Receiver<AgentToServer>) -> AgentToServer {
     tokio::time::timeout(Duration::from_mins(1), rx.recv())
         .await
         .expect("the task answers")

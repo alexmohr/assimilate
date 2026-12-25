@@ -45,7 +45,7 @@ use self::{
     user_excludes::UserExcludes,
 };
 pub(crate) use self::{
-    parse::{keep_diagnostics, warning_status_log},
+    parse::{describe_borg_failure, keep_diagnostics, warning_status_log},
     system_files::never_backed_up,
 };
 pub use self::{

@@ -12,6 +12,16 @@
       "resources/web/": "web/",
       "resources/docs/": "docs/"
     },
+    "linux": {
+      "rpm": {
+        "depends": [
+          "libssl.so.3()(64bit)",
+          "libcrypto.so.3()(64bit)",
+          "libgssapi_krb5.so.2()(64bit)",
+          "openssh-clients"
+        ]
+      }
+    },
     "macOS": {
       "signingIdentity": "-",
       "minimumSystemVersion": "15.0"

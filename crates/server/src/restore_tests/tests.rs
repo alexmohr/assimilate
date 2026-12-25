@@ -430,6 +430,25 @@ async fn a_database_that_fails_is_reported(pool: PgPool) {
 
 #[ignore = "requires DATABASE_URL"]
 #[sqlx::test(migrations = "./migrations")]
+async fn a_due_test_waits_until_the_schedules_are_no_longer_paused(pool: PgPool) {
+    let mut fixture = Fixture::indexed(pool).await;
+    let now = Timestamp::now();
+    let until = now.saturating_add(shared::time::hours(4));
+    crate::schedule_pause::pause(&fixture.state.pool, until, now)
+        .await
+        .unwrap();
+    start_due(&fixture.state, now).await;
+    assert!(!fixture.tests().await.running);
+
+    crate::schedule_pause::resume(&fixture.state.pool, now)
+        .await
+        .unwrap();
+    start_due(&fixture.state, now).await;
+    fixture.asked().await;
+}
+
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
 async fn a_due_test_that_cannot_be_recorded_is_logged(pool: PgPool) {
     let fixture = Fixture::indexed(pool).await;
     sqlx::query!("ALTER TABLE restore_tests ADD CONSTRAINT test_rejects_writes CHECK (false)")

@@ -23,7 +23,7 @@ Restore tests are off for every schedule until you turn them on, and only backup
 2. Set **Restore tests** to how often its archives are tested, for example 1 week. The longest interval is 365 days.
 3. Save the schedule.
 
-The server looks every five minutes for tests that are due. A schedule with several hosts or repositories is tested once for each host in each repository.
+The server looks every five minutes for tests that are due. While [every schedule is paused](scheduling.md#pausing-every-schedule), no test starts; one that comes due then runs when the pause ends. A schedule with several hosts or repositories is tested once for each host in each repository.
 
 Use **Test now** in the **Restore tests** panel of the schedule's **Overview** tab to start the tests without waiting. It needs the same permission as **Run now**.
 

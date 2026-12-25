@@ -354,14 +354,12 @@ mod tests {
     async fn only_leftovers_of_an_earlier_run_are_removed() {
         let fixture = fixture().await;
         let staging = fixture.root.join("state/restore");
+        // Where a Windows agent only tests if its rules say so.
+        let rules = RestoreRules::Staging(staging.clone());
         let earlier = TestPlaces::new(staging.clone(), fixture.root.join("tmp"));
-        let old = earlier.create(&RestoreRules::Anywhere, 1).await.unwrap();
+        let old = earlier.create(&rules, 1).await.unwrap();
         tokio::fs::write(old.path().join("f"), "x").await.unwrap();
-        let own = fixture
-            .places
-            .create(&RestoreRules::Anywhere, 1)
-            .await
-            .unwrap();
+        let own = fixture.places.create(&rules, 1).await.unwrap();
         let restored = staging.join("a-restore");
         tokio::fs::create_dir(&restored).await.unwrap();
         // Cannot be removed as the directory it is named like.

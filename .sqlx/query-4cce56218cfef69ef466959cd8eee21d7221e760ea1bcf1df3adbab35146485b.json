@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM server_backup_repos WHERE repo_id = $1)\n                  OR EXISTS (SELECT 1 FROM server_backup_runs WHERE repo_id = $1) AS \"held!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "held!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "4cce56218cfef69ef466959cd8eee21d7221e760ea1bcf1df3adbab35146485b"
+}

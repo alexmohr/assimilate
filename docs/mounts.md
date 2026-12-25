@@ -32,7 +32,7 @@ If something is missing, the mount fails and the page says what. An agent from b
 
 The [desktop app](desktop.md) mounts archives the same way on Linux. Its agent runs as you rather than as root, so its default mount point is under `mounts` in the app's data folder, and you can read the files without root.
 
-Mounting in the web interface is limited to administrators, like restoring. Through the [API](api-reference.md#mounts) the **extract** permission on the repository is enough, but choosing the mount point takes an administrator.
+Mounting in the web interface is limited to administrators, like restoring. Through the [API](api-reference.md#mounts) the **extract** permission on the repository is enough, but choosing the mount point takes an administrator, and so does mounting all archives of a repository that holds [backups of the server](server-backup.md).
 
 ## Backups wait for a mount
 

@@ -31,7 +31,7 @@ Passphrases, tokens and other secrets inside the database stay encrypted with th
 
 Use a repository of its own, on another machine than the server:
 
-- Every agent that backs up into a repository knows its passphrase, so it can read the database dump in there. The dump holds every user's password hash. The page names the hosts a repository is shared with.
+- Every agent that backs up into a repository knows its passphrase, so it can read the database dump in there. The dump holds every user's password hash. The page names the hosts a repository is shared with. For the same reason, do not let anybody but administrators change schedules on it: they could add a host.
 - A repository on the server's own disk is lost along with the server.
 
 Choose two repositories to survive the loss of one.
@@ -47,7 +47,7 @@ Choose two repositories to survive the loss of one.
 
 A server backup waits in each repository's queue like any other operation, and appears there as **Server backup**. A repository that cannot be reached does not keep the others from theirs. **Stop backup** ends a running one. A failure goes to the [notification channels](notifications.md) that are told about failed backups.
 
-The server prunes only its own archives, named `assimilate-server:<time>`. They do not appear in the repository's archive list, and their files cannot be browsed or restored there.
+The server prunes only its own archives, named `assimilate-server:<time>`. They do not appear in the repository's archive list, and their files cannot be browsed, searched or restored there. [Mounting all archives](mounts.md) of a repository that holds server backups takes an administrator; everybody else with the **extract** permission can still mount single archives.
 
 In an [append-only repository](append-only.md), old server backups are never pruned.
 

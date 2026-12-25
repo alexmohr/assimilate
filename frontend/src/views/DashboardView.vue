@@ -32,6 +32,7 @@ import StorageTrendWidget from '../components/StorageTrendWidget.vue'
 import NeedsAttention from '../components/NeedsAttention.vue'
 import ProtectionCoverage from '../components/ProtectionCoverage.vue'
 import UpcomingWork from '../components/UpcomingWork.vue'
+import SchedulePauseBanner from '../components/SchedulePauseBanner.vue'
 import RepositoryCapacity from '../components/RepositoryCapacity.vue'
 import type { DashboardOperation, DashboardOverview } from '../types/dashboard'
 import type { Repo } from '../types/repo'
@@ -468,6 +469,8 @@ async function fetchOverview(): Promise<void> {
 
 <template>
   <div class="dashboard">
+    <SchedulePauseBanner />
+
     <template v-if="loading">
       <div class="dashboard-skeleton">
         <div class="dashboard-skeleton-tiles">

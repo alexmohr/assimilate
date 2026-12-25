@@ -2643,6 +2643,11 @@
     font-size: var(--fs-sm);
   }
 
+  /* One that stands between a page's header and its content. */
+  .page-notice {
+    margin-bottom: var(--space-6);
+  }
+
   .notice-bar--danger {
     background: var(--danger-subtle);
   }

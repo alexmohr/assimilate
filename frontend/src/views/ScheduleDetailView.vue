@@ -70,6 +70,7 @@ import { useReportsPager } from '../composables/useReportsPager'
 import { DEFAULT_SCHEDULE_FORM_STATE } from '../types/scheduleForm'
 import type { ScheduleAgentOverrides, ScheduleFormState } from '../types/scheduleForm'
 import BaseSpinner from '../components/BaseSpinner.vue'
+import SchedulePauseBanner from '../components/SchedulePauseBanner.vue'
 import type { AgentRow } from '../types/agent'
 import type { ReportRow } from '../types/report'
 import type { ScheduleRepoOption, ScheduleRow, ScheduleType, ScheduleView } from '../types/schedule'
@@ -1110,6 +1111,8 @@ watch(activeTab, (tab) => {
     >
       {{ error }}
     </div>
+
+    <SchedulePauseBanner class="page-notice" />
 
     <BaseSpinner
       v-if="loading && !schedule"

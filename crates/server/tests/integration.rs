@@ -14113,6 +14113,31 @@ async fn test_an_archive_never_indexed_reports_a_pending_index() {
     );
 }
 
+/// Browsing an archive whose index is still being built reports that state with
+/// no entries, rather than starting a second build or reading through borg.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_browsing_an_archive_being_indexed_reports_it() {
+    let (pool, mut app) = authed_test_app().await;
+    let repo_id = insert_test_repo(&pool, "busy-index-repo").await;
+
+    for status in ["pending", "indexing"] {
+        sqlx::query(
+            "WITH archive AS (INSERT INTO archives (repo_id, name) VALUES ($1, $2) RETURNING id) \
+             INSERT INTO archive_index_jobs (archive_id, status) SELECT id, $2 FROM archive",
+        )
+        .bind(repo_id)
+        .bind(status)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let (reported, paths) = browse_archive(&mut app, repo_id, status, "docs").await;
+        assert_eq!(reported, status);
+        assert!(paths.is_empty(), "{paths:?}");
+    }
+}
+
 /// The borg query timeout lives only in `system_settings`: it reads back the
 /// typed default when unset, round-trips a saved value, and rejects zero or
 /// more than a week with a 400 naming the field, storing nothing.

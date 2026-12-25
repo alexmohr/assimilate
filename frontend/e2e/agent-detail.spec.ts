@@ -347,7 +347,7 @@ test.describe('Agent detail', () => {
     // Files is the section the tab opens on, so the URL names none.
     await expect(page).not.toHaveURL(/section=/)
     await expect(files).toContainText('The files this host backs up')
-    await expect(files.locator('.group-label')).toHaveText([
+    await expect(files.locator('.disclosure-title')).toHaveText([
       'Backup paths',
       'Exclude patterns',
       'Include patterns',
@@ -355,6 +355,13 @@ test.describe('Agent detail', () => {
       'Pre-backup commands',
       'Post-backup commands',
     ])
+    // Each part is folded to a one-line preview, and opens to all of it.
+    const excludes = files.locator('.file-sources-group', { hasText: 'Exclude patterns' })
+    await expect(excludes.locator('.disclosure-preview')).toContainText('*.tmp, ')
+    await expect(excludes.locator('.path-item').first()).toBeHidden()
+    await excludes.getByRole('button', { name: 'Exclude patterns' }).click()
+    await expect(excludes.locator('.path-item').first()).toBeVisible()
+    await expect(excludes.locator('.disclosure-preview')).toHaveCount(0)
     await expect(files).toContainText('/var/lib/postgresql')
 
     // Used by names every backup schedule taking from the host.
@@ -376,6 +383,8 @@ test.describe('Agent detail', () => {
     await page.getByRole('tab', { name: 'Sources' }).click()
     const defaults = await openSettingsSection(page, 'Files')
 
+    await defaults.getByRole('button', { name: 'Pre-backup commands' }).click()
+    await defaults.getByRole('button', { name: 'Post-backup commands' }).click()
     const script = defaults.locator('.detail-pre').first()
     await expect(script).toBeVisible()
     await expect(script).toContainText('mountpoint -q /mnt/media')

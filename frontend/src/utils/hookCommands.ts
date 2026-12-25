@@ -18,3 +18,17 @@ export const MAX_HOOK_TIMEOUT_SECONDS = 3_600
 export function hookCommand(command: string, timeoutSeconds: number | null = null): HookCommand {
   return { command, timeout_seconds: timeoutSeconds }
 }
+
+/**
+ * A hook command in one line: its first line that is not blank or a comment,
+ * without the directory of the program it starts with, which would take up
+ * the whole line on a phone.
+ */
+export function commandPreview(command: string): string {
+  const lines = command
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+  const line = lines.find((l) => !l.startsWith('#')) ?? lines[0] ?? ''
+  return line.replace(/^\/\S*\//, '')
+}

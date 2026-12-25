@@ -720,6 +720,8 @@ Everything the agent backs up, as collapsible sections. A [schedule](scheduling.
 
 ![A host's Used by section, listing the schedules that take its files, virtual machines and databases](assets/screenshots/agent-sources-used-by.png)
 
+Each part of **Files** is folded to a row with the number of entries and a one-line preview. Select a row to see every entry in full. A part with no entries shows **None**.
+
 A host no longer switches virtual machine backups or database dumps on or off as a whole. It backs up the domains and database sources it includes; a schedule that asks for them on a host that includes none shows a warning on both pages, unless the host's database settings were saved with everything turned off.
 
 The open section is recorded in the URL (`?tab=sources&section=databases`).

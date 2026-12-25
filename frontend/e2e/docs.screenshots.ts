@@ -342,6 +342,7 @@ test.describe('signed in', () => {
 
     // db-server-01 carries the seeded file set, file change patterns included.
     await visit(page, '/agents/db-server-01?tab=sources&section=files')
+    await page.getByRole('button', { name: 'File change patterns' }).click()
     await shot(page, 'host-file-change-patterns')
 
     await visit(page, '/agents/db-server-01?tab=sources&section=used-by')

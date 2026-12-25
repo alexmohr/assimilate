@@ -44,6 +44,24 @@ describe('BaseDisclosure', () => {
     expect(badge.classes()).toContain('badge--warning')
   })
 
+  it('shows its preview only while closed', async () => {
+    const wrapper = mount({ flush: true, preview: '/etc, /home', count: 2 })
+    expect(wrapper.find('.disclosure-head').classes()).toContain('disclosure-head--flush')
+    expect(wrapper.find('.disclosure-preview').text()).toBe('/etc, /home')
+    expect(wrapper.find('.disclosure-count').text()).toBe('2')
+
+    await wrapper.find('.disclosure-head').trigger('click')
+    expect(wrapper.find('.disclosure-preview').exists()).toBe(false)
+    expect(wrapper.find('.disclosure-count').text()).toBe('2')
+  })
+
+  it('renders no preview or count unless given one', () => {
+    const wrapper = mount()
+    expect(wrapper.find('.disclosure-preview').exists()).toBe(false)
+    expect(wrapper.find('.disclosure-count').exists()).toBe(false)
+    expect(wrapper.find('.disclosure-head--flush').exists()).toBe(false)
+  })
+
   it('renders no badge when the caller has nothing to say about the contents', () => {
     expect(mount().find('.disclosure-head .badge').exists()).toBe(false)
   })

@@ -55,7 +55,7 @@ describe('AgentDefaultsCard', () => {
 
     expect(wrapper.find('.pane-lede').text()).toContain('The files this host backs up.')
 
-    expect(wrapper.findAll('.group-label').map((l) => l.text())).toEqual([
+    expect(wrapper.findAll('.disclosure-title').map((l) => l.text())).toEqual([
       'Backup paths',
       'Exclude patterns',
       'Include patterns',
@@ -66,14 +66,15 @@ describe('AgentDefaultsCard', () => {
   })
 
   it('lists the configured values and names the empty ones', () => {
-    const text = mount().text()
+    const wrapper = mount()
+    const text = wrapper.text()
     expect(text).toContain('/srv')
     expect(text).toContain('/etc')
     expect(text).toContain('*.cache')
     expect(text).toContain('/srv/keep')
     expect(text).toContain('systemctl stop app')
     // Post-backup has none configured.
-    expect(text).toContain('None configured.')
+    expect(wrapper.find('.file-sources-empty').text()).toBe('Post-backup commandsNone')
   })
 
   it('lists both hook command groups when both are configured', () => {
@@ -93,7 +94,7 @@ describe('AgentDefaultsCard', () => {
     expect(commands).toContain('systemctl stop app')
     expect(commands).toContain('systemctl start app')
     expect(commands).toContain('notify-send ok')
-    expect(wrapper.text()).not.toContain('None configured.')
+    expect(wrapper.find('.file-sources-empty').exists()).toBe(false)
   })
 
   // The reason the read-only block is a component and not an inline `<code>`:
@@ -131,9 +132,12 @@ describe('AgentDefaultsCard', () => {
         default_include_patterns: [],
       },
     })
-    expect(wrapper.text()).toContain('No paths configured.')
-    expect(wrapper.text()).toContain('No excludes configured.')
-    expect(wrapper.text()).toContain('No include patterns configured.')
+    expect(wrapper.findAll('.file-sources-empty').map((row) => row.text())).toEqual([
+      'Backup pathsNone',
+      'Exclude patternsNone',
+      'Include patternsNone',
+      'Post-backup commandsNone',
+    ])
   })
 
   it('renders the file change patterns with their action', () => {
@@ -313,7 +317,9 @@ describe('AgentDefaultsCard', () => {
     const agent = { ...AGENT }
     delete (agent as { default_include_patterns?: string[] }).default_include_patterns
     const wrapper = mount({ agent })
-    expect(wrapper.text()).toContain('No include patterns configured.')
+    expect(wrapper.findAll('.file-sources-empty').map((row) => row.text())).toContain(
+      'Include patternsNone',
+    )
     await startEditingSection(wrapper)
 
     expect(wrapper.find<HTMLTextAreaElement>('#file-sources-includes').element.value).toBe('')

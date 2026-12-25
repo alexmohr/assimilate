@@ -26,12 +26,13 @@ function button(wrapper: ReturnType<typeof renderWithPlugins>, label: string) {
   return wrapper.findAll('button').find((b) => b.text() === label)
 }
 
-/** The group labels of the read-only view, each with the text under it. */
+/** The rows of the read-only view by title, each with the text it opens to, or "None". */
 function viewGroups(wrapper: ReturnType<typeof renderWithPlugins>): Record<string, string> {
   return Object.fromEntries(
     wrapper.findAll('.file-sources-group').map((group) => {
-      const label = group.find('.group-label').text()
-      return [label, group.text().slice(label.length).replace(/\s+/g, ' ').trim()]
+      const body = group.find('.disclosure-body')
+      const content = body.exists() ? body : group.find('.disclosure-count')
+      return [group.find('.disclosure-title').text(), content.text().replace(/\s+/g, ' ').trim()]
     }),
   )
 }
@@ -87,14 +88,45 @@ describe('FileSourcesView', () => {
         postCommands: [],
       }),
     )
-    expect(Object.values(groups)).toEqual([
-      'No paths configured.',
-      'No excludes configured.',
-      'No include patterns configured.',
-      'No file change patterns configured.',
-      'None configured.',
-      'None configured.',
+    expect(Object.values(groups)).toEqual(['None', 'None', 'None', 'None', 'None', 'None'])
+  })
+
+  it('offers nothing to open on an empty part', () => {
+    const wrapper = mountView({ includes: [] })
+    const group = wrapper.findAll('.file-sources-group')[2]
+    expect(group.text()).toContain('Include patterns')
+    expect(group.find('button').exists()).toBe(false)
+  })
+
+  it('starts folded, with a count and a one-line preview of each part', async () => {
+    const wrapper = mountView({
+      preCommands: [
+        { command: '# stop it\n/opt/app/bin/stop --now', timeout_seconds: null },
+        { command: 'sync', timeout_seconds: null },
+      ],
+    })
+    const heads = wrapper.findAll('.disclosure-head')
+    expect(heads.map((h) => h.attributes('aria-expanded'))).toEqual(Array(6).fill('false'))
+    expect(wrapper.findAll('.disclosure-count').map((c) => c.text())).toEqual([
+      '2',
+      '1',
+      '1',
+      '1',
+      '2',
+      '1',
     ])
+    expect(wrapper.findAll('.disclosure-preview').map((p) => p.text())).toEqual([
+      '/etc, /home',
+      '*.cache',
+      '/home/keep',
+      '/data/wal/**',
+      'stop --now, sync',
+      'systemctl start app',
+    ])
+    expect(wrapper.find('.path-item').isVisible()).toBe(false)
+
+    await heads[0].trigger('click')
+    expect(wrapper.find('.path-item').isVisible()).toBe(true)
   })
 
   it('lets a caller show the paths its own way', () => {
@@ -110,6 +142,10 @@ describe('FileSourcesView', () => {
       slots: { paths: () => h('p', { class: 'custom-paths' }, 'per host') },
     })
     expect(viewGroups(wrapper)['Backup paths']).toBe('per host')
+    // No line sums up paths that differ per host, so these start open.
+    expect(wrapper.find('.custom-paths').isVisible()).toBe(true)
+    expect(wrapper.find('.disclosure-count').text()).toBe('None')
+    expect(wrapper.find('.disclosure-preview').exists()).toBe(false)
   })
 })
 

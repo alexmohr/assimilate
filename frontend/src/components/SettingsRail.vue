@@ -201,6 +201,15 @@ function setAll(expand: boolean): void {
   margin-left: 0;
 }
 
+/* A file set's rows are ruled edge to edge, like the card's own head. */
+.accordion-body :deep(.file-sources-view) {
+  margin-inline: calc(-1 * var(--space-6));
+}
+
+.accordion-body :deep(.file-sources-group) {
+  padding-inline: var(--space-6);
+}
+
 /* A list or table inside a section: the section's card is the frame already,
    so the list keeps only its hairlines between rows. */
 .accordion-body :deep(.log-list),

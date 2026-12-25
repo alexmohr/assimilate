@@ -716,13 +716,29 @@ pub async fn fail_started_backups_for_agent_reconnect(
 
 /// Upserts a backup report keyed on one of the two partial unique indexes on
 /// `backup_reports`; the statements differ only in their `ON CONFLICT` target,
-/// and `sqlx::query!` needs each as a literal.
+/// so the macro takes that and builds the literal `sqlx::query!` needs.
 macro_rules! upsert_backup_report {
-    ($pool:expr, $params:expr, $sql:literal $(,)?) => {{
+    ($pool:expr, $params:expr, $conflict:literal $(,)?) => {{
         let params: &InsertReportParams = $params;
         let status = params.status.to_string();
         sqlx::query!(
-            $sql,
+            "INSERT INTO backup_reports (agent_id, repo_id, schedule_id, started_at, finished_at, \
+             status, original_size, compressed_size, deduplicated_size, repo_unique_csize, \
+             files_processed, duration_secs, error_message, warnings, borg_version, matched, \
+             archive_name, borg_command, failed_command_source) VALUES ($1, $2, $3, $4, $5, $6, \
+             $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19) ON CONFLICT "
+                + $conflict
+                + " DO UPDATE SET schedule_id = COALESCE(EXCLUDED.schedule_id, \
+                   backup_reports.schedule_id), finished_at = EXCLUDED.finished_at, status = \
+                   EXCLUDED.status, original_size = EXCLUDED.original_size, compressed_size = \
+                   EXCLUDED.compressed_size, deduplicated_size = EXCLUDED.deduplicated_size, \
+                   repo_unique_csize = EXCLUDED.repo_unique_csize, files_processed = \
+                   EXCLUDED.files_processed, duration_secs = EXCLUDED.duration_secs, \
+                   error_message = EXCLUDED.error_message, warnings = EXCLUDED.warnings, \
+                   borg_version = EXCLUDED.borg_version, matched = EXCLUDED.matched, archive_name \
+                   = EXCLUDED.archive_name, borg_command = COALESCE(EXCLUDED.borg_command, \
+                   backup_reports.borg_command), failed_command_source = \
+                   EXCLUDED.failed_command_source",
             params.agent_id,
             params.repo_id,
             params.schedule_id,
@@ -771,43 +787,13 @@ pub async fn insert_backup_report(
         upsert_backup_report!(
             pool,
             params,
-            "INSERT INTO backup_reports (agent_id, repo_id, schedule_id, started_at, finished_at, \
-             status, original_size, compressed_size, deduplicated_size, repo_unique_csize, \
-             files_processed, duration_secs, error_message, warnings, borg_version, matched, \
-             archive_name, borg_command, failed_command_source) VALUES ($1, $2, $3, $4, $5, $6, \
-             $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19) ON CONFLICT (repo_id, \
-             agent_id, started_at, archive_name) WHERE archive_name IS NOT NULL DO UPDATE SET \
-             schedule_id = COALESCE(EXCLUDED.schedule_id, backup_reports.schedule_id), \
-             finished_at = EXCLUDED.finished_at, status = EXCLUDED.status, original_size = \
-             EXCLUDED.original_size, compressed_size = EXCLUDED.compressed_size, \
-             deduplicated_size = EXCLUDED.deduplicated_size, repo_unique_csize = \
-             EXCLUDED.repo_unique_csize, files_processed = EXCLUDED.files_processed, \
-             duration_secs = EXCLUDED.duration_secs, error_message = EXCLUDED.error_message, \
-             warnings = EXCLUDED.warnings, borg_version = EXCLUDED.borg_version, matched = \
-             EXCLUDED.matched, archive_name = EXCLUDED.archive_name, borg_command = \
-             COALESCE(EXCLUDED.borg_command, backup_reports.borg_command), failed_command_source \
-             = EXCLUDED.failed_command_source",
+            "(repo_id, agent_id, started_at, archive_name) WHERE archive_name IS NOT NULL",
         )
     } else {
         upsert_backup_report!(
             pool,
             params,
-            "INSERT INTO backup_reports (agent_id, repo_id, schedule_id, started_at, finished_at, \
-             status, original_size, compressed_size, deduplicated_size, repo_unique_csize, \
-             files_processed, duration_secs, error_message, warnings, borg_version, matched, \
-             archive_name, borg_command, failed_command_source) VALUES ($1, $2, $3, $4, $5, $6, \
-             $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19) ON CONFLICT (repo_id, \
-             agent_id, started_at) WHERE archive_name IS NULL DO UPDATE SET schedule_id = \
-             COALESCE(EXCLUDED.schedule_id, backup_reports.schedule_id), finished_at = \
-             EXCLUDED.finished_at, status = EXCLUDED.status, original_size = \
-             EXCLUDED.original_size, compressed_size = EXCLUDED.compressed_size, \
-             deduplicated_size = EXCLUDED.deduplicated_size, repo_unique_csize = \
-             EXCLUDED.repo_unique_csize, files_processed = EXCLUDED.files_processed, \
-             duration_secs = EXCLUDED.duration_secs, error_message = EXCLUDED.error_message, \
-             warnings = EXCLUDED.warnings, borg_version = EXCLUDED.borg_version, matched = \
-             EXCLUDED.matched, archive_name = EXCLUDED.archive_name, borg_command = \
-             COALESCE(EXCLUDED.borg_command, backup_reports.borg_command), failed_command_source \
-             = EXCLUDED.failed_command_source",
+            "(repo_id, agent_id, started_at) WHERE archive_name IS NULL",
         )
     }
 }

@@ -219,8 +219,7 @@ impl BackupEngine {
         // One pattern also takes `db-2`'s archives for `db`, so the listing is
         // narrowed to this host's own names before the newest is picked.
         let glob_pattern = archive_names::host_glob(hostname);
-        let list_args = [
-            "list",
+        let list_options = [
             "--lock-wait",
             "600",
             "--short",
@@ -229,6 +228,7 @@ impl BackupEngine {
             "-a",
             &*glob_pattern,
         ];
+        let list_args = self.borg.command_line()?.repo_list(&list_options, None);
         let output = self.run_borg_command(target, &list_args, &env_vars).await?;
 
         let exit_code = output.status.code().unwrap_or(-1);

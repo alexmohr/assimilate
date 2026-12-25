@@ -16,7 +16,11 @@ use russh_sftp::{
     protocol::{FileAttributes, OpenFlags},
 };
 use serde::{Deserialize, Serialize};
-use shared::{responses::DeployStep, ssh_host_keys::SshHostKeyScan};
+use shared::{
+    borg::{CommandLine, version::BorgVersion},
+    responses::DeployStep,
+    ssh_host_keys::SshHostKeyScan,
+};
 use tokio::io::AsyncWriteExt;
 use tracing::{info, warn};
 
@@ -111,7 +115,8 @@ pub struct TestConnectionResponse {
     pub borg_installed: bool,
     /// Version string reported by `borg --version`, if borg was found.
     pub borg_version: Option<String>,
-    /// Human-readable error message, present when either the connection or the borg check failed.
+    /// Human-readable error message, present when the connection or the borg check failed, or
+    /// when the borg found there cannot serve repositories to Assimilate.
     pub error: Option<String>,
 }
 
@@ -787,22 +792,28 @@ pub async fn test_connection(
         }
     };
 
-    if exit_code == 0 {
-        let version = stdout.trim().to_string();
-        info!(host = %req.ssh_host, version = %version, "connection test: borg found");
-        Ok(TestConnectionResponse {
-            ssh_ok: true,
-            borg_installed: true,
-            borg_version: Some(version),
-            error: None,
-        })
-    } else {
-        Ok(TestConnectionResponse {
-            ssh_ok: true,
-            borg_installed: false,
-            borg_version: None,
-            error: None,
-        })
+    let answer = borg_answer(exit_code, &stdout);
+    info!(host = %req.ssh_host, version = ?answer.borg_version, "connection test: borg checked");
+    Ok(answer)
+}
+
+/// What a reachable host's answer to `borg --version` says about its borg.
+fn borg_answer(exit_code: u32, stdout: &str) -> TestConnectionResponse {
+    let version = (exit_code == 0).then(|| stdout.trim().to_owned());
+    TestConnectionResponse {
+        ssh_ok: true,
+        borg_installed: version.is_some(),
+        error: version
+            .as_deref()
+            .and_then(BorgVersion::from_output)
+            .filter(|version| CommandLine::try_from(version).is_err())
+            .map(|version| {
+                format!(
+                    "borg {version} on this host cannot serve repositories to borg 1.x, which \
+                     Assimilate needs: install borg 1.4 there"
+                )
+            }),
+        borg_version: version,
     }
 }
 
@@ -1939,6 +1950,29 @@ mod tests {
         server_key: "S3rverKey=",
         agent_hostname: "test-host",
     };
+
+    #[test]
+    fn a_host_serving_borg_2_is_reported_as_unusable() {
+        let answer = super::borg_answer(0, "borg 2.0.0b25\n");
+        assert!(answer.ssh_ok && answer.borg_installed);
+        assert_eq!(answer.borg_version.as_deref(), Some("borg 2.0.0b25"));
+        let error = answer.error.unwrap();
+        assert!(error.contains("borg 2.0.0b25"), "{error}");
+        assert!(error.contains("install borg 1.4"), "{error}");
+    }
+
+    #[test]
+    fn a_host_with_any_other_borg_is_reported_as_it_answered() {
+        for version in ["borg 1.4.1", "borg14 1.4.0", "a wrapper's own words"] {
+            let answer = super::borg_answer(0, &format!("{version}\n"));
+            assert!(answer.ssh_ok && answer.borg_installed);
+            assert_eq!(answer.borg_version.as_deref(), Some(version));
+            assert_eq!(answer.error, None);
+        }
+        let without = super::borg_answer(127, "");
+        assert!(without.ssh_ok && !without.borg_installed);
+        assert_eq!((without.borg_version, without.error), (None, None));
+    }
 
     #[test]
     fn the_borg_probe_asks_for_the_providers_binary() {

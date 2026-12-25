@@ -20,13 +20,16 @@
 
 pub mod listing;
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    ffi::OsStr,
+};
 
 use listing::{Disappeared, Listing};
 use shared::{
     append_only::MaintenanceOutcome,
     archive_names::{legacy_glob, schedule_glob},
-    borg::item_metadata,
+    borg::{CommandLine, item_metadata},
     protocol::RepoOpKind,
     prune::Retention,
     time::Timestamp,
@@ -212,6 +215,17 @@ fn borg_failure(what: &str, output: &std::process::Output) -> ApiError {
     }
 }
 
+/// `output`, unless borg failed. Exit code 1 is a warning.
+fn unless_failed(
+    what: &str,
+    output: std::process::Output,
+) -> Result<std::process::Output, ApiError> {
+    match output.status.code() {
+        Some(0 | 1) => Ok(output),
+        _ => Err(borg_failure(what, &output)),
+    }
+}
+
 struct Repo<'a> {
     state: &'a AppState,
     url: String,
@@ -220,31 +234,31 @@ struct Repo<'a> {
 
 impl Repo<'_> {
     async fn run(&self, args: &[String]) -> Result<std::process::Output, ApiError> {
+        self.run_built(|_| args.to_vec()).await
+    }
+
+    async fn run_built<A: AsRef<OsStr>>(
+        &self,
+        build: impl FnOnce(CommandLine) -> Vec<A>,
+    ) -> Result<std::process::Output, ApiError> {
         Borg::new()
             .with_registry(self.state.task_registry.clone())
-            .run(args, &self.env)
+            .run_built(build, &self.env)
             .await
             .map_err(|e| ApiError::Internal(format!("failed to run borg: {e}")))
     }
 
     /// Runs borg and returns it unless it failed. Exit code 1 is a warning.
     async fn run_ok(&self, what: &str, args: &[String]) -> Result<std::process::Output, ApiError> {
-        let output = self.run(args).await?;
-        match output.status.code() {
-            Some(0 | 1) => Ok(output),
-            _ => Err(borg_failure(what, &output)),
-        }
+        unless_failed(what, self.run(args).await?)
     }
 
     async fn list(&self) -> Result<Listing, ApiError> {
-        let args = [
-            "list".to_owned(),
-            "--json".to_owned(),
-            "--lock-wait".to_owned(),
-            LOCK_WAIT_SECS.to_owned(),
-            self.url.clone(),
-        ];
-        let output = self.run_ok("borg list failed", &args).await?;
+        let options = ["--json", "--lock-wait", LOCK_WAIT_SECS];
+        let output = self
+            .run_built(|line| line.repo_list(&options, Some(&self.url)))
+            .await?;
+        let output = unless_failed("borg list failed", output)?;
         Listing::parse(&output.stdout)
     }
 }

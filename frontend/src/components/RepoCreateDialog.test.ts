@@ -203,6 +203,24 @@ describe('RepoCreateDialog', () => {
     expect(document.body.textContent).toContain('SSH OK, borg not found')
   })
 
+  it('says why a borg found on the host cannot be used', async () => {
+    vi.mocked(apiClient.post).mockResolvedValue({
+      data: {
+        ssh_ok: true,
+        borg_installed: true,
+        borg_version: 'borg 2.0.0b25',
+        error: 'borg 2.0.0b25 on this host cannot serve repositories to borg 1.x',
+      },
+    } as never)
+    mount()
+    await setField('SSH host', 'backup.example.com')
+    dialogButton('Test Connection').click()
+    await flushPromises()
+    const result = document.body.querySelector('.deploy-result')
+    expect(result?.textContent).toContain('SSH OK, but borg 2.0.0b25 on this host cannot serve')
+    expect(result?.classList.contains('result-warn')).toBe(true)
+  })
+
   it('will not test or browse before a host is entered', () => {
     mount()
     expect(dialogButton('Test Connection').disabled).toBe(true)

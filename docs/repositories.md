@@ -20,7 +20,7 @@ echo "<server-public-key>" >> ~/.ssh/authorized_keys
 
 To make a repository append-only, so agents cannot delete from it, turn it on in the repository's settings: Assimilate edits the host's `authorized_keys` itself. See [Append-only Repositories](append-only.md).
 
-Once the key is in place, use the **Test Connection** button in the new or import repository dialog to verify SSH connectivity and confirm that `borg` is installed on the remote host.
+Once the key is in place, use the **Test Connection** button in the new or import repository dialog to verify SSH connectivity and confirm that `borg` is installed on the remote host. A host whose `borg` is version 2 is reported as unusable, because borg 2 does not serve repositories to the borg 1.x that Assimilate needs.
 
 On the first successful borg connection, Assimilate records the repository host's SSH key against the repository and pins it to a dedicated, per-repository `known_hosts` file for all server-side borg operations. If the repository host's key later changes, syncs fail with a host-identification-changed error until an admin reviews the new key's fingerprint and accepts it from the repository's page.
 

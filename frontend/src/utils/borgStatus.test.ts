@@ -21,5 +21,10 @@ describe('borgProblem', () => {
     const problem = borgProblem({ state: 'broken', binary: 'borg', reason: 'permission denied' })
     expect(problem?.chip).toBe('Borg not working')
     expect(problem?.detail).toContain('permission denied')
+
+    const reason = 'borg 2.0.0b25 is not supported'
+    expect(borgProblem({ state: 'broken', binary: '/opt/borg', reason })?.detail).toContain(
+      `The agent cannot use /opt/borg: ${reason}.`,
+    )
   })
 })

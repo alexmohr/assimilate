@@ -6,7 +6,7 @@
 
 #![cfg(unix)]
 
-use std::{os::unix::fs::PermissionsExt as _, path::Path};
+use std::path::Path;
 
 /// What one run of a script left behind.
 pub struct Run {
@@ -21,12 +21,23 @@ pub struct Run {
 }
 
 /// Writes the executable `body` as `name` in `dir`, returning its path.
+///
+/// A shell writes it: had this process held the file open for writing, a
+/// child another test forks meanwhile could inherit that descriptor and make
+/// running the script fail with "Text file busy".
 pub async fn install(dir: &Path, name: &str, body: &str) -> String {
     let path = dir.join(name);
-    tokio::fs::write(&path, body).await.unwrap();
-    tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+    let written = tokio::process::Command::new("sh")
+        .args([
+            "-c",
+            r#"printf '%s' "$1" > "$0.new" && chmod 755 "$0.new" && mv "$0.new" "$0""#,
+        ])
+        .arg(&path)
+        .arg(body)
+        .status()
         .await
         .unwrap();
+    assert!(written.success(), "could not write {}", path.display());
     path.to_string_lossy().into_owned()
 }
 

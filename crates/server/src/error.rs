@@ -8,7 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde_json::json;
-use shared::ssh_host_keys::SshHostKeyScan;
+use shared::{borg::version::UnsupportedBorg, ssh_host_keys::SshHostKeyScan};
 
 /// API error types with structured HTTP response mapping.
 #[derive(Debug, thiserror::Error)]
@@ -88,6 +88,20 @@ impl ApiError {
     /// [`Self::AdminActionFailed`]: `what` failed, and why.
     pub fn admin_action_failed<E: std::fmt::Display>(what: &str) -> impl FnOnce(E) -> Self {
         move |e| Self::AdminActionFailed(format!("{what}: {e}"))
+    }
+
+    /// Turns the reason borg could not be started into an error: `what` failed,
+    /// and why. That the server's borg is one Assimilate cannot drive is shown
+    /// to the caller, since nothing works until it is replaced; any other
+    /// reason is an [`Self::Internal`].
+    pub fn borg_not_started(what: &str) -> impl FnOnce(std::io::Error) -> Self {
+        move |e| {
+            if matches!(e.get_ref(), Some(e) if e.is::<UnsupportedBorg>()) {
+                Self::ServiceUnavailable(format!("the server cannot run borg: {e}"))
+            } else {
+                Self::Internal(format!("{what}: {e}"))
+            }
+        }
     }
 
     /// This error for an admin-only action: the reason an [`Self::Internal`]
@@ -452,6 +466,28 @@ mod tests {
         );
         let other = ApiError::BadGateway("unreachable".into()).shown_to_admin();
         assert!(matches!(other, ApiError::BadGateway(_)), "{other:?}");
+    }
+
+    #[test]
+    fn only_an_unsupported_borg_is_shown_as_why_borg_did_not_start() {
+        let version: shared::borg::version::BorgVersion = "2.0.0b25".parse().unwrap();
+        let unsupported = shared::borg::CommandLine::try_from(&version).unwrap_err();
+        let shown = ApiError::borg_not_started("failed to spawn borg")(unsupported.into());
+        assert!(
+            matches!(
+                shown,
+                ApiError::ServiceUnavailable(ref msg)
+                    if msg.contains("borg 2.0.0b25 is not supported")
+            ),
+            "{shown:?}"
+        );
+
+        let hidden =
+            ApiError::borg_not_started("failed to spawn borg")(std::io::Error::other("no exec"));
+        assert!(
+            matches!(hidden, ApiError::Internal(ref msg) if msg == "failed to spawn borg: no exec"),
+            "{hidden:?}"
+        );
     }
 
     #[tokio::test]

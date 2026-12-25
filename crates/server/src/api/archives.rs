@@ -332,7 +332,7 @@ pub(crate) fn stream_export_tar_lz4(
 
     let mut child = borg
         .spawn(&args, env)
-        .map_err(|e| ApiError::Internal(format!("failed to spawn borg: {e}")))?;
+        .map_err(ApiError::borg_not_started("failed to spawn borg"))?;
 
     let borg_stdout = child
         .take_stdout()
@@ -490,7 +490,7 @@ pub(crate) fn stream_extract(
             ],
             env,
         )
-        .map_err(|e| ApiError::Internal(format!("failed to spawn borg: {e}")))?;
+        .map_err(ApiError::borg_not_started("failed to spawn borg"))?;
 
     let stdout = child
         .take_stdout()
@@ -862,7 +862,7 @@ pub async fn archive_info(
             &env,
         ))
         .await
-        .map_err(|e| ApiError::Internal(format!("failed to execute borg: {e}")))?;
+        .map_err(ApiError::borg_not_started("failed to execute borg"))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1749,7 +1749,7 @@ impl BorgListing<'_> {
         let mut child = Borg::new()
             .with_registry(self.task_registry.clone())
             .spawn(&args, self.env)
-            .map_err(|e| ApiError::Internal(format!("failed to spawn borg: {e}")))?;
+            .map_err(ApiError::borg_not_started("failed to spawn borg"))?;
 
         let no_stdout = || ApiError::Internal("no stdout from borg".to_string());
         let stdout = child.take_stdout().ok_or_else(no_stdout)?;

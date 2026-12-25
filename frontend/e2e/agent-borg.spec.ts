@@ -72,3 +72,31 @@ test.describe('Agent without borg', () => {
     await expect(page.getByTestId('borg-notice')).toHaveCount(0)
   })
 })
+
+/**
+ * A repository host whose borg is version 2, which the server's Test
+ * Connection reports as unusable. No demo host has a borg 2, so the answer is
+ * the one the server gives for it.
+ */
+test('Test Connection warns about a repository host with borg 2', async ({ page }) => {
+  await page.route('**/api/ssh/test-connection', (route) =>
+    route.fulfill({
+      json: {
+        ssh_ok: true,
+        borg_installed: true,
+        borg_version: 'borg 2.0.0b25',
+        error:
+          'borg 2.0.0b25 on this host cannot serve repositories to borg 1.x, which Assimilate needs: install borg 1.4 there',
+      },
+    }),
+  )
+  await loginAsAdmin(page)
+  await page.goto('/repos')
+  await page.waitForLoadState('networkidle')
+  await page.getByRole('button', { name: 'Import' }).click()
+
+  const dialog = page.getByRole('dialog', { name: 'Import Repository' })
+  await dialog.getByPlaceholder('backup.example.com').fill('storage.example.com')
+  await dialog.getByRole('button', { name: 'Test Connection' }).click()
+  await expect(dialog.getByText('SSH OK, but borg 2.0.0b25 on this host')).toBeVisible()
+})

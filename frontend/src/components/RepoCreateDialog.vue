@@ -493,6 +493,11 @@ async function submit(): Promise<void> {
   }
 }
 
+/** Why the borg found on the tested host cannot be used, if it cannot. */
+const unusableBorg = computed(() =>
+  testConn.result?.borg_installed ? (testConn.result.error ?? null) : null,
+)
+
 async function testConnection(): Promise<void> {
   testConn.loading = true
   testConn.result = null
@@ -687,9 +692,10 @@ defineExpose({ reset })
           <span
             v-if="testConn.result"
             class="deploy-result"
-            :class="testConn.result.ssh_ok ? 'result-ok' : 'result-warn'"
+            :class="testConn.result.ssh_ok && !unusableBorg ? 'result-ok' : 'result-warn'"
           >
-            <template v-if="testConn.result.ssh_ok && testConn.result.borg_installed"
+            <template v-if="unusableBorg">SSH OK, but {{ unusableBorg }}</template>
+            <template v-else-if="testConn.result.ssh_ok && testConn.result.borg_installed"
               >SSH OK, borg {{ testConn.result.borg_version }}</template
             >
             <template v-else-if="testConn.result.ssh_ok">SSH OK, borg not found</template>

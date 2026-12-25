@@ -31,8 +31,8 @@ export function borgProblem(status: BorgStatus | null | undefined): BorgProblem 
     case 'broken':
       return {
         chip: 'Borg not working',
-        heading: 'Borg does not run on this host',
-        detail: `The agent could not get a version from ${status.binary}: ${status.reason}. Backups for this host will fail until that is fixed.`,
+        heading: 'Borg cannot be used on this host',
+        detail: `The agent cannot use ${status.binary}: ${status.reason}. Backups for this host will fail until that is fixed.`,
       }
   }
 }

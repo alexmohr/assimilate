@@ -37,19 +37,12 @@ pub(super) async fn refresh_repo_info_stats(
     timeout: Duration,
     task_registry: &shared::task_registry::TaskRegistry,
 ) {
-    let args = [
-        "info",
-        "--json",
-        "--lock-wait",
-        LOCK_WAIT_SECS,
-        "--",
-        borg_repo,
-    ];
+    let options = ["--json", "--lock-wait", LOCK_WAIT_SECS, "--"];
     let output = match tokio::time::timeout(
         timeout,
         Borg::new()
             .with_registry(task_registry.clone())
-            .run(&args, env),
+            .run_built(|line| line.repo_info(&options, Some(borg_repo)), env),
     )
     .await
     {

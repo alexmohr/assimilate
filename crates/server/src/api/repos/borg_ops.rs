@@ -3,7 +3,7 @@
 
 use std::{collections::HashMap, time::Duration};
 
-use shared::types::BorgEncryption;
+use shared::{borg::CommandLine, types::BorgEncryption};
 use sqlx::PgPool;
 use tracing::{error, warn};
 
@@ -240,7 +240,12 @@ pub(super) async fn run_borg_info_once(
         exit_code,
         stdout,
         stderr,
-    } = run_borg_command(&["info", "--json", repo_url], env, task_registry).await?;
+    } = run_borg_command(
+        |line| line.repo_info(&["--json"], Some(repo_url)),
+        env,
+        task_registry,
+    )
+    .await?;
 
     if exit_code != 0 {
         error!(exit_code, stderr = %stderr, "borg info failed");
@@ -321,14 +326,13 @@ pub(super) async fn clear_stale_cache_lock_if_present(
 ) -> Option<String> {
     let output = Borg::new()
         .with_registry(task_registry.clone())
-        .run(
-            &[
-                "info",
-                "--json",
-                "--lock-wait",
-                CACHE_LOCK_PROBE_WAIT_SECS,
-                repo_url,
-            ],
+        .run_built(
+            |line| {
+                line.repo_info(
+                    &["--json", "--lock-wait", CACHE_LOCK_PROBE_WAIT_SECS],
+                    Some(repo_url),
+                )
+            },
             env,
         )
         .await
@@ -406,7 +410,7 @@ pub(super) async fn run_borg_break_lock(
         stdout,
         stderr,
     } = run_borg_command(
-        &["break-lock", "--lock-wait", LOCK_WAIT_SECS, repo_url],
+        |_| vec!["break-lock", "--lock-wait", LOCK_WAIT_SECS, repo_url],
         env,
         task_registry,
     )
@@ -463,7 +467,7 @@ pub(super) async fn run_borg_init(
         stdout,
         stderr,
     } = run_borg_command(
-        &["init", "--encryption", encryption.as_borg_arg(), repo_url],
+        |line| line.create_repo(encryption.as_borg_arg(), repo_url),
         env,
         task_registry,
     )
@@ -494,21 +498,22 @@ struct BorgOutput {
     stderr: String,
 }
 
-/// Runs borg with `args` to completion.
+/// Runs borg to completion with the arguments `build` writes for the installed
+/// one.
 ///
 /// # Errors
 ///
 /// Returns [`ApiError::Internal`] if borg cannot be started.
-async fn run_borg_command(
-    args: &[&str],
+async fn run_borg_command<'a>(
+    build: impl FnOnce(CommandLine) -> Vec<&'a str>,
     env: &HashMap<String, String>,
     task_registry: &shared::task_registry::TaskRegistry,
 ) -> Result<BorgOutput, ApiError> {
     let output = Borg::new()
         .with_registry(task_registry.clone())
-        .run(args, env)
+        .run_built(build, env)
         .await
-        .map_err(|e| ApiError::Internal(format!("failed to execute borg: {e}")))?;
+        .map_err(ApiError::borg_not_started("failed to execute borg"))?;
     Ok(BorgOutput {
         exit_code: output.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -559,7 +564,6 @@ pub(super) async fn run_borg_list_with_retry(
     // immediately; adding `--format` forces per-archive metadata loads and
     // makes full resyncs crawl on large repositories. `MetadataListing` does
     // that for the archives a sync has no metadata of.
-    let args = borg_list_args(borg_repo);
     let stage_deadline = tokio::time::Instant::now()
         .checked_add(stage_timeout)
         .unwrap_or_else(tokio::time::Instant::now);
@@ -576,7 +580,12 @@ pub(super) async fn run_borg_list_with_retry(
         }
         let attempt_timeout = timeout.min(remaining);
 
-        let output = match tokio::time::timeout(attempt_timeout, borg.run(&args, env)).await {
+        let output = match tokio::time::timeout(
+            attempt_timeout,
+            borg.run_built(|line| borg_list_args(line, borg_repo), env),
+        )
+        .await
+        {
             Ok(Ok(output)) => output,
             Ok(Err(e)) => {
                 return Err(ApiError::Internal(format!(
@@ -646,15 +655,11 @@ pub(super) async fn run_borg_list_with_retry(
     }
 }
 
-pub(super) fn borg_list_args(borg_repo: &str) -> [&str; 6] {
-    [
-        "list",
-        "--json",
-        "--lock-wait",
-        LOCK_WAIT_SECS,
-        "--",
-        borg_repo,
-    ]
+fn borg_list_args(line: CommandLine, borg_repo: &str) -> Vec<&str> {
+    line.repo_list(
+        &["--json", "--lock-wait", LOCK_WAIT_SECS, "--"],
+        Some(borg_repo),
+    )
 }
 
 #[cfg(test)]
@@ -758,7 +763,7 @@ mod tests {
 
     #[test]
     fn borg_list_args_do_not_request_archive_metadata_format() {
-        let args = borg_list_args("ssh://borg@example.test/repo");
+        let args = borg_list_args(CommandLine::V1, "ssh://borg@example.test/repo");
         assert_eq!(
             args,
             [

@@ -65,8 +65,11 @@ pub(super) async fn run_init_repo_task(
     }
 
     let borg = Borg::new(task_registry);
-    let init_args = ["init", "--encryption", encryption.as_borg_arg(), repo_url];
-    let output = tokio::time::timeout(Duration::from_mins(2), borg.run(&init_args, &env))
+    let init = borg.run_built(
+        |line| line.create_repo(encryption.as_borg_arg(), repo_url),
+        &env,
+    );
+    let output = tokio::time::timeout(Duration::from_mins(2), init)
         .await
         .map_err(|_| "borg init timed out after 120 seconds".to_owned())?
         .map_err(|e| format!("failed to execute borg: {e}"))?;

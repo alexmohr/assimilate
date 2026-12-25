@@ -14,6 +14,7 @@ import {
   defaultSshForm,
   rolloutTitle,
   sshCredentials,
+  sshReason,
   upgradeNote,
   upgradePlan,
   type UpgradeCandidate,
@@ -48,11 +49,13 @@ const props = withDefaults(
     rollout: UseAgentUpgradeRolloutReturn
     /** Which agents start selected; every one that can be upgraded when absent. */
     preselect?: readonly number[] | null
+    /** Whether to offer the caller's SSH upgrade in place of a self-update (`useSsh`). */
+    offerSsh?: boolean
   }>(),
-  { preselect: null },
+  { preselect: null, offerSsh: false },
 )
 
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; useSsh: [] }>()
 
 const { status, starting, busy, error } = props.rollout
 
@@ -62,7 +65,12 @@ const candidates = computed<UpgradeCandidate[]>(() =>
       signedAgentAvailable: props.signedAgentAvailable,
       canSsh: props.canSsh,
     })
-    return { agent, plan, note: upgradeNote(agent, plan, props.backingUp.has(agent.id)) }
+    return {
+      agent,
+      plan,
+      note: upgradeNote(agent, plan, props.backingUp.has(agent.id)),
+      sshReason: sshReason(agent, plan),
+    }
   }),
 )
 
@@ -85,6 +93,11 @@ const pace = ref<UpgradePace>('two')
 
 /** The review until a rollout exists: one already running, or the one started here. */
 const showProgress = computed(() => status.value !== null)
+
+/** Not while a rollout runs: it may be upgrading this very host. */
+const showSshOffer = computed(
+  () => props.offerSsh && (status.value === null || status.value.state === 'finished'),
+)
 
 const title = computed(() =>
   status.value === null ? 'Upgrade agents' : rolloutTitle(status.value),
@@ -151,7 +164,23 @@ async function done(): Promise<void> {
       v-model:pace="pace"
       :candidates="candidates"
       :target-version="targetVersion"
+      :signed-agent-available="signedAgentAvailable"
     />
+    <div
+      v-if="showSshOffer"
+      class="upgrade-ssh-offer"
+    >
+      <span class="field-hint">
+        The host cannot fetch the build from this server, or needs a new bundled borg?
+      </span>
+      <button
+        type="button"
+        class="btn btn-sm btn-ghost"
+        @click="emit('useSsh')"
+      >
+        Upgrade over SSH instead
+      </button>
+    </div>
 
     <template #footer>
       <ModalFormActions
@@ -202,3 +231,13 @@ async function done(): Promise<void> {
     </template>
   </BaseModal>
 </template>
+
+<style scoped>
+.upgrade-ssh-offer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-top: var(--space-6);
+}
+</style>

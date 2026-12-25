@@ -274,7 +274,10 @@ async function mountAsAdmin(
   return wrapper
 }
 
-/** Clicks the header's Upgrade button, opening `AgentDeployDialog`. */
+/**
+ * Clicks the header's Upgrade button, opening `UpgradeAgentsDialog` for a host
+ * that can update itself and `AgentDeployDialog` for any other.
+ */
 async function openUpgradeDialog(wrapper: VueWrapper<ComponentPublicInstance>): Promise<void> {
   await wrapper
     .findAll('.detail-actions > button')
@@ -1814,15 +1817,18 @@ describe('AgentDetailView - tab structure and settings', () => {
     /** Opens Upgrade on a ready host, with `existing` as the server's rollout, if any. */
     async function openSelfUpdate(
       existing: Record<string, unknown> | null = null,
+      agentVersion: string | null = '2.0.0',
     ): Promise<VueWrapper<ComponentPublicInstance>> {
       vi.mocked(apiClient.get).mockImplementation((url: string) => {
         if (url === '/agents')
-          return Promise.resolve({ data: [{ ...mockAgent, host_policy: policyReport() }] })
+          return Promise.resolve({
+            data: [{ ...mockAgent, agent_commit_count: 1, host_policy: policyReport() }],
+          })
         if (url === '/system/version')
           return Promise.resolve({
             data: {
-              agent_version: '2.0.0',
-              server_commit_count: null,
+              agent_version: agentVersion,
+              server_commit_count: 2,
               signed_agent_available: true,
             },
           })
@@ -1845,6 +1851,13 @@ describe('AgentDetailView - tab structure and settings', () => {
       dialog.vm.$emit('close')
       await flushPromises()
       expect(wrapper.findComponent(UpgradeAgentsDialog).exists()).toBe(false)
+    })
+
+    // The commit counts alone offer Upgrade when the server cannot run its build.
+    it('opens the SSH deploy when the server does not know its build version', async () => {
+      const wrapper = await openSelfUpdate(null, null)
+      expect(wrapper.findComponent(UpgradeAgentsDialog).exists()).toBe(false)
+      expect(wrapper.findComponent({ name: 'AgentDeployDialog' }).exists()).toBe(true)
     })
 
     it('switches to the SSH deploy when asked to', async () => {

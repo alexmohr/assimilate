@@ -1830,6 +1830,44 @@ describe('ScheduleDetailView - WebSocket handlers', () => {
     expect(wrapper.text()).toContain('/srv/data.tar')
   })
 
+  it('shows the database dump the backup is running until it ends', async () => {
+    const wrapper = await renderAndStartBackup()
+    const report = async (
+      agentId: number,
+      scheduleId: number | null,
+      repoId: number,
+      phase: string,
+    ): Promise<void> => {
+      wsHandlers['DatabaseDump']?.({
+        hostname: 'web-server-01',
+        agent_id: agentId,
+        schedule_id: scheduleId,
+        repo_id: repoId,
+        dump: {
+          source: { runtime: 'docker', namespace: '', name: 'influxdb' },
+          database: 'instance',
+          phase,
+          elapsed_secs: 2170,
+          bytes: 0,
+        },
+      })
+      await nextTick()
+    }
+
+    // Another host's dump, another schedule's, and one into another repository.
+    await report(99, 1, 20, 'preparing')
+    await report(10, 2, 20, 'preparing')
+    await report(10, null, 4242, 'preparing')
+    expect(wrapper.find('.dump-status').exists()).toBe(false)
+
+    await report(10, 1, 20, 'preparing')
+    expect(wrapper.find('.dump-status').text()).toMatch(/^influxdb \/ instance, preparing for 36m/)
+    expect(wrapper.find('.live-log-empty').exists()).toBe(false)
+
+    await report(10, 1, 20, 'finished')
+    expect(wrapper.find('.dump-status').exists()).toBe(false)
+  })
+
   it('BackupLog with wrong schedule_id does not update progress', async () => {
     const wrapper = await renderAndStartBackup()
 

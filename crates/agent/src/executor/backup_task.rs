@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     backup::{BackupEngine, BackupError, BackupResult, BackupTarget, CanaryResult, CanaryToken},
-    database::{PreparedDumps, RuntimeClients},
+    database::{DumpMonitor, PreparedDumps, ReportDump, RuntimeClients, dump_limit},
 };
 
 pub(crate) fn make_failed_report(
@@ -101,7 +101,9 @@ pub(super) async fn run_backup_task(
     });
 
     let dumps = match prepare_run(&target, schedule_id, outbound_tx, engine).await {
-        Ok(dumps) => dumps,
+        Ok(dumps) => {
+            dumps.map(|dumps| dumps.monitored(dump_monitor(repo_id, &target, outbound_tx)))
+        }
         Err(reason) => {
             error!(repo_id = ?repo_id, reason = %reason, "backup could not be prepared");
             let report = failed_with_setup_warnings(
@@ -180,6 +182,41 @@ pub(super) async fn run_backup_task(
         send_canary_result(repo_id, nonce, run_id, canary_result, outbound_tx).await;
         BackupEngine::cleanup_canary(canary).await;
     }
+}
+
+/// What watches the dumps of `target`'s backup into `repo_id`.
+fn dump_monitor(
+    repo_id: RepoId,
+    target: &BackupTarget,
+    outbound_tx: &mpsc::Sender<AgentToServer>,
+) -> DumpMonitor {
+    let reading = target.stall_timeout;
+    let sending = dump_limit(reading, target.dump_stall_timeout_secs);
+    let report = dump_reports(repo_id, target, outbound_tx);
+    DumpMonitor::new(sending, reading, report)
+}
+
+/// Sends the reports on the dumps of `target`'s backup to the server. One
+/// that sent no limit for them does not know the reports either, and gets
+/// none.
+pub(super) fn dump_reports(
+    repo_id: RepoId,
+    target: &BackupTarget,
+    outbound_tx: &mpsc::Sender<AgentToServer>,
+) -> Option<ReportDump> {
+    target.dump_stall_timeout_secs?;
+    let schedule_id = target.schedule_id;
+    let outbound = outbound_tx.clone();
+    Some(Box::new(move |dump| {
+        let message = AgentToServer::DatabaseDump {
+            repo_id,
+            schedule_id,
+            dump,
+        };
+        // One that finds the connection busy is dropped: the next one says
+        // the same.
+        outbound.try_send(message).ok();
+    }))
 }
 
 /// Everything that happens before borg runs, returning the database dumps

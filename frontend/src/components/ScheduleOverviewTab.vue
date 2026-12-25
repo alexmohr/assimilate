@@ -63,6 +63,8 @@ const props = defineProps<{
   archiveProgress: ArchiveProgressData | null
   /** What the run's pre- and post-backup scripts have printed so far. */
   hookOutput?: readonly HookOutputEntry[]
+  /** The database dump running right now, in words. */
+  dump?: string | null
   /** Every dependency this schedule's agents need, per agent. */
   dependencies?: readonly ScheduleDependencyResponse[]
   /** Runs skipped because a dependency did not answer, waiting for it to come back. */
@@ -212,6 +214,7 @@ const dependencySummaries = computed(() =>
       :estimated-remaining-secs="estimatedRemainingSecs"
       :progress="archiveProgress"
       :hook-output="hookOutput"
+      :dump="dump"
       :waiting-for="backupQueued ? backupHostname : null"
     />
 

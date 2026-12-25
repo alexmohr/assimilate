@@ -9,7 +9,11 @@
 //!
 //! [`MAX_MESSAGE_LEN`]: shared::agent_channel::MAX_MESSAGE_LEN
 
-use shared::{borg::log_json::truncate_chars, types::BackupReport};
+use shared::{
+    borg::log_json::truncate_chars,
+    database::{DatabaseSourceId, DumpProgress},
+    types::BackupReport,
+};
 
 /// Longest backup log line kept. borg's progress lines and the lines a
 /// pre- or post-backup hook forwards are far shorter.
@@ -35,6 +39,18 @@ pub(super) const MAX_ARCHIVE_NAME_CHARS: usize = 255;
 /// Longest canary nonce kept. The agent makes one up as a UUID, 36
 /// characters long.
 pub(super) const MAX_CANARY_NONCE_CHARS: usize = 64;
+
+/// Longest database, source or namespace name kept from a running dump. A
+/// `SQLite` database is named after its file, so a path has to fit.
+pub(super) const MAX_DUMP_NAME_CHARS: usize = 512;
+
+/// Longest running time of a dump taken from an agent: thirty days, past the
+/// longest backup the server lets run.
+pub(super) const MAX_DUMP_SECS: u64 = 30 * 24 * 60 * 60;
+
+/// Largest number the browser reads exactly, the most bytes taken from an
+/// agent for a dump.
+pub(super) const MAX_DUMP_BYTES: u64 = (1 << 53) - 1;
 
 /// Most warnings kept on a backup report. Any further ones are replaced by a
 /// single line saying how many were left out.
@@ -66,6 +82,23 @@ pub(super) fn bounded_nonce(nonce: String) -> String {
 /// `line` cut to [`MAX_BACKUP_LOG_LINE_CHARS`].
 pub(super) fn bounded_log_line(line: String) -> String {
     truncate_chars(line, MAX_BACKUP_LOG_LINE_CHARS)
+}
+
+/// `dump` with its names cut to [`MAX_DUMP_NAME_CHARS`] and its numbers held
+/// to [`MAX_DUMP_SECS`] and [`MAX_DUMP_BYTES`].
+pub(super) fn bounded_dump(dump: DumpProgress) -> DumpProgress {
+    let name = |name| truncate_chars(name, MAX_DUMP_NAME_CHARS);
+    DumpProgress {
+        source: DatabaseSourceId {
+            runtime: dump.source.runtime,
+            namespace: name(dump.source.namespace),
+            name: name(dump.source.name),
+        },
+        database: name(dump.database),
+        phase: dump.phase,
+        elapsed_secs: dump.elapsed_secs.min(MAX_DUMP_SECS),
+        bytes: dump.bytes.min(MAX_DUMP_BYTES),
+    }
 }
 
 /// `warning` cut to [`MAX_WARNING_CHARS`].
@@ -148,6 +181,31 @@ mod tests {
         );
         assert_eq!(bounded.archive_name.as_deref(), Some("archive"));
         assert_eq!(bounded.run_id.as_deref(), Some("run"));
+    }
+
+    #[test]
+    fn a_dump_report_is_cut_to_its_limits() {
+        let long = "x".repeat(MAX_DUMP_NAME_CHARS + 10);
+        let bounded = bounded_dump(DumpProgress {
+            source: DatabaseSourceId {
+                runtime: shared::database::DatabaseRuntime::Docker,
+                namespace: long.clone(),
+                name: long.clone(),
+            },
+            database: long,
+            phase: shared::database::DumpPhase::Sending,
+            elapsed_secs: u64::MAX,
+            bytes: u64::MAX,
+        });
+        for name in [
+            &bounded.source.namespace,
+            &bounded.source.name,
+            &bounded.database,
+        ] {
+            assert_eq!(name.chars().count(), MAX_DUMP_NAME_CHARS + "...".len());
+        }
+        assert_eq!(bounded.elapsed_secs, 30 * 24 * 60 * 60);
+        assert_eq!(bounded.bytes, 9_007_199_254_740_991);
     }
 
     #[test]

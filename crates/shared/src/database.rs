@@ -351,6 +351,59 @@ impl std::fmt::Display for DatabaseSourceId {
     }
 }
 
+/// How far a database dump of a running backup is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum DumpPhase {
+    /// The dump runs, but has sent no data yet: some engines write all of it
+    /// to disk first.
+    Preparing,
+    /// Its data flows into the archive.
+    Sending,
+    /// All of it is in the archive.
+    Finished,
+    /// It failed, which stops the backup.
+    Failed,
+}
+
+/// Where one database dump of a running backup is. Sent when the dump starts,
+/// when its first byte arrives, every few seconds while it runs, and when it
+/// ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DumpProgress {
+    /// The source the database belongs to.
+    pub source: DatabaseSourceId,
+    /// The database, or [`INSTANCE_DATABASE`] for a dump of a whole server.
+    pub database: String,
+    /// How far the dump is.
+    pub phase: DumpPhase,
+    /// How long ago the dump started, in seconds.
+    #[ts(type = "number")]
+    pub elapsed_secs: u64,
+    /// How many bytes it has sent so far.
+    #[ts(type = "number")]
+    pub bytes: u64,
+}
+
+impl DumpProgress {
+    /// Whether the dump still runs.
+    #[must_use]
+    pub const fn is_running(&self) -> bool {
+        match self.phase {
+            DumpPhase::Preparing | DumpPhase::Sending => true,
+            DumpPhase::Finished | DumpPhase::Failed => false,
+        }
+    }
+
+    /// Whether `other` reports on the same dump.
+    #[must_use]
+    pub fn is_same_dump(&self, other: &Self) -> bool {
+        self.source == other.source && self.database == other.database
+    }
+}
+
 /// A database workload as the agent last saw it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
 #[ts(export)]
@@ -770,6 +823,28 @@ impl DatabaseRestore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dump_runs_until_it_finishes_or_fails() {
+        let dump = |database: &str, phase| DumpProgress {
+            source: DatabaseSourceId {
+                runtime: DatabaseRuntime::Docker,
+                namespace: String::new(),
+                name: "influxdb".to_owned(),
+            },
+            database: database.to_owned(),
+            phase,
+            elapsed_secs: 5,
+            bytes: 0,
+        };
+        let preparing = dump(INSTANCE_DATABASE, DumpPhase::Preparing);
+        assert!(preparing.is_running());
+        assert!(dump(INSTANCE_DATABASE, DumpPhase::Sending).is_running());
+        assert!(!dump(INSTANCE_DATABASE, DumpPhase::Finished).is_running());
+        assert!(!dump(INSTANCE_DATABASE, DumpPhase::Failed).is_running());
+        assert!(preparing.is_same_dump(&dump(INSTANCE_DATABASE, DumpPhase::Failed)));
+        assert!(!preparing.is_same_dump(&dump("app", DumpPhase::Preparing)));
+    }
 
     #[test]
     fn a_new_database_name_is_plain_and_short() {

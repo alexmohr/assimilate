@@ -153,7 +153,11 @@ impl BackupEngine {
             let _ = snapshots;
             self.borg.clone()
         };
-        let run = borg.run_watched(&args, &env_vars, log_tx, target.stall_timeout);
+        let limit = super::watchdog::StallLimit {
+            after: target.stall_timeout,
+            dumps: dumps.map(PreparedDumps::running),
+        };
+        let run = borg.run_watched(&args, &env_vars, log_tx, limit);
         let watched = |result: Result<std::process::Output, WatchedError>| match result {
             Ok(output) => Ok(output),
             Err(WatchedError::Io(source)) => Err(BackupError::BorgIo {

@@ -2037,6 +2037,10 @@ pub struct SettingsResponse {
     /// the agent stops it, in seconds.
     pub backup_stall_timeout_secs: u64,
     #[ts(type = "number")]
+    /// How long a database dump may go without sending data before the agent
+    /// stops the backup, in seconds.
+    pub dump_stall_timeout_secs: u64,
+    #[ts(type = "number")]
     /// How long a backup run may stay running before the server stops it
     /// and marks it failed, in hours.
     pub started_run_limit_hours: u64,

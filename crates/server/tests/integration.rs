@@ -14256,6 +14256,39 @@ async fn test_backup_stall_and_run_limit_settings_default_round_trip_and_validat
     assert_eq!(body.get("started_run_limit_hours").unwrap(), 24);
 }
 
+/// The limit for a database dump that sends nothing starts at its default,
+/// refuses values out of range, and round trips without touching the limit
+/// for a stalled borg.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_dump_stall_limit_defaults_round_trips_and_validates() {
+    let (pool, mut app) = authed_test_app().await;
+
+    let resp = oneshot(&mut app, get_request("/api/system/settings")).await;
+    let body = body_json(resp).await;
+    assert_eq!(body.get("dump_stall_timeout_secs").unwrap(), 21_600);
+
+    for rejected in [899, 604_801] {
+        let body = json!({ "retention_days": 7, "dump_stall_timeout_secs": rejected });
+        let resp = put_settings(&mut app, body).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{rejected}");
+        let stored = server::db::get_setting(&pool, "dump_stall_timeout_secs").await;
+        assert_eq!(stored.unwrap(), None, "a rejected limit is never stored");
+    }
+
+    for body in [
+        json!({ "retention_days": 7, "dump_stall_timeout_secs": 43_200 }),
+        // An omitted limit leaves the saved one alone.
+        json!({ "retention_days": 7 }),
+    ] {
+        let resp = put_settings(&mut app, body).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = body_json(resp).await;
+        assert_eq!(body.get("dump_stall_timeout_secs").unwrap(), 43_200);
+        assert_eq!(body.get("backup_stall_timeout_secs").unwrap(), 3600);
+    }
+}
+
 /// A PUT that fails validation on any one field leaves every setting as it
 /// was, including the fields listed before the bad one.
 #[tokio::test]

@@ -93,6 +93,10 @@ pub struct BackupTarget {
     pub setup_warnings: Vec<String>,
     /// How long `borg create` may go without progress before it is stopped.
     pub stall_timeout: std::time::Duration,
+    /// How long a database dump may go without sending data, in seconds, as
+    /// the server's settings say. `None` from a server too old to know the
+    /// setting, or reports on running dumps.
+    pub dump_stall_timeout_secs: Option<u64>,
 }
 
 impl Default for BackupTarget {
@@ -139,6 +143,7 @@ impl Default for BackupTarget {
             file_change_patterns: Vec::new(),
             setup_warnings: Vec::new(),
             stall_timeout: shared::borg::stall_timeout(None),
+            dump_stall_timeout_secs: None,
         }
     }
 }

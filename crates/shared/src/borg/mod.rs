@@ -33,6 +33,13 @@ pub const MIN_STALL_TIMEOUT_SECS: u64 = 15 * 60;
 /// The longest stall limit, a week.
 pub const MAX_STALL_TIMEOUT_SECS: u64 = 7 * 24 * 60 * 60;
 
+/// How long a database dump may go without sending data before the agent stops
+/// the backup, unless the server's settings say otherwise. Longer than
+/// [`DEFAULT_STALL_TIMEOUT_SECS`], since some engines write the whole dump to
+/// disk before they send its first byte, and past the four hours after which
+/// a kubelet cuts an idle stream with an error of its own.
+pub const DEFAULT_DUMP_STALL_TIMEOUT_SECS: u64 = 6 * 60 * 60;
+
 /// The stall limit for `secs`, as the server sent it: the default when it
 /// sent none, held between [`MIN_STALL_TIMEOUT_SECS`] and
 /// [`MAX_STALL_TIMEOUT_SECS`] otherwise.
@@ -42,6 +49,13 @@ pub fn stall_timeout(secs: Option<u64>) -> std::time::Duration {
         secs.unwrap_or(DEFAULT_STALL_TIMEOUT_SECS)
             .clamp(MIN_STALL_TIMEOUT_SECS, MAX_STALL_TIMEOUT_SECS),
     )
+}
+
+/// The dump stall limit for `secs`, as the server sent it: the default when it
+/// sent none, held to the same range as [`stall_timeout`].
+#[must_use]
+pub fn dump_stall_timeout(secs: Option<u64>) -> std::time::Duration {
+    stall_timeout(Some(secs.unwrap_or(DEFAULT_DUMP_STALL_TIMEOUT_SECS)))
 }
 
 use std::{
@@ -870,6 +884,17 @@ pub async fn run_command<A: AsRef<OsStr>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dump_may_stall_longer_than_borg_unless_the_server_says_otherwise() {
+        assert_eq!(dump_stall_timeout(None), Duration::from_hours(6));
+        assert_eq!(dump_stall_timeout(Some(1800)), Duration::from_mins(30));
+        assert_eq!(dump_stall_timeout(Some(0)), Duration::from_mins(15));
+        assert_eq!(
+            dump_stall_timeout(Some(u64::MAX)),
+            Duration::from_hours(168)
+        );
+    }
 
     #[test]
     fn the_log_names_the_subcommand_or_none() {

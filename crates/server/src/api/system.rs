@@ -23,7 +23,10 @@ use crate::{
     cookies::CookieSecurity,
     db,
     error::ApiError,
-    settings::{BackupStallTimeout, BorgQueryTimeout, RetentionDays, StartedRunLimit},
+    settings::{
+        BackupStallTimeout, BorgQueryTimeout, Bounded, BoundedSetting, DumpStallTimeout,
+        RetentionDays, StartedRunLimit,
+    },
 };
 
 /// The admin key's `authorized_keys` line, generating the key first if the
@@ -227,6 +230,9 @@ pub struct SettingsResponse {
     /// How long an agent's `borg create` may go without progress before the
     /// agent stops it, in seconds.
     pub backup_stall_timeout_secs: u64,
+    /// How long a database dump may go without sending data before the agent
+    /// stops the backup, in seconds.
+    pub dump_stall_timeout_secs: u64,
     /// How long a backup run may stay running before the server stops it
     /// and marks it failed, in hours.
     pub started_run_limit_hours: u64,
@@ -294,6 +300,7 @@ async fn fetch_settings_response(
 
     let borg_query_timeout_secs = BorgQueryTimeout::load(pool).await?.as_secs();
     let backup_stall_timeout_secs = BackupStallTimeout::load(pool).await?.get();
+    let dump_stall_timeout_secs = DumpStallTimeout::load(pool).await?.get();
     let started_run_limit_hours = StartedRunLimit::load(pool).await?.get();
 
     let session_idle_timeout_minutes =
@@ -314,6 +321,7 @@ async fn fetch_settings_response(
         timezone: timezone.iana_name().unwrap_or("UTC").to_owned(),
         borg_query_timeout_secs,
         backup_stall_timeout_secs,
+        dump_stall_timeout_secs,
         started_run_limit_hours,
         secure_cookies: cookie_security.is_secure(),
         session_idle_timeout_minutes,
@@ -374,6 +382,10 @@ pub struct UpdateSettingsRequest {
     /// agent stops it, in seconds, from 900 (15 minutes) to 604800 (a week).
     /// Sent to every connected agent when it changes.
     pub backup_stall_timeout_secs: Option<u64>,
+    /// How long a database dump may go without sending data before the agent
+    /// stops the backup, in seconds, from 900 (15 minutes) to 604800 (a week).
+    /// Sent to every connected agent when it changes.
+    pub dump_stall_timeout_secs: Option<u64>,
     /// How long a backup run may stay running before the server stops it
     /// and marks it failed, in hours, from 1 to 720 (30 days).
     pub started_run_limit_hours: Option<u64>,
@@ -486,6 +498,10 @@ pub async fn update_settings(
         .backup_stall_timeout_secs
         .map(BackupStallTimeout::try_from)
         .transpose()?;
+    let dump_stall_timeout = body
+        .dump_stall_timeout_secs
+        .map(DumpStallTimeout::try_from)
+        .transpose()?;
     let started_run_limit = body
         .started_run_limit_hours
         .map(StartedRunLimit::try_from)
@@ -530,20 +546,18 @@ pub async fn update_settings(
         started_run_limit.store(&state.pool).await?;
     }
 
-    if let Some(backup_stall_timeout) = backup_stall_timeout {
-        let previous = BackupStallTimeout::load(&state.pool).await?;
-        backup_stall_timeout.store(&state.pool).await?;
-        if previous != backup_stall_timeout {
-            // Agents read the limit from their configuration. Assembling one
-            // can scan a repository host's key, so the response does not
-            // wait for it.
-            let push_state = state.clone();
-            state.background_task_tracker.spawn_tracked(async move {
-                for agent_id in push_state.registry.connected_agents().await {
-                    crate::config_assembler::push_config_to_agent(&push_state, agent_id).await;
-                }
-            });
-        }
+    let stall_changed = store_changed(&state.pool, backup_stall_timeout).await?;
+    let dump_stall_changed = store_changed(&state.pool, dump_stall_timeout).await?;
+    if stall_changed || dump_stall_changed {
+        // Agents read the limits from their configuration. Assembling one
+        // can scan a repository host's key, so the response does not
+        // wait for it.
+        let push_state = state.clone();
+        state.background_task_tracker.spawn_tracked(async move {
+            for agent_id in push_state.registry.connected_agents().await {
+                crate::config_assembler::push_config_to_agent(&push_state, agent_id).await;
+            }
+        });
     }
 
     if let Some(v) = body.session_idle_timeout_minutes {
@@ -560,6 +574,20 @@ pub async fn update_settings(
     Ok(Json(
         fetch_settings_response(&state.pool, state.cookie_security).await?,
     ))
+}
+
+/// Stores `requested`, if there is one; `true` when that changed the setting.
+async fn store_changed<B: Bounded + Copy + PartialEq>(
+    pool: &sqlx::PgPool,
+    requested: Option<BoundedSetting<B>>,
+) -> Result<bool, ApiError> {
+    let Some(requested) = requested else {
+        return Ok(false);
+    };
+    let previous = BoundedSetting::<B>::load(pool).await?;
+    let changed = previous != requested;
+    requested.store(pool).await?;
+    Ok(changed)
 }
 
 /// `PostgreSQL` storage usage breakdown.

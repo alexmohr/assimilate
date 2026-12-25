@@ -406,9 +406,10 @@ A manual run also updates **Last run** and **Next run** exactly as a scheduled o
 
 ### Stalled and stuck backups
 
-A backup that stops making progress would otherwise hold its repository's lock, and every later run and archive listing of that repository would wait behind it. Two limits under **Time out after** in **System → Settings** end such a run:
+A backup that stops making progress would otherwise hold its repository's lock, and every later run and archive listing of that repository would wait behind it. Three limits in **System → Settings**, two under **Time out after** and one under **Database dumps**, end such a run:
 
 - **Stalled backup** (default one hour): the agent watches the progress `borg create` reports. When borg has read nothing for that long, the agent stops it, borg releases the repository lock, any checkpoint archive is deleted, and the run fails with an error naming the file borg was stuck on, for example *borg create made no progress for 3600 seconds and was stopped; it was stuck reading /srv/mail/public/pickup*. Exclude that file, or raise the limit if the run was only slow.
+- **Stalled dump** (default six hours): while a [database dump](database-dumps.md#long-dumps) runs, borg waits for its data, so **Stalled backup** is paused and starts anew once the dump is over. A dump that sends nothing for this long is stopped, and the run fails with an error naming the dump.
 - **Longest backup** (default 48 hours): the server marks any run still running after that as failed, asks the agent to stop it, and sends a **Backup Failed** notification. This also covers a run whose agent no longer reports anything.
 
 #### How borg is stopped
@@ -503,6 +504,8 @@ A failing pre-backup command aborts the backup, and no post-backup command runs.
 Where both levels are set, the agent's defaults run first for pre-backup and last for post-backup, so a schedule's own commands sit inside the agent's.
 
 While a backup runs, the **Backup in progress** card on the agent's Overview and the schedule's Overview shows what its hook commands print as **Script output**, line by line as they print it. Standard error lines are tinted. A pre-backup command that takes a while therefore shows what it is doing, instead of the card sitting at *Waiting for progress...* until `borg create` starts. The card keeps the newest 200 lines, including those printed before you opened the page.
+
+While a [database dump](database-dumps.md#long-dumps) runs, the card names it under **Dumping**, with how long it has been preparing or how much it has sent so far.
 
 When a hook command fails, the run's **View error** detail (see [Schedule Detail Tabs](#schedule-detail-tabs)) includes the command's stdout and stderr alongside its exit code, so you can diagnose the failure without shelling into the agent host.
 

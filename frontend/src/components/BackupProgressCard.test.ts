@@ -171,6 +171,20 @@ describe('BackupProgressCard', () => {
     expect(wrapper.text()).toContain('Waiting for progress')
   })
 
+  it('names the running database dump instead of waiting for progress', () => {
+    const dump = 'influxdb / instance, preparing for 36m 0s'
+    const wrapper = mount({ progress: null, dump, waitingFor: 'dragon' })
+    expect(wrapper.find('.live-log-title').text()).toBe('Backup in progress')
+    expect(wrapper.text()).not.toContain('Waiting for progress')
+    expect(wrapper.find('.dump-status').text()).toBe(dump)
+  })
+
+  it('shows the running dump below the progress borg reported before it', () => {
+    const wrapper = mount({ dump: 'influxdb / instance, preparing for 5s' })
+    expect(wrapper.text()).toContain('usr/share/locale')
+    expect(wrapper.find('.dump-status').exists()).toBe(true)
+  })
+
   it('falls back to 0 files instead of crashing when nfiles is missing', () => {
     // Regression test: a malformed progress payload (e.g. borg's final
     // archive_progress line, which omits nfiles) must not crash rendering.

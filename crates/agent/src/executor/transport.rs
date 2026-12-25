@@ -204,6 +204,8 @@ pub fn backup_target_from_repo(
         remote_borg: repo.remote_borg,
         setup_warnings,
         stall_timeout: shared::borg::stall_timeout(repo.borg_stall_timeout_secs),
+        // A server-wide setting: the executor fills it in.
+        dump_stall_timeout_secs: None,
     }
 }
 

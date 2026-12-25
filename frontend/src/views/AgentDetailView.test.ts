@@ -726,6 +726,37 @@ describe('AgentDetailView — backup progress', () => {
     expect(wrapper.text()).toContain('/home/alex/documents/report.pdf')
   })
 
+  it('shows the database dump a backup is running until it ends', async () => {
+    const wrapper = await startBackupOnHost()
+    const report = async (agentId: number, repoId: number, phase: string): Promise<void> => {
+      wsHandlers['DatabaseDump']?.({
+        hostname: 'test-host',
+        agent_id: agentId,
+        schedule_id: 1,
+        repo_id: repoId,
+        dump: {
+          source: { runtime: 'docker', namespace: '', name: 'influxdb' },
+          database: 'instance',
+          phase,
+          elapsed_secs: 2170,
+          bytes: 0,
+        },
+      })
+      await nextTick()
+    }
+
+    // Another agent's dump, and one into a repository with no backup running.
+    await report(2, 10, 'preparing')
+    await report(1, 99, 'preparing')
+    expect(wrapper.find('.dump-status').exists()).toBe(false)
+
+    await report(1, 10, 'preparing')
+    expect(wrapper.find('.dump-status').text()).toMatch(/^influxdb \/ instance, preparing for 36m/)
+
+    await report(1, 10, 'finished')
+    expect(wrapper.find('.dump-status').exists()).toBe(false)
+  })
+
   it('shows the progress card on load when a report is already running', async () => {
     const runningReport = {
       ...mockReports[0],

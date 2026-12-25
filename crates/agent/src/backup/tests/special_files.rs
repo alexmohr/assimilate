@@ -490,6 +490,31 @@ async fn a_stall_without_a_process_names_no_open_file() {
     );
 }
 
+/// While a dump runs borg is not timed; once it is over, a borg that shows no
+/// progress is given the whole limit again, and is then stopped.
+#[tokio::test(start_paused = true)]
+async fn borg_is_timed_again_from_the_end_of_a_dump() {
+    let (_lines_tx, mut lines) = tokio::sync::mpsc::channel(4);
+    let (running, dumps) = tokio::sync::watch::channel(0);
+    let started = tokio::time::Instant::now();
+    let limit = watchdog::StallLimit {
+        after: Duration::from_hours(1),
+        dumps: Some(dumps),
+    };
+    let dump = async {
+        tokio::time::sleep(Duration::from_mins(30)).await;
+        running.send_replace(1);
+        tokio::time::sleep(Duration::from_mins(200)).await;
+        running.send_replace(0);
+    };
+
+    let (stalled, ()) = tokio::join!(watchdog::watch(&mut lines, None, limit, None), dump);
+
+    assert_eq!(stalled.limit, Duration::from_hours(1));
+    let stopped_after = started.elapsed().as_secs().div_euclid(60);
+    assert_eq!(stopped_after, 30 + 200 + 60);
+}
+
 /// A limit too far ahead for the clock leaves borg unwatched: its lines are
 /// still passed on, and it is never stopped.
 #[tokio::test]

@@ -1882,6 +1882,42 @@ pub struct AgentConfig {
     pub database_backup: crate::database::DatabaseBackupConfig,
 }
 
+/// What the server sends an agent as its configuration: the configuration
+/// itself, and settings of the whole server that apply to every backup. An
+/// agent ignores the ones it does not know.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ConfigUpdate {
+    /// The agent's own configuration.
+    #[serde(flatten)]
+    pub config: AgentConfig,
+    /// How long a database dump may go without sending data before the agent
+    /// stops the backup, in seconds. `None` from a server that predates the
+    /// setting, which does not know
+    /// [`crate::protocol::AgentToServer::DatabaseDump`] either.
+    #[serde(default)]
+    pub dump_stall_timeout_secs: Option<u64>,
+}
+
+/// Prints the configuration first, as it is on the wire: not nested.
+impl std::fmt::Debug for ConfigUpdate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            config,
+            dump_stall_timeout_secs,
+        } = self;
+        std::fmt::Debug::fmt(config, f)?;
+        write!(f, ", dump_stall_timeout_secs: {dump_stall_timeout_secs:?}")
+    }
+}
+
+impl std::ops::Deref for ConfigUpdate {
+    type Target = AgentConfig;
+
+    fn deref(&self) -> &AgentConfig {
+        &self.config
+    }
+}
+
 /// A single repository's configuration as delivered to the agent, including
 /// connection details and its schedules.
 #[derive(Clone, Serialize, Deserialize)]

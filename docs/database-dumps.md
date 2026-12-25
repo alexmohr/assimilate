@@ -344,6 +344,14 @@ If borg still blocks on something, such as a hung network mount, the [stalled ba
 
 If borg never opened a dump's pipe, usually because an exclude pattern matches the dump directory, the run ends with a warning naming the missing dumps.
 
+### Long dumps
+
+Some engines write the whole dump to disk before they send the first byte of it: a large InfluxDB instance can take half an hour. borg reports nothing while it waits, so the **Backup in progress** card on the agent's and the schedule's Overview names the dump instead, for example *influxdb / instance, preparing for 36m 0s*. Once data flows, the card shows how much was sent. A page opened or reloaded during the dump shows it too. An agent or server older than this feature shows no dumps.
+
+A dump has a stall limit of its own, **Stalled dump** under **Database dumps** in **System → Settings**, six hours by default. The [stalled backup watchdog](scheduling.md#stalled-and-stuck-backups) is paused while a dump runs. A dump that sends no data for the limit is stopped, no archive is written, and the run fails with an error naming it, for example *dumping database instance of docker:influxdb failed: it sent no data for 21600 seconds and was stopped*. Raise the limit if the dump only needs longer to prepare. A dump is never stopped sooner than **Stalled backup** allows.
+
+If the dump has data but borg stops reading it, for example because the repository no longer responds, the run ends after the **Stalled backup** limit, and the error says so.
+
 ## Restore a database
 
 Restore a dump from the archive that holds it. Open the archive in the archive browser (a repository's **Archives** tab, an agent's or a schedule's **Backups** tab or the **Archives** page) and switch it from **Files** to its **Databases** tab. The view lists every dump in the archive: the database, the source it came from, where that source ran and its runtime. **Restore** on a row opens the restore dialog; it is shown to the users who may restore files.
@@ -494,4 +502,4 @@ To limit the agent to some namespaces, bind the same rules with a `Role` and `Ro
 The container engine's socket has no such scoping: whoever can use it controls every container on the host, which the agent, running as root, already does. The agent only lists the labelled containers and runs the database client programs in them.
 
 !!! note "Long dumps"
-    The kubelet closes an exec stream that carries no data for its stream idle timeout, four hours by default. A dump that stalls that long fails with a message saying the connection was cut. Container and host dumps have no such limit.
+    The kubelet closes an exec stream that carries no data for its stream idle timeout, four hours by default. A dump that stalls that long fails with a message saying the connection was cut. Container and host dumps are not cut like this; they end only at the [stalled dump limit](#long-dumps).

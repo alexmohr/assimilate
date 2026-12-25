@@ -143,6 +143,23 @@ function makeHookOutputLine(
   return JSON.stringify({ type: 'hook_output', phase, stream, line })
 }
 
+// A report on the dump of an influxdb container that started 36 minutes ago.
+function makeDump(phase: 'preparing' | 'sending' | 'finished', bytes: number): unknown {
+  return {
+    hostname: 'web-server-01',
+    agent_id: 1,
+    schedule_id: SCHEDULE_ID,
+    repo_id: REPO_ID,
+    dump: {
+      source: { runtime: 'docker', namespace: '', name: 'influxdb' },
+      database: 'instance',
+      phase,
+      elapsed_secs: 2160,
+      bytes,
+    },
+  }
+}
+
 // Starts a backup for REPO_NAME and waits for the card's "waiting for
 // progress" placeholder, the state both filtered-BackupLog tests start from.
 async function startBackupAndAwaitPlaceholder(page: Page, ws: WebSocketRoute): Promise<void> {
@@ -260,6 +277,26 @@ test.describe('backup progress card', () => {
 
     await expect(page.locator('.progress-body')).toContainText('Est. remaining', { timeout: 3_000 })
     await expect(page.locator('.progress-body')).toContainText('Elapsed')
+  })
+
+  test('a dump that sends nothing yet is shown by name with its time, then with its size', async ({
+    page,
+  }) => {
+    await startBackupAndAwaitPlaceholder(page, ws!)
+
+    sendWsMsg(ws!, 'DatabaseDump', makeDump('preparing', 0))
+    const status = page.locator('.dump-status')
+    await expect(status).toContainText('influxdb / instance, preparing for 36m', { timeout: 3_000 })
+    await expect(page.locator('.live-log-empty')).not.toBeVisible()
+    // The time moves on although nothing more is reported.
+    await expect(status).toContainText('36m 2s', { timeout: 5_000 })
+
+    sendWsMsg(ws!, 'DatabaseDump', makeDump('sending', 2_147_483_648))
+    await expect(status).toContainText('influxdb / instance, 2.0 GB in 36m')
+
+    sendWsMsg(ws!, 'DatabaseDump', makeDump('finished', 2_147_483_648))
+    await expect(status).not.toBeVisible()
+    await expect(page.locator('.live-log-card')).toBeVisible()
   })
 
   test('card hides when BackupCompleted arrives', async ({ page }) => {
@@ -410,6 +447,25 @@ test.describe('backup progress card — mid-backup page load', () => {
       timeout: 3_000,
     })
     await expect(page.locator('.live-log-empty')).toBeVisible()
+  })
+
+  test('a page loaded mid-dump shows the dump the server replays', async ({ page }) => {
+    await expect(page.locator('.live-log-card')).toBeVisible({ timeout: 5_000 })
+
+    // What the server sends every browser that connects while a dump runs.
+    sendWsMsg(ws!, 'BackupStarted', {
+      hostname: 'web-server-01',
+      agent_id: 1,
+      target_name: REPO_NAME,
+      schedule_id: SCHEDULE_ID,
+      started_at: new Date(Date.now() - 2_400_000).toISOString(),
+    })
+    sendWsMsg(ws!, 'DatabaseDump', makeDump('preparing', 0))
+
+    await expect(page.locator('.dump-status')).toContainText(
+      'influxdb / instance, preparing for 36m',
+      { timeout: 3_000 },
+    )
   })
 
   test('elapsed timer starts from started_at on page load', async ({ page }) => {

@@ -2092,9 +2092,8 @@ async fn push_pre_run_config(
     target: &DueScheduleRow,
 ) -> PreRunConfigOutcome {
     let schedule_id = ctx.schedule_id;
-    match config_assembler::assemble_config(ctx.pool, ctx.encryption_key, target.agent_id).await {
-        Ok(config) => {
-            let config_msg = ServerToAgent::ConfigUpdate(Box::new(config));
+    match config_assembler::config_message(ctx.pool, ctx.encryption_key, target.agent_id).await {
+        Ok(config_msg) => {
             if let Err(e) = ctx.registry.send_to(target.agent_id, config_msg).await {
                 tracing::warn!(
                     hostname = %target.hostname,
@@ -3796,6 +3795,30 @@ esac
             }
             other => panic!("expected ConfigUpdate, got: {other:?}"),
         }
+    }
+
+    /// The config a run starts with carries the server's limit for a database
+    /// dump that sends nothing.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn tick_config_carries_the_dump_stall_limit(pool: sqlx::PgPool) {
+        let key = tick_test_key();
+        let (_, _, agent_id) = setup_due_schedule(&pool, &key).await;
+        crate::settings::DumpStallTimeout::try_from(43_200)
+            .unwrap()
+            .store(&pool)
+            .await
+            .unwrap();
+        let fixture = TickFixture::new(&pool);
+        let mut rx = register_fake_agent(&fixture.registry, agent_id).await;
+
+        fixture.run(&pool).await;
+
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(shared::protocol::ServerToAgent::ConfigUpdate(update))
+                if update.dump_stall_timeout_secs == Some(43_200)
+        ));
     }
 
     /// Fetches the failure-tracking columns added for the agent-offline backoff, for

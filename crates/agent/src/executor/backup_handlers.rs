@@ -15,8 +15,19 @@ use super::{
     send_outbound,
     transport::backup_target_from_repo,
 };
+use crate::backup::BackupTarget;
 
 impl Executor {
+    /// Adds what the server's repository config does not say to `target`.
+    async fn complete_target(&self, mut target: BackupTarget) -> BackupTarget {
+        target.dump_stall_timeout_secs = *self.dump_stall_timeout_secs.lock().await;
+        #[cfg(target_os = "linux")]
+        {
+            target = self.leave_out_mounts(target);
+        }
+        target
+    }
+
     pub(super) async fn handle_run_now(
         &self,
         repo_id: RepoId,
@@ -71,8 +82,7 @@ impl Executor {
             &config.vm_snapshot,
             &config.database_backup,
         );
-        #[cfg(target_os = "linux")]
-        let target = self.leave_out_mounts(target);
+        let target = self.complete_target(target).await;
         let repo_key = RepoOperationKey::from_backup_target(&target);
         let hostname = config.agent_hostname.clone();
         drop(config_guard);

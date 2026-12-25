@@ -60,6 +60,8 @@ pub struct Executor {
     active_backup_tasks: Arc<Mutex<HashMap<RepoId, Vec<ActiveBackupTask>>>>,
     next_task_id: AtomicU64,
     current_config: Arc<Mutex<Option<AgentConfig>>>,
+    /// The server's limit for a database dump that sends nothing, in seconds.
+    dump_stall_timeout_secs: Mutex<Option<u64>>,
     /// What the host's policy took out of the current config, and why.
     refusals: Arc<Mutex<Refusals>>,
     engine: Arc<BackupEngine>,
@@ -90,6 +92,7 @@ impl Executor {
             active_backup_tasks: Arc::new(Mutex::new(HashMap::new())),
             next_task_id: AtomicU64::new(0),
             current_config: Arc::new(Mutex::new(None)),
+            dump_stall_timeout_secs: Mutex::default(),
             refusals: Arc::default(),
             engine: Arc::new(BackupEngine::new(task_registry.clone())),
             task_registry,
@@ -198,9 +201,14 @@ impl Executor {
         *self.current_config.lock().await = Some(config);
     }
 
+    async fn limit_dumps(&self, stall_timeout_secs: Option<u64>) {
+        *self.dump_stall_timeout_secs.lock().await = stall_timeout_secs;
+    }
+
     async fn dispatch(&self, cmd: ExecutorCommand, outbound_tx: &mpsc::Sender<AgentToServer>) {
         match cmd {
             ExecutorCommand::UpdateConfig(config) => self.update_config(*config).await,
+            ExecutorCommand::SetDumpStallTimeout(secs) => self.limit_dumps(secs).await,
             ExecutorCommand::RunNow {
                 repo_id,
                 schedule_id,

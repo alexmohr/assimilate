@@ -3,7 +3,7 @@
 
 use shared::{
     protocol::ServerToAgent,
-    types::{AgentConfig, RepoConfig, RepoId, ScheduleConfig, ScheduleFilesMode},
+    types::{AgentConfig, ConfigUpdate, RepoConfig, RepoId, ScheduleConfig, ScheduleFilesMode},
 };
 use sqlx::PgPool;
 
@@ -72,6 +72,24 @@ pub async fn assemble_config(
         vm_snapshot,
         database_backup,
     })
+}
+
+/// The message that brings `agent_id` its config, with the server's settings
+/// that apply to every backup.
+///
+/// # Errors
+///
+/// As [`assemble_config`].
+pub async fn config_message(
+    pool: &PgPool,
+    encryption_key: &[u8; 32],
+    agent_id: i64,
+) -> Result<ServerToAgent, ApiError> {
+    let dump_stall_timeout_secs = crate::settings::DumpStallTimeout::load(pool).await?.get();
+    Ok(ServerToAgent::ConfigUpdate(Box::new(ConfigUpdate {
+        config: assemble_config(pool, encryption_key, agent_id).await?,
+        dump_stall_timeout_secs: Some(dump_stall_timeout_secs),
+    })))
 }
 
 /// Every backup source `agent_id`'s config lists: the paths of each of its
@@ -294,9 +312,8 @@ async fn build_repo_config(
 
 /// Push the assembled config to a single agent via its WebSocket connection.
 pub async fn push_config_to_agent(state: &AppState, agent_id: i64) {
-    match assemble_config(&state.pool, &state.encryption_key, agent_id).await {
-        Ok(config) => {
-            let msg = ServerToAgent::ConfigUpdate(Box::new(config));
+    match config_message(&state.pool, &state.encryption_key, agent_id).await {
+        Ok(msg) => {
             if let Err(e) = state.registry.send_to(agent_id, msg).await {
                 tracing::debug!(
                     agent_id,

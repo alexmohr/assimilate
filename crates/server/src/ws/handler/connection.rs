@@ -662,9 +662,9 @@ pub(super) async fn send_reconnect_catchup<Si>(
 ) where
     Si: Sink<Message> + Unpin,
 {
-    match config_assembler::assemble_config(&state.pool, &state.encryption_key, agent_id).await {
+    match config_assembler::config_message(&state.pool, &state.encryption_key, agent_id).await {
         Ok(config) => {
-            if !send_ws_message(ws_sink, &ServerToAgent::ConfigUpdate(Box::new(config))).await {
+            if !send_ws_message(ws_sink, &config).await {
                 tracing::debug!(hostname = %hostname, "ws send failed");
             }
         }

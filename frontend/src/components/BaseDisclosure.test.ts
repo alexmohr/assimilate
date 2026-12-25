@@ -55,6 +55,19 @@ describe('BaseDisclosure', () => {
     expect(wrapper.find('.disclosure-count').text()).toBe('2')
   })
 
+  it("opens on a caller's word, and holds controls beside its head", async () => {
+    const wrapper = renderWithPlugins(BaseDisclosure, {
+      props: { title: 'MongoDB', open: false },
+      slots: { default: 'settings', aside: '<button class="aside">?</button>' },
+    })
+    expect(wrapper.find('.disclosure-head .aside').exists()).toBe(false)
+    expect(wrapper.find('.disclosure-row .aside').exists()).toBe(true)
+    await wrapper.setProps({ open: true })
+    expect(wrapper.find('.disclosure-body').isVisible()).toBe(true)
+    await wrapper.find('.disclosure-head').trigger('click')
+    expect(wrapper.emitted('update:open')).toEqual([[false]])
+  })
+
   it('renders no preview or count unless given one', () => {
     const wrapper = mount()
     expect(wrapper.find('.disclosure-preview').exists()).toBe(false)

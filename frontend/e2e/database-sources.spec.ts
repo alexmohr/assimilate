@@ -35,4 +35,27 @@ test.describe('database sources', () => {
     await expect(row('SQLite on this host')).toContainText('/var/lib/app/app.db')
     await expect(page.getByText('1 file dumped as app')).toBeVisible()
   })
+
+  // The form folds each place to a line; only what is turned on takes room.
+  test('the settings form folds each place and opens the one turned on', async ({ page }) => {
+    await loginAsAdmin(page)
+    await page.goto('/agents/db-server-01?tab=sources&section=databases')
+    await page.locator('.edit-block').getByRole('button', { name: 'Edit' }).click()
+
+    const row = page
+      .locator('.flush-row')
+      .filter({ has: page.getByRole('switch', { name: 'Dump MySQL or MariaDB on this host' }) })
+    const socket = page.locator('#db-host-mysql-socket')
+    await expect(socket).toBeVisible()
+    await row.locator('.disclosure-head').click()
+    await expect(socket).toHaveCount(0)
+    await expect(row.locator('.disclosure-preview')).toContainText('Dumped as root through')
+
+    await row.getByRole('switch').click()
+    await expect(row.locator('.disclosure-preview')).toHaveText('Off')
+    await row.getByRole('switch').click()
+    await expect(socket).toHaveValue('/run/mysqld/mysqld.sock')
+    await page.getByRole('button', { name: 'Cancel' }).click()
+    await expect(socket).toHaveCount(0)
+  })
 })

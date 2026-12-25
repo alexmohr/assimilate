@@ -47,15 +47,15 @@ Open the agent, then its **Sources** tab and the **Databases** section. Only adm
 1. Choose **which sources** to dump. The sources included here are what every schedule that takes databases dumps; to dump none of them, choose **Only selected** and select none. **All except excluded** dumps every source the agent finds, including one deployed after the last scan; **Only selected** dumps nothing until you pick the sources you want.
 
     Earlier versions had a host-wide **Database dumps** on/off switch. It is gone: upgrading turns a host that had it off into **Only selected** with every source deselected, so it still dumps nothing. Select the sources you want there to start dumping them.
-2. Turn on each place the agent should look, and fill in how it reaches it:
-    - **Search the Kubernetes cluster**, with the **kubeconfig**, a path to a file on the agent's host. Leave it empty to use the in-cluster service account, or `$KUBECONFIG` and `~/.kube/config`. The file never leaves the host.
+2. Turn on each place the agent should look, under **Search in** or **Installed on this host**, and fill in how it reaches it. Turning a place on opens its settings; select its title to fold them to one line:
+    - **Kubernetes cluster**, with the **kubeconfig**, a path to a file on the agent's host. Leave it empty to use the in-cluster service account, or `$KUBECONFIG` and `~/.kube/config`. The file never leaves the host.
 
         To reach the API server through an HTTP or HTTPS proxy, set the cluster's `proxy-url` in the kubeconfig, or `HTTPS_PROXY` in the agent's environment. `NO_PROXY` is not consulted, so leave `HTTPS_PROXY` unset for the agent if the cluster should be reached directly.
-    - **Search Docker or Podman containers**, with the **engine socket**. Leave it empty for `$DOCKER_HOST`, or `/var/run/docker.sock`.
-    - **Dump PostgreSQL on this host**, with the **OS user** the dump runs as (`postgres` when empty), and, when the server is not where the clients look by default, its **socket directory**, **port** and the **programs directory** holding the matching `pg_dump`. See [PostgreSQL on the host](#postgresql-on-the-host).
-    - **Dump MySQL or MariaDB on this host**, with which **server** it is, the **OS user** the clients run as (`root` when empty) and, when needed, its **socket**, a TCP **port** instead, and the **programs directory**. See [MySQL and MariaDB on the host](#mysql-and-mariadb-on-the-host).
-    - **Dump MongoDB on this host**, with the **OS user** (`root` when empty), a **config file** naming a server that wants a password, the **port** otherwise, and the **programs directory**. See [MongoDB on the host](#mongodb-on-the-host).
-    - **Dump SQLite files on this host**, with the **database files**, one absolute path per line, the **OS user** that may read them (`root` when empty) and the **programs directory** holding `sqlite3`. See [SQLite files](#sqlite-files).
+    - **Docker or Podman containers**, with the **engine socket**. Leave it empty for `$DOCKER_HOST`, or `/var/run/docker.sock`.
+    - **PostgreSQL**, with the **OS user** the dump runs as (`postgres` when empty), and, when the server is not where the clients look by default, its **socket directory**, **port** and the **programs directory** holding the matching `pg_dump`. See [PostgreSQL on the host](#postgresql-on-the-host).
+    - **MySQL or MariaDB**, with which **server** it is, the **OS user** the clients run as (`root` when empty) and, when needed, its **socket**, a TCP **port** instead, and the **programs directory**. See [MySQL and MariaDB on the host](#mysql-and-mariadb-on-the-host).
+    - **MongoDB**, with the **OS user** (`root` when empty), a **config file** naming a server that wants a password, the **port** otherwise, and the **programs directory**. See [MongoDB on the host](#mongodb-on-the-host).
+    - **SQLite files**, with the **database files**, one absolute path per line, the **OS user** that may read them (`root` when empty) and the **programs directory** holding `sqlite3`. See [SQLite files](#sqlite-files).
 3. Set the **dump directory**, an absolute path on the agent's host. It holds one named pipe per database while a backup runs, and the archive stores the dumps under it. It may not be below `/dev`, `/proc`, `/sys` or `/run`.
 4. Click **Scan for databases**. While the settings form is open, the scan searches with the settings in the form rather than the saved ones, so you can test them before saving. When one place cannot be searched but another can, the scan shows what it found together with why the other failed, and keeps the sources it had already found in the failed place rather than dropping them.
 
@@ -76,7 +76,7 @@ The agent groups what it finds into **sources**, one per database workload:
 | `CloudNativePG` | cluster | the `cnpg.io/cluster` label | a replica when the cluster has one, so a nightly dump does not load the primary; the primary otherwise |
 | Annotated pod | cluster | the `assimilate.alexmohr.github.io/database` annotation, such as `postgresql` or `mariadb` | the first running pod of the workload |
 | Labelled container | Docker or Podman | the `assimilate.alexmohr.github.io/database` label on a running container | the first container of the Compose service |
-| Host server | the host | turning on **Dump PostgreSQL on this host**, **Dump MySQL or MariaDB on this host**, **Dump MongoDB on this host** or **Dump SQLite files on this host** | the server itself, or the files |
+| Host server | the host | turning on **PostgreSQL**, **MySQL or MariaDB**, **MongoDB** or **SQLite files** under **Installed on this host** | the server itself, or the files |
 
 A source is named after the workload, not after a pod or container, so it keeps its name and your choice across rollouts:
 

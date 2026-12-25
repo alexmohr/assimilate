@@ -281,6 +281,27 @@ describe('AgentDatabasesCard', () => {
     )
   })
 
+  it('folds each place to a line that says how it is reached', async () => {
+    const wrapper = await mount()
+    await startEditingSection(wrapper)
+    expect(wrapper.findAll('.flush-caption').map((c) => c.text())).toEqual([
+      'Search in',
+      'Installed on this host',
+      'Storage',
+    ])
+    const row = (title: string) =>
+      wrapper.findAll('.disclosure-row').find((r) => r.find('.disclosure-title').text() === title)!
+    // What is on starts open; the rest says it is off.
+    expect(row('Kubernetes cluster').find('.disclosure-preview').exists()).toBe(false)
+    expect(row('MongoDB').find('.disclosure-preview').text()).toBe('Off')
+
+    await row('Kubernetes cluster').find('.disclosure-head').trigger('click')
+    expect(wrapper.find('#db-kubeconfig').exists()).toBe(false)
+    expect(row('Kubernetes cluster').find('.disclosure-preview').text()).toBe(
+      '/etc/assimilate/kubeconfig',
+    )
+  })
+
   it('stops searching the cluster once its switch is turned off', async () => {
     const wrapper = await mount()
     await startEditingSection(wrapper)

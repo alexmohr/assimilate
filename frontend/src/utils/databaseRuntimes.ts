@@ -256,6 +256,23 @@ function searchSummary(
   return { label, value: path, mono: true }
 }
 
+function searchSummaries(runtimes: DatabaseRuntimes): [RuntimeSummary, RuntimeSummary] {
+  return [
+    searchSummary(
+      'Kubernetes cluster',
+      runtimes.kubernetes,
+      runtimes.kubeconfig_path,
+      'agent default kubeconfig',
+    ),
+    searchSummary(
+      'Docker or Podman containers',
+      runtimes.docker,
+      runtimes.docker_socket,
+      'agent default socket',
+    ),
+  ]
+}
+
 function hostSummary(runtimes: DatabaseRuntimes): RuntimeSummary {
   const label = 'PostgreSQL on this host'
   if (!runtimes.host) return { label, value: 'Not dumped', mono: false }
@@ -308,22 +325,38 @@ export function runtimeSummaries(runtimes: DatabaseRuntimes): RuntimeSummary[] {
     ...(runtimes.host_mongodb.enabled ? [hostMongodbSummary(runtimes)] : []),
     ...(runtimes.host_sqlite.enabled ? [hostSqliteSummary(runtimes)] : []),
   ]
-  return [
-    searchSummary(
-      'Kubernetes cluster',
-      runtimes.kubernetes,
-      runtimes.kubeconfig_path,
-      'agent default kubeconfig',
+  return [...searchSummaries(runtimes), hostSummary(runtimes), ...extra]
+}
+
+/** Where a host can look for databases: one row of the settings form each. */
+export type RuntimeRowId = 'kubernetes' | 'docker' | 'postgresql' | 'mysql' | 'mongodb' | 'sqlite'
+
+/**
+ * Each row of the form in one line, for while it is folded. A port that
+ * cannot be saved shows what is wrong with it instead, since the field that
+ * holds it is folded away.
+ */
+export function runtimePreviews(form: RuntimeForm): Record<RuntimeRowId, string> {
+  const runtimes = runtimesFromForm(form)
+  const preview = (on: boolean, summary: RuntimeSummary, problem: string | null = null): string =>
+    on ? (problem ?? summary.value) : 'Off'
+  const [kubernetes, docker] = searchSummaries(runtimes)
+  return {
+    kubernetes: preview(form.kubernetes, kubernetes),
+    docker: preview(form.docker, docker),
+    postgresql: preview(form.host, hostSummary(runtimes), hostPortProblem(form.hostPort)),
+    mysql: preview(
+      form.hostMysql,
+      hostMysqlSummary(runtimes),
+      hostPortProblem(form.hostMysqlPort, MYSQL_ENGINE_LABELS[form.hostMysqlEngine]),
     ),
-    searchSummary(
-      'Docker or Podman containers',
-      runtimes.docker,
-      runtimes.docker_socket,
-      'agent default socket',
+    mongodb: preview(
+      form.hostMongodb,
+      hostMongodbSummary(runtimes),
+      hostPortProblem(form.hostMongodbPort, 'MongoDB'),
     ),
-    hostSummary(runtimes),
-    ...extra,
-  ]
+    sqlite: preview(form.hostSqlite, hostSqliteSummary(runtimes)),
+  }
 }
 
 function isDatabaseEngine(name: string): name is DatabaseEngine {

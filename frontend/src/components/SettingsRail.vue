@@ -201,12 +201,13 @@ function setAll(expand: boolean): void {
   margin-left: 0;
 }
 
-/* A file set's rows are ruled edge to edge, like the card's own head. */
-.accordion-body :deep(.file-sources-view) {
+/* Ruled rows run edge to edge, like the card's own head. */
+.accordion-body :deep(.flush-rows) {
   margin-inline: calc(-1 * var(--space-6));
 }
 
-.accordion-body :deep(.file-sources-group) {
+.accordion-body :deep(.flush-row),
+.accordion-body :deep(.flush-caption) {
   padding-inline: var(--space-6);
 }
 

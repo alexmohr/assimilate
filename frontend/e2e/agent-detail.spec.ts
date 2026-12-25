@@ -356,7 +356,7 @@ test.describe('Agent detail', () => {
       'Post-backup commands',
     ])
     // Each part is folded to a one-line preview, and opens to all of it.
-    const excludes = files.locator('.file-sources-group', { hasText: 'Exclude patterns' })
+    const excludes = files.locator('.flush-row', { hasText: 'Exclude patterns' })
     await expect(excludes.locator('.disclosure-preview')).toContainText('*.tmp, ')
     await expect(excludes.locator('.path-item').first()).toBeHidden()
     await excludes.getByRole('button', { name: 'Exclude patterns' }).click()

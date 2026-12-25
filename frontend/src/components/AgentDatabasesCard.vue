@@ -25,6 +25,7 @@ import {
   NO_RUNTIMES,
   formProblem,
   runtimeForm,
+  runtimePreviews,
   runtimeSummaries,
   runtimesFromForm,
   sourceKey,
@@ -38,6 +39,7 @@ import BaseSpinner from './BaseSpinner.vue'
 import EditableSection from './EditableSection.vue'
 import EmptyState from './EmptyState.vue'
 import PaneRow from './PaneRow.vue'
+import RuntimeRow from './RuntimeRow.vue'
 import ToggleSwitch from './ToggleSwitch.vue'
 import type { AgentRow } from '../types/agent'
 import type { ScheduleRow } from '../types/schedule'
@@ -121,6 +123,8 @@ const dumpsMissing = computed(
 )
 
 const summaries = computed<RuntimeSummary[]>(() => runtimeSummaries(runtimesFromForm(form.value)))
+
+const previews = computed(() => runtimePreviews(form.value))
 
 const includedHint = computed<string>(() =>
   selection.value === 'all'
@@ -297,21 +301,27 @@ onMounted(load)
       </template>
 
       <template #edit>
-        <div class="pane-rows">
-          <PaneRow
-            title="Which sources"
-            stack
-          >
-            <BaseSegmented
-              v-model="selection"
-              :options="SELECTION_OPTIONS"
-              label="Which database sources to dump"
-            />
-          </PaneRow>
+        <div class="flush-rows">
+          <div class="flush-row">
+            <PaneRow
+              title="Which sources"
+              stack
+            >
+              <BaseSegmented
+                v-model="selection"
+                :options="SELECTION_OPTIONS"
+                label="Which database sources to dump"
+              />
+            </PaneRow>
+          </div>
+          <p class="flush-caption">Search in</p>
 
-          <PaneRow
-            title="Search the Kubernetes cluster"
+          <RuntimeRow
+            v-model="form.kubernetes"
+            title="Kubernetes cluster"
+            toggle-label="Search the Kubernetes cluster"
             help="how the agent reaches the cluster"
+            :preview="previews.kubernetes"
           >
             <template #help>
               The agent lists the cluster's CloudNativePG clusters and annotated pods and runs the
@@ -320,15 +330,6 @@ onMounted(load)
               admin: running commands in a database pod is a privileged grant. The kubeconfig never
               leaves the host.
             </template>
-            <ToggleSwitch
-              v-model="form.kubernetes"
-              label="Search the Kubernetes cluster"
-            />
-          </PaneRow>
-          <div
-            v-if="form.kubernetes"
-            class="pane-nest"
-          >
             <PaneRow
               title="Kubeconfig"
               label-for="db-kubeconfig"
@@ -343,11 +344,14 @@ onMounted(load)
                 placeholder="/etc/assimilate/kubeconfig"
               />
             </PaneRow>
-          </div>
+          </RuntimeRow>
 
-          <PaneRow
-            title="Search Docker or Podman containers"
+          <RuntimeRow
+            v-model="form.docker"
+            title="Docker or Podman containers"
+            toggle-label="Search Docker or Podman containers"
             help="how the agent finds containers"
+            :preview="previews.docker"
           >
             <template #help>
               The agent lists the running containers labelled
@@ -356,15 +360,6 @@ onMounted(load)
               them through the engine's API socket. Access to that socket is root on the host, which
               the agent already is.
             </template>
-            <ToggleSwitch
-              v-model="form.docker"
-              label="Search Docker or Podman containers"
-            />
-          </PaneRow>
-          <div
-            v-if="form.docker"
-            class="pane-nest"
-          >
             <PaneRow
               title="Engine socket"
               label-for="db-docker-socket"
@@ -379,11 +374,15 @@ onMounted(load)
                 placeholder="/var/run/docker.sock"
               />
             </PaneRow>
-          </div>
+          </RuntimeRow>
 
-          <PaneRow
-            title="Dump PostgreSQL on this host"
+          <p class="flush-caption">Installed on this host</p>
+          <RuntimeRow
+            v-model="form.host"
+            title="PostgreSQL"
+            toggle-label="Dump PostgreSQL on this host"
             help="how the agent signs in to the host's server"
+            :preview="previews.postgresql"
           >
             <template #help>
               The agent runs psql and pg_dump on the host as the OS user below. Over the server's
@@ -391,16 +390,8 @@ onMounted(load)
               server that wants a password reads it from that user's ~/.pgpass. Assimilate stores no
               database password.
             </template>
-            <ToggleSwitch
-              v-model="form.host"
-              label="Dump PostgreSQL on this host"
-            />
-          </PaneRow>
-          <div
-            v-if="form.host"
-            class="pane-nest"
-          >
             <PaneRow
+              class="pane-row--half"
               title="OS user"
               label-for="db-host-user"
               :hint="`Leave empty for ${DEFAULT_HOST_OS_USER}.`"
@@ -412,6 +403,22 @@ onMounted(load)
                 class="input"
                 type="text"
                 :placeholder="DEFAULT_HOST_OS_USER"
+              />
+            </PaneRow>
+            <PaneRow
+              class="pane-row--half"
+              title="Port"
+              label-for="db-host-port"
+              hint="Leave empty for 5432."
+              stack
+            >
+              <input
+                id="db-host-port"
+                v-model="form.hostPort"
+                class="input"
+                type="text"
+                inputmode="numeric"
+                placeholder="5432"
               />
             </PaneRow>
             <PaneRow
@@ -429,21 +436,6 @@ onMounted(load)
               />
             </PaneRow>
             <PaneRow
-              title="Port"
-              label-for="db-host-port"
-              hint="Leave empty for 5432."
-              stack
-            >
-              <input
-                id="db-host-port"
-                v-model="form.hostPort"
-                class="input"
-                type="text"
-                inputmode="numeric"
-                placeholder="5432"
-              />
-            </PaneRow>
-            <PaneRow
               title="Programs directory"
               label-for="db-host-bin"
               hint="Where pg_dump and psql live, when the server's version is not the one on the PATH."
@@ -457,11 +449,14 @@ onMounted(load)
                 placeholder="/usr/lib/postgresql/16/bin"
               />
             </PaneRow>
-          </div>
+          </RuntimeRow>
 
-          <PaneRow
-            title="Dump MySQL or MariaDB on this host"
+          <RuntimeRow
+            v-model="form.hostMysql"
+            title="MySQL or MariaDB"
+            toggle-label="Dump MySQL or MariaDB on this host"
             help="how the agent signs in to the host's MySQL or MariaDB"
+            :preview="previews.mysql"
           >
             <template #help>
               The agent runs the server's own client programs on the host as the OS user below. Over
@@ -469,15 +464,6 @@ onMounted(load)
               Ubuntu; a server that wants a password reads it from that user's ~/.my.cnf. Assimilate
               stores no database password.
             </template>
-            <ToggleSwitch
-              v-model="form.hostMysql"
-              label="Dump MySQL or MariaDB on this host"
-            />
-          </PaneRow>
-          <div
-            v-if="form.hostMysql"
-            class="pane-nest"
-          >
             <PaneRow
               title="Server"
               stack
@@ -489,6 +475,7 @@ onMounted(load)
               />
             </PaneRow>
             <PaneRow
+              class="pane-row--half"
               title="OS user"
               label-for="db-host-mysql-user"
               :hint="`Leave empty for ${DEFAULT_HOST_ROOT_USER}.`"
@@ -500,6 +487,22 @@ onMounted(load)
                 class="input"
                 type="text"
                 :placeholder="DEFAULT_HOST_ROOT_USER"
+              />
+            </PaneRow>
+            <PaneRow
+              class="pane-row--half"
+              title="Port"
+              label-for="db-host-mysql-port"
+              hint="Leave empty to connect over the socket; a port, instead of a socket, connects over TCP to 127.0.0.1."
+              stack
+            >
+              <input
+                id="db-host-mysql-port"
+                v-model="form.hostMysqlPort"
+                class="input"
+                type="text"
+                inputmode="numeric"
+                placeholder="3306"
               />
             </PaneRow>
             <PaneRow
@@ -517,21 +520,6 @@ onMounted(load)
               />
             </PaneRow>
             <PaneRow
-              title="Port"
-              label-for="db-host-mysql-port"
-              hint="Leave empty to connect over the socket; a port, instead of a socket, connects over TCP to 127.0.0.1."
-              stack
-            >
-              <input
-                id="db-host-mysql-port"
-                v-model="form.hostMysqlPort"
-                class="input"
-                type="text"
-                inputmode="numeric"
-                placeholder="3306"
-              />
-            </PaneRow>
-            <PaneRow
               title="Programs directory"
               label-for="db-host-mysql-bin"
               hint="Where the dump and client programs live, when they are not on the PATH."
@@ -545,11 +533,14 @@ onMounted(load)
                 placeholder="/usr/bin"
               />
             </PaneRow>
-          </div>
+          </RuntimeRow>
 
-          <PaneRow
-            title="Dump MongoDB on this host"
+          <RuntimeRow
+            v-model="form.hostMongodb"
+            title="MongoDB"
+            toggle-label="Dump MongoDB on this host"
             help="how the agent signs in to the host's MongoDB"
+            :preview="previews.mongodb"
           >
             <template #help>
               The agent runs mongodump, mongorestore and mongosh on the host as the OS user below. A
@@ -557,16 +548,8 @@ onMounted(load)
               on the host holding its uri, account and password included; only its path is stored
               here. Without one, the agent connects to 127.0.0.1 without signing in.
             </template>
-            <ToggleSwitch
-              v-model="form.hostMongodb"
-              label="Dump MongoDB on this host"
-            />
-          </PaneRow>
-          <div
-            v-if="form.hostMongodb"
-            class="pane-nest"
-          >
             <PaneRow
+              class="pane-row--half"
               title="OS user"
               label-for="db-host-mongodb-user"
               :hint="`Leave empty for ${DEFAULT_HOST_ROOT_USER}.`"
@@ -578,6 +561,22 @@ onMounted(load)
                 class="input"
                 type="text"
                 :placeholder="DEFAULT_HOST_ROOT_USER"
+              />
+            </PaneRow>
+            <PaneRow
+              class="pane-row--half"
+              title="Port"
+              label-for="db-host-mongodb-port"
+              hint="Leave empty for 27017. A config file names the server itself."
+              stack
+            >
+              <input
+                id="db-host-mongodb-port"
+                v-model="form.hostMongodbPort"
+                class="input"
+                type="text"
+                inputmode="numeric"
+                placeholder="27017"
               />
             </PaneRow>
             <PaneRow
@@ -595,21 +594,6 @@ onMounted(load)
               />
             </PaneRow>
             <PaneRow
-              title="Port"
-              label-for="db-host-mongodb-port"
-              hint="Leave empty for 27017. A config file names the server itself."
-              stack
-            >
-              <input
-                id="db-host-mongodb-port"
-                v-model="form.hostMongodbPort"
-                class="input"
-                type="text"
-                inputmode="numeric"
-                placeholder="27017"
-              />
-            </PaneRow>
-            <PaneRow
               title="Programs directory"
               label-for="db-host-mongodb-bin"
               hint="Where mongodump, mongorestore and mongosh live, when they are not on the PATH."
@@ -623,11 +607,14 @@ onMounted(load)
                 placeholder="/usr/bin"
               />
             </PaneRow>
-          </div>
+          </RuntimeRow>
 
-          <PaneRow
-            title="Dump SQLite files on this host"
+          <RuntimeRow
+            v-model="form.hostSqlite"
+            title="SQLite files"
+            toggle-label="Dump SQLite files on this host"
             help="how the agent reads the host's SQLite files"
+            :preview="previews.sqlite"
           >
             <template #help>
               The agent runs sqlite3 on the host as the OS user below, which must be allowed to read
@@ -635,15 +622,6 @@ onMounted(load)
               in one transaction, so it is consistent while the application keeps writing. There is
               no server and no account to sign in as.
             </template>
-            <ToggleSwitch
-              v-model="form.hostSqlite"
-              label="Dump SQLite files on this host"
-            />
-          </PaneRow>
-          <div
-            v-if="form.hostSqlite"
-            class="pane-nest"
-          >
             <PaneRow
               title="Database files"
               label-for="db-host-sqlite-files"
@@ -686,27 +664,30 @@ onMounted(load)
                 placeholder="/usr/bin"
               />
             </PaneRow>
-          </div>
+          </RuntimeRow>
 
-          <PaneRow
-            title="Dump directory"
-            label-for="db-dump-dir"
-            help="where the dumps are streamed from"
-            stack
-          >
-            <template #help>
-              An absolute path on the agent's host that holds one named pipe per database while a
-              backup runs. The archive stores the dumps under it. It may not be below /dev, /proc,
-              /sys or /run, which a run that dumps databases leaves out.
-            </template>
-            <input
-              id="db-dump-dir"
-              v-model="dumpDir"
-              class="input"
-              type="text"
-              placeholder="/var/lib/assimilate/database-dumps"
-            />
-          </PaneRow>
+          <p class="flush-caption">Storage</p>
+          <div class="flush-row">
+            <PaneRow
+              title="Dump directory"
+              label-for="db-dump-dir"
+              help="where the dumps are streamed from"
+              stack
+            >
+              <template #help>
+                An absolute path on the agent's host that holds one named pipe per database while a
+                backup runs. The archive stores the dumps under it. It may not be below /dev, /proc,
+                /sys or /run, which a run that dumps databases leaves out.
+              </template>
+              <input
+                id="db-dump-dir"
+                v-model="dumpDir"
+                class="input"
+                type="text"
+                placeholder="/var/lib/assimilate/database-dumps"
+              />
+            </PaneRow>
+          </div>
         </div>
       </template>
     </EditableSection>

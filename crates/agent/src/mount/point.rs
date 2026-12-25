@@ -17,7 +17,7 @@ use std::{
 
 use shared::{
     host_policy::POLICY_FILE,
-    mounts::{DEFAULT_MOUNT_BASE, MountRequest},
+    mounts::MountRequest,
     restore::{InvalidDestination, RestoreDestination},
 };
 
@@ -25,7 +25,7 @@ use super::MountHost;
 use crate::host_policy::{Expect, RestoreRules, TrustError, TrustedOwner, check_path};
 
 /// Directory trees that belong to the system; nothing is mounted in them,
-/// except below [`DEFAULT_MOUNT_BASE`].
+/// except below the agent's own mount directory.
 const SYSTEM_TREES: &[&str] = &[
     "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/run",
     "/sbin", "/sys", "/usr", "/var",
@@ -41,7 +41,7 @@ pub enum PointError {
     RestoreOff,
     #[error(
         "this host's policy ({POLICY_FILE}) limits where files are restored, so archives are only \
-         mounted below {DEFAULT_MOUNT_BASE}: leave the mount point empty"
+         mounted in the agent's own directory: leave the mount point empty"
     )]
     DefaultOnly,
     #[error("invalid mount point: {0}")]

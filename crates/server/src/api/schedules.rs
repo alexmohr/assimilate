@@ -1368,6 +1368,12 @@ pub async fn delete_schedule(
     let targets = db::get_schedule_targets_for_run(&state.pool, id).await.ok();
 
     db::delete_schedule(&state.pool, id).await?;
+    let withdrawn = state.repo_lock.jobs().withdraw_for_schedule(id);
+    tracing::debug!(
+        schedule_id = id,
+        withdrawn,
+        "took a deleted schedule's jobs out of the queue"
+    );
 
     if let Some(targets) = targets {
         for target in &targets {
@@ -1899,8 +1905,13 @@ pub async fn cancel_running_backup(
 
     for target in &targets {
         for repo_id in &repo_ids {
-            if let Err(e) =
-                crate::ws::stopped_backup::request_cancel(&state, target.agent_id, *repo_id).await
+            if let Err(e) = crate::ws::stopped_backup::request_cancel_of(
+                &state,
+                target.agent_id,
+                *repo_id,
+                crate::job_queue::CancelScope::Schedule(id),
+            )
+            .await
             {
                 tracing::warn!(
                     hostname = %target.hostname,

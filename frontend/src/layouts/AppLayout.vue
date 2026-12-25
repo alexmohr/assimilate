@@ -26,6 +26,7 @@ import {
   DatabaseZap,
   KeyRound,
   LayoutGrid,
+  ListOrdered,
   Lock,
   LogOut,
   Menu,
@@ -41,6 +42,7 @@ import {
 const iconMap: Record<string, Component> = {
   activity: Activity,
   notifications: Bell,
+  queue: ListOrdered,
   dashboard: LayoutGrid,
   dependencies: Network,
   'database-storage': DatabaseZap,
@@ -76,6 +78,7 @@ const mainNav: NavItem[] = [
   { to: '/dependencies', label: 'Dependencies', icon: 'dependencies' },
   { to: '/repos', label: 'Repos', icon: 'repos' },
   { to: '/schedules', label: 'Schedules', icon: 'schedules' },
+  { to: '/queue', label: 'Queue', icon: 'queue' },
   { to: '/tunnels', label: 'Tunnels', icon: 'tunnels' },
   { to: '/notifications', label: 'Notifications', icon: 'notifications' },
   { to: '/activity', label: 'Activity', icon: 'activity' },

@@ -256,6 +256,9 @@ async fn release_interrupted(state: &AppState) {
     server::archive_index::release_interrupted(&state.pool).await;
     server::archive_growth::release_interrupted(&state.pool).await;
     server::server_backup::recover_interrupted(state).await;
+    // Before the holds on machines are looked at, and before a new run is queued.
+    server::job_queue::reports::settle_interrupted(&state.pool).await;
+    state.repo_lock.jobs().refresh_limits(&state.pool).await;
 }
 
 #[tokio::main]
@@ -1450,6 +1453,8 @@ fn mount_routes() -> Router<AppState> {
             post(api::mounts::mount_archive),
         )
         .route("/api/mounts", get(api::mounts::list_mounts))
+        .route("/api/jobs", get(api::jobs::list_jobs))
+        .route("/api/jobs/{id}/cancel", post(api::jobs::cancel_job))
         .route("/api/mounts/{id}", delete(api::mounts::unmount_archive))
 }
 

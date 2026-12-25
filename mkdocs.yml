@@ -82,6 +82,7 @@ nav:
       - Database Dumps: database-dumps.md
   - Backups & Restore:
       - Scheduling & Retention: scheduling.md
+      - Job Queue: job-queue.md
       - Global Excludes: excludes.md
       - File Change Patterns: file-change-patterns.md
       - Archive Browsing: archives.md

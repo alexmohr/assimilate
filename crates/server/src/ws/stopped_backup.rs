@@ -13,7 +13,9 @@ use shared::{
 };
 use tokio::sync::mpsc::error::SendError;
 
-use crate::{AppState, db, error::ApiError, ws::completion_bus::OperationOutcome};
+use crate::{
+    AppState, db, error::ApiError, job_queue::CancelScope, ws::completion_bus::OperationOutcome,
+};
 
 /// Whether [`cancel`] announces the end of a backup it found nothing in
 /// flight for.
@@ -48,17 +50,51 @@ pub async fn request_cancel(
     agent_id: i64,
     repo_id: i64,
 ) -> Result<(), Box<SendError<ServerToAgent>>> {
-    let undispatched = db::dispatch::cancel_pending_backup_reports(&state.pool, agent_id, repo_id)
-        .await
-        .unwrap_or_else(|e| {
-            tracing::error!(
-                agent_id,
-                repo_id,
-                error = %e,
-                "failed to cancel pending backup reports; asking the agent all the same"
-            );
-            Vec::new()
-        });
+    request_cancel_of(state, agent_id, repo_id, CancelScope::Backup).await
+}
+
+/// Asks as [`request_cancel`] does, but only for the runs `scope` covers: any
+/// other run that waits in the queue for the same agent and repository stays
+/// there, and a backup of another schedule keeps running.
+///
+/// # Errors
+///
+/// Returns the `CancelBackup` back if the agent is not connected; the caller
+/// settles the run itself then, and nothing has been announced.
+pub async fn request_cancel_of(
+    state: &AppState,
+    agent_id: i64,
+    repo_id: i64,
+    scope: CancelScope,
+) -> Result<(), Box<SendError<ServerToAgent>>> {
+    let jobs = state.repo_lock.jobs();
+    let spared = jobs.runs_spared(agent_id, repo_id, scope);
+    let undispatched =
+        db::dispatch::cancel_pending_backup_reports_except(&state.pool, agent_id, repo_id, &spared)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::error!(
+                    agent_id,
+                    repo_id,
+                    error = %e,
+                    "failed to cancel pending backup reports; asking the agent all the same"
+                );
+                Vec::new()
+            });
+    // Nothing is left to wait for, so they need not hold up the queue.
+    let withdrawn = jobs.withdraw_for_target(agent_id, repo_id, scope);
+    tracing::debug!(
+        agent_id,
+        repo_id,
+        withdrawn,
+        "took cancelled jobs out of the queue"
+    );
+    if jobs.runs_outside(agent_id, repo_id, scope) {
+        // The agent would stop that backup, and announcing an end would be
+        // taken for its end.
+        state.ui_broadcast.send(ServerToUi::DataChanged);
+        return Ok(());
+    }
     state
         .registry
         .send_to(
@@ -82,6 +118,7 @@ pub async fn request_cancel(
 
 /// Cancels `agent_id`'s in-flight backup report for `repo_id` and announces
 /// the backup's end per `announce`. Returns whether a report was cancelled.
+/// The queue's other runs are left alone: it is not them that ended.
 ///
 /// # Errors
 ///
@@ -92,7 +129,12 @@ pub async fn cancel(
     repo_id: i64,
     announce: Announce,
 ) -> Result<bool, ApiError> {
-    let schedules = db::cancel_backup_report(&state.pool, agent_id, repo_id).await?;
+    let others = state
+        .repo_lock
+        .jobs()
+        .runs_spared(agent_id, repo_id, CancelScope::Running);
+    let schedules =
+        db::cancel_backup_report_except(&state.pool, agent_id, repo_id, &others).await?;
     let cancelled = !schedules.is_empty();
     if cancelled || matches!(announce, Announce::Always) {
         announce_stopped(

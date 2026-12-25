@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT s.id AS schedule_id,\n               COALESCE(NULLIF(s.name, ''), pr.name, 'Schedule #' || s.id) AS \"schedule_name!\",\n               a.hostname,\n               a.domain,\n               r.name AS repo_name,\n               rh.ssh_host AS repo_host,\n               waited.seconds AS \"seconds!\"\n        FROM schedules s\n        LEFT JOIN repos pr ON pr.id = s.repo_id\n        JOIN schedule_targets st ON st.schedule_id = s.id\n        JOIN agents a ON a.id = st.agent_id AND a.is_hidden = false\n        JOIN schedule_repos sr ON sr.schedule_id = s.id\n        JOIN repos r ON r.id = sr.repo_id AND r.enabled = true\n        JOIN repo_hosts rh ON rh.id = r.repo_host_id\n        CROSS JOIN LATERAL (\n            SELECT EXTRACT(EPOCH FROM br.dequeued_at - br.queued_at)::bigint AS seconds\n            FROM backup_reports br\n            WHERE br.schedule_id = s.id AND br.agent_id = a.id AND br.repo_id = r.id\n              AND br.dequeued_at IS NOT NULL\n            ORDER BY br.dequeued_at DESC\n            LIMIT 1\n        ) waited\n        WHERE waited.seconds IS NOT NULL\n        ORDER BY s.id, a.id, r.id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "schedule_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "schedule_name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "hostname",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "hostname"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "domain",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "domain"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "repo_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repos",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "repo_host",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repo_hosts",
+            "name": "ssh_host"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "seconds!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      null,
+      false,
+      true,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "3286ad6254de02b75a25a6ca48598ed3c5b7ae89f9a9404e9d370d8307869521"
+}

@@ -8,6 +8,7 @@
 pub mod collect;
 /// The text exposition format.
 pub mod exposition;
+mod job_queue;
 /// Whether `/metrics` is served and who may scrape it without a token.
 pub mod settings;
 
@@ -128,7 +129,14 @@ pub async fn render(state: &AppState) -> Result<Arc<str>, ApiError> {
         .metrics
         .cached(CACHE_TTL, || async {
             let snapshot = snapshot(state).await?;
-            Ok(exposition::render(&collect::families(&snapshot)))
+            let waits = db::metrics::queue_waits(&state.pool).await?;
+            let mut families = collect::families(&snapshot);
+            families.extend(job_queue::families(
+                state.repo_lock.jobs(),
+                &waits,
+                snapshot.now,
+            ));
+            Ok(exposition::render(&families))
         })
         .await
 }

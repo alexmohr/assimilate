@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE backup_reports SET queued_at = $4, dequeued_at = NULL WHERE id IN (SELECT id FROM backup_reports WHERE run_id = $1 AND agent_id = $2 AND repo_id = $3 FOR UPDATE SKIP LOCKED)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9a36ca49dff146abb77f53b8422dc94112513781ee76068edc9671b4d8965b58"
+}

@@ -250,6 +250,14 @@ login "$PASSWORD" >/dev/null
 wait_for "the upgraded agent" is_connected
 
 step "Removing the packages stops the services and keeps what the docs say"
+if [ "$FORMAT" = deb ]; then
+    # Only a purge deletes the settings and the keys.
+    DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq assimilate-agent assimilate-server
+    [ ! -e /usr/bin/assimilate-agent ] && [ ! -e /usr/lib/assimilate-server ] || fail "a removal left the programs"
+    sha256sum --quiet -c "$WORK/settings" || fail "a removal without a purge changed the settings"
+    assert_mode /etc/assimilate/agent.env "600 root"
+    assert_mode /etc/assimilate/server.env "600 root"
+fi
 remove_package assimilate-agent
 remove_package assimilate-server
 systemctl daemon-reload

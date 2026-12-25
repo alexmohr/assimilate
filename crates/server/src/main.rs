@@ -1032,6 +1032,12 @@ fn schedule_and_config_routes() -> Router<AppState> {
             get(api::schedules::preview_cron),
         )
         .route(
+            "/api/schedules/pause",
+            get(api::schedules::pause::get_schedule_pause)
+                .put(api::schedules::pause::pause_schedules)
+                .delete(api::schedules::pause::resume_schedules),
+        )
+        .route(
             "/api/schedules/templates",
             get(api::schedules::templates::list_schedule_templates),
         )

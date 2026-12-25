@@ -310,6 +310,18 @@ A schedule's status is made up of:
 
 Disabling a schedule clears the next-run time. Re-enabling it recalculates the next occurrence from the current time.
 
+### Pausing every schedule
+
+All schedules can be paused together until a set time, at most 90 days ahead. The [desktop app](desktop.md#pausing-backups) does this from its tray icon, and an administrator can through the [API](api-reference.md#schedules). The web interface has no button to start a pause. While one lasts, the Dashboard, the Schedules page and each schedule's page say **All schedules are paused until** that time, and administrators can end it there with **Resume**.
+
+During a pause:
+
+- No scheduled run starts, of any schedule type. A run that is under way finishes, and runs started by hand go ahead.
+- Schedules stay enabled. One that comes due stays due and runs once when the pause ends, however many occurrences it missed. If its next regular run is then closer than its **Catch-up cutoff**, it waits for that one instead, like a [catch-up run](#catch-up-runs).
+- A catch-up run that would start, for example because a host is back, starts nothing. The whole schedule runs when the pause ends, on all of its hosts and repositories.
+
+The pause is stored on the server, so it outlasts a restart. It ends by itself; if the server is off at that moment, the held runs start when it is back.
+
 ### Missed Backup Threshold
 
 Settings → General has a **Mark as failed after** field (`missed_backup_threshold`, default 3): how many consecutive missed backups — the agent or the backup's target being unreachable when the scheduler tries to trigger the run — this schedule tolerates before it's marked failed and automatically disabled. Every miss shows as **N/threshold missed** in the schedule's **Health** column on the Schedules list and fires the matching [failed or skipped backup notification](#hosts-that-are-not-always-online) if a channel has a rule for it; once the threshold is reached, the schedule is additionally disabled, its **Health** column reads "Auto-disabled" (see [Agent Status](agents.md#agent-status)), and a **Schedule Auto Disabled** [notification](notifications.md#supported-events) also fires for that same final miss.

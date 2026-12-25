@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE schedules s SET next_run_at = moved.next_run_at FROM UNNEST($1::BIGINT[], $2::TIMESTAMPTZ[]) AS moved(id, next_run_at) WHERE s.id = moved.id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "TimestamptzArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "20ad1bb0d598052e7099c4137c88e931a85a54a4ba762b131b84bbf5e4579db2"
+}

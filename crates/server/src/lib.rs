@@ -82,6 +82,8 @@ pub mod restore_runs;
 /// Dispatching a schedule's targets outside the scheduler's tick (Run now,
 /// catch-up runs).
 pub mod run_dispatch;
+/// Pausing every schedule until a chosen time.
+pub mod schedule_pause;
 /// Scheduler that ticks schedules, syncs, retention, and session cleanup.
 pub mod scheduler;
 /// Reading `ASSIMILATE_SECRET_KEY` and refusing one that is too weak.

@@ -859,6 +859,17 @@ struct TickDeps<'a> {
     in_flight: &'a InFlightSchedules,
 }
 
+/// The schedules to start at `now`: none while they are paused.
+async fn due_schedules(
+    pool: &PgPool,
+    now: Timestamp,
+) -> Result<Vec<db::DueScheduleRow>, crate::error::ApiError> {
+    if crate::schedule_pause::holds_schedules(pool, now).await? {
+        return Ok(Vec::new());
+    }
+    db::list_due_schedules(pool, now).await
+}
+
 /// Starts a run, as its own task, for every due schedule that has none on its
 /// way to its first target yet, and returns without waiting for any of them.
 /// Each returned receiver hears when its run has attempted its first target
@@ -882,7 +893,7 @@ async fn dispatch_due_schedules(
         in_flight,
     } = *deps;
     let now = Timestamp::now();
-    let due = db::list_due_schedules(pool, now).await?;
+    let due = due_schedules(pool, now).await?;
 
     if due.is_empty() {
         return Ok(Vec::new());
@@ -3584,6 +3595,52 @@ esac
             0,
             "nothing was due, so there was nothing to start"
         );
+    }
+
+    /// While schedules are paused a due one waits, tick after tick; it then
+    /// runs once, on the first tick after the pause.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_paused_schedule_runs_once_when_the_pause_is_over(pool: sqlx::PgPool) {
+        let key = tick_test_key();
+        let (_, schedule_id, agent_id) = setup_due_schedule(&pool, &key).await;
+        // A held run too close to the next regular one is left to that, so
+        // that one is half a year away.
+        let cron = Timestamp::now()
+            .saturating_add(shared::time::hours(180 * 24))
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .strftime("0 0 1 %-m *")
+            .to_string();
+        sqlx::query!(
+            "UPDATE schedules SET cron_expression = $2 WHERE id = $1",
+            schedule_id,
+            cron
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let fixture = TickFixture::new(&pool);
+        let mut rx = register_fake_agent(&fixture.registry, agent_id).await;
+        let now = Timestamp::now();
+        crate::schedule_pause::pause(&pool, now.saturating_add(shared::time::hours(4)), now)
+            .await
+            .unwrap();
+
+        fixture.run(&pool).await;
+        fixture.run(&pool).await;
+        rx.try_recv().unwrap_err();
+        assert_eq!(due_now(&pool).await.len(), 1, "held, not skipped");
+
+        crate::schedule_pause::resume(&pool, Timestamp::now())
+            .await
+            .unwrap();
+        fixture.run(&pool).await;
+        fixture.run(&pool).await;
+
+        let started = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|sent| matches!(sent, shared::protocol::ServerToAgent::RunBackupNow { .. }))
+            .count();
+        assert_eq!(started, 1);
     }
 
     /// `tick()` must send `ConfigUpdate` *before* the run trigger so the agent

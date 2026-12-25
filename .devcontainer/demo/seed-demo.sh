@@ -61,7 +61,7 @@ sync_repo() {
 }
 
 echo "==> Creating borg repositories on disk..."
-for REPO_NAME in server-daily database-hourly media-weekly stale-report-repo offsite-imported; do
+for REPO_NAME in server-daily database-hourly media-weekly stale-report-repo offsite-imported server-self-backup; do
     REPO_DIR="/backup/repos/$REPO_NAME"
     if [ ! -d "$REPO_DIR" ]; then
         su -c "BORG_PASSPHRASE=demo-passphrase-123 borg init --encryption=repokey-blake2 $REPO_DIR" borg
@@ -79,7 +79,7 @@ fi
 echo "==> Cleaning up existing demo data (idempotent re-run)..."
 PGPASSWORD=borg_demo psql -h postgres -U borg -d borg <<'SQL' > /dev/null 2>&1
 DELETE FROM append_only_logins WHERE ssh_user = 'borg-ao';
-DELETE FROM repos WHERE name = 'vault-offsite';
+DELETE FROM repos WHERE name IN ('vault-offsite','server-self-backup');
 DELETE FROM backup_reports WHERE agent_id IN (SELECT id FROM agents WHERE hostname IN ('web-server-01','db-server-01','media-store-01','old-webserver','legacy-db-prod'));
 DELETE FROM schedules WHERE id IN (SELECT st.schedule_id FROM schedule_targets st JOIN agents c ON c.id = st.agent_id WHERE c.hostname IN ('web-server-01','db-server-01','media-store-01'));
 DELETE FROM schedules WHERE name = 'Stale nightly report';
@@ -2697,6 +2697,40 @@ if [ "$PENDING_DELETIONS" != "1" ]; then
     echo "expected one queued deletion for vault-offsite, found: $PENDING_DELETIONS" >&2
     exit 1
 fi
+
+echo "==> Backing up the server itself..."
+# docs/server-backup.md. A repository of its own, which no agent backs up into
+# and so no agent can open. The recovery kit goes nowhere: exporting it once
+# is what the dashboard asks for.
+SERVER_REPO_ID=$(api POST "/api/repos" "{
+    \"name\": \"server-self-backup\",
+    \"repo_path\": \"/backup/repos/server-self-backup\",
+    \"ssh_user\": \"borg\",
+    \"ssh_host\": \"localhost\",
+    \"ssh_port\": 22,
+    \"passphrase\": \"demo-passphrase-123\",
+    \"compression\": \"zstd,3\"
+}" | jq -r '.id')
+# The backup waits in the repository's queue until its first sync is over.
+api PUT /api/server-backup "{
+    \"enabled\": true,
+    \"cron_expression\": \"15 3 * * *\",
+    \"keep_daily\": 7,
+    \"keep_weekly\": 4,
+    \"keep_monthly\": 6,
+    \"repo_ids\": [$SERVER_REPO_ID]
+}" > /dev/null
+api POST /api/server-backup/run > /dev/null
+for _attempt in $(seq 1 60); do
+    SERVER_BACKUP=$(api GET /api/server-backup)
+    [ "$(echo "$SERVER_BACKUP" | jq '.running')" = "true" ] || break
+    sleep 1
+done
+if [ "$(echo "$SERVER_BACKUP" | jq -r '.health')" != "current" ]; then
+    echo "expected the server to be backed up, the server said: $SERVER_BACKUP" >&2
+    exit 1
+fi
+api POST /api/server-backup/recovery-kit '{"passphrase": "demo-recovery-passphrase"}' > /dev/null
 
 echo "==> Setting up an offsite copy of the vault-offsite repository..."
 # docs/offsite-copies.md. The endpoint is a documentation address nothing

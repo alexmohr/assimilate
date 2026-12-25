@@ -75,6 +75,8 @@ A finding reason that comes from an agent or a repository import (Borg output ca
 
 Acknowledging a warning or failed run in the [Activity Log](activity.md#acknowledging-a-warning-or-failure) removes its finding here, dropping the finding count. Because the overdue and never-succeeded states of that same target are consequences of the run just reviewed, they are muted too — but only until the run that should have followed the reviewed one comes and goes. If a fresh report arrives, it replaces the acknowledged one and the findings follow it; if nothing arrives, the target is overdue on a new cycle and reappears here. Reviewing a run settles what was known when it finished, so a host that goes silent afterwards cannot quietly stay off this panel. Findings that do not come from the reviewed run — an offline agent with a backup due soon, a quota state, an unassigned agent — are unaffected. The **Last failure** and **Last warning** tiles follow the same rule and fall back to the most recent run still awaiting review.
 
+Admins also see a warning here when the server itself was never or not recently backed up, or when its recovery kit is missing or out of date. See [Server Backup](server-backup.md#warnings-on-the-dashboard).
+
 When no findings exist, the Needs Attention panel is hidden entirely and the panels below it move up to take its place.
 
 ## Protection Coverage

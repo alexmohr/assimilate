@@ -132,6 +132,13 @@ DATABASE_URL=postgres://borg:borg_dev@localhost:5432/borg \
   cargo +nightly test -p server --test db_queries
 ```
 
+The [server backup](../server-backup.md) test backs up and recovers a real server. It also needs borg, and `pg_dump` and `pg_restore` as new as the PostgreSQL instance, on the `PATH` or named by `PG_DUMP_BINARY` and `PG_RESTORE_BINARY`:
+
+```bash
+DATABASE_URL=postgres://borg:borg_dev@localhost:5432/borg \
+  cargo +nightly test -p server --test server_backup -- --ignored
+```
+
 ## E2E tests
 
 Playwright tests live in `frontend/e2e/` and run against the demo environment.

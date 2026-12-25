@@ -82,6 +82,8 @@ Behind a reverse proxy, enter the proxy's network in **Trusted Proxies**, in the
 
 ### What to back up
 
+The server can [back itself up](server-backup.md) into a repository. To save the files yourself instead, copy these:
+
 | Path | Content |
 |------|---------|
 | `/mnt/user/appdata/assimilate/ssh` | The server's SSH keys and the pinned host keys of the repository hosts |

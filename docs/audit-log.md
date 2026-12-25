@@ -172,6 +172,15 @@ A quota change refused for its [thresholds](quotas.md#quota-options), such as a 
 | `scan_ssh_host_key` | none, or the agent of the [tunnel](ssh-tunnels.md#ssh-host-key) that was scanned | the `ssh_host` and `ssh_port` that were [scanned](ssh-host-keys.md), and the `fingerprint` of the key the host presented |
 | `pin_ssh_host_key` | none, or the agent of the [tunnel](ssh-tunnels.md#ssh-host-key) the key was accepted for | the `ssh_host` and `ssh_port` a key was [pinned](ssh-host-keys.md) for, its `fingerprint`, and the `previous_fingerprint` of the key it replaced, if any |
 
+### Server backup
+
+| Action | Resource | Details |
+|--------|----------|---------|
+| `set_server_backup` | none | whether the [server backup](server-backup.md) is `enabled`, its `cron_expression` and the names of its `repos` |
+| `run_server_backup` | none | none |
+| `cancel_server_backup` | none | none |
+| `export_recovery_kit` | none | the names of the `repos` whose passphrases the [recovery kit](server-backup.md#export-the-recovery-kit) holds |
+
 ### BorgBase
 
 | Action | Resource | Details |
@@ -181,7 +190,7 @@ A quota change refused for its [thresholds](quotas.md#quota-options), such as a 
 | `create_borgbase_repo` | none | the repository's `name` on BorgBase |
 
 !!! note
-    No entry ever records a secret: not a password, a repository passphrase, an API or agent token, a VAPID key, or a notification channel's configuration, which can hold a webhook header, an SMTP password or a messaging service's token. An entry records that the change happened, who made it and what it applied to.
+    No entry ever records a secret: not a password, a repository passphrase, a recovery passphrase, an API or agent token, a VAPID key, or a notification channel's configuration, which can hold a webhook header, an SMTP password or a messaging service's token. An entry records that the change happened, who made it and what it applied to.
 
 ## Filtering
 

@@ -100,9 +100,9 @@ pub struct TestConnectionRequest {
 /// binary where it names one (rsync.net's `borg14`, say), plain `borg`
 /// otherwise.
 fn borg_version_command(provider: Option<shared::provider::HostProvider>) -> String {
-    let executable = provider
-        .and_then(|provider| provider.defaults().remote_borg)
-        .map_or("borg", shared::provider::RemoteBorg::executable);
+    let executable = shared::provider::remote_executable(
+        provider.and_then(|provider| provider.defaults().remote_borg),
+    );
     format!("{executable} --version")
 }
 
@@ -1925,6 +1925,8 @@ pub mod backup_key;
 pub mod host_keys;
 /// The server's maintenance and admin keys.
 pub mod keys;
+/// Keys in RFC 4716 format in an `authorized_keys` file.
+mod ssh2_keys;
 /// The assignments on a systemd unit's `Environment=` lines.
 mod unit_env;
 /// The host's updater for agent self-updates.

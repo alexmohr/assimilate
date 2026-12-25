@@ -13,7 +13,7 @@
 use std::{future::Future, time::Duration};
 
 use russh_sftp::client::SftpSession;
-use shared::ssh_host_keys::SshHostKeyScan;
+use shared::{provider::RemoteBorg, ssh_host_keys::SshHostKeyScan};
 use ssh_key::PublicKey;
 use tracing::{info, warn};
 
@@ -94,6 +94,8 @@ pub struct Login<'a> {
     pub port: u16,
     /// The pinned host key, if the host has one.
     pub host_key: Option<&'a str>,
+    /// The borg binary the host's provider needs, or `None` for plain `borg`.
+    pub remote_borg: Option<RemoteBorg>,
 }
 
 /// How to get in when the maintenance key is not on the host yet.
@@ -345,7 +347,7 @@ async fn enable_steps(
     let backup = keys::read_backup_public_key().await?;
     // Refuse a path that cannot be put in a forced command before touching
     // the host.
-    let restricted_line = authorized_keys::restricted_line(&backup, repo_paths)?;
+    let restricted_line = authorized_keys::restricted_line(&backup, login.remote_borg, repo_paths)?;
 
     let (entry, entry_sftp, entered_with_maintenance_key) = editor(login, access).await?;
 
@@ -500,7 +502,11 @@ async fn check_steps(login: Login<'_>, repo_paths: &[String]) -> CheckResult {
     let backup_key_ok = connect_role(KeyRole::Backup, login).await.is_ok();
 
     let (maintenance_key_ok, restriction_in_place, error) = match inspect(login, repo_paths).await {
-        Ok(in_place) => (true, in_place, None),
+        Ok(found) => (
+            true,
+            found == Inspection::InPlace,
+            (found == Inspection::UnrestrictedCopy).then(|| UNRESTRICTED_COPY.to_owned()),
+        ),
         Err(e) => (false, false, Some(e.to_string())),
     };
     let error = error.or_else(|| {
@@ -515,21 +521,58 @@ async fn check_steps(login: Login<'_>, repo_paths: &[String]) -> CheckResult {
     }
 }
 
-async fn inspect(login: Login<'_>, repo_paths: &[String]) -> Result<bool, SetupError> {
+/// What the host's `authorized_keys` says about the restriction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Inspection {
+    /// The agents' key is restricted as it should be, and only that way.
+    InPlace,
+    /// The restriction is there, and so is the key without it.
+    UnrestrictedCopy,
+    /// The restriction is missing or not the one asked about.
+    Missing,
+}
+
+const UNRESTRICTED_COPY: &str = "the key the agents use is restricted, but authorized_keys also \
+                                 holds it without the restriction (as another line, or in RFC \
+                                 4716 format), which gets around it; select Reapply to remove \
+                                 that copy";
+
+async fn inspect(login: Login<'_>, repo_paths: &[String]) -> Result<Inspection, SetupError> {
     let backup: PublicKey = keys::read_backup_public_key().await?;
     let session = connect_role(KeyRole::Maintenance, login).await?;
     let sftp = timed(open_sftp(&session)).await?;
     let text = read_authorized_keys(&sftp).await?;
-    Ok(restriction_covers(&text, &backup, repo_paths))
+    Ok(inspect_text(&text, &backup, login.remote_borg, repo_paths))
+}
+
+fn inspect_text(
+    text: &str,
+    backup: &PublicKey,
+    remote_borg: Option<RemoteBorg>,
+    repo_paths: &[String],
+) -> Inspection {
+    let restricted = authorized_keys::restricted_line(backup, remote_borg, repo_paths)
+        .is_ok_and(|line| text.lines().any(|l| l.trim() == line));
+    if !restricted {
+        Inspection::Missing
+    } else if authorized_keys::has_unrestricted_copy(text, backup) {
+        Inspection::UnrestrictedCopy
+    } else {
+        Inspection::InPlace
+    }
 }
 
 /// Whether the file restricts the agents' key to append-only access to
-/// exactly `repo_paths`.
+/// exactly `repo_paths`, through the provider's borg, and holds it in no other
+/// way.
 #[must_use]
-pub fn restriction_covers(text: &str, backup: &PublicKey, repo_paths: &[String]) -> bool {
-    authorized_keys::restriction_of(text, backup) == Restriction::AppendOnly
-        && authorized_keys::restricted_line(backup, repo_paths)
-            .is_ok_and(|line| text.lines().any(|l| l.trim() == line))
+pub fn restriction_covers(
+    text: &str,
+    backup: &PublicKey,
+    remote_borg: Option<RemoteBorg>,
+    repo_paths: &[String],
+) -> bool {
+    inspect_text(text, backup, remote_borg, repo_paths) == Inspection::InPlace
 }
 
 #[cfg(test)]
@@ -599,18 +642,20 @@ mod tests {
     fn the_restriction_covers_the_repositories_it_was_written_for() {
         let backup = key();
         let paths = vec!["/srv/a".to_owned(), "/srv/b".to_owned()];
-        let text = authorized_keys::with_restricted_backup_key("", &backup, &paths).unwrap();
-        assert!(restriction_covers(&text, &backup, &paths));
+        let text = authorized_keys::with_restricted_backup_key("", &backup, None, &paths).unwrap();
+        assert!(restriction_covers(&text, &backup, None, &paths));
     }
 
     #[test]
     fn a_restriction_for_other_repositories_does_not_count() {
         let backup = key();
-        let text = authorized_keys::with_restricted_backup_key("", &backup, &["/srv/a".to_owned()])
-            .unwrap();
+        let text =
+            authorized_keys::with_restricted_backup_key("", &backup, None, &["/srv/a".to_owned()])
+                .unwrap();
         assert!(!restriction_covers(
             &text,
             &backup,
+            None,
             &["/srv/a".to_owned(), "/srv/b".to_owned()]
         ));
     }
@@ -619,18 +664,36 @@ mod tests {
     fn a_plain_key_is_not_a_restriction() {
         let backup = key();
         let text = format!("{}\n", backup.to_openssh().unwrap());
-        assert!(!restriction_covers(&text, &backup, &["/srv/a".to_owned()]));
+        assert!(!restriction_covers(
+            &text,
+            &backup,
+            None,
+            &["/srv/a".to_owned()]
+        ));
     }
 
     #[test]
     fn an_unusable_path_is_never_covered() {
         let backup = key();
-        let text = authorized_keys::with_restricted_backup_key("", &backup, &["/srv/a".to_owned()])
-            .unwrap();
+        let text =
+            authorized_keys::with_restricted_backup_key("", &backup, None, &["/srv/a".to_owned()])
+                .unwrap();
         assert!(!restriction_covers(
             &text,
             &backup,
+            None,
             &["/srv/\"a".to_owned()]
         ));
+    }
+
+    #[test]
+    fn a_restriction_that_runs_another_borg_does_not_count() {
+        let backup = key();
+        let paths = vec!["./backups/a".to_owned()];
+        let hetzner = Some(RemoteBorg::HetznerBorg14);
+        let text =
+            authorized_keys::with_restricted_backup_key("", &backup, hetzner, &paths).unwrap();
+        assert!(restriction_covers(&text, &backup, hetzner, &paths));
+        assert!(!restriction_covers(&text, &backup, None, &paths));
     }
 }

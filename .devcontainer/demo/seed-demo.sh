@@ -2452,7 +2452,8 @@ echo "==> Importing offsite-hetzner, a repository on a Hetzner Storage Box prese
 # directory and the remote borg (borg-1.4) come from the provider, not from
 # the form. The export carries the provider, so the import creates the host
 # with it. Like offsite-imported it has no passphrase and waits for one, and
-# the server never connects to the box, which the demo cannot reach.
+# the server never connects to the box, which the demo cannot reach. The
+# append-only line shown for it (docs/append-only.md) runs borg-1.4.
 HETZNER_IMPORT=$(echo "$EXPORT_JSON" | jq '{version, exported_at, hosts: [], schedules: [],
     repos: [.repos[] | select(.name == "stale-report-repo")
         | .name = "offsite-hetzner" | .repo_path = "./backups/offsite-hetzner"

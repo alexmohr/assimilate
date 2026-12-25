@@ -183,6 +183,16 @@ mod tests {
 
     #[ignore = "requires DATABASE_URL"]
     #[sqlx::test(migrations = "./migrations")]
+    async fn a_list_that_cannot_be_read_is_an_error(pool: PgPool) {
+        let fixture = Fixture::new(pool).await;
+        let reader = insert_auth_user(&fixture.state.pool, "reader").await;
+        fixture.state.pool.close().await;
+        let listed = list_restore_tests(State(fixture.state.clone()), reader).await;
+        assert!(matches!(listed, Err(ApiError::Database(_))));
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
     async fn a_test_starts_on_request_while_there_is_something_to_test(pool: PgPool) {
         let fixture = Fixture::indexed(pool).await;
         let pool = &fixture.state.pool;

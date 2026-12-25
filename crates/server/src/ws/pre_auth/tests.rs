@@ -284,6 +284,7 @@ fn the_largest_hello_an_agent_builds_fits_the_pre_auth_limit() {
             FsSnapshotKind::Btrfs,
             FsSnapshotKind::Lvm,
         ],
+        vss_snapshots: true,
         borg: Some(BorgStatus::broken(detail(), detail())),
         running_backups: running_backups_for_hello(vec![
             "\u{1}".repeat(MAX_HELLO_RUNNING_BACKUPS_BYTES.saturating_sub(4) / 6),

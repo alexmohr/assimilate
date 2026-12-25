@@ -86,6 +86,10 @@ pub struct Borg {
     /// for the backup sources; `None` for the agent's own.
     #[cfg(target_os = "linux")]
     namespace: Option<std::sync::Arc<crate::snapshot::MountPlan>>,
+    /// The folder [`Self::run`] and [`Self::run_watched`] run borg in, where
+    /// volume shadow copies stand in for the backup sources; `None` for the
+    /// agent's own.
+    dir: Option<PathBuf>,
 }
 
 impl Borg {
@@ -97,6 +101,17 @@ impl Borg {
             task_registry,
             #[cfg(target_os = "linux")]
             namespace: None,
+            dir: None,
+        }
+    }
+
+    /// This borg, run in the folder `dir` when there is one.
+    #[cfg(any(windows, test))]
+    #[must_use]
+    pub fn in_dir(&self, dir: Option<PathBuf>) -> Self {
+        Self {
+            dir,
+            ..self.clone()
         }
     }
 
@@ -120,6 +135,7 @@ impl Borg {
             task_registry: TaskRegistry::default(),
             #[cfg(target_os = "linux")]
             namespace: None,
+            dir: None,
         }
     }
 
@@ -177,7 +193,7 @@ impl Borg {
     ) -> std::io::Result<std::process::Output> {
         let env = self.combined_env(env);
         let binary = self.installed.supported(&self.binary)?;
-        let cmd = shared::borg::command(binary, args, &env, None);
+        let cmd = shared::borg::command(binary, args, &env, self.dir.as_deref());
         #[cfg(target_os = "linux")]
         let cmd = self.namespaced(cmd);
         shared::borg::run_watching_stderr(
@@ -335,7 +351,7 @@ impl Borg {
     ) -> std::io::Result<GracefulChild> {
         let env = self.combined_env(env);
         let binary = self.installed.supported(&self.binary)?;
-        let cmd = shared::borg::command(binary, args, &env, None);
+        let cmd = shared::borg::command(binary, args, &env, self.dir.as_deref());
         #[cfg(target_os = "linux")]
         let cmd = self.namespaced(cmd);
         shared::borg::spawn_guarded(cmd, binary, &env, ParentEnv::Inherited, &self.task_registry)
@@ -621,6 +637,21 @@ mod tests {
 
         let missing = Borg::with_extra_env(PathBuf::from("/nonexistent/borg"), Vec::new());
         assert!(missing.spawn(&["extract"], &[]).is_err());
+    }
+
+    /// A backup that reads volume shadow copies names its sources relative to
+    /// the folder they are linked into.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn borg_runs_in_the_folder_it_is_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = tokio::fs::canonicalize(dir.path()).await.unwrap();
+        let borg = Borg::with_extra_env(PathBuf::from("sh"), Vec::new());
+        for (dir, there) in [(Some(folder.clone()), true), (None, false)] {
+            let output = borg.in_dir(dir).run(&["-c", "pwd -P"], &[]).await.unwrap();
+            let ran_in = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
+            assert_eq!(ran_in == folder, there, "{}", ran_in.display());
+        }
     }
 
     /// The lines left over when borg exits reach the log in order, and none

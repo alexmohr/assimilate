@@ -121,9 +121,7 @@ impl BackupEngine {
         archive_name: String,
     ) -> Result<CreateResult, BackupError> {
         let &ReadFrom { dumps, snapshots } = read_from;
-        let backup_sources = &target.backup_sources;
-
-        let mut sources = backup_sources.clone();
+        let (borg, mut sources) = self.reading_from(snapshots, &target.backup_sources);
         if let Some(dumps) = dumps {
             sources.push(dumps.dir().to_string_lossy().into_owned());
         }
@@ -142,17 +140,6 @@ impl BackupEngine {
 
         info!("Running borg create for archive {archive_name}");
 
-        // With snapshots, borg runs in a namespace where they stand in for
-        // the sources (see `crate::snapshot`).
-        #[cfg(target_os = "linux")]
-        let borg = self
-            .borg
-            .in_namespace(snapshots.and_then(crate::snapshot::Snapshots::plan));
-        #[cfg(not(target_os = "linux"))]
-        let borg = {
-            let _ = snapshots;
-            self.borg.clone()
-        };
         let limit = super::watchdog::StallLimit {
             after: target.stall_timeout,
             dumps: dumps.map(PreparedDumps::running),
@@ -210,6 +197,49 @@ impl BackupEngine {
             )]);
         }
         Ok(result)
+    }
+
+    /// The borg that reads `sources`, from `snapshots` when there are any, and
+    /// what to call them to it. On Linux it runs in a namespace where the
+    /// snapshots stand in for the sources (see `crate::snapshot`).
+    #[cfg(target_os = "linux")]
+    fn reading_from(
+        &self,
+        snapshots: Option<&crate::snapshot::Snapshots>,
+        sources: &[String],
+    ) -> (Borg, Vec<String>) {
+        let plan = snapshots.and_then(crate::snapshot::Snapshots::plan);
+        (self.borg.in_namespace(plan), sources.to_vec())
+    }
+
+    /// The borg that reads `sources`, from `snapshots` when there are any, and
+    /// what to call them to it. On Windows it runs in the folder the
+    /// snapshots are linked into.
+    #[cfg(windows)]
+    fn reading_from(
+        &self,
+        snapshots: Option<&crate::snapshot::Snapshots>,
+        sources: &[String],
+    ) -> (Borg, Vec<String>) {
+        snapshots
+            .and_then(crate::snapshot::Snapshots::staged)
+            .map_or_else(
+                || (self.borg.clone(), sources.to_vec()),
+                |staged| {
+                    let borg = self.borg.in_dir(Some(staged.dir.clone()));
+                    (borg, staged.sources.clone())
+                },
+            )
+    }
+
+    /// The borg that reads `sources`: elsewhere there are no snapshots.
+    #[cfg(not(any(target_os = "linux", windows)))]
+    fn reading_from(
+        &self,
+        _: Option<&crate::snapshot::Snapshots>,
+        sources: &[String],
+    ) -> (Borg, Vec<String>) {
+        (self.borg.clone(), sources.to_vec())
     }
 
     /// Deletes the checkpoint archive borg may have written while it was being

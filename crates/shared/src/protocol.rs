@@ -411,6 +411,11 @@ pub enum AgentToServer {
         /// tools the agent found. Empty for an agent too old to say.
         #[serde(default)]
         snapshot_tools: Vec<crate::snapshot::FsSnapshotKind>,
+        /// Whether the agent can take volume shadow copies. Not a kind in
+        /// `snapshot_tools`: a server too old to know it would refuse the
+        /// whole message.
+        #[serde(default)]
+        vss_snapshots: bool,
         /// Whether the agent can run borg. `None` for an agent too old to say.
         #[serde(default)]
         borg: Option<crate::borg::BorgStatus>,
@@ -816,6 +821,7 @@ crate::redacted_debug!(enum AgentToServer {
         restart_unavailable_reason,
         instance_id,
         snapshot_tools,
+        vss_snapshots,
         borg,
         running_backups,
     },
@@ -1548,6 +1554,7 @@ mod tests {
                 crate::snapshot::FsSnapshotKind::Zfs,
                 crate::snapshot::FsSnapshotKind::Lvm,
             ],
+            vss_snapshots: true,
             borg: Some(crate::borg::BorgStatus::Available {
                 version: "1.4.1".into(),
             }),
@@ -1562,6 +1569,18 @@ mod tests {
         let hello: AgentToServer = serde_json::from_str(json).unwrap();
         assert!(
             matches!(hello, AgentToServer::Hello { borg: None, .. }),
+            "{hello:?}"
+        );
+    }
+
+    /// An agent older than volume shadow copies says nothing about them, and
+    /// one that has them names no kind an older server does not know.
+    #[test]
+    fn a_hello_says_apart_from_the_snapshot_tools_whether_it_has_shadow_copies() {
+        let json = r#"{"type":"Hello","payload":{"hostname":"h","token":"t","agent_version":"1"}}"#;
+        let hello: AgentToServer = serde_json::from_str(json).unwrap();
+        assert!(
+            matches!(hello, AgentToServer::Hello { vss_snapshots, .. } if !vss_snapshots),
             "{hello:?}"
         );
     }

@@ -27,7 +27,7 @@ gethostname = { workspace = true }
 thiserror = { workspace = true }
 jiff = { workspace = true }
 tempfile = { workspace = true }
-uuid = { workspace = true }
+uuid = { workspace = true, features = ["serde"] }
 rustls = { workspace = true }
 glob-match = { workspace = true }
 # Database dumps run inside their pods through the Kubernetes exec API.
@@ -60,7 +60,7 @@ which = { workspace = true }
 # only the native NtCreateFile offers.
 [target.'cfg(windows)'.dependencies]
 windows-service = { workspace = true }
-windows-sys = { workspace = true, features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_System_IO"] }
+windows-sys = { workspace = true, features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_System_Com", "Win32_System_IO"] }
 
 # tests/windows_borg_cancel.rs gives itself a console, and the live file
 # tests make junctions.

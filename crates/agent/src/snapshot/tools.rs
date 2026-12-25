@@ -116,8 +116,19 @@ impl Tools {
         kinds
     }
 
-    /// Without Linux there is nothing to snapshot with.
-    #[cfg(not(target_os = "linux"))]
+    /// The kinds of snapshot this host can take: volume shadow copies, unless
+    /// the agent's account may not.
+    #[cfg(windows)]
+    pub async fn available(&self) -> Vec<FsSnapshotKind> {
+        super::vss::host::is_available()
+            .await
+            .then_some(FsSnapshotKind::Vss)
+            .into_iter()
+            .collect()
+    }
+
+    /// Without Linux or Windows there is nothing to snapshot with.
+    #[cfg(not(any(target_os = "linux", windows)))]
     pub fn available(&self) -> impl Future<Output = Vec<FsSnapshotKind>> {
         let _ = self;
         std::future::ready(Vec::new())

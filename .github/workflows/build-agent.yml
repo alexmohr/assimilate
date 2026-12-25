@@ -205,6 +205,11 @@ jobs:
       - name: Cancel a backup with the packaged borg
         run: >
           cargo "+${RUST_STABLE_TOOLCHAIN}" test --release --locked -p agent --test windows_borg_cancel -- --ignored --test-threads=1
+      # A file another program holds open is only readable from a volume shadow
+      # copy, which needs an administrator: the runner is one.
+      - name: Back up a locked file from a volume shadow copy
+        run: >
+          cargo "+${RUST_STABLE_TOOLCHAIN}" test --release --locked -p agent --bins -- vss::windows_tests --ignored --test-threads=1
       - name: Upload the agent package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

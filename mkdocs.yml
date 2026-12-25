@@ -66,6 +66,7 @@ nav:
       - Configuration: configuration.md
   - Hosts & Repositories:
       - Agent Management: agents.md
+      - Windows Hosts: windows.md
       - Repository Management: repositories.md
       - Repository Hosts: repository-hosts.md
       - Provider Guides: provider-guides.md

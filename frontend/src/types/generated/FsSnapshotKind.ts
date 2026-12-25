@@ -2,6 +2,6 @@
 
 /**
  * The kind of filesystem snapshot an agent can take, named after the tool
- * that takes it.
+ * or service that takes it.
  */
-export type FsSnapshotKind = "zfs" | "btrfs" | "lvm";
+export type FsSnapshotKind = "zfs" | "btrfs" | "lvm" | "vss";

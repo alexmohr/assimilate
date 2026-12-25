@@ -1,0 +1,99 @@
+<!--
+SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: 2026 Alexander Mohr
+-->
+
+# Windows Hosts
+
+An agent on Windows backs up a PC or server with the same schedules, repositories and archives as a Linux host. It runs as a service, brings its own borg, and can read files that other programs hold open from a volume shadow copy.
+
+## Prerequisites
+
+- 64-bit Windows 10 or 11, or Windows Server 2016 or later.
+- An administrator to install the service. See [Agent Management](agents.md#windows) for the download, the service and its files.
+
+## Backup sources
+
+Enter sources as Windows paths, such as `C:\Users` or `D:\data`. In the archive a path has forward slashes and no colon: `C:\Users\alex` is `C/Users/alex`. Browsing, search and restore use that form.
+
+## Back up files that are in use
+
+Windows lets a program open a file for itself alone. borg cannot read such a file, so a live backup leaves it out and ends with a warning. Outlook mailboxes, databases and registry hives are common examples.
+
+Set **Settings → Advanced → Filesystem snapshots** on the schedule to **Required** or **If possible** to read them all the same. The agent then takes a volume shadow copy (VSS) of every drive that holds a backup source, right before `borg create`, and borg reads the copy. The [snapshot settings](filesystem-snapshots.md#turn-snapshots-on) are the same as on Linux, and one schedule can cover both kinds of host.
+
+The setting is **Off** by default.
+
+### What is snapshotted
+
+- Each drive is snapshotted once, however many sources lie on it. All drives of a run are snapshotted at the same moment.
+- The archive has the same paths with and without a snapshot, so turning snapshots on or off does not split a file's history. The first run afterwards reads every file again to compare it, but stores only what changed.
+- A source of a whole drive, such as `C:\`, is archived as everything in the root of the drive. The archive then has no entry for the root folder itself.
+
+These sources cannot be snapshotted. **Required** fails the run and **If possible** backs them up live with a warning:
+
+| Source | Reason |
+|--------|--------|
+| A network share (`\\server\share`) or a mapped drive | It is not a drive of this host. Back it up on the host that owns it. |
+| A FAT32 or exFAT drive | Windows takes shadow copies of NTFS and ReFS volumes only. |
+| A volume mounted in a folder instead of at a drive letter | It is not part of its parent drive's shadow copy. The same goes for one mounted below a source. |
+
+### Account
+
+The agent's account must be `LocalSystem`, as `service install` sets it up, an administrator, or a member of **Backup Operators**. An agent that may not take shadow copies reports none, and the schedule's **Filesystem snapshots** setting names the host.
+
+An agent that runs in a console needs an administrator one.
+
+### Cleanup
+
+The agent deletes the shadow copies as soon as borg exits, whether the backup succeeded, failed or was cancelled. Windows deletes them by itself should the agent crash.
+
+The agent also records each set of shadow copies in `C:\ProgramData\Assimilate\agent\snapshots` before it takes it. The next start of the agent removes what those records name, and nothing else: restore points and the shadow copies of other programs stay.
+
+While borg runs, the copies are linked into a folder below `C:\ProgramData\Assimilate\agent\vss`. Only `LocalSystem` and administrators can open it.
+
+### Troubleshooting
+
+The run's timeline in the [Activity log](activity.md) shows when a shadow copy was taken and removed, or why it could not be.
+
+| Message | What to do |
+|---------|------------|
+| the agent's account may not take snapshots | Run the agent as the [service](agents.md#windows), or in an administrator console. |
+| the Volume Shadow Copy service is disabled | Set the **Volume Shadow Copy** service to **Manual** in `services.msc`. |
+| there is too little free space for the snapshot | Free some space on the drive, or raise its limit with `vssadmin resize shadowstorage`. |
+| another program is taking a snapshot | The agent retries for five minutes. Move the schedule away from the other backup program's time. |
+| the snapshot provider failed | Read the `VSS` and `volsnap` entries in the Windows event log. |
+
+## Default excludes
+
+A backup of a Windows host always leaves out what Windows keeps in the root of each drive for itself:
+
+- `pagefile.sys` and `swapfile.sys`: memory written to disk
+- `hiberfil.sys`: the memory of a hibernated PC
+- `System Volume Information`: restore points, shadow copies and the search index
+
+Add one of them to the schedule's [include patterns](scheduling.md#exclude-and-include-patterns) to back it up all the same.
+
+Write your own patterns with the drive letter and its colon, with either kind of slash: `C:/Users/*/AppData/Local/Temp`. Use `?:` for any drive. The agent makes them match in a shadow copy too. Paste these into a Windows schedule's excludes as a starting point:
+
+```text
+?:/$Recycle.Bin
+?:/Windows/Temp
+?:/Users/*/AppData/Local/Temp
+?:/Users/*/AppData/Local/Microsoft/Windows/INetCache
+```
+
+## Caveats
+
+- A shadow copy holds what was on disk at one moment, like after a power cut. The agent does not ask applications to write out their data first. Export a database with a [pre-backup command](scheduling.md#pre-and-post-backup-commands) when it must be complete.
+- borg follows a junction to the live folder it points to, also when it reads a shadow copy.
+- By default Windows opens no file whose path is longer than 260 characters. Reading from a shadow copy adds about 40 characters to each path. Set `LongPathsEnabled` to `1` below `HKLM\SYSTEM\CurrentControlSet\Control\FileSystem` when a backup skips deeply nested files.
+- The [bundled borg](agents.md#windows) is a build of borg 1.4 for Windows. It does not archive NTFS alternate data streams and has no `borg mount`.
+- [VM snapshots](vm-snapshots.md) and [database dumps](database-dumps.md) need a Linux host.
+
+## Related pages
+
+- [Agent Management](agents.md)
+- [Filesystem Snapshots](filesystem-snapshots.md)
+- [Scheduling & Retention](scheduling.md)
+- [Global Excludes](excludes.md)

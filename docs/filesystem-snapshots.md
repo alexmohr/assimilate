@@ -9,6 +9,8 @@ A backup schedule can read its sources from filesystem snapshots instead of the 
 
 The archive holds the original paths. Browsing, search, diff and restore work on it like on any other archive.
 
+On a Windows host the same setting takes volume shadow copies of the drives. This page covers Linux; see [Windows Hosts](windows.md#back-up-files-that-are-in-use) for the rest.
+
 ## Prerequisites
 
 - An [agent](agents.md) on a Linux host, running as `root`. The agent snapshots, mounts and runs borg in a private mount namespace, which needs `CAP_SYS_ADMIN`.
@@ -37,7 +39,7 @@ Open the schedule, then **Settings → Advanced**, or the **Advanced** step of a
 2. Set **LVM snapshot size (%)** for sources on classic LVM volumes. See [Sizing LVM snapshots](#sizing-lvm-snapshots).
 3. Click **Save**.
 
-When a connected host of the schedule reported none of the tools, the setting says so. An agent older than the server reports none, so update it if the tools are installed.
+When a connected host of the schedule reported none of the tools, and no volume shadow copies, the setting says so. An agent older than the server reports none, so update it if the host has them.
 
 ## What is snapshotted
 
@@ -107,4 +109,5 @@ The schedule's export carries both settings as `fs_snapshot` (`off`, `required` 
 - [Scheduling & Retention](scheduling.md)
 - [Database Dumps](database-dumps.md)
 - [VM Snapshots](vm-snapshots.md)
+- [Windows Hosts](windows.md)
 - [Agent Management](agents.md)

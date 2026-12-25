@@ -85,9 +85,10 @@ DELETE FROM schedules WHERE id IN (SELECT st.schedule_id FROM schedule_targets s
 DELETE FROM schedules WHERE name = 'Stale nightly report';
 DELETE FROM schedules WHERE name = 'Auto-disabled demo';
 DELETE FROM schedules WHERE name = 'Missed backups warning demo';
+DELETE FROM schedules WHERE name = 'Windows file server';
 DELETE FROM ssh_tunnels WHERE agent_id IN (SELECT id FROM agents WHERE hostname IN ('web-server-01','db-server-01','media-store-01'));
 DELETE FROM agent_hostname_patterns WHERE agent_id IN (SELECT id FROM agents WHERE hostname IN ('web-server-01','db-server-01','media-store-01'));
-DELETE FROM agents WHERE hostname IN ('web-server-01','db-server-01','media-store-01','old-webserver','legacy-db-prod','unassigned-01','offline-due-01','disabled-only-01','stale-report-01','auto-disabled-01','edge-proxy','laptop-01');
+DELETE FROM agents WHERE hostname IN ('web-server-01','db-server-01','media-store-01','old-webserver','legacy-db-prod','unassigned-01','offline-due-01','disabled-only-01','stale-report-01','auto-disabled-01','edge-proxy','laptop-01','win-files-01');
 DELETE FROM repo_quotas WHERE repo_id IN (SELECT id FROM repos WHERE name IN ('server-daily','database-hourly','media-weekly','stale-report-repo','offsite-imported','offsite-hetzner'));
 DELETE FROM server_quotas WHERE ssh_host = 'localhost';
 DELETE FROM archive_tags WHERE repo_id IN (SELECT id FROM repos WHERE name IN ('server-daily','database-hourly','media-weekly','stale-report-repo','offsite-imported','offsite-hetzner'));
@@ -161,6 +162,11 @@ api POST "/api/agents" '{"hostname":"edge-proxy","display_name":"Edge Proxy (DC2
 # no backing container and never connects.
 echo "==> Registering the agent a desktop install creates for its own computer..."
 api POST "/api/agents" '{"hostname":"laptop-01","display_name":"This computer"}' > /dev/null
+
+# A Windows host (docs/windows.md). The demo's containers run Linux, so this
+# one never connects either; its schedule is created further down.
+echo "==> Registering a Windows host..."
+api POST "/api/agents" '{"hostname":"win-files-01","display_name":"Windows File Server"}' > /dev/null
 
 export AGENT_TOKEN_1="$WEB01_TOKEN"
 export AGENT_TOKEN_2="$DB01_TOKEN"
@@ -1377,6 +1383,26 @@ WEB_TEMPLATE_SCHEDULE=$(api GET "/api/schedules/templates" | jq -ce \
         files_mode: "own"
     }')
 api POST "/api/schedules" "$WEB_TEMPLATE_SCHEDULE" > /dev/null
+
+# A Windows host's schedule, reading the files other programs hold open from
+# volume shadow copies (docs/windows.md). Disabled, because its host is never
+# connected and would show as due.
+WIN_FILES_ID=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc "SELECT id FROM agents WHERE hostname='win-files-01'")
+api POST "/api/schedules" "{
+    \"name\": \"Windows file server\",
+    \"agent_ids\": [$WIN_FILES_ID],
+    \"repo_id\": $REPO_DAILY_ID,
+    \"cron_expression\": \"15 2 * * *\",
+    \"enabled\": false,
+    \"files_mode\": \"own\",
+    \"keep_hourly\": 0,
+    \"keep_daily\": 7,
+    \"keep_weekly\": 4,
+    \"keep_monthly\": 6,
+    \"fs_snapshot\": \"required\",
+    \"backup_sources\": [\"C:\\\\Users\", \"D:\\\\shares\"],
+    \"exclude_patterns_raw\": \"?:/Users/*/AppData/Local/Temp\"
+}" > /dev/null
 
 # A schedule taking each host's files that was moved onto web-server-01, which
 # lists no backup paths yet. Creating it there is refused, but moving it there

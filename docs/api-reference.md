@@ -380,8 +380,8 @@ See [SSH Tunnels](ssh-tunnels.md) for configuration details.
 | `POST` | `/api/notifications/push/subscribe` / `/unsubscribe` | Manage this browser's Web Push subscription |
 | `GET` | `/api/notifications/push/subscriptions` | List Web Push subscriptions |
 
-A channel carries its transport as `channel_type` (`email`, `webhook` or `web_push`) next to that
-transport's `config`. To change a channel's configuration, send both fields together; the transport
+A channel carries its transport as `channel_type` (`email`, `webhook`, `web_push`, `ntfy`,
+`gotify`, `telegram`, `pushover`, `slack` or `discord`) next to that transport's `config`. To change a channel's configuration, send both fields together; the transport
 itself is fixed when the channel is created. A web push channel always pushes to the devices of the
 admin who created it, so its `config` only takes the content templates.
 
@@ -393,6 +393,18 @@ browser's subscription and send a new one. `unsubscribe` takes `{ "endpoint": ..
 An email channel's `config.smtp_password` is write-only. The server stores it encrypted, leaves it out of every response, and reports only a boolean `has_password` on the channel. On `PUT`, a missing or empty `smtp_password` keeps the saved password. Changing `smtp_host`, `smtp_port` or `security` without supplying the password again returns `400`, and so does `validate-smtp` with a `channel_id` and a blank password for any other host, port or security mode than the channel's.
 
 A webhook channel's `config.headers` values are write-only too. `headers` is an object of header name to value. The server stores every value encrypted, leaves `headers` out of `config` in every response, and lists the saved headers as `webhook_headers: [{ "name": "Authorization", "has_value": true }]` on the channel. On `PUT`, `headers` is the complete new header set: a header left out is removed, and an empty or `null` value keeps the value saved under that name (matched case-insensitively). Leaving `headers` out of `config` keeps every saved header. Changing the `url` to another scheme, host or port without supplying every saved value again returns `400`. Invalid header names or values, and header names that differ only in case, return `400`.
+
+The messaging services take these `config` fields, besides the optional `title_template` and `body_template` every channel has:
+
+| `channel_type` | `config` | `secret` |
+|----------------|----------|----------|
+| `ntfy` | `server_url`, `topic`, `priority` (`min`, `low`, `default`, `high` or `urgent`; default `default`), `tags` (a list; default empty) | access token, optional |
+| `gotify` | `server_url`, `priority` (0 to 10) | app token |
+| `telegram` | `chat_id` | bot token |
+| `pushover` | `user_key` | app token |
+| `slack` / `discord` | none | webhook URL |
+
+`secret` is a field of the request itself, next to `config`, and is write-only: the server stores it encrypted and reports only a boolean `has_secret` on the channel. On `PUT`, a missing or empty `secret` keeps the saved one, and it can be replaced without sending `config`. `clear_secret: true` removes it, which only an `ntfy` channel allows. Changing the scheme, host or port of `server_url` without supplying the saved `secret` again returns `400`.
 
 See [Notifications](notifications.md) for channel and rule configuration.
 

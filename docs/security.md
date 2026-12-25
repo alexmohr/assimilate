@@ -323,10 +323,12 @@ Borg repository passphrases are encrypted at rest using **AES-256-GCM**.
 
 The encryption key is derived from `ASSIMILATE_SECRET_KEY` using HKDF-SHA256. A random 96-bit nonce is generated for each encryption operation, so identical passphrases produce different ciphertexts.
 
-The same scheme protects the other secrets Assimilate stores: TOTP secrets, the [single sign-on](sso.md) client secret, the SMTP password of an [email notification channel](notifications.md#stored-smtp-password), every header value of a [webhook notification channel](notifications.md#stored-header-values), and the secret access key of an [offsite copy](offsite-copies.md). Both notification secrets are kept apart from the channel's configuration, are decrypted only when the server sends the notification, and are never returned by the API. The API reports only `has_password` and, for webhook headers, each header's name with a `has_value` flag. A saved secret is only ever sent to the server it was entered for: changing an email channel's SMTP host, port or security mode, or a webhook URL's scheme, host or port, requires entering it again.
+The same scheme protects the other secrets Assimilate stores: TOTP secrets, the [single sign-on](sso.md) client secret, the secret access key of an [offsite copy](offsite-copies.md), the SMTP password of an [email notification channel](notifications.md#stored-smtp-password), every header value of a [webhook notification channel](notifications.md#stored-header-values), and the token or webhook URL of a [messaging service channel](notifications.md#stored-tokens-and-webhook-urls).
+
+The notification secrets are kept apart from the channel's configuration, are decrypted only when the server sends the notification, and are never returned by the API. The API reports only `has_password`, `has_secret` and, for webhook headers, each header's name with a `has_value` flag. A saved secret is only ever sent to the server it was entered for: changing an email channel's SMTP host, port or security mode, or the scheme, host or port of a webhook URL or of an ntfy or Gotify server, requires entering it again.
 
 !!! warning "Security"
-    If you lose `ASSIMILATE_SECRET_KEY`, or replace it without rotating it, all stored passphrases, TOTP secrets, SMTP passwords, webhook header values, offsite copy keys and the single sign-on client secret become unrecoverable. Back up this value. To replace it, follow [Rotating the secret key](configuration.md#rotating-the-secret-key), which re-encrypts every stored secret under the new one.
+    If you lose `ASSIMILATE_SECRET_KEY`, or replace it without rotating it, all stored passphrases, TOTP secrets, SMTP passwords, webhook header values, messaging service tokens, offsite copy keys and the single sign-on client secret become unrecoverable. Back up this value. To replace it, follow [Rotating the secret key](configuration.md#rotating-the-secret-key), which re-encrypts every stored secret under the new one.
 
 The secret must be at least 32 bytes long. The server refuses to start with an empty or shorter one, because a guessable secret would let anyone who gets hold of the database decrypt all of this. A server that already runs with a shorter secret can [rotate it](configuration.md#upgrading-with-a-short-secret-key).
 
@@ -452,7 +454,7 @@ Every HTTP response from the server carries a standard set of hardening headers:
 
 These rules cover webhooks, Web Push and requests to a [single sign-on](sso.md) provider.
 
-Webhook URLs and Web Push endpoints are chosen by users, and any signed-in user can register a push endpoint, so the server checks every address such a request would go to. Before each request it resolves the host, refuses the request if any resolved address is not public, and then connects only to the addresses it checked. Redirects are not followed. Each request must connect within 5 seconds and complete within 15 seconds, so an endpoint that accepts the connection and never answers cannot hold a delivery, or the server's resources, open.
+Webhook URLs, ntfy and Gotify servers and Web Push endpoints are chosen by users, and any signed-in user can register a push endpoint, so the server checks every address such a request would go to. Before each request it resolves the host, refuses the request if any resolved address is blocked, and then connects only to the addresses it checked. Redirects are not followed. Each request must connect within 5 seconds and complete within 15 seconds, so an endpoint that accepts the connection and never answers cannot hold a delivery, or the server's resources, open.
 
 The blocked addresses are:
 
@@ -465,12 +467,14 @@ An IPv6 address that carries an IPv4 address is judged by that IPv4 address: IPv
 
 A delivery to a blocked address fails with an error saying the URL resolves to a private or reserved address. There is no setting to allow one, so a webhook receiver or sign-in provider on your own network or on a Tailscale address has to be reachable at a public address.
 
+ntfy and Gotify channels are the exception, because many people run those servers at home. Only an admin can create one, and it may also connect to private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`) and shared address space (`100.64.0.0/10`). Loopback, link-local and all other blocks above stay blocked, and so do the cloud metadata addresses inside the allowed ranges (`100.100.100.200` and `fd00:ec2::254`).
+
 ## Sensitive Data Handling
 
 - Repository passphrases are never logged or transmitted in plaintext. They are decrypted in memory only when passed to the borg subprocess.
 - API tokens and agent tokens are stored as hashes. The plaintext is never written to the database or logs.
 - Debug and trace output uses `[REDACTED]` placeholders wherever sensitive values would otherwise appear, including the contents of a file read live from a host.
-- The URL of a webhook notification channel and the endpoint of a Web Push subscription let whoever knows them send to it. Server logs and the [delivery history](notifications.md#delivery-history) name only their host. Earlier versions wrote the full URL when a request failed. Upgrading removes it from the stored delivery history, but not from log files already written. If other people can read those, replace the webhook's URL at the service that issued it. Only administrators can read a channel's URL through the API.
+- The URL of a webhook notification channel and the endpoint of a Web Push subscription let whoever knows them send to it. Server logs and the [delivery history](notifications.md#delivery-history) name only their host. The same holds for the token or webhook URL of a messaging service, which is also taken out of any error the service returns. Earlier versions wrote the full URL when a request failed. Upgrading removes it from the stored delivery history, but not from log files already written. If other people can read those, replace the webhook's URL at the service that issued it. Only administrators can read a channel's URL through the API.
 - A browser's Web Push subscription belongs to the user who registered it. Registering an endpoint another user already holds leaves that subscription and its keys untouched, so knowing someone's push endpoint URL is not enough to break or redirect their notifications. The request answers `409`, which says that another user holds the endpoint but not who. Removing a subscription only ever removes the caller's own.
 
 ## First-Run Security Checklist

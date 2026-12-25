@@ -60,6 +60,7 @@ nav:
       - Getting Started: getting-started.md
       - Unraid: unraid.md
       - TrueNAS: truenas.md
+      - Proxmox VE: proxmox.md
       - Desktop App: desktop.md
       - Architecture: architecture.md
       - Configuration: configuration.md

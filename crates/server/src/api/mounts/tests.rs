@@ -31,13 +31,17 @@ async fn admin(fixture: &Fixture) -> AuthUser {
 /// A user who sees the fixture's agent and may do with its repository what
 /// `can_extract` says.
 async fn viewer(fixture: &Fixture, name: &str, can_extract: bool) -> AuthUser {
+    user_with(fixture, name, true, can_extract).await
+}
+
+async fn user_with(fixture: &Fixture, name: &str, can_view: bool, can_extract: bool) -> AuthUser {
     let user = insert_auth_user(&fixture.state.pool, name).await;
     db::upsert_repo_permission(
         &fixture.state.pool,
         &db::UpsertRepoPermissionParams {
             user_id: user.user_id,
             repo_id: fixture.repo_id,
-            can_view: true,
+            can_view,
             can_backup: false,
             can_modify_schedules: false,
             can_extract,
@@ -146,6 +150,25 @@ async fn only_who_may_extract_can_mount_or_unmount(pool: PgPool) {
     let admin = admin(&fixture).await;
     let missing = unmount(&fixture, &admin, "no-such-mount").await;
     assert_eq!(refusal(missing).0, StatusCode::NOT_FOUND);
+}
+
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_mount_on_a_hidden_agent_looks_like_no_mount(pool: PgPool) {
+    let fixture = Fixture::new(pool).await;
+    let mounted = fixture.mount().await;
+    // May extract from the repository, but not see it, nor who backs up to it.
+    let user = user_with(&fixture, "mallory", false, true).await;
+    assert_eq!(listed(&fixture, &user).await, []);
+
+    let hidden = refusal(unmount(&fixture, &user, &mounted.id).await);
+    assert_eq!(hidden.0, StatusCode::NOT_FOUND);
+    let unknown = refusal(unmount(&fixture, &user, "no-such-mount").await);
+    assert_eq!(hidden, unknown);
+
+    let admin = admin(&fixture).await;
+    let shown = listed(&fixture, &admin).await.pop().unwrap();
+    assert_eq!(shown.status, mounted.status);
 }
 
 #[ignore = "requires DATABASE_URL"]

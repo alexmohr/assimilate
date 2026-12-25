@@ -185,10 +185,13 @@ pub async fn unmount_archive(
     ip: ClientIp,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
+    // On an agent the caller cannot see, it is as unknown as in `list_mounts`.
+    let agents = visible_agents(&state.pool, auth.principal()).await?;
     let mount = state
         .registry
         .mounts()
         .get(&id)
+        .filter(|mount| agents.allows(mount.agent_id))
         .ok_or_else(|| ApiError::NotFound("mount not found".to_owned()))?;
     check_repo_permission(&state.pool, &auth, mount.repo_id, |p| p.can_extract).await?;
     mounts::stop(&state, &mount).await?;

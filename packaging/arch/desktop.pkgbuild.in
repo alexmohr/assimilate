@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+#
+# Maintainer: Alexander Mohr
+#
+# The Assimilate desktop app for Arch Linux: the files of the released .deb,
+# checked against its SHA-256 and repackaged. scripts/arch_pkgbuild.py fills in
+# the names between @ signs, and every release carries the result as
+# assimilate-desktop-<version>-arch.PKGBUILD.
+
+pkgname=assimilate-desktop-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Borg backups for this computer'
+arch=(x86_64)
+url='https://github.com/alexmohr/assimilate'
+# The app's, then those of the PostgreSQL, borg and libxml2 it ships.
+license=(Apache-2.0 PostgreSQL BSD-3-Clause MIT)
+# openssl-3: the programs are built against OpenSSL 3, and the openssl package
+# is 4. openssh: borg reaches remote repositories through ssh.
+depends=(cairo dbus gdk-pixbuf2 glib2 glibc gtk3 krb5 libayatana-appindicator libgcc libsoup3 openssh openssl-3 webkit2gtk-4.1 zlib)
+optdepends=('org.freedesktop.secrets: keeps the secrets the app needs to start, on desktops other than GNOME and KDE')
+provides=("assimilate-desktop=$pkgver")
+conflicts=(assimilate-desktop)
+# The programs are shipped as released: stripping breaks borg, which carries
+# its Python code at the end of its executable.
+options=(!strip !debug)
+source=("@DEB@::$url/releases/download/@TAG@/@DEB@")
+sha256sums=('@SHA256@')
+
+package() {
+    bsdtar -xpf "$srcdir"/data.tar.* -C "$pkgdir"
+    install -d "$pkgdir/usr/share/licenses"
+    ln -s /usr/lib/Assimilate/licenses "$pkgdir/usr/share/licenses/$pkgname"
+}

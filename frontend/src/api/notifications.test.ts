@@ -16,12 +16,15 @@ import {
   listDeliveries,
   listPushSubscriptions,
   listRules,
+  previewSummaryReport,
   saveVapidKeys,
+  sendSummaryReport,
   subscribePush,
   testChannel,
   unsubscribePush,
   validateSmtp,
   updateChannel,
+  updateSummaryReport,
 } from './notifications'
 
 describe('notifications api', () => {
@@ -38,6 +41,21 @@ describe('notifications api', () => {
     await listChannels()
 
     expect(apiClient.get).toHaveBeenCalledWith('/notifications/channels')
+  })
+
+  it('sets, previews and sends a summary report', async () => {
+    const settings = { frequency: 'weekly', weekday: 'friday', time: '06:30' } as const
+    vi.mocked(apiClient.put).mockResolvedValue({ data: { id: 7, report: settings } })
+    vi.mocked(apiClient.get).mockResolvedValue({ data: { subject: 'Weekly backup report' } })
+
+    expect(await updateSummaryReport(7, settings)).toEqual({ id: 7, report: settings })
+    expect(apiClient.put).toHaveBeenCalledWith('/notifications/channels/7/report', settings)
+
+    expect(await previewSummaryReport(7)).toEqual({ subject: 'Weekly backup report' })
+    expect(apiClient.get).toHaveBeenCalledWith('/notifications/channels/7/report/preview')
+
+    await sendSummaryReport(7)
+    expect(apiClient.post).toHaveBeenCalledWith('/notifications/channels/7/report/send')
   })
 
   it('creates a channel', async () => {

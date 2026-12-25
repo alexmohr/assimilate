@@ -255,6 +255,7 @@ async fn release_interrupted(state: &AppState) {
     // otherwise block every future claim on their archive.
     server::archive_index::release_interrupted(&state.pool).await;
     server::archive_growth::release_interrupted(&state.pool).await;
+    server::restore_tests::release_interrupted(&state.pool).await;
     server::server_backup::recover_interrupted(state).await;
 }
 
@@ -471,6 +472,7 @@ fn build_app_state(args: BuildAppStateArgs) -> AppState {
         repo_lock: server::RepoLock::default(),
         archive_reads: server::archive_reads::ArchiveReads::default(),
         in_flight_schedules: server::scheduler::InFlightSchedules::default(),
+        pending_restore_tests: server::new_pending_map(),
         import_tasks: server::ImportTaskRegistry::default(),
         pending_dryruns: server::new_pending_map(),
         pending_vm_scans: server::new_pending_map(),
@@ -1100,6 +1102,14 @@ fn schedule_and_config_routes() -> Router<AppState> {
         .route(
             "/api/schedules/{id}/run",
             post(api::schedules::run_schedule_now),
+        )
+        .route(
+            "/api/schedules/{id}/restore-test",
+            post(api::restore_tests::run_restore_test_now),
+        )
+        .route(
+            "/api/restore-tests",
+            get(api::restore_tests::list_restore_tests),
         )
         .route(
             "/api/schedules/{id}/cancel",

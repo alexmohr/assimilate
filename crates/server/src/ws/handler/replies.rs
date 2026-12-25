@@ -330,6 +330,34 @@ pub(super) async fn handle_live_file_read(
     }
 }
 
+pub(super) async fn handle_restore_test_completed(
+    hostname: &str,
+    agent_id: i64,
+    state: &AppState,
+    request_id: String,
+    report: shared::restore_test::RestoreTestReport,
+) {
+    let report = shared::restore_test::RestoreTestReport {
+        failure: agent_text::bounded_error(report.failure),
+        ..report
+    };
+    if !answer_pending(
+        &state.pending_restore_tests,
+        &request_id,
+        agent_id,
+        hostname,
+        Ok(report),
+    )
+    .await
+    {
+        tracing::warn!(
+            hostname = %hostname,
+            request_id = %request_id,
+            "unexpected RestoreTestCompleted with no pending request"
+        );
+    }
+}
+
 pub(super) async fn handle_operation_failed(
     hostname: &str,
     agent_id: i64,
@@ -502,6 +530,14 @@ async fn fail_pending(
             shared::live_file::LiveFile::Refused {
                 reason: shared::live_file::LiveReadRefusal::Unreadable,
             },
+        )
+        .await
+        || answer_pending(
+            &state.pending_restore_tests,
+            request_id,
+            agent_id,
+            hostname,
+            Err(error.clone()),
         )
         .await;
     if answered || crate::mounts::failed(state, agent_id, request_id, &error).await {

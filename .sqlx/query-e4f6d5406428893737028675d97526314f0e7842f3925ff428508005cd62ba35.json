@@ -1,0 +1,101 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.id AS schedule_id, s.name AS schedule_name, a.id AS agent_id, a.hostname, r.id AS repo_id, r.name AS repo_name, newest.archive_name AS \"archive_name!\" FROM schedules s JOIN schedule_targets st ON st.schedule_id = s.id JOIN agents a ON a.id = st.agent_id JOIN schedule_repos sr ON sr.schedule_id = s.id JOIN repos r ON r.id = sr.repo_id CROSS JOIN LATERAL (SELECT br.archive_name FROM backup_reports br JOIN archives ar ON ar.repo_id = br.repo_id AND ar.name = br.archive_name WHERE br.schedule_id = s.id AND br.agent_id = a.id AND br.repo_id = r.id AND br.status IN ('success', 'warning') ORDER BY br.started_at DESC LIMIT 1) newest WHERE s.schedule_type = 'backup' AND s.restore_test_interval_days > 0 AND r.enabled AND NOT a.is_hidden AND ($2::BIGINT IS NULL OR s.id = $2) AND ($1::TIMESTAMPTZ IS NULL OR s.enabled) AND NOT EXISTS (SELECT 1 FROM restore_tests rt WHERE rt.schedule_id = s.id AND rt.agent_id = a.id AND rt.repo_id = r.id AND (rt.status = 'running' OR rt.started_at > $1::TIMESTAMPTZ - CASE rt.status WHEN 'not_run' THEN INTERVAL '1 day' ELSE make_interval(days => s.restore_test_interval_days) END)) ORDER BY s.id, st.execution_order, sr.execution_order",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "schedule_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "schedule_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "agent_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "hostname",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "hostname"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "repo_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "repos",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "repo_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repos",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "archive_name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "backup_reports",
+            "name": "archive_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "e4f6d5406428893737028675d97526314f0e7842f3925ff428508005cd62ba35"
+}

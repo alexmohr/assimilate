@@ -1,0 +1,215 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.id AS schedule_id, s.name AS schedule_name, s.enabled AS schedule_enabled, s.restore_test_interval_days AS interval_days, a.id AS agent_id, a.hostname, r.id AS repo_id, r.name AS repo_name, EXISTS (SELECT 1 FROM restore_tests rt WHERE rt.schedule_id = s.id AND rt.agent_id = a.id AND rt.repo_id = r.id AND rt.status = 'running') AS \"running!\", passed.finished_at AS \"verified_at?\", (SELECT MIN(rt.started_at) FROM restore_tests rt WHERE rt.schedule_id = s.id AND rt.agent_id = a.id AND rt.repo_id = r.id AND (passed.started_at IS NULL OR rt.started_at > passed.started_at)) AS \"tried_since: Timestamp\", COALESCE((SELECT rt.status = 'failed' FROM restore_tests rt WHERE rt.schedule_id = s.id AND rt.agent_id = a.id AND rt.repo_id = r.id AND rt.status IN ('passed', 'failed') ORDER BY rt.started_at DESC LIMIT 1), FALSE) AS \"failed!\", latest.status AS \"last_status?: RestoreTestStatus\", latest.finished_at AS \"last_finished_at?\", latest.archive_name AS \"last_archive_name?\", latest.files_verified AS \"last_files?\", latest.bytes_verified AS \"last_bytes?\", latest.error_message AS \"last_error?\" FROM schedules s JOIN schedule_targets st ON st.schedule_id = s.id JOIN agents a ON a.id = st.agent_id JOIN schedule_repos sr ON sr.schedule_id = s.id JOIN repos r ON r.id = sr.repo_id LEFT JOIN LATERAL (SELECT rt.started_at, rt.finished_at FROM restore_tests rt WHERE rt.schedule_id = s.id AND rt.agent_id = a.id AND rt.repo_id = r.id AND rt.status = 'passed' ORDER BY rt.started_at DESC LIMIT 1) passed ON TRUE LEFT JOIN LATERAL (SELECT rt.status, rt.finished_at, rt.archive_name, rt.files_verified, rt.bytes_verified, rt.error_message FROM restore_tests rt WHERE rt.schedule_id = s.id AND rt.agent_id = a.id AND rt.repo_id = r.id AND rt.status <> 'running' ORDER BY rt.started_at DESC LIMIT 1) latest ON TRUE WHERE s.schedule_type = 'backup' AND s.restore_test_interval_days > 0 ORDER BY s.id, st.execution_order, sr.execution_order",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "schedule_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "schedule_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "schedule_enabled",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "enabled"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "interval_days",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "restore_test_interval_days"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "agent_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "hostname",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "hostname"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "repo_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "repos",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "repo_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repos",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "running!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "verified_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "restore_tests",
+            "name": "finished_at"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "tried_since: Timestamp",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "failed!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "last_status?: RestoreTestStatus",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "restore_tests",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "last_finished_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "restore_tests",
+            "name": "finished_at"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "last_archive_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "restore_tests",
+            "name": "archive_name"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "last_files?",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "restore_tests",
+            "name": "files_verified"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "last_bytes?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "restore_tests",
+            "name": "bytes_verified"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "last_error?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "restore_tests",
+            "name": "error_message"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      true,
+      null,
+      null,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "68adcfa3f19682977f6b98d86bd972977ec0e2f41f0a87acd8195e44302b9dd1"
+}

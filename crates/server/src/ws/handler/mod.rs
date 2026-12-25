@@ -37,8 +37,8 @@ use self::{
         answer_pending, handle_backup_log, handle_database_dump, handle_database_scan_result,
         handle_delete_archives_result, handle_dry_run_result, handle_live_file_read,
         handle_migrate_encryption_completed, handle_operation_failed, handle_restore_completed,
-        handle_unsupported_message, handle_update_staged, handle_vm_scan_result,
-        handle_vm_stage_result,
+        handle_restore_test_completed, handle_unsupported_message, handle_update_staged,
+        handle_vm_scan_result, handle_vm_stage_result,
     },
     run_event::{AgentRunEvent, record_agent_run_event},
 };
@@ -58,6 +58,7 @@ mod host_policy;
 mod incomplete_tests;
 mod maintenance;
 mod notify;
+pub(crate) use self::notify::spawn_notification_dispatch;
 mod quota;
 mod replies;
 mod run_event;
@@ -513,6 +514,9 @@ async fn handle_agent_message_impl(
         }
         AgentToServer::OperationFailed { request_id, error } => {
             handle_operation_failed(hostname, agent_id, state, request_id, error).await;
+        }
+        AgentToServer::RestoreTestCompleted { request_id, report } => {
+            handle_restore_test_completed(hostname, agent_id, state, request_id, report).await;
         }
         AgentToServer::LiveFileRead { request_id, file } => {
             handle_live_file_read(hostname, agent_id, state, request_id, file).await;
@@ -4850,6 +4854,59 @@ exit 0
         ));
         // With nothing listening for warnings, it is dropped all the same.
         handle_agent_message(&read, &agent.hostname, agent.id, &state).await;
+    }
+
+    /// What a restore test found reaches whoever waits on it, an agent that
+    /// could not run it says so, and a report nobody asked for is dropped
+    /// with a warning.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_restore_test_is_answered_with_what_it_found(pool: PgPool) {
+        let agent = crate::db::insert_agent(&pool, "tested-host", None, "hash", None, None)
+            .await
+            .expect("insert agent");
+        let state = build_test_state(pool);
+        let (found_tx, found_rx) = tokio::sync::oneshot::channel();
+        let (refused_tx, refused_rx) = tokio::sync::oneshot::channel();
+        let pending = &state.pending_restore_tests;
+        pending.insert("found".to_owned(), agent.id, found_tx).await;
+        pending
+            .insert("refused".to_owned(), agent.id, refused_tx)
+            .await;
+        let found = wire(&AgentToServer::RestoreTestCompleted {
+            request_id: "found".into(),
+            report: shared::restore_test::RestoreTestReport {
+                files_verified: 2,
+                bytes_verified: 9,
+                failure: Some("etc/hosts: size differs".to_owned()),
+            },
+        });
+        let refused = wire(&AgentToServer::OperationFailed {
+            request_id: "refused".into(),
+            error: "restores are off".into(),
+        });
+        for msg in [&found, &refused] {
+            handle_agent_message(msg, &agent.hostname, agent.id, &state).await;
+        }
+
+        let report = found_rx.await.unwrap().unwrap();
+        assert_eq!(report.files_verified, 2);
+        assert_eq!(report.failure.as_deref(), Some("etc/hosts: size differs"));
+        assert_eq!(
+            refused_rx.await.unwrap(),
+            Err("restores are off".to_owned())
+        );
+        let logs = crate::test_support::warnings_while(Box::pin(handle_agent_message(
+            &found,
+            &agent.hostname,
+            agent.id,
+            &state,
+        )))
+        .await;
+        assert!(crate::test_support::logged(
+            &logs,
+            "unexpected RestoreTestCompleted with no pending request"
+        ));
     }
 
     /// Messages the server only logs - a second Hello, a failed restart, a

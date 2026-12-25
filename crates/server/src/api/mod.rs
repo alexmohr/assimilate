@@ -90,6 +90,8 @@ pub mod reports;
 pub mod repos;
 /// Archive restore endpoints.
 pub mod restore;
+/// Restore tests of schedule targets.
+pub mod restore_tests;
 /// Backup schedule endpoints.
 pub mod schedules;
 /// Archive search endpoints.

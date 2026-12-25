@@ -85,6 +85,8 @@ pub mod repo_op_tracker;
 pub mod repo_wait;
 /// Handing restores to agents and recording how they end.
 pub mod restore_runs;
+/// Extracting samples of archives to prove that they restore.
+pub mod restore_tests;
 /// Dispatching a schedule's targets outside the scheduler's tick (Run now,
 /// catch-up runs).
 pub mod run_dispatch;
@@ -175,6 +177,11 @@ pub type PendingDeletes = PendingRequests<(bool, u32, Option<String>)>;
 
 /// One-shot channels for files read live on an agent, keyed by request ID.
 pub type PendingLiveReads = PendingRequests<shared::live_file::LiveFile>;
+
+/// Pending restore tests on an agent: what the test found, or why it could
+/// not be carried out.
+pub type PendingRestoreTests =
+    PendingRequests<Result<shared::restore_test::RestoreTestReport, String>>;
 
 /// What agents answered to the server's requests that they update themselves.
 pub type PendingAgentUpdates = PendingRequests<upgrade_rollout::SelfUpdateReply>;
@@ -311,6 +318,8 @@ pub struct AppState {
     pub pending_deletes: PendingDeletes,
     /// One-shot channels for files being read live on an agent.
     pub pending_live_reads: PendingLiveReads,
+    /// One-shot channels for restore tests under way on an agent.
+    pub pending_restore_tests: PendingRestoreTests,
     /// Token that signals server shutdown.
     pub shutdown_token: CancellationToken,
     /// Resolves the real client IP behind proxies.

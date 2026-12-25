@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE restore_tests SET status = 'not_run', finished_at = NOW(), error_message = 'the server restarted during the test' WHERE status = 'running'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "40323914189826ca9d1e518b587c1abc74b7c8b702acba6a829acaaea880728d"
+}

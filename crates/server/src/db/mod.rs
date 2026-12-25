@@ -47,6 +47,8 @@ pub mod quota;
 pub mod repo_hosts;
 /// Restores of archive files onto an agent.
 pub mod restore_runs;
+/// Restore tests and which archives are due for one.
+pub mod restore_tests;
 /// Backup run power-management event log queries.
 pub mod run_events;
 /// When the pause over every schedule ends.

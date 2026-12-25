@@ -167,6 +167,9 @@ pub enum EventType {
     /// is incomplete. Old archives were not pruned, and the run is tried once
     /// more.
     BackupIncomplete,
+    /// A restore test found files that do not come back as their archive
+    /// describes them.
+    RestoreTestFailed,
     /// A repository's offsite copy failed, or waits for an admin to confirm
     /// that the repository really lost data.
     OffsiteCopyFailed,

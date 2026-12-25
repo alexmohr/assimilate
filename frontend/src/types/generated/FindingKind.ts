@@ -14,5 +14,7 @@ export type FindingKind =
   | "schedule_target_overdue"
   | "schedule_target_never_succeeded"
   | "host_offline_due_soon"
+  | "restore_test_failed"
+  | "restore_test_stale"
   | "server_backup_missing"
   | "recovery_kit_missing";

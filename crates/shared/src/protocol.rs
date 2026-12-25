@@ -73,6 +73,9 @@ pub enum RepoOpKind {
     Maintenance,
     /// An archive mounted on an agent, which holds the repository's lock.
     Mount,
+    /// A sample of an archive's files being extracted on an agent, to prove
+    /// that the archive restores.
+    RestoreTest,
     /// The server backing itself up into the repository.
     ServerBackup,
     /// Copying the repository's directory to S3-compatible storage.
@@ -181,6 +184,12 @@ pub enum ServerToAgent {
     /// an agent too old to know it answers with
     /// [`AgentToServer::UnsupportedMessage`].
     MountArchive(crate::mounts::MountRequest),
+    /// Extract a sample of an archive's files into a private directory,
+    /// compare them with the archive and delete them again. Answered with
+    /// [`AgentToServer::RestoreTestCompleted`], or
+    /// [`AgentToServer::OperationFailed`] when the test could not be carried
+    /// out.
+    RestoreTest(crate::restore_test::RestoreTestRequest),
     /// Unmount an archive again. Answered with
     /// [`AgentToServer::ArchiveUnmounted`], also when there is no such mount.
     UnmountArchive {
@@ -345,6 +354,7 @@ crate::redacted_debug!(enum ServerToAgent {
     SearchArchive { request_id, repo_id, archive_name, pattern, max_archives },
     RestoreFiles { request_id, repo_id, archive_name, paths, target_path },
     MountArchive(request),
+    RestoreTest(request),
     UnmountArchive { request_id },
     RestoreDatabase { request_id, repo_id, archive_name, restore },
     DryRun { request_id, repo_id, schedule_id },
@@ -801,6 +811,13 @@ pub enum AgentToServer {
         /// The `type` tag of that message.
         message_type: String,
     },
+    /// What a [`ServerToAgent::RestoreTest`] found.
+    RestoreTestCompleted {
+        /// Request identifier from the original request.
+        request_id: String,
+        /// Which files came back, and what did not.
+        report: crate::restore_test::RestoreTestReport,
+    },
     /// What reading a file for [`ServerToAgent::ReadLiveFile`] found.
     LiveFileRead {
         /// Request identifier from the original request.
@@ -866,6 +883,7 @@ crate::redacted_debug!(enum AgentToServer {
     ArchiveUnmounted { request_id, reason },
     ActiveMounts { mounts },
     UnsupportedMessage { request_id, message_type },
+    RestoreTestCompleted { request_id, report },
     LiveFileRead { request_id, file },
     Pong,
 });
@@ -1761,6 +1779,29 @@ mod tests {
     }
 
     #[test]
+    fn the_restore_test_messages_round_trip() {
+        let request = crate::restore_test::RestoreTestRequest {
+            request_id: "req-1".to_owned(),
+            repo_id: RepoId(4),
+            archive_name: "web-01".to_owned(),
+            files: vec![crate::restore_test::RestoreTestFile {
+                path: "etc/hosts".to_owned(),
+                size: 12,
+            }],
+        };
+        assert_round_trips(&ServerToAgent::RestoreTest(request));
+        let report = crate::restore_test::RestoreTestReport {
+            files_verified: 1,
+            bytes_verified: 12,
+            failure: Some("etc/hosts differs".to_owned()),
+        };
+        assert_round_trips(&AgentToServer::RestoreTestCompleted {
+            request_id: "req-1".to_owned(),
+            report,
+        });
+    }
+
+    #[test]
     fn repo_op_kind_from_str_round_trips() {
         use std::str::FromStr;
 
@@ -1793,6 +1834,7 @@ mod tests {
             RepoOpKind::DeleteArchive,
             RepoOpKind::CompactRepo,
             RepoOpKind::Maintenance,
+            RepoOpKind::RestoreTest,
             RepoOpKind::ServerBackup,
             RepoOpKind::OffsiteCopy,
         ];

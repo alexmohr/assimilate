@@ -13,5 +13,6 @@ export type RepoOpKind =
   | "compact_repo"
   | "maintenance"
   | "mount"
+  | "restore_test"
   | "server_backup"
   | "offsite_copy";

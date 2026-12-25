@@ -22,6 +22,7 @@ use crate::{
     offsite::OffsiteCopyOutcome,
     protocol::RepoOpKind,
     provider::HostProvider,
+    restore_test::RestoreTestStatus,
     server_backup::ServerBackupOutcome,
     snapshot::FsSnapshotMode,
     types::{
@@ -74,6 +75,7 @@ text_column!(
     RepoOpKind,
     ReportStatus,
     RestoreRunStatus,
+    RestoreTestStatus,
     RunEventTarget,
     RunEventType,
     ScheduleFilesMode,

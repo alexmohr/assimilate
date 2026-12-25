@@ -289,7 +289,7 @@ describe('NotificationChannelCreateView', () => {
       await next(wrapper)
 
       const switches = wrapper.findAll('.event-item [role="switch"]')
-      expect(switches).toHaveLength(18)
+      expect(switches).toHaveLength(19)
       expect(switches.every((s) => s.attributes('aria-checked') === 'false')).toBe(true)
     })
 

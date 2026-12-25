@@ -82,6 +82,8 @@ export interface CreateScheduleRequest {
   missed_backup_threshold: number
   wake_override: ScheduleWakeOverride
   catch_up_min_lead_minutes: number
+  /** Days between restore tests of each host's newest archive; 0 for none. */
+  restore_test_interval_days: number
   backup_sources: string[]
   backup_sources_per_agent?: ScheduleAgentBackupSourcesOverride[]
   exclude_patterns_per_agent?: ScheduleAgentTextOverride[]

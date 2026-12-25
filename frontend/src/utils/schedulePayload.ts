@@ -52,6 +52,7 @@ export function scheduleFormPayload(form: ScheduleFormState): ScheduleFormPayloa
     missed_backup_threshold: form.missed_backup_threshold,
     wake_override: form.wake_override,
     catch_up_min_lead_minutes: form.catch_up_min_lead_minutes,
+    restore_test_interval_days: form.restore_test_interval_days,
     backup_sources: parseLines(form.backup_sources),
   }
 }

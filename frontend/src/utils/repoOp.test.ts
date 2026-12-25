@@ -27,6 +27,7 @@ describe('repoOpLabel', () => {
     ['agent_verify', 'Verify in progress by web-01'],
     ['compact_repo', 'Compacting repository (started by web-01)'],
     ['maintenance', 'Running maintenance (started by web-01)'],
+    ['restore_test', 'Restore test in progress on web-01'],
     ['server_backup', 'Server backup in progress (started by web-01)'],
     ['offsite_copy', 'Copying offsite (started by web-01)'],
     ['mount', 'Archive mounted on web-01'],

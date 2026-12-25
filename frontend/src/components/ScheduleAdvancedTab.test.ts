@@ -97,12 +97,23 @@ describe('ScheduleAdvancedTab', () => {
     }))
     expect(described).toEqual([
       { title: 'Canary verification', hint: true },
+      { title: 'Restore tests', hint: true },
       { title: 'Ignore global excludes', hint: true },
       { title: 'Compact after backup', hint: true },
       { title: 'Filesystem snapshots', hint: true },
       { title: 'Remote rate limit (kB/s)', hint: true },
       { title: 'Hook command timeout', hint: true },
     ])
+  })
+
+  it('keeps restore tests off until an interval is set', async () => {
+    const state = form()
+    const wrapper = mount({ form: state })
+    const unit = wrapper.find<HTMLSelectElement>('#restore-test-interval-unit')
+    expect(unit.element.selectedOptions[0].text).toBe('Off')
+    await unit.setValue('weeks')
+    await wrapper.find('#restore-test-interval').setValue('2')
+    expect(state.restore_test_interval_days).toBe(14)
   })
 
   describe('option hints', () => {
@@ -112,6 +123,12 @@ describe('ScheduleAdvancedTab', () => {
       expect(wrapper.find('.help-hint-pop').text()).toContain(
         'Writes a canary file before the backup',
       )
+    })
+
+    it('discloses the restore test hint with its explainer text', async () => {
+      const wrapper = mount()
+      await wrapper.find('[aria-label="Help: proving that archives restore"]').trigger('click')
+      expect(wrapper.find('.help-hint-pop').text()).toContain('compared with the archive')
     })
 
     it('discloses the ignore-global-excludes hint with its explainer text', async () => {

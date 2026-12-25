@@ -6,6 +6,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 <script setup lang="ts">
 import DetailHeader from './DetailHeader.vue'
 import OverflowMenu from './OverflowMenu.vue'
+import RestoreTestBadge from './RestoreTestBadge.vue'
 import { scheduleCronError, scheduleDisabledLabel } from '../utils/scheduleStatus'
 import type { ScheduleView } from '../types/schedule'
 
@@ -92,6 +93,7 @@ const emit = defineEmits<{
         <span class="badge-dot" />
         {{ dependencyWait }}
       </span>
+      <RestoreTestBadge :scope="{ scheduleId: schedule.id }" />
     </template>
 
     <template #actions>

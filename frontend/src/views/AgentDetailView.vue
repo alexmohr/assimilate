@@ -247,9 +247,13 @@ async function forgetFinishedRollout(): Promise<void> {
  * Deploys or upgrades the agent. A host that can update itself does so, as in
  * "Upgrade all"; any other is deployed to over SSH. The server runs one rollout
  * at a time, so one already under way is shown instead of starting another.
+ * It also refuses one while it cannot tell which version its build is.
  */
 async function openDeployDialog(target: AgentRow): Promise<void> {
-  const context = { signedAgentAvailable: signedAgentAvailable.value, canSsh: true }
+  const context = {
+    signedAgentAvailable: signedAgentAvailable.value && availableAgentVersion.value !== null,
+    canSsh: authStore.canDeployAgent,
+  }
   if (upgradePlan(target, context).kind !== 'self_update') {
     openSshDeploy()
     return
@@ -1230,7 +1234,7 @@ watch(wsStatus, (newStatus, oldStatus) => {
       :agents="[agent]"
       :target-version="upgradeRollout.status.value?.target_version ?? availableAgentVersion"
       :signed-agent-available="signedAgentAvailable"
-      can-ssh
+      :can-ssh="authStore.canDeployAgent"
       :backing-up="new Set(hasActiveBackups ? [agent.id] : [])"
       :rollout="upgradeRollout"
       :offer-ssh="agent.host_policy?.policy.ssh_deploy !== false"

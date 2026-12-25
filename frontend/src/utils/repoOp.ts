@@ -23,6 +23,8 @@ export function repoOpLabel(op: ActiveRepoOp): string {
       return `Compacting repository (started by ${op.actor})${queued}`
     case 'mount':
       return `Archive mounted on ${op.actor}${queued}`
+    case 'restore_test':
+      return `Restore test in progress on ${op.actor}${queued}`
     case 'maintenance':
       return `Running maintenance (started by ${op.actor})${queued}`
     case 'server_backup':

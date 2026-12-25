@@ -15,6 +15,7 @@ import DetailHeader from './DetailHeader.vue'
 import OverflowMenu from './OverflowMenu.vue'
 import RepoAppendOnlyBadges from './RepoAppendOnlyBadges.vue'
 import RepoPassphraseDialog from './RepoPassphraseDialog.vue'
+import RestoreTestBadge from './RestoreTestBadge.vue'
 import type { RepoWithStats } from '../types/repo'
 
 /**
@@ -153,6 +154,7 @@ async function revealPassphrase(): Promise<void> {
         {{ statusLabel }}
       </span>
       <RepoAppendOnlyBadges :append-only="repo.append_only" />
+      <RestoreTestBadge :scope="{ repoId: repo.id }" />
     </template>
 
     <template #meta>

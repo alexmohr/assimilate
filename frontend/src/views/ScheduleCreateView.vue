@@ -165,6 +165,9 @@ function blockers(step: StepId): string[] {
     const problem = lvmSnapshotPercentProblem(form.value)
     if (problem) missing.push(problem)
     if (Number.isNaN(form.value.hook_timeout_seconds)) missing.push('a valid hook command timeout')
+    if (Number.isNaN(form.value.restore_test_interval_days)) {
+      missing.push('a valid restore test interval')
+    }
   }
   return missing
 }

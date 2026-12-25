@@ -13,6 +13,7 @@ import type { AgentRow } from '../types/agent'
 import { TIMEOUT_UNITS } from '../utils/duration'
 import { isFsSnapshotOn } from '../utils/fsSnapshot'
 import { MAX_HOOK_TIMEOUT_SECONDS } from '../utils/hookCommands'
+import { MAX_RESTORE_TEST_INTERVAL_DAYS } from '../utils/restoreTest'
 import type { FsSnapshotMode } from '../types/generated'
 import type { ScheduleFormState } from '../types/scheduleForm'
 
@@ -83,6 +84,27 @@ const hostsWithoutSnapshotTools = computed(() =>
           <ToggleSwitch
             v-model="form.canary_enabled"
             label="Canary verification"
+          />
+        </PaneRow>
+        <PaneRow
+          title="Restore tests"
+          label-for="restore-test-interval"
+          help="proving that archives restore"
+        >
+          <template #help>
+            This often, a random sample of files from the newest archive of each host is extracted
+            on that host, compared with the archive and deleted again. Only that proves the backup
+            can be restored. The test never touches the original files.
+          </template>
+          <DurationInput
+            id="restore-test-interval"
+            v-model="form.restore_test_interval_days"
+            label="Restore test interval"
+            base-unit="days"
+            :units="['days', 'weeks']"
+            :min="1"
+            :max="MAX_RESTORE_TEST_INTERVAL_DAYS"
+            zero="off"
           />
         </PaneRow>
         <PaneRow

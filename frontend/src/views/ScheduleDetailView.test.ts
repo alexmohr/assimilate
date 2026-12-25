@@ -698,6 +698,7 @@ describe('ScheduleDetailView - edit mode', () => {
   it.each([
     ['hook_timeout_seconds', 'Enter a valid hook command timeout under Advanced.'],
     ['catch_up_min_lead_minutes', 'Enter a valid catch-up cutoff under General.'],
+    ['restore_test_interval_days', 'Enter a valid restore test interval under Advanced.'],
   ])('refuses to save while %s is not a length of time', async (field, message) => {
     const wrapper = await createEditWrapper()
     const vm = wrapper.vm as unknown as {

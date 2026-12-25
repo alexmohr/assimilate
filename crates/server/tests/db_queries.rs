@@ -21117,6 +21117,65 @@ async fn schedule_keep_count_migration_repairs_rows_without_pruning_more(pool: P
     }
 }
 
+/// The upgrade turns a negative rate limit into no limit, leaves the others
+/// alone, and the database refuses a new one.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_rate_limit_migration_repairs_negative_limits(pool: PgPool) {
+    let (agent, repo, _) = create_test_schedule(&pool).await;
+    sqlx::query!("ALTER TABLE schedules DROP CONSTRAINT schedules_rate_limit_kbps_range")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let cases = [
+        ("negative", Some(-1), None),
+        ("unlimited", Some(0), Some(0)),
+        ("limited", Some(5000), Some(5000)),
+        ("unset", None, None),
+    ];
+    let mut ids = Vec::new();
+    for (name, limit, _) in cases {
+        let schedule = create_test_schedule_for(&pool, agent.id, repo.id, name).await;
+        sqlx::query!(
+            "UPDATE schedules SET rate_limit_kbps = $2 WHERE id = $1",
+            schedule.id,
+            limit,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        ids.push(schedule.id);
+    }
+
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261225090000_schedule_rate_limit_bound.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    for ((name, _, repaired), id) in cases.into_iter().zip(ids) {
+        let schedule = db::get_schedule_by_id(&pool, id).await.unwrap();
+        assert_eq!(schedule.rate_limit_kbps, repaired, "{name}");
+    }
+
+    let params = ScheduleParams {
+        rate_limit_kbps: Some(-1),
+        ..test_schedule_params("negative-rate")
+    };
+    let err = db::insert_schedule(&pool, repo.id, &params, None)
+        .await
+        .expect_err("a negative limit must be refused");
+    assert!(
+        matches!(
+            &err,
+            server::error::ApiError::Database(e)
+                if e.as_database_error().and_then(|e| e.constraint())
+                    == Some("schedules_rate_limit_kbps_range")
+        ),
+        "{err:?}"
+    );
+}
+
 /// Failed deliveries used to be recorded with the full webhook URL or push endpoint, which
 /// is a credential. The migration takes it out of old rows and leaves the rest alone.
 #[sqlx::test(migrations = "./migrations")]

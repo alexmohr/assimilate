@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "ALTER TABLE schedules DROP CONSTRAINT schedules_rate_limit_kbps_range",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "d619c502c3106649dfc75e59bc6d8f95520193d1a49d5ecf7861c6409e5b6a7a"
+}

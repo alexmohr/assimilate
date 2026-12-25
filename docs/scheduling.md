@@ -484,7 +484,10 @@ In a timezone with daylight saving time, a run at a set local time is never skip
 
 Each schedule can cap the bandwidth that borg uses when communicating with the repository server. This prevents backups from saturating network links during business hours.
 
-Set the **Remote rate limit** field (in kB/s) when creating or editing a schedule. The value is passed to borg as `--upload-ratelimit`. Set to `0` to disable rate limiting on that schedule.
+Set the **Remote rate limit** field (in kB/s) when creating or editing a schedule. The value is passed to borg as `--upload-ratelimit`. Set to `0` to disable rate limiting on that schedule. A negative value is rejected, by a configuration import too.
+
+!!! note "Negative limits from earlier imports"
+    Earlier versions accepted a negative limit in a configuration import, which then stopped every backup of every host the schedule targets. The upgrade removes the limit from such a schedule. Enable the schedule again if it had been disabled after its failed runs.
 
 !!! tip
     For schedules that run during the day, set a low rate limit (e.g. 1000 kB/s) to avoid impacting other traffic. Remove the limit for overnight schedules where full bandwidth is available.

@@ -23,6 +23,8 @@ use shared::{
 };
 use sqlx::PgPool;
 
+/// Pausing every schedule at once.
+pub mod pause;
 pub(crate) mod retention;
 pub mod templates;
 mod text_limits;

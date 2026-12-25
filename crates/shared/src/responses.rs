@@ -1054,6 +1054,22 @@ pub struct ScheduleResponse {
     pub auto_disabled_agent_unreachable: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+/// Whether every schedule is paused.
+pub struct SchedulePauseResponse {
+    /// When the pause ends by itself, or `null` when schedules aren't paused.
+    pub paused_until: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+/// Pauses every schedule.
+pub struct PauseSchedulesRequest {
+    /// When the pause ends by itself: in the future, at most 90 days away.
+    pub until: Timestamp,
+}
+
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
 #[ts(export)]
 /// Response containing schedule list.

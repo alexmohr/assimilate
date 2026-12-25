@@ -47,6 +47,8 @@ pub mod repo_hosts;
 pub mod restore_runs;
 /// Backup run power-management event log queries.
 pub mod run_events;
+/// When the pause over every schedule ends.
+pub mod schedule_pause;
 /// Server-level quota database queries.
 pub mod server_quota;
 /// The SSH host key pinned for each host and port.

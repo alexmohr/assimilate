@@ -214,7 +214,13 @@ pub(crate) struct CatchUpRun {
 /// Records a pending row per (target, repository) and dispatches the run in the
 /// background, resetting the schedule's connectivity failure streak if it got
 /// anywhere.
+///
+/// While schedules are paused it only makes the schedule due, so that it runs
+/// once the pause ends.
 pub(crate) async fn spawn_catch_up_run(state: &AppState, run: CatchUpRun) {
+    if crate::schedule_pause::defer_catch_up(&state.pool, run.schedule_id, run.now).await {
+        return;
+    }
     let run_id = run.run_id;
     if matches!(run.schedule_type, ScheduleType::Backup) {
         for target in &run.targets {
@@ -558,6 +564,55 @@ mod tests {
 
     fn now() -> Timestamp {
         Timestamp::utc(2026, 9, 6, 9, 0, 0).unwrap()
+    }
+
+    /// A catch-up that comes up while schedules are paused starts nothing: it
+    /// only makes its schedule due for when the pause ends.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_catch_up_during_a_pause_starts_no_run(pool: sqlx::PgPool) {
+        let state = crate::test_support::build_test_state(pool.clone(), b"catch-up-pause-key");
+        let repo_id = crate::test_support::insert_test_repo(&state, "paused-repo").await;
+        let agent = db::insert_agent(&pool, "laptop", None, "hash", None, None)
+            .await
+            .unwrap();
+        let schedule = db::insert_schedule(
+            &pool,
+            repo_id,
+            &db::ScheduleParams::for_test("nightly", "0 2 * * *"),
+            None,
+        )
+        .await
+        .unwrap();
+        let now = Timestamp::now();
+        crate::schedule_pause::pause(&pool, now.saturating_add(shared::time::hours(1)), now)
+            .await
+            .unwrap();
+
+        spawn_catch_up_run(
+            &state,
+            CatchUpRun {
+                schedule_id: schedule.id,
+                schedule_type: ScheduleType::Backup,
+                cron_expression: schedule.cron_expression,
+                targets: vec![db::ScheduleRunTarget {
+                    agent_id: agent.id,
+                    hostname: agent.hostname,
+                }],
+                repo_ids: vec![repo_id],
+                now,
+                run_id: "paused-run".to_owned(),
+            },
+        )
+        .await;
+
+        let reports = sqlx::query_scalar!("SELECT COUNT(*) AS \"count!\" FROM backup_reports")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(reports, 0);
+        let held = db::get_schedule_by_id(&pool, schedule.id).await.unwrap();
+        assert!(held.next_run_at.is_some_and(|due| due <= Timestamp::now()));
     }
 
     /// An abandoned catch-up goes out as its own event, not as a plain failed

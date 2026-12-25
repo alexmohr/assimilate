@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM system_settings WHERE key = $1 AND value = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8cf2773c3f2658543621c2bb54ec27d9b7684159b6351d554d5c79ab3c71b7ad"
+}

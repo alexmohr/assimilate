@@ -186,7 +186,7 @@ Reach for these rather than rebuilding them.
   `.pane-row--half` for two short fields on one line.
 * **Folding table rows** — `.data-table--fold` beside `.data-table--stack`, for
   a table whose stacked rows are long on a phone. A row is its `.fold-title`
-  cell (`.fold-toggle`, the name, a `.fold-preview`) and its `.fold-switch`
+  cell (`FoldToggle.vue`, the name, a `.fold-preview`) and its `.fold-switch`
   cell; the rest shows once the row has `.fold-open`. A wide screen keeps the
   plain table.
 * **Help** — `HelpHint` (`label`, optional `align="end"`), the `?` beside a

@@ -899,6 +899,31 @@
     font-weight: 600;
   }
 
+  /* A caption that also holds the button acting on those rows. */
+  .flush-caption--actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-5);
+  }
+
+  /* Text in a row of its own: a hint, or what went wrong. */
+  .flush-note {
+    margin: 0;
+    padding-block: var(--space-5);
+  }
+
+  /* A section's settings and the list they lead to as one ruled card, so no
+     gap parts them; an open form keeps one under its buttons. */
+  .ruled-sections {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .ruled-sections--editing {
+    gap: var(--space-6);
+  }
+
   /* The settings of one such row, as fields rather than rows of their own:
      no rules between them, and short ones share a line. The hint moves below
      its control, so two controls side by side start level. */
@@ -935,6 +960,15 @@
   .disclosure-body--flush {
     margin-top: 0;
     padding: 0 0 var(--space-5) calc(14px + var(--space-4));
+  }
+
+  /* The row's own hairlines frame the rows inside it. */
+  .disclosure-body--flush .pane-rows {
+    border-top: none;
+  }
+
+  .disclosure-body--flush .pane-rows > .pane-row:last-child {
+    border-bottom: none;
   }
 
   /* --- Icon list -----------------------------------------------------------
@@ -2927,6 +2961,7 @@
     .data-table--stack td[data-label]::before {
       margin-right: auto;
       content: attr(data-label);
+      font-family: var(--font-sans);
       color: var(--text-muted);
       font-size: var(--fs-xs);
     }
@@ -2972,7 +3007,8 @@
     }
 
     .data-table--fold tr:not(.fold-open) > td:not(.fold-title, .fold-switch),
-    .data-table--fold tr:not(.fold-open) .fold-detail {
+    .data-table--fold tr:not(.fold-open) .fold-detail,
+    .data-table--fold .fold-wide {
       display: none;
     }
 

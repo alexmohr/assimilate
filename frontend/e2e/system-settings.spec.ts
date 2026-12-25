@@ -11,7 +11,18 @@ import { expect, loginAsAdmin, mockSystemVersion, openSettingsSection, test } fr
  */
 async function openSystemSettings(page: Page): Promise<Locator> {
   await page.goto('/system')
-  return openSettingsSection(page, 'Settings')
+  return openSettingsForm(page)
+}
+
+/** Opens the Settings section and every folded row of its form. */
+async function openSettingsForm(page: Page): Promise<Locator> {
+  const settings = await openSettingsSection(page, 'Settings')
+  const heads = settings.locator('.disclosure-head')
+  await expect(heads).toHaveCount(5, { timeout: 10_000 })
+  for (const head of await heads.all()) {
+    if ((await head.getAttribute('aria-expanded')) !== 'true') await head.click()
+  }
+  return settings
 }
 
 /** Sets a duration setting: the unit first, which shows the number if it was Forever. */
@@ -83,6 +94,24 @@ async function interceptSystemApis(page: Page): Promise<void> {
   )
   await mockSystemVersion(page)
 }
+
+test('the settings fold to a line each, and an invalid address opens its row', async ({ page }) => {
+  await loginAsAdmin(page)
+  await interceptSystemApis(page)
+  await page.goto('/system')
+  const settings = await openSettingsSection(page, 'Settings')
+  const row = (title: string) => settings.locator('.disclosure-head', { hasText: title })
+  await expect(row('Time out after')).toContainText('Borg queries 5 minutes', { timeout: 10_000 })
+  await expect(settings.getByLabel('Borg queries', { exact: true })).toBeHidden()
+
+  const url = page.locator('#settings-public-url')
+  await row('Public URL').click()
+  await url.fill('not an address')
+  await row('Public URL').click()
+  await expect(url).toBeHidden()
+  await settings.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(url).toBeVisible()
+})
 
 test('system settings page renders each timeout in its natural unit', async ({ page }) => {
   await loginAsAdmin(page)
@@ -171,7 +200,7 @@ test('admin can set how long archive browse indexes are kept', async ({ page }) 
     await setDuration(settings, 'Archive browse indexes', '3', 'weeks')
     await saveSettings(page, settings)
     await page.reload()
-    await openSettingsSection(page, 'Settings')
+    await openSettingsForm(page)
     const amount = settings.getByLabel('Archive browse indexes', { exact: true })
     await expect(amount).toHaveValue('3', { timeout: 10_000 })
     expect((await storedSettings(page)).archive_index_retention_days).toBe(21)
@@ -203,7 +232,7 @@ test('admin can set the public URL used in notification links', async ({ page })
   // The server keeps only the origin, so the trailing slash typed here is gone on reload.
   await save('https://backups.example.com/')
   await page.reload()
-  await openSettingsSection(page, 'Settings')
+  await openSettingsForm(page)
   await expect(input).toHaveValue('https://backups.example.com', { timeout: 10_000 })
 
   await save(original)
@@ -220,7 +249,7 @@ test('admin changes the borg timeout and it persists without a restart', async (
     await setDuration(settings, 'Borg queries', '15', 'minutes')
     await saveSettings(page, settings)
     await page.reload()
-    await openSettingsSection(page, 'Settings')
+    await openSettingsForm(page)
     await expect(input).toHaveValue('15', { timeout: 10_000 })
     expect((await storedSettings(page)).borg_query_timeout_secs).toBe(900)
   } finally {
@@ -244,7 +273,7 @@ test('admin sets the stalled-backup and longest-backup limits and they persist',
     await setDuration(settings, 'Longest backup', '36', 'hours')
     await saveSettings(page, settings)
     await page.reload()
-    await openSettingsSection(page, 'Settings')
+    await openSettingsForm(page)
     await expect(stall).toHaveValue('30', { timeout: 10_000 })
     await expect(limit).toHaveValue('36')
     const stored = await storedSettings(page)
@@ -268,7 +297,7 @@ test('admin sets the limit for a stalled database dump and it persists', async (
     await setDuration(settings, 'Stalled dump', '12', 'hours')
     await saveSettings(page, settings)
     await page.reload()
-    await openSettingsSection(page, 'Settings')
+    await openSettingsForm(page)
     await expect(limit).toHaveValue('12', { timeout: 10_000 })
     expect((await storedSettings(page)).dump_stall_timeout_secs).toBe(43_200)
   } finally {

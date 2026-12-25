@@ -76,6 +76,7 @@ test.describe('Databases a host has none of', () => {
     )
 
     await page.goto('/agents/build-runner-01?tab=sources&section=databases')
+    await page.locator('.disclosure-head', { hasText: 'Settings' }).click()
     await expect(page.getByText('Every source except the ones excluded below')).toBeVisible({
       timeout: 15_000,
     })

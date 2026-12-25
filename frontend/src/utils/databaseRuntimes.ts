@@ -359,6 +359,20 @@ export function runtimePreviews(form: RuntimeForm): Record<RuntimeRowId, string>
   }
 }
 
+/** Every place the settings search, named in one line. */
+export function searchedPlaces(form: RuntimeForm): string {
+  const places: [boolean, string][] = [
+    [form.kubernetes, 'Kubernetes cluster'],
+    [form.docker, 'Docker or Podman containers'],
+    [form.host, ENGINE_LABELS.postgresql],
+    [form.hostMysql, MYSQL_ENGINE_LABELS[form.hostMysqlEngine]],
+    [form.hostMongodb, ENGINE_LABELS.mongodb],
+    [form.hostSqlite, ENGINE_LABELS.sqlite],
+  ]
+  const on = places.filter(([searched]) => searched).map(([, name]) => name)
+  return on.length === 0 ? 'Searches nowhere' : on.join(', ')
+}
+
 function isDatabaseEngine(name: string): name is DatabaseEngine {
   return Object.hasOwn(ENGINE_LABELS, name)
 }

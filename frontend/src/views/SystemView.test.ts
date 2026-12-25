@@ -298,6 +298,41 @@ describe('SystemView', () => {
     expect(wrapper.find('#settings-retention_days').exists()).toBe(false)
   })
 
+  it('folds the settings to a line each, naming one that cannot be saved', async () => {
+    const wrapper = await mountAll()
+    const form = wrapper.find('form.form-stack')
+    const line = (title: string) =>
+      form
+        .findAll('.disclosure-head')
+        .find((head) => head.find('.disclosure-title').text() === title)
+        ?.find('.disclosure-preview')
+        .text()
+    expect(form.findAll('.disclosure-head[aria-expanded="true"]')).toHaveLength(0)
+    expect(line('Public URL')).toBe('Not set')
+    await setDuration(wrapper, 'Stalled dump', '12', 'hours')
+    expect(line('Database dumps')).toBe('Stalled dump 12 hours')
+    await setDuration(wrapper, 'Reports', '3', 'weeks')
+    await settingRow(wrapper, 'Reports').find('select').setValue('forever')
+    expect(line('Keep history for')).toMatch(/^Reports forever, /)
+
+    await setDuration(wrapper, 'Stalled backup', '1', 'minutes')
+    expect(line('Time out after')).toBe('Stalled backup needs a valid value')
+  })
+
+  it('opens the public URL when the browser finds it invalid, so it can say so', async () => {
+    const wrapper = await mountAll()
+    const input = wrapper.find('#settings-public-url')
+    expect(input.isVisible()).toBe(false)
+    await input.trigger('invalid')
+    expect(input.isVisible()).toBe(true)
+
+    await wrapper
+      .findAll('.disclosure-head')
+      .find((head) => head.text() === 'Public URL')!
+      .trigger('click')
+    expect(input.isVisible()).toBe(false)
+  })
+
   it('offers every retention setting days, weeks, years and forever, and explains it', async () => {
     setupSuccessMocks()
     const wrapper = await mountAll()

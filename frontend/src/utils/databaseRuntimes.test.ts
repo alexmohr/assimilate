@@ -11,6 +11,7 @@ import {
   runtimeForm,
   runtimePreviews,
   runtimeSummaries,
+  searchedPlaces,
   runtimesFromForm,
   sourceKey,
   sourceName,
@@ -329,5 +330,15 @@ describe('sources', () => {
 
   it('names every runtime', () => {
     expect(Object.values(RUNTIME_LABELS)).toEqual(['Kubernetes', 'Docker', 'Host'])
+  })
+})
+
+describe('searchedPlaces', () => {
+  it('names every place that is turned on, or says there is none', () => {
+    const form = runtimeForm(NO_RUNTIMES)
+    expect(searchedPlaces(form)).toBe('Searches nowhere')
+    expect(
+      searchedPlaces({ ...form, docker: true, hostMysql: true, hostMysqlEngine: 'mariadb' }),
+    ).toBe('Docker or Podman containers, MariaDB')
   })
 })

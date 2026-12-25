@@ -8,6 +8,8 @@ test.describe('database sources', () => {
     await loginAsAdmin(page)
     await page.goto('/agents/db-server-01?tab=sources&section=databases')
 
+    await page.locator('.disclosure-head', { hasText: 'Settings' }).click()
+
     const row = (name: string) => page.locator('tbody tr', { hasText: name })
     for (const [name, engine] of [
       ['shop/orders-db', 'PostgreSQL'],
@@ -34,6 +36,23 @@ test.describe('database sources', () => {
     await expect(row('home-assistant-influx')).toContainText('homeassistant')
     await expect(row('SQLite on this host')).toContainText('/var/lib/app/app.db')
     await expect(page.getByText('1 file dumped as app')).toBeVisible()
+  })
+
+  test.describe('on a phone', () => {
+    test.use({ viewport: { width: 390, height: 844 } })
+
+    test('each source folds to its engine and switch', async ({ page }) => {
+      await loginAsAdmin(page)
+      await page.goto('/agents/db-server-01?tab=sources&section=databases')
+      const row = page.locator('tbody tr', { hasText: 'shop/orders-db' })
+      await expect(row.locator('.fold-preview')).toContainText('PostgreSQL')
+      await expect(row.getByRole('switch', { name: 'Dump shop/orders-db' })).toBeVisible()
+
+      const databases = row.locator('[data-label="Databases"]')
+      await expect(databases).toBeHidden()
+      await row.getByRole('button', { name: 'Details of shop/orders-db' }).click()
+      await expect(databases).toBeVisible()
+    })
   })
 
   // The form folds each place to a line; only what is turned on takes room.

@@ -178,13 +178,6 @@ onMounted(() => {
       :class="{ 'mobile-open': uiStore.sidebarMobileOpen }"
     >
       <div class="brand">
-        <img
-          class="brand-icon"
-          src="/icon.png"
-          alt="Assimilate"
-          width="80"
-          height="80"
-        />
         <span class="brand-text">Assimilate</span>
         <button
           class="collapse-toggle"
@@ -393,11 +386,6 @@ onMounted(() => {
   padding: 0 var(--space-4);
 }
 
-.brand-icon {
-  flex-shrink: 0;
-  border-radius: var(--radius-sm);
-}
-
 .brand-text {
   font-size: var(--fs-lg);
   font-weight: 700;
@@ -415,11 +403,6 @@ onMounted(() => {
 
 .collapsed .brand {
   padding: 0;
-}
-
-.collapsed .brand-icon {
-  width: 40px;
-  height: 40px;
 }
 
 .collapse-toggle {

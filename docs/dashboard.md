@@ -103,6 +103,8 @@ Success rate, storage breakdown, activity timeline, storage trends, and backup s
 
 **Storage trend** shows running totals over the whole history of the repository, not just the selected range, so a date reads the same at 14 days and at one year. The deduplicated line holds the last measured size on days without a backup.
 
+The size axes of the storage trend and backup size trend charts start at zero. Their units count in steps of 1024, so 1 TB on the axis is 1024 GB.
+
 **Backup size trends** average the backups that wrote an archive, with or without warnings. Failed, cancelled, skipped and unfinished runs do not count, and a day without such a backup has no point.
 
 ## Real-Time Updates

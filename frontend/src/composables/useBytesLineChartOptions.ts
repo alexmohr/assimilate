@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import type { ChartOptions, TooltipItem } from 'chart.js'
+import { byteTicks } from '../utils/byteTicks'
 import { formatBytes } from '../utils/format'
 import { useChartTheme } from './useChartTheme'
 
@@ -33,11 +34,17 @@ export function useBytesLineChartOptions(): {
       scales: {
         x: { grid: { display: false }, ticks: { color: textMuted.value, font: { size: 10 } } },
         y: {
-          grace: '10%',
-          // A size is never negative, but the 10% grace pushes the axis below
-          // zero once a series touches it, and that tick printed as "NaN undefined".
+          beginAtZero: true,
+          // Let the ticks below alone decide where the axis ends.
+          bounds: 'data',
+          // A size is never negative, and formatBytes cannot label one that is.
           afterDataLimits: (scale: { min: number }): void => {
             if (scale.min < 0) scale.min = 0
+          },
+          afterBuildTicks: (scale: { max: number; ticks: { value: number }[] }): void => {
+            const ticks = byteTicks(scale.max)
+            scale.ticks = ticks.map((value) => ({ value }))
+            scale.max = Math.max(...ticks)
           },
           grid: { color: border.value },
           ticks: {

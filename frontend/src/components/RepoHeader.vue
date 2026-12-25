@@ -9,8 +9,7 @@ import { getRepoPassphrase, resetImportRepo, syncRepo as syncRepoApi } from '../
 import { formatBytes, relativeTime } from '../utils/format'
 import { extractError } from '../utils/error'
 import { useToast } from '../composables/useToast'
-import { useClipboard } from '../composables/useClipboard'
-import BaseModal from './BaseModal.vue'
+import ShownPassphraseDialog from './ShownPassphraseDialog.vue'
 import DetailHeader from './DetailHeader.vue'
 import OverflowMenu from './OverflowMenu.vue'
 import RepoAppendOnlyBadges from './RepoAppendOnlyBadges.vue'
@@ -40,7 +39,6 @@ const props = defineProps<{
 const emit = defineEmits<{ 'import-reset': []; 'passphrase-set': [] }>()
 
 const { success: toastSuccess, error: toastError } = useToast()
-const { copied: passphraseCopied, copy: copyToClipboard } = useClipboard()
 
 const syncLoading = ref(false)
 const resetImportLoading = ref(false)
@@ -118,14 +116,12 @@ function closePassphraseDialog(): void {
   showPassphraseDialog.value = false
   passphrase.value = null
   passphraseError.value = null
-  passphraseCopied.value = false
 }
 
 async function revealPassphrase(): Promise<void> {
   passphraseLoading.value = true
   passphraseError.value = null
   passphrase.value = null
-  passphraseCopied.value = false
   try {
     const data = await getRepoPassphrase(props.repo.id)
     passphrase.value = data.passphrase
@@ -254,39 +250,12 @@ async function revealPassphrase(): Promise<void> {
     </template>
   </DetailHeader>
 
-  <BaseModal
+  <ShownPassphraseDialog
     :open="showPassphraseDialog"
-    :title="passphraseError ? 'Error' : 'Repository passphrase'"
+    :passphrase="passphrase"
+    :error="passphraseError"
     @close="closePassphraseDialog"
-  >
-    <template v-if="passphrase">
-      <p class="passphrase-warning">Keep this passphrase secure. Do not share it.</p>
-      <div class="passphrase-box">
-        <code class="passphrase-text">{{ passphrase }}</code>
-        <button
-          class="btn btn-sm btn-ghost"
-          @click="passphrase && copyToClipboard(passphrase)"
-        >
-          {{ passphraseCopied ? 'Copied!' : 'Copy' }}
-        </button>
-      </div>
-    </template>
-    <div
-      v-else-if="passphraseError"
-      class="form-error"
-    >
-      {{ passphraseError }}
-    </div>
-
-    <template #footer>
-      <button
-        class="btn btn-primary"
-        @click="closePassphraseDialog"
-      >
-        Done
-      </button>
-    </template>
-  </BaseModal>
+  />
 
   <RepoPassphraseDialog
     :open="showSetPassphraseDialog"

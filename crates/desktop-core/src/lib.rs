@@ -22,3 +22,5 @@ pub mod runtime;
 pub mod secrets;
 /// How the backups are doing, for the tray icon.
 pub mod status;
+/// What the tray icon's menu offers and says.
+pub mod tray;

@@ -3,6 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, h, nextTick } from 'vue'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { AxiosError, AxiosHeaders, CanceledError } from 'axios'
@@ -133,6 +134,7 @@ function makeArchive(name: string, overrides: Partial<ArchiveEntry> = {}): Archi
 
 describe('ArchiveFileBrowser', () => {
   beforeEach(() => {
+    setActivePinia(createPinia())
     resetWsMock()
     vi.resetAllMocks()
   })

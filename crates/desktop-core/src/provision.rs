@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use reqwest::{StatusCode, header};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use shared::{
     cookies::{SESSION_COOKIE, cookie_value},
-    responses::HealthSummaryResponse,
+    responses::{HealthSummaryResponse, PauseSchedulesRequest, SchedulePauseResponse},
+    time::Timestamp,
+    types::{ReportStatus, ScheduleType},
 };
 
 use crate::secrets::Secret;
@@ -20,6 +22,10 @@ const ADMIN_USERNAME: &str = "admin";
 const BOOTSTRAP_ADMIN_PASSWORD: &str = "admin";
 /// How often to poll `/api/health` while waiting for the server.
 const HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(200);
+
+/// The newest runs: a run that is queued or running is always among them.
+const RECENT_RUNS_PATH: &str = "/api/stats/activity?limit=200";
+const SCHEDULE_PAUSE_PATH: &str = "/api/schedules/pause";
 
 /// Why the local server couldn't be reached or set up.
 #[derive(Debug, thiserror::Error)]
@@ -74,6 +80,16 @@ pub enum ProvisionError {
          aside to start over"
     )]
     AdminLockedOut,
+    /// The app's session has ended and the server no longer accepts its
+    /// password, because someone changed it.
+    #[error(
+        "the server no longer accepts the app's sign-in; the admin password was changed in the \
+         web UI"
+    )]
+    SignedOut,
+    /// A time could not be worked out.
+    #[error("could not work out when the pause ends: {0}")]
+    Time(#[from] jiff::Error),
     /// The local server's address isn't a usable base URL.
     #[error("invalid local server URL {0}")]
     InvalidBaseUrl(String),
@@ -86,6 +102,13 @@ pub struct AdminSession {
 }
 
 impl AdminSession {
+    #[cfg(test)]
+    pub(crate) fn for_tests(cookie: &str) -> Self {
+        Self {
+            cookie: Secret::from_stored(cookie.to_owned()),
+        }
+    }
+
     /// The session cookie's value, for handing to the webview.
     #[must_use]
     pub fn cookie_value(&self) -> &Secret {
@@ -133,6 +156,35 @@ struct LoginOutcome {
 #[derive(Deserialize)]
 struct AgentTokenResponse {
     token: String,
+}
+
+/// The part of a schedule the tray needs.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct LocalSchedule {
+    /// The schedule's id.
+    pub id: i64,
+    enabled: bool,
+    schedule_type: ScheduleType,
+    /// `None` when no repository is assigned: such a schedule can't run.
+    repo_id: Option<i64>,
+    /// When it is due next.
+    pub next_run_at: Option<Timestamp>,
+}
+
+impl LocalSchedule {
+    /// Whether this schedule makes backups: it is a backup schedule, turned
+    /// on and complete.
+    #[must_use]
+    pub fn backs_up(&self) -> bool {
+        self.enabled && self.repo_id.is_some() && self.schedule_type == ScheduleType::Backup
+    }
+}
+
+/// The part of an activity feed entry that says whether a run is over.
+#[derive(Deserialize)]
+struct RunEntry {
+    schedule_id: Option<i64>,
+    status: ReportStatus,
 }
 
 /// Talks to the local server over loopback HTTP.
@@ -337,13 +389,157 @@ impl LocalServer {
         &self,
         session: &AdminSession,
     ) -> Result<Vec<HealthSummaryResponse>, ProvisionError> {
+        self.get_json("backup health", "/api/stats/health", session)
+            .await
+    }
+
+    /// Whether the server still accepts `session`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server can't be reached or answers unexpectedly.
+    pub async fn is_signed_in(&self, session: &AdminSession) -> Result<bool, ProvisionError> {
+        let status = self
+            .call(reqwest::Method::GET, "/api/auth/me", session)
+            .send()
+            .await?
+            .status();
+        if status == StatusCode::UNAUTHORIZED {
+            return Ok(false);
+        }
+        expect_success("session check", status).map(|()| true)
+    }
+
+    /// Signs in as the built-in admin with the password the app set for it.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`ProvisionError::SignedOut`] if the server refuses the
+    /// password, or if it misbehaves.
+    pub async fn sign_in_again(&self, password: &Secret) -> Result<AdminSession, ProvisionError> {
+        self.login(ADMIN_USERNAME, password.expose())
+            .await?
+            .ok_or(ProvisionError::SignedOut)
+    }
+
+    /// Every schedule.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server can't be reached or refuses the request.
+    pub async fn schedules(
+        &self,
+        session: &AdminSession,
+    ) -> Result<Vec<LocalSchedule>, ProvisionError> {
+        self.get_json("schedules", "/api/schedules", session).await
+    }
+
+    /// The schedules with a run that is queued or running.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server can't be reached or refuses the request.
+    pub async fn schedules_in_flight(
+        &self,
+        session: &AdminSession,
+    ) -> Result<BTreeSet<i64>, ProvisionError> {
+        let runs: Vec<RunEntry> = self
+            .get_json("recent runs", RECENT_RUNS_PATH, session)
+            .await?;
+        Ok(runs
+            .into_iter()
+            .filter(|run| run.status.is_in_flight())
+            .filter_map(|run| run.schedule_id)
+            .collect())
+    }
+
+    /// Runs the schedule `id` now.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server can't be reached or refuses the request.
+    pub async fn run_schedule(
+        &self,
+        session: &AdminSession,
+        id: i64,
+    ) -> Result<(), ProvisionError> {
         let response = self
-            .http
-            .get(self.url("/api/stats/health"))
-            .header(header::COOKIE, session.header())
+            .call(
+                reqwest::Method::POST,
+                &format!("/api/schedules/{id}/run"),
+                session,
+            )
             .send()
             .await?;
-        expect_success("backup health", response.status())?;
+        expect_success("run schedule", response.status())
+    }
+
+    /// Whether every schedule is paused, and until when.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server can't be reached or refuses the request.
+    pub async fn schedule_pause(
+        &self,
+        session: &AdminSession,
+    ) -> Result<SchedulePauseResponse, ProvisionError> {
+        self.get_json("schedule pause", SCHEDULE_PAUSE_PATH, session)
+            .await
+    }
+
+    /// Pauses every schedule until `until`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server can't be reached or refuses the request.
+    pub async fn pause_schedules(
+        &self,
+        session: &AdminSession,
+        until: Timestamp,
+    ) -> Result<(), ProvisionError> {
+        let response = self
+            .call(reqwest::Method::PUT, SCHEDULE_PAUSE_PATH, session)
+            .json(&PauseSchedulesRequest { until })
+            .send()
+            .await?;
+        expect_success("pause schedules", response.status())
+    }
+
+    /// Ends the pause over every schedule.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server can't be reached or refuses the request.
+    pub async fn resume_schedules(&self, session: &AdminSession) -> Result<(), ProvisionError> {
+        let response = self
+            .call(reqwest::Method::DELETE, SCHEDULE_PAUSE_PATH, session)
+            .send()
+            .await?;
+        expect_success("resume schedules", response.status())
+    }
+
+    fn call(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        session: &AdminSession,
+    ) -> reqwest::RequestBuilder {
+        self.http
+            .request(method, self.url(path))
+            .header(header::COOKIE, session.header())
+    }
+
+    async fn get_json<T: DeserializeOwned>(
+        &self,
+        action: &'static str,
+        path: &str,
+        session: &AdminSession,
+    ) -> Result<T, ProvisionError> {
+        let response = self
+            .call(reqwest::Method::GET, path, session)
+            .send()
+            .await?;
+        expect_success(action, response.status())?;
         Ok(response.json().await?)
     }
 }

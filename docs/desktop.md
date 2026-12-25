@@ -63,6 +63,26 @@ Closing the window keeps backups running in the background. Open the window agai
 
 The tray icon also shows how the backups are doing. It gets a red dot when a scheduled backup's last finished run failed, or when one is overdue, and its tooltip says how many: for example *Assimilate: 1 backup failed, 2 backups overdue*. Otherwise the tooltip says the backups are up to date, that the first backup hasn't run yet, or that nothing is scheduled. Disabled schedules don't count. The app checks once a minute, and the dot goes away once the next run of each failed backup succeeds.
 
+The tray icon's menu shows the same status, which is how to read it on Linux desktops that show no tooltips, and has these entries:
+
+| Entry | What it does |
+|-------|--------------|
+| **Last backup** | When a backup last succeeded |
+| **Next backup** | When the next scheduled backup is due, or until when backups are paused |
+| **Back up now** | Runs every enabled backup schedule now. It reads **Backing up...** and can't be picked while one is running or queued, and can't be picked either while there is no such schedule. |
+| **Pause backups** | Pauses all schedules for 1 hour or 4 hours, until 08:00 tomorrow, or until 08:00 next Monday |
+| **Resume backups** | Ends the pause |
+
+If an entry can't do what it says, for example because the server isn't up yet, the window opens; `logs/desktop.log` holds the reason.
+
+### Pausing backups
+
+A pause ends by itself at its time, also when the app or the computer was restarted in the meantime. A backup that is already running finishes, and **Back up now** works during a pause.
+
+A backup that comes due during the pause isn't lost. It runs once when the pause ends, however many runs the pause covered, unless the next regular run is close; see [Pausing every schedule](scheduling.md#pausing-every-schedule). The window's Dashboard and Schedules pages say that schedules are paused and have a **Resume** button.
+
+During a pause the tray icon gets its red dot only for a failed backup, not for one that is overdue.
+
 ## What desktop mode hides
 
 A single computer has one user and one agent, so the window leaves out the pages that manage several: Users, Groups, Roles and SSH Tunnels. See `ASSIMILATE_DEPLOYMENT_MODE` in [Configuration](configuration.md).

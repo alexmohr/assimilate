@@ -17,6 +17,7 @@ use desktop_core::{
     runtime::{DesktopRuntime, RuntimeConfig, RuntimeError},
     secrets::{InMemoryStore, SecretName, SecretStore, load_or_create},
     status::BackupHealth,
+    tray::{BackupAction, Pause},
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -264,9 +265,24 @@ async fn brings_the_stack_up_signs_in_and_restarts_with_the_same_secrets() {
         runtime.backup_status().unwrap().fetch().await.unwrap(),
         BackupHealth::NothingScheduled
     );
+    let tray = runtime.backup_status().unwrap();
+    tray.perform(BackupAction::BackUpNow).await.unwrap();
+    tray.perform(BackupAction::Pause(Pause::Monday))
+        .await
+        .unwrap();
+    let paused_until = tray.tray_status().await.unwrap().paused_until;
+    assert!(paused_until.is_some());
     runtime.shutdown().await.unwrap();
 
     let runtime = DesktopRuntime::start(&config, store).await.unwrap();
+    let tray = runtime.backup_status().unwrap();
+    assert_eq!(
+        tray.tray_status().await.unwrap().paused_until,
+        paused_until,
+        "a pause must survive a restart"
+    );
+    tray.perform(BackupAction::Resume).await.unwrap();
+    assert_eq!(tray.tray_status().await.unwrap().paused_until, None);
     assert_eq!(
         get_with_session(&runtime, "/api/auth/me").await.status(),
         200

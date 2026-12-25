@@ -1,0 +1,66 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT a.id AS agent_id, a.hostname, a.domain,\n               (SELECT COUNT(*) FROM agent_vms v\n                WHERE v.agent_id = a.id\n                  AND COALESCE(v.included, a.vm_snapshot_selection = 'all')) AS \"vms!\",\n               (SELECT COUNT(*) FROM agent_database_sources d\n                WHERE d.agent_id = a.id\n                  AND COALESCE(d.included, a.database_selection = 'all')) AS \"databases!\"\n        FROM agents a\n        WHERE NOT a.is_hidden AND a.agent_token_hash <> $1\n        ORDER BY a.hostname, a.domain\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "agent_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "hostname",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "hostname"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "domain",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "domain"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "vms!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "databases!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "373a3e21809d8514abe25e463f108699bf973ad33e85ab76517ee2fda0ca9aae"
+}

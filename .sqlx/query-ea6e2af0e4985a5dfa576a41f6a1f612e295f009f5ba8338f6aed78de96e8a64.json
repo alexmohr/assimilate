@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO agent_vms (agent_id, name) VALUES ($1, 'mail')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ea6e2af0e4985a5dfa576a41f6a1f612e295f009f5ba8338f6aed78de96e8a64"
+}

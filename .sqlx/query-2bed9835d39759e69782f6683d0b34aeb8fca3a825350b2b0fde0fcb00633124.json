@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO agent_database_sources (agent_id, runtime, namespace, name) VALUES ($1, 'docker', '', 'db')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2bed9835d39759e69782f6683d0b34aeb8fca3a825350b2b0fde0fcb00633124"
+}

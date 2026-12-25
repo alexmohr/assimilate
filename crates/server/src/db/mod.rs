@@ -38,16 +38,18 @@ pub mod patterns;
 /// Persisted holds on power-managed hosts, so a restart mid-run does not
 /// forget a machine it woke.
 pub mod power_holds;
+/// Restore tests and which archives are due for one.
+pub mod protection;
 /// The browsers each user receives web push notifications on.
 pub mod push_subscriptions;
 /// Quota database queries.
 pub mod quota;
+pub mod repo_checks;
 /// Repository hosts: the machines borg writes to, and their address, key,
 /// power and availability settings.
 pub mod repo_hosts;
 /// Restores of archive files onto an agent.
 pub mod restore_runs;
-/// Restore tests and which archives are due for one.
 pub mod restore_tests;
 /// Backup run power-management event log queries.
 pub mod run_events;

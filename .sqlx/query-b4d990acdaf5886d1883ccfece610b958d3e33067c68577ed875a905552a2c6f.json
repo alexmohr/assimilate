@@ -1,0 +1,219 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT a.id AS agent_id, s.id AS schedule_id,\n               COALESCE(NULLIF(s.name, ''), r.name) AS \"schedule_name!\",\n               s.cron_expression, s.last_run_at AS \"last_run_at?: Timestamp\",\n               CASE s.files_mode\n                   WHEN 'host' THEN a.default_backup_paths\n                   WHEN 'own' THEN ARRAY(\n                       SELECT b.path FROM backup_sources b\n                       WHERE b.schedule_id = s.id AND b.agent_id IS NOT DISTINCT FROM (\n                           SELECT o.agent_id FROM backup_sources o\n                           WHERE o.schedule_id = s.id AND o.agent_id = a.id LIMIT 1))\n                   ELSE '{}'\n               END AS \"paths!\",\n               s.vm_snapshot_enabled AS takes_vms, s.database_backup_enabled AS takes_databases,\n               s.fs_snapshot AS \"fs_snapshot: FsSnapshotMode\",\n               r.id AS repo_id, r.name AS repo_name, h.provider AS \"provider: HostProvider\",\n               h.machine_id AS repo_machine_id, a.machine_id AS host_machine_id,\n               l.repo_host_id IS NOT NULL AS \"append_only!\",\n               l.restriction_in_place AS \"restriction_in_place?\",\n               written.finished_at AS \"last_success_at?\", written.files_changed AS \"files_changed?\",\n               (SELECT MAX(br.started_at) FROM backup_reports br\n                WHERE br.schedule_id = s.id AND br.agent_id = a.id AND br.repo_id = r.id\n                  AND br.status = 'started') AS \"running_since?: Timestamp\"\n        FROM schedules s\n        JOIN schedule_targets st ON st.schedule_id = s.id\n        JOIN agents a ON a.id = st.agent_id\n        JOIN schedule_repos sr ON sr.schedule_id = s.id\n        JOIN repos r ON r.id = sr.repo_id\n        JOIN repo_hosts h ON h.id = r.repo_host_id\n        LEFT JOIN append_only_logins l\n          ON l.repo_host_id = r.repo_host_id AND l.ssh_user = r.ssh_user\n        LEFT JOIN LATERAL (\n            SELECT br.finished_at,\n                   EXISTS (SELECT 1 FROM UNNEST(br.warnings) w\n                           WHERE RIGHT(w, LENGTH($1)) = $1) AS files_changed\n            FROM backup_reports br\n            WHERE br.schedule_id = s.id AND br.agent_id = a.id AND br.repo_id = r.id\n              AND br.status IN ('success', 'warning') AND NOT br.incomplete\n            ORDER BY br.started_at DESC\n            LIMIT 1\n        ) written ON TRUE\n        WHERE s.enabled AND s.schedule_type = 'backup' AND r.enabled\n        ORDER BY s.id, sr.execution_order\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "agent_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "schedule_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "schedule_name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "cron_expression",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "cron_expression"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "last_run_at?: Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "last_run_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "paths!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "takes_vms",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "vm_snapshot_enabled"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "takes_databases",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "database_backup_enabled"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "fs_snapshot: FsSnapshotMode",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "fs_snapshot"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "repo_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "repos",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "repo_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repos",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "provider: HostProvider",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repo_hosts",
+            "name": "provider"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "repo_machine_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "repo_hosts",
+            "name": "machine_id"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "host_machine_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "machine_id"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "append_only!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 15,
+        "name": "restriction_in_place?",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "append_only_logins",
+            "name": "restriction_in_place"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "last_success_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "backup_reports",
+            "name": "finished_at"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "files_changed?",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 18,
+        "name": "running_since?: Timestamp",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      false,
+      true,
+      null,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      true,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "b4d990acdaf5886d1883ccfece610b958d3e33067c68577ed875a905552a2c6f"
+}

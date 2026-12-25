@@ -71,6 +71,7 @@ pub(super) async fn handle_check_completed(args: CheckCompletedArgs<'_>) {
     if !was_awaited(state, agent_id, hostname, repo_id.0, AwaitedResult::Check).await {
         return;
     }
+    db::repo_checks::remember(&state.pool, repo_id.0, ScheduleType::Check, success).await;
     let error_message = agent_text::bounded_error(error_message);
     state.completion_bus.publish(OperationOutcome {
         agent_id,
@@ -181,6 +182,7 @@ pub(super) async fn handle_verify_completed(args: VerifyCompletedArgs<'_>) {
     if !was_awaited(state, agent_id, hostname, repo_id.0, AwaitedResult::Verify).await {
         return;
     }
+    db::repo_checks::remember(&state.pool, repo_id.0, ScheduleType::Verify, success).await;
     let error_message = agent_text::bounded_error(error_message);
     state.completion_bus.publish(OperationOutcome {
         agent_id,

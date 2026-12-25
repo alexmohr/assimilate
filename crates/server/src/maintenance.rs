@@ -33,7 +33,7 @@ use shared::{
     protocol::RepoOpKind,
     prune::Retention,
     time::Timestamp,
-    types::IncompleteArchives,
+    types::{IncompleteArchives, ScheduleType},
 };
 use sqlx::PgPool;
 
@@ -551,7 +551,9 @@ async fn check_then_look(
         repo.url.clone(),
     ];
     let output = repo.run(&args).await?;
-    if !matches!(output.status.code(), Some(0 | 1)) {
+    let passed = matches!(output.status.code(), Some(0 | 1));
+    db::repo_checks::remember(&state.pool, repo_id, ScheduleType::Check, passed).await;
+    if !passed {
         return Ok(Looked::Stopped(Finished::of(
             MaintenanceOutcome::CheckFailed,
             format!(

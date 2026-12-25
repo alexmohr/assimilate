@@ -35,9 +35,9 @@ const JOBS = new Map(
     .map((job) => [job.slice(0, job.indexOf(":")), job]),
 );
 
-/** The `run: |` script of the step `name`, as the runner executes it. */
-function script(name) {
-  const step = PUBLISH.split(/^ {6}- /m).find((s) => s.startsWith(`name: ${name}\n`));
+/** The `run: |` script of the step `name` in `workflow`, as the runner executes it. */
+function script(name, workflow = PUBLISH) {
+  const step = workflow.split(/^ {6}- /m).find((s) => s.startsWith(`name: ${name}\n`));
   assert.ok(step, `no step named "${name}"`);
   const body = step.split(/^ {8}run: \|\n/m)[1];
   const lines = body.split("\n");
@@ -58,6 +58,20 @@ test("the name of the tag reaches nothing but the check", () => {
   assert.match(JOBS.get("version"), /run: node \.github\/scripts\/release\.js check "\$TAG"/);
   for (const [id, job] of JOBS) {
     if (id !== "version") assert.match(job, /needs: \[version\b/, id);
+  }
+});
+
+test("a release without the signing key stops before it builds", () => {
+  const check = script("Check that the release can be signed", JOBS.get("version"));
+  const run = (AGENT_SIGNING_KEY, AGENT_SIGNING_PUBLIC_KEY) =>
+    spawnSync("bash", ["-e", "-c", check], {
+      env: { PATH: process.env.PATH, AGENT_SIGNING_KEY, AGENT_SIGNING_PUBLIC_KEY },
+      encoding: "utf-8",
+    });
+  assert.equal(run("key", "pub").status, 0);
+  for (const missing of [run("", "pub"), run("key", ""), run("", "")]) {
+    assert.equal(missing.status, 1);
+    assert.match(missing.stdout, /^::error::/);
   }
 });
 

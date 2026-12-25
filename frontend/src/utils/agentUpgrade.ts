@@ -27,6 +27,8 @@ export interface UpgradeCandidate {
   plan: UpgradePlan
   /** What will hold its upgrade up, if anything: see {@link upgradeNote}. */
   note: string
+  /** Why it needs an SSH login, for a host that does: see {@link sshReason}. */
+  sshReason: string | null
 }
 
 export interface UpgradeContext {
@@ -40,6 +42,11 @@ export const UPDATES_OFF_REASON =
   "Updates turned off in the host's policy.toml · update it on the host"
 export const SSH_DEPLOY_OFF_REASON =
   "SSH deploys turned off in the host's policy.toml · update it on the host"
+export const PRE_SIGNED_REASON = 'Installed before signed updates'
+export const NO_UPDATER_REASON = 'No updater yet · this upgrade installs it'
+export const NO_RELEASE_KEY_REASON = 'Needs SSH: the agent has no release key to check a build with'
+export const UNSUPPORTED_REASON = 'Needs SSH: only Linux hosts with systemd can update themselves'
+export const UNSIGNED_BUILD_REASON = "Needs SSH: this server's agent build is not signed"
 export const NO_SSH_REASON = 'Needs an upgrade over SSH, which your role does not allow'
 
 /**
@@ -78,11 +85,34 @@ export function upgradeNote(agent: AgentRow, plan: UpgradePlan, backingUp: boole
   if (plan.kind === 'locked') return plan.reason
   if (backingUp) return 'Backing up · updates after it finishes'
   if (!agent.is_connected) return 'Offline · updates as soon as it reconnects'
-  if (!agent.host_policy) return 'Installed before signed updates'
+  if (!agent.host_policy) return PRE_SIGNED_REASON
   if (plan.kind === 'ssh' && agent.host_policy.self_update === 'no_updater') {
-    return 'No updater yet · this upgrade installs it'
+    return NO_UPDATER_REASON
   }
   return 'Online'
+}
+
+/**
+ * Why a host that upgrades over SSH cannot update itself; null for one that
+ * does not use SSH. What the host lacks comes before an unsigned build, which
+ * is the server's to fix and would not be enough on its own.
+ */
+export function sshReason(agent: AgentRow, plan: UpgradePlan): string | null {
+  if (plan.kind !== 'ssh') return null
+  if (!agent.host_policy) return PRE_SIGNED_REASON
+  switch (agent.host_policy.self_update) {
+    case 'no_updater':
+      return NO_UPDATER_REASON
+    case 'no_release_key':
+      return NO_RELEASE_KEY_REASON
+    case 'unsupported':
+      return UNSUPPORTED_REASON
+    // Its policy turns updates off, which locks the host rather than sending it to SSH.
+    case 'disabled_by_host':
+      return null
+    case 'ready':
+      return UNSIGNED_BUILD_REASON
+  }
 }
 
 /** The SSH login typed for one host. The password lives only as long as the dialog. */

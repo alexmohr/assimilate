@@ -18,6 +18,8 @@ import type { UpgradeCandidate, UpgradePace, UpgradeSshForm } from '../utils/age
 const props = defineProps<{
   candidates: readonly UpgradeCandidate[]
   targetVersion: string
+  /** Whether the server holds a signed build agents can update themselves to. */
+  signedAgentAvailable: boolean
 }>()
 
 const selected = defineModel<number[]>('selected', { required: true })
@@ -153,6 +155,11 @@ function hostLabel(candidate: UpgradeCandidate): string {
               ></span
             >
             <span class="field-hint">{{ candidate.note }}</span>
+            <span
+              v-if="candidate.sshReason && candidate.sshReason !== candidate.note"
+              class="field-hint"
+              >{{ candidate.sshReason }}</span
+            >
           </span>
           <span class="mono upgrade-host-version">{{ candidate.agent.agent_version }}</span>
           <span
@@ -174,14 +181,24 @@ function hostLabel(candidate: UpgradeCandidate): string {
         v-if="selectable.some((c) => c.plan.kind === 'ssh')"
         class="field-hint"
       >
-        One upgrade over SSH installs the updater; later updates need no credentials. Leave Host
-        empty to connect to the agent's hostname, or enter the name or address it is reached at,
-        such as a fully qualified domain name. The password is used for this run only and never
-        stored.
+        <template v-if="signedAgentAvailable">
+          One upgrade over SSH installs the updater; later updates need no credentials on Linux
+          hosts with systemd.
+        </template>
+        <template v-else>
+          This server's agent build is not signed, so every upgrade needs an SSH login until the
+          server ships a signed one.
+        </template>
+        Leave Host empty to connect to the agent's hostname, or enter the name or address it is
+        reached at, such as a fully qualified domain name. The password is used for this run only
+        and never stored.
       </p>
     </fieldset>
 
-    <div class="upgrade-pace">
+    <div
+      v-if="candidates.length > 1"
+      class="upgrade-pace"
+    >
       <span class="group-label">Rollout pace</span>
       <BaseSegmented
         v-model="pace"

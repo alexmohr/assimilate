@@ -493,7 +493,7 @@ An agent reached through an enabled [SSH tunnel](ssh-tunnels.md) is always told 
     | Method | When | Credentials |
     |---|---|---|
     | **Self-update** | The host has the updater and a release key, and its [host policy](host-policy.md) allows updates | None: the agent fetches the [signed build](host-policy.md#signed-agent-updates) and the host's updater installs it |
-    | **SSH** | The host has no updater yet, for example one installed before signed updates | SSH host, user (prefilled with the user of the last deploy), port, and an optional password; empty uses the server's admin key. Leave **Host** empty to connect to the host in the agent's power settings, or else its hostname; enter another name or address, such as `db-01.example.com`, for a host that is reached under a different name |
+    | **SSH** | The host cannot update itself. The list says why: it was installed before signed updates or has no updater, its agent has no release key, it is not a Linux host with systemd, or the server's agent build is not signed | SSH host, user (prefilled with the user of the last deploy), port, and an optional password; empty uses the server's admin key. Leave **Host** empty to connect to the host in the agent's power settings, or else its hostname; enter another name or address, such as `db-01.example.com`, for a host that is reached under a different name |
     | **Locked by host** | The host's policy sets `updates = "off"` | Cannot be selected: update it on the host |
 
 3. Choose how many hosts are upgraded at once: one, two, or all.
@@ -501,7 +501,7 @@ An agent reached through an enabled [SSH tunnel](ssh-tunnels.md) is always told 
 
 The dialog then follows the rollout host by host. A host that is backing up waits until the backup has finished. An offline host waits until it connects, for up to a day, and does not hold up the others. A host that fails does not stop the rollout: the others carry on, and **Retry** starts the failed one again, with new SSH details, the host included, if it is upgraded over SSH. **Stop after current hosts** lets the hosts being upgraded finish and starts no others.
 
-An SSH upgrade is a regular [deploy](#ssh-deploy-from-dashboard): it also installs the updater, so the host's next upgrade is a self-update. The password is used for this rollout only and never stored.
+An SSH upgrade is a regular [deploy](#ssh-deploy-from-dashboard): it also installs the updater, so the host's next upgrade is a self-update if the server ships a signed build and the host runs Linux with systemd. The password is used for this rollout only and never stored.
 
 You can close the dialog while the rollout runs; a banner on the **Agents** page shows its progress and reopens it. The server keeps one rollout at a time, in memory, so a rollout in progress when the server restarts stops, although hosts that were already upgraded stay upgraded. Each rollout, and each host's self-update, writes an entry to the [audit log](audit-log.md#agents).
 
@@ -555,6 +555,12 @@ The same applies to resource limits (`MemoryMax=`), `Environment=RUST_LOG=debug`
 !!! tip
     A drop-in is also the safer place for a change you want to keep: a deploy never reads or rewrites it.
 
+### Upgrading One Agent
+
+**Upgrade agent** on an agent's page upgrades that agent only. A host that can [update itself](host-policy.md#signed-agent-updates) does so without credentials, in the same dialog as [Upgrade all](#upgrading-every-agent-at-once). For any other host, the button opens the [SSH deploy](#ssh-deploy-from-dashboard).
+
+Choose **Upgrade over SSH instead** when a self-update is not enough: the server's certificate comes from a private certificate authority, or the borg bundled with the agent should be replaced too. The button is missing when the host's policy sets `ssh_deploy = false`. If a rollout is already running, the dialog shows its progress, since the server runs one at a time.
+
 ### Redeploying an Agent
 
 Once an agent is already running the latest version, the header no longer offers **Upgrade agent** — there is nothing newer to install. The host it runs on can still lose its installation, though (a reimage, a wiped disk, a systemd unit that was hand-edited into a broken state), and reconnecting it needs the same SSH push used for the original install.
@@ -565,7 +571,7 @@ Once an agent is already running the latest version, the header no longer offers
 
 ### Upgrading by Hand
 
-Use this for a Linux host the server cannot reach over SSH, or that you would rather not give the server's admin key. The **Upgrade agent** and **Redeploy agent** dialogs carry the command under **Manual command**. It names the agent version the server ships, so the host ends up on the same build an SSH deploy installs.
+Use this for a Linux host the server cannot reach over SSH, or that you would rather not give the server's admin key. The SSH **Upgrade agent** and **Redeploy agent** dialogs carry the command under **Manual command**. It names the agent version the server ships, so the host ends up on the same build an SSH deploy installs.
 
 1. Open the dialog and expand **Manual command**.
 2. Copy the command and run it on the host as a user who can use `sudo`.

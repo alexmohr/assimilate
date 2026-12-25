@@ -210,6 +210,64 @@ test('upgrades every agent that is behind from the Agents page', async ({ page }
   expect(dismissed).toBe(true)
 })
 
+// The agent's own page upgrades a host that can update itself the same way.
+test('upgrades one agent from its page without an SSH login', async ({ page }) => {
+  await loginAsAdmin(page)
+  await mockAgents(page, [makeAgent(1, 'web-01')])
+  let started: unknown = null
+  const one = (rolloutState: string, webState: string): string =>
+    JSON.stringify({
+      state: rolloutState,
+      target_version: '0.2.0',
+      concurrency: 1,
+      hosts: [hostStatus(1, 'web-01', 'self_update', webState)],
+      started_at: '2026-12-17T10:00:00Z',
+    })
+  await page.route(
+    (url) => url.pathname === '/api/agent-upgrades',
+    async (route) => {
+      if (route.request().method() === 'POST') {
+        started = route.request().postDataJSON()
+        return route.fulfill({
+          status: 202,
+          contentType: 'application/json',
+          body: one('running', 'fetching'),
+        })
+      }
+      if (route.request().method() === 'DELETE') return route.fulfill({ status: 204 })
+      if (started === null) {
+        return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' })
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: one('finished', 'done'),
+      })
+    },
+  )
+
+  await page.goto('/agents/web-01')
+  await page
+    .locator('.detail-actions')
+    .getByRole('button', { name: 'Upgrade agent', exact: true })
+    .click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByTestId('upgrade-self-update-note')).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Upgrade over SSH instead' })).toBeVisible()
+  await expect(dialog.getByLabel(/SSH password/)).toHaveCount(0)
+
+  await dialog.getByRole('button', { name: 'Upgrade 1 agent' }).click()
+  await expect(dialog.getByTestId('upgrade-summary')).toContainText('1 of 1 upgraded to 0.2.0', {
+    timeout: 15_000,
+  })
+  expect(started).toEqual({
+    hosts: [{ agent_id: 1, method: 'self_update', ssh: null }],
+    concurrency: 1,
+  })
+  await dialog.getByRole('button', { name: 'Done' }).click()
+  await expect(page.getByRole('dialog')).toBeHidden()
+})
+
 test("shows a locked-down host's policy on its settings", async ({ page }) => {
   await loginAsAdmin(page)
   await mockAgents(page, [

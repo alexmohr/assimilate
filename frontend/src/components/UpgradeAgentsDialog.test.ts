@@ -88,7 +88,10 @@ let wrapper: VueWrapper | null = null
 let scope: EffectScope | null = null
 let controller: UseAgentUpgradeRolloutReturn
 
-function mountDialog(preselect: number[] | null = null): VueWrapper {
+function mountDialog(
+  preselect: number[] | null = null,
+  overrides: { agents?: AgentRow[]; signedAgentAvailable?: boolean; offerSsh?: boolean } = {},
+): VueWrapper {
   scope = effectScope()
   controller = scope.run(() => useAgentUpgradeRollout()) as UseAgentUpgradeRolloutReturn
   wrapper = mount(UpgradeAgentsDialog, {
@@ -100,6 +103,7 @@ function mountDialog(preselect: number[] | null = null): VueWrapper {
       backingUp: new Set<number>(),
       rollout: controller,
       preselect,
+      ...overrides,
     },
     attachTo: document.body,
   })
@@ -180,6 +184,37 @@ describe('UpgradeAgentsDialog', () => {
     expect(body()).toContain('1 of 3 hosts selected')
     expect(document.querySelector('[data-testid="upgrade-self-update-note"]')).toBeNull()
     expect(dialogButton('Upgrade 1 agent').disabled).toBe(false)
+  })
+
+  it('says why a host needs SSH, offline or not, when the build is unsigned', async () => {
+    mountDialog(null, {
+      agents: [upgradeAgent({ is_connected: false })],
+      signedAgentAvailable: false,
+    })
+    await flushPromises()
+    expect(hostRow('web-01').textContent).toContain('Offline · updates as soon as it reconnects')
+    expect(hostRow('web-01').textContent).toContain('agent build is not signed')
+    expect(body()).toContain('every upgrade needs an SSH login')
+    expect(body()).not.toContain('One upgrade over SSH installs the updater')
+    // One host has no pace to choose.
+    expect(body()).not.toContain('Rollout pace')
+  })
+
+  it('offers SSH in place of a self-update, but not while the rollout runs', async () => {
+    const offered = (): boolean => body().includes('Upgrade over SSH instead')
+    postMock.mockResolvedValueOnce({ data: rollout('fetching', 'done') })
+    getMock.mockResolvedValueOnce({ data: rollout('failed', 'done', 'finished') })
+    mountDialog([1], { offerSsh: true })
+    await flushPromises()
+    expect(offered()).toBe(true)
+
+    dialogButton('Upgrade 1 agent').click()
+    await flushPromises()
+    expect(offered()).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(1000)
+    dialogButton('Upgrade over SSH instead').click()
+    expect(wrapper?.emitted('useSsh')).toHaveLength(1)
   })
 
   it('starts the rollout and follows it until it finishes', async () => {

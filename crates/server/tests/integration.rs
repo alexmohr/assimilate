@@ -14091,6 +14091,36 @@ async fn test_browsing_an_evicted_archive_index_rebuilds_it() {
     );
 }
 
+/// Browsing an archive while its index is still being built reports how far
+/// that is and lists nothing, rather than asking borg or starting over.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_browsing_an_archive_while_it_is_indexed_reports_the_progress() {
+    let (pool, mut app) = authed_test_app().await;
+    let repo_id = insert_test_repo(&pool, "indexing-repo").await;
+    sqlx::query(
+        "WITH archive AS (INSERT INTO archives (repo_id, name) VALUES ($1, 'daily-1') RETURNING \
+         id) INSERT INTO archive_index_jobs (archive_id, status) SELECT id, 'pending' FROM archive",
+    )
+    .bind(repo_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    for expected in ["pending", "indexing"] {
+        sqlx::query("UPDATE archive_index_jobs SET status = $1")
+            .bind(expected)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let (status, paths) = browse_archive(&mut app, repo_id, "daily-1", "docs").await;
+
+        assert_eq!(status, expected);
+        assert!(paths.is_empty(), "{expected}: {paths:?}");
+    }
+}
+
 /// An archive no index job has been started for yet reports its index as
 /// pending, with no file count and no error, rather than failing the request.
 #[tokio::test]

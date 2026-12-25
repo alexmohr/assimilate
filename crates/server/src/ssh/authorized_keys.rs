@@ -179,7 +179,7 @@ fn holds_key(line: &str, key: &PublicKey) -> bool {
     parse_line(line).is_some_and(|parsed| parsed.key.key_data() == key.key_data())
 }
 
-fn join(lines: &[impl std::borrow::Borrow<str>]) -> String {
+fn join(lines: &[String]) -> String {
     let mut text = lines.join("\n");
     text.push('\n');
     text
@@ -232,7 +232,7 @@ pub fn with_restricted_backup_key(
 /// RFC 4716 format is taken out: that format cannot carry the restriction.
 #[must_use]
 pub fn with_restricted_line(existing: &str, backup: &PublicKey, restricted: &str) -> String {
-    let openssh_only = join(&ssh2_keys::lines_without(existing, backup));
+    let openssh_only = ssh2_keys::lines_without(existing, backup).join("\n");
     replace_key_lines(&openssh_only, backup, restricted)
 }
 

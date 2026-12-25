@@ -27,7 +27,7 @@ The fastest way to get started. Pre-built images for the server and agent are pu
 !!! tip
     `latest` is the newest version release. While the [releases page](https://github.com/alexmohr/assimilate/releases) shows only **Nightly**, use `nightly` instead, the latest development build from `main`. Pin a version for stability; the [changelog](https://github.com/alexmohr/assimilate/blob/main/CHANGELOG.md) says what each one brings. The Linux packages, agent binaries and desktop installers of each release, and of the latest build of `main`, are on the releases page.
 
-On a NAS, follow the page for [Unraid](unraid.md) or [TrueNAS](truenas.md) instead of the steps below.
+On a NAS, follow the page for [Unraid](unraid.md) or [TrueNAS](truenas.md) instead of the steps below. On Proxmox VE, a [script](proxmox.md) creates a container that runs the server.
 
 ### Server: docker-compose.yml (pre-built images)
 

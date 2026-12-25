@@ -524,7 +524,7 @@ Both are a number and a unit: seconds, minutes or hours. A command set to **Sche
 
 ### Example
 
-Dumping Proxmox guests to an NFS-backed storage before backing that storage up, as three commands on one schedule:
+Dumping Proxmox guests to an NFS-backed storage before backing that storage up, as three commands on one schedule. See [Proxmox VE](proxmox.md#back-up-virtual-machines-and-containers) for a setup without a network storage:
 
 ```sh
 # Pre-backup 1 (timeout 120): the share must be there before anything writes to it

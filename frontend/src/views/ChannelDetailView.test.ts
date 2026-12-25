@@ -10,6 +10,7 @@ import { pushWs, resetWsMock } from '../test-utils/wsMock'
 import {
   EMAIL_CHANNEL,
   MOCK_RULES,
+  NTFY_CHANNEL,
   PUSH_CHANNEL,
   WEBHOOK_CHANNEL,
   delivery,
@@ -1097,6 +1098,67 @@ describe('ChannelDetailView', () => {
       expect(toastLines()).toEqual([
         'error: Test to My Browser failed: VAPID keys not configured on the server',
       ])
+    })
+  })
+
+  describe('messaging service settings', () => {
+    beforeEach(() => {
+      mockListChannels.mockResolvedValue([NTFY_CHANNEL])
+      mockUpdateChannel.mockResolvedValue(NTFY_CHANNEL)
+    })
+
+    it('shows the settings, and only that a token is saved', async () => {
+      const wrapper = await mountChannel(4)
+      expect(wrapper.find('.detail-subtitle').text()).toBe('ntfy · ntfy.example.com/backups')
+      expect(infoGrid(wrapper.find('#acc-body-settings'))).toEqual({
+        Name: 'Phone',
+        Type: 'ntfy',
+        Server: 'https://ntfy.example.com',
+        Topic: 'backups',
+        Priority: 'High',
+        Tags: 'floppy_disk, ops',
+        'Access token': 'Saved',
+      })
+    })
+
+    it('says when no token is saved', async () => {
+      mockListChannels.mockResolvedValue([{ ...NTFY_CHANNEL, has_secret: false }])
+      const wrapper = await mountChannel(4)
+      expect(infoGrid(wrapper.find('#acc-body-settings'))['Access token']).toBe('None')
+    })
+
+    it('saves a changed setting, keeping the token and the templates', async () => {
+      const wrapper = await mountChannel(4)
+      await click(wrapper, 'Edit')
+      await type(wrapper, 'Topic', 'nightly')
+      await click(wrapper, 'Save')
+      expect(mockUpdateChannel).toHaveBeenCalledWith(4, {
+        name: 'Phone',
+        channel_type: 'ntfy',
+        config: { ...NTFY_CHANNEL.config, topic: 'nightly' },
+      })
+      expect(toastLines()).toEqual(['success: Channel saved'])
+    })
+
+    it('sends a new token only when one is typed', async () => {
+      const wrapper = await mountChannel(4)
+      await click(wrapper, 'Edit')
+      await type(wrapper, 'Access token', 'tk_new')
+      await click(wrapper, 'Save')
+      expect(mockUpdateChannel).toHaveBeenCalledWith(
+        4,
+        expect.objectContaining({ secret: 'tk_new' }),
+      )
+    })
+
+    it('does not save a form that still needs something', async () => {
+      const wrapper = await mountChannel(4)
+      await click(wrapper, 'Edit')
+      await type(wrapper, 'Server', '')
+      await type(wrapper, 'Topic', '')
+      await click(wrapper, 'Save')
+      expect(mockUpdateChannel).not.toHaveBeenCalled()
+      expect(wrapper.text()).toContain('Needs a server address and a topic.')
     })
   })
 })

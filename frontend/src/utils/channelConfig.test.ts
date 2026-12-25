@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest'
 import type { EmailConfig, WebhookConfig } from '../types/generated'
 import { configInputFor, withTemplates } from './channelConfig'
+import type { ServiceConfig } from './serviceChannels'
 
 const email: EmailConfig = {
   smtp_host: 'smtp.example.com',
@@ -53,5 +54,25 @@ describe('withTemplates', () => {
       channel_type: 'web_push',
       config: { title_template: 't', body_template: 'b' },
     })
+  })
+
+  it('keeps the rest of every messaging service config', () => {
+    const configs: ServiceConfig[] = [
+      {
+        channel_type: 'ntfy',
+        config: { server_url: 'https://ntfy.sh', topic: 'x', priority: 'low', tags: [] },
+      },
+      { channel_type: 'gotify', config: { server_url: 'https://g.example.com', priority: 5 } },
+      { channel_type: 'telegram', config: { chat_id: '1' } },
+      { channel_type: 'pushover', config: { user_key: 'u' } },
+      { channel_type: 'slack', config: {} },
+      { channel_type: 'discord', config: {} },
+    ]
+    for (const current of configs) {
+      expect(withTemplates(current, 't', 'b')).toEqual({
+        channel_type: current.channel_type,
+        config: { ...current.config, title_template: 't', body_template: 'b' },
+      })
+    }
   })
 })

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
+import { SERVICE_CHANNEL_TYPES, isServiceChannelType, serviceInfo } from './serviceChannels'
 import type {
   ChannelType,
   EventType,
@@ -34,7 +35,12 @@ export const EVENT_TYPES: readonly EventType[] = [
   'offsite_copy_behind',
 ]
 
-export const CHANNEL_TYPES: readonly ChannelType[] = ['email', 'webhook', 'web_push']
+export const CHANNEL_TYPES: readonly ChannelType[] = [
+  'email',
+  'webhook',
+  'web_push',
+  ...SERVICE_CHANNEL_TYPES,
+]
 
 /** "backup_skipped_agent_offline" reads "Backup skipped agent offline". */
 export function eventTypeLabel(et: EventType): string {
@@ -45,6 +51,7 @@ export function eventTypeLabel(et: EventType): string {
 export function channelTypeLabel(ct: ChannelType): string {
   if (ct === 'email') return 'Email'
   if (ct === 'webhook') return 'Webhook'
+  if (isServiceChannelType(ct)) return serviceInfo(ct).label
   return 'Web push'
 }
 

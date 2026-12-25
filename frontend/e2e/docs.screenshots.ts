@@ -549,6 +549,9 @@ test.describe('signed in', () => {
     const vault = await seededIdByName(page, '/api/repos', 'vault-offsite')
     await visit(page, `/repos/${vault}?tab=settings&section=append-only`)
     await shot(page, 'repo-append-only', { fullPage: true })
+    await visit(page, `/repos/${vault}?tab=settings&section=offsite`)
+    await expect(page.getByText('Size in the bucket')).toBeVisible()
+    await shot(page, 'repo-offsite', { fullPage: true })
 
     const imported = await seededIdByName(page, '/api/repos', 'offsite-imported')
     await visit(page, `/repos/${imported}`)

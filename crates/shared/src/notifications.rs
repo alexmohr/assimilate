@@ -136,6 +136,11 @@ pub enum EventType {
     /// is incomplete. Old archives were not pruned, and the run is tried once
     /// more.
     BackupIncomplete,
+    /// A repository's offsite copy failed, or waits for an admin to confirm
+    /// that the repository really lost data.
+    OffsiteCopyFailed,
+    /// A repository's offsite copy is older than its settings allow.
+    OffsiteCopyBehind,
 }
 
 /// SMTP security mode for email delivery.

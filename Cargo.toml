@@ -32,6 +32,7 @@ tower-http = { version = "0.7", features = ["fs", "trace"] }
 clap = { version = "4", features = ["derive", "env"] }
 gethostname = "1.1"
 tempfile = "3"
+object_store = { version = "0.14", default-features = false, features = ["aws-base", "ring"] }
 russh = "0.65"
 russh-sftp = "4.0"
 croner = { version = "5", default-features = false, features = ["jiff"] }

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE offsite_copies SET secret_access_key_encrypted = $2 WHERE repo_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "80f6066a3dd017831d0cbe33114ff63aa2432b100582e08a904ad245c52914b3"
+}

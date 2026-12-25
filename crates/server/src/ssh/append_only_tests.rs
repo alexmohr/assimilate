@@ -48,6 +48,8 @@ struct HostState {
     open_for_writing: HashSet<String>,
     /// The commands run over `exec`, answered with success.
     commands: Vec<String>,
+    /// When a file was last modified, for the files [`Fixture::put`] added.
+    mtimes: HashMap<String, u32>,
     faults: Faults,
 }
 
@@ -75,6 +77,11 @@ pub(crate) struct Faults {
     /// The same, for the one write to `authorized_keys` with this index (the
     /// first is 0): later writes are kept again.
     pub(crate) drop_keys_write: Option<usize>,
+    /// A file whose reads fail.
+    pub(crate) fail_reads_of: Option<String>,
+    /// A file whose opening has another file appear with it, as if someone
+    /// else wrote to the host at that moment.
+    pub(crate) appears_with: Option<(String, String)>,
 }
 
 type Shared = Arc<Mutex<HostState>>;
@@ -88,6 +95,35 @@ impl HostState {
             .get(AUTHORIZED_KEYS)
             .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
             .unwrap_or_default()
+    }
+
+    /// The files and directories right under `dir`.
+    fn entries_of(&self, dir: &str) -> Vec<russh_sftp::protocol::File> {
+        let mut entries = HashMap::new();
+        for (path, bytes) in &self.files {
+            let Some(rest) = path
+                .strip_prefix(dir)
+                .and_then(|rest| rest.strip_prefix('/'))
+            else {
+                continue;
+            };
+            let (name, attrs) = match rest.split_once('/') {
+                Some((name, _)) => (name, FileAttributes::dummy()),
+                None => (
+                    rest,
+                    FileAttributes {
+                        size: u64::try_from(bytes.len()).ok(),
+                        mtime: Some(self.mtimes.get(path).copied().unwrap_or(1)),
+                        ..FileAttributes::default()
+                    },
+                ),
+            };
+            entries.insert(name.to_owned(), attrs);
+        }
+        entries
+            .into_iter()
+            .map(|(name, attrs)| russh_sftp::protocol::File::new(name, attrs))
+            .collect()
     }
 }
 
@@ -282,6 +318,13 @@ impl russh_sftp::server::Handler for Files {
         } else {
             state.open_for_writing.remove(&filename);
         }
+        if let Some((_, other)) = state
+            .faults
+            .appears_with
+            .take_if(|(opened, _)| *opened == filename)
+        {
+            state.files.insert(other, b"new".to_vec());
+        }
         let exists = state.files.contains_key(&filename);
         let result = if !exists && !flags.contains(OpenFlags::CREATE) {
             Err(StatusCode::NoSuchFile)
@@ -323,7 +366,10 @@ impl russh_sftp::server::Handler for Files {
     ) -> impl Future<Output = Result<Data, Self::Error>> + Send {
         let handle = String::from_utf8_lossy(handle.as_bytes()).into_owned();
         let state = self.state.lock().expect("state");
-        let bytes = state.files.get(&handle).cloned().unwrap_or_default();
+        if state.faults.fail_reads_of.as_ref() == Some(&handle) {
+            return std::future::ready(Err(StatusCode::Failure));
+        }
+        let bytes = state.files.get(&handle).map_or(&[][..], Vec::as_slice);
         let start = usize::try_from(offset).unwrap_or(usize::MAX);
         let end = start
             .saturating_add(usize::try_from(len).unwrap_or(usize::MAX))
@@ -412,9 +458,13 @@ impl russh_sftp::server::Handler for Files {
     ) -> impl Future<Output = Result<Handle, Self::Error>> + Send {
         let state = self.state.lock().expect("state");
         let denied = state.faults.deny_listing.as_deref() == Some(path.as_str());
+        self.listed.remove(&path);
+        let gone = !state.mtimes.is_empty() && state.entries_of(&path).is_empty();
         drop(state);
         std::future::ready(if denied {
             Err(StatusCode::PermissionDenied)
+        } else if gone {
+            Err(StatusCode::NoSuchFile)
         } else {
             Ok(Handle {
                 id,
@@ -429,11 +479,17 @@ impl russh_sftp::server::Handler for Files {
         handle: SftpHandle,
     ) -> impl Future<Output = Result<Name, Self::Error>> + Send {
         let handle = String::from_utf8_lossy(handle.as_bytes()).into_owned();
-        // Every directory holds one entry, handed out once, then the end.
+        let entries = self.state.lock().expect("state").entries_of(&handle);
+        // Handed out once, then the end. A directory without files holds one
+        // entry.
         std::future::ready(if self.listed.insert(handle) {
             Ok(Name {
                 id,
-                files: vec![russh_sftp::protocol::File::dummy("repo")],
+                files: if entries.is_empty() {
+                    vec![russh_sftp::protocol::File::dummy("repo")]
+                } else {
+                    entries
+                },
             })
         } else {
             Err(StatusCode::Eof)
@@ -632,6 +688,18 @@ impl Fixture {
             .files
             .get(path)
             .map(|b| String::from_utf8_lossy(b).into_owned())
+    }
+
+    /// Puts a file on the host, as modified at `mtime`.
+    pub(crate) fn put(&self, path: &str, bytes: Vec<u8>, mtime: u32) {
+        let mut state = self.state.lock().expect("state");
+        state.files.insert(path.to_owned(), bytes);
+        state.mtimes.insert(path.to_owned(), mtime);
+    }
+
+    /// Takes a file off the host.
+    pub(crate) fn remove(&self, path: &str) {
+        self.state.lock().expect("state").files.remove(path);
     }
 
     fn sftp_refused(&self) -> usize {

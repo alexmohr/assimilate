@@ -73,6 +73,13 @@ describe('RepoSettingsTab', () => {
     expect(wrapper.findComponent({ name: 'RepoAppendOnlyPane' }).exists()).toBe(true)
   })
 
+  it('renders the offsite copy pane for its section', async () => {
+    const wrapper = mount({ section: 'offsite' })
+    await flushPromises()
+
+    expect(wrapper.findComponent({ name: 'RepoOffsitePane' }).exists()).toBe(true)
+  })
+
   it('reports a change made in the append-only pane', async () => {
     const wrapper = mount({ section: 'append-only' })
     await flushPromises()

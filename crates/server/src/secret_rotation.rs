@@ -35,6 +35,9 @@ pub enum StoredSecretKind {
     /// `oidc_provider.client_secret_encrypted`.
     #[strum(to_string = "client secret")]
     SsoClientSecret,
+    /// `offsite_copies.secret_access_key_encrypted`.
+    #[strum(to_string = "offsite copy's secret access key")]
+    OffsiteCopyKey,
 }
 
 /// Why a rotation failed. Nothing is changed in any of these cases.
@@ -114,6 +117,8 @@ pub struct RotatedSecrets {
     pub borgbase_api_tokens: u64,
     /// Client secrets at the single sign-on provider.
     pub sso_client_secrets: u64,
+    /// Secret access keys of offsite copies.
+    pub offsite_copy_keys: u64,
 }
 
 impl RotatedSecrets {
@@ -127,6 +132,7 @@ impl RotatedSecrets {
             self.webhook_header_values,
             self.borgbase_api_tokens,
             self.sso_client_secrets,
+            self.offsite_copy_keys,
         ]
         .iter()
         .sum()
@@ -153,6 +159,7 @@ pub async fn rotate_stored_secrets(
         webhook_header_values: rotate_webhook_header_values(&mut tx, keys).await?,
         borgbase_api_tokens: rotate_borgbase_api_tokens(&mut tx, keys).await?,
         sso_client_secrets: rotate_sso_client_secrets(&mut tx, keys).await?,
+        offsite_copy_keys: rotate_offsite_copy_keys(&mut tx, keys).await?,
     };
     tx.commit().await?;
     Ok(rotated)
@@ -350,6 +357,38 @@ async fn rotate_sso_client_secrets(
     .execute(&mut **tx)
     .await?;
     Ok(1)
+}
+
+async fn rotate_offsite_copy_keys(
+    tx: &mut Tx<'_>,
+    keys: &RotationKeys,
+) -> Result<u64, SecretRotationError> {
+    let rows = sqlx::query!(
+        "SELECT o.repo_id, r.name, o.secret_access_key_encrypted FROM offsite_copies o
+         JOIN repos r ON r.id = o.repo_id FOR UPDATE OF o"
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut rotated = 0u64;
+    for row in rows {
+        let Some(encrypted) = keys.rekey(
+            &row.secret_access_key_encrypted,
+            StoredSecretKind::OffsiteCopyKey,
+            || format!("repository {:?}", row.name),
+        )?
+        else {
+            continue;
+        };
+        sqlx::query!(
+            "UPDATE offsite_copies SET secret_access_key_encrypted = $2 WHERE repo_id = $1",
+            row.repo_id,
+            encrypted,
+        )
+        .execute(&mut **tx)
+        .await?;
+        rotated = rotated.saturating_add(1);
+    }
+    Ok(rotated)
 }
 
 #[cfg(test)]

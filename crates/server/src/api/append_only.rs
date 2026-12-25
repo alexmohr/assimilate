@@ -45,7 +45,7 @@ const RECENT_RUNS: i64 = 10;
 /// A repository's SSH login and everything on it.
 /// A stored SSH port as a port number. The database keeps it in range, so a
 /// value outside it means the row was altered by hand.
-fn ssh_port(stored: i32) -> Result<u16, ApiError> {
+pub(crate) fn ssh_port(stored: i32) -> Result<u16, ApiError> {
     u16::try_from(stored)
         .map_err(|_| ApiError::Internal(format!("ssh_port {stored} out of u16 range")))
 }

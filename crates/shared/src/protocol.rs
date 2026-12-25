@@ -73,6 +73,8 @@ pub enum RepoOpKind {
     Maintenance,
     /// An archive mounted on an agent, which holds the repository's lock.
     Mount,
+    /// Copying the repository's directory to S3-compatible storage.
+    OffsiteCopy,
 }
 
 /// An active operation on a repository, including its queued depth.
@@ -1770,6 +1772,7 @@ mod tests {
             RepoOpKind::DeleteArchive,
             RepoOpKind::CompactRepo,
             RepoOpKind::Maintenance,
+            RepoOpKind::OffsiteCopy,
         ];
         for variant in variants {
             let name = variant.to_string();

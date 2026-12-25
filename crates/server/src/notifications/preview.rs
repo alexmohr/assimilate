@@ -19,6 +19,30 @@ pub(crate) fn render_preview(request: &TemplatePreviewRequest) -> TemplatePrevie
     }
 }
 
+fn backup_failed_sample() -> Value {
+    json!({
+        "event_type": "backup_failed",
+        "hostname": "db-server-02",
+        "repo_name": "db-hourly",
+        "status": "failed",
+        "schedule_name": "Hourly DB Backup",
+        "duration_secs": 8,
+        "timestamp": "2026-09-17T14:00:08Z",
+        "error_message": "repository is locked by another process",
+    })
+}
+
+fn offsite_sample(event_type: &str, error_message: &str) -> Value {
+    json!({
+        "event_type": event_type,
+        "hostname": "",
+        "repo_name": "daily-backup",
+        "status": "failed",
+        "timestamp": "2026-09-17T05:00:12Z",
+        "error_message": error_message,
+    })
+}
+
 /// A realistic payload for `event_type`, carrying the fields a real event of
 /// that type carries and none it doesn't, so blank placeholders preview blank.
 fn sample_payload(event_type: EventType) -> Value {
@@ -26,16 +50,7 @@ fn sample_payload(event_type: EventType) -> Value {
         EventType::BackupSuccess => backup_success_sample(),
         EventType::BackupWarning => backup_warning_sample(),
         EventType::BackupIncomplete => backup_incomplete_sample(),
-        EventType::BackupFailed => json!({
-            "event_type": "backup_failed",
-            "hostname": "db-server-02",
-            "repo_name": "db-hourly",
-            "status": "failed",
-            "schedule_name": "Hourly DB Backup",
-            "duration_secs": 8,
-            "timestamp": "2026-09-17T14:00:08Z",
-            "error_message": "repository is locked by another process",
-        }),
+        EventType::BackupFailed => backup_failed_sample(),
         EventType::CheckSuccess => json!({
             "event_type": "check_success",
             "hostname": "web-server-01",
@@ -125,6 +140,14 @@ fn sample_payload(event_type: EventType) -> Value {
             "timestamp": "2026-09-17T03:05:03Z",
             "error_message": "borg extract canary exited with code 2",
         }),
+        EventType::OffsiteCopyFailed => offsite_sample(
+            "offsite_copy_failed",
+            "the repository was changed from outside Assimilate during the copy",
+        ),
+        EventType::OffsiteCopyBehind => offsite_sample(
+            "offsite_copy_behind",
+            "the offsite copy is more than 48 hours behind: it was never copied",
+        ),
     }
 }
 
@@ -316,6 +339,8 @@ mod tests {
             EventType::BackupWaitingForHost,
             EventType::CanaryFailed,
             EventType::BackupIncomplete,
+            EventType::OffsiteCopyFailed,
+            EventType::OffsiteCopyBehind,
         ];
         for event_type in all {
             let payload = sample_payload(event_type);

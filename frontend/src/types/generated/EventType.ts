@@ -19,4 +19,6 @@ export type EventType =
   | "backup_skipped_dependency_offline"
   | "backup_waiting_for_host"
   | "canary_failed"
-  | "backup_incomplete";
+  | "backup_incomplete"
+  | "offsite_copy_failed"
+  | "offsite_copy_behind";

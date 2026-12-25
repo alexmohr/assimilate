@@ -210,6 +210,17 @@ jobs:
         env:
           DATABASE_URL: postgres://borg:borg_secret@localhost:5432/borg
         run: cargo +nightly-2026-08-21 test -p server --test integration -- --ignored --test-threads=1
+      # The offsite copy is tested against a real S3 server too. MinIO is built
+      # from the Go module proxy, which checks its sum, as its images are gone
+      # from the public registries. It serves a directory in its data directory
+      # as a bucket.
+      - name: Start MinIO
+        run: |
+          GOBIN="$RUNNER_TEMP" go install github.com/minio/minio@v0.0.0-20260212201848-7aac2a2c5b7c
+          mkdir -p "$RUNNER_TEMP/s3/backups"
+          "$RUNNER_TEMP/minio" server "$RUNNER_TEMP/s3" --address 127.0.0.1:9000 > "$RUNNER_TEMP/minio.log" 2>&1 &
+          curl --silent --fail --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:9000/minio/health/live
+          echo "ASSIMILATE_TEST_S3_ENDPOINT=http://127.0.0.1:9000" >> "$GITHUB_ENV"
       - name: Run ignored library tests (require database)
         env:
           DATABASE_URL: postgres://borg:borg_secret@localhost:5432/borg

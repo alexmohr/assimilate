@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO offsite_copies (repo_id, enabled, endpoint, region, bucket, prefix, access_key_id, secret_access_key_encrypted, cron_expression, after_maintenance)\n         VALUES ($1, true, 'https://s3.example.com', 'r', 'b', 'p', 'k', $2, '0 5 * * *', false)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a66fdc7f97ef221e8115e371ec8b4c0bad1e5990c6eeff45d72acfcd8a592d10"
+}

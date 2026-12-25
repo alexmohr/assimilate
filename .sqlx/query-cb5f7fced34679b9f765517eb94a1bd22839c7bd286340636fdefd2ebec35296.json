@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE offsite_copies SET created_at = NOW() - make_interval(hours => $1), last_synced_at = last_synced_at - make_interval(hours => $1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cb5f7fced34679b9f765517eb94a1bd22839c7bd286340636fdefd2ebec35296"
+}

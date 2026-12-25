@@ -693,6 +693,8 @@ pub(crate) fn event_label(event_type_str: &str) -> &'static str {
         EventType::BackupCatchUpAbandoned => "Catch-up abandoned",
         EventType::CanaryFailed => "Canary check failed",
         EventType::BackupIncomplete => "Backup incomplete",
+        EventType::OffsiteCopyFailed => "Offsite copy failed",
+        EventType::OffsiteCopyBehind => "Offsite copy behind",
     }
 }
 
@@ -821,6 +823,8 @@ pub(crate) fn build_push_body(payload: &serde_json::Value) -> String {
                 | EventType::BackupIncomplete
                 | EventType::BackupCatchUpAbandoned
                 | EventType::CanaryFailed
+                | EventType::OffsiteCopyFailed
+                | EventType::OffsiteCopyBehind
         )
     });
     let error_message = payload
@@ -2105,6 +2109,8 @@ mod tests {
             ),
             (EventType::CanaryFailed, "canary_failed"),
             (EventType::BackupIncomplete, "backup_incomplete"),
+            (EventType::OffsiteCopyFailed, "offsite_copy_failed"),
+            (EventType::OffsiteCopyBehind, "offsite_copy_behind"),
         ] {
             assert_eq!(event_type.to_string(), name);
             assert_eq!(EventType::from_str(name), Ok(event_type));
@@ -2138,6 +2144,12 @@ mod tests {
     #[test]
     fn an_incomplete_backup_has_its_own_label() {
         assert_eq!(event_label("backup_incomplete"), "Backup incomplete");
+    }
+
+    #[test]
+    fn offsite_copy_events_have_labels_of_their_own() {
+        assert_eq!(event_label("offsite_copy_failed"), "Offsite copy failed");
+        assert_eq!(event_label("offsite_copy_behind"), "Offsite copy behind");
     }
 
     /// An abandoned catch-up never produced a backup report, so there is no

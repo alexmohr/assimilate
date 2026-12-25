@@ -68,6 +68,8 @@ pub mod metrics;
 pub mod mounts;
 /// Notification endpoints.
 pub mod notifications;
+/// Offsite copies of a repository to S3-compatible storage.
+pub mod offsite;
 /// Repository permission endpoints.
 pub mod permissions;
 /// Who a request acts as, and the permissions a restricted token narrows

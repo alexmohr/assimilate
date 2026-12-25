@@ -1289,6 +1289,20 @@ fn append_only_routes() -> Router<AppState> {
         )
 }
 
+fn offsite_routes() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/repos/{repo_id}/offsite-copy",
+            get(api::offsite::get_offsite_copy)
+                .put(api::offsite::update_offsite_copy)
+                .delete(api::offsite::delete_offsite_copy),
+        )
+        .route(
+            "/api/repos/{repo_id}/offsite-copy/run",
+            post(api::offsite::run_offsite_copy),
+        )
+}
+
 fn archive_routes() -> Router<AppState> {
     Router::new()
         .route(
@@ -1624,6 +1638,7 @@ fn build_router(state: &AppState, login_router: Router<AppState>) -> Router<AppS
         .merge(archive_routes())
         .merge(mount_routes())
         .merge(append_only_routes())
+        .merge(offsite_routes())
         .merge(access_control_routes())
         .merge(tunnel_routes())
         .merge(notification_routes())

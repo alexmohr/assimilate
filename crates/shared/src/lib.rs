@@ -61,6 +61,8 @@ pub mod machines;
 /// Notification channel, rule and delivery wire types.
 pub mod mounts;
 pub mod notifications;
+/// Offsite copies of a repository to S3-compatible storage.
+pub mod offsite;
 /// Message types exchanged over the agent/server WebSocket connection.
 pub mod protocol;
 /// Provider presets for repository hosts: Hetzner, rsync.net, BorgBase.

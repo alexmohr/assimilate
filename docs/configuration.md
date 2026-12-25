@@ -63,7 +63,7 @@ A hop in any other form, such as `unknown`, an obfuscated identifier or an empty
 
 To replace `ASSIMILATE_SECRET_KEY`, for example after it may have leaked, start the server with the new secret in `ASSIMILATE_SECRET_KEY` and the old one in `ASSIMILATE_PREVIOUS_SECRET_KEY`. The server then moves everything over to the new secret:
 
-* **Stored secrets.** At startup, before it serves anything, the server re-encrypts every repository passphrase, TOTP secret, SMTP password, webhook header value, [BorgBase API token](provider-guides.md#borgbase) and [single sign-on](sso.md) client secret still encrypted under the old secret, in one transaction. It logs how many of each it re-encrypted. A value already under the new secret is left alone, so restarting with both variables still set does nothing more.
+* **Stored secrets.** At startup, before it serves anything, the server re-encrypts every repository passphrase, TOTP secret, SMTP password, webhook header value, [BorgBase API token](provider-guides.md#borgbase), [single sign-on](sso.md) client secret and [offsite copy](offsite-copies.md) secret access key still encrypted under the old secret, in one transaction. It logs how many of each it re-encrypted. A value already under the new secret is left alone, so restarting with both variables still set does nothing more.
 * **Agents.** The [agent channel key](agents.md#encrypted-connection) changes with the secret. While `ASSIMILATE_PREVIOUS_SECRET_KEY` is set, the server still accepts agents whose `BORG_SERVER_KEY` is the old key, and logs a warning each time one connects with it. The **System** page and **Deploy agent** show and use only the new key.
 
 1. Back up the database.

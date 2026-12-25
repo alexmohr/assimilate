@@ -184,6 +184,11 @@ Reach for these rather than rebuilding them.
   edge. A row with its own switch is a `RuntimeRow` (a host's database
   settings), whose fields sit in `.pane-fields`: hints below the control, and
   `.pane-row--half` for two short fields on one line.
+* **Folding table rows** — `.data-table--fold` beside `.data-table--stack`, for
+  a table whose stacked rows are long on a phone. A row is its `.fold-title`
+  cell (`.fold-toggle`, the name, a `.fold-preview`) and its `.fold-switch`
+  cell; the rest shows once the row has `.fold-open`. A wide screen keeps the
+  plain table.
 * **Help** — `HelpHint` (`label`, optional `align="end"`), the `?` beside a
   label, a field title, or a pane head, disclosing prose that explains what a
   setting *does* rather than what to type into it - the sentence a reader

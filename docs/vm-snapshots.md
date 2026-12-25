@@ -30,6 +30,7 @@ Open the agent, then its **Sources** tab and the **Virtual machines** section.
 3. Set **new full image after** (increments per chain), the **snapshot timeout** per domain, and the **default limit per domain**.
 
     Set to `N`, a chain carries `N` increments before the next run writes a fresh full image. With the default of 7, a domain is captured as one full image and seven increments, then starts again.
+    Once saved, these settings are folded to one line. Select **Staging** to see them all.
 4. Click **Rescan host**. The agent enumerates the domains and reports what it found: their state, how each would be captured, and how much their disks occupy.
 
 Give the QEMU process access to the staging directory first. On distributions where QEMU drops to its own user, the directory must be owned by that user:
@@ -45,7 +46,7 @@ chmod 0700 /srv/vm-staging
 
 ## Per-domain settings
 
-The domain table lists what the agent last reported, plus the settings you make:
+The domain table lists what the agent last reported, plus the settings you make. On a phone, each domain is folded to its name, state, staged size and switch. Select it to see the rest:
 
 | Column | Meaning |
 |--------|---------|

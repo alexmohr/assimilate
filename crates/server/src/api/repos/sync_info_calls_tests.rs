@@ -180,6 +180,7 @@ impl Fixture {
             archive_name: Some(name.to_owned()),
             borg_command: None,
             run_id: None,
+            failed_command_source: None,
         };
         db::bulk_insert_backup_reports(&self.state.pool, &[report])
             .await

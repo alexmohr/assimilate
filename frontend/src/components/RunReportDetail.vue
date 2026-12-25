@@ -7,6 +7,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 import { computed } from 'vue'
 import { normalizeBackupStatus } from '../utils/backupStatus'
 import BaseSpinner from './BaseSpinner.vue'
+import FailedCommandLink from './FailedCommandLink.vue'
 import RunEventTimeline from './RunEventTimeline.vue'
 import type { ReportRow } from '../types/report'
 import type { RunEventResponse } from '../types/generated'
@@ -71,6 +72,7 @@ const skipped = computed(() => status.value === 'skipped')
         class="detail-output"
         :class="{ 'detail-output--danger': !skipped }"
         >{{ report.error_message }}</pre>
+      <FailedCommandLink :report="report" />
     </div>
     <div
       v-if="report.run_id && (loadingEvents || eventsFetched || eventsError)"

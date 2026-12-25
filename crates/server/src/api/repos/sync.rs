@@ -313,6 +313,7 @@ pub(super) async fn build_import_reports(
             archive_name: Some(name.to_string()),
             borg_command: None,
             run_id: None,
+            failed_command_source: None,
         });
     }
 

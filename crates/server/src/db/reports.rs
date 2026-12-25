@@ -6,6 +6,7 @@
 
 use serde::Serialize;
 use shared::{
+    hooks::HookSource,
     time::Timestamp,
     types::{AcknowledgedFilter, BackupStatus, ReportStatus},
 };
@@ -203,6 +204,8 @@ pub struct ReportRow {
     pub run_id: Option<String>,
     /// Whether the canary check of the run's archive passed, if one ran.
     pub canary_passed: Option<bool>,
+    /// Where the hook command that failed the run was defined, if one did.
+    pub failed_command_source: Option<HookSource>,
 }
 
 /// Storage statistics grouped by agent and repo.
@@ -335,6 +338,8 @@ pub struct InsertReportParams {
     pub borg_command: Option<String>,
     /// Run ID for tracking multi-step backups.
     pub run_id: Option<String>,
+    /// Where the hook command that failed the run was defined, if one did.
+    pub failed_command_source: Option<HookSource>,
 }
 
 /// Records the `pending` report of a run a person asked for (Run now). One
@@ -736,6 +741,9 @@ macro_rules! upsert_backup_report {
             params.matched,
             params.archive_name.as_deref(),
             params.borg_command.as_deref(),
+            params
+                .failed_command_source
+                .map(|source| source.to_string()),
         )
         .execute($pool)
         .await
@@ -766,18 +774,19 @@ pub async fn insert_backup_report(
             "INSERT INTO backup_reports (agent_id, repo_id, schedule_id, started_at, finished_at, \
              status, original_size, compressed_size, deduplicated_size, repo_unique_csize, \
              files_processed, duration_secs, error_message, warnings, borg_version, matched, \
-             archive_name, borg_command) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, \
-             $12, $13, $14, $15, $16, $17, $18) ON CONFLICT (repo_id, agent_id, started_at, \
-             archive_name) WHERE archive_name IS NOT NULL DO UPDATE SET schedule_id = \
-             COALESCE(EXCLUDED.schedule_id, backup_reports.schedule_id), finished_at = \
-             EXCLUDED.finished_at, status = EXCLUDED.status, original_size = \
+             archive_name, borg_command, failed_command_source) VALUES ($1, $2, $3, $4, $5, $6, \
+             $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19) ON CONFLICT (repo_id, \
+             agent_id, started_at, archive_name) WHERE archive_name IS NOT NULL DO UPDATE SET \
+             schedule_id = COALESCE(EXCLUDED.schedule_id, backup_reports.schedule_id), \
+             finished_at = EXCLUDED.finished_at, status = EXCLUDED.status, original_size = \
              EXCLUDED.original_size, compressed_size = EXCLUDED.compressed_size, \
              deduplicated_size = EXCLUDED.deduplicated_size, repo_unique_csize = \
              EXCLUDED.repo_unique_csize, files_processed = EXCLUDED.files_processed, \
              duration_secs = EXCLUDED.duration_secs, error_message = EXCLUDED.error_message, \
              warnings = EXCLUDED.warnings, borg_version = EXCLUDED.borg_version, matched = \
              EXCLUDED.matched, archive_name = EXCLUDED.archive_name, borg_command = \
-             COALESCE(EXCLUDED.borg_command, backup_reports.borg_command)",
+             COALESCE(EXCLUDED.borg_command, backup_reports.borg_command), failed_command_source \
+             = EXCLUDED.failed_command_source",
         )
     } else {
         upsert_backup_report!(
@@ -786,18 +795,19 @@ pub async fn insert_backup_report(
             "INSERT INTO backup_reports (agent_id, repo_id, schedule_id, started_at, finished_at, \
              status, original_size, compressed_size, deduplicated_size, repo_unique_csize, \
              files_processed, duration_secs, error_message, warnings, borg_version, matched, \
-             archive_name, borg_command) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, \
-             $12, $13, $14, $15, $16, $17, $18) ON CONFLICT (repo_id, agent_id, started_at) WHERE \
-             archive_name IS NULL DO UPDATE SET schedule_id = COALESCE(EXCLUDED.schedule_id, \
-             backup_reports.schedule_id), finished_at = EXCLUDED.finished_at, status = \
-             EXCLUDED.status, original_size = EXCLUDED.original_size, compressed_size = \
-             EXCLUDED.compressed_size, deduplicated_size = EXCLUDED.deduplicated_size, \
-             repo_unique_csize = EXCLUDED.repo_unique_csize, files_processed = \
-             EXCLUDED.files_processed, duration_secs = EXCLUDED.duration_secs, error_message = \
-             EXCLUDED.error_message, warnings = EXCLUDED.warnings, borg_version = \
-             EXCLUDED.borg_version, matched = EXCLUDED.matched, archive_name = \
-             EXCLUDED.archive_name, borg_command = COALESCE(EXCLUDED.borg_command, \
-             backup_reports.borg_command)",
+             archive_name, borg_command, failed_command_source) VALUES ($1, $2, $3, $4, $5, $6, \
+             $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19) ON CONFLICT (repo_id, \
+             agent_id, started_at) WHERE archive_name IS NULL DO UPDATE SET schedule_id = \
+             COALESCE(EXCLUDED.schedule_id, backup_reports.schedule_id), finished_at = \
+             EXCLUDED.finished_at, status = EXCLUDED.status, original_size = \
+             EXCLUDED.original_size, compressed_size = EXCLUDED.compressed_size, \
+             deduplicated_size = EXCLUDED.deduplicated_size, repo_unique_csize = \
+             EXCLUDED.repo_unique_csize, files_processed = EXCLUDED.files_processed, \
+             duration_secs = EXCLUDED.duration_secs, error_message = EXCLUDED.error_message, \
+             warnings = EXCLUDED.warnings, borg_version = EXCLUDED.borg_version, matched = \
+             EXCLUDED.matched, archive_name = EXCLUDED.archive_name, borg_command = \
+             COALESCE(EXCLUDED.borg_command, backup_reports.borg_command), failed_command_source \
+             = EXCLUDED.failed_command_source",
         )
     }
 }
@@ -947,9 +957,10 @@ async fn settle_backup_report<'e>(
          repo_unique_csize = $7, files_processed = $8, duration_secs = $9, error_message = $10, \
          warnings = $11, borg_version = $12, matched = $13, archive_name = $14, borg_command = \
          COALESCE($15, borg_command), started_at = $16, acknowledged = acknowledged AND NOT \
-         abandoned, abandoned = false WHERE agent_id = $18 AND repo_id = $19 AND CASE WHEN $20 \
-         THEN abandoned ELSE status IN ('pending', 'started') END AND (run_id = $17 OR ($17::text \
-         IS NULL AND run_id IS NULL AND (status = 'started' OR abandoned) AND started_at = $16))",
+         abandoned, abandoned = false, failed_command_source = $21 WHERE agent_id = $18 AND \
+         repo_id = $19 AND CASE WHEN $20 THEN abandoned ELSE status IN ('pending', 'started') END \
+         AND (run_id = $17 OR ($17::text IS NULL AND run_id IS NULL AND (status = 'started' OR \
+         abandoned) AND started_at = $16))",
         params.schedule_id,
         params.finished_at,
         &params.status.to_string(),
@@ -970,6 +981,9 @@ async fn settle_backup_report<'e>(
         params.agent_id,
         params.repo_id,
         settled == SettledReport::Abandoned,
+        params
+            .failed_command_source
+            .map(|source| source.to_string()),
     )
     .execute(executor)
     .await
@@ -1147,11 +1161,12 @@ async fn list_reports(
          br.started_at, br.finished_at, br.status AS \"status: ReportStatus\", br.original_size, \
          br.compressed_size, br.deduplicated_size, br.files_processed, br.duration_secs, \
          br.error_message, br.warnings, br.borg_version, br.archive_name, br.borg_command, \
-         br.run_id, br.canary_passed FROM backup_reports br JOIN repos r ON r.id = br.repo_id \
-         LEFT JOIN schedules s ON s.id = br.schedule_id WHERE ($1::BIGINT IS NULL OR br.agent_id \
-         = $1) AND ($2::BIGINT IS NULL OR br.schedule_id = $2) AND ($3::TEXT IS NULL OR r.name = \
-         $3) AND ($4::BIGINT[] IS NULL OR br.repo_id = ANY($4)) ORDER BY br.started_at DESC, \
-         br.id DESC LIMIT $5 OFFSET $6",
+         br.run_id, br.canary_passed, br.failed_command_source AS \"failed_command_source: \
+         HookSource\" FROM backup_reports br JOIN repos r ON r.id = br.repo_id LEFT JOIN \
+         schedules s ON s.id = br.schedule_id WHERE ($1::BIGINT IS NULL OR br.agent_id = $1) AND \
+         ($2::BIGINT IS NULL OR br.schedule_id = $2) AND ($3::TEXT IS NULL OR r.name = $3) AND \
+         ($4::BIGINT[] IS NULL OR br.repo_id = ANY($4)) ORDER BY br.started_at DESC, br.id DESC \
+         LIMIT $5 OFFSET $6",
         filter.agent_id,
         filter.schedule_id,
         filter.target,

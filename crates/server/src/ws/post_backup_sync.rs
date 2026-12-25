@@ -599,6 +599,7 @@ mod tests {
             archive_name: None,
             borg_command: None,
             run_id: Some("run-dropped-before-spawn".to_owned()),
+            failed_command_source: None,
         };
 
         let finished = prepare(&state, 999_991, "hold-test-host", &report).await;

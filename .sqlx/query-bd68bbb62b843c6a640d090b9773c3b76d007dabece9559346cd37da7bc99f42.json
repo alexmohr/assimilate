@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT br.id, br.agent_id, br.repo_id, r.name AS repo_name, br.schedule_id, CASE WHEN s.id IS NOT NULL THEN COALESCE(NULLIF(s.name, ''), r.name) END AS schedule_name, br.started_at, br.finished_at, br.status AS \"status: ReportStatus\", br.original_size, br.compressed_size, br.deduplicated_size, br.files_processed, br.duration_secs, br.error_message, br.warnings, br.borg_version, br.archive_name, br.borg_command, br.run_id, br.canary_passed FROM backup_reports br JOIN repos r ON r.id = br.repo_id LEFT JOIN schedules s ON s.id = br.schedule_id WHERE ($1::BIGINT IS NULL OR br.agent_id = $1) AND ($2::BIGINT IS NULL OR br.schedule_id = $2) AND ($3::TEXT IS NULL OR r.name = $3) AND ($4::BIGINT[] IS NULL OR br.repo_id = ANY($4)) ORDER BY br.started_at DESC, br.id DESC LIMIT $5 OFFSET $6",
+  "query": "SELECT br.id, br.agent_id, br.repo_id, r.name AS repo_name, br.schedule_id, CASE WHEN s.id IS NOT NULL THEN COALESCE(NULLIF(s.name, ''), r.name) END AS schedule_name, br.started_at, br.finished_at, br.status AS \"status: ReportStatus\", br.original_size, br.compressed_size, br.deduplicated_size, br.files_processed, br.duration_secs, br.error_message, br.warnings, br.borg_version, br.archive_name, br.borg_command, br.run_id, br.canary_passed, br.failed_command_source AS \"failed_command_source: HookSource\" FROM backup_reports br JOIN repos r ON r.id = br.repo_id LEFT JOIN schedules s ON s.id = br.schedule_id WHERE ($1::BIGINT IS NULL OR br.agent_id = $1) AND ($2::BIGINT IS NULL OR br.schedule_id = $2) AND ($3::TEXT IS NULL OR r.name = $3) AND ($4::BIGINT[] IS NULL OR br.repo_id = ANY($4)) ORDER BY br.started_at DESC, br.id DESC LIMIT $5 OFFSET $6",
   "describe": {
     "columns": [
       {
@@ -228,6 +228,17 @@
             "name": "canary_passed"
           }
         }
+      },
+      {
+        "ordinal": 21,
+        "name": "failed_command_source: HookSource",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "backup_reports",
+            "name": "failed_command_source"
+          }
+        }
       }
     ],
     "parameters": {
@@ -261,8 +272,9 @@
       true,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "291c64b84f451f759b18cd3c3c2dc22a08178e22f5e5655c94bad958b07ea4eb"
+  "hash": "bd68bbb62b843c6a640d090b9773c3b76d007dabece9559346cd37da7bc99f42"
 }

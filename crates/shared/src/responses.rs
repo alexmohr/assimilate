@@ -1295,6 +1295,11 @@ pub struct ReportResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub canary_passed: Option<bool>,
+    /// Where the pre- or post-backup command that failed the run is defined;
+    /// absent when no command did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub failed_command_source: Option<crate::hooks::HookSource>,
 }
 
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]

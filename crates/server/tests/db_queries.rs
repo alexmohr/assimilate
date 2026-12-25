@@ -3603,6 +3603,7 @@ fn test_report_params(agent_id: i64, repo_id: i64, finished_at: Timestamp) -> In
         archive_name: None,
         borg_command: None,
         run_id: None,
+        failed_command_source: None,
     }
 }
 
@@ -3735,6 +3736,46 @@ async fn backup_report_insert_and_list(pool: PgPool) {
         reports.first().unwrap().borg_version.as_deref(),
         Some("1.4.0")
     );
+}
+
+/// Every way a completion is written keeps where its failed command is
+/// defined, and a repeat without one clears it.
+#[sqlx::test(migrations = "./migrations")]
+async fn backup_report_keeps_where_its_failed_command_is_defined(pool: PgPool) {
+    use shared::hooks::HookSource;
+
+    let (agent, repo) = agent_and_test_repo(&pool, "hook-source-host").await;
+    let now = Timestamp::now();
+    let source_of_latest = async || {
+        db::list_reports_for_agent(&pool, agent.id, None, 1, 0, None)
+            .await
+            .unwrap()
+            .first()
+            .unwrap()
+            .failed_command_source
+    };
+    let failed = |source| InsertReportParams {
+        failed_command_source: source,
+        ..failed_report_params(agent.id, repo.id, now, "pre-backup command 1 of 1 failed")
+    };
+
+    insert_report(&pool, failed(Some(HookSource::Host))).await;
+    assert_eq!(source_of_latest().await, Some(HookSource::Host));
+    insert_report(&pool, failed(None)).await;
+    assert_eq!(source_of_latest().await, None);
+
+    let later = now.checked_add(shared::time::minutes(1)).unwrap();
+    db::insert_backup_pending(&pool, agent.id, repo.id, None, "hook-run", later)
+        .await
+        .unwrap();
+    let settled = InsertReportParams {
+        run_id: Some("hook-run".to_owned()),
+        started_at: later,
+        finished_at: later,
+        ..failed(Some(HookSource::Schedule))
+    };
+    insert_report(&pool, settled).await;
+    assert_eq!(source_of_latest().await, Some(HookSource::Schedule));
 }
 
 #[sqlx::test(migrations = "./migrations")]

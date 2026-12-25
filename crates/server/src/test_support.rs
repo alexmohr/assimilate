@@ -398,6 +398,7 @@ pub(crate) fn backup_report(
         archive_name: None,
         borg_command: None,
         run_id: None,
+        failed_command_source: None,
     }
 }
 

@@ -19,6 +19,7 @@ import {
 } from '@lucide/vue'
 import BaseSpinner from '../components/BaseSpinner.vue'
 import EmptyState from '../components/EmptyState.vue'
+import FailedCommandLink from '../components/FailedCommandLink.vue'
 import LogList from '../components/LogList.vue'
 import LogRow from '../components/LogRow.vue'
 import RestoreRunsPanel from '../components/RestoreRunsPanel.vue'
@@ -1364,6 +1365,7 @@ function filterByRun(runId: string): void {
                 >
                   <h3 class="detail-heading status-heading error-heading">Error</h3>
                   <pre class="error-pre">{{ expandedDetail.error_message }}</pre>
+                  <FailedCommandLink :report="expandedDetail" />
                 </div>
               </div>
               <div

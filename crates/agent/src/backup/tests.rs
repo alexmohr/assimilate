@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use shared::types::{Compression, FileChangePattern};
+use shared::{
+    hooks::HookCommand,
+    types::{Compression, FileChangePattern},
+};
 
 use super::{
     parse::{
@@ -34,18 +37,6 @@ fn engine_with_mock_log() -> (BackupEngine, tempfile::NamedTempFile) {
         )],
     );
     (engine, log_file)
-}
-
-/// Runs `target` against the mock borg and returns the message of the
-/// [`BackupError::BorgFailed`] the run has to fail with.
-#[cfg(unix)]
-async fn mock_borg_failure(target: &BackupTarget) -> String {
-    let engine = BackupEngine::with_config(mock_borg_path(), vec![]);
-    let err = engine.run_backup(target, None, None).await.unwrap_err();
-    let BackupError::BorgFailed(msg) = err else {
-        panic!("expected BorgFailed, got {err:?}");
-    };
-    msg
 }
 
 pub(crate) fn test_target() -> BackupTarget {
@@ -432,6 +423,100 @@ async fn test_unrelated_fatal_exit_is_not_masked_by_fatal_pattern() {
     );
 }
 
+/// Runs `target` against the mock borg and returns the message and the source
+/// of the [`BackupError::HookFailed`] the run has to fail with.
+#[cfg(unix)]
+async fn hook_failure(target: &BackupTarget) -> (String, Option<HookSource>) {
+    let engine = BackupEngine::with_config(mock_borg_path(), vec![]);
+    let err = engine.run_backup(target, None, None).await.unwrap_err();
+    let defined_in = err.failed_command_source();
+    let BackupError::HookFailed { message, .. } = err else {
+        panic!("expected HookFailed, got {err:?}");
+    };
+    (message, defined_in)
+}
+
+/// The host and the schedule may both define commands, and only one of the
+/// two sets runs: the error has to say which.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failing_command_of_a_schedule_with_its_own_files_names_the_schedule() {
+    let mut target = test_target();
+    target.hostname = "dragon".to_owned();
+    target.schedule_name = "Dragon Local".to_owned();
+    target.hook_source = Some(HookSource::Schedule);
+    target.pre_backup_commands = vec![
+        HookCommand::new("true"),
+        HookCommand::new("PASSWORD=hunter2 /no/such/script"),
+    ];
+
+    let (message, defined_in) = hook_failure(&target).await;
+
+    assert_eq!(defined_in, Some(HookSource::Schedule));
+    let mut lines = message.lines();
+    assert_eq!(
+        lines.next(),
+        Some("pre-backup command 2 of 2 failed: command not found (exit code 127)")
+    );
+    assert_eq!(
+        lines.next(),
+        Some(
+            "Defined in: schedule \"Dragon Local\" (own files). The commands set on host dragon \
+             are not used."
+        )
+    );
+    assert_eq!(lines.next(), Some("stderr:"));
+    assert!(!message.contains("hunter2"), "{message}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failing_command_of_a_schedule_without_a_name_still_says_where_it_is() {
+    let mut target = test_target();
+    target.hostname = "dragon".to_owned();
+    target.hook_source = Some(HookSource::Schedule);
+    target.pre_backup_commands = vec![HookCommand::new("exit 1")];
+
+    let (message, _) = hook_failure(&target).await;
+
+    assert_eq!(
+        message,
+        "pre-backup command 1 of 1 failed with exit code 1\nDefined in: this schedule (own \
+         files). The commands set on host dragon are not used."
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failing_command_of_the_host_names_the_host() {
+    let mut target = test_target();
+    target.hostname = "dragon".to_owned();
+    target.hook_source = Some(HookSource::Host);
+    target.post_backup_commands = vec![HookCommand::new("kill -9 $$")];
+
+    let (message, defined_in) = hook_failure(&target).await;
+
+    assert_eq!(defined_in, Some(HookSource::Host));
+    assert_eq!(
+        message,
+        "post-backup command 1 of 1 was stopped by a signal\nDefined in: host dragon (Sources > \
+         Files)."
+    );
+}
+
+/// A server older than the setting does not say where the commands are from.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failing_command_of_unknown_origin_claims_none() {
+    let mut target = test_target();
+    target.pre_backup_commands = vec![HookCommand::new("exit 1")];
+
+    let (message, defined_in) = hook_failure(&target).await;
+
+    assert_eq!(defined_in, None);
+    assert_eq!(message, "pre-backup command 1 of 1 failed with exit code 1");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn test_pre_backup_command_success() {
@@ -451,7 +536,10 @@ async fn test_pre_backup_command_failure() {
 
     let result = engine.run_backup(&target, None, None).await;
     assert!(result.is_err());
-    assert!(matches!(result.unwrap_err(), BackupError::BorgFailed(_)));
+    assert!(matches!(
+        result.unwrap_err(),
+        BackupError::HookFailed { .. }
+    ));
 }
 
 #[tokio::test]
@@ -462,8 +550,8 @@ async fn test_pre_backup_command_failure_includes_stderr() {
 
     let result = engine.run_backup(&target, None, None).await;
     let err = result.unwrap_err();
-    let BackupError::BorgFailed(msg) = err else {
-        panic!("expected BorgFailed, got {err:?}");
+    let BackupError::HookFailed { message: msg, .. } = err else {
+        panic!("expected HookFailed, got {err:?}");
     };
     assert!(
         msg.contains("connection refused"),
@@ -481,8 +569,8 @@ async fn test_pre_backup_command_failure_includes_stdout() {
 
     let result = engine.run_backup(&target, None, None).await;
     let err = result.unwrap_err();
-    let BackupError::BorgFailed(msg) = err else {
-        panic!("expected BorgFailed, got {err:?}");
+    let BackupError::HookFailed { message: msg, .. } = err else {
+        panic!("expected HookFailed, got {err:?}");
     };
     assert!(
         msg.contains("retrying connection"),
@@ -505,8 +593,8 @@ async fn test_post_backup_command_failure_includes_stdout() {
 
     let result = engine.run_backup(&target, None, None).await;
     let err = result.unwrap_err();
-    let BackupError::BorgFailed(msg) = err else {
-        panic!("expected BorgFailed, got {err:?}");
+    let BackupError::HookFailed { message: msg, .. } = err else {
+        panic!("expected HookFailed, got {err:?}");
     };
     assert!(
         msg.contains("cleanup starting"),
@@ -536,8 +624,8 @@ async fn test_hook_command_failure_keeps_stderr_when_stdout_is_huge() {
 
     let result = engine.run_backup(&target, None, None).await;
     let err = result.unwrap_err();
-    let BackupError::BorgFailed(msg) = err else {
-        panic!("expected BorgFailed, got {err:?}");
+    let BackupError::HookFailed { message: msg, .. } = err else {
+        panic!("expected HookFailed, got {err:?}");
     };
     assert!(
         msg.contains("stderr:"),
@@ -556,7 +644,7 @@ async fn test_pre_backup_command_respects_configured_timeout() {
     target.hook_timeout_seconds = 1;
     target.pre_backup_commands = vec![HookCommand::new("sleep 5")];
 
-    let msg = mock_borg_failure(&target).await;
+    let (msg, _) = hook_failure(&target).await;
     assert!(
         msg.contains("timed out after 1 seconds"),
         "error message should reflect the configured timeout: {msg}"
@@ -585,7 +673,7 @@ async fn test_pre_backup_command_timeout_overrides_schedule_default() {
         timeout_seconds: Some(1),
     }];
 
-    let msg = mock_borg_failure(&target).await;
+    let (msg, _) = hook_failure(&target).await;
     assert!(
         msg.contains("timed out after 1 seconds"),
         "the command's own timeout should win over the schedule default: {msg}"
@@ -617,9 +705,9 @@ async fn test_post_backup_command_uses_its_own_timeout() {
         timeout_seconds: Some(1),
     }];
 
-    let msg = mock_borg_failure(&target).await;
+    let (msg, _) = hook_failure(&target).await;
     assert!(
-        msg.contains("post-backup hook command timed out after 1 seconds"),
+        msg.contains("post-backup command 1 of 1 timed out after 1 seconds"),
         "post-backup hooks honour their own timeout: {msg}"
     );
 }
@@ -1468,6 +1556,7 @@ fn create_result(status: BackupStatus, warnings: Vec<String>) -> CreateResult {
         warning_kind: shared::types::BackupWarningKind::General,
         archive_name: "archive".to_owned(),
         borg_command: "borg create".to_owned(),
+        failed_command_source: None,
     }
 }
 
@@ -1527,6 +1616,10 @@ fn a_failed_backup_still_names_the_snapshots_it_left_behind() {
         BackupError::StatsParse("bad json".to_owned()),
         BackupError::DumpFailed("dump failed".to_owned()),
         BackupError::SnapshotFailed("snapshot failed".to_owned()),
+        BackupError::HookFailed {
+            message: "hook failed".to_owned(),
+            defined_in: Some(HookSource::Host),
+        },
     ] {
         assert!(
             named(error).ends_with("; could not remove the snapshot of ZFS snapshot tank@x: busy")
@@ -1794,14 +1887,12 @@ async fn a_hook_on_a_host_with_hooks_off_is_refused_when_it_would_run() {
         ),
     ));
 
-    let refused = engine
-        .run_hook_command(
-            &HookCommand::new("touch /tmp/never"),
-            HookPhase::PreBackup,
-            5,
-            None,
-        )
-        .await;
+    let mut target = test_target();
+    target.pre_backup_commands = vec![HookCommand::new("touch /tmp/never")];
+    let hook = HookRun::all_of(&target, HookPhase::PreBackup)
+        .next()
+        .unwrap();
+    let refused = engine.run_hook_command(&hook, None).await;
 
     assert!(
         matches!(&refused, Err(BackupError::HostPolicy(reason)) if reason.contains("hook commands off")),
@@ -1827,14 +1918,12 @@ async fn a_local_hook_whose_script_is_gone_is_refused_when_it_would_run() {
     let engine =
         BackupEngine::new(TaskRegistry::default()).with_host_limits(std::sync::Arc::new(limits));
 
-    let refused = engine
-        .run_hook_command(
-            &HookCommand::new("pre-backup"),
-            HookPhase::PreBackup,
-            5,
-            None,
-        )
-        .await;
+    let mut target = test_target();
+    target.pre_backup_commands = vec![HookCommand::new("pre-backup")];
+    let hook = HookRun::all_of(&target, HookPhase::PreBackup)
+        .next()
+        .unwrap();
+    let refused = engine.run_hook_command(&hook, None).await;
 
     assert!(
         matches!(

@@ -282,6 +282,7 @@ async fn record_archive(fixture: &Fixture, name: &str) {
             archive_name: Some(name.to_owned()),
             borg_command: None,
             run_id: None,
+            failed_command_source: None,
         },
     )
     .await

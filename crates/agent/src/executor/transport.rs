@@ -192,6 +192,8 @@ pub fn backup_target_from_repo(
         pre_backup_commands: schedule.map_or_else(Vec::new, |s| s.pre_backup_commands.clone()),
         post_backup_commands: schedule.map_or_else(Vec::new, |s| s.post_backup_commands.clone()),
         hook_timeout_seconds: schedule.map_or(60, |s| s.hook_timeout_seconds),
+        hook_source: schedule.and_then(|s| s.hook_source),
+        schedule_name: schedule.map_or_else(String::new, |s| s.name.clone()),
         skip_targets: Vec::new(),
         exclude_patterns: schedule.map_or_else(Vec::new, |s| s.exclude_patterns.clone()),
         include_patterns: schedule.map_or_else(Vec::new, |s| s.include_patterns.clone()),

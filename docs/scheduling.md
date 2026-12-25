@@ -504,13 +504,13 @@ Each entry is one `sh -c` invocation, so a single command may span several lines
 
 A failing pre-backup command aborts the backup, and no post-backup command runs. Post-backup commands run only after `borg create` succeeded or finished with warnings — a failed backup leaves whatever the pre-backup commands produced in place, rather than deleting data that was never uploaded.
 
-Where both levels are set, the agent's defaults run first for pre-backup and last for post-backup, so a schedule's own commands sit inside the agent's.
+The host's commands and a schedule's own are never combined. A schedule set to **Own files** runs only the commands in its own files, and the ones on the host's **Sources → Files** do not run for it, even if the host's were changed more recently.
 
 While a backup runs, the **Backup in progress** card on the agent's Overview and the schedule's Overview shows what its hook commands print as **Script output**, line by line as they print it. Standard error lines are tinted. A pre-backup command that takes a while therefore shows what it is doing, instead of the card sitting at *Waiting for progress...* until `borg create` starts. The card keeps the newest 200 lines, including those printed before you opened the page.
 
 While a [database dump](database-dumps.md#long-dumps) runs, the card names it under **Dumping**, with how long it has been preparing or how much it has sent so far.
 
-When a hook command fails, the run's **View error** detail (see [Schedule Detail Tabs](#schedule-detail-tabs)) includes the command's stdout and stderr alongside its exit code, so you can diagnose the failure without shelling into the agent host.
+When a hook command fails, the run's **View error** detail (see [Schedule Detail Tabs](#schedule-detail-tabs)) includes the command's stdout and stderr alongside its exit code, so you can diagnose the failure without shelling into the agent host. The error also says which command failed, such as *pre-backup command 2 of 3*, and where it is defined: on the host or in the schedule's own files. **Edit command** (**View command** if you are not an admin) opens that place. The error does not repeat the command itself, since a command can contain a password.
 
 ### Timeouts
 

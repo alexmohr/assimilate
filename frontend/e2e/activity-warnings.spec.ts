@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-import { expect, loginAsAdmin, test } from './fixtures'
+import { expect, loginAsAdmin, seededIdByName, test } from './fixtures'
 import type { Locator, Page, Route } from '@playwright/test'
 
 function makeWarningReport(): object {
@@ -298,6 +298,47 @@ test('expands failed report row and shows the hook command stdout and stderr', a
   await expect(errorText).toContainText(
     'lvcreate: Snapshot origin volume /dev/vg0/media not found.',
   )
+})
+
+test('leads from a failed command to the schedule that defines it', async ({
+  page,
+}: {
+  page: Page
+}) => {
+  await loginAsAdmin(page)
+
+  // media-store-01 has commands of its own, but this schedule has its own
+  // files, so only the schedule's commands run.
+  const name = 'Catch-up on an offline repository demo'
+  const scheduleId = await seededIdByName(page, '/api/schedules', name)
+  await stubActivityLog(page, {
+    activity: () => [makeFailedActivityRow()],
+    reports: () => ({
+      reports: [
+        {
+          ...makeHookFailureReport(),
+          schedule_id: scheduleId,
+          failed_command_source: 'schedule',
+          error_message:
+            'pre-backup command 1 of 1 failed: command not found (exit code 127)\n' +
+            `Defined in: schedule "${name}" (own files). ` +
+            'The commands set on host media-store-01 are not used.',
+        },
+      ],
+      total: 1,
+    }),
+  })
+  await page.goto('/activity')
+  await openRow(failedRows(page).first())
+
+  await expect(page.locator('.error-pre')).toContainText(
+    'Defined in: schedule "Catch-up on an offline repository demo" (own files)',
+  )
+  await page.getByRole('link', { name: 'Edit command' }).click()
+  await expect(page).toHaveURL(
+    new RegExp(`/schedules/${scheduleId}\\?tab=settings&section=sources`),
+  )
+  await expect(page.getByText('echo Preparing the media snapshot')).toBeVisible()
 })
 
 test('acknowledges a warning row, hides it, and can undo it via the filter', async ({

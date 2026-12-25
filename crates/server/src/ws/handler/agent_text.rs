@@ -162,6 +162,7 @@ mod tests {
             archive_name: Some("archive".to_owned()),
             borg_command: Some(command.to_owned()),
             run_id: Some("run".to_owned()),
+            failed_command_source: None,
         }
     }
 

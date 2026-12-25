@@ -279,6 +279,7 @@ impl BackupEngine {
                     warning_kind,
                     archive_name,
                     borg_command,
+                    failed_command_source: None,
                 })
             }
             1 if stderr_has_warnings(&stderr) => {
@@ -326,6 +327,7 @@ impl BackupEngine {
                     warning_kind,
                     archive_name,
                     borg_command,
+                    failed_command_source: None,
                 })
             }
             _ => Err(BackupError::BorgFailed(format!(

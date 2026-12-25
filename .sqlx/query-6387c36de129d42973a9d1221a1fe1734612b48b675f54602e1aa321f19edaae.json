@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT channel_type, config, smtp_password_encrypted FROM notification_channels WHERE id = $1",
+  "query": "SELECT channel_type, config, smtp_password_encrypted, secret_encrypted FROM notification_channels WHERE id = $1",
   "describe": {
     "columns": [
       {
@@ -35,6 +35,17 @@
             "name": "smtp_password_encrypted"
           }
         }
+      },
+      {
+        "ordinal": 3,
+        "name": "secret_encrypted",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "notification_channels",
+            "name": "secret_encrypted"
+          }
+        }
       }
     ],
     "parameters": {
@@ -45,8 +56,9 @@
     "nullable": [
       false,
       false,
+      true,
       true
     ]
   },
-  "hash": "4422f8be7771256f6820bcccca0ea13dc0cc654905d82734a8fd7e8f258dec3b"
+  "hash": "6387c36de129d42973a9d1221a1fe1734612b48b675f54602e1aa321f19edaae"
 }

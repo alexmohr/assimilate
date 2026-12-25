@@ -49,31 +49,37 @@ pub(crate) const DEFAULT_BODY_TEMPLATE: &str = concat!(
     "View activity log: {{activity_url}}",
 );
 
-/// The default body a new web-push channel starts with. Unlike the multi-line email/webhook
-/// default, this stays a single short line: a push toast is typically clipped to one or two
-/// lines by the browser, so the old fixed-format `build_push_body` (repo name plus a truncated
-/// error, falling back to hostname when neither is present) was deliberately terse, and
-/// backfilling the long label-per-line [`DEFAULT_BODY_TEMPLATE`] onto push channels would just
-/// get silently cut off. Leads with `{{host}}` -- already duplicated between the title and body
-/// in the multi-line default (its `Host:` line), so this isn't a new inconsistency -- so an
-/// event with neither `{{repository}}` nor `{{error}}` (`agent_connected`/`agent_disconnected`)
-/// still renders something instead of a lone blank space, matching `build_push_body`'s
-/// hostname fallback without needing this template engine to support the conditional branching
-/// `build_push_body` used. Trailing blank-safe fields just leave harmless trailing whitespace.
+/// The default body a new web-push or messaging service channel starts with. Unlike the multi-line
+/// email/webhook default, this stays a single short line: a push toast is typically clipped to one
+/// or two lines by the browser, so the old fixed-format `build_push_body` (repo name plus a
+/// truncated error, falling back to hostname when neither is present) was deliberately terse, and
+/// backfilling the long label-per-line [`DEFAULT_BODY_TEMPLATE`] onto push channels would just get
+/// silently cut off. Leads with `{{host}}` -- already duplicated between the title and body in the
+/// multi-line default (its `Host:` line), so this isn't a new inconsistency -- so an event with
+/// neither `{{repository}}` nor `{{error}}` (`agent_connected`/`agent_disconnected`) still renders
+/// something instead of a lone blank space, matching `build_push_body`'s hostname fallback without
+/// needing this template engine to support the conditional branching `build_push_body` used.
+/// Trailing blank-safe fields just leave harmless trailing whitespace.
 pub(crate) const DEFAULT_PUSH_BODY_TEMPLATE: &str = "{{host}} {{repository}} {{error}}";
 
-/// Fills in `title_template`/`body_template` on a channel config with the shared defaults
-/// when the caller didn't supply them, so every channel -- created through the UI or the raw
-/// API alike -- has an explicit, persisted content template from the moment it exists rather
-/// than relying on a client to have pre-filled a form. A no-op once both are present (e.g. an
-/// update that already carries the channel's current template). The body default depends on
-/// the transport: web push gets the short [`DEFAULT_PUSH_BODY_TEMPLATE`] instead of the
-/// multi-line [`DEFAULT_BODY_TEMPLATE`], since a push toast has no room for the latter.
+/// Fills in `title_template`/`body_template` on a channel config with the shared defaults when the
+/// caller didn't supply them, so every channel -- created through the UI or the raw API alike --
+/// has an explicit, persisted content template from the moment it exists rather than relying on a
+/// client to have pre-filled a form. A no-op once both are present (e.g. an update that already
+/// carries the channel's current template). The body default depends on the transport: web push
+/// and the messaging services get the short [`DEFAULT_PUSH_BODY_TEMPLATE`] instead of the
+/// multi-line [`DEFAULT_BODY_TEMPLATE`], since a push toast or a chat message has no room for the
+/// latter.
 pub(crate) fn apply_default_template(config: &mut ChannelConfig) {
-    let default_body = if config.channel_type() == ChannelType::WebPush {
-        DEFAULT_PUSH_BODY_TEMPLATE
-    } else {
-        DEFAULT_BODY_TEMPLATE
+    let default_body = match config.channel_type() {
+        ChannelType::Email | ChannelType::Webhook => DEFAULT_BODY_TEMPLATE,
+        ChannelType::WebPush
+        | ChannelType::Ntfy
+        | ChannelType::Gotify
+        | ChannelType::Telegram
+        | ChannelType::Pushover
+        | ChannelType::Slack
+        | ChannelType::Discord => DEFAULT_PUSH_BODY_TEMPLATE,
     };
     let templates = config.templates_mut();
     templates

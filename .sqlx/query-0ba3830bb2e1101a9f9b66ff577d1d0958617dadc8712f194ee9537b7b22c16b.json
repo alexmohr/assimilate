@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT nc.id, nc.channel_type, nc.config, nc.smtp_password_encrypted,\n               nc.link_target, nc.link_url, nr.repo_id AS rule_repo_id,\n               nr.agent_id AS rule_agent_id, nr.schedule_id AS rule_schedule_id\n        FROM notification_channels nc\n        INNER JOIN notification_rules nr ON nr.channel_id = nc.id\n        WHERE nr.event_type = $1\n          AND nr.enabled = true\n          AND nc.enabled = true\n           AND (nc.scope = '{}' OR nc.scope IS NULL\n                OR (($2::bigint IS NULL\n                     OR NOT nc.scope ? 'repo_ids'\n                     OR nc.scope->'repo_ids' = '[]'::jsonb\n                     OR nc.scope->'repo_ids' @> to_jsonb($2::bigint))\n                AND ($3::bigint IS NULL\n                     OR NOT nc.scope ? 'agent_ids'\n                     OR nc.scope->'agent_ids' = '[]'::jsonb\n                     OR nc.scope->'agent_ids' @> to_jsonb($3::bigint))\n                AND ($4::bigint IS NULL\n                     OR NOT nc.scope ? 'schedule_ids'\n                     OR nc.scope->'schedule_ids' = '[]'::jsonb\n                     OR nc.scope->'schedule_ids' @> to_jsonb($4::bigint))))\n        ORDER BY nc.id\n        ",
+  "query": "\n        SELECT nc.id, nc.channel_type, nc.config, nc.smtp_password_encrypted,\n               nc.secret_encrypted, nc.link_target, nc.link_url, nr.repo_id AS rule_repo_id,\n               nr.agent_id AS rule_agent_id, nr.schedule_id AS rule_schedule_id\n        FROM notification_channels nc\n        INNER JOIN notification_rules nr ON nr.channel_id = nc.id\n        WHERE nr.event_type = $1\n          AND nr.enabled = true\n          AND nc.enabled = true\n           AND (nc.scope = '{}' OR nc.scope IS NULL\n                OR (($2::bigint IS NULL\n                     OR NOT nc.scope ? 'repo_ids'\n                     OR nc.scope->'repo_ids' = '[]'::jsonb\n                     OR nc.scope->'repo_ids' @> to_jsonb($2::bigint))\n                AND ($3::bigint IS NULL\n                     OR NOT nc.scope ? 'agent_ids'\n                     OR nc.scope->'agent_ids' = '[]'::jsonb\n                     OR nc.scope->'agent_ids' @> to_jsonb($3::bigint))\n                AND ($4::bigint IS NULL\n                     OR NOT nc.scope ? 'schedule_ids'\n                     OR nc.scope->'schedule_ids' = '[]'::jsonb\n                     OR nc.scope->'schedule_ids' @> to_jsonb($4::bigint))))\n        ORDER BY nc.id\n        ",
   "describe": {
     "columns": [
       {
@@ -49,6 +49,17 @@
       },
       {
         "ordinal": 4,
+        "name": "secret_encrypted",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "notification_channels",
+            "name": "secret_encrypted"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
         "name": "link_target",
         "type_info": "Text",
         "origin": {
@@ -59,7 +70,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "link_url",
         "type_info": "Text",
         "origin": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "rule_repo_id",
         "type_info": "Int8",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "rule_agent_id",
         "type_info": "Int8",
         "origin": {
@@ -92,7 +103,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "rule_schedule_id",
         "type_info": "Int8",
         "origin": {
@@ -116,6 +127,7 @@
       false,
       false,
       true,
+      true,
       false,
       true,
       true,
@@ -123,5 +135,5 @@
       true
     ]
   },
-  "hash": "a59f33185cb024b7c948fca55810c136270fadccc7a17f5b31550e3cff08b805"
+  "hash": "0ba3830bb2e1101a9f9b66ff577d1d0958617dadc8712f194ee9537b7b22c16b"
 }

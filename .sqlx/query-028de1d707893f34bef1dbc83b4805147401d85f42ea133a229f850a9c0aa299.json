@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO notification_channels\n            (name, channel_type, config, smtp_password_encrypted, enabled, scope, link_target,\n             link_url, created_at, updated_at)\n        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())\n        RETURNING id\n        ",
+  "query": "\n        INSERT INTO notification_channels\n            (name, channel_type, config, smtp_password_encrypted, enabled, scope, link_target,\n             link_url, secret_encrypted, created_at, updated_at)\n        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW(), NOW())\n        RETURNING id\n        ",
   "describe": {
     "columns": [
       {
@@ -24,12 +24,13 @@
         "Bool",
         "Jsonb",
         "Text",
-        "Text"
+        "Text",
+        "Bytea"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "4ccbc8cde0598a0fc99c683ca2e234d5212dcd76f6e5503393e3ae94dca129b4"
+  "hash": "028de1d707893f34bef1dbc83b4805147401d85f42ea133a229f850a9c0aa299"
 }

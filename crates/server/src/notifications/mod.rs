@@ -3,6 +3,8 @@
 
 /// Email notification channel dispatcher.
 pub mod email;
+/// Messaging service channels: ntfy, Gotify, Telegram, Pushover, Slack and Discord.
+pub mod messaging;
 /// Outbound URL validation and DNS resolution helpers.
 pub mod net;
 /// The notification editor's live preview, rendered like a real delivery.
@@ -42,6 +44,9 @@ pub enum NotificationError {
     /// The push service refused a web push.
     #[error("web push error: {0}")]
     WebPush(#[from] web_push::PushRejected),
+    /// A messaging service refused a message.
+    #[error("{0}")]
+    Service(#[from] messaging::ServiceRefusal),
     /// Database query or connection error.
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
@@ -51,8 +56,8 @@ pub enum NotificationError {
     /// JSON serialization or deserialization error.
     #[error("serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
-    /// A stored channel secret (the SMTP password or a webhook header value) could not be
-    /// decrypted or encrypted.
+    /// A stored channel secret (the SMTP password, a webhook header value or a messaging service's
+    /// token) could not be decrypted or encrypted.
     #[error("channel secret error: {0}")]
     Crypto(#[from] shared::crypto::CryptoError),
 }
@@ -133,6 +138,7 @@ struct MatchedChannel {
     channel_type: String,
     config: serde_json::Value,
     smtp_password_encrypted: Option<Vec<u8>>,
+    secret_encrypted: Option<Vec<u8>>,
     link_target: String,
     link_url: Option<String>,
     rule_repo_id: Option<i64>,
@@ -302,7 +308,7 @@ pub async fn dispatch(
         MatchedChannel,
         r#"
         SELECT nc.id, nc.channel_type, nc.config, nc.smtp_password_encrypted,
-               nc.link_target, nc.link_url, nr.repo_id AS rule_repo_id,
+               nc.secret_encrypted, nc.link_target, nc.link_url, nr.repo_id AS rule_repo_id,
                nr.agent_id AS rule_agent_id, nr.schedule_id AS rule_schedule_id
         FROM notification_channels nc
         INNER JOIN notification_rules nr ON nr.channel_id = nc.id
@@ -342,9 +348,8 @@ pub async fn dispatch(
         let payload = channel_payload(&payload, &channel, base_url.as_deref());
         let channel_id = channel.id;
         let channel_config = stored_channel_config(&channel.channel_type, channel.config);
-        let smtp_password = channel
-            .smtp_password_encrypted
-            .map(email::EncryptedSmtpPassword::from);
+        let secrets =
+            ChannelSecrets::from_columns(channel.smtp_password_encrypted, channel.secret_encrypted);
         let event_type_str = event.event_type.to_string();
         let delivery_guard = service.begin_delivery();
 
@@ -352,14 +357,7 @@ pub async fn dispatch(
             let _delivery_guard = delivery_guard;
             let result = match channel_config {
                 Ok(config) => {
-                    deliver_to_channel(
-                        &service,
-                        channel_id,
-                        &config,
-                        smtp_password.as_ref(),
-                        &payload,
-                    )
-                    .await
+                    deliver_to_channel(&service, channel_id, &config, &secrets, &payload).await
                 }
                 Err(e) => Err(e),
             };
@@ -432,17 +430,39 @@ pub fn stored_channel_config(
         .map_err(|e| NotificationError::Config(e.to_string()))
 }
 
+/// The secrets stored in a channel's own row, still encrypted. A webhook's header values are in a
+/// table of their own.
+#[derive(Debug, Default)]
+pub struct ChannelSecrets {
+    /// An email channel's SMTP password.
+    pub smtp_password: Option<email::EncryptedSmtpPassword>,
+    /// A messaging service channel's token or webhook URL.
+    pub service: Option<secret::StoredSecret>,
+}
+
+impl ChannelSecrets {
+    /// Wraps the `smtp_password_encrypted` and `secret_encrypted` columns.
+    #[must_use]
+    pub fn from_columns(smtp_password: Option<Vec<u8>>, service: Option<Vec<u8>>) -> Self {
+        Self {
+            smtp_password: smtp_password.map(email::EncryptedSmtpPassword::from),
+            service: service.map(secret::StoredSecret::from),
+        }
+    }
+}
+
 /// # Errors
 ///
 /// Returns an error if:
 /// - [`NotificationError::Config`]: the notification channel is misconfigured
 /// - [`NotificationError::WebPush`]: the operation fails
+/// - [`NotificationError::Service`]: a messaging service refuses the message
 /// - [`NotificationError::Crypto`]: a stored channel secret cannot be decrypted
 pub async fn deliver_to_channel(
     service: &NotificationService,
     channel_id: i64,
     config: &ChannelConfig,
-    smtp_password: Option<&email::EncryptedSmtpPassword>,
+    secrets: &ChannelSecrets,
     payload: &serde_json::Value,
 ) -> Result<(), NotificationError> {
     // Backfills `title_template`/`body_template` the same way `create_channel` does, so a
@@ -454,7 +474,8 @@ pub async fn deliver_to_channel(
 
     match &config {
         ChannelConfig::Email(cfg) => {
-            email::send(cfg, smtp_password.into(), &service.encryption_key, payload).await
+            let password = secrets.smtp_password.as_ref().into();
+            email::send(cfg, password, &service.encryption_key, payload).await
         }
         ChannelConfig::Webhook(cfg) => {
             let headers = webhook::load_headers(&service.pool, channel_id).await?;
@@ -468,6 +489,21 @@ pub async fn deliver_to_channel(
             .await
         }
         ChannelConfig::WebPush(cfg) => deliver_web_push(cfg, payload, &service.pool).await,
+        ChannelConfig::Ntfy(_)
+        | ChannelConfig::Gotify(_)
+        | ChannelConfig::Telegram(_)
+        | ChannelConfig::Pushover(_)
+        | ChannelConfig::Slack(_)
+        | ChannelConfig::Discord(_) => {
+            messaging::send(
+                &config,
+                secrets.service.as_ref(),
+                &service.encryption_key,
+                &messaging::Message::from_event(&config, payload),
+                net::HttpTimeouts::DEFAULT,
+            )
+            .await
+        }
     }
 }
 
@@ -1201,6 +1237,7 @@ mod tests {
             channel_type: "webhook".to_owned(),
             config: serde_json::json!({}),
             smtp_password_encrypted: None,
+            secret_encrypted: None,
             link_target: link_target.to_owned(),
             link_url: link_url.map(ToOwned::to_owned),
             rule_repo_id: None,
@@ -1757,6 +1794,38 @@ mod tests {
             status.parse::<DeliveryStatus>().unwrap(),
             DeliveryStatus::Sent
         );
+    }
+
+    /// A messaging service's token lives only in `secret_encrypted`; `dispatch` must hand that
+    /// column to the sender, which decrypts it before anything is sent. A value encrypted under
+    /// another key proves both.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn dispatch_decrypts_the_stored_service_secret_before_sending(pool: sqlx::PgPool) {
+        let other_key = shared::crypto::derive_key(b"some-other-server").unwrap();
+        let stored = secret::StoredSecret::encrypt("hunter2", &other_key).unwrap();
+        let channel_id = insert_channel(
+            &pool,
+            "test-telegram",
+            ChannelType::Telegram,
+            serde_json::json!({ "chat_id": "1" }),
+        )
+        .await;
+        sqlx::query!(
+            "UPDATE notification_channels SET secret_encrypted = $2 WHERE id = $1",
+            channel_id,
+            stored.as_bytes(),
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let delivery = deliver_a_backup_success(&pool, channel_id).await;
+
+        assert_eq!(delivery.status, DeliveryStatus::Failed.to_string());
+        let error = delivery.error_message.unwrap();
+        assert!(error.contains("channel secret error"), "{error}");
+        assert!(!error.contains("hunter2"));
     }
 
     /// Regression test for the core new glue behind the Activity Log deep-linking feature:

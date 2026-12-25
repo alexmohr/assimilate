@@ -155,9 +155,9 @@ pub(super) fn for_update(
         .map(HeaderChange::Replace)
 }
 
-/// Whether both URLs share scheme, host and port, i.e. whether a stored header is still going
+/// Whether both URLs share scheme, host and port, i.e. whether a stored secret is still going
 /// to the server it was entered for. A URL that does not parse never matches.
-fn same_origin(stored: &str, requested: &str) -> bool {
+pub(super) fn same_origin(stored: &str, requested: &str) -> bool {
     let origin = |url: &str| Url::parse(url.trim()).ok().map(|url| url.origin());
     match (origin(stored), origin(requested)) {
         (Some(stored), Some(requested)) => stored.is_tuple() && stored == requested,

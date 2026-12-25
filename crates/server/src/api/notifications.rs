@@ -3,6 +3,7 @@
 
 #[cfg(test)]
 mod audit_tests;
+mod service_channel;
 mod smtp_password;
 mod text_limits;
 mod webhook_headers;
@@ -36,14 +37,17 @@ use crate::{
     AppState, db,
     error::{ApiError, ApiJson},
     notifications::{
+        ChannelSecrets,
         email::{EncryptedSmtpPassword, EnteredSmtpPassword, SmtpLogin, SmtpPassword},
+        secret::StoredSecret,
         vapid, webhook,
     },
 };
 
 /// A `notification_channels` row as stored, before its `channel_type`/`config` pair and its
 /// `scope` are parsed into their types. Only whether an SMTP password is stored is read, never
-/// the password, and only the names of the webhook headers, never their values.
+/// the password, only the names of the webhook headers, never their values, and only whether a
+/// messaging service's secret is stored.
 #[derive(Debug, FromRow)]
 struct ChannelRow {
     id: i64,
@@ -51,6 +55,7 @@ struct ChannelRow {
     channel_type: String,
     config: serde_json::Value,
     has_password: bool,
+    has_secret: bool,
     webhook_headers: JsonColumn<Vec<WebhookHeaderStatus>>,
     enabled: bool,
     scope: serde_json::Value,
@@ -79,6 +84,7 @@ impl TryFrom<ChannelRow> for NotificationChannelResponse {
             config,
             has_password: row.has_password,
             webhook_headers: row.webhook_headers.0,
+            has_secret: row.has_secret,
             enabled: row.enabled,
             scope,
             link: NotificationLink {
@@ -243,11 +249,13 @@ pub struct DeliveryQuery {
     pub limit: Option<PageLimit>,
 }
 
-/// Rejects a channel configuration whose content templates are present but blank. Its shape
-/// is already checked by the time it is typed.
+/// Rejects a channel configuration whose content templates are present but blank, or whose
+/// settings its messaging service could not use. Its shape is already checked by the time it is
+/// typed.
 fn validate_channel_config(config: &ChannelConfig) -> Result<(), ApiError> {
     crate::notifications::template::validate_template_fields(config)
-        .map_err(|field| ApiError::BadRequest(format!("{field} must not be blank")))
+        .map_err(|field| ApiError::BadRequest(format!("{field} must not be blank")))?;
+    service_channel::validate_config(config)
 }
 
 fn stored_config(config: &ChannelConfig) -> Result<serde_json::Value, ApiError> {
@@ -304,6 +312,7 @@ async fn channel_rows(
         r#"
         SELECT nc.id, nc.name, nc.channel_type, nc.config - 'smtp_password' AS "config!",
                nc.smtp_password_encrypted IS NOT NULL AS "has_password!",
+               nc.secret_encrypted IS NOT NULL AS "has_secret!",
                COALESCE(
                    (SELECT jsonb_agg(
                                jsonb_build_object(
@@ -336,15 +345,30 @@ async fn fetch_channel(
         .ok_or_else(|| ApiError::NotFound(format!("channel {id} not found")))
 }
 
-/// A channel's configuration and its stored SMTP password, for delivering or logging in
-/// through it. Never returned to a client.
+/// Locks channel `id` against concurrent updates until `conn`'s transaction ends, and reads it.
+async fn lock_channel(
+    conn: &mut sqlx::PgConnection,
+    id: i64,
+) -> Result<NotificationChannelResponse, ApiError> {
+    sqlx::query_scalar!(
+        "SELECT id FROM notification_channels WHERE id = $1 FOR UPDATE",
+        id
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or_else(|| ApiError::NotFound(format!("channel {id} not found")))?;
+    fetch_channel(conn, id).await?.try_into()
+}
+
+/// A channel's configuration and its stored secrets, for delivering or logging in through it.
+/// Never returned to a client.
 async fn fetch_channel_for_delivery(
     pool: &sqlx::PgPool,
     id: i64,
-) -> Result<(ChannelConfig, Option<EncryptedSmtpPassword>), ApiError> {
+) -> Result<(ChannelConfig, ChannelSecrets), ApiError> {
     let row = sqlx::query!(
-        "SELECT channel_type, config, smtp_password_encrypted FROM notification_channels WHERE id \
-         = $1",
+        "SELECT channel_type, config, smtp_password_encrypted, secret_encrypted FROM \
+         notification_channels WHERE id = $1",
         id,
     )
     .fetch_optional(pool)
@@ -354,7 +378,7 @@ async fn fetch_channel_for_delivery(
         .map_err(|e| ApiError::Internal(format!("channel {id} has an invalid config: {e}")))?;
     Ok((
         config,
-        row.smtp_password_encrypted.map(EncryptedSmtpPassword::from),
+        ChannelSecrets::from_columns(row.smtp_password_encrypted, row.secret_encrypted),
     ))
 }
 
@@ -408,6 +432,8 @@ pub async fn create_channel(
     let mut config = input.into_config(admin.0.user_id);
     crate::notifications::template::apply_default_template(&mut config);
     validate_channel_config(&config)?;
+    let secret =
+        service_channel::for_new_channel(&config, req.secret.as_ref(), &state.encryption_key)?;
     let (link_target, link_url) = stored_link(&req.link.unwrap_or_default())?;
 
     let mut tx = state.pool.begin().await?;
@@ -415,8 +441,8 @@ pub async fn create_channel(
         r#"
         INSERT INTO notification_channels
             (name, channel_type, config, smtp_password_encrypted, enabled, scope, link_target,
-             link_url, created_at, updated_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
+             link_url, secret_encrypted, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW(), NOW())
         RETURNING id
         "#,
         &req.name,
@@ -427,6 +453,7 @@ pub async fn create_channel(
         stored_scope(&req.scope.unwrap_or_default())?,
         link_target,
         link_url,
+        secret.as_ref().map(StoredSecret::as_bytes),
     )
     .fetch_one(&mut *tx)
     .await?;
@@ -447,6 +474,17 @@ pub async fn create_channel(
     Ok((StatusCode::CREATED, Json(channel)))
 }
 
+/// Rejects a blank new name and texts longer than their limits.
+fn validate_update(req: &UpdateChannelRequest) -> Result<(), ApiError> {
+    if let Some(ref name) = req.name
+        && name.trim().is_empty()
+    {
+        return Err(ApiError::BadRequest("name must not be empty".to_owned()));
+    }
+    helpers::validate_opt_max_len(req.name.as_deref(), "name", MaxLen::Name)?;
+    req.config.as_ref().map_or(Ok(()), text_limits::validate)
+}
+
 /// Partially updates an existing notification channel's fields. A new configuration must be
 /// for the channel's own transport; a web push channel keeps pushing to the devices of the
 /// user it was created for.
@@ -463,15 +501,10 @@ pub async fn update_channel(
     Path(id): Path<i64>,
     ApiJson(req): ApiJson<UpdateChannelRequest>,
 ) -> Result<Json<NotificationChannelResponse>, ApiError> {
-    if let Some(ref name) = req.name
-        && name.trim().is_empty()
-    {
-        return Err(ApiError::BadRequest("name must not be empty".to_owned()));
-    }
-    helpers::validate_opt_max_len(req.name.as_deref(), "name", MaxLen::Name)?;
-    req.config.as_ref().map_or(Ok(()), text_limits::validate)?;
+    validate_update(&req)?;
 
     let mut tx = state.pool.begin().await?;
+    let existing = lock_channel(&mut tx, id).await?;
     let (config, smtp_password, header_change) = match req.config {
         None => (None, None, webhook_headers::HeaderChange::Keep),
         Some(mut input) => {
@@ -480,15 +513,6 @@ pub async fn update_channel(
                 .take_webhook_headers()
                 .map(webhook_headers::parse)
                 .transpose()?;
-            sqlx::query_scalar!(
-                "SELECT id FROM notification_channels WHERE id = $1 FOR UPDATE",
-                id
-            )
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(|| ApiError::NotFound(format!("channel {id} not found")))?;
-            let existing =
-                NotificationChannelResponse::try_from(fetch_channel(&mut *tx, id).await?)?;
             let config = existing
                 .config
                 .clone()
@@ -512,14 +536,24 @@ pub async fn update_channel(
                 entered_headers,
                 &state.encryption_key,
             )?;
-            (Some(stored_config(&config)?), smtp_password, header_change)
+            (Some(config), smtp_password, header_change)
         }
     };
+    let secret_change = service_channel::for_update(
+        &existing,
+        config.as_ref(),
+        service_channel::EnteredSecret {
+            secret: req.secret.as_ref(),
+            clear: req.clear_secret,
+        },
+        &state.encryption_key,
+    )?;
+    let config = config.as_ref().map(stored_config).transpose()?;
     let scope = req.scope.as_ref().map(stored_scope).transpose()?;
     let link = req.link.as_ref().map(stored_link).transpose()?;
     let (link_target, link_url) = link.map_or((None, None), |(target, url)| (Some(target), url));
 
-    sqlx::query_scalar!(
+    sqlx::query!(
         r#"
         UPDATE notification_channels
         SET name = COALESCE($1::text, name),
@@ -527,11 +561,11 @@ pub async fn update_channel(
             enabled = COALESCE($3::bool, enabled),
             scope = COALESCE($4::jsonb, scope),
             smtp_password_encrypted = COALESCE($5::bytea, smtp_password_encrypted),
+            secret_encrypted = CASE WHEN $9::bool THEN $10::bytea ELSE secret_encrypted END,
             link_url = CASE WHEN $7::text IS NULL THEN link_url ELSE $8::text END,
             link_target = COALESCE($7::text, link_target),
             updated_at = NOW()
         WHERE id = $6
-        RETURNING id
         "#,
         req.name.as_deref(),
         config,
@@ -541,10 +575,11 @@ pub async fn update_channel(
         id,
         link_target,
         link_url,
+        !matches!(secret_change, service_channel::SecretChange::Keep),
+        secret_change.new_secret().map(StoredSecret::as_bytes),
     )
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| ApiError::NotFound(format!("channel {id} not found")))?;
+    .execute(&mut *tx)
+    .await?;
     if let webhook_headers::HeaderChange::Replace(headers) = &header_change {
         webhook_headers::replace(&mut tx, id, headers).await?;
     }
@@ -616,7 +651,7 @@ pub async fn test_channel(
     _admin: RequireAdmin,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
-    let (config, smtp_password) = fetch_channel_for_delivery(&state.pool, id).await?;
+    let (config, secrets) = fetch_channel_for_delivery(&state.pool, id).await?;
 
     let payload = serde_json::json!({
         "event_type": "backup_success",
@@ -630,7 +665,7 @@ pub async fn test_channel(
         &state.notification_service,
         id,
         &config,
-        smtp_password.as_ref(),
+        &secrets,
         &payload,
     )
     .await
@@ -981,7 +1016,13 @@ pub async fn validate_smtp(
     let stored = match req.channel_id.filter(|_| req.smtp_password.is_empty()) {
         None => None,
         Some(id) => {
-            let (config, stored) = fetch_channel_for_delivery(&state.pool, id).await?;
+            let (
+                config,
+                ChannelSecrets {
+                    smtp_password: stored,
+                    ..
+                },
+            ) = fetch_channel_for_delivery(&state.pool, id).await?;
             if stored.is_some() {
                 let ChannelConfig::Email(config) = config else {
                     return Err(ApiError::BadRequest(format!(

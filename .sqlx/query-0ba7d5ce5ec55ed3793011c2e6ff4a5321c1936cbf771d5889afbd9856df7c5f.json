@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO notification_channels (name, channel_type) VALUES ('x', 'pager')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "0ba7d5ce5ec55ed3793011c2e6ff4a5321c1936cbf771d5889afbd9856df7c5f"
+}

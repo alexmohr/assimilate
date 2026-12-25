@@ -226,6 +226,7 @@ async fn rotate_secret_key(
         totp_secrets = rotated.totp_secrets,
         smtp_passwords = rotated.smtp_passwords,
         webhook_header_values = rotated.webhook_header_values,
+        channel_secrets = rotated.channel_secrets,
         borgbase_api_tokens = rotated.borgbase_api_tokens,
         sso_client_secrets = rotated.sso_client_secrets,
         "re-encrypted {total} stored secrets under ASSIMILATE_SECRET_KEY"

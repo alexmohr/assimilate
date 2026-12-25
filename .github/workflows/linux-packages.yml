@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 Alexander Mohr
 #
-# Tests a change to the .deb and .rpm packages before it is merged. The
+# Tests a change to the .deb and .rpm packages, or to the Proxmox script that
+# installs one of them, before it is merged. The
 # binaries come from the published nightly image, so nothing is compiled.
 # publish-images.yml builds the packages that are released.
 name: Linux packages
 on:
   pull_request:
-    paths: [packaging/linux/**, scripts/build-linux-packages.sh, scripts/test-linux-packages.sh, scripts/glibc_floor.py, .github/workflows/linux-packages.yml, .github/actions/setup-linux-package-build/**]
+    paths: [packaging/linux/**, contrib/proxmox/**, scripts/build-linux-packages.sh, scripts/test-linux-packages.sh, scripts/test-proxmox-lxc.sh, scripts/glibc_floor.py, .github/workflows/linux-packages.yml, .github/actions/setup-linux-package-build/**]
 permissions:
   contents: read
 concurrency:
@@ -34,3 +35,6 @@ jobs:
       - name: Test on Fedora 44
         if: ${{ !cancelled() }}
         run: scripts/test-linux-packages.sh "$RUNNER_TEMP/packages" "$RUNNER_TEMP/newer" fedora:44
+      - name: Test the Proxmox script
+        if: ${{ !cancelled() }}
+        run: scripts/test-proxmox-lxc.sh "$RUNNER_TEMP/packages"

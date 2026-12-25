@@ -6,7 +6,7 @@ use std::{net::SocketAddr, time::Duration};
 pub use self::http_error::HttpError;
 pub(crate) use self::{
     http_error::{loggable_host, redact_url_parts},
-    ip::is_private_ip,
+    ip::Reach,
 };
 use super::NotificationError;
 
@@ -84,8 +84,18 @@ pub(crate) fn pinned_client(
         .build()
 }
 
+/// Checks that `url` is `http(s)` and resolves to public addresses only, and returns it with
+/// those addresses.
 pub(crate) async fn validate_outbound_url(
     url: &str,
+) -> Result<(reqwest::Url, Vec<SocketAddr>), NotificationError> {
+    validate_url_within(url, Reach::Public).await
+}
+
+/// [`validate_outbound_url`] for a request that may go to every address in `reach`.
+pub(crate) async fn validate_url_within(
+    url: &str,
+    reach: Reach,
 ) -> Result<(reqwest::Url, Vec<SocketAddr>), NotificationError> {
     let parsed = reqwest::Url::parse(url)
         .map_err(|e| NotificationError::Config(format!("invalid URL: {e}")))?;
@@ -109,7 +119,7 @@ pub(crate) async fn validate_outbound_url(
         .collect();
 
     for addr in &addrs {
-        if is_private_ip(addr.ip()) {
+        if !reach.allows(addr.ip()) {
             return Err(NotificationError::Config(format!(
                 "URL resolves to a private/reserved address ({}) which is not allowed",
                 addr.ip()
@@ -124,7 +134,7 @@ pub(crate) async fn validate_outbound_url(
 pub(super) mod tests {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-    use super::*;
+    use super::{ip::is_private_ip, *};
 
     /// Timeouts short enough that a test waiting on one stays fast.
     pub(in crate::notifications) const SHORT_TIMEOUTS: HttpTimeouts = HttpTimeouts {
@@ -256,6 +266,20 @@ pub(super) mod tests {
     async fn validate_rejects_metadata_endpoint_behind_nat64() {
         let result = validate_outbound_url("http://[64:ff9b::a9fe:a9fe]/latest/meta-data/").await;
         assert!(result.unwrap_err().to_string().contains("private/reserved"));
+    }
+
+    #[tokio::test]
+    async fn validate_accepts_a_private_network_only_within_reach() {
+        let url = "http://192.168.1.20:8080/";
+        let refused = validate_outbound_url(url).await.unwrap_err();
+        assert!(refused.to_string().contains("private/reserved"));
+
+        let (parsed, addrs) = validate_url_within(url, Reach::PrivateNetworks)
+            .await
+            .unwrap();
+        assert_eq!(parsed.as_str(), url);
+        let ips: Vec<IpAddr> = addrs.iter().map(SocketAddr::ip).collect();
+        assert_eq!(ips, ["192.168.1.20".parse::<IpAddr>().unwrap()]);
     }
 
     #[tokio::test]

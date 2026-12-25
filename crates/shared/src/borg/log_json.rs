@@ -67,6 +67,14 @@ pub enum BorgMsgId {
     /// A file changed while borg was reading it (borg exits with its warning
     /// status, and the archive holds whatever state it read).
     FileChangedWarning,
+    /// The connection to the repository's host broke off.
+    #[serde(alias = "ConnectionClosedWithHint")]
+    ConnectionClosed,
+    /// Something else kept the repository locked for too long.
+    LockTimeout,
+    /// The repository no longer holds the archive.
+    #[serde(rename = "Archive.DoesNotExist")]
+    ArchiveMissing,
     /// Any other message id.
     #[serde(other)]
     Other,
@@ -361,6 +369,20 @@ mod tests {
 
         let with_critical = r#"{"type": "log_message", "levelname": "CRITICAL", "message": "b"}"#;
         assert_eq!(parse_diagnostics(with_critical).error_level, vec!["b"]);
+    }
+
+    #[test]
+    fn a_message_id_is_read_by_its_borg_name() {
+        for (name, expected) in [
+            ("ConnectionClosed", BorgMsgId::ConnectionClosed),
+            ("ConnectionClosedWithHint", BorgMsgId::ConnectionClosed),
+            ("LockTimeout", BorgMsgId::LockTimeout),
+            ("Archive.DoesNotExist", BorgMsgId::ArchiveMissing),
+            ("IntegrityError", BorgMsgId::Other),
+        ] {
+            let parsed: BorgMsgId = serde_json::from_value(serde_json::json!(name)).unwrap();
+            assert_eq!(parsed, expected, "{name}");
+        }
     }
 
     #[test]

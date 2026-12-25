@@ -95,6 +95,11 @@ export type ScheduleViewResponse = {
    */
   catch_up_min_lead_minutes: number;
   /**
+   * Days between two tests that restore a sample of this schedule's newest
+   * archives; 0 when they are not tested.
+   */
+  restore_test_interval_days: number;
+  /**
    * Execution mode for the schedule.
    */
   execution_mode: string;

@@ -77,6 +77,8 @@ pub mod repo_address;
 pub mod responses;
 /// Where on a host a restore writes its files.
 pub mod restore;
+/// Extracting a sample of an archive to prove that it restores.
+pub mod restore_test;
 /// Types describing backup schedules and their configuration.
 pub mod schedule;
 pub mod schedule_template;

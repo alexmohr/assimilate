@@ -1024,6 +1024,9 @@ pub struct ScheduleResponse {
     /// the regular run. Whether a host is waited for at all is that host's own
     /// setting, not the schedule's.
     pub catch_up_min_lead_minutes: i32,
+    /// Days between two tests that restore a sample of this schedule's newest
+    /// archives; 0 when they are not tested.
+    pub restore_test_interval_days: i32,
     #[ts(type = "string")]
     /// Execution mode for the schedule.
     pub execution_mode: ExecutionMode,
@@ -3020,6 +3023,10 @@ pub struct ScheduleExportResponse {
     /// is marked failed and auto-disabled.
     #[serde(default = "default_missed_backup_threshold")]
     pub missed_backup_threshold: i32,
+    /// Days between two restore tests; 0, as for exports predating the field,
+    /// for none.
+    #[serde(default)]
+    pub restore_test_interval_days: i32,
     /// Whether this schedule wakes the hosts it needs, overriding what those
     /// hosts default to. Defaulted for exports predating the field.
     #[ts(type = "string")]

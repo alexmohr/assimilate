@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT COUNT(DISTINCT ur.user_id) AS \"count!\" FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE r.can_delete_repo",
+  "query": "SELECT COUNT(*) AS \"count!\" FROM oidc_logins",
   "describe": {
     "columns": [
       {
@@ -17,5 +17,5 @@
       null
     ]
   },
-  "hash": "fdd04ed045ecb8198813cb9aa54f841cdc612941dcb64d940d4b33117c85cf4c"
+  "hash": "07468c852f8418a36cbe2a9e695b007eac8a3da74b5f34d8eb20947fc3dcdde3"
 }

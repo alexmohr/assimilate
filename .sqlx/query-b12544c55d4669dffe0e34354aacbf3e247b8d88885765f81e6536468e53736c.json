@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT break_glass_user_id AS \"id!\" FROM oidc_provider WHERE break_glass_user_id IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "oidc_provider",
+            "name": "break_glass_user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "b12544c55d4669dffe0e34354aacbf3e247b8d88885765f81e6536468e53736c"
+}

@@ -313,7 +313,8 @@ async fn run_session_cleanup_ticks(
     }
 }
 
-/// Deletes the sessions that have expired; a failure is logged and the next
+/// Deletes the sessions that have expired and the single sign-on logins
+/// nobody came back from; a failure is logged and the next
 /// tick tries again.
 async fn session_cleanup_tick(pool: &sqlx::PgPool) {
     match db::delete_expired_sessions(pool).await {
@@ -324,6 +325,9 @@ async fn session_cleanup_tick(pool: &sqlx::PgPool) {
         Err(e) => {
             tracing::warn!(error = %e, "session cleanup failed");
         }
+    }
+    if let Err(e) = db::oidc::delete_expired_logins(pool).await {
+        tracing::warn!(error = %e, "cleanup of abandoned single sign-on logins failed");
     }
 }
 

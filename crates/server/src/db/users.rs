@@ -265,7 +265,8 @@ pub async fn update_user_password(
     password_hash: &str,
 ) -> Result<(), ApiError> {
     let result = sqlx::query!(
-        "UPDATE users SET password_hash = $2, must_change_password = false WHERE id = $1",
+        "UPDATE users SET password_hash = $2, must_change_password = false, has_password = true \
+         WHERE id = $1",
         user_id,
         password_hash,
     )
@@ -341,7 +342,8 @@ pub async fn change_user_password(
 ) -> Result<PasswordChangeOutcome, ApiError> {
     let mut tx = pool.begin().await.map_err(ApiError::Database)?;
     let updated = sqlx::query!(
-        "UPDATE users SET password_hash = $2, must_change_password = false WHERE id = $1",
+        "UPDATE users SET password_hash = $2, must_change_password = false, has_password = true \
+         WHERE id = $1",
         user_id,
         password_hash,
     )
@@ -795,6 +797,18 @@ pub async fn delete_session(pool: &PgPool, session_id: &str) -> Result<(), ApiEr
         .execute(pool)
         .await
         .map_err(ApiError::Database)?;
+    Ok(())
+}
+
+/// Signs `user_id` out of every session.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn delete_user_sessions(pool: &PgPool, user_id: i64) -> Result<(), ApiError> {
+    sqlx::query!("DELETE FROM sessions WHERE user_id = $1", user_id)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 

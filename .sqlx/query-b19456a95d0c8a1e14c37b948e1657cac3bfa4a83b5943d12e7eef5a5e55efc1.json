@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM user_groups ug WHERE ug.user_id = $1 AND ug.group_id IN (SELECT group_id FROM oidc_group_mappings) AND NOT EXISTS (SELECT 1 FROM oidc_group_mappings m WHERE m.group_id = ug.group_id AND m.claim_value = ANY($2))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b19456a95d0c8a1e14c37b948e1657cac3bfa4a83b5943d12e7eef5a5e55efc1"
+}

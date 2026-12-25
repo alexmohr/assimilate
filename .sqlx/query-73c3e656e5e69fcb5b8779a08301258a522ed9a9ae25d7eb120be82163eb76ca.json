@@ -1,0 +1,134 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT enabled, issuer, client_id, client_secret_encrypted, scopes, button_label, username_claim, groups_claim, auto_provision, break_glass_user_id FROM oidc_provider",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "enabled",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "oidc_provider",
+            "name": "enabled"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "issuer",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "oidc_provider",
+            "name": "issuer"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "client_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "oidc_provider",
+            "name": "client_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "client_secret_encrypted",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "oidc_provider",
+            "name": "client_secret_encrypted"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "scopes",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "oidc_provider",
+            "name": "scopes"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "button_label",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "oidc_provider",
+            "name": "button_label"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "username_claim",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "oidc_provider",
+            "name": "username_claim"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "groups_claim",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "oidc_provider",
+            "name": "groups_claim"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "auto_provision",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "oidc_provider",
+            "name": "auto_provision"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "break_glass_user_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "oidc_provider",
+            "name": "break_glass_user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "73c3e656e5e69fcb5b8779a08301258a522ed9a9ae25d7eb120be82163eb76ca"
+}

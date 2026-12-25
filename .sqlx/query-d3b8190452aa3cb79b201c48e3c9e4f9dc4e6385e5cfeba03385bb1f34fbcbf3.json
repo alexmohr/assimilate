@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE oidc_provider SET client_secret_encrypted = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d3b8190452aa3cb79b201c48e3c9e4f9dc4e6385e5cfeba03385bb1f34fbcbf3"
+}

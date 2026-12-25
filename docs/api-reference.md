@@ -21,7 +21,7 @@ The explorer is self-hosted. Its viewer is bundled into the web UI build, it rea
 
 ## Authentication
 
-All API endpoints (except `/api/health`, `/api/system/mode` and `/api/auth/login`) require authentication. The Prometheus endpoint `/metrics` authenticates on its own, with a monitoring token or from an allowed network; see [Prometheus Metrics](metrics.md).
+All API endpoints (except `/api/health`, `/api/system/mode`, `/api/auth/login`, and `/api/auth/sso` with its `login` and `callback`) require authentication. The Prometheus endpoint `/metrics` authenticates on its own, with a monitoring token or from an allowed network; see [Prometheus Metrics](metrics.md).
 
 ### Bearer Token
 
@@ -132,6 +132,11 @@ For full request/response schemas, use the [interactive explorer](#interactive-a
 | `POST` | `/api/auth/refresh` | Extend a *remember me* session by 7 days, at most to 30 days after login, and replace its cookie. A client must keep the cookie from the `Set-Cookie` header: the old one stops working after a minute |
 | `GET` | `/api/auth/me` | Return the currently authenticated user |
 | `POST` | `/api/auth/change-password` | Change the current user's password: needs `current_password` (except a forced change) and a signed-in session, not an API token; signs out the account's other sessions, and deletes its API tokens with `revoke_api_tokens` |
+| `GET` | `/api/auth/sso` | Whether [single sign-on](sso.md) is on, its button label, and whether it is required. Needs no authentication |
+| `POST` | `/api/auth/sso/login` | Start a sign-in: returns the provider's `authorization_url` for the browser, and sets the cookie that ties the sign-in to it. `redirect` is the local page to show afterwards. Needs no authentication |
+| `GET` | `/api/auth/sso/callback` | Where the provider sends the browser back to; always answers with a redirect |
+| `POST` | `/api/auth/sso/link` | Start linking the signed-in user's account; needs `current_password` and a signed-in session, not an API token |
+| `GET` / `DELETE` | `/api/auth/sso/account` | How the signed-in user's account is linked, or unlink it |
 | `GET` / `PUT` | `/api/auth/preferences` | Get or replace the current user's UI preferences (`{"theme": "light" \| "dark" \| "charcoal" \| "warm" \| "auto"}`) |
 
 ### Users
@@ -143,6 +148,7 @@ For full request/response schemas, use the [interactive explorer](#interactive-a
 | `PUT` | `/api/users/{id}/role` | Change a user's built-in role |
 | `PUT` | `/api/users/{id}/password` | Reset a user's password; signs the user out of every session, and deletes their API tokens with `revoke_api_tokens` |
 | `DELETE` | `/api/users/{id}` | Delete a user |
+| `GET` / `PUT` / `DELETE` | `/api/users/{id}/sso` | How a user's account is linked to the [single sign-on](sso.md) provider; link it to a `subject` there; or unlink it and end the user's sessions |
 
 ### API Tokens
 
@@ -466,6 +472,7 @@ See [Audit Log](audit-log.md) for details.
 |--------|------|-------------|
 | `GET` | `/api/system/version` | Server version and build info |
 | `GET` / `PUT` | `/api/system/settings` | Get or update system settings. Each `*_retention_days` field, and `retention_days`, takes `0` (keep forever) to `36500` days; a value outside its range returns `400` naming the field, and nothing in the request is saved. See [System settings](configuration.md#system-settings) |
+| `GET` / `PUT` | `/api/system/sso` | Get or replace the [single sign-on](sso.md) settings (admin only). The client secret is never returned; leave `client_secret` out to keep the stored one |
 | `GET` | `/api/system/ssh-public-key` | Public SSH keys: `public_key`, the repository key for borg repository access, and `admin_public_key`, the key the server logs in to agent hosts with |
 | `GET` | `/api/system/agent-channel-key` | The key agents pin for their encrypted channel (`BORG_SERVER_KEY`), with its fingerprint; any signed-in user |
 | `POST` | `/api/system/ssh-regenerate-key` | Regenerate the server's repository SSH key pair, load it into the server's SSH agent, and list the append-only repositories that need **Reapply** |

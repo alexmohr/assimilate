@@ -61,7 +61,7 @@ A user with a role that grants `can_delete_repo` bypasses all permission checks 
 
 ### Keeping an Admin
 
-The server always keeps at least one admin, since it only creates a new one by itself while it has no users at all. It refuses, with `409 Conflict` and nothing changed, any change that would leave no user with `can_delete_repo`:
+The server always keeps at least one admin, since it only creates a new one by itself while it has no users at all. It refuses, with `409 Conflict` and nothing changed, any change that would leave no user with `can_delete_repo` and a password. An admin whose account was created at a [single sign-on](sso.md) and never got a password does not count, since they depend on the provider:
 
 - replacing the last admin's roles with roles that don't grant it, or with none,
 - deleting the last admin's account,
@@ -72,6 +72,8 @@ Give another user an admin role first, then make the change. Changes like these 
 The built-in roles keep their names, and the **admin** role keeps **Delete Repo**: renaming a built-in role, or unticking **Delete Repo** on **admin**, fails with `400 Bad Request`.
 
 A user's roles and a group's members are each saved as a whole: if any part of the change fails, for example because it names a role or user that does not exist, nothing is saved. A role or user named twice counts once.
+
+With [single sign-on](sso.md#map-groups-to-roles-and-groups), roles and group memberships can follow the user's groups at the provider.
 
 ### When to Use Roles
 

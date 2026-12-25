@@ -8,7 +8,7 @@ import type { BadgeTone } from './badge'
  * view can parse `?section=` into the union before handing it down, rather
  * than passing a wide `string` around. Mirrors `dependencyHostSettings.ts`.
  */
-export const USER_SECTIONS = ['role', 'access', 'permissions', 'password'] as const
+export const USER_SECTIONS = ['role', 'access', 'permissions', 'password', 'sso'] as const
 
 export type UserSection = (typeof USER_SECTIONS)[number]
 

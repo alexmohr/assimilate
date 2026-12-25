@@ -111,6 +111,10 @@ export function auditActionTone(action: AuditEvent['action']): BadgeTone {
     case 'update_notification_channel':
     case 'set_vapid_keys':
     case 'set_borgbase_token':
+    case 'update_sso_settings':
+    case 'link_sso_identity':
+    case 'unlink_sso_identity':
+    case 'sync_sso_access':
     case 'set_global_excludes':
     case 'set_repo_quota':
     case 'set_server_quota':
@@ -125,6 +129,7 @@ export function auditActionTone(action: AuditEvent['action']): BadgeTone {
     case 'remove_archive_tag':
       return 'warning'
     case 'create_user':
+    case 'provision_sso_user':
     case 'create_group':
     case 'create_role':
     case 'create_api_token':

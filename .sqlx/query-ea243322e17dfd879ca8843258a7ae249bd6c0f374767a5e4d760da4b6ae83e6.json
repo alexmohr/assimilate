@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM user_roles ur USING roles r WHERE ur.user_id = $1 AND r.id = ur.role_id AND r.id IN (SELECT role_id FROM oidc_group_mappings) AND NOT EXISTS (SELECT 1 FROM oidc_group_mappings m WHERE m.role_id = r.id AND m.claim_value = ANY($2)) AND NOT ($3 AND r.can_delete_repo)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "TextArray",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ea243322e17dfd879ca8843258a7ae249bd6c0f374767a5e4d760da4b6ae83e6"
+}

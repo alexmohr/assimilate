@@ -226,6 +226,17 @@ test('login', async ({ page }) => {
   await shot(page, 'login')
 })
 
+// The demo has no provider to sign in through, so only what the login page is
+// told about it is filled in.
+test('login with single sign-on', async ({ page }) => {
+  await page.route('**/api/auth/sso', (route) =>
+    route.fulfill({ json: { button_label: 'Sign in with Example ID', required: false } }),
+  )
+  await visit(page, '/login')
+  await expect(page.getByTestId('sso-login')).toBeVisible()
+  await shot(page, 'login-sso')
+})
+
 // The desktop app's startup page is a static file bundled into the app, so it
 // is opened straight from desktop/splash rather than through the demo. It
 // carries no Content Security Policy of its own (the app applies one), so its
@@ -741,6 +752,12 @@ test.describe('signed in', () => {
     )
     await expect(page.locator('#metrics-networks')).toHaveValue(/192\.0\.2\.0\/24/)
     await shotOf(metricsPanel, 'system-metrics')
+
+    const ssoPanel = page
+      .locator('.accordion-list > section')
+      .filter({ has: page.locator('#acc-body-sso') })
+    await expect(ssoPanel.getByTestId('sso-mapping').first()).toBeVisible()
+    await shotOf(ssoPanel, 'system-sso')
 
     // The BorgBase section, with the demo stand-in's repositories listed.
     const borgbasePanel = page

@@ -21,6 +21,7 @@ use server::{
     db,
     log_buffer::{LogBuffer, LogBufferLayer},
     notifications::NotificationService,
+    oidc::{OidcClient, OutboundPolicy},
     openapi::ApiDoc,
     rate_limit::{
         IpRateLimitMiddlewareState, IpRateLimiter, UserRateLimiter, auth_tracking_middleware,
@@ -226,6 +227,7 @@ async fn rotate_secret_key(
         smtp_passwords = rotated.smtp_passwords,
         webhook_header_values = rotated.webhook_header_values,
         borgbase_api_tokens = rotated.borgbase_api_tokens,
+        sso_client_secrets = rotated.sso_client_secrets,
         "re-encrypted {total} stored secrets under ASSIMILATE_SECRET_KEY"
     );
     let previous_fingerprint = previous.channel_key.public_key()?.fingerprint();
@@ -658,7 +660,24 @@ fn build_login_router(state: &AppState, client_ip_resolver: &ClientIpResolver) -
             ip_rate_limit_middleware,
         ));
 
-    login.merge(totp_login).with_state(state.clone())
+    // Both ends of a sign-in through the single sign-on provider: either one
+    // makes the server talk to the provider, for anyone who asks.
+    let sso_rate_limit_state = IpRateLimitMiddlewareState {
+        limiter: IpRateLimiter::new(AUTH_RATE_LIMIT_PER_MINUTE, Duration::from_mins(1)),
+        resolver: client_ip_resolver.clone(),
+    };
+    let sso_login = Router::new()
+        .route("/api/auth/sso/login", post(api::sso::start_login))
+        .route(api::sso::CALLBACK_PATH, get(api::sso::callback::callback))
+        .layer(axum_middleware::from_fn_with_state(
+            sso_rate_limit_state,
+            ip_rate_limit_middleware,
+        ));
+
+    login
+        .merge(totp_login)
+        .merge(sso_login)
+        .with_state(state.clone())
 }
 
 fn core_routes() -> Router<AppState> {
@@ -677,6 +696,21 @@ fn core_routes() -> Router<AppState> {
         .route("/api/auth/totp/setup", post(api::totp::totp_setup))
         .route("/api/auth/totp/verify", post(api::totp::totp_verify))
         .route("/api/auth/totp/disable", post(api::totp::totp_disable))
+        .route("/api/auth/sso/link", post(api::sso::start_link))
+        .route(
+            "/api/auth/sso/account",
+            get(api::sso::account::get_own).delete(api::sso::account::unlink_own),
+        )
+        .route(
+            "/api/users/{id}/sso",
+            get(api::sso::account::get_user)
+                .put(api::sso::account::link_user)
+                .delete(api::sso::account::unlink_user),
+        )
+        .route(
+            "/api/system/sso",
+            get(api::sso::settings::get_settings).put(api::sso::settings::update_settings),
+        )
         .route("/api/auth/sessions", get(api::auth::list_sessions))
         .route(
             "/api/auth/sessions/{session_id}",
@@ -1535,6 +1569,7 @@ fn misc_routes() -> Router<AppState> {
     Router::new()
         .route("/api/health", get(api::health::health))
         .route("/api/system/mode", get(api::health::system_mode))
+        .route("/api/auth/sso", get(api::sso::login_options))
         // What a new host fetches before it has any credentials: the install
         // scripts and the agent binary the server carries.
         .route(
@@ -1598,6 +1633,9 @@ fn build_router(state: &AppState, login_router: Router<AppState>) -> Router<AppS
         .merge(login_router)
         .merge(authenticated_routes)
         .merge(misc_routes())
+        .layer(axum::Extension(OidcClient::new(
+            OutboundPolicy::PublicHttps,
+        )))
 }
 
 /// Adds the docs and the frontend build, where their directories exist, and

@@ -74,8 +74,13 @@ Every way of reading files out of an archive is recorded. Downloads and exports 
 
 | Action | Resource | Details |
 |--------|----------|---------|
-| `login` | `user` | `method`: how the user proved who they are, `password`, `totp` or `recovery_code` |
+| `login` | `user` | `method`: how the user proved who they are, `password`, `totp`, `recovery_code` or `sso` |
 | `logout` | `user` | none |
+| `update_sso_settings` | none | the settings of [single sign-on](sso.md): `enabled`, the `issuer`, whether the client secret was changed (`client_secret_changed`, never the secret), `auto_provision`, and the `break_glass_user` if everyone else has to use it |
+| `link_sso_identity` | `user` | the `username` that was linked, and the `issuer` and `subject` it now belongs to |
+| `unlink_sso_identity` | `user` | the `username`, and the `issuer` and `subject` it belonged to |
+| `provision_sso_user` | `user` | the `username` of an account created at a first sign-in, its `issuer` and `subject` |
+| `sync_sso_access` | `user` | the `username`, and the roles and groups it held before and holds after a sign-in whose group mappings changed them (`roles_before`, `roles_after`, `groups_before`, `groups_after`). `admin_role_kept` is `true` if the admin role was kept because no other admin with a password would be left |
 
 A login is recorded only once it completes, so an account with two-factor authentication gets one `login` entry after the TOTP or recovery code step, not one for the password. Failed logins are not audit entries; they count toward the login rate limit and account lockout instead.
 

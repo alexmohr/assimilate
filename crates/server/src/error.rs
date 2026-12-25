@@ -71,6 +71,13 @@ impl From<Box<SshHostKeyScan>> for ApiError {
     }
 }
 
+/// A cookie that cannot be sent as a header.
+impl From<axum::http::header::InvalidHeaderValue> for ApiError {
+    fn from(error: axum::http::header::InvalidHeaderValue) -> Self {
+        Self::Internal(format!("failed to build cookie header: {error}"))
+    }
+}
+
 impl From<shared::repo_address::RepoAddressError> for ApiError {
     fn from(error: shared::repo_address::RepoAddressError) -> Self {
         Self::BadRequest(error.to_string())

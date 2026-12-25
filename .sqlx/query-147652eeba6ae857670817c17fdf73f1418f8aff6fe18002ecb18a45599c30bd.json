@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT 1 FROM oidc_identities WHERE issuer = $1 AND last_login_at IS NOT NULL) AS \"works!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "works!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "147652eeba6ae857670817c17fdf73f1418f8aff6fe18002ecb18a45599c30bd"
+}

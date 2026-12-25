@@ -947,4 +947,111 @@ export type AuditEntryResponse =
         previous_fingerprint: string | null;
       };
     }
+    | {
+      "action": "update_sso_settings";
+      "details": {
+        /**
+         * Whether single sign-on is on now.
+         */
+        enabled: boolean;
+        /**
+         * The provider's issuer URL.
+         */
+        issuer: string;
+        /**
+         * Whether a new client secret was stored.
+         */
+        client_secret_changed: boolean;
+        /**
+         * Whether users nobody linked get a new account.
+         */
+        auto_provision: boolean;
+        /**
+         * The one account that can still sign in with a password; absent
+         * while everyone can.
+         */
+        break_glass_user: string | null;
+      };
+    }
+    | {
+      "action": "link_sso_identity";
+      "details": {
+        /**
+         * The account.
+         */
+        username: string;
+        /**
+         * The provider's issuer URL.
+         */
+        issuer: string;
+        /**
+         * The user's permanent ID there.
+         */
+        subject: string;
+      };
+    }
+    | {
+      "action": "unlink_sso_identity";
+      "details": {
+        /**
+         * The account.
+         */
+        username: string;
+        /**
+         * The provider's issuer URL.
+         */
+        issuer: string;
+        /**
+         * The user's permanent ID there.
+         */
+        subject: string;
+      };
+    }
+    | {
+      "action": "provision_sso_user";
+      "details": {
+        /**
+         * The new account's username.
+         */
+        username: string;
+        /**
+         * The provider's issuer URL.
+         */
+        issuer: string;
+        /**
+         * The user's permanent ID there.
+         */
+        subject: string;
+      };
+    }
+    | {
+      "action": "sync_sso_access";
+      "details": {
+        /**
+         * The user.
+         */
+        username: string;
+        /**
+         * The roles they held.
+         */
+        roles_before: Array<string>;
+        /**
+         * The roles they hold now.
+         */
+        roles_after: Array<string>;
+        /**
+         * The groups they were in.
+         */
+        groups_before: Array<string>;
+        /**
+         * The groups they are in now.
+         */
+        groups_after: Array<string>;
+        /**
+         * Whether they kept a role the provider no longer gives them,
+         * because without it no admin would be left.
+         */
+        admin_role_kept: boolean;
+      };
+    }
   );

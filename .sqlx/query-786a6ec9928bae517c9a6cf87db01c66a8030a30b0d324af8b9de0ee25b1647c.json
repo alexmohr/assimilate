@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM oidc_group_mappings",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "786a6ec9928bae517c9a6cf87db01c66a8030a30b0d324af8b9de0ee25b1647c"
+}

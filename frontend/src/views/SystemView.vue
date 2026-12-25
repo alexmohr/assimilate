@@ -30,6 +30,7 @@ import MetricsSettingsPanel from '../components/MetricsSettingsPanel.vue'
 import SettingsRail, { type SettingsSections } from '../components/SettingsRail.vue'
 import SshHostKeyScanPanel from '../components/SshHostKeyScanPanel.vue'
 import SshKeyRotationNotice from '../components/SshKeyRotationNotice.vue'
+import SsoSettingsPanel from '../components/SsoSettingsPanel.vue'
 import TimezoneSelect from '../components/TimezoneSelect.vue'
 import type {
   ImportResultResponse,
@@ -483,6 +484,7 @@ type SystemSection =
   | 'settings'
   | 'deployment'
   | 'metrics'
+  | 'sso'
   | 'borgbase'
   | 'config'
   | 'danger'
@@ -495,6 +497,7 @@ const sections = computed<SettingsSections<SystemSection>>(() => [
   { id: 'settings', label: 'Settings' },
   ...(secureCookies.value !== null ? [{ id: 'deployment', label: 'Deployment' } as const] : []),
   { id: 'metrics', label: 'Prometheus metrics' },
+  { id: 'sso', label: 'Single sign-on' },
   { id: 'borgbase', label: 'BorgBase' },
   { id: 'config', label: 'Configuration export / import' },
   { id: 'danger', label: 'Danger zone', danger: true },
@@ -804,6 +807,8 @@ const section = ref<SystemSection>('version')
         v-else-if="current === 'metrics'"
         embedded
       />
+
+      <SsoSettingsPanel v-else-if="current === 'sso'" />
 
       <BorgbaseAccountPanel
         v-else-if="current === 'borgbase'"

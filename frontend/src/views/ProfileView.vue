@@ -5,6 +5,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 <script setup lang="ts">
 import { computed, ref, onMounted, watch, type Component } from 'vue'
+import { useRoute } from 'vue-router'
 import {
   disableTotp as apiDisableTotp,
   listSessions,
@@ -17,6 +18,7 @@ import { useSystemModeStore } from '../stores/systemMode'
 import { useTheme, type Theme } from '../composables/useTheme'
 import { useEscapeKey } from '../composables/useEscapeKey'
 import { useApiTokens } from '../composables/useApiTokens'
+import ProfileSsoPanel from '../components/ProfileSsoPanel.vue'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
 import { formatDate } from '../utils/format'
 import { validatePassword } from '../utils/validation'
@@ -31,7 +33,7 @@ import type { SessionResponse, TotpSetupResponse } from '../types/generated'
 import BaseModal from '../components/BaseModal.vue'
 import SettingsRail, { type SettingsSections } from '../components/SettingsRail.vue'
 
-type TabId = 'password' | 'tokens' | 'totp' | 'sessions' | 'appearance'
+type TabId = 'password' | 'tokens' | 'totp' | 'sso' | 'sessions' | 'appearance'
 
 const authStore = useAuthStore()
 const systemMode = useSystemModeStore()
@@ -48,11 +50,16 @@ const allTabs: SettingsSections<TabId> = [
   { id: 'password', label: 'Change password' },
   { id: 'tokens', label: 'API tokens' },
   { id: 'totp', label: 'Two-factor auth' },
+  { id: 'sso', label: 'Single sign-on' },
   { id: 'sessions', label: 'Sessions' },
   { id: 'appearance', label: 'Appearance' },
 ]
 
-const activeTab = ref<TabId>('password')
+const route = useRoute()
+
+/** The sign-in provider sends the user back here after linking their account. */
+const backFromProvider = 'sso' in route.query || 'sso_error' in route.query
+const activeTab = ref<TabId>(backFromProvider ? 'sso' : 'password')
 
 const currentPassword = ref('')
 const newPassword = ref('')
@@ -106,14 +113,15 @@ const totpRecoveryCodes = ref<string[]>([])
 const totpShowRecoveryCodes = ref(false)
 
 // The desktop app signs in with only a password, so the server refuses TOTP
-// enrollment there. The tab stays for an account that already has TOTP on,
+// enrollment and single sign-on there. The tab stays for an account that already has TOTP on,
 // so it can still be turned off.
 const offersTotp = computed(() => !systemMode.isDesktop || totpEnabled.value)
 // Change password always stays, so the filtered list is never empty.
 const tabs = computed(
   () =>
     allTabs.filter(
-      (tab) => tab.id !== 'totp' || offersTotp.value,
+      (tab) =>
+        (tab.id !== 'totp' || offersTotp.value) && (tab.id !== 'sso' || !systemMode.isDesktop),
     ) as unknown as SettingsSections<TabId>,
 )
 
@@ -567,6 +575,8 @@ onMounted(async () => {
           </div>
         </div>
       </template>
+
+      <ProfileSsoPanel v-if="current === 'sso'" />
 
       <!-- Sessions Tab -->
       <template v-if="current === 'sessions'">

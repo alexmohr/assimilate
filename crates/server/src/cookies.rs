@@ -86,11 +86,46 @@ pub fn session_set_cookie(
     cookie.parse()
 }
 
+/// The cookie that ties a sign-in at the single sign-on provider to the
+/// browser that started it.
+const SSO_LOGIN_COOKIE: &str = "sso_login";
+
+/// The secret of the sign-in this browser started last, if it has one.
+pub fn sso_login_cookie(headers: &HeaderMap) -> Option<String> {
+    let cookie_header = headers.get(header::COOKIE)?.to_str().ok()?;
+    cookie_value(cookie_header, SSO_LOGIN_COOKIE).map(str::to_owned)
+}
+
+/// Builds the `Set-Cookie` header of the sign-in cookie: `secret` for
+/// `max_age` seconds, or `None` to clear it.
+///
+/// It is sent to the single sign-on endpoints only. `SameSite=Lax` lets it
+/// come along when the provider sends the browser back.
+///
+/// # Errors
+///
+/// Returns `header::InvalidHeaderValue` if the cookie string contains
+/// characters that cannot be represented in an HTTP header value.
+pub fn sso_login_set_cookie(
+    secret: Option<&str>,
+    max_age: i64,
+    security: CookieSecurity,
+) -> Result<HeaderValue, header::InvalidHeaderValue> {
+    let value = secret.unwrap_or("");
+    let flag = security.cookie_flag();
+    let cookie = format!(
+        "{SSO_LOGIN_COOKIE}={value}; HttpOnly; SameSite=Lax; Path=/api/auth/sso; \
+         Max-Age={max_age}{flag}"
+    );
+    cookie.parse()
+}
+
 #[cfg(test)]
 mod tests {
     use axum::http::HeaderMap;
 
     use super::*;
+    use crate::error::ApiError;
 
     #[test]
     fn session_cookie_with_valid_cookie() {
@@ -183,5 +218,24 @@ mod tests {
         assert_eq!(CookieSecurity::default(), CookieSecurity::Secure);
         assert!(CookieSecurity::Secure.is_secure());
         assert!(!CookieSecurity::Insecure.is_secure());
+    }
+
+    #[test]
+    fn the_sign_in_cookie_goes_to_the_single_sign_on_endpoints_only() {
+        let cookie = sso_login_set_cookie(Some("abc"), 600, CookieSecurity::Secure).unwrap();
+        assert_eq!(
+            cookie,
+            "sso_login=abc; HttpOnly; SameSite=Lax; Path=/api/auth/sso; Max-Age=600; Secure"
+        );
+        let mut headers = HeaderMap::new();
+        assert_eq!(sso_login_cookie(&headers), None);
+        headers.insert(header::COOKIE, "session=x; sso_login=abc".parse().unwrap());
+        assert_eq!(sso_login_cookie(&headers).as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn a_cookie_that_is_no_header_is_an_internal_error() {
+        let error = sso_login_set_cookie(Some("a\nb"), 600, CookieSecurity::Secure).unwrap_err();
+        assert!(matches!(ApiError::from(error), ApiError::Internal(_)));
     }
 }

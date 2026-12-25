@@ -6,7 +6,10 @@ import { flushPromises } from '@vue/test-utils'
 import { renderWithPlugins } from '../test-utils'
 import LoginView from './LoginView.vue'
 import { useAuthStore } from '../stores/auth'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import { getSsoLoginOptions, startSsoLogin } from '../api/sso'
+
+vi.mock('../api/sso', () => ({ getSsoLoginOptions: vi.fn(), startSsoLogin: vi.fn() }))
 
 vi.mock('vue-router', async (importOriginal) => {
   const actual: Record<string, unknown> = await importOriginal()
@@ -20,6 +23,7 @@ vi.mock('vue-router', async (importOriginal) => {
 describe('LoginView', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(getSsoLoginOptions).mockResolvedValue({ button_label: null, required: false })
   })
 
   it('renders username and password inputs and submit button', () => {
@@ -228,5 +232,55 @@ describe('LoginView', () => {
     await wrapper.vm.$nextTick()
 
     expect(routerPush).toHaveBeenCalledWith('/')
+  })
+
+  describe('single sign-on', () => {
+    function openedWith(query: Record<string, string>): void {
+      vi.mocked(useRoute).mockImplementationOnce(
+        () => ({ query }) as unknown as ReturnType<typeof useRoute>,
+      )
+    }
+
+    it('offers no button while it is off or unknown', async () => {
+      const off = renderWithPlugins(LoginView)
+      await flushPromises()
+      expect(off.find('.login-sso').exists()).toBe(false)
+
+      vi.mocked(getSsoLoginOptions).mockRejectedValueOnce(new Error('down'))
+      const unknown = renderWithPlugins(LoginView)
+      await flushPromises()
+      expect(unknown.find('.login-sso').exists()).toBe(false)
+      expect(unknown.find('#password').exists()).toBe(true)
+    })
+
+    it('goes to the provider and names the page to come back to', async () => {
+      const assign = vi.fn()
+      vi.stubGlobal('location', { assign })
+      vi.mocked(getSsoLoginOptions).mockResolvedValue({ button_label: 'Company', required: true })
+      vi.mocked(startSsoLogin).mockResolvedValue('https://id.example.com/authorize')
+      openedWith({ next: '/repos' })
+      const wrapper = renderWithPlugins(LoginView)
+      await flushPromises()
+      expect(wrapper.text()).toContain('Only the emergency account')
+
+      await wrapper.find('[data-testid="sso-login"]').trigger('click')
+      await flushPromises()
+      expect(startSsoLogin).toHaveBeenCalledWith('/repos')
+      expect(assign).toHaveBeenCalledWith('https://id.example.com/authorize')
+      vi.unstubAllGlobals()
+    })
+
+    it('says why it failed, before and after the provider', async () => {
+      vi.mocked(getSsoLoginOptions).mockResolvedValue({ button_label: 'Company', required: false })
+      vi.mocked(startSsoLogin).mockRejectedValue(new Error('unreachable'))
+      openedWith({ sso_error: 'not_linked' })
+      const wrapper = renderWithPlugins(LoginView)
+      await flushPromises()
+      expect(wrapper.find('[role="alert"]').text()).toContain('No account is linked')
+
+      await wrapper.find('[data-testid="sso-login"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[role="alert"]').text()).not.toContain('No account is linked')
+    })
   })
 })

@@ -3,4 +3,4 @@
 /**
  * How a user proved who they are when logging in.
  */
-export type LoginMethod = "password" | "totp" | "recovery_code";
+export type LoginMethod = "password" | "totp" | "recovery_code" | "sso";

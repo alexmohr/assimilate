@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT claim_value, role_id, group_id FROM oidc_group_mappings ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "claim_value",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "oidc_group_mappings",
+            "name": "claim_value"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "role_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "oidc_group_mappings",
+            "name": "role_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "group_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "oidc_group_mappings",
+            "name": "group_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "a0f0a021a2577620f8f46aef5a09e769fb6e3102e13875cd7cfa8f99ba0cca48"
+}

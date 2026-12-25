@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE oidc_logins SET expires_at = NOW()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "6c0a974253d58cd8a9d97c4bf7f3bd99934ba9dcc691851ba4a64a9237e78d65"
+}

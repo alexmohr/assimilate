@@ -29,6 +29,8 @@ pub mod incomplete_archives;
 pub mod machines;
 /// What the Prometheus `/metrics` endpoint reads.
 pub mod metrics;
+/// Single sign-on: the provider, linked identities and sign-ins under way.
+pub mod oidc;
 /// Hostname pattern-matching queries.
 pub mod patterns;
 /// Persisted holds on power-managed hosts, so a restart mid-run does not

@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 //! Mounts an archive with a real borg and the kernel's FUSE, on a host that
-//! has both. Elsewhere, such as in CI, the same test checks that the agent
-//! says what is missing. `ASSIMILATE_TEST_FUSE=1` makes a host without them
-//! fail instead, and `BORG_BINARY` picks the borg:
+//! has both. Elsewhere the same test checks that the agent says what is
+//! missing. `ASSIMILATE_TEST_FUSE=1` makes a host without them fail instead,
+//! and `BORG_BINARY`, or else `ASSIMILATE_TEST_BORG` as in CI, picks the borg:
 //!
 //! ```text
 //! ASSIMILATE_TEST_FUSE=1 BORG_BINARY=/path/to/borg cargo test -p agent real_borg -- --nocapture
@@ -32,7 +32,9 @@ impl Repo {
     async fn create(root: &Path) -> Self {
         let source = root.join("source");
         write_file(&source.join("etc/motd"), "hello from the archive\n").await;
-        let binary = std::env::var_os("BORG_BINARY").unwrap_or_else(|| "borg".into());
+        let binary = std::env::var_os("BORG_BINARY")
+            .or_else(|| std::env::var_os("ASSIMILATE_TEST_BORG"))
+            .unwrap_or_else(|| "borg".into());
         let env = [
             ("BORG_REPO", root.join("repo")),
             ("BORG_BASE_DIR", root.join("base")),

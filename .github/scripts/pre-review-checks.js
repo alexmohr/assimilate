@@ -33,6 +33,7 @@
 
 const syncLabels = require("./sync-pr-labels");
 const { waitForAllChecks } = require("./lib/wait-for-check");
+const { QUEUE_CHECK_NAME } = require("./lib/merge-queue");
 
 // How long to wait for the other checks. Hosted macOS runners are often
 // short, and a macOS job can sit queued for over an hour before it starts;
@@ -54,11 +55,14 @@ const CHECKS_WAIT_MS = 4 * 60 * 60 * 1000;
 //   finished yet. Every sync publishes a brand-new check run rather than
 //   updating one in place, so this snapshot never changes to "success" on
 //   its own. Waiting on it would make run_claude permanently false.
+// - QUEUE_CHECK_NAME ("Merge Queue") only appears when the merge queue gave up
+//   on this commit, which is no reason not to review it again.
 const SELF_CHECK_NAMES = [
   "Check if a review is actually needed",
   "Review PR",
   "Re-sync labels after review",
   syncLabels.GATE_CHECK_NAME,
+  QUEUE_CHECK_NAME,
 ];
 
 module.exports = async ({ github, context, core, prNumber, headSha, force }) => {

@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+name: Merge Queue
+# Tests each queued pull request on top of the current `main` and merges it
+# when that passes, one at a time. Off until the MERGE_QUEUE_TOKEN secret
+# exists. See .github/scripts/merge-queue.js and "Merge queue" in
+# docs/contributing/development.md.
+on:
+  # Sent by sync-pr-labels.js for a queued pull request that is ready to merge.
+  repository_dispatch:
+    types: [merge-queue]
+  # A test finished.
+  workflow_run:
+    workflows: ["CI", "Pre-commit"]
+    types: [completed]
+    branches: ["merge-queue/**"]
+  # Picks up whatever neither event reported, such as a test that timed out.
+  schedule:
+    - cron: "11,41 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+  checks: write
+  # write: stops the CI runs of a test that became pointless.
+  actions: write
+
+# One at a time: two runs could start two tests. Each run looks at the whole
+# queue, so of several waiting ones the newest is enough.
+concurrency:
+  group: merge-queue
+  cancel-in-progress: false
+
+jobs:
+  advance:
+    name: Advance the merge queue
+    runs-on: ubuntu-26.04
+    env:
+      MERGE_QUEUE_ENABLED: ${{ secrets.MERGE_QUEUE_TOKEN != '' }}
+    steps:
+      - name: Checkout scripts from default branch
+        if: env.MERGE_QUEUE_ENABLED == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: |
+            .github/scripts
+          persist-credentials: false
+      - name: Advance the queue
+        if: env.MERGE_QUEUE_ENABLED == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          MERGE_QUEUE_TOKEN: ${{ secrets.MERGE_QUEUE_TOKEN }}
+          AUTO_MERGE_ENABLED: ${{ vars.AUTO_MERGE_ENABLED }}
+        with:
+          script: |
+            await require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/merge-queue.js`).main({
+              github,
+              writer: getOctokit(process.env.MERGE_QUEUE_TOKEN),
+              context,
+              core,
+              autoMergeEnabledRaw: process.env.AUTO_MERGE_ENABLED,
+            });

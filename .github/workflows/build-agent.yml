@@ -206,7 +206,8 @@ jobs:
         run: >
           cargo "+${RUST_STABLE_TOOLCHAIN}" test --release --locked -p agent --test windows_borg_cancel -- --ignored --test-threads=1
       # A file another program holds open is only readable from a volume shadow
-      # copy, which needs an administrator: the runner is one.
+      # copy, which needs an administrator: the runner is one. The same tests
+      # check the canary file of a backup made with the packaged borg.
       - name: Back up a locked file from a volume shadow copy
         run: >
           cargo "+${RUST_STABLE_TOOLCHAIN}" test --release --locked -p agent --bins -- vss::windows_tests --ignored --test-threads=1

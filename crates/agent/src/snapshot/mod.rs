@@ -51,6 +51,8 @@ use shared::{
 use tokio::sync::mpsc;
 pub use tools::Tools;
 #[cfg(windows)]
+pub use vss::archived_path;
+#[cfg(windows)]
 pub use vss::host::{Snapshots, remove_leftovers as remove_vss_leftovers, take as take_vss};
 
 /// Where a run's steps go on the run's timeline.

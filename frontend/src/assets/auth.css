@@ -69,7 +69,7 @@
 .login-btn {
   padding: var(--space-4) var(--space-6);
   background: var(--accent);
-  color: #fff;
+  color: var(--text-on-accent);
   border: none;
   border-radius: var(--radius-sm);
   font-size: var(--fs-base);

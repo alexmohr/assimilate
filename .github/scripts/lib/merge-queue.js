@@ -19,8 +19,14 @@ const QUEUE_CHECK_NAME = "Merge Queue";
 /** The `repository_dispatch` type that starts merge-queue.yml. */
 const QUEUE_EVENT = "merge-queue";
 
-/** Who GitHub says acted when a workflow used its own GITHUB_TOKEN. */
-const AUTOMATION_LOGIN = "github-actions[bot]";
+// This repository's own automation. sync-pr-labels.js trusts a claude-approved
+// label only from this actor (see claudeApprovedIsGenuine there), and the queue
+// tells by it what a person queued. Its label changes and claude-review.yml's
+// "Publish the reviewer's verdict" step run under the workflow's own
+// GITHUB_TOKEN, which GitHub always attributes to this exact login. Anyone
+// adding a label through the UI or their own token shows up under their real
+// account instead.
+const TRUSTED_AUTOMATION_LOGIN = "github-actions[bot]";
 
 const LABEL_EVENTS = new Set(["labeled", "unlabeled"]);
 const LABEL_ADDED = "labeled";
@@ -61,10 +67,10 @@ async function queueGaveUpOn(github, owner, repo, headSha) {
 }
 
 module.exports = {
-  AUTOMATION_LOGIN,
   MERGE_QUEUE_LABEL,
   QUEUE_CHECK_NAME,
   QUEUE_EVENT,
+  TRUSTED_AUTOMATION_LOGIN,
   lastQueueLabelChange,
   queueGaveUpOn,
 };

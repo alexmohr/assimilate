@@ -12,10 +12,10 @@ const { ensureLabelExists } = require("./lib/labels");
 const { waitForAllChecks, latestRunPerName } = require("./lib/wait-for-check");
 const { MERGEABILITY, resolveMergeability } = require("./lib/mergeability");
 const {
-  AUTOMATION_LOGIN,
   MERGE_QUEUE_LABEL,
   QUEUE_CHECK_NAME,
   QUEUE_EVENT,
+  TRUSTED_AUTOMATION_LOGIN,
   lastQueueLabelChange,
   queueGaveUpOn,
 } = require("./lib/merge-queue");
@@ -26,14 +26,6 @@ const CI_WORKFLOW_FILE = "ci.yml";
 // gate. Must be added as a required status check in branch protection for
 // it to actually block merging - see skills/review/SKILL.md.
 const GATE_CHECK_NAME = "PR Merge Gate";
-
-// The only actor this script trusts a claude-approved label-add event from
-// (see claudeApprovedIsGenuine below) - both this workflow's own label
-// mutations and claude-review.yml's "Publish the reviewer's verdict" step run under
-// the workflow's own GITHUB_TOKEN, which GitHub always attributes to this
-// exact login. A human (or anything else) adding the label by hand via the
-// UI or their own token shows up under their real account instead.
-const TRUSTED_AUTOMATION_LOGIN = "github-actions[bot]";
 
 // The check-run names labelReflectsCurrentCommit below looks for - not
 // each workflow's job name. Both workflows run on `workflow_run`, whose job
@@ -904,7 +896,7 @@ async function announceMainUpdated(github, core, owner, repo) {
 async function queueIfApproved(github, core, owner, repo, prNumber, pr, { queued, autoMerge, approvalCoversHead }) {
   if (!queued) {
     const change = await lastQueueLabelChange(github, owner, repo, prNumber);
-    if (change && !change.added && change.login !== AUTOMATION_LOGIN) {
+    if (change && !change.added && change.login !== TRUSTED_AUTOMATION_LOGIN) {
       core.info(`PR #${prNumber}: ${change.login} took it out of the merge queue - not queueing it again.`);
     } else {
       const refusal = await queueRefusal(github, owner, repo, prNumber, pr, { autoMerge, approvalCoversHead });

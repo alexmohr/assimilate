@@ -24,9 +24,9 @@ const { CI_WORKFLOW } = require("./lib/coverage-baseline");
 const { PULL_REQUEST_EVENT } = require("./lib/coverage-need");
 const { shouldRerun } = require("./rerun-unacquired-jobs");
 const {
-  AUTOMATION_LOGIN,
   MERGE_QUEUE_LABEL,
   QUEUE_CHECK_NAME,
+  TRUSTED_AUTOMATION_LOGIN,
   lastQueueLabelChange,
 } = require("./lib/merge-queue");
 
@@ -120,7 +120,7 @@ async function gatePassed({ github, owner, repo }, headSha) {
  * whose time GitHub sets when the commit is pushed.
  */
 async function queuedByPerson({ github, owner, repo }, { headSha, queued }) {
-  if (!queued.login || queued.login === AUTOMATION_LOGIN) return false;
+  if (!queued.login || queued.login === TRUSTED_AUTOMATION_LOGIN) return false;
   if (!(await sync.hasWriteAccess(github, owner, repo, queued.login))) return false;
   const { data } = await github.rest.actions.listWorkflowRuns({
     owner,

@@ -30,6 +30,7 @@ pub(crate) struct RealHost {
     channel_id: i64,
     _sshd: Child,
     _server_borg: (tempfile::TempDir, crate::borg::TestBinaryOverrideGuard),
+    borg_path: String,
 }
 
 async fn free_port() -> u16 {
@@ -47,6 +48,17 @@ fn ssh_command(key: &str) -> String {
         "ssh -o BatchMode=yes -o LogLevel=ERROR -o StrictHostKeyChecking=no -o \
          UserKnownHostsFile=/dev/null -o IdentityAgent=none -o IdentitiesOnly=yes -i {key}"
     )
+}
+
+/// The `PATH` with the borg `ASSIMILATE_TEST_BORG` names first, if it names
+/// one: CI keeps borg off the `PATH`, where other tests expect none.
+async fn path_with_borg(root: &std::path::Path) -> String {
+    let bin = root.join("bin");
+    tokio::fs::create_dir(&bin).await.unwrap();
+    if let Some(borg) = std::env::var_os("ASSIMILATE_TEST_BORG") {
+        tokio::fs::symlink(borg, bin.join("borg")).await.unwrap();
+    }
+    format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())
 }
 
 impl RealHost {
@@ -114,13 +126,14 @@ impl RealHost {
 
         let port = free_port().await;
         let at = root.display();
+        let path = path_with_borg(root).await;
         write(
             "sshd_config",
             format!(
                 "Port {port}\nListenAddress 127.0.0.1\nHostKey {at}/host_key\nAuthorizedKeysFile \
                  {at}/authorized_keys\nStrictModes no\nPidFile none\nUsePAM \
                  no\nPasswordAuthentication no\nPermitRootLogin yes\nSubsystem sftp \
-                 internal-sftp\n"
+                 internal-sftp\nSetEnv PATH={path}\n"
             ),
         )
         .await;
@@ -160,7 +173,7 @@ impl RealHost {
         let server_borg = install_fake_borg(&format!(
             "#!/bin/sh\ncase \"$BORG_RSH\" in\n*IdentityAgent=none*) ;;\n*) BORG_RSH=\"$BORG_RSH \
              -o IdentityAgent=none -o IdentitiesOnly=yes -i {at}/keys/id_ed25519\" \
-             ;;\nesac\nexport BORG_RSH\nexec borg \"$@\"\n"
+             ;;\nesac\nexport BORG_RSH\nPATH='{path}' exec borg \"$@\"\n"
         ))
         .await;
 
@@ -176,6 +189,7 @@ impl RealHost {
             url,
             _sshd: sshd,
             _server_borg: server_borg,
+            borg_path: path,
             dir,
         };
         host.host_borg(&["init", "-e", "repokey-blake2", &repo_path])
@@ -267,6 +281,7 @@ impl RealHost {
     async fn borg(&self, who: &str, rsh: &str, args: &[&str]) -> Result<String, String> {
         let output = Command::new("borg")
             .args(args)
+            .env("PATH", &self.borg_path)
             .env("BORG_BASE_DIR", self.path(who))
             .env("BORG_PASSPHRASE", PASSPHRASE)
             .env("BORG_RSH", rsh)

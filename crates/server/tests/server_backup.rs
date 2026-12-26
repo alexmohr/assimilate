@@ -6,7 +6,8 @@
 //! `server recover` rebuilds it.
 //!
 //! Needs borg and `PostgreSQL` client programs as new as the database server,
-//! on the `PATH` or named by `PG_DUMP_BINARY` and `PG_RESTORE_BINARY`.
+//! on the `PATH` or named by `ASSIMILATE_TEST_BORG`, `PG_DUMP_BINARY` and
+//! `PG_RESTORE_BINARY`.
 //!
 //! Run with: `DATABASE_URL=postgres://... cargo test -p server --test server_backup -- --ignored`
 
@@ -66,6 +67,10 @@ impl Machine {
         tokio::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755))
             .await
             .unwrap();
+        if let Some(borg) = std::env::var_os("ASSIMILATE_TEST_BORG") {
+            let link = dir.path().join("bin/borg");
+            tokio::fs::symlink(borg, link).await.unwrap();
+        }
         Self {
             dir,
             database_url: pool.connect_options().to_url_lossy().to_string(),
@@ -155,14 +160,18 @@ impl Machine {
 
     /// Runs one of the server's commands with the kit and its passphrase.
     async fn command(&self, args: &[&str]) -> Output {
-        self.server()
+        self.recovery(args).output().await.unwrap()
+    }
+
+    /// The server binary with `args`, this machine's kit and its passphrase.
+    fn recovery(&self, args: &[&str]) -> Command {
+        let mut command = self.server();
+        command
             .args(args)
             .arg("--kit")
             .arg(self.path("kit.json"))
-            .env("ASSIMILATE_RECOVERY_PASSPHRASE", RECOVERY_PASSPHRASE)
-            .output()
-            .await
-            .unwrap()
+            .env("ASSIMILATE_RECOVERY_PASSPHRASE", RECOVERY_PASSPHRASE);
+        command
     }
 }
 
@@ -272,7 +281,8 @@ impl Serving {
 #[cfg(test)]
 async fn init_repo(dir: &Path) -> String {
     let repo = dir.join("repo").display().to_string();
-    let init = Command::new("borg")
+    let borg = std::env::var_os("ASSIMILATE_TEST_BORG").unwrap_or_else(|| "borg".into());
+    let init = Command::new(borg)
         .args(["init", "--encryption", "repokey-blake2", &repo])
         .env("BORG_PASSPHRASE", REPO_PASSPHRASE)
         .env("BORG_BASE_DIR", dir)
@@ -449,6 +459,20 @@ async fn a_lost_server_comes_back_from_its_backup_and_the_recovery_kit(pool: PgP
     let secret = fresh.command(&["recovery-secret"]).await;
     let secret = String::from_utf8(secret.stdout).unwrap();
     assert_eq!(secret.trim(), SECRET);
+
+    // A borg with another command line is refused, not run.
+    let borg = fresh.path("borg-2");
+    tokio::fs::write(&borg, "#!/bin/sh\necho 'borg 2.0.0b25'\n")
+        .await
+        .unwrap();
+    tokio::fs::set_permissions(&borg, std::fs::Permissions::from_mode(0o755))
+        .await
+        .unwrap();
+    let mut recover = fresh.recovery(&["recover"]);
+    let refused = recover.env("BORG_BINARY", &borg).output().await.unwrap();
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success());
+    assert!(said.contains("borg 2.0.0b25 is not supported"), "{said}");
 
     let recovered = fresh.command(&["recover"]).await;
     let said = String::from_utf8_lossy(&recovered.stdout).into_owned();

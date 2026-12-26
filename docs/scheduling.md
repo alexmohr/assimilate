@@ -319,6 +319,7 @@ During a pause:
 - No scheduled run starts, of any schedule type. A run that is under way finishes, and runs started by hand go ahead.
 - Schedules stay enabled. One that comes due stays due and runs once when the pause ends, however many occurrences it missed. If its next regular run is then closer than its **Catch-up cutoff**, it waits for that one instead, like a [catch-up run](#catch-up-runs).
 - A catch-up run that would start, for example because a host is back, starts nothing. The whole schedule runs when the pause ends, on all of its hosts and repositories.
+- The [server's backup of itself](server-backup.md) goes on.
 
 The pause is stored on the server, so it outlasts a restart. It ends by itself; if the server is off at that moment, the held runs start when it is back.
 

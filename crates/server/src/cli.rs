@@ -107,6 +107,7 @@ async fn execute(command: Command) -> Result<(), CommandError> {
             let pool = sqlx::PgPool::connect(&url)
                 .await
                 .map_err(RecoverError::from)?;
+            crate::borg::probe().await;
             let source = Source {
                 repository,
                 archive,

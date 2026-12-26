@@ -226,6 +226,7 @@ jobs:
           DATABASE_URL: postgres://borg:borg_secret@localhost:5432/borg
         run: cargo +nightly-2026-08-21 test -p server --lib -- --ignored --test-threads=1
       - uses: ./.github/actions/setup-desktop-core-test-env
+      - uses: ./.github/actions/setup-test-borg
       - uses: ./.github/actions/setup-server-backup-test-env
       - name: Run the server backup and recovery test
         env:
@@ -707,6 +708,7 @@ jobs:
       # the Redis ones the real redis-server and redis-cli.
       - name: Install sqlite3 and Redis
         run: sudo apt-get update && sudo apt-get install -y sqlite3 redis-server
+      - uses: ./.github/actions/setup-test-borg
       - uses: ./.github/actions/setup-server-backup-test-env
       - name: Generate Rust coverage
         env:

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM restore_tests rt WHERE rt.finished_at < $1 AND EXISTS (SELECT 1 FROM restore_tests newer WHERE newer.schedule_id = rt.schedule_id AND newer.agent_id = rt.agent_id AND newer.repo_id = rt.repo_id AND newer.status = 'passed' AND newer.started_at > rt.started_at)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0d47828366c0d2ddb469406afa6b8daced677db152a2bd76839181c76cddd20c"
+}

@@ -41,6 +41,8 @@ export interface ScheduleFormState {
   missed_backup_threshold: number
   wake_override: ScheduleWakeOverride
   catch_up_min_lead_minutes: number
+  /** Days between restore tests; 0 leaves them off. */
+  restore_test_interval_days: number
   backup_sources: string
   files_mode: ScheduleFilesMode
   /** Whether each host's own pre/post-backup commands run around the files. */
@@ -79,6 +81,7 @@ export const DEFAULT_SCHEDULE_FORM_STATE: ScheduleFormState = {
   missed_backup_threshold: 3,
   wake_override: 'host_default',
   catch_up_min_lead_minutes: 120,
+  restore_test_interval_days: 0,
   backup_sources: '',
   files_mode: 'host',
   run_host_commands: true,

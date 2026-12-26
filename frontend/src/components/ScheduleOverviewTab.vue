@@ -20,6 +20,7 @@ import { dependencyWaitNote, summarizeScheduleDependencies } from '../utils/sche
 import type { ScheduleRepoOption } from '../types/schedule'
 import BackupProgressCard from './BackupProgressCard.vue'
 import type { HookOutputEntry } from '../utils/hookOutput'
+import RestoreTestsPanel from './RestoreTestsPanel.vue'
 import ScheduleRunsPanel from './ScheduleRunsPanel.vue'
 
 interface ArchiveProgressData {
@@ -405,6 +406,12 @@ const dependencySummaries = computed(() =>
         </dd>
       </dl>
     </div>
+
+    <RestoreTestsPanel
+      v-if="schedule.restore_test_interval_days > 0"
+      :schedule-id="schedule.id"
+      :interval-days="schedule.restore_test_interval_days"
+    />
 
     <ScheduleRunsPanel
       :reports="reports"

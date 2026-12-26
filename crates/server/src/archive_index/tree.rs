@@ -175,6 +175,34 @@ pub async fn search_tree(
     Ok((found, more))
 }
 
+/// Calls `visit` with each entry of the archive's index and the directory it
+/// is in, reading one directory at a time.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if a query fails, or [`ApiError::Internal`]
+/// if a stored directory blob cannot be decoded.
+pub async fn for_each_entry(
+    pool: &PgPool,
+    repo_id: i64,
+    archive_name: &str,
+    mut visit: impl FnMut(&str, &DirEntry),
+) -> Result<(), ApiError> {
+    let mut rows = sqlx::query!(
+        "SELECT p.path AS dir_path, d.entries FROM archive_dirs d JOIN archive_paths p ON p.id = \
+         d.dir_path_id JOIN archives a ON a.id = d.archive_id WHERE a.repo_id = $1 AND a.name = $2",
+        repo_id,
+        archive_name,
+    )
+    .fetch(pool);
+    while let Some(row) = rows.try_next().await.map_err(ApiError::Database)? {
+        decode_dir_blob(&row.entries)?
+            .iter()
+            .for_each(|entry| visit(&row.dir_path, entry));
+    }
+    Ok(())
+}
+
 /// Adds up, for each of `paths`, the non-directory entries at or under it.
 /// `listings` are `(directory, children)` pairs; a directory may appear in
 /// several pairs when its listing spans several chunks.
@@ -436,7 +464,7 @@ pub(crate) mod tests {
         assert!(totals.iter().all(|t| t.files == 2 && t.bytes == 3));
     }
 
-    fn indexed(path: &str, entry_type: &str, size: i64) -> ContentEntry {
+    pub(crate) fn indexed(path: &str, entry_type: &str, size: i64) -> ContentEntry {
         ContentEntry {
             entry_type: entry_type.to_owned(),
             path: path.to_owned(),
@@ -470,9 +498,20 @@ pub(crate) mod tests {
         let archive_id = super::super::get_or_create_archive_id(pool, repo.id, "daily-1")
             .await
             .unwrap();
+        store_index(pool, repo.id, archive_id, raw).await;
+        repo.id
+    }
+
+    /// Stores `raw` as the index of `archive_id` the way indexing does.
+    pub(crate) async fn store_index(
+        pool: &PgPool,
+        repo_id: i64,
+        archive_id: i64,
+        raw: Vec<ContentEntry>,
+    ) {
         let expanded = super::super::expand_entries_with_ancestors(raw);
         let dir_paths: Vec<String> = expanded.dirs.iter().map(|(dir, _)| dir.clone()).collect();
-        let ids = super::super::ensure_archive_paths(pool, repo.id, &dir_paths)
+        let ids = super::super::ensure_archive_paths(pool, repo_id, &dir_paths)
             .await
             .unwrap();
         let dirs: Vec<(i64, Vec<DirEntry>)> = expanded
@@ -483,7 +522,6 @@ pub(crate) mod tests {
         super::super::replace_archive_dirs(pool, archive_id, &dirs)
             .await
             .unwrap();
-        repo.id
     }
 
     /// Marks every archive of `repo_id` as fully indexed.

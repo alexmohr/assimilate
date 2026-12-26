@@ -12,6 +12,7 @@ import EntityTags from './EntityTags.vue'
 import { domainParams } from '../utils/agent'
 import { isLockedDown } from '../utils/hostPolicy'
 import OverflowMenu from './OverflowMenu.vue'
+import RestoreTestBadge from './RestoreTestBadge.vue'
 import { useSystemModeStore } from '../stores/systemMode'
 import type { AgentRow } from '../types/agent'
 
@@ -137,6 +138,7 @@ const restartNote = computed(() =>
         title="The host's policy limits what the server can make this agent do"
         >Locked down</span
       >
+      <RestoreTestBadge :scope="{ hostname: agent.hostname }" />
     </template>
 
     <!--

@@ -311,6 +311,8 @@ The request also takes `archive_name` (left out, all archives are mounted, which
 | `GET` / `PUT` / `DELETE` | `/api/schedules/{id}` | Get, update, or delete a schedule |
 | `POST` | `/api/schedules/{id}/run` | Trigger an immediate run for this schedule |
 | `POST` | `/api/schedules/{id}/cancel` | Cancel a running backup for this schedule |
+| `POST` | `/api/schedules/{id}/restore-test` | Start a [restore test](restore-tests.md) of this schedule now; returns `202 Accepted`, and the tests run in the background. Needs the permission to run the schedule. `400` when the schedule has restore tests turned off, `409 Conflict` when no host can be tested or a test is already running |
+| `GET` | `/api/restore-tests` | List where the restore tests of every schedule, host and repository the caller can see stand: `state` is `pending`, `verified`, `stale` or `failed` |
 | `GET` | `/api/schedules/{id}/reports` | List reports produced by this schedule |
 | `GET` | `/api/schedules/{id}/sources` | List the schedule's backup sources |
 | `GET` | `/api/schedules/{id}/catch-up` | List the schedule's agents and repository hosts that are marked as not always online |
@@ -536,6 +538,7 @@ Authentication is performed via the `Hello` message immediately after connection
 | `InitRepoCompleted` | Result of a repository initialization |
 | `StatusUpdate` | Per-repo status change |
 | `SearchResult` / `RestoreCompleted` / `DryRunResult` / `ExportReady` | Results of on-demand operations |
+| `RestoreTestCompleted` | How many files of a restore test came back as the archive describes them, and what went wrong with the others |
 | `KeyExportResult` / `KeyImportResult` / `PassphraseChanged` / `MigrateEncryptionCompleted` | Key-management results |
 | `DeleteArchivesResult` | Result of an archive deletion request |
 | `ArchiveMounted` / `ArchiveUnmounted` | An archive was mounted, or its mount ended and why |
@@ -557,6 +560,7 @@ Authentication is performed via the `Hello` message immediately after connection
 | `KeyExport` / `KeyImport` / `ChangePassphrase` | Key-management operations |
 | `DeleteArchives` | Delete named archives |
 | `MountArchive` / `UnmountArchive` | [Mount an archive](mounts.md), or end a mount |
+| `RestoreTest` | Extract a sample of an archive's files into a private folder and compare them, see [Restore Tests](restore-tests.md) |
 | `RestartAgent` | Instruct the agent process to restart |
 | `ShuttingDown` | Sent when the server is shutting down; the agent reconnects as soon as the server is back |
 

@@ -13,12 +13,13 @@ import {
   type TimeUnit,
 } from '../utils/duration'
 
-type ZeroChoice = 'forever' | 'never' | 'default'
+type ZeroChoice = 'forever' | 'never' | 'default' | 'off'
 
 const ZERO_LABELS: Record<ZeroChoice, string> = {
   forever: 'Forever',
   never: 'Never',
   default: 'Schedule default',
+  off: 'Off',
 }
 
 /**

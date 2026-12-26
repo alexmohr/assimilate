@@ -7,6 +7,8 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 Assimilate supports two restore paths: downloading files directly to your browser, or restoring files to the agent machine's filesystem. Choose based on the destination you need.
 
+To have archives tested for restorability on a schedule, see [Restore Tests](restore-tests.md).
+
 ## Prerequisites
 
 - The target repository must be accessible (agent connected or repository reachable via SSH). An agent-side restore for an offline host waits until its agent connects.

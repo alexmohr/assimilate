@@ -161,6 +161,7 @@ fn build_test_state(pool: PgPool) -> server::AppState {
         pending_migrations: server::new_pending_map(),
         pending_deletes: server::new_pending_map(),
         pending_live_reads: server::new_pending_map(),
+        pending_restore_tests: server::new_pending_map(),
         completion_bus: server::ws::completion_bus::CompletionBus::new(),
         repo_op_tracker: server::repo_op_tracker::RepoOpTracker::default(),
         background_task_tracker: server::background_tasks::BackgroundTaskTracker::default(),
@@ -7285,6 +7286,57 @@ async fn test_schedule_update_rejects_invalid_missed_backup_threshold(pool: sqlx
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
+/// How often a schedule tests its archives is saved, left alone by an update
+/// that does not name it, and refused outside its bounds.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_schedule_keeps_its_restore_test_interval(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+    let agent_id = insert_test_agent(&pool, "restore-tested-host").await;
+    let repo_id = insert_test_repo(&pool, "restore-tested-repo").await;
+    let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
+    let uri = format!("/api/schedules/{schedule_id}");
+    let settings = json!({
+        "cron_expression": "0 3 * * *",
+        "enabled": false,
+        "agent_ids": [agent_id],
+    });
+    let with_interval = |days: i32| {
+        let mut body = settings.clone();
+        let interval = [("restore_test_interval_days".to_owned(), json!(days))];
+        body.as_object_mut().unwrap().extend(interval);
+        body
+    };
+
+    for (body, status, kept) in [
+        (settings.clone(), StatusCode::OK, 0),
+        (with_interval(7), StatusCode::OK, 7),
+        (settings.clone(), StatusCode::OK, 7),
+        (with_interval(366), StatusCode::BAD_REQUEST, 7),
+        (with_interval(-1), StatusCode::BAD_REQUEST, 7),
+        (with_interval(0), StatusCode::OK, 0),
+    ] {
+        let resp = oneshot(&mut app, json_request("PUT", &uri, Some(body))).await;
+        assert_eq!(resp.status(), status);
+        let saved = get_json(&mut app, &uri).await;
+        assert_eq!(saved.get("restore_test_interval_days"), Some(&json!(kept)));
+    }
+
+    let mut created = with_interval(30);
+    created.as_object_mut().unwrap().extend([
+        ("repo_id".to_owned(), json!(repo_id)),
+        ("name".to_owned(), json!("tested")),
+        ("backup_sources".to_owned(), json!(["/srv"])),
+    ]);
+    let resp = oneshot(
+        &mut app,
+        json_request("POST", "/api/schedules", Some(created)),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let created = body_json(resp).await;
+    assert_eq!(created.get("restore_test_interval_days"), Some(&json!(30)));
+}
+
 /// `GET /api/stats/health` must expose a schedule's live miss count and its
 /// configured threshold, not just the boolean `is_overdue` - the frontend needs
 /// both to tell a "still under threshold" warning apart from a schedule that has
@@ -9142,6 +9194,56 @@ async fn test_import_config_clamps_out_of_range_hook_timeout_seconds(pool: sqlx:
     .unwrap();
     // Alphabetical: "import-schedule-too-high" sorts before "import-schedule-too-low".
     assert_eq!(timeouts, vec![3600, 1]);
+}
+
+/// An import keeps how often a schedule tests its archives, within the
+/// bounds the schedule handlers accept; an export from before restore tests
+/// leaves them off.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_import_takes_over_the_restore_test_interval(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+    insert_test_repo(&pool, "import-repo-tested").await;
+    insert_test_agent(&pool, "import-host-tested").await;
+    let schedule = |name: &str, interval: Value| {
+        let mut schedule = exported_schedule(json!({
+            "name": name,
+            "repo_name": "import-repo-tested",
+            "backup_sources": ["/home"],
+            "targets": [{
+                "hostname": "import-host-tested",
+                "execution_order": 0,
+                "backup_sources": [],
+                "exclude_patterns": "",
+            }],
+        }));
+        if !interval.is_null() {
+            let fields = schedule.as_object_mut().unwrap();
+            fields.insert("restore_test_interval_days".to_owned(), interval);
+        }
+        schedule
+    };
+    let payload = json!({
+        "version": 1,
+        "exported_at": "2026-01-01T00:00:00Z",
+        "hosts": [],
+        "schedules": [
+            schedule("a-weekly", json!(7)),
+            schedule("b-too-high", json!(5000)),
+            schedule("c-negative", json!(-1)),
+            schedule("d-older", Value::Null),
+        ]
+    });
+    import_config(&mut app, payload).await;
+
+    let intervals: Vec<i32> =
+        sqlx::query_scalar("SELECT restore_test_interval_days FROM schedules ORDER BY name")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(intervals, [7, 365, 0, 0]);
+    let exported = export_config(&mut app).await;
+    let first = exported.pointer("/schedules/0").unwrap();
+    assert_eq!(first.get("restore_test_interval_days"), Some(&json!(7)));
 }
 
 /// The LVM snapshot size an import names is clamped into the 1..=100 the

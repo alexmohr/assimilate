@@ -31,6 +31,7 @@ export const EVENT_TYPES: readonly EventType[] = [
   'backup_catch_up_abandoned',
   'canary_failed',
   'backup_incomplete',
+  'restore_test_failed',
   'offsite_copy_failed',
   'offsite_copy_behind',
 ]
@@ -55,7 +56,7 @@ export function channelTypeLabel(ct: ChannelType): string {
   return 'Web push'
 }
 
-/** "9 of 16 events", or "No events" for a channel nothing is routed to. */
+/** "9 of 17 events", or "No events" for a channel nothing is routed to. */
 export function channelEventsLabel(
   rules: readonly NotificationRuleResponse[],
   channelId: number,

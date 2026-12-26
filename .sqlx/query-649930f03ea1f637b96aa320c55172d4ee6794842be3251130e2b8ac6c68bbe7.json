@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "ALTER TABLE restore_tests ADD CONSTRAINT test_rejects_writes CHECK (false)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "649930f03ea1f637b96aa320c55172d4ee6794842be3251130e2b8ac6c68bbe7"
+}

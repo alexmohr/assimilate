@@ -108,6 +108,7 @@ jobs:
       # the Redis ones the real redis-server and redis-cli.
       - name: Install sqlite3 and Redis
         run: sudo apt-get update && sudo apt-get install -y sqlite3 redis-server
+      - uses: ./.github/actions/setup-test-borg
       - name: Tests
         run: cargo test --workspace --lib --bins
       - name: Check sqlx offline cache is fresh
@@ -257,6 +258,7 @@ jobs:
       # the Redis ones the real redis-server and redis-cli.
       - name: Install sqlite3 and Redis
         run: sudo apt-get update && sudo apt-get install -y sqlite3 redis-server
+      - uses: ./.github/actions/setup-test-borg
       - name: Run tests (unit + integration) on nightly
         env:
           DATABASE_URL: postgres://borg:borg_secret@localhost:5432/borg

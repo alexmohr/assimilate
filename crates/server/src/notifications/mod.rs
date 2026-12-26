@@ -729,6 +729,7 @@ pub(crate) fn event_label(event_type_str: &str) -> &'static str {
         EventType::BackupCatchUpAbandoned => "Catch-up abandoned",
         EventType::CanaryFailed => "Canary check failed",
         EventType::BackupIncomplete => "Backup incomplete",
+        EventType::RestoreTestFailed => "Restore test failed",
         EventType::OffsiteCopyFailed => "Offsite copy failed",
         EventType::OffsiteCopyBehind => "Offsite copy behind",
     }
@@ -859,6 +860,7 @@ pub(crate) fn build_push_body(payload: &serde_json::Value) -> String {
                 | EventType::BackupIncomplete
                 | EventType::BackupCatchUpAbandoned
                 | EventType::CanaryFailed
+                | EventType::RestoreTestFailed
                 | EventType::OffsiteCopyFailed
                 | EventType::OffsiteCopyBehind
         )
@@ -2166,6 +2168,23 @@ mod tests {
         );
     }
 
+    /// A restore test has no backup run to link to, so it leads to the host.
+    #[test]
+    fn a_failed_restore_test_says_what_did_not_come_back() {
+        let p = payload(serde_json::json!({
+            "event_type": "restore_test_failed",
+            "hostname": "myhost",
+            "repo_name": "nightly",
+            "error_message": "etc/passwd: checksum does not match the archive",
+        }));
+        assert_eq!(build_activity_path(&p), None);
+        assert_eq!(build_push_title(&p), "Restore test failed: myhost");
+        assert_eq!(
+            build_push_body(&p),
+            "nightly - etc/passwd: checksum does not match the archive"
+        );
+    }
+
     #[test]
     fn new_event_types_round_trip_through_their_wire_names() {
         use std::str::FromStr;
@@ -2178,6 +2197,7 @@ mod tests {
             ),
             (EventType::CanaryFailed, "canary_failed"),
             (EventType::BackupIncomplete, "backup_incomplete"),
+            (EventType::RestoreTestFailed, "restore_test_failed"),
             (EventType::OffsiteCopyFailed, "offsite_copy_failed"),
             (EventType::OffsiteCopyBehind, "offsite_copy_behind"),
         ] {

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE restore_tests SET started_at = NOW() - make_interval(days => $2), finished_at = NOW() - make_interval(days => $2) WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fe16763192f7c65b2ba1c7afa21495795937b729d2326ea13795d5dcb8254b16"
+}

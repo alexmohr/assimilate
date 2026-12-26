@@ -97,6 +97,7 @@ The `seed-demo.sh` script populates every documented scenario:
 * **Single sign-on**: the settings of a made-up provider with two group mappings, left off because the server only turns it on once the provider answers
 * **SSH tunnels**: A reverse tunnel configured for `media-store-01`
 * **SSH host keys**: the demo container's own sshd pinned as `demo`, `localhost` and `127.0.0.1` (port 22) before any repository is added; any other loopback address of it (`127.0.0.2`) stays unpinned, for the host key confirmation dialog
+* **Restore tests**: `Web server dual-target` tests its archives every 30 days and passed in both repositories (**Verified restorable**); the media store's weekly schedule failed its latest test after an earlier pass, for the failed badge and its Needs attention finding
 * **Dependency hosts**: `nas-media` (SMB, on the same machine as the `localhost` repository host that `media-weekly` lives on, not always online) required by the `Media share nightly` schedule, whose latest run is skipped with a catch-up waiting; `files-01` required by `media-store-01`'s backup defaults and by every backup to the `localhost` repository host
 * **Server backup**: the server backs itself up daily into `server-self-backup`, a repository no agent uses, with one finished run and an exported recovery kit
 * **Machines**: the `localhost` repository host's machine wakes and shuts down, and `Web server dual-target` waits for it instead of waking it (listed under the machine's exceptions), with a past **Backup waiting for host** activity entry

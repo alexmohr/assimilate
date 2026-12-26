@@ -7,9 +7,11 @@ import { defineComponent, h, type Component } from 'vue'
 import { createRouter, createMemoryHistory, type Router } from 'vue-router'
 import App from './App.vue'
 import { collectHookOutput } from './composables/useHookOutputCache'
+import { collectRestoreTests } from './composables/useRestoreTests'
 import { storeErrorDetails } from './utils/errorDetails'
 
 vi.mock('./composables/useHookOutputCache', () => ({ collectHookOutput: vi.fn() }))
+vi.mock('./composables/useRestoreTests', () => ({ collectRestoreTests: vi.fn() }))
 vi.mock('./layouts/AppLayout.vue', () => ({ default: { render: () => 'app layout' } }))
 vi.mock('./components/ToastContainer.vue', () => ({ default: { render: () => null } }))
 vi.mock('./components/HostKeyConfirmDialog.vue', () => ({ default: { render: () => null } }))
@@ -57,6 +59,12 @@ describe('App', () => {
 
     expect(collectHookOutput).toHaveBeenCalledOnce()
     expect(wrapper.text()).toContain('app layout')
+  })
+
+  it('keeps the restore tests current for as long as the app is open', async () => {
+    await mountApp('/')
+
+    expect(collectRestoreTests).toHaveBeenCalledOnce()
   })
 
   it('renders a full page route without the layout', async () => {

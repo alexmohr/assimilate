@@ -100,6 +100,13 @@ impl SpaceProbe {
     }
 }
 
+/// The bytes free for the agent on the filesystem holding `dir`, or `None`
+/// when it cannot be measured.
+pub(crate) async fn available_bytes(dir: &Path) -> Option<u64> {
+    let space = SpaceProbe::Filesystem.measure(dir).await?;
+    Some(space.available)
+}
+
 /// Asks the filesystem holding `dir` for its size and free space. Blocks.
 #[cfg(unix)]
 fn filesystem_space(dir: &Path) -> Option<FsSpace> {

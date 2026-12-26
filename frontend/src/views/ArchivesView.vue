@@ -11,7 +11,6 @@ import { listRepoArchives } from '../api/archives'
 import { getRepoPassphrase, listRepos } from '../api/repos'
 import { useAuthStore } from '../stores/auth'
 import { useEscapeKey } from '../composables/useEscapeKey'
-import { useClipboard } from '../composables/useClipboard'
 import { useArchiveDeletionEvents } from '../composables/useArchiveDeletionEvents'
 import { extractError } from '../utils/error'
 import { logger } from '../utils/logger'
@@ -19,7 +18,7 @@ import ArchiveExplorer from '../components/ArchiveExplorer.vue'
 import type { ArchiveEntry } from '../composables/useArchiveBrowser'
 import { inRepo, type RepoArchive } from '../utils/repoArchive'
 import type { Repo } from '../types/repo'
-import BaseModal from '../components/BaseModal.vue'
+import ShownPassphraseDialog from '../components/ShownPassphraseDialog.vue'
 
 /** The route query parameter the selected repository is kept under. */
 const REPO_QUERY_KEY = 'repo'
@@ -136,7 +135,6 @@ async function loadArchives(silent = false): Promise<void> {
 const passphrase = ref<string | null>(null)
 const passphraseLoading = ref(false)
 const passphraseError = ref<string | null>(null)
-const { copied: passphraseCopied, copy: copyToClipboard } = useClipboard()
 
 useEscapeKey(showPassphraseDialog, () => {
   showPassphraseDialog.value = false
@@ -147,7 +145,6 @@ async function revealPassphrase(): Promise<void> {
   passphraseLoading.value = true
   passphraseError.value = null
   passphrase.value = null
-  passphraseCopied.value = false
   try {
     const res = await getRepoPassphrase(selectedRepoId.value)
     passphrase.value = res.passphrase
@@ -251,39 +248,12 @@ onMounted(loadRepos)
     </div>
 
     <!-- Passphrase Dialog -->
-    <BaseModal
+    <ShownPassphraseDialog
       :open="showPassphraseDialog"
-      :title="passphrase ? 'Repository Passphrase' : 'Error'"
+      :passphrase="passphrase"
+      :error="passphraseError"
       @close="showPassphraseDialog = false"
-    >
-      <template v-if="passphrase">
-        <p class="passphrase-warning">Keep this passphrase secure. Do not share it.</p>
-        <div class="passphrase-box">
-          <code class="passphrase-text">{{ passphrase }}</code>
-          <button
-            class="btn btn-sm btn-ghost"
-            @click="passphrase && copyToClipboard(passphrase)"
-          >
-            {{ passphraseCopied ? 'Copied!' : 'Copy' }}
-          </button>
-        </div>
-      </template>
-      <div
-        v-else-if="passphraseError"
-        class="form-error"
-      >
-        {{ passphraseError }}
-      </div>
-
-      <template #footer>
-        <button
-          class="btn btn-primary"
-          @click="showPassphraseDialog = false"
-        >
-          Done
-        </button>
-      </template>
-    </BaseModal>
+    />
   </div>
 </template>
 

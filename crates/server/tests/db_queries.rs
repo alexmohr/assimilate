@@ -25,6 +25,7 @@ use shared::{
     },
     hooks::HookCommand,
     responses::{Theme, UserPreferences},
+    restore_test::RestoreTestStatus,
     server_backup::ServerBackupOutcome,
     time::Timestamp,
     types::{
@@ -1471,6 +1472,7 @@ fn test_schedule_params(name: &str) -> ScheduleParams<'_> {
         hook_timeout_seconds: 60,
         missed_backup_threshold: 3,
         catch_up_min_lead_minutes: 120,
+        restore_test_interval_days: 0,
         on_failure: shared::types::OnFailure::Stop,
         fs_snapshot: shared::snapshot::FsSnapshotMode::Off,
         lvm_snapshot_percent: 10,
@@ -21272,6 +21274,196 @@ async fn the_delivery_error_url_migration_redacts_only_the_url(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(stored, cases.map(|(_, redacted)| redacted));
+}
+
+/// Records a restore test of `target` that started `days_ago`.
+#[cfg(test)]
+async fn insert_test_restore_test(
+    pool: &PgPool,
+    target: &db::restore_tests::TestableTarget,
+    status: RestoreTestStatus,
+    days_ago: i32,
+) {
+    let id = db::restore_tests::start(pool, target)
+        .await
+        .unwrap()
+        .expect("no other test is under way");
+    let outcome = db::restore_tests::Outcome {
+        status,
+        files_verified: 3,
+        bytes_verified: 42,
+        error_message: None,
+    };
+    db::restore_tests::finish(pool, id, &outcome).await.unwrap();
+    sqlx::query!(
+        "UPDATE restore_tests SET started_at = NOW() - make_interval(days => $2), finished_at = \
+         NOW() - make_interval(days => $2) WHERE id = $1",
+        id,
+        days_ago,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A schedule that tests its archives weekly, with a report for each of
+/// `archives`: its status, its age in days, and whether it still exists.
+#[cfg(test)]
+async fn restore_tested_schedule(
+    pool: &PgPool,
+    archives: &[(&str, &str, i32, bool)],
+) -> ScheduleRow {
+    let (agent, repo, schedule) = create_test_schedule(pool).await;
+    sqlx::query!(
+        "UPDATE schedules SET restore_test_interval_days = 7 WHERE id = $1",
+        schedule.id,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    for (name, status, days_ago, exists) in archives {
+        sqlx::query!(
+            "INSERT INTO backup_reports (agent_id, repo_id, schedule_id, started_at, finished_at, \
+             status, archive_name) VALUES ($1, $2, $3, NOW() - make_interval(days => $4), NOW(), \
+             $5, $6)",
+            agent.id,
+            repo.id,
+            schedule.id,
+            days_ago,
+            status,
+            name,
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        if *exists {
+            sqlx::query!(
+                "INSERT INTO archives (repo_id, name) VALUES ($1, $2)",
+                repo.id,
+                name,
+            )
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    }
+    schedule
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_restore_test_takes_the_newest_archive_that_is_left(pool: PgPool) {
+    let schedule = restore_tested_schedule(
+        &pool,
+        &[
+            ("oldest", "success", 9, true),
+            ("newest-left", "warning", 5, true),
+            ("pruned", "success", 3, false),
+            ("broken", "failed", 1, true),
+        ],
+    )
+    .await;
+    let wanted = db::restore_tests::Wanted::Schedule(schedule.id);
+    let targets = db::restore_tests::testable_targets(&pool, wanted)
+        .await
+        .unwrap();
+    let names: Vec<_> = targets.iter().map(|t| t.archive_name.as_str()).collect();
+    assert_eq!(names, ["newest-left"]);
+
+    let elsewhere = db::restore_tests::Wanted::Schedule(schedule.id.saturating_add(1));
+    let none = db::restore_tests::testable_targets(&pool, elsewhere)
+        .await
+        .unwrap();
+    assert_eq!(none, []);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn restore_tests_are_due_once_their_interval_has_passed(pool: PgPool) {
+    let schedule = restore_tested_schedule(&pool, &[("monday", "success", 1, true)]).await;
+    let due = async || {
+        let wanted = db::restore_tests::Wanted::Due(Timestamp::now());
+        db::restore_tests::testable_targets(&pool, wanted)
+            .await
+            .unwrap()
+    };
+    let target = due().await.remove(0);
+
+    for (status, days_ago, expected) in [
+        (RestoreTestStatus::Passed, 8, 1),
+        (RestoreTestStatus::Failed, 8, 1),
+        // One that could not run is tried again a day later.
+        (RestoreTestStatus::NotRun, 2, 1),
+        (RestoreTestStatus::NotRun, 0, 0),
+    ] {
+        insert_test_restore_test(&pool, &target, status, days_ago).await;
+        assert_eq!(due().await.len(), expected, "{status} {days_ago} days ago");
+    }
+    sqlx::query!("DELETE FROM restore_tests WHERE status = 'not_run'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    insert_test_restore_test(&pool, &target, RestoreTestStatus::Failed, 6).await;
+    assert_eq!(due().await, []);
+
+    // Asked for by hand, neither the interval nor a paused schedule matters.
+    sqlx::query!(
+        "UPDATE schedules SET enabled = FALSE WHERE id = $1",
+        schedule.id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let by_hand = db::restore_tests::Wanted::Schedule(schedule.id);
+    let targets = db::restore_tests::testable_targets(&pool, by_hand)
+        .await
+        .unwrap();
+    assert_eq!(targets.len(), 1);
+    sqlx::query!("DELETE FROM restore_tests")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(due().await, []);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn old_restore_tests_go_once_a_newer_one_passed(pool: PgPool) {
+    restore_tested_schedule(&pool, &[("monday", "success", 1, true)]).await;
+    let wanted = db::restore_tests::Wanted::Due(Timestamp::now());
+    let target = db::restore_tests::testable_targets(&pool, wanted)
+        .await
+        .unwrap()
+        .remove(0);
+    for (status, days_ago) in [
+        (RestoreTestStatus::Failed, 50),
+        (RestoreTestStatus::Passed, 40),
+        (RestoreTestStatus::Passed, 30),
+        (RestoreTestStatus::NotRun, 20),
+    ] {
+        insert_test_restore_test(&pool, &target, status, days_ago).await;
+    }
+
+    let cutoff = Timestamp::now()
+        .checked_sub(shared::time::days(10))
+        .unwrap();
+    let deleted = db::restore_tests::delete_before(&pool, cutoff)
+        .await
+        .unwrap();
+    assert_eq!(deleted, 2);
+
+    let tests = db::restore_tests::list_targets(&pool)
+        .await
+        .unwrap()
+        .remove(0);
+    let age = |at: Option<Timestamp>| {
+        let limit = Timestamp::now()
+            .checked_sub(shared::time::days(25))
+            .unwrap();
+        at.map(|at| at < limit)
+    };
+    assert_eq!(age(tests.verified_at), Some(true));
+    assert_eq!(age(tests.tried_since), Some(false));
+    assert_eq!(tests.last_status, Some(RestoreTestStatus::NotRun));
+    assert!(!tests.failed);
+    assert_eq!(tests.last_archive_name.as_deref(), Some("monday"));
 }
 
 #[sqlx::test(migrations = "./migrations")]

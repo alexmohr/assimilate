@@ -20,5 +20,6 @@ export type EventType =
   | "backup_waiting_for_host"
   | "canary_failed"
   | "backup_incomplete"
+  | "restore_test_failed"
   | "offsite_copy_failed"
   | "offsite_copy_behind";

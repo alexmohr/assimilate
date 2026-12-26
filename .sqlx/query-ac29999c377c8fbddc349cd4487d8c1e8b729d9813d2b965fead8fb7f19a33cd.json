@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO append_only_logins (repo_host_id, ssh_user) SELECT repo_host_id, ssh_user FROM repos",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "ac29999c377c8fbddc349cd4487d8c1e8b729d9813d2b965fead8fb7f19a33cd"
+}

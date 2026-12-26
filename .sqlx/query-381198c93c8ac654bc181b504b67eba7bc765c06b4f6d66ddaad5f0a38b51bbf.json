@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO offsite_copies (repo_id, enabled, endpoint, region, bucket, prefix, access_key_id, secret_access_key_encrypted, cron_expression, after_maintenance, max_lag_hours, last_outcome, last_synced_at, created_at) VALUES ($1, $2, '', '', '', '', '', '', '', false, $3, $4, NOW() - make_interval(hours => $5), NOW() - make_interval(hours => $6))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Bool",
+        "Int4",
+        "Text",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "381198c93c8ac654bc181b504b67eba7bc765c06b4f6d66ddaad5f0a38b51bbf"
+}

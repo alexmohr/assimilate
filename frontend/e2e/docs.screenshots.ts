@@ -351,6 +351,12 @@ test.describe('signed in', () => {
     await visit(page, '/agents/edge-proxy')
     await shot(page, 'host-domain-picker')
 
+    // A host that misses most of what its protection score asks for (seed-demo.sh).
+    await visit(page, '/agents/stale-report-01')
+    const protection = page.getByTestId('protection-breakdown')
+    await expect(protection, 'the seeded protection score').toContainText('is overdue')
+    await shotOf(protection, 'protection-score')
+
     // db-server-01 carries the seeded file set, file change patterns included.
     await visit(page, '/agents/db-server-01?tab=sources&section=files')
     await page.getByRole('button', { name: 'File change patterns' }).click()

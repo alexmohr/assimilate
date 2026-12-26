@@ -10,8 +10,10 @@ import { badgeClass, type AgentPowerPhase } from '../utils/badge'
 import DetailHeader from './DetailHeader.vue'
 import EntityTags from './EntityTags.vue'
 import { domainParams } from '../utils/agent'
+import { useHostProtection } from '../composables/useProtection'
 import { isLockedDown } from '../utils/hostPolicy'
 import OverflowMenu from './OverflowMenu.vue'
+import ProtectionBadge from './ProtectionBadge.vue'
 import RestoreTestBadge from './RestoreTestBadge.vue'
 import { useSystemModeStore } from '../stores/systemMode'
 import type { AgentRow } from '../types/agent'
@@ -68,6 +70,7 @@ const emit = defineEmits<{
   deleteArchives: []
 }>()
 
+const protection = useHostProtection(() => props.agent.id)
 const isImported = computed(() => props.agent.is_imported)
 const isOnline = computed(() => props.agent.is_connected ?? false)
 /** The host's policy narrows what the server may do; Settings › Host policy says how. */
@@ -138,6 +141,7 @@ const restartNote = computed(() =>
         title="The host's policy limits what the server can make this agent do"
         >Locked down</span
       >
+      <ProtectionBadge :host="protection" />
       <RestoreTestBadge :scope="{ hostname: agent.hostname }" />
     </template>
 

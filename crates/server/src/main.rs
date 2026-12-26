@@ -1112,6 +1112,10 @@ fn schedule_and_config_routes() -> Router<AppState> {
             get(api::restore_tests::list_restore_tests),
         )
         .route(
+            "/api/protection",
+            get(api::protection::list_host_protection),
+        )
+        .route(
             "/api/schedules/{id}/cancel",
             post(api::schedules::cancel_running_backup),
         )

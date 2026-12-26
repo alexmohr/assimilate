@@ -75,6 +75,8 @@ pub mod permissions;
 /// Who a request acts as, and the permissions a restricted token narrows
 /// that to.
 pub mod principal;
+/// Restore tests of schedule targets.
+pub mod protection;
 /// Repository quota endpoints.
 pub mod quota;
 /// Role-based access control (groups, roles) endpoints.
@@ -90,7 +92,6 @@ pub mod reports;
 pub mod repos;
 /// Archive restore endpoints.
 pub mod restore;
-/// Restore tests of schedule targets.
 pub mod restore_tests;
 /// Backup schedule endpoints.
 pub mod schedules;

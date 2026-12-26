@@ -15,6 +15,14 @@ export function lastSeenText(agent: AgentRow): string {
   return `last seen ${lastSeen}`
 }
 
+/** The page of a host, with its domain where the hostname alone is ambiguous. */
+export function agentLink(host: { hostname: string; domain?: string | null }): {
+  path: string
+  query: { domain?: string }
+} {
+  return { path: `/agents/${host.hostname}`, query: domainParams(host.domain) }
+}
+
 /**
  * Query params to disambiguate a hostname-keyed `/agents/{hostname}...`
  * request when more than one agent shares that hostname. Omitted entirely

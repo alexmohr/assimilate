@@ -55,9 +55,9 @@ fn percentage_of(part: i64, total: i64) -> f64 {
 /// the activity record the finding links to.
 const MAX_FINDING_REASON_CHARS: usize = 200;
 
-/// Normalizes an agent- or import-supplied message into a bounded, single-line
+/// Normalizes a message into a bounded, single-line
 /// finding reason, falling back to `fallback` when no usable message exists.
-fn finding_reason(message: Option<&str>, fallback: &str) -> String {
+pub(super) fn finding_reason(message: Option<&str>, fallback: &str) -> String {
     let message = message
         .unwrap_or_default()
         .split_whitespace()
@@ -197,6 +197,8 @@ pub async fn dashboard_overview(
     let now = Timestamp::now();
     let due_soon = now.checked_add(shared::time::hours(2)).unwrap_or(now);
 
+    let hosts_protection =
+        super::protection::visible_protection(&state, &auth, &restore_tests, now).await?;
     let mut findings = dashboard_findings(
         &targets,
         &restore_tests,
@@ -208,10 +210,16 @@ pub async fn dashboard_overview(
         &timezone,
         &dismissed,
     );
+    findings.extend(
+        hosts_protection
+            .iter()
+            .filter_map(super::protection::low_score_finding)
+            .filter(|finding| !dismissed.contains(&finding.id)),
+    );
     if sees_detail {
         findings.extend(crate::server_backup::status::findings(&state, &dismissed).await?);
-        findings.sort_by_key(|finding| severity_rank(finding.severity));
     }
+    findings.sort_by_key(|finding| severity_rank(finding.severity));
     let running_operations = dashboard_running_operations(&targets);
     let protection = dashboard_protection_coverage(&targets, &hosts);
     let upcoming_schedules = dashboard_upcoming_schedules(upcoming, &targets, &connected);

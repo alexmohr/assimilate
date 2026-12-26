@@ -37,7 +37,7 @@ The Agents list page shows every agent as a row in a grouped list. Above it sit 
 | **Coverage** | Show protected, unassigned, never-succeeded, or disabled-only agents; dashboard coverage links set this filter automatically |
 | **Tags** | Filter by one or more tags |
 | **Group by** | Group the rows by **Status** (the default) or **Version**; the choice is remembered |
-| **Sort by** | Sort by Name, Status, Last seen, or Version within each group |
+| **Sort by** | Sort by Name, Status, Protection, Last seen, or Version within each group |
 | **Show hidden agents** | Reveal hidden imported agents (admin-only) |
 
 A strip of three figures above the list rolls up the whole fleet:
@@ -74,7 +74,7 @@ Column heads appear once per group. Each row shows:
 
 | Column | Shows |
 |---|---|
-| Agent | A status dot, the hostname (with its domain when set), and under it the display name, plus **Imported** or **Hidden** for those agents |
+| Agent | A status dot, the hostname (with its domain when set), and under it the display name, plus **Imported** or **Hidden** for those agents. A shield at the end shows its [protection score](protection-score.md) once that is known |
 | Status | At most one item: the agent's most pressing issue chip, or, while a backup runs, where it is backing up to |
 | Schedules | How many schedules target the agent |
 | Last backup | The most recent completed backup |
@@ -83,7 +83,7 @@ Column heads appear once per group. Each row shows:
 
 The status dot is red for an agent with a failed backup, blue while a backup is running, amber for any other issue, green for a healthy online agent, and grey for an offline one. Offline and hidden agents are dimmed; an offline agent has no chip of its own, its dimmed row and its **Last seen** time say it. Tags are not shown on the row; filter by them, or see them in the agent's header.
 
-Click a row to open the agent's detail page. On a phone, each row stacks into three lines: the hostname with its last backup time, then the display name, schedule count, and version, then the status item.
+Click a row to open the agent's detail page. On a phone, each row stacks into three lines: the hostname with its protection score and last backup time, then the display name, schedule count, and version, then the status item.
 
 Two of the figures take a colour of their own:
 

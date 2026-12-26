@@ -116,6 +116,8 @@ A completely **empty** secret cannot be rotated, because an empty `ASSIMILATE_PR
 
 System settings are stored in the database and managed through the UI or the `/api/system/settings` endpoint. Each one is read when it is used, so a saved change applies to the next operation without restarting the server. A request with an invalid value is rejected with `400 Bad Request` naming the field, and none of the request's values are saved.
 
+The page's **Version** section also links to the third-party license notices.
+
 ![System Settings](assets/screenshots/system.png)
 
 The **System** page (admins only) shows its sections as collapsible rows stacked in one card: **Version**, **SSH public key** (the **Repository key** for repository hosts and the **Admin key** for agent hosts, each with **Copy** and **Regenerate**), **Agent channel key**, **Settings**, **Deployment**, **Prometheus metrics**, **Configuration export / import** and **Danger zone**. The **Settings** section holds the timezone and **Public URL**, **Keep history for** with one row per retention setting below (**Reports**, **Failed reports**, **System events**, **Notification deliveries**, **Run timelines**, **Archive browse indexes**), **Time out after** with **Borg queries**, **Stalled backup**, **Longest backup** and **Idle session**, and **Database dumps** with **Stalled dump**. Each of these is folded to a line with its current values; select it to change them.

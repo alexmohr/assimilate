@@ -341,7 +341,7 @@ To back up a NAS from a container, see [Unraid](unraid.md#back-up-the-unraid-mac
 
 ### Windows
 
-Download `assimilate-agent-<version>-x86_64-pc-windows-msvc.zip` from the assets of a [GitHub release](https://github.com/alexmohr/assimilate/releases) and extract it, for example to `C:\Program Files\Assimilate`. The archive holds `assimilate-agent.exe`, borg 1.4 for Windows (the [marcpope/borg-windows](https://github.com/marcpope/borg-windows) build) in a `borg` folder next to it, and borg's license text. The agent uses that borg unless `BORG_BINARY` names another one. The release's `SHA256SUMS` file lists it, and it carries GitHub build provenance, which `gh attestation verify <file> --repo alexmohr/assimilate` checks.
+Download `assimilate-agent-<version>-x86_64-pc-windows-msvc.zip` from the assets of a [GitHub release](https://github.com/alexmohr/assimilate/releases) and extract it, for example to `C:\Program Files\Assimilate`. The archive holds `assimilate-agent.exe`, borg 1.4 for Windows (the [marcpope/borg-windows](https://github.com/marcpope/borg-windows) build) in a `borg` folder next to it, and the license texts of borg and of the agent's libraries in a `licenses` folder. The agent uses that borg unless `BORG_BINARY` names another one. The release's `SHA256SUMS` file lists it, and it carries GitHub build provenance, which `gh attestation verify <file> --repo alexmohr/assimilate` checks.
 
 Install it as a Windows service from an administrator PowerShell:
 
@@ -366,7 +366,7 @@ On Windows the agent runs [hook commands](scheduling.md#pre-and-post-backup-comm
 
 ### macOS
 
-Download `assimilate-agent-<version>-aarch64-apple-darwin.tar.gz` (Apple silicon) or `assimilate-agent-<version>-x86_64-apple-darwin.tar.gz` (Intel) from the assets of a [GitHub release](https://github.com/alexmohr/assimilate/releases). The archive holds `assimilate-agent`, BorgBackup's own macOS build of borg 1.4 in a `borg` folder next to it, and borg's license text. The agent uses that borg unless `BORG_BINARY` names another one. The release's `SHA256SUMS` file lists it, and it carries GitHub build provenance, which `gh attestation verify <file> --repo alexmohr/assimilate` checks.
+Download `assimilate-agent-<version>-aarch64-apple-darwin.tar.gz` (Apple silicon) or `assimilate-agent-<version>-x86_64-apple-darwin.tar.gz` (Intel) from the assets of a [GitHub release](https://github.com/alexmohr/assimilate/releases). The archive holds `assimilate-agent`, BorgBackup's own macOS build of borg 1.4 in a `borg` folder next to it, and the license texts of borg and of the agent's libraries in a `licenses` folder. The agent uses that borg unless `BORG_BINARY` names another one. The release's `SHA256SUMS` file lists it, and it carries GitHub build provenance, which `gh attestation verify <file> --repo alexmohr/assimilate` checks.
 
 The daemon runs as root, so the agent, its folder and every folder above it must be owned by root and writable by no one else: anyone who can replace one of them could swap in their own program, which launchd would run as root. `service install` refuses any other location. That rules out `/usr/local` on a Mac with Homebrew's default Intel prefix, whose folders the `admin` group can write; `/Library/Assimilate` has no such problem. Extract the archive with `sudo`, then run the agent as a launchd daemon:
 

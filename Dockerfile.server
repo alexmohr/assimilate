@@ -47,6 +47,16 @@ COPY .sqlx/ ./.sqlx/
 ENV SQLX_OFFLINE=true
 RUN cargo build --release --locked -p server
 
+# The third-party notices the web UI links: those the frontend build wrote,
+# plus the crates in the server and in the agents of both architectures, which
+# this image also ships.
+COPY LICENSES/Apache-2.0.txt LICENSES/
+COPY scripts/rust_notices.py scripts/rust-license-texts.toml scripts/
+COPY --from=frontend-builder /app/frontend/dist/third-party-licenses.txt ./
+RUN python3 scripts/rust_notices.py --binary server --binary agent \
+    --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu \
+    --append-to third-party-licenses.txt
+
 # Stage 4: Runtime
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -64,6 +74,7 @@ WORKDIR /app
 COPY --from=rust-builder /app/target/release/server /app/server
 COPY agents/ /app/
 COPY --from=frontend-builder /app/frontend/dist /app/static
+COPY --from=rust-builder /app/third-party-licenses.txt /app/static/third-party-licenses.txt
 COPY --from=docs-builder /app/docs_html /app/docs_html
 COPY crates/server/migrations /app/migrations
 COPY docker-entrypoint.sh /app/docker-entrypoint.sh

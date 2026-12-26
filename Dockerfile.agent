@@ -16,6 +16,13 @@ COPY .cargo/ .cargo/
 COPY crates/ crates/
 RUN cargo build --release --locked -p agent
 
+# The third-party notices of the crates in the agent.
+COPY LICENSES/Apache-2.0.txt LICENSES/
+COPY scripts/rust_notices.py scripts/rust-license-texts.toml scripts/
+RUN python3 scripts/rust_notices.py --binary agent \
+    --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu \
+    --out third-party-licenses.txt
+
 # Stage 2: Runtime
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -27,6 +34,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 COPY --from=rust-builder /app/target/release/agent /app/agent
+COPY --from=rust-builder /app/third-party-licenses.txt /app/third-party-licenses.txt
 
 # No USER on purpose: a backup has to read the files of every owner, and a
 # restore has to give them back to their owners, so the agent runs as root.

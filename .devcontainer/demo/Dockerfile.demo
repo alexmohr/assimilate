@@ -65,6 +65,15 @@ RUN npm ci
 COPY frontend/ .
 RUN npm run build
 
+# The third-party notices the web UI links, as in Dockerfile.server.
+FROM builder AS notices
+COPY LICENSES/Apache-2.0.txt LICENSES/
+COPY scripts/rust_notices.py scripts/rust-license-texts.toml scripts/
+COPY --from=frontend /app/dist/third-party-licenses.txt ./
+RUN python3 scripts/rust_notices.py --binary server --binary agent \
+    --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu \
+    --append-to third-party-licenses.txt
+
 FROM python:3.15-slim@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f AS docs
 
 WORKDIR /docs-build
@@ -109,6 +118,7 @@ COPY --from=builder /src/target/release/agent /app/agent
 # "Behind" group and Upgrade all), as in the release image.
 RUN cp /app/agent "/app/agent-$(uname -m)"
 COPY --from=frontend /app/dist /app/static
+COPY --from=notices /src/third-party-licenses.txt /app/static/third-party-licenses.txt
 COPY --from=docs /docs-build/docs_html /app/docs_html
 COPY .devcontainer/demo/start-demo.sh /app/start-demo.sh
 COPY .devcontainer/demo/borgbase-stand-in.py /app/borgbase-stand-in.py

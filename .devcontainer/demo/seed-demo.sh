@@ -190,7 +190,9 @@ api PUT "/api/agents/db-server-01" '{
 # Agent-level hook commands, so the host's Files section shows the read-only
 # script block: a multi-line pre-backup command (which an inline <code> would
 # collapse onto one line) carrying its own generous timeout, next to a
-# post-backup one that inherits whatever the schedule sets.
+# post-backup one that inherits whatever the schedule sets. There are two
+# pre-backup commands, so the edit form has an order to change; the second one's
+# preview skips the shell options and the variable it starts with.
 echo "==> Setting agent-level default hook commands on media-store-01 (one with its own timeout)..."
 api PUT "/api/agents/media-store-01" '{
     "display_name": "Media Store",
@@ -198,6 +200,10 @@ api PUT "/api/agents/media-store-01" '{
         {
             "command": "# make sure the media share is really mounted\nif ! mountpoint -q /mnt/media; then\n    mount /mnt/media || exit 1\nfi\nfind /mnt/media -name \"*.part\" -delete",
             "timeout_seconds": 7200
+        },
+        {
+            "command": "set -eu\nSHARE=/mnt/media\ndu -sh \"$SHARE\"",
+            "timeout_seconds": 600
         }
     ],
     "default_post_backup_commands": [

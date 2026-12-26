@@ -93,6 +93,7 @@ test('admin can view and edit default file change patterns on a host', async ({ 
   )
 
   await card.getByRole('button', { name: 'Edit' }).click()
+  await card.getByRole('button', { name: 'File change patterns' }).click()
   await card.getByRole('button', { name: '+ Add pattern' }).click()
   await card.locator('input[type="text"]').last().fill('*/var/log/app.log*')
   await card.locator('select').last().selectOption('fatal')

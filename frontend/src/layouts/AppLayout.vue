@@ -671,7 +671,9 @@ onMounted(() => {
   flex: 1;
   padding: var(--space-9);
   min-width: 0;
-  overflow-x: hidden;
+  /* `clip`, not `hidden`, which would make this a scroller of its own that
+     never scrolls, and nothing in it could stick to the window. */
+  overflow-x: clip;
 }
 
 /* Mobile header - hidden on desktop */

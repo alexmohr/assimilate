@@ -39,8 +39,8 @@ const props = withDefaults(
     flush?: boolean
     /** The contents in one line, under the title while closed; cut off where it runs out of room. */
     preview?: string | null
-    /** How many entries are inside, at the end of the head. */
-    count?: number | null
+    /** How many entries are inside, or a word for none, at the end of the head. */
+    count?: number | string | null
   }>(),
   {
     titleId: undefined,
@@ -87,15 +87,15 @@ const open = computed<boolean>(() => model.value ?? props.defaultOpen)
           >
         </span>
         <span
-          v-if="count !== null"
-          class="disclosure-count"
-          >{{ count }}</span
-        >
-        <span
           v-if="badge"
           class="badge"
           :class="`badge--${badgeTone}`"
           >{{ badge }}</span
+        >
+        <span
+          v-if="count !== null"
+          class="disclosure-count"
+          >{{ count }}</span
         >
       </button>
       <slot name="aside" />

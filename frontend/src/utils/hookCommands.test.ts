@@ -3,7 +3,13 @@
 
 import { describe, expect, it } from 'vitest'
 import limits from '../../../testdata/parity/hooks.json'
-import { MAX_HOOK_COMMAND_TIMEOUT_SECONDS, commandPreview, hookCommand } from './hookCommands'
+import {
+  MAX_HOOK_COMMAND_TIMEOUT_SECONDS,
+  commandPreview,
+  hookCommand,
+  opensCommands,
+  sameCommands,
+} from './hookCommands'
 
 describe('hookCommands', () => {
   it('caps the timeout at the limit the server enforces', () => {
@@ -24,5 +30,28 @@ describe('hookCommands', () => {
     ['', ''],
   ])('sums up %j as %j', (command, preview) => {
     expect(commandPreview(command)).toBe(preview)
+  })
+
+  // Scripts tend to start the same way, so those lines tell none of them apart.
+  it.each([
+    ['set -eu\nSTORAGE=nas\nMOUNT=/mnt/pve/$STORAGE\npvesm status', 'pvesm status'],
+    ['set -o pipefail\nexport A="b c"\n/usr/bin/sync', 'sync'],
+    ['OUT=$(date)\necho "$OUT"', 'OUT=$(date)'],
+    ['set -eu\nSTORAGE=nas', 'set -eu'],
+  ])('looks past shell options and variables in %j for %j', (command, preview) => {
+    expect(commandPreview(command)).toBe(preview)
+  })
+
+  it('compares command lists by content and order', () => {
+    const [a, b] = [hookCommand('a'), hookCommand('b', 30)]
+    expect(sameCommands([a, b], [hookCommand('a'), hookCommand('b', 30)])).toBe(true)
+    expect(sameCommands([a, b], [b, a])).toBe(false)
+    expect(sameCommands([a], [a, b])).toBe(false)
+    expect(sameCommands([hookCommand('a', NaN)], [hookCommand('a', NaN)])).toBe(true)
+  })
+
+  it('knows the link that opens the commands', () => {
+    expect(opensCommands('commands')).toBe(true)
+    expect(opensCommands(undefined)).toBe(false)
   })
 })

@@ -83,6 +83,7 @@ async function openOwnFilesEditor(page: Page): Promise<Locator> {
 
 /** Adds an empty pre-backup command row, returning its field and its script box. */
 async function addPreBackupCommand(own: Locator): Promise<{ field: Locator; script: Locator }> {
+  await own.getByRole('button', { name: 'Pre-backup commands' }).click()
   const field = own.locator('fieldset', { hasText: 'Pre-backup commands' })
   await field.getByRole('button', { name: '+ Add command' }).click()
   return { field, script: field.locator('textarea').last() }
@@ -817,6 +818,34 @@ test.describe('Schedules management', () => {
     await expect(own.getByText('Timeout: 2 hours')).toBeVisible()
   })
 
+  test("a schedule's own files save the commands in the order they are put", async ({ page }) => {
+    const own = await openOwnFilesEditor(page)
+    const { field, script: first } = await addPreBackupCommand(own)
+    await first.fill('echo first')
+    await field.getByRole('button', { name: '+ Add command' }).click()
+    await field.locator('textarea').last().fill('echo second')
+
+    // With the arrow, which stays with the command it moved.
+    const previews = field.locator('.cmd-list-preview')
+    const up = field.getByRole('button', { name: / up$/ }).last()
+    await up.click()
+    await expect(previews.last()).toHaveText('echo first')
+
+    // And back by dragging its handle onto the row above.
+    const rows = field.locator('.cmd-list-row')
+    const count = await rows.count()
+    // Hovering may scroll, so the row above is measured after it.
+    await field.locator('.cmd-list-grip').last().hover()
+    const above = await rows.nth(count - 2).boundingBox()
+    await page.mouse.down()
+    await page.mouse.move(above!.x + 10, above!.y + 4, { steps: 10 })
+    await page.mouse.up()
+    await expect(previews.last()).toHaveText('echo second')
+
+    const saved = await savePreBackupCommands(page, own)
+    expect(saved.slice(-2).map((command) => command.command)).toEqual(['echo first', 'echo second'])
+  })
+
   // Include patterns rescue a path from a broader exclude - the happy path
   // for the feature covers typing one in and confirming it round-trips
   // through the save as `include_patterns_raw`, the same way exclude
@@ -824,6 +853,7 @@ test.describe('Schedules management', () => {
   test("a schedule's own files edit and save include patterns", async ({ page }) => {
     const own = await openOwnFilesEditor(page)
 
+    await own.getByRole('button', { name: 'Include patterns' }).click()
     const includeField = own.getByLabel('Include patterns')
     await expect(includeField).toBeVisible()
 

@@ -33,6 +33,10 @@ defineProps<{
   /** Something typed cannot be saved; its own field says why. */
   invalid?: boolean
   error?: string | null
+  /** What saving would do, beside the buttons, e.g. "2 parts changed, not saved". */
+  status?: string
+  /** Keeps Cancel and Save in sight while a long form scrolls. */
+  stickyActions?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -107,24 +111,60 @@ const emit = defineEmits<{
       >
         {{ error }}
       </div>
-      <div class="info-actions">
-        <button
-          class="btn btn-sm btn-ghost"
-          type="button"
-          :disabled="saving"
-          @click="emit('cancel')"
+      <div
+        class="edit-footer"
+        :class="{ 'edit-footer--sticky flush-rows': stickyActions }"
+      >
+        <div
+          class="info-actions"
+          :class="{ 'flush-row': stickyActions }"
         >
-          Cancel
-        </button>
-        <button
-          class="btn btn-sm btn-primary"
-          type="button"
-          :disabled="saving || invalid"
-          @click="emit('save')"
-        >
-          {{ saving ? 'Saving...' : 'Save' }}
-        </button>
+          <span
+            class="edit-status"
+            role="status"
+            >{{ status }}</span
+          >
+          <button
+            class="btn btn-sm btn-ghost"
+            type="button"
+            :disabled="saving"
+            @click="emit('cancel')"
+          >
+            Cancel
+          </button>
+          <button
+            class="btn btn-sm btn-primary"
+            type="button"
+            :disabled="saving || invalid"
+            @click="emit('save')"
+          >
+            {{ saving ? 'Saving...' : 'Save' }}
+          </button>
+        </div>
       </div>
     </template>
   </section>
 </template>
+
+<style scoped>
+.edit-status {
+  flex: 1;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+}
+
+.edit-footer--sticky {
+  position: sticky;
+  bottom: 0;
+  /* Against the last row: that and the bar share one line. */
+  margin-top: calc(-1 * var(--space-6));
+  /* Over a dragged or focused row of the form it covers. */
+  z-index: 1;
+  background: var(--bg-card);
+}
+
+.edit-footer--sticky > .info-actions {
+  margin-top: 0;
+  padding-block: var(--space-5);
+}
+</style>

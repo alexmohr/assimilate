@@ -66,7 +66,9 @@ test.describe('Schedule sources', () => {
       await files.getByRole('radio', { name: 'Own files' }).click()
       const own = sources.locator('.own-files')
       await own.getByRole('button', { name: 'Edit' }).click()
+      // Without paths the form starts at them; the other parts start folded.
       await own.locator('#file-sources-paths').fill('/home')
+      await own.getByRole('button', { name: 'Exclude patterns' }).click()
       await own.locator('#file-sources-excludes').fill('*/.cache')
       const [saved] = await Promise.all([
         page.waitForResponse(

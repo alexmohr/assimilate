@@ -19,9 +19,31 @@ export function hookCommand(command: string, timeoutSeconds: number | null = nul
   return { command, timeout_seconds: timeoutSeconds }
 }
 
+/** Whether two command lists hold the same commands in the same order. */
+export function sameCommands(a: readonly HookCommand[], b: readonly HookCommand[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (command, index) =>
+        command.command === b[index].command &&
+        // An invalid timeout is NaN, which `===` never matches with itself.
+        Object.is(command.timeout_seconds, b[index].timeout_seconds),
+    )
+  )
+}
+
+/** The value of `?open=` that a failed command's link carries. */
+export function opensCommands(value: unknown): value is 'commands' {
+  return value === 'commands'
+}
+
+/** Shell options (`set -eu`) or a lone assignment (`STORAGE=nas`): how scripts begin, not what they do. */
+const SETUP_LINE =
+  /^(?:set\s+[-+][\w\s+-]*|(?:export\s+)?\w+=(?:"[^"`(]*"|'[^']*'|[^\s"'$`;]|\$\w+|\$\{\w+\})*);?$/
+
 /**
- * A hook command in one line: its first line that is not blank or a comment,
- * without the directory of the program it starts with, which would take up
+ * A hook command in one line: its first line that does something, past blank
+ * lines, comments, shell options and variables, without the directory of the program it starts with, which would take up
  * the whole line on a phone.
  */
 export function commandPreview(command: string): string {
@@ -29,6 +51,7 @@ export function commandPreview(command: string): string {
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line.length > 0)
-  const line = lines.find((l) => !l.startsWith('#')) ?? lines[0] ?? ''
+  const code = lines.filter((line) => !line.startsWith('#'))
+  const line = code.find((l) => !SETUP_LINE.test(l)) ?? code[0] ?? lines[0] ?? ''
   return line.replace(/^\/\S*\//, '')
 }

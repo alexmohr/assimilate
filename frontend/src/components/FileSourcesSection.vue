@@ -4,12 +4,14 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 -->
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, useSlots } from 'vue'
+import { useRoute } from 'vue-router'
 import EditableSection from './EditableSection.vue'
 import FileSourcesEditor from './FileSourcesEditor.vue'
 import FileSourcesView from './FileSourcesView.vue'
 import { parseLines, parsePatternLines } from '../utils/validation'
-import type { FileSet } from '../types/fileSet'
+import { opensCommands, sameCommands } from '../utils/hookCommands'
+import type { FilePart, FileSet, OpenFileParts } from '../types/fileSet'
 import type { HookCommand } from '../types/generated'
 import type { HostHookTarget } from '../utils/hostPolicy'
 
@@ -46,6 +48,15 @@ const props = withDefaults(
   },
 )
 
+const FILE_PARTS: readonly FilePart[] = [
+  'paths',
+  'excludes',
+  'includes',
+  'fileChangePatterns',
+  'preCommands',
+  'postCommands',
+]
+
 const emit = defineEmits<{ save: [value: FileSet] }>()
 
 /** Owned by the caller only through `close()`, so a failed save keeps the form open. */
@@ -58,6 +69,10 @@ const fileChangePatterns = ref('')
 const preCommands = ref<HookCommand[]>([])
 const postCommands = ref<HookCommand[]>([])
 
+/** The parts open in the view stay open when it turns into the form. */
+const openParts = ref<OpenFileParts>({})
+const route = useRoute()
+
 function startEdit(): void {
   paths.value = props.value.paths
   excludes.value = props.value.excludes
@@ -65,6 +80,13 @@ function startEdit(): void {
   fileChangePatterns.value = props.value.fileChangePatterns
   preCommands.value = [...props.value.preCommands]
   postCommands.value = [...props.value.postCommands]
+  // A link to a failed command has the commands open without anyone toggling them.
+  const commandsOpen = opensCommands(route.query.open)
+  openParts.value = {
+    preCommands: commandsOpen,
+    postCommands: commandsOpen,
+    ...openParts.value,
+  }
   editing.value = true
 }
 
@@ -86,7 +108,28 @@ function save(): void {
 /** The caller closes the form once its save went through. */
 function close(): void {
   editing.value = false
+  openParts.value = {}
 }
+
+const edited = computed<FilePart[]>(() => {
+  const changed: Record<FilePart, boolean> = {
+    paths: paths.value !== props.value.paths,
+    excludes: excludes.value !== props.value.excludes,
+    includes: includes.value !== props.value.includes,
+    fileChangePatterns: fileChangePatterns.value !== props.value.fileChangePatterns,
+    preCommands: !sameCommands(preCommands.value, props.value.preCommands),
+    postCommands: !sameCommands(postCommands.value, props.value.postCommands),
+  }
+  return FILE_PARTS.filter((part) => changed[part])
+})
+
+const slots = useSlots()
+const status = computed<string | undefined>(() => {
+  // Paths split by host are the caller's, so what changed cannot all be counted here.
+  if (slots.editPaths) return undefined
+  if (edited.value.length === 0) return 'No changes'
+  return `${edited.value.length} ${edited.value.length === 1 ? 'part' : 'parts'} changed, not saved`
+})
 
 defineExpose({ close, editing })
 </script>
@@ -99,12 +142,15 @@ defineExpose({ close, editing })
     :saving="saving"
     :invalid="timeoutInvalid"
     :error="error"
+    :status="status"
+    sticky-actions
     @edit="startEdit"
-    @cancel="editing = false"
+    @cancel="close"
     @save="save"
   >
     <template #view>
       <FileSourcesView
+        v-model:open-parts="openParts"
         :paths="parseLines(value.paths)"
         :excludes="parsePatternLines(value.excludes)"
         :includes="parsePatternLines(value.includes)"
@@ -137,6 +183,8 @@ defineExpose({ close, editing })
         v-model:file-change-patterns="fileChangePatterns"
         v-model:pre-commands="preCommands"
         v-model:post-commands="postCommands"
+        v-model:open-parts="openParts"
+        :edited="edited"
         id-prefix="file-sources"
         :default-timeout-seconds="defaultTimeoutSeconds"
         :hook-targets="hookTargets"

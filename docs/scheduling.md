@@ -293,7 +293,7 @@ The table under the section lists every target host with the paths, commands, vi
 
 ### Exclude and include patterns
 
-Exclude patterns are passed to `borg create --exclude` and follow [borg's pattern syntax](https://borgbackup.readthedocs.io/en/stable/usage/help.html#borg-patterns). Include patterns rescue paths from a broader exclude instead of adding to it — useful when you want to skip a directory in general but keep one thing inside it, e.g. excluding `/home` but still backing up `/home/keep`. They are checked before every exclude, so a path matching one is backed up even if a broader exclude covers it.
+Exclude patterns are passed to `borg create --exclude` and follow [borg's pattern syntax](https://borgbackup.readthedocs.io/en/stable/usage/help.html#borg-patterns). Include patterns rescue paths from a broader exclude instead of adding to it — useful when you want to skip a directory in general but keep one thing inside it, e.g. excluding `/home` but still backing up `/home/keep`. They are checked before every exclude, so a path matching one is backed up even if a broader exclude covers it. They do not add folders: a pattern outside every backup path has no effect. The form warns about one and offers **Move to backup paths**.
 
 Both are part of a file set: set them on a host's **Sources → Files**, or in a schedule's own files.
 
@@ -514,6 +514,8 @@ Commands are part of a file set: set them on a host's **Sources → Files** for 
 ### How a command runs
 
 Each entry is one `sh -c` invocation, so a single command may span several lines and be a whole script rather than one statement. Commands run in order, and the agent runs them as the user the agent process itself runs as.
+
+When you edit a list, each command is one line showing what it does, its length and its timeout; select it to open the whole script. To change the order, drag a command by its handle or use its **Move up** and **Move down** arrows, then select **Save**. A command stays within its own list: it cannot move from pre-backup to post-backup.
 
 A failing pre-backup command aborts the backup, and no post-backup command runs. Post-backup commands run only after `borg create` succeeded or finished with warnings — a failed backup leaves whatever the pre-backup commands produced in place, rather than deleting data that was never uploaded.
 

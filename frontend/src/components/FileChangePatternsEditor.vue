@@ -86,7 +86,7 @@ function removeRow(index: number): void {
         <option :value="FileChangeAction.Fatal">fatal</option>
       </select>
       <button
-        class="btn btn-sm btn-danger"
+        class="btn btn-sm btn-danger btn-danger--quiet"
         title="Remove"
         aria-label="Remove pattern"
         @click="removeRow(index)"

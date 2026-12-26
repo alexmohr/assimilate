@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE agents SET machine_id = (SELECT machine_id FROM repo_hosts LIMIT 1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "993a6517fc633ecd44d36c6406d13df40b5913cf46664bd951b642705e483fd0"
+}

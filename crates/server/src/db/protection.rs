@@ -62,6 +62,10 @@ pub struct TargetRow {
     pub append_only: bool,
     /// Whether the latest look at the repository's host found the restriction.
     pub restriction_in_place: Option<bool>,
+    /// Whether the repository's enabled copy in S3 storage succeeded last time,
+    /// is not behind and holds a backup of the host. `None` without such a copy,
+    /// or while it is too new to tell.
+    pub s3_copy_current: Option<bool>,
     /// When a backup last wrote a complete archive.
     pub last_success_at: Option<Timestamp>,
     /// Whether that backup warned about a file that changed while it was read.
@@ -134,6 +138,15 @@ pub async fn targets(pool: &PgPool) -> Result<Vec<TargetRow>, ApiError> {
                h.machine_id AS repo_machine_id, a.machine_id AS host_machine_id,
                l.repo_host_id IS NOT NULL AS "append_only!",
                l.restriction_in_place AS "restriction_in_place?",
+               CASE
+                   WHEN o.last_outcome <> 'ok' OR COALESCE(o.last_synced_at, o.created_at)
+                       < NOW() - make_interval(hours => o.max_lag_hours) THEN FALSE
+                   WHEN EXISTS (
+                       SELECT 1 FROM backup_reports br
+                       WHERE br.schedule_id = s.id AND br.agent_id = a.id AND br.repo_id = r.id
+                         AND br.status IN ('success', 'warning') AND NOT br.incomplete
+                         AND br.finished_at <= o.last_synced_at) THEN TRUE
+               END AS s3_copy_current,
                written.finished_at AS "last_success_at?", written.files_changed AS "files_changed?",
                (SELECT MAX(br.started_at) FROM backup_reports br
                 WHERE br.schedule_id = s.id AND br.agent_id = a.id AND br.repo_id = r.id
@@ -146,6 +159,7 @@ pub async fn targets(pool: &PgPool) -> Result<Vec<TargetRow>, ApiError> {
         JOIN repo_hosts h ON h.id = r.repo_host_id
         LEFT JOIN append_only_logins l
           ON l.repo_host_id = r.repo_host_id AND l.ssh_user = r.ssh_user
+        LEFT JOIN offsite_copies o ON o.repo_id = r.id AND o.enabled
         LEFT JOIN LATERAL (
             SELECT br.finished_at,
                    EXISTS (SELECT 1 FROM UNNEST(br.warnings) w

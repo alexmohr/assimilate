@@ -61,16 +61,29 @@ pub(super) fn second_copy(copies: &[&TargetRow]) -> Verdict {
 }
 
 /// Whether a copy is in another location than its host. Only a hosting provider
-/// says so for certain: another machine may well stand on the same shelf.
+/// and S3 storage say so for certain, the latter because the server refuses
+/// private addresses: another machine may well stand on the same shelf.
 pub(super) fn offsite(copy: &TargetRow) -> Verdict {
     let repo = &copy.repo_name;
+    if copy.s3_copy_current == Some(true) {
+        return Verdict::Met("S3 storage keeps a copy".to_owned());
+    }
     if copy.repo_machine_id == copy.host_machine_id {
-        return Verdict::Missing(
-            format!("{repo} is on the machine it backs up"),
-            ProtectionFix::ScheduleTargets {
-                schedule_id: copy.schedule_id,
-            },
-        );
+        return if copy.s3_copy_current == Some(false) {
+            Verdict::Missing(
+                format!("The offsite copy of {repo} failed or is behind"),
+                ProtectionFix::RepositoryOffsiteCopy {
+                    repo_id: copy.repo_id,
+                },
+            )
+        } else {
+            Verdict::Missing(
+                format!("{repo} is on the machine it backs up"),
+                ProtectionFix::ScheduleTargets {
+                    schedule_id: copy.schedule_id,
+                },
+            )
+        };
     }
     match copy.provider {
         HostProvider::Hetzner | HostProvider::RsyncNet | HostProvider::Borgbase => {

@@ -42,7 +42,7 @@ Only enabled backup schedules and enabled repositories count. Where a host has s
 |------|--------|---------|
 | **Recent backup** | 40 | Every schedule wrote a complete archive to each of its repositories on time. The deadline is the one that makes a schedule overdue: the next run after the last backup, plus 30 minutes. A backup with warnings counts, and one that is running is not late. |
 | **Second copy** | 15 | What each schedule backs up is in at least two repositories. |
-| **Offsite copy** | 15 | One of those copies is in another location. |
+| **Offsite copy** | 15 | One of those copies is in another location, or is copied there. |
 | **Append-only copy** | 10 | One of those copies is in an [append-only repository](append-only.md). |
 | **Repository check** | 10 | Every repository passed a check or verify in the last 35 days, and neither the latest check nor the latest verify failed. |
 | **Restore test** | 10 | [Restore tests](restore-tests.md) are on for every schedule and the latest ones passed. |
@@ -58,12 +58,15 @@ The copies can come from one schedule with several repositories, or from several
 
 ### What counts as offsite
 
-The server knows two things about where a repository is:
+The server knows three things about where a backup is:
 
 - A repository at a [hosting provider](provider-guides.md) (Hetzner, rsync.net or BorgBase) is offsite.
-- A repository on the same [machine](repository-hosts.md) as the host is not.
+- A repository with an [offsite copy](offsite-copies.md) in S3-compatible storage is offsite while that copy is current: it is enabled, the last copy succeeded and is not older than its **Alert when behind** limit, and it was taken after a backup of the host. Without a limit, its age does not matter.
+- Any other repository on the same [machine](repository-hosts.md) as the host is not.
 
-Any other repository is on another machine, and the server cannot tell whether that one is in the next rack or in another country. The rule is then **Unknown** and does not count.
+A repository on another machine may be anywhere. The server cannot tell whether that machine is in the next rack or in another country. The rule is then **Unknown** and does not count.
+
+A copy in S3-compatible storage does not count as a **Second copy**. It follows the repository, so damage there can reach it with the next copy.
 
 ### What counts as append-only
 
@@ -84,4 +87,5 @@ A user who may not see every repository gets a score that speaks only for the re
 - [Dashboard](dashboard.md)
 - [Scheduling & Retention](scheduling.md)
 - [Append-only Repositories](append-only.md)
+- [Offsite Copies](offsite-copies.md)
 - [Restore Tests](restore-tests.md)

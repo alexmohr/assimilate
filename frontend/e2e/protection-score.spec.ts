@@ -33,6 +33,7 @@ test.describe('Protection score', () => {
     await expect(rule(page, 'recent_backup')).toContainText('Stale nightly report is overdue')
     await expect(rule(page, 'repository_check')).toContainText('OK')
     await expect(rule(page, 'second_copy')).toContainText('0 of 15')
+    await expect(rule(page, 'offsite_copy')).toContainText('S3 storage keeps a copy')
     await page.getByRole('link', { name: 'Fix: Second copy' }).click()
     await expect(page).toHaveURL(/\/schedules\/\d+\?tab=settings&section=targets$/)
     await page.goBack()

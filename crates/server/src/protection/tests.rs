@@ -59,6 +59,7 @@ fn backup(repo_id: i64) -> TargetRow {
         host_machine_id: 10,
         append_only: false,
         restriction_in_place: None,
+        s3_copy_current: None,
         last_success_at: ago(hours(9)),
         files_changed: Some(false),
         running_since: None,
@@ -316,6 +317,35 @@ fn offsite_is_known_only_of_a_provider_and_of_the_machine_itself() {
         ..no_backup_yet(2)
     };
     assert_eq!(rule(vec![local, unwritten]).0, Missing);
+}
+
+#[test]
+fn a_current_copy_in_s3_storage_is_offsite_but_no_second_copy() {
+    let with = |s3_copy_current, repo_machine_id| {
+        case(vec![TargetRow {
+            repo_machine_id,
+            s3_copy_current,
+            ..backup(1)
+        }])
+    };
+    let (same_machine, other_machine) = (10, 11);
+    for machine in [same_machine, other_machine] {
+        let current = with(Some(true), machine);
+        assert_eq!(current.rule(ProtectionRule::OffsiteCopy), (Met, None));
+        assert_eq!(current.rule(ProtectionRule::SecondCopy).0, Missing);
+    }
+    // The storage is what to fix where nothing else could be offsite.
+    assert_eq!(
+        with(Some(false), same_machine).rule(ProtectionRule::OffsiteCopy),
+        (
+            Missing,
+            Some(ProtectionFix::RepositoryOffsiteCopy { repo_id: 1 })
+        )
+    );
+    assert_eq!(
+        with(Some(false), other_machine).rule(ProtectionRule::OffsiteCopy),
+        (Unknown, None)
+    );
 }
 
 #[test]

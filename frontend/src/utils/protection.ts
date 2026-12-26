@@ -120,5 +120,7 @@ export function fixRoute(fix: ProtectionFix, agentId: number): RouteLocationRaw 
       return { path: `/repos/${fix.repo_id}`, query: { tab: 'schedules' } }
     case 'repository_append_only':
       return settings(`/repos/${fix.repo_id}`, 'append-only')
+    case 'repository_offsite_copy':
+      return settings(`/repos/${fix.repo_id}`, 'offsite')
   }
 }

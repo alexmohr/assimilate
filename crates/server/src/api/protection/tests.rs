@@ -165,6 +165,81 @@ async fn the_rules_read_the_facts_of_the_host(pool: PgPool) {
     assert_eq!(outcome(&failed, RepositoryCheck), Missing);
 }
 
+/// A copy in S3 storage counts while it runs, succeeded last, is not behind and
+/// was taken after a backup of the host.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_copy_in_s3_storage_counts_while_it_is_current(pool: PgPool) {
+    let fixture = Fixture::new(pool).await;
+    let (state, pool) = (&fixture.state, &fixture.state.pool);
+    let admin = admin(pool).await;
+    // The repository is on the host itself, so nothing else can be offsite.
+    sqlx::query!("UPDATE agents SET machine_id = (SELECT machine_id FROM repo_hosts LIMIT 1)")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query!("UPDATE backup_reports SET finished_at = NOW() - INTERVAL '10 hours'")
+        .execute(pool)
+        .await
+        .unwrap();
+    let schedule = Some(ProtectionFix::ScheduleTargets {
+        schedule_id: fixture.schedule_id,
+    });
+    let settings = Some(ProtectionFix::RepositoryOffsiteCopy {
+        repo_id: fixture.repo_id,
+    });
+    let offsite = async || rule(&only(state, &admin).await, ProtectionRule::OffsiteCopy).fix;
+    assert_eq!(offsite().await, schedule);
+
+    // Enabled, how the last copy ended, hours since it was taken and since it
+    // was set up, and the limit.
+    for (enabled, ended, taken, set_up, limit, expected) in [
+        (true, Some("ok"), Some(9), 90, Some(48), None),
+        (true, Some("ok"), Some(9), 90, None, None),
+        (true, Some("ok"), Some(9), 90, Some(8), settings),
+        (true, Some("failed"), Some(9), 90, None, settings),
+        (
+            true,
+            Some("needs_confirmation"),
+            Some(9),
+            90,
+            None,
+            settings,
+        ),
+        (true, None, None, 90, Some(48), settings),
+        // Too new to tell, or from before the backup.
+        (true, None, None, 1, Some(48), schedule),
+        (true, Some("ok"), Some(11), 90, Some(48), schedule),
+        (false, Some("ok"), Some(9), 90, Some(48), schedule),
+    ] {
+        sqlx::query!("DELETE FROM offsite_copies")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query!(
+            "INSERT INTO offsite_copies (repo_id, enabled, endpoint, region, bucket, prefix, \
+             access_key_id, secret_access_key_encrypted, cron_expression, after_maintenance, \
+             max_lag_hours, last_outcome, last_synced_at, created_at) VALUES ($1, $2, '', '', '', \
+             '', '', '', '', false, $3, $4, NOW() - make_interval(hours => $5), NOW() - \
+             make_interval(hours => $6))",
+            fixture.repo_id,
+            enabled,
+            limit,
+            ended,
+            taken,
+            set_up,
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            offsite().await,
+            expected,
+            "{enabled} {ended:?} {taken:?} {set_up} {limit:?}"
+        );
+    }
+}
+
 /// Without what the user may see, or without the facts, there is an error and
 /// no score.
 #[ignore = "requires DATABASE_URL"]

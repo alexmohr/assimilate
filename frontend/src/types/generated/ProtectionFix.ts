@@ -39,4 +39,10 @@ export type ProtectionFix = { "kind": "new_schedule" } | {
    * The repository.
    */
   repo_id: number;
+} | {
+  "kind": "repository_offsite_copy";
+  /**
+   * The repository.
+   */
+  repo_id: number;
 };

@@ -75,6 +75,16 @@ test("a release without the signing key stops before it builds", () => {
   }
 });
 
+test("every agent build gets the public key, from the secret", () => {
+  const pass = /^ {6}AGENT_SIGNING_PUBLIC_KEY: \$\{\{ secrets\.AGENT_SIGNING_PUBLIC_KEY \}\}$/m;
+  assert.match(JOBS.get("build-agent"), pass);
+  assert.match(read("ci.yml"), pass);
+  assert.match(read("build-agent.yml"), /^ {6}AGENT_SIGNING_PUBLIC_KEY:\n {8}description:/m);
+  for (const name of ["ci.yml", "build-agent.yml", "release.yml"]) {
+    assert.doesNotMatch(read(name), /vars\.AGENT_SIGNING/, name);
+  }
+});
+
 test("no script of the release has an expression in it", () => {
   for (const text of [RELEASE, code(PUBLISH)]) {
     for (const [run] of text.matchAll(/^( +)run: (?:[^|>\n].*|[|>]\n(?:\1 {2}.*\n|\n)*)/gm)) {

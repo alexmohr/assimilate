@@ -39,10 +39,10 @@ jobs:
       - name: Check that the release can be signed
         env:
           AGENT_SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY }}
-          AGENT_SIGNING_PUBLIC_KEY: ${{ vars.AGENT_SIGNING_PUBLIC_KEY }}
+          AGENT_SIGNING_PUBLIC_KEY: ${{ secrets.AGENT_SIGNING_PUBLIC_KEY }}
         run: |
           if [ -z "$AGENT_SIGNING_KEY" ] || [ -z "$AGENT_SIGNING_PUBLIC_KEY" ]; then
-            echo "::error::Set the secret AGENT_SIGNING_KEY and the variable AGENT_SIGNING_PUBLIC_KEY to release; see 'Before the first release' in docs/contributing/releasing.md"
+            echo "::error::Set the secrets AGENT_SIGNING_KEY and AGENT_SIGNING_PUBLIC_KEY to release; see 'Before the first release' in docs/contributing/releasing.md"
             exit 1
           fi
 
@@ -57,6 +57,7 @@ jobs:
       sign: true
     secrets:
       AGENT_SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY }}
+      AGENT_SIGNING_PUBLIC_KEY: ${{ secrets.AGENT_SIGNING_PUBLIC_KEY }}
 
   desktop:
     name: Build Desktop

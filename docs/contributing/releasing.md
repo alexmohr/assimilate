@@ -26,7 +26,7 @@ The workflow stops before it builds anything unless the tag has the form above, 
 
 ## Before the first release
 
-Agents only accept updates signed with the project's [release key](../host-policy.md#signed-agent-updates), and only agents built while the key was configured know it. The release workflow stops before it builds anything if the secret or the variable is missing. The nightly build only shows a warning and leaves its agents unsigned, so hosts that run it keep needing an SSH login for every upgrade. If the Nightly prerelease has no `.minisig` files, the key is not configured:
+Agents only accept updates signed with the project's [release key](../host-policy.md#signed-agent-updates), and only agents built while the key was configured know it. The release workflow stops before it builds anything if one of the two secrets below is missing. The nightly build only shows a warning and leaves its agents unsigned, so hosts that run it keep needing an SSH login for every upgrade. If the Nightly prerelease has no `.minisig` files, the key is not configured:
 
 1. Install the signing tool and create a key pair. `-E` selects Ed25519 and `-W` leaves the key without a password, as the workflow expects:
 
@@ -36,7 +36,7 @@ Agents only accept updates signed with the project's [release key](../host-polic
     ```
 
 2. In the repository settings, under **Secrets and variables → Actions**, add the secret `AGENT_SIGNING_KEY` with the whole content of `agent-signing.key`.
-3. Under **Variables**, add `AGENT_SIGNING_PUBLIC_KEY` with the second line of `agent-signing.pub`.
+3. Add the secret `AGENT_SIGNING_PUBLIC_KEY` with only the second line of `agent-signing.pub`, the one that starts with `RW`.
 4. Store `agent-signing.key` offline and delete it from the computer. Hosts that know this key accept no other, so a lost key means deploying every agent over SSH again.
 5. After the next push to `main`, check that the Nightly prerelease has `.minisig` files.
 

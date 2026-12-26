@@ -24,6 +24,7 @@ import {
   seededIdByName,
   seededNginxComparison,
 } from './fixtures'
+import { makeJobQueue, makeQueuedJob } from '../src/test-utils/jobQueue'
 import type { SystemModeResponse } from '../src/types/generated/SystemModeResponse'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -632,6 +633,53 @@ test.describe('signed in', () => {
     await visit(page, `/schedules/${share}?tab=settings&section=power`)
     await page.getByText('Required dependencies', { exact: true }).scrollIntoViewIfNeeded()
     await shot(page, 'schedule-dependencies')
+  })
+
+  test('job queue', async ({ page }) => {
+    // The demo's own jobs are over within seconds, so the queue shown is made
+    // up, on the demo's agents and repositories.
+    const ago = (secs: number): string => new Date(Date.now() - secs * 1000).toISOString()
+    const daily = { repo_id: 1, repo_name: 'server-daily', repo_host: 'localhost' }
+    const media = { repo_id: 2, repo_name: 'media-weekly', repo_host: 'localhost' }
+    const queue = makeJobQueue(
+      [
+        makeQueuedJob({
+          ...daily,
+          id: 'web',
+          hostname: 'web-server-01',
+          schedule_name: 'Web server daily',
+          state: 'running',
+          waiting_for: [],
+          due_at: ago(760),
+          queued_at: ago(760),
+          started_at: ago(752),
+        }),
+        makeQueuedJob({
+          ...media,
+          id: 'media',
+          hostname: 'media-store-01',
+          schedule_name: 'Media weekly',
+          due_at: ago(460),
+          queued_at: ago(460),
+        }),
+        makeQueuedJob({
+          ...daily,
+          id: 'db',
+          hostname: 'db-server-01',
+          schedule_id: null,
+          schedule_name: null,
+          origin: 'manual',
+          waiting_for: ['overall_limit', 'repository'],
+          due_at: ago(95),
+          queued_at: ago(95),
+        }),
+      ],
+      { overall: 1 },
+    )
+    await page.route('**/api/jobs', (route) => route.fulfill({ json: queue }))
+    await visit(page, '/queue')
+    await expect(page.getByRole('region', { name: 'Waiting' })).toContainText('media-store-01')
+    await shot(page, 'job-queue')
   })
 
   test('notifications', async ({ page }) => {

@@ -57,6 +57,19 @@ export type SettingsResponse = {
    */
   started_run_limit_hours: number;
   /**
+   * How many jobs run at the same time on the whole server; `0` is no limit.
+   */
+  max_concurrent_jobs: number;
+  /**
+   * How many jobs run at the same time per host that holds repositories;
+   * `0` is no limit.
+   */
+  max_concurrent_jobs_per_repo_host: number;
+  /**
+   * How many jobs run at the same time per agent; `0` is no limit.
+   */
+  max_concurrent_jobs_per_agent: number;
+  /**
    * Whether session cookies carry the `Secure` flag (and HSTS is sent).
    * Read-only: set by `ASSIMILATE_SECURE_COOKIES` at server startup.
    */

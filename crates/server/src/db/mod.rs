@@ -24,6 +24,8 @@ pub mod dispatch;
 pub mod enrollment_tokens;
 /// Archives of runs that lost a backup source, and their one catch-up.
 pub mod incomplete_archives;
+/// What the job queue records in the reports of the runs it holds.
+pub mod job_queue;
 /// Machines: the wake, shutdown and availability settings agents,
 /// repository hosts and dependency hosts share.
 pub mod machines;

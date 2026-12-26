@@ -24,8 +24,8 @@ use crate::{
     db,
     error::ApiError,
     settings::{
-        BackupStallTimeout, BorgQueryTimeout, Bounded, BoundedSetting, DumpStallTimeout,
-        RetentionDays, StartedRunLimit,
+        BackupStallTimeout, BorgQueryTimeout, Bounded, BoundedSetting, DumpStallTimeout, MaxJobs,
+        MaxJobsPerAgent, MaxJobsPerRepoHost, RetentionDays, StartedRunLimit,
     },
 };
 
@@ -236,6 +236,13 @@ pub struct SettingsResponse {
     /// How long a backup run may stay running before the server stops it
     /// and marks it failed, in hours.
     pub started_run_limit_hours: u64,
+    /// How many jobs run at the same time on the whole server; `0` is no limit.
+    pub max_concurrent_jobs: u64,
+    /// How many jobs run at the same time per host that holds repositories;
+    /// `0` is no limit.
+    pub max_concurrent_jobs_per_repo_host: u64,
+    /// How many jobs run at the same time per agent; `0` is no limit.
+    pub max_concurrent_jobs_per_agent: u64,
     /// Whether session cookies carry the `Secure` flag and responses send
     /// `Strict-Transport-Security`. Read-only: set by the
     /// `ASSIMILATE_SECURE_COOKIES` environment variable at startup.
@@ -302,6 +309,9 @@ async fn fetch_settings_response(
     let backup_stall_timeout_secs = BackupStallTimeout::load(pool).await?.get();
     let dump_stall_timeout_secs = DumpStallTimeout::load(pool).await?.get();
     let started_run_limit_hours = StartedRunLimit::load(pool).await?.get();
+    let max_concurrent_jobs = MaxJobs::load(pool).await?.get();
+    let max_concurrent_jobs_per_repo_host = MaxJobsPerRepoHost::load(pool).await?.get();
+    let max_concurrent_jobs_per_agent = MaxJobsPerAgent::load(pool).await?.get();
 
     let session_idle_timeout_minutes =
         db::get_parsed_setting::<i64>(pool, "session_idle_timeout_minutes").await?;
@@ -323,6 +333,9 @@ async fn fetch_settings_response(
         backup_stall_timeout_secs,
         dump_stall_timeout_secs,
         started_run_limit_hours,
+        max_concurrent_jobs,
+        max_concurrent_jobs_per_repo_host,
+        max_concurrent_jobs_per_agent,
         secure_cookies: cookie_security.is_secure(),
         session_idle_timeout_minutes,
         public_url,
@@ -389,6 +402,13 @@ pub struct UpdateSettingsRequest {
     /// How long a backup run may stay running before the server stops it
     /// and marks it failed, in hours, from 1 to 720 (30 days).
     pub started_run_limit_hours: Option<u64>,
+    /// How many jobs run at the same time on the whole server; `0` is no limit, 1000 the most.
+    pub max_concurrent_jobs: Option<u64>,
+    /// How many jobs run at the same time per host that holds repositories;
+    /// `0` is no limit, 1000 the most.
+    pub max_concurrent_jobs_per_repo_host: Option<u64>,
+    /// How many jobs run at the same time per agent; `0` is no limit, 1000 the most.
+    pub max_concurrent_jobs_per_agent: Option<u64>,
     /// Idle timeout for user sessions in minutes, must be positive. `None`
     /// leaves the current value unchanged; the timeout cannot be disabled.
     pub session_idle_timeout_minutes: Option<i64>,
@@ -506,6 +526,7 @@ pub async fn update_settings(
         .started_run_limit_hours
         .map(StartedRunLimit::try_from)
         .transpose()?;
+    let job_limits = RequestedJobLimits::parse(&body)?;
 
     // Checked with the others, before anything is written, so a rejected
     // request leaves every setting as it was.
@@ -546,6 +567,8 @@ pub async fn update_settings(
         started_run_limit.store(&state.pool).await?;
     }
 
+    job_limits.store(&state).await?;
+
     let stall_changed = store_changed(&state.pool, backup_stall_timeout).await?;
     let dump_stall_changed = store_changed(&state.pool, dump_stall_timeout).await?;
     if stall_changed || dump_stall_changed {
@@ -574,6 +597,42 @@ pub async fn update_settings(
     Ok(Json(
         fetch_settings_response(&state.pool, state.cookie_security).await?,
     ))
+}
+
+/// The limits on jobs that run at the same time, as far as a request sets
+/// them.
+struct RequestedJobLimits {
+    overall: Option<MaxJobs>,
+    per_repo_host: Option<MaxJobsPerRepoHost>,
+    per_agent: Option<MaxJobsPerAgent>,
+}
+
+impl RequestedJobLimits {
+    fn parse(body: &UpdateSettingsRequest) -> Result<Self, ApiError> {
+        Ok(Self {
+            overall: body
+                .max_concurrent_jobs
+                .map(MaxJobs::try_from)
+                .transpose()?,
+            per_repo_host: body
+                .max_concurrent_jobs_per_repo_host
+                .map(MaxJobsPerRepoHost::try_from)
+                .transpose()?,
+            per_agent: body
+                .max_concurrent_jobs_per_agent
+                .map(MaxJobsPerAgent::try_from)
+                .transpose()?,
+        })
+    }
+
+    /// Stores them and holds the job queue to them from now on.
+    async fn store(self, state: &AppState) -> Result<(), ApiError> {
+        store_changed(&state.pool, self.overall).await?;
+        store_changed(&state.pool, self.per_repo_host).await?;
+        store_changed(&state.pool, self.per_agent).await?;
+        state.repo_lock.jobs().refresh_limits(&state.pool).await;
+        Ok(())
+    }
 }
 
 /// Stores `requested`, if there is one; `true` when that changed the setting.

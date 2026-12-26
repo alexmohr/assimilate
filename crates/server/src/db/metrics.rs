@@ -83,6 +83,25 @@ pub struct AgentMetricsRow {
     pub last_seen_at: Option<Timestamp>,
 }
 
+/// How long one schedule target last waited in the job queue.
+#[derive(Debug, Clone)]
+pub struct QueueWaitMetricsRow {
+    /// Schedule primary key.
+    pub schedule_id: i64,
+    /// Schedule name, or a stand-in where it has none.
+    pub schedule_name: String,
+    /// Hostname of the agent.
+    pub hostname: String,
+    /// DNS domain of the agent, when an admin set one.
+    pub domain: Option<String>,
+    /// Repository name.
+    pub repo_name: String,
+    /// The host the repository is on.
+    pub repo_host: String,
+    /// Seconds from joining the queue to getting the repository.
+    pub seconds: i64,
+}
+
 /// Every schedule target of an enabled repository on a visible, real host.
 ///
 /// # Errors
@@ -132,6 +151,46 @@ pub async fn schedule_targets(pool: &PgPool) -> Result<Vec<ScheduleTargetMetrics
         ORDER BY s.id, a.id, r.id
         "#,
         IMPORTED_TOKEN_HASH,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::Database)
+}
+
+/// How long the last run of each schedule target waited before it started.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn queue_waits(pool: &PgPool) -> Result<Vec<QueueWaitMetricsRow>, ApiError> {
+    sqlx::query_as!(
+        QueueWaitMetricsRow,
+        r#"
+        SELECT s.id AS schedule_id,
+               COALESCE(NULLIF(s.name, ''), pr.name, 'Schedule #' || s.id) AS "schedule_name!",
+               a.hostname,
+               a.domain,
+               r.name AS repo_name,
+               rh.ssh_host AS repo_host,
+               waited.seconds AS "seconds!"
+        FROM schedules s
+        LEFT JOIN repos pr ON pr.id = s.repo_id
+        JOIN schedule_targets st ON st.schedule_id = s.id
+        JOIN agents a ON a.id = st.agent_id AND a.is_hidden = false
+        JOIN schedule_repos sr ON sr.schedule_id = s.id
+        JOIN repos r ON r.id = sr.repo_id AND r.enabled = true
+        JOIN repo_hosts rh ON rh.id = r.repo_host_id
+        CROSS JOIN LATERAL (
+            SELECT EXTRACT(EPOCH FROM br.dequeued_at - br.queued_at)::bigint AS seconds
+            FROM backup_reports br
+            WHERE br.schedule_id = s.id AND br.agent_id = a.id AND br.repo_id = r.id
+              AND br.dequeued_at IS NOT NULL
+            ORDER BY br.dequeued_at DESC
+            LIMIT 1
+        ) waited
+        WHERE waited.seconds IS NOT NULL
+        ORDER BY s.id, a.id, r.id
+        "#,
     )
     .fetch_all(pool)
     .await

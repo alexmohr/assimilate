@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE backup_reports SET queued_at = dequeued_at - interval '90 seconds' WHERE run_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6d0e7dc6f309cea2ca2274bbef46f37933f4f52ffdf1b2fae91f7b0fe639514b"
+}

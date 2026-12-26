@@ -1368,6 +1368,12 @@ pub async fn delete_schedule(
     let targets = db::get_schedule_targets_for_run(&state.pool, id).await.ok();
 
     db::delete_schedule(&state.pool, id).await?;
+    let withdrawn = state.repo_lock.jobs().withdraw_for_schedule(id);
+    tracing::debug!(
+        schedule_id = id,
+        withdrawn,
+        "took a deleted schedule's jobs out of the queue"
+    );
 
     if let Some(targets) = targets {
         for target in &targets {

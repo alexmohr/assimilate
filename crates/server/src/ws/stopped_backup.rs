@@ -59,6 +59,17 @@ pub async fn request_cancel(
             );
             Vec::new()
         });
+    // Nothing is left to wait for, so they need not hold up the queue.
+    let withdrawn = state
+        .repo_lock
+        .jobs()
+        .withdraw_for_target(agent_id, repo_id);
+    tracing::debug!(
+        agent_id,
+        repo_id,
+        withdrawn,
+        "took cancelled jobs out of the queue"
+    );
     state
         .registry
         .send_to(

@@ -26,13 +26,13 @@ describe('FailedCommandLink', () => {
 
   it('leads to the files of the schedule that defines the command', () => {
     expect(link({ failed_command_source: 'schedule' })?.to).toBe(
-      '/schedules/10?tab=settings&section=sources',
+      '/schedules/10?tab=settings&section=sources&open=commands',
     )
   })
 
   it('leads to the files of the host that defines the command', () => {
     expect(link({ failed_command_source: 'host', hostname: 'dragon/1' })?.to).toBe(
-      '/agents/dragon%2F1?tab=sources',
+      '/agents/dragon%2F1?tab=sources&open=commands',
     )
   })
 

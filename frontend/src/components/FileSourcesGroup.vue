@@ -17,6 +17,8 @@ import BaseDisclosure from './BaseDisclosure.vue'
 defineProps<{
   title: string
   values?: readonly string[]
+  /** Starts open, for a link that leads to this part. */
+  startOpen?: boolean
 }>()
 </script>
 
@@ -34,7 +36,7 @@ defineProps<{
       :title="title"
       :count="values?.length"
       :preview="values?.join(', ')"
-      :default-open="values === undefined"
+      :default-open="startOpen || values === undefined"
       flush
     >
       <slot />

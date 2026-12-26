@@ -522,7 +522,7 @@ While a backup runs, the **Backup in progress** card on the agent's Overview and
 
 While a [database dump](database-dumps.md#long-dumps) runs, the card names it under **Dumping**, with how long it has been preparing or how much it has sent so far.
 
-When a hook command fails, the run's **View error** detail (see [Schedule Detail Tabs](#schedule-detail-tabs)) includes the command's stdout and stderr alongside its exit code, so you can diagnose the failure without shelling into the agent host. The error also says which command failed, such as *pre-backup command 2 of 3*, and where it is defined: on the host or in the schedule's own files. **Edit command** (**View command** if you are not an admin) opens that place. The error does not repeat the command itself, since a command can contain a password.
+When a hook command fails, the run's **View error** detail (see [Schedule Detail Tabs](#schedule-detail-tabs)) includes the command's stdout and stderr alongside its exit code, so you can diagnose the failure without shelling into the agent host. The error also says which command failed, such as *pre-backup command 2 of 3*, and where it is defined: on the host or in the schedule's own files. **Edit command** (**View command** if you are not an admin) opens that place, with its commands unfolded. The error does not repeat the command itself, since a command can contain a password.
 
 ### Timeouts
 

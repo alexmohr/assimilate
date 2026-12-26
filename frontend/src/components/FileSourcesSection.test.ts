@@ -129,6 +129,22 @@ describe('FileSourcesView', () => {
     expect(wrapper.find('.path-item').isVisible()).toBe(true)
   })
 
+  it('starts with the commands open where a failed one led here', async () => {
+    const wrapper = mountView()
+    await wrapper.vm.$router.push({ query: { open: 'commands' } })
+    const open = wrapper
+      .findAll('.disclosure-head')
+      .filter((head) => head.attributes('aria-expanded') === 'true')
+    expect(open.map((head) => head.find('.disclosure-title').text())).toEqual([
+      'Pre-backup commands',
+      'Post-backup commands',
+    ])
+
+    // They still close.
+    await open[0]?.trigger('click')
+    expect(open[0]?.attributes('aria-expanded')).toBe('false')
+  })
+
   it('lets a caller show the paths its own way', () => {
     const wrapper = renderWithPlugins(FileSourcesView, {
       props: {

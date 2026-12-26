@@ -5,6 +5,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useRoute } from 'vue-router'
 import FileSourcesGroup from './FileSourcesGroup.vue'
 import ShellScript from './ShellScript.vue'
 import { parseFileChangePatterns } from '../utils/fileChangePatterns'
@@ -16,6 +17,7 @@ import type { HookCommand } from '../types/generated'
  * The read-only face of `FileSourcesEditor`: a file set's paths, excludes,
  * file change patterns and commands, as a host or a schedule has saved them.
  * Each part is a row that shows its values in one line and opens to all of them.
+ * The commands start open under `?open=commands`, where a failed one leads.
  */
 const props = withDefaults(
   defineProps<{
@@ -30,6 +32,13 @@ const props = withDefaults(
   }>(),
   { inheritedTimeout: "the schedule's hook command timeout" },
 )
+
+function isCommands(value: unknown): value is 'commands' {
+  return value === 'commands'
+}
+
+const route = useRoute()
+const commandsOpen = computed<boolean>(() => isCommands(route.query.open))
 
 const fileChangePatterns = computed(() => parseFileChangePatterns(props.fileChangePatternsRaw))
 
@@ -105,6 +114,7 @@ function timeoutLabel(cmd: HookCommand): string {
     <FileSourcesGroup
       title="Pre-backup commands"
       :values="preCommands.map((c) => commandPreview(c.command))"
+      :start-open="commandsOpen"
     >
       <div class="cmd-view-list">
         <div
@@ -120,6 +130,7 @@ function timeoutLabel(cmd: HookCommand): string {
     <FileSourcesGroup
       title="Post-backup commands"
       :values="postCommands.map((c) => commandPreview(c.command))"
+      :start-open="commandsOpen"
     >
       <div class="cmd-view-list">
         <div

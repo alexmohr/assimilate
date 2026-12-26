@@ -7,7 +7,7 @@
 use std::process::Output;
 
 use super::{host, *};
-use crate::backup::{BackupEngine, BackupTarget};
+use crate::backup::{BackupEngine, BackupTarget, CanaryToken};
 
 const PASSPHRASE: &str = "ci-vss-test";
 const LOCKED: &str = "what another program is writing";
@@ -45,6 +45,15 @@ async fn archived(dir: &Path, repo: &str) -> Vec<String> {
         .collect()
 }
 
+/// A new repository in `dir`, and the engine that backs up to it.
+async fn new_repository(dir: &Path) -> (String, BackupEngine) {
+    let repo = dir.join("repo").to_string_lossy().into_owned();
+    borg(dir, &["init", "--encryption=repokey", &repo]).await;
+    // In place of the SSH repository a target names.
+    let env = vec![("BORG_REPO".to_owned(), repo.clone())];
+    (repo, BackupEngine::with_config(borg_binary(), env))
+}
+
 /// A file another program holds open for itself alone is backed up from the
 /// snapshot, and everything has the path a live backup gives it.
 #[tokio::test]
@@ -80,8 +89,7 @@ async fn a_file_locked_by_another_program_is_backed_up_under_its_live_path() {
         }
         let out = dir.path().join(format!("{mode:?}"));
         tokio::fs::create_dir(&out).await.unwrap();
-        let repo = out.join("repo").to_string_lossy().into_owned();
-        borg(&out, &["init", "--encryption=repokey", &repo]).await;
+        let (repo, engine) = new_repository(&out).await;
         let target = BackupTarget {
             passphrase: PASSPHRASE.to_owned(),
             hostname: "vss".to_owned(),
@@ -91,9 +99,7 @@ async fn a_file_locked_by_another_program_is_backed_up_under_its_live_path() {
             keep_daily: 1,
             ..BackupTarget::default()
         };
-        // In place of the SSH repository a target names.
-        let env = vec![("BORG_REPO".to_owned(), repo.clone())];
-        let result = BackupEngine::with_config(borg_binary(), env)
+        let result = engine
             .run_backup(&target, None, None)
             .await
             .unwrap_or_else(|e| panic!("{mode:?}: the backup failed: {e}"));
@@ -127,6 +133,73 @@ async fn a_file_locked_by_another_program_is_backed_up_under_its_live_path() {
         listed.last(),
         "live and snapshot paths differ"
     );
+}
+
+/// The canary check finds the canary in the archive however its source is
+/// written and read, and is not fooled by the live file.
+#[tokio::test]
+#[ignore = "requires BORG_BINARY, a Windows borg, and an administrator"]
+async fn the_canary_is_checked_in_the_archive_and_not_on_the_live_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    tokio::fs::create_dir(&source).await.unwrap();
+    let (_, engine) = new_repository(dir.path()).await;
+    let source = source.to_string_lossy().into_owned();
+    let (drive, folders) = source.split_once(":\\").unwrap();
+    let share = format!(r"\\localhost\{drive}$\{folders}");
+    // Each has a host name, and so archive names, of its own.
+    for (hostname, source, mode) in [
+        ("backslashes", source.clone(), FsSnapshotMode::Off),
+        ("slashes", source.replace('\\', "/"), FsSnapshotMode::Off),
+        ("snapshot", source.clone(), FsSnapshotMode::Required),
+        ("share", share, FsSnapshotMode::Off),
+    ] {
+        let target = BackupTarget {
+            passphrase: PASSPHRASE.to_owned(),
+            hostname: hostname.to_owned(),
+            backup_sources: vec![source],
+            fs_snapshot: mode,
+            keep_daily: 1,
+            ..BackupTarget::default()
+        };
+        let canary = BackupEngine::write_canary(&target.backup_sources)
+            .await
+            .unwrap_or_else(|e| panic!("{hostname}: no canary was written: {e}"));
+        let result = engine
+            .run_backup(&target, Some(&canary), None)
+            .await
+            .unwrap_or_else(|e| panic!("{hostname}: the backup failed: {e}"));
+        let checked = result.canary_result.unwrap();
+        assert!(
+            checked.success,
+            "{hostname}: {:?}, ran {:?}",
+            checked.error_message, result.borg_command
+        );
+
+        // The live file has what is expected, the archived one does not.
+        let changed = CanaryToken {
+            expected_content: "changed after the backup".to_owned(),
+            ..canary
+        };
+        tokio::fs::write(&changed.canary_path, &changed.expected_content)
+            .await
+            .unwrap();
+        // This one is on the disk only.
+        let unarchived = BackupEngine::write_canary(&target.backup_sources)
+            .await
+            .unwrap();
+        for (canary, failure) in [
+            (changed, "canary mismatch"),
+            (unarchived, "borg extract canary exited with code"),
+        ] {
+            let failed = engine
+                .verify_canary(&target, &canary, &checked.archive_name)
+                .await;
+            assert!(!failed.success, "{hostname}: passed instead of: {failure}");
+            let message = failed.error_message.unwrap();
+            assert!(message.contains(failure), "{hostname}: {message}");
+        }
+    }
 }
 
 /// Neither the snapshot nor the record of a run is left, and a record whose

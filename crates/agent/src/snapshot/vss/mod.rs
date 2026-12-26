@@ -46,6 +46,8 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
 pub use self::paths::Volume;
+#[cfg(windows)]
+pub use self::paths::archived_path;
 use self::paths::{Plan, Source};
 use super::{RunEvents, journal, report};
 

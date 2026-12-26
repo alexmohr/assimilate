@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE repo_undo_runs\n         SET finished_at = NOW(), state = $2, detail = $3,\n             files_kept_until = CASE WHEN $4 THEN files_kept_until END\n         WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f3f81bf81ca94f1bc8bc82d5721ab0f840b6c8d012c7e74b336fa592dd7f5c67"
+}

@@ -236,6 +236,7 @@ fn make_repo(schedules: Vec<shared::types::ScheduleConfig>) -> shared::types::Re
         enabled: true,
         accept_relocation: false,
         append_only: false,
+        rollback: None,
         remote_borg: None,
         borg_stall_timeout_secs: None,
         incomplete_archives: shared::types::IncompleteArchives::None,
@@ -379,6 +380,60 @@ fn backup_target_without_a_schedule_has_no_retention() {
     assert_eq!(target.schedule_id, None);
     assert!(target.retention().is_unset(), "{:?}", target.retention());
     assert!(target.legacy_retention.is_unset());
+}
+
+#[tokio::test]
+async fn borg_accepts_a_repository_the_server_rolled_back_once_its_config_arrives() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::new(
+        crate::endpoint::test_support::endpoint("ws://localhost"),
+        TaskRegistry::default(),
+    );
+    let base = dir.path().join("borg");
+    executor.borg_dirs =
+        BorgDirs::from_env(|name| (name == "BORG_BASE_DIR").then(|| base.clone().into_os_string()));
+    let repository_id = "ab".repeat(32);
+    let security = base.join(".config/borg/security").join(&repository_id);
+    tokio::fs::create_dir_all(&security).await.unwrap();
+    let remembered = security.join("manifest-timestamp");
+    tokio::fs::write(&remembered, "2026-12-25T03:00:00.000000")
+        .await
+        .unwrap();
+
+    let mut repo = make_repo(Vec::new());
+    repo.rollback = Some(shared::borg::rollback::RepoRollback {
+        id: 3,
+        repository_id,
+        manifest_timestamp: "2026-12-24T03:00:00.000000".to_owned(),
+    });
+    executor.update_config(config_of(&repo)).await;
+    assert_eq!(
+        tokio::fs::read_to_string(&remembered).await.unwrap(),
+        "2026-12-24T03:00:00.000000"
+    );
+
+    // The same rollback again says nothing about what borg has seen since.
+    tokio::fs::write(&remembered, "2026-12-26T03:00:00.000000")
+        .await
+        .unwrap();
+    executor.update_config(config_of(&repo)).await;
+    assert_eq!(
+        tokio::fs::read_to_string(&remembered).await.unwrap(),
+        "2026-12-26T03:00:00.000000"
+    );
+
+    // One that makes no sense does not keep the config from being taken.
+    if let Some(rollback) = &mut repo.rollback {
+        rollback.id = 4;
+        "../elsewhere".clone_into(&mut rollback.repository_id);
+    }
+    executor.update_config(config_of(&repo)).await;
+    let config = executor.current_config.lock().await;
+    let taken = config.as_ref().and_then(|config| config.repos.first());
+    assert_eq!(
+        taken.and_then(|repo| Some(repo.rollback.as_ref()?.id)),
+        Some(4)
+    );
 }
 
 const UNKNOWN_SCHEDULE: &str = "schedule 99 is not in this agent's configuration for repository \
@@ -546,14 +601,18 @@ fn repo_key_for(repo: &shared::types::RepoConfig) -> RepoOperationKey {
 
 /// Hands `executor` a config naming only `repo`, as the server would.
 async fn configure_single_repo(executor: &Executor, repo: &shared::types::RepoConfig) {
-    let config = shared::types::AgentConfig {
+    *executor.current_config.lock().await = Some(config_of(repo));
+}
+
+/// A config naming only `repo`.
+fn config_of(repo: &shared::types::RepoConfig) -> AgentConfig {
+    AgentConfig {
         agent_hostname: "hostname".to_owned(),
         vm_snapshot: VmSnapshotConfig::default(),
         database_backup: DatabaseBackupConfig::default(),
         skip_targets: Vec::new(),
         repos: vec![repo.clone()],
-    };
-    *executor.current_config.lock().await = Some(config);
+    }
 }
 
 #[tokio::test]
@@ -811,12 +870,17 @@ async fn maintenance_without_a_config_queues_nothing() {
 }
 
 /// A repository no borg can reach: SSH to it is refused at once, and where
-/// borg is not installed the command fails before that.
+/// borg is not installed the command fails before that. A dry run does not
+/// open the repository, so borg is also given a pattern it cannot read.
 fn unreachable_repo() -> shared::types::RepoConfig {
+    let schedule = shared::types::ScheduleConfig {
+        exclude_patterns: vec!["re:[".to_owned()],
+        ..make_schedule(10, vec!["/var"])
+    };
     shared::types::RepoConfig {
         ssh_host: "127.0.0.1".to_owned(),
         ssh_port: 1,
-        ..make_repo(vec![make_schedule(10, vec!["/var"])])
+        ..make_repo(vec![schedule])
     }
 }
 

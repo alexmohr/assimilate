@@ -7,12 +7,13 @@ use std::{
 };
 
 use shared::{
+    borg::rollback::BorgDirs,
     protocol::AgentToServer,
     task_registry::TaskRegistry,
     types::{AgentConfig, BorgEncryption, RepoId},
 };
 use tokio::sync::{Mutex, Semaphore, mpsc};
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::{
     ServerEndpoint,
@@ -71,6 +72,8 @@ pub struct Executor {
     task_registry: TaskRegistry,
     /// What the host's policy lets the server make the agent do.
     limits: Arc<HostLimits>,
+    /// Where borg on this host remembers the repositories it has seen.
+    borg_dirs: BorgDirs,
     /// Whether the agent is connected to the server, which the backup
     /// engine waits for before retrying a step the SSH relay failed.
     server_link: Option<crate::link::ServerLink>,
@@ -99,6 +102,7 @@ impl Executor {
             limits: Arc::new(HostLimits::default()),
             server_link: None,
             running_backups: crate::running::RunningBackups::default(),
+            borg_dirs: BorgDirs::from_env(|name| std::env::var_os(name)),
             vm_queue: vms::VmQueue::default(),
             #[cfg(target_os = "linux")]
             mounted: mounts::MountState::default(),
@@ -198,10 +202,34 @@ impl Executor {
     async fn update_config(&self, mut config: AgentConfig) {
         let refusals = self.limits.screen(&mut config);
         info!("Config updated: {} repos configured", config.repos.len());
+        self.accept_rollbacks(&config).await;
         // The refusals go first: a request that finds the new config must
         // not miss why something is gone from it.
         *self.refusals.lock().await = refusals;
         *self.current_config.lock().await = Some(config);
+    }
+
+    /// Lets borg on this host open the repositories the server rolled back to
+    /// undo deletes. Comes before the config is taken, so that no backup
+    /// starts on a repository borg would still refuse.
+    async fn accept_rollbacks(&self, config: &AgentConfig) {
+        for repo in &config.repos {
+            let Some(rollback) = &repo.rollback else {
+                continue;
+            };
+            match self.borg_dirs.accept(rollback).await {
+                Ok(true) => info!(
+                    repo_id = repo.repo_id.0,
+                    "the server undid deletes in this repository; borg accepts the earlier state"
+                ),
+                Ok(false) => {}
+                Err(e) => warn!(
+                    repo_id = repo.repo_id.0,
+                    error = %e,
+                    "borg may refuse this repository, which the server rolled back to undo deletes"
+                ),
+            }
+        }
     }
 
     async fn limit_dumps(&self, stall_timeout_secs: Option<u64>) {

@@ -6,6 +6,10 @@ import { flushPromises } from '@vue/test-utils'
 
 vi.mock('../api/appendOnly', () => ({
   keepArchive: vi.fn(),
+  planUndoDeletes: vi.fn(),
+  putBackUndoneDeletes: vi.fn(),
+  removeUndoneDeletes: vi.fn(),
+  undoDeletes: vi.fn(),
   resumeMaintenance: vi.fn(),
   runMaintenance: vi.fn(),
   updateMaintenance: vi.fn(),
@@ -16,6 +20,7 @@ vi.mock('./CronBuilder.vue', () => import('../test-utils/cronBuilderStub'))
 
 import {
   keepArchive,
+  putBackUndoneDeletes,
   resumeMaintenance,
   runMaintenance,
   updateMaintenance,
@@ -42,6 +47,7 @@ const STOPPED = appendOnlyStatusFixture({
     stopped: {
       since: '2026-10-19T04:31:00Z',
       vanished_archives: ['nas-2026-10-17T02:00', 'nas-2026-10-18T02:00'],
+      deleted_data: null,
     },
   },
 })
@@ -116,6 +122,52 @@ describe('RepoMaintenancePanel', () => {
     await wrapper.find('.cron-stub').setValue('0 3 * * *')
     await findButton(wrapper, /Cancel/).trigger('click')
     expect((wrapper.find('.cron-stub').element as HTMLInputElement).value).toBe('30 4 * * 0')
+  })
+
+  it('shows how the latest undo of deletes went, and waits while one runs', () => {
+    const undo = {
+      id: 3,
+      started_at: '2026-10-20T08:00:00Z',
+      finished_at: null,
+      requested_by: 'admin',
+      state: 'running' as const,
+      target_transaction: 9,
+      restored_archives: ['nas-1'],
+      lost_archives: [],
+      detail: null,
+      files_set_aside: false,
+    }
+    const wrapper = mount({ ...STOPPED, undo })
+    expect(wrapper.text()).toContain('Back to transaction 9, by admin')
+    for (const label of [/Undo deletes/, /Accept and resume/]) {
+      expect(findButton(wrapper, label).attributes('disabled')).toBeDefined()
+    }
+  })
+
+  it('tells the pane when an undo is put back', async () => {
+    vi.mocked(putBackUndoneDeletes).mockResolvedValue(undefined)
+    const wrapper = mount(
+      appendOnlyStatusFixture({
+        undo: {
+          id: 3,
+          started_at: '2026-10-20T08:00:00Z',
+          finished_at: '2026-10-20T08:01:00Z',
+          requested_by: 'admin',
+          state: 'done',
+          target_transaction: 9,
+          restored_archives: ['nas-1'],
+          lost_archives: [],
+          detail: null,
+          files_set_aside: true,
+        },
+      }),
+    )
+    await findButton(wrapper, /Put back/).trigger('click')
+    dialogButton('Put back').click()
+    await flushPromises()
+
+    expect(putBackUndoneDeletes).toHaveBeenCalledWith(7)
+    expect(wrapper.emitted('changed')).toHaveLength(1)
   })
 
   describe('when maintenance stopped', () => {

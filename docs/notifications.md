@@ -40,6 +40,7 @@ Assimilate can notify you when backups succeed, fail, or produce warnings. Email
 | Backup Catch Up Abandoned           | A backup missed by a host marked as not always online is dropped, because the host did not come back within its [give-up window](scheduling.md#hosts-that-are-not-always-online) |
 | Backup Skipped (Dependency Offline) | A scheduled backup was skipped because a [dependency host](dependency-hosts.md) it needs, marked as not always online, did not answer. A dependency that should always be there and does not answer is a **Backup Failed** instead |
 | Backup Waiting for Host             | A scheduled backup target was skipped, to be caught up later, because its schedule is set to [wait for a machine](power-management.md#waiting-for-a-machine) — a repository host or a dependency — that did not answer |
+| Archives Vanished                   | Something was deleted from an [append-only repository](append-only.md#when-archives-vanish) that Assimilate did not delete. Sent once for each finding, as soon as it is noticed |
 | Canary Failed                       | The [canary check](scheduling.md#canary-check) of the archive a backup just wrote failed, so the archive may not restore. The run itself ends as a warning |
 | Offsite Copy Failed                 | An [offsite copy](offsite-copies.md) of a repository failed, or stopped because the repository lost data |
 | Offsite Copy Behind                 | An [offsite copy](offsite-copies.md) got older than its **Alert when behind** setting. Sent once until a copy succeeds |
@@ -47,6 +48,8 @@ Assimilate can notify you when backups succeed, fail, or produce warnings. Email
 **Offsite Copy Failed** and **Offsite Copy Behind** are only sent for repositories that have an offsite copy. When you upgrade, every channel with a **Backup Failed** rule gets matching rules for both.
 
 **Canary Failed** is as urgent as a failed backup: when you upgrade, every channel with a **Backup Failed** rule gets a matching **Canary Failed** rule. A run whose only problem is its canary sends **Canary Failed** alone; one that also warned about something else sends its warning event too. A host whose agent is older than the server still reports the backup itself as a **Backup Success** first.
+
+**Archives Vanished** used to be reported as **Check Failed**: when you upgrade, every channel with a **Check Failed** rule gets a matching **Archives Vanished** rule. Its link leads to the repository's append-only settings, where the deletes can be [undone](append-only.md#undoing-deletes) or accepted.
 
 **Backup Skipped (Dependency Offline)** and **Backup Waiting for Host** are off by default on every existing channel: switch them on where you want to hear about them. **Backup Waiting for Host** is kept apart from the two *Skipped* events, which mean the machine itself is marked as not always online, so a wait a schedule chose can be routed — or left quiet — on its own.
 
@@ -77,7 +80,7 @@ The **Channels** tab lists every channel as one row in a single panel. Each row 
 | Column            | Shows                                                                                                                                |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | **Channel**       | A dot for the last delivery's outcome, the channel's name, its type, and where it delivers: the first recipient of an email channel, only the host name of a webhook URL, the server and topic of ntfy, the server of Gotify, or the chat ID of Telegram |
-| **Events**        | How many event types the channel is subscribed to, e.g. `9 of 18 events`                                                             |
+| **Events**        | How many event types the channel is subscribed to, e.g. `9 of 19 events`                                                             |
 | **Scope**         | `All`, or what the channel is narrowed to, e.g. `2 repos, 1 host` — see [Channel Scope](#channel-scope)                              |
 | **Last delivery** | The newest delivery in the loaded history: `Sent 1d ago`, `Failed 2h ago` with a short error in red, or `Nothing sent yet`           |
 | **State**         | **Paused** for a channel that sends nothing until it is resumed; empty for a channel that is on                                      |
@@ -390,7 +393,7 @@ Each channel has one **rule** per event type it is told about. The wizard's **Ev
 Through the API, a rule can also be scoped to a specific **repository** (`repo_id`) or **agent** (`agent_id`), so only events about it trigger the rule. If no scope is set on a rule, the rule matches all events of its type (subject to channel-level scope).
 
 - A rule scoped to a repository fires only for events that name that repository; one scoped to an agent fires only for events that name that agent. A rule scoped to both needs both to match.
-- An event that names no repository or no agent does **not** fire a rule scoped to one. A **Check Failed** alert from the server's own [maintenance of an append-only repository](append-only.md#maintenance), for example, names the repository but no agent, so it fires a rule scoped to that repository and no rule scoped to an agent. This is stricter than [channel scope](#channel-scope), which lets such events through: a rule asks for events *about* a repository or agent, and an event about none is not.
+- An event that names no repository or no agent does **not** fire a rule scoped to one. A **Check Failed** or **Archives Vanished** alert about an [append-only repository](append-only.md#maintenance), for example, names the repository but no agent, so it fires a rule scoped to that repository and no rule scoped to an agent. This is stricter than [channel scope](#channel-scope), which lets such events through: a rule asks for events *about* a repository or agent, and an event about none is not.
 - A channel with several rules for the same event type is delivered to once if any of them matches.
 
 ## VAPID Keys (Web Push)

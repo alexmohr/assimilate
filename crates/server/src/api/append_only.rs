@@ -16,12 +16,16 @@ use axum::{
 use shared::{
     append_only::{
         AppendOnlyCheckResponse, AppendOnlyKeyResponse, AppendOnlyLoginResponse,
-        AppendOnlySetupFailure, AppendOnlyStatusResponse, MaintenanceRunResponse,
-        MaintenanceSettingsResponse, MaintenanceStoppedResponse, PendingDeletionResponse,
-        ReapplyAppendOnlyRequest, SetAppendOnlyRequest, UpdateMaintenanceRequest,
+        AppendOnlySetupFailure, AppendOnlyStatusResponse, DeletedDataResponse,
+        MaintenanceRunResponse, MaintenanceSettingsResponse, MaintenanceStoppedResponse,
+        PendingDeletionResponse, ReapplyAppendOnlyRequest, SetAppendOnlyRequest,
+        UpdateMaintenanceRequest,
     },
     responses::RepoRef,
 };
+
+/// Undoing deletes.
+pub mod undo;
 
 use super::{auth::RequireAdmin, helpers};
 use crate::{
@@ -42,7 +46,6 @@ use crate::{
 /// How many maintenance runs the status lists.
 const RECENT_RUNS: i64 = 10;
 
-/// A repository's SSH login and everything on it.
 /// A stored SSH port as a port number. The database keeps it in range, so a
 /// value outside it means the row was altered by hand.
 pub(crate) fn ssh_port(stored: i32) -> Result<u16, ApiError> {
@@ -50,6 +53,7 @@ pub(crate) fn ssh_port(stored: i32) -> Result<u16, ApiError> {
         .map_err(|_| ApiError::Internal(format!("ssh_port {stored} out of u16 range")))
 }
 
+/// A repository's SSH login and everything on it.
 struct Context {
     repo_id: i64,
     ssh_host: String,
@@ -170,6 +174,7 @@ async fn status(
     let runs = db::append_only::list_recent_runs(&state.pool, ctx.repo_id, RECENT_RUNS).await?;
 
     Ok(AppendOnlyStatusResponse {
+        undo: undo::latest(state, ctx.repo_id).await?,
         enabled,
         login: AppendOnlyLoginResponse {
             ssh_host: ctx.ssh_host.clone(),
@@ -226,6 +231,12 @@ async fn maintenance_response(
         Some(since) => Some(MaintenanceStoppedResponse {
             since,
             vanished_archives: db::append_only::list_vanished(&state.pool, repo_id).await?,
+            deleted_data: db::undo_deletes::get_deleted_data(&state.pool, repo_id)
+                .await?
+                .map(|row| DeletedDataResponse {
+                    objects: row.objects,
+                    found_at: row.found_at,
+                }),
         }),
         None => None,
     };
@@ -713,6 +724,9 @@ async fn forget_vanished(state: &AppState, repo_id: i64) -> Result<Vec<String>, 
     let vanished = db::append_only::list_vanished(&state.pool, repo_id).await?;
     db::delete_archive_records_by_names(&state.pool, repo_id, &vanished).await?;
     db::append_only::clear_all_vanished(&state.pool, repo_id).await?;
+    // Data deleted so far is accepted too, so the next look starts afresh.
+    db::undo_deletes::clear_deleted_data(&state.pool, repo_id).await?;
+    db::undo_deletes::set_scanned(&state.pool, repo_id, None).await?;
     Ok(vanished)
 }
 
@@ -730,12 +744,12 @@ async fn forget_vanished(state: &AppState, repo_id: i64) -> Result<Vec<String>, 
         (status = 409, description = "Append-only is not on for this repository"),
     )
 )]
-/// Accept that the archives which vanished are gone and let maintenance run
-/// again (admin only).
+/// Accept that the archives which vanished, or data deleted from others, are
+/// gone and let maintenance run again (admin only).
 ///
-/// The records of those archives are removed. Their data is only really gone
-/// once maintenance next writes to the repository, so roll the repository back
-/// on the host first if that was not intended.
+/// The records of vanished archives are removed. What was deleted is only
+/// really gone once maintenance next writes to the repository, so undo the
+/// deletes first if that was not intended.
 ///
 /// # Errors
 ///

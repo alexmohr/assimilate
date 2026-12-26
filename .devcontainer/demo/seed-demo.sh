@@ -76,10 +76,17 @@ if [ ! -d "$VAULT_DIR" ]; then
     su -c "BORG_PASSPHRASE=demo-passphrase-123 borg init --encryption=repokey-blake2 $VAULT_DIR" borg-ao
 fi
 
+# A second one with real archives, which media-store-01 writes. One of them
+# vanishes at the end of this script.
+VAULT_MEDIA_DIR=/backup/vault-media/vault-media
+if [ ! -d "$VAULT_MEDIA_DIR" ]; then
+    su -c "BORG_PASSPHRASE=demo-passphrase-123 borg init --encryption=repokey-blake2 $VAULT_MEDIA_DIR" borg-media
+fi
+
 echo "==> Cleaning up existing demo data (idempotent re-run)..."
 PGPASSWORD=borg_demo psql -h postgres -U borg -d borg <<'SQL' > /dev/null 2>&1
-DELETE FROM append_only_logins WHERE ssh_user = 'borg-ao';
-DELETE FROM repos WHERE name IN ('vault-offsite','server-self-backup');
+DELETE FROM append_only_logins WHERE ssh_user IN ('borg-ao','borg-media');
+DELETE FROM repos WHERE name IN ('vault-offsite','vault-media','server-self-backup');
 DELETE FROM backup_reports WHERE agent_id IN (SELECT id FROM agents WHERE hostname IN ('web-server-01','db-server-01','media-store-01','old-webserver','legacy-db-prod'));
 DELETE FROM schedules WHERE id IN (SELECT st.schedule_id FROM schedule_targets st JOIN agents c ON c.id = st.agent_id WHERE c.hostname IN ('web-server-01','db-server-01','media-store-01'));
 DELETE FROM schedules WHERE name = 'Stale nightly report';
@@ -318,6 +325,26 @@ BEGIN
 END
 $$;
 SQL
+
+# The append-only repository an archive vanishes from, at the end of this
+# script. Registered while it is empty, like the others above.
+VAULT_MEDIA_ID=$(api POST "/api/repos" "{
+    \"name\": \"vault-media\",
+    \"repo_path\": \"$VAULT_MEDIA_DIR\",
+    \"ssh_user\": \"borg-media\",
+    \"ssh_host\": \"127.0.0.1\",
+    \"ssh_port\": 22,
+    \"passphrase\": \"demo-passphrase-123\",
+    \"compression\": \"zstd,3\"
+}" | jq -r '.id')
+api PUT "/api/repos/$VAULT_MEDIA_ID" "{
+    \"repo_path\": \"$VAULT_MEDIA_DIR\",
+    \"ssh_user\": \"borg-media\",
+    \"ssh_host\": \"127.0.0.1\",
+    \"ssh_port\": 22,
+    \"compression\": \"zstd,3\",
+    \"sync_schedule\": null
+}" > /dev/null
 
 echo "==> Writing agent tokens for agent containers..."
 mkdir -p /seeds
@@ -1776,7 +1803,7 @@ PGPASSWORD=borg_demo psql -h postgres -U borg -d borg <<SQL
 INSERT INTO notification_rules (channel_id, event_type, enabled)
 SELECT c.id, e.event_type, true
 FROM notification_channels c,
-     (VALUES ('backup_failed'), ('backup_warning'), ('agent_disconnected'), ('schedule_auto_disabled'), ('backup_skipped_agent_offline'), ('backup_skipped_repo_offline'), ('backup_waiting_for_host'), ('backup_file_changed'), ('backup_catch_up_abandoned'), ('canary_failed'), ('backup_incomplete'), ('offsite_copy_failed'), ('offsite_copy_behind'))
+     (VALUES ('backup_failed'), ('backup_warning'), ('agent_disconnected'), ('schedule_auto_disabled'), ('backup_skipped_agent_offline'), ('backup_skipped_repo_offline'), ('backup_waiting_for_host'), ('backup_file_changed'), ('backup_catch_up_abandoned'), ('canary_failed'), ('backup_incomplete'), ('offsite_copy_failed'), ('offsite_copy_behind'), ('archives_vanished'))
          AS e(event_type)
 WHERE c.name = 'Ops Webhook';
 
@@ -2748,5 +2775,39 @@ SELECT $VAULT_ID, true, 'https://s3.example.com', 'eu-central-1', 'example-backu
        412, 214748364800, 536870912
 FROM repos WHERE id = $VAULT_ID;
 SQL
+
+echo "==> Deleting an archive of the append-only vault-media repository behind the server's back..."
+# docs/append-only.md#when-archives-vanish. The newest archive is deleted the
+# way a compromised backup machine would: through the agents' key, which is
+# restricted to borg serve --append-only. The next sync notices, alerts the
+# channels and stops maintenance; Undo deletes brings the archive back.
+
+# vault_media_count TABLE COUNT - waits until TABLE holds COUNT rows of the
+# repository.
+vault_media_count() {
+    for _attempt in $(seq 1 60); do
+        FOUND=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc \
+            "SELECT COUNT(*) FROM $1 WHERE repo_id = $VAULT_MEDIA_ID")
+        [ "$FOUND" = "$2" ] && return 0
+        sleep 2
+    done
+    echo "expected $2 rows of vault-media in $1, found: $FOUND" >&2
+    exit 1
+}
+sync_repo "$VAULT_MEDIA_ID"
+vault_media_count backup_reports 3
+wait_for_imports
+
+api PUT "/api/repos/$VAULT_MEDIA_ID/append-only" '{"enabled": true}' > /dev/null
+VAULT_MEDIA_NEWEST=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc \
+    "SELECT archive_name FROM backup_reports WHERE repo_id = $VAULT_MEDIA_ID ORDER BY archive_name DESC LIMIT 1")
+# A borg with a memory of its own, as another machine has.
+INTRUDER_DIR=$(mktemp -d)
+BORG_BASE_DIR="$INTRUDER_DIR" BORG_PASSPHRASE=demo-passphrase-123 \
+    BORG_RSH="ssh -i ${SSH_KEY_DIR:-/ssh-keys}/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
+    borg delete --lock-wait 60 "ssh://borg-media@127.0.0.1:22$VAULT_MEDIA_DIR::$VAULT_MEDIA_NEWEST"
+rm -rf "$INTRUDER_DIR"
+sync_repo "$VAULT_MEDIA_ID"
+vault_media_count repo_vanished_archives 1
 
 echo "==> Demo data seeded successfully."

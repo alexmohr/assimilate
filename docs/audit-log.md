@@ -62,6 +62,9 @@ Every way of reading files out of an archive is recorded. Downloads and exports 
 | `destroy_repo` | `repo` | the `name` of the repository whose data was deleted, its `ssh_host` and the deleted `repo_path`. Recorded before anything is deleted, and a repository whose destroy cannot be recorded is not destroyed |
 | `reveal_repo_passphrase` | `repo` | none. Recorded before the passphrase is shown, and a passphrase whose showing cannot be recorded is not shown |
 | `break_lock` | `repo` | none |
+| `undo_deletes` | `repo` | `target_transaction` and `last_transaction`: where an [append-only repository went back to](append-only.md#undoing-deletes) and from. `restored` and `lost`: the archives that came back, and the later ones that were lost |
+| `put_back_undone_deletes` | `repo` | none |
+| `remove_undone_deletes` | `repo` | none |
 | `reset_import` | `repo` | none |
 | `key_export` | `repo` | none |
 | `key_import` | `repo` | none |

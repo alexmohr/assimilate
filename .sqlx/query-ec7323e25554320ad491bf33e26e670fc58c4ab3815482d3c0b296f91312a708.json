@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "ALTER TABLE repo_undo_runs ADD CONSTRAINT not_later CHECK (files_kept_until <= NOW())",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "ec7323e25554320ad491bf33e26e670fc58c4ab3815482d3c0b296f91312a708"
+}

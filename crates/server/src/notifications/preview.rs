@@ -130,6 +130,7 @@ fn sample_payload(event_type: EventType) -> Value {
             "timestamp": "2026-09-18T03:00:00Z",
             "error_message": "host 'laptop-01' did not come back within 1 day",
         }),
+        EventType::ArchivesVanished => archives_vanished_sample(),
         EventType::CanaryFailed => json!({
             "event_type": "canary_failed",
             "hostname": "web-server-01",
@@ -149,6 +150,20 @@ fn sample_payload(event_type: EventType) -> Value {
             "the offsite copy is more than 48 hours behind: it was never copied",
         ),
     }
+}
+
+fn archives_vanished_sample() -> Value {
+    json!({
+        "event_type": "archives_vanished",
+        "hostname": "u123456.your-storagebox.de",
+        "repo_name": "offsite-daily",
+        "status": "failed",
+        "timestamp": "2026-09-17T03:05:03Z",
+        "error_message": "1 archive is gone from the repository, and not because of Assimilate: \
+            web-server-01-s3-2026-09-16T03:00:00. Noticed 2026-09-17 03:05 UTC. Last backups: \
+            web-server-01 at 2026-09-17 03:04 UTC. Maintenance is stopped until an admin undoes \
+            the deletes or accepts them.",
+    })
 }
 
 fn backup_success_sample() -> Value {
@@ -341,6 +356,7 @@ mod tests {
             EventType::BackupIncomplete,
             EventType::OffsiteCopyFailed,
             EventType::OffsiteCopyBehind,
+            EventType::ArchivesVanished,
         ];
         for event_type in all {
             let payload = sample_payload(event_type);

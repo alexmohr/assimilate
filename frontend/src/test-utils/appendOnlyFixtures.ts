@@ -43,6 +43,7 @@ const STATUS: AppendOnlyStatusResponse = {
   },
   pending_deletions: [],
   recent_runs: [],
+  undo: null,
   setup_failure: null,
 }
 

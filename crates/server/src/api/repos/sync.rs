@@ -397,7 +397,10 @@ pub(super) async fn partition_archives_to_sync<'a>(
     // archive genuinely vanished upstream. Treat it as a hard error rather
     // than pruning every existing archive (and its backup reports): see
     // the matching guard in `run_borg_list_with_retry` for malformed JSON.
-    if borg_names.is_empty() && !known_names.is_empty() {
+    // Nothing is pruned from the records of an append-only repository: there
+    // it is the archives that vanish, which someone should look at right away.
+    let append_only = db::append_only::is_repo_append_only(pool, repo_id).await?;
+    if borg_names.is_empty() && !known_names.is_empty() && !append_only {
         return Err(ApiError::Internal(format!(
             "borg list returned 0 archives but {} were previously known for this repository; \
              refusing to prune all archive records",
@@ -412,7 +415,7 @@ pub(super) async fn partition_archives_to_sync<'a>(
     // Listed archives whose records belong to another archive of the same
     // name, which must not be overwritten by importing the new one.
     let mut replaced = std::collections::HashSet::new();
-    let removed = if db::append_only::is_repo_append_only(pool, repo_id).await? {
+    let removed = if append_only {
         // The agents' key cannot delete from this repository, so an archive
         // that is gone - or listed under its name with another id - was
         // removed by something else. Keep its records and note it:
@@ -891,7 +894,7 @@ pub async fn sync_new_archives(
     repo_id: i64,
     just_written: Option<&str>,
 ) -> Result<(u64, u64), ApiError> {
-    sync_archives(
+    let synced = sync_archives(
         &state.pool,
         &state.encryption_key,
         repo_id,
@@ -903,7 +906,9 @@ pub async fn sync_new_archives(
         &state.background_task_tracker,
         &state.task_registry,
     )
-    .await
+    .await?;
+    crate::maintenance::notices::announce(state, repo_id).await;
+    Ok(synced)
 }
 
 #[cfg(test)]

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE repo_undo_runs SET state = 'running', finished_at = NULL, detail = NULL\n         WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5477aab647b82a3077e0742decdb97ef9a2aa7fd9e23436b3298ffca22cc3267"
+}

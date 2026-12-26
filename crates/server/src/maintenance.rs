@@ -16,13 +16,23 @@
 //! Archives are compared by id, not name: one deleted over the append-only
 //! connection and created again under its name is just as gone. And as borg
 //! holds no lock from one command to the next, every write is preceded by a
-//! fresh look.
+//! fresh look. Data can also be deleted while the archive that needs it stays
+//! listed, so a look goes through the repository's log as well
+//! ([`deleted_data`]).
 
+pub mod deleted_data;
 pub mod listing;
+pub mod notices;
+#[cfg(test)]
+mod real_host;
+pub mod segments;
+pub mod store;
+pub mod undo;
 
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsStr,
+    sync::OnceLock,
 };
 
 use listing::{Disappeared, Listing};
@@ -36,6 +46,7 @@ use shared::{
     types::IncompleteArchives,
 };
 use sqlx::PgPool;
+use store::{Store, unreachable_files};
 
 use crate::{
     AppState,
@@ -230,9 +241,53 @@ struct Repo<'a> {
     state: &'a AppState,
     url: String,
     env: HashMap<String, String>,
+    /// Why the repository's files could not be looked through for deleted
+    /// data, if they could not be. The run does not try again.
+    unread: OnceLock<String>,
 }
 
-impl Repo<'_> {
+impl<'a> Repo<'a> {
+    /// The repository, reached with the maintenance key.
+    async fn open(state: &'a AppState, repo_id: i64) -> Result<Self, ApiError> {
+        let (url, env) =
+            get_repo_env_privileged(&state.pool, &state.encryption_key, repo_id).await?;
+        Ok(Self {
+            state,
+            url,
+            env,
+            unread: OnceLock::new(),
+        })
+    }
+
+    /// Looks for data deleted from the archives in `listed`. Returns how many
+    /// objects are gone, if any are. A host that lets nobody read the
+    /// repository's files does not keep maintenance from running.
+    async fn deleted_objects(
+        &self,
+        repo_id: i64,
+        listed: &Listing,
+    ) -> Result<Option<i64>, ApiError> {
+        if self.unread.get().is_some() {
+            return Ok(None);
+        }
+        let looked = async {
+            let store = Store::connect(self.state, repo_id).await?;
+            let layout = store.layout().await.map_err(|e| unreachable_files(&e))?;
+            deleted_data::look(self.state, &store, &layout, repo_id, listed).await
+        }
+        .await;
+        match looked {
+            Err(ApiError::BadGateway(e)) => {
+                tracing::warn!(repo_id, error = %e, "could not look for deleted data");
+                self.unread.get_or_init(|| {
+                    format!("could not look for data deleted from archives still listed: {e}")
+                });
+                Ok(None)
+            }
+            found => found,
+        }
+    }
+
     async fn run(&self, args: &[String]) -> Result<std::process::Output, ApiError> {
         self.run_built(|_| args.to_vec()).await
     }
@@ -321,12 +376,14 @@ pub async fn run(state: &AppState, repo_id: i64, actor: &str) {
 }
 
 /// Sends the repository's notification channels the same alert a failed
-/// integrity check gets, for any maintenance run that did not end `ok`: this
-/// feature exists to surface tampering and corruption, which nobody would
-/// otherwise see short of opening the run history.
+/// integrity check gets, for a maintenance run that failed: nobody would
+/// otherwise see it short of opening the run history. A run that stopped
+/// because something was deleted has an alert of its own.
 async fn alert_unless_ok(state: &AppState, repo_id: i64, finished: &Finished) {
-    if finished.outcome == MaintenanceOutcome::Ok {
-        return;
+    match finished.outcome {
+        MaintenanceOutcome::Ok => return,
+        MaintenanceOutcome::Stopped => return notices::announce(state, repo_id).await,
+        MaintenanceOutcome::CheckFailed | MaintenanceOutcome::Failed => {}
     }
     let (repo_name, hostname) = db::get_repo_by_id(&state.pool, repo_id)
         .await
@@ -509,7 +566,12 @@ pub async fn gone_from<S: std::hash::BuildHasher + Default>(
 async fn look(state: &AppState, repo: &Repo<'_>, repo_id: i64) -> Result<Looked, ApiError> {
     let listed = repo.list().await?;
     let known = db::list_archive_names_for_repo(&state.pool, repo_id).await?;
-    if listed.is_empty() && !known.is_empty() {
+    if listed.is_empty()
+        && !known.is_empty()
+        && db::append_only::list_vanished(&state.pool, repo_id)
+            .await?
+            .is_empty()
+    {
         return Err(ApiError::Internal(format!(
             "borg list returned 0 archives but {} were previously known; refusing to go on",
             known.len()
@@ -522,7 +584,13 @@ async fn look(state: &AppState, repo: &Repo<'_>, repo_id: i64) -> Result<Looked,
     reconcile_listing(&state.pool, repo_id, &listed, &disappeared).await?;
     let vanished = db::append_only::list_vanished(&state.pool, repo_id).await?;
     if vanished.is_empty() {
-        return Ok(Looked::Clear(listed));
+        return Ok(match repo.deleted_objects(repo_id, &listed).await? {
+            Some(objects) => Looked::Stopped(Finished::of(
+                MaintenanceOutcome::Stopped,
+                data_deleted(objects),
+            )),
+            None => Looked::Clear(listed),
+        });
     }
     Ok(Looked::Stopped(Finished::of(
         MaintenanceOutcome::Stopped,
@@ -533,6 +601,14 @@ async fn look(state: &AppState, repo: &Repo<'_>, repo_id: i64) -> Result<Looked,
             vanished.join(", ")
         ),
     )))
+}
+
+/// Why a run stopped that found data missing.
+fn data_deleted(objects: i64) -> String {
+    format!(
+        "data was deleted from archives that are still listed ({objects} objects), but Assimilate \
+         did not delete it, so nothing more was written"
+    )
 }
 
 /// Runs `borg check`, then looks again before the first write: the check can
@@ -567,13 +643,7 @@ async fn execute(state: &AppState, repo_id: i64) -> Result<Finished, ApiError> {
     let settings = db::append_only::get_maintenance(&state.pool, repo_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("repo {repo_id} has no maintenance schedule")))?;
-    let (borg_repo, env) =
-        get_repo_env_privileged(&state.pool, &state.encryption_key, repo_id).await?;
-    let repo = Repo {
-        state,
-        url: borg_repo,
-        env,
-    };
+    let repo = Repo::open(state, repo_id).await?;
 
     // An archive to set aside is renamed over the append-only connection, so
     // this makes no one's deletions permanent.
@@ -681,8 +751,14 @@ async fn execute(state: &AppState, repo_id: i64) -> Result<Finished, ApiError> {
         },
         archives_removed: count(&removed),
         bytes_freed,
-        detail: (!problems.is_empty()).then(|| problems.join("; ")),
+        detail: joined(problems.into_iter().chain(repo.unread.into_inner())),
     })
+}
+
+/// What a run has to say, or `None` if that is nothing.
+fn joined(problems: impl IntoIterator<Item = String>) -> Option<String> {
+    let problems: Vec<String> = problems.into_iter().collect();
+    (!problems.is_empty()).then(|| problems.join("; "))
 }
 
 /// One `borg prune --list` per schedule writing to the repository, and one per
@@ -792,20 +868,24 @@ impl Writes<'_> {
                 names.len(),
                 names.join(", ")
             );
-            let detail = std::iter::once(stopped)
-                .chain(self.problems.iter().cloned())
-                .collect::<Vec<_>>()
-                .join("; ");
-            return Ok(Some(Finished {
-                outcome: MaintenanceOutcome::Stopped,
-                archives_removed: count(&self.removed),
-                bytes_freed: 0,
-                detail: Some(detail),
-            }));
+            return Ok(Some(self.stop(stopped)));
+        }
+        if let Some(objects) = self.repo.deleted_objects(self.repo_id, &now).await? {
+            return Ok(Some(self.stop(data_deleted(objects))));
         }
         self.expected = now;
         self.explained.clear();
         Ok(None)
+    }
+
+    /// How the run ends when it must not write any more.
+    fn stop(&self, why: String) -> Finished {
+        Finished {
+            outcome: MaintenanceOutcome::Stopped,
+            archives_removed: count(&self.removed),
+            bytes_freed: 0,
+            detail: joined(std::iter::once(why).chain(self.problems.iter().cloned())),
+        }
     }
 
     /// Deletes the archives users queued; what could not be deleted is noted

@@ -138,17 +138,22 @@ Set the schedule under **Settings → Append-only → Maintenance**. It is a cro
 
 A run does these steps in order:
 
-1. **Look.** It lists the repository with the maintenance key and compares the archives with Assimilate's records, by borg's archive id as well as by name.
+1. **Look.** It lists the repository with the maintenance key and compares the archives with Assimilate's records, by borg's archive id as well as by name. It then goes through the repository's transaction log for [data deleted from archives that are still listed](#when-data-is-deleted-but-the-archives-stay).
 2. **Check.** Unless it is turned off, it runs `borg check --repository-only`. A failed check ends the run as **Check failed**, with nothing pruned.
 3. **Delete** the archives users queued. Each deletion, each prune and the compact is preceded by another look (see below).
 4. **Prune** with the retention of every enabled backup schedule that writes to the repository, the way the agent would have after each backup: each schedule prunes only the archives it wrote for each agent, and archives named before schedule ids existed are pruned with the most any of that agent's schedules keeps. [Incomplete archives](scheduling.md#when-a-source-goes-away-during-a-backup) are pruned separately; while one could not be renamed yet, this step is skipped and the run ends as **Failed**.
 5. **Compact**, and record how much space it freed.
 
-A run that does not end **OK** (**Stopped**, **Check failed** or **Failed**) sends the **Check failed** notification event to the channels that subscribe to it, with the outcome and its detail as the message, so a failing check or vanished archives do not wait to be found in the run history.
+A run that ends as **Check failed** or **Failed** sends the **Check failed** [notification event](notifications.md#supported-events), with the outcome and its detail as the message. A run that ends as **Stopped** found something deleted, which has the event **Archives vanished** of its own.
 
 ### When archives vanish
 
-borg makes deletions that were requested over an append-only connection permanent the first time something writes with full access. A run therefore compares the archives before its first write (again after the check, which can take long on a large repository). If archives are gone that Assimilate did not delete, the run **stops** and writes nothing: the repository can then still be rolled back with borg's transaction log on the host (see the [borg documentation](https://borgbackup.readthedocs.io/en/stable/usage/notes.html#append-only-mode-forbid-compaction)).
+borg makes deletions that were requested over an append-only connection permanent the first time something writes with full access. A run therefore compares the archives before its first write (again after the check, which can take long on a large repository). If archives are gone that Assimilate did not delete, the run **stops** and writes nothing: the deletes can then still be [undone](#undoing-deletes).
+
+The sync after each backup, the periodic sync and **Sync now** make the same comparison, so you do not have to wait for maintenance to find out. As soon as one of them notices an archive that is gone:
+
+- The repository shows **Maintenance stopped**, and maintenance does not run until an admin decides.
+- The channels that subscribe to **Archives vanished** get an alert. It names the archives, when they were noticed missing, and the last three backups that wrote to the repository: the hosts to look at first. Every archive is reported once, however often it is looked at.
 
 An archive counts as gone when its name is no longer listed, and also when its name is listed with a different archive id. Whoever holds the agents' key can delete an archive and create another one under the same name; the names alone would then look unchanged, and the next run would make the loss of the real archive permanent. Assimilate records each archive's id the first time it sees it and compares ids from then on.
 
@@ -159,13 +164,64 @@ A queued deletion never accounts for an archive that is listed under its name wi
 !!! note "After upgrading"
     Archives recorded before Assimilate compared ids have no id on record. The first sync or maintenance run after the upgrade records their ids without flagging anything, so an archive replaced before then is not caught. Ids are compared from that point on. Turning append-only off forgets the recorded ids, since archives may then be deleted and created again legitimately; turning it back on records them afresh.
 
-A stopped repository shows **Maintenance stopped** on its card and header, lists the vanished archives, and has no next run. The periodic sync keeps the records of archives that vanished from an append-only repository instead of dropping them, so a deletion is not forgotten before maintenance looks.
+### When data is deleted but the archives stay
 
-- If the deletion was a mistake, roll the repository back on the host. The archives are listed again, and the next run finds nothing missing.
+The agents' key can also delete single objects, and leave the archives that need them in the list. Such a deletion shows nowhere in borg's list of archives, so a run also reads the headers of what append-only connections wrote to the repository since the last run. A backup adds objects and replaces the manifest; it deletes nothing that was there before. If something else was deleted, the run stops, and **Maintenance stopped** says how many objects are gone.
+
+The check needs SFTP access to the repository's files with the maintenance key. Where that does not work, maintenance runs all the same, and its result says that it could not look. The first run after turning append-only on, after an upgrade and after **Accept and resume** takes the repository as it is, and later runs compare with that.
+
+### What to do about a stopped repository
+
+A stopped repository shows **Maintenance stopped** on its card and header. Its **Append-only** settings list what is gone, and it has no next run. The periodic sync keeps the records of archives that vanished from an append-only repository instead of dropping them, so a deletion is not forgotten.
+
+- If the deletion was not intended, find out which host did it, then select **Undo deletes**. See [below](#undoing-deletes).
 - If it was intended, select **Accept and resume**. The records of those archives are removed and the schedule continues. An archive that was replaced under its name is then imported again as the archive that is there now, with its new id.
 
 !!! warning
-    **Accept and resume** is the point after which the data is only really gone: the next maintenance run writes with full access. Roll back on the host first if the deletion was not intended.
+    **Accept and resume** is the point after which the data is only really gone: the next maintenance run writes with full access. Undo the deletes first if they were not intended.
+
+## Undoing deletes
+
+Over an append-only connection, borg records a deletion in the repository but keeps the data. **Undo deletes** takes the repository back to the last transaction that still had everything. It works over SFTP with the maintenance key, so the host needs neither a shell for that login nor borg.
+
+!!! warning "Before you start"
+    - Stop whoever deleted the archives. A compromised host with the agents' key can delete them again.
+    - [Update the agent](agents.md) on every host that backs up to the repository. An agent from before this feature does not tell its borg about the rollback, and borg then refuses the repository with `Cache, or information obtained from the security directory is newer than repository`.
+
+1. Open the repository and select **Settings → Append-only**.
+2. Select **Undo deletes** in the **Maintenance stopped** notice. The dialog shows the transaction the repository goes back to and its time, the archives that come back, and the later backups that are lost. Nothing has changed at this point.
+
+    ![Undo deletes dialog with the archives that come back](assets/screenshots/repo-undo-deletes.png)
+
+3. Select **Undo deletes** to go ahead.
+
+The undo then:
+
+1. Takes the repository's lock, in Assimilate and in borg. No backup or maintenance starts until it is done.
+2. Moves every file written after that transaction into the folder `assimilate-undo-<number>` in the repository's directory.
+3. Checks the result: borg has to list the archives it should, and has to read one of those that came back completely, with `borg extract --dry-run`.
+4. Tells the server's borg and every agent that this repository is older than they remember. borg otherwise takes that for an attack. This covers this one rollback only: borg refuses an older repository again after that.
+
+If a step fails, the repository is put back as it was, and the reason is shown. borg builds its index of the repository afresh, so the check, and the first backup afterwards, take longer than usual on a large repository.
+
+Deletes of single objects are undone the same way.
+
+### When deletes cannot be undone
+
+borg removes deleted data for good when something with full access writes to the repository. **Undo deletes** never goes back past such a write, and says so when what you miss was deleted before it. If only some of the archives can be brought back, the dialog lists those that stay gone.
+
+It is also refused while the repository is in use, if it was written to after the dialog looked at it, and when its files cannot be reached over SFTP.
+
+### Putting an undo back
+
+The later files stay on the host for 30 days and take up space there. Under **Undone deletes** in the same settings:
+
+- **Put back** moves them back to where they were, deletes included. This is refused once a backup was written after the undo, since that backup would be lost.
+- **Remove files** removes them now instead of after 30 days.
+
+If the server is restarted during an undo, the undo shows as **Failed**, and the repository may be locked and between two states. **Put back** gets out of that. The files of a failed undo are not removed automatically.
+
+The [audit log](audit-log.md) records who undid deletes, with the archives that came back and those that were lost, and who put an undo back or removed its files.
 
 ## Deleting archives
 
@@ -180,7 +236,7 @@ Append-only cannot be turned off while deletions are queued, since nothing would
 Turn off **Append-only**. The server logs in with the maintenance key, makes the server key's line a plain line again, and removes the maintenance key's line. Maintenance stops, its schedule is removed, and the run history is kept. Backups prune and compact after each run again.
 
 !!! warning
-    If maintenance is stopped because archives vanished, turning append-only off has the same effect as **Accept and resume**: the records of those archives are removed, and the server logs which ones. Look into why they vanished, and roll the repository back on the host if that was not intended, before turning it off.
+    If maintenance is stopped because archives vanished, turning append-only off has the same effect as **Accept and resume**: the records of those archives are removed, and the server logs which ones. Look into why they vanished, and undo the deletes if they were not intended, before turning it off.
 
 ## Configuration reference
 
@@ -200,6 +256,10 @@ Turn off **Append-only**. The server logs in with the maintenance key, makes the
 | `PUT` | `/api/repos/{repo_id}/append-only/maintenance` | Set the maintenance schedule |
 | `POST` | `/api/repos/{repo_id}/append-only/maintenance/run` | Run maintenance now |
 | `POST` | `/api/repos/{repo_id}/append-only/maintenance/resume` | Accept the vanished archives and resume a stopped repository |
+| `POST` | `/api/repos/{repo_id}/append-only/undo-deletes/plan` | Say what undoing the deletes would do, without changing anything |
+| `POST` | `/api/repos/{repo_id}/append-only/undo-deletes` | Undo the deletes as planned; the body names the plan's `target_transaction` and `last_transaction` |
+| `POST` | `/api/repos/{repo_id}/append-only/undo-deletes/put-back` | Put the repository back as it was before the undo |
+| `DELETE` | `/api/repos/{repo_id}/append-only/undo-deletes/files` | Remove the files the undo set aside |
 | `DELETE` | `/api/repos/{repo_id}/archives/{archive_name}/deletion` | Take an archive off the deletion queue |
 
 A request that turns append-only on or off, or reapplies it, answers `200` with the state even when it did not work: `setup_failure` then says what failed and whether the SSH password is needed. If the host was changed but the database could not record it, the answer is `500`, and its `error` says [what the host holds now](#when-the-change-cannot-be-recorded).

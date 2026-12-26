@@ -7,7 +7,9 @@ import { expect, loginAsAdmin, seededIdByName, test } from './fixtures'
  * Append-only repositories (docs/append-only.md). The demo seeds
  * `vault-offsite` as the only repository of its SSH login (`borg-ao`), turned
  * on through the API the way the settings toggle does it, with one archive
- * deletion queued and a short maintenance history (`seed-demo.sh`).
+ * deletion queued and a short maintenance history (`seed-demo.sh`). A second
+ * one, `vault-media`, holds real archives, the newest of which was deleted
+ * through the agents' key, so it is stopped.
  */
 test.describe('Append-only repositories', () => {
   test('the settings section shows the keys, the check and the maintenance state', async ({
@@ -156,6 +158,39 @@ test.describe('Append-only repositories', () => {
       },
     })
     expect(restored.status()).toBe(200)
+  })
+
+  test('deletes nobody asked for can be undone, and the undo put back', async ({ page }) => {
+    // Both run borg on the host, twice each.
+    test.setTimeout(240_000)
+    await loginAsAdmin(page)
+    const vault = await seededIdByName(page, '/api/repos', 'vault-media')
+    await page.goto(`/repos/${vault}?tab=settings&section=append-only`)
+    const pane = page.locator('.settings-pane')
+    const stopped = pane.getByRole('alert').filter({ hasText: 'Maintenance stopped' })
+    await expect(stopped).toContainText('media-store-01-masters-')
+
+    // The dialog says what happens before anything does.
+    await stopped.getByRole('button', { name: 'Undo deletes' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Undo deletes' })
+    await expect(dialog).toContainText('goes back to transaction', { timeout: 60_000 })
+    await expect(dialog).toContainText('Archives that come back')
+    await expect(dialog).toContainText('media-store-01-masters-')
+    await expect(dialog).toContainText('No later backup is lost.')
+    await dialog.getByRole('button', { name: 'Undo deletes' }).click()
+
+    const undone = pane.locator('.panel').filter({ hasText: 'Undone deletes' })
+    await expect(undone.getByRole('button', { name: 'Put back' })).toBeVisible({ timeout: 120_000 })
+    await expect(stopped).toHaveCount(0)
+
+    // And put back, which leaves the seed's state for the other tests.
+    await undone.getByRole('button', { name: 'Put back' }).click()
+    await page
+      .getByRole('dialog', { name: 'Put the repository back' })
+      .getByRole('button', { name: 'Put back' })
+      .click()
+    await expect(stopped).toContainText('media-store-01-masters-', { timeout: 120_000 })
+    await expect(undone.getByRole('button', { name: 'Put back' })).toHaveCount(0)
   })
 
   test('a repository that is not append-only offers to turn it on', async ({ page }) => {

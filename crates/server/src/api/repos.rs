@@ -2033,6 +2033,7 @@ async fn run_repo_sync_work(work: RepoSyncWork<'_>) {
     let (imported, removed) = match result {
         Ok(counts) => {
             let _ = db::update_repo_last_synced(pool, repo_id).await;
+            crate::maintenance::notices::announce(task_state, repo_id).await;
             counts
         }
         Err(e) => {

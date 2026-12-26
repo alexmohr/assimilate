@@ -766,6 +766,22 @@ fn test_app_append_only_routes() -> Router<server::AppState> {
             post(ao::resume_maintenance),
         )
         .route(
+            "/api/repos/{repo_id}/append-only/undo-deletes/plan",
+            post(ao::undo::plan_undo_deletes),
+        )
+        .route(
+            "/api/repos/{repo_id}/append-only/undo-deletes",
+            post(ao::undo::undo_deletes),
+        )
+        .route(
+            "/api/repos/{repo_id}/append-only/undo-deletes/put-back",
+            post(ao::undo::put_back_undone_deletes),
+        )
+        .route(
+            "/api/repos/{repo_id}/append-only/undo-deletes/files",
+            delete(ao::undo::remove_undone_deletes),
+        )
+        .route(
             "/api/repos/{repo_id}/archives/{archive_name}/deletion",
             delete(ao::cancel_archive_deletion),
         )
@@ -20830,6 +20846,26 @@ esac
                 format!("{base}/append-only/maintenance/resume"),
                 None,
             ),
+            (
+                "POST",
+                format!("{base}/append-only/undo-deletes/plan"),
+                None,
+            ),
+            (
+                "POST",
+                format!("{base}/append-only/undo-deletes"),
+                Some(json!({ "target_transaction": 5, "last_transaction": 9 })),
+            ),
+            (
+                "POST",
+                format!("{base}/append-only/undo-deletes/put-back"),
+                None,
+            ),
+            (
+                "DELETE",
+                format!("{base}/append-only/undo-deletes/files"),
+                None,
+            ),
             ("DELETE", format!("{base}/archives/a-1/deletion"), None),
         ];
         for (method, uri, body) in calls {
@@ -20851,6 +20887,70 @@ esac
             .await
             .unwrap();
         assert_eq!(logins, 1, "a refused request changed nothing");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn undoing_deletes_needs_an_append_only_repository_and_an_undo_to_put_back() {
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        create_test_user_and_session(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-undo-refused", &["a-1"]).await;
+        let (mut app, _state) = build_test_app_with_state(pool.clone());
+        let base = format!("/api/repos/{repo_id}/append-only/undo-deletes");
+
+        let mut refusal = async |method: &str, path: &str| {
+            let request = Request::builder()
+                .uri(format!("{base}/{path}"))
+                .method(method)
+                .header("cookie", session_cookie())
+                .body(Body::empty())
+                .unwrap();
+            let resp = oneshot(&mut app, request).await;
+            assert_eq!(resp.status(), StatusCode::CONFLICT, "{method} {path}");
+            at(&body_json(resp).await, "/error").to_string()
+        };
+        for (method, path) in [("POST", "put-back"), ("DELETE", "files")] {
+            let error = refusal(method, path).await;
+            assert!(error.contains("no files of an undo"), "{path}: {error}");
+        }
+
+        sqlx::query("DELETE FROM append_only_logins")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let error = refusal("POST", "plan").await;
+        assert!(error.contains("not turned on"), "{error}");
+    }
+
+    /// The archives that vanished were all there were, which a sync of any
+    /// other repository takes for a borg that did not work.
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_sync_notices_that_every_archive_of_an_append_only_repository_vanished() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-all-gone", &["a-1", "a-2"]).await;
+        let _borg = FakeRepo::new(&[]).await;
+        let (_app, state) = build_test_app_with_state(pool.clone());
+
+        server::api::repos::sync_new_archives(&state, repo_id, None)
+            .await
+            .unwrap();
+
+        assert_eq!(vanished(&pool, repo_id).await, vec!["a-1", "a-2"]);
+        assert_eq!(report_names(&pool, repo_id).await, vec!["a-1", "a-2"]);
+        let settings = server::db::append_only::get_maintenance(&pool, repo_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(settings.stopped_at.is_some() && settings.next_run_at.is_none());
+
+        run_maintenance(&state, repo_id).await;
+        let (outcome, _, _, detail) = latest_run(&pool, repo_id).await;
+        assert_eq!(outcome, "stopped", "{detail:?}");
     }
 
     #[tokio::test]

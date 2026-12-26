@@ -482,6 +482,60 @@ async fn an_undo_that_does_not_give_a_readable_archive_is_taken_back(pool: PgPoo
     .await;
 }
 
+/// A backup that starts while the repository is about to be put back is
+/// noticed, however late: nothing of it is lost.
+#[ignore = "requires DATABASE_URL, borg and sshd"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_backup_written_just_before_putting_back_is_kept(pool: PgPool) {
+    RealHost::run(pool, "undo-race", async |host| {
+        let admin = Admin::of(host).await;
+        let (state, repo_id) = (&host.state, host.repo_id);
+        let planned = deleted_and_planned(host).await;
+        let transaction = planned.target.transaction;
+        admin.undo(&admin.plan().await.unwrap()).await.unwrap();
+        let undone = admin.last_undo().await;
+        assert_eq!(undone.state, UndoState::Done);
+        let undone_files = snapshot_of(host).await;
+
+        // A backup has the lock while the server gets ready, and is written
+        // before the server has it.
+        let lock = host.path("repo/lock.exclusive");
+        let holder = lock.join("laptop@1.7-0");
+        tokio::fs::create_dir(&lock).await.unwrap();
+        tokio::fs::write(&holder, "").await.unwrap();
+        let written = host.path(&format!("repo/data/0/{}", transaction.saturating_add(1)));
+        let backup = async {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            tokio::fs::write(&written, "a backup").await.unwrap();
+            tokio::fs::remove_file(&holder).await.unwrap();
+        };
+        let (put_back, ()) = tokio::join!(admin.put_back(), backup);
+        put_back.unwrap();
+
+        let undo = admin.last_undo().await;
+        assert_eq!(undo.state, UndoState::Done);
+        assert!(undo.files_set_aside);
+        assert!(undo.detail.unwrap().contains("written to since"));
+        assert_eq!(
+            tokio::fs::read_to_string(&written).await.unwrap(),
+            "a backup"
+        );
+        assert!(!tokio::fs::try_exists(&lock).await.unwrap(), "released");
+
+        // Nor is it overwritten by an undo that did not finish.
+        let error = move_back(state, repo_id, undo.id, transaction, false).await;
+        assert!(error.unwrap_err().to_string().contains("written to since"));
+        assert!(!tokio::fs::try_exists(&lock).await.unwrap(), "released");
+        tokio::fs::remove_file(&written).await.unwrap();
+        assert_eq!(snapshot_of(host).await, undone_files);
+
+        // Without that backup the repository can still be put back.
+        admin.put_back().await.unwrap();
+        assert_eq!(admin.last_undo().await.state, UndoState::PutBack);
+    })
+    .await;
+}
+
 #[ignore = "requires DATABASE_URL, borg and sshd"]
 #[sqlx::test(migrations = "./migrations")]
 async fn an_undo_cut_short_by_a_restart_can_be_put_back(pool: PgPool) {
@@ -755,7 +809,7 @@ async fn an_undo_that_goes_wrong_leaves_the_repository_as_it_was(pool: PgPool) {
         assert_eq!(host.archives().await.unwrap(), Vec::<String>::new());
 
         // Nothing was set aside, or it is gone already.
-        move_back(state, repo_id, 5, planned.target.transaction)
+        move_back(state, repo_id, 5, planned.target.transaction, false)
             .await
             .unwrap();
         remove_files(state, repo_id, 5).await.unwrap();

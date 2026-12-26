@@ -258,6 +258,7 @@ async fn roll_back(state: &AppState, repo_id: i64, undo_id: i64, plan: &Plan) ->
     .map_err(|e| unreachable_files(&e));
     // Not kept open: borg reads the whole repository next, to index it.
     drop(store);
+    let rolled_back = result.is_ok();
     let result = match result {
         Ok(()) => settle(state, repo_id, undo_id, plan).await,
         Err(e) => Err(e),
@@ -270,7 +271,8 @@ async fn roll_back(state: &AppState, repo_id: i64, undo_id: i64, plan: &Plan) ->
         };
     };
     tracing::error!(repo_id, undo_id, error = %e, "undoing deletes failed");
-    match move_back(state, repo_id, undo_id, plan.target.transaction).await {
+    let transaction = plan.target.transaction;
+    match move_back(state, repo_id, undo_id, transaction, rolled_back).await {
         Ok(()) => Ended::failed(format!("The repository was put back as it was: {e}"), false),
         Err(put_back) => Ended::failed(
             format!("{e}. The repository could not be put back as it was either: {put_back}"),
@@ -412,26 +414,45 @@ async fn refresh_archives(state: &AppState, repo_id: i64) {
     repos::clear_import_progress_state(&state.pool, &state.ui_broadcast, repo_id).await;
 }
 
-/// Moves the files undo `undo_id` set aside back to where they were.
+/// Moves the files undo `undo_id` set aside back to where they were, unless
+/// a backup was written since, which would be lost. That is only looked at
+/// once borg's lock is held: until then, another backup may start.
+///
+/// If the repository was `rolled_back` completely, anything after
+/// `transaction` is such a backup. If not, it may also be what the undo left
+/// in place, and only files that would be overwritten tell.
 async fn move_back(
     state: &AppState,
     repo_id: i64,
     undo_id: i64,
     transaction: u64,
+    rolled_back: bool,
 ) -> Result<(), ApiError> {
     let store = Store::connect(state, repo_id).await?;
     let folder = folder(undo_id);
-    async {
+    let written_since = async {
         store.lock(LOCK_WAIT).await?;
         // The lock stays if this fails: nothing may write to a repository
         // between two states.
-        if store.has_folder(&folder).await? {
-            store.put_back(transaction, &folder).await?;
+        let layout = store.layout().await?;
+        let mut written_since = rolled_back && layout.has_segments_after(transaction);
+        if !written_since && store.has_folder(&folder).await? {
+            written_since = store.would_overwrite(&layout, &folder).await?;
+            if !written_since {
+                store.put_back(transaction, &folder).await?;
+            }
         }
-        store.unlock().await
+        store.unlock().await?;
+        Ok(written_since)
     }
     .await
-    .map_err(|e| unreachable_files(&e))
+    .map_err(|e| unreachable_files(&e))?;
+    if written_since {
+        return Err(ApiError::Conflict(
+            "it was written to since the deletes were undone".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 async fn put_back(state: &AppState, repo_id: i64, run: &UndoRunRow) -> Ended {
@@ -453,18 +474,8 @@ async fn put_back(state: &AppState, repo_id: i64, run: &UndoRunRow) -> Ended {
 
 async fn try_put_back(state: &AppState, repo_id: i64, run: &UndoRunRow) -> Result<(), ApiError> {
     let transaction = u64::try_from(run.target_transaction).unwrap_or(0);
-    // An undo that did not finish may have left newer files in place, but
-    // after one that did, they are backups that would be overwritten.
-    if run.state == UndoState::Done {
-        let store = Store::connect(state, repo_id).await?;
-        let layout = store.layout().await.map_err(|e| unreachable_files(&e))?;
-        if layout.has_segments_after(transaction) {
-            return Err(ApiError::Conflict(
-                "it was written to since the deletes were undone".to_owned(),
-            ));
-        }
-    }
-    move_back(state, repo_id, run.id, transaction).await?;
+    let rolled_back = run.state == UndoState::Done;
+    move_back(state, repo_id, run.id, transaction, rolled_back).await?;
     // What is gone again is recorded as such, but the admin knows: it is what
     // they asked for.
     refresh_archives(state, repo_id).await;

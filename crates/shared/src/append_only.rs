@@ -120,6 +120,111 @@ pub struct MaintenanceStoppedResponse {
     /// Archives that are gone from borg although Assimilate did not delete
     /// them.
     pub vanished_archives: Vec<String>,
+    /// Data deleted from archives that are still listed, if any was.
+    pub deleted_data: Option<DeletedDataResponse>,
+}
+
+/// Data that archives still listed are missing: it was deleted over the
+/// append-only connection while their entries were kept.
+#[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+pub struct DeletedDataResponse {
+    #[ts(type = "number")]
+    /// How many objects were deleted or overwritten.
+    pub objects: i64,
+    /// When maintenance noticed.
+    pub found_at: Timestamp,
+}
+
+/// Where undoing the deletes of an append-only repository stands.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    TS,
+    utoipa::ToSchema,
+    strum_macros::Display,
+    strum_macros::EnumString,
+    strum_macros::AsRefStr,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+#[ts(export)]
+pub enum UndoState {
+    /// The repository is being rolled back.
+    Running,
+    /// The deletes were undone and the result was checked.
+    Done,
+    /// It did not work; the detail says what state the repository is in.
+    Failed,
+    /// The deletes were undone, and then the repository was put back as it
+    /// had been before that.
+    PutBack,
+}
+
+/// What undoing the deletes would do, before anything changes.
+#[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+pub struct UndoPlanResponse {
+    #[ts(type = "number")]
+    /// The transaction the repository goes back to.
+    pub target_transaction: u64,
+    /// When that transaction was written, by the clock of whoever wrote it.
+    pub target_time: Option<Timestamp>,
+    #[ts(type = "number")]
+    /// The repository's latest transaction, which the undo goes back from.
+    pub last_transaction: u64,
+    /// The archives that come back.
+    pub restored_archives: Vec<String>,
+    /// Archives written after that transaction, which are lost.
+    pub lost_archives: Vec<String>,
+    /// Archives that vanished and do not come back.
+    pub missing_archives: Vec<String>,
+}
+
+/// Confirms an undo plan: the transactions it named. The undo is refused when
+/// the repository has changed since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+pub struct UndoDeletesRequest {
+    #[ts(type = "number")]
+    /// The transaction to go back to.
+    pub target_transaction: u64,
+    #[ts(type = "number")]
+    /// The latest transaction when the plan was made.
+    pub last_transaction: u64,
+}
+
+/// The latest undo of a repository's deletes.
+#[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+pub struct UndoRunResponse {
+    #[ts(type = "number")]
+    /// Undo ID.
+    pub id: i64,
+    /// When it started.
+    pub started_at: Timestamp,
+    /// When it ended, if it has.
+    pub finished_at: Option<Timestamp>,
+    /// Who started it.
+    pub requested_by: String,
+    /// Where it stands.
+    pub state: UndoState,
+    #[ts(type = "number")]
+    /// The transaction the repository went back to.
+    pub target_transaction: i64,
+    /// The archives that came back.
+    pub restored_archives: Vec<String>,
+    /// The archives that were lost.
+    pub lost_archives: Vec<String>,
+    /// What went wrong, if something did.
+    pub detail: Option<String>,
+    /// Whether the newer files are still on the host, set aside.
+    pub files_set_aside: bool,
 }
 
 /// One maintenance run.
@@ -225,6 +330,8 @@ pub struct AppendOnlyStatusResponse {
     pub pending_deletions: Vec<PendingDeletionResponse>,
     /// The most recent maintenance runs, newest first.
     pub recent_runs: Vec<MaintenanceRunResponse>,
+    /// The latest undo of deletes, if there was one.
+    pub undo: Option<UndoRunResponse>,
     /// Set when the request that returned this status did not work.
     pub setup_failure: Option<AppendOnlySetupFailure>,
 }

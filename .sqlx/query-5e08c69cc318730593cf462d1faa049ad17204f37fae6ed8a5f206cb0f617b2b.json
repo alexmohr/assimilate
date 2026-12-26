@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO notification_rules (channel_id, event_type) VALUES ($1, 'archives_vanished'), ($1, 'check_failed')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5e08c69cc318730593cf462d1faa049ad17204f37fae6ed8a5f206cb0f617b2b"
+}

@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE repo_vanished_archives SET notified_at = NOW()\n         WHERE repo_id = $1 AND notified_at IS NULL\n         RETURNING archive_name, vanished_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "archive_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repo_vanished_archives",
+            "name": "archive_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "vanished_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "repo_vanished_archives",
+            "name": "vanished_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "0e28977b954eb5ccb8b875b39007ad137ee7fa396b1b57d0877b46b00bfa1774"
+}

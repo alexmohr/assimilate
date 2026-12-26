@@ -6,6 +6,7 @@ import type { AppendOnlySetupFailure } from "./AppendOnlySetupFailure";
 import type { MaintenanceRunResponse } from "./MaintenanceRunResponse";
 import type { MaintenanceSettingsResponse } from "./MaintenanceSettingsResponse";
 import type { PendingDeletionResponse } from "./PendingDeletionResponse";
+import type { UndoRunResponse } from "./UndoRunResponse";
 
 /**
  * Everything the Append-only settings section shows.
@@ -47,6 +48,10 @@ export type AppendOnlyStatusResponse = {
    * The most recent maintenance runs, newest first.
    */
   recent_runs: Array<MaintenanceRunResponse>;
+  /**
+   * The latest undo of deletes, if there was one.
+   */
+  undo: UndoRunResponse | null;
   /**
    * Set when the request that returned this status did not work.
    */

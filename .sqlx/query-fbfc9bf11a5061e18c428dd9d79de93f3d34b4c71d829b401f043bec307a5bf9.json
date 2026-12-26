@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH found AS (\n             SELECT $4\n                 OR EXISTS (SELECT 1 FROM repo_vanished_archives WHERE repo_id = $1)\n                 OR EXISTS (SELECT 1 FROM repo_deleted_data WHERE repo_id = $1) AS stopped\n         )\n         UPDATE repo_maintenance\n         SET last_run_at = $2,\n             next_run_at = CASE WHEN found.stopped THEN NULL ELSE $3::timestamptz END,\n             stopped_at = CASE WHEN found.stopped THEN COALESCE(stopped_at, $2::timestamptz) END\n         FROM found\n         WHERE repo_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Timestamptz",
+        "Timestamptz",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fbfc9bf11a5061e18c428dd9d79de93f3d34b4c71d829b401f043bec307a5bf9"
+}

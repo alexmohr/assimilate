@@ -43,6 +43,12 @@ impl BorgArchiveId {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Listing(HashMap<String, Option<BorgArchiveId>>);
 
+impl FromIterator<(String, Option<BorgArchiveId>)> for Listing {
+    fn from_iter<I: IntoIterator<Item = (String, Option<BorgArchiveId>)>>(archives: I) -> Self {
+        Self(archives.into_iter().collect())
+    }
+}
+
 impl Listing {
     /// Reads `borg list --json` output.
     ///

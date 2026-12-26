@@ -20,6 +20,7 @@ export const EVENT_TYPES: readonly EventType[] = [
   'backup_failed',
   'check_success',
   'check_failed',
+  'archives_vanished',
   'agent_connected',
   'agent_disconnected',
   'schedule_auto_disabled',

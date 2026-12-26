@@ -259,6 +259,7 @@ async fn release_interrupted(state: &AppState) {
     server::archive_growth::release_interrupted(&state.pool).await;
     server::restore_tests::release_interrupted(&state.pool).await;
     server::server_backup::recover_interrupted(state).await;
+    server::maintenance::undo::fail_interrupted(state).await;
     // Before the holds on machines are looked at, and before a new run is queued.
     server::job_queue::reports::settle_interrupted(&state.pool).await;
     state.repo_lock.jobs().refresh_limits(&state.pool).await;
@@ -1327,6 +1328,22 @@ fn append_only_routes() -> Router<AppState> {
         .route(
             "/api/repos/{repo_id}/append-only/maintenance/resume",
             post(api::append_only::resume_maintenance),
+        )
+        .route(
+            "/api/repos/{repo_id}/append-only/undo-deletes/plan",
+            post(api::append_only::undo::plan_undo_deletes),
+        )
+        .route(
+            "/api/repos/{repo_id}/append-only/undo-deletes",
+            post(api::append_only::undo::undo_deletes),
+        )
+        .route(
+            "/api/repos/{repo_id}/append-only/undo-deletes/put-back",
+            post(api::append_only::undo::put_back_undone_deletes),
+        )
+        .route(
+            "/api/repos/{repo_id}/append-only/undo-deletes/files",
+            delete(api::append_only::undo::remove_undone_deletes),
         )
 }
 

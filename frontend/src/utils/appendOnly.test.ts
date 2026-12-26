@@ -2,7 +2,12 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import { describe, expect, it } from 'vitest'
-import { isMaintenanceOutcome, maintenanceOutcomeBadge, maintenanceRunSeconds } from './appendOnly'
+import {
+  isMaintenanceOutcome,
+  maintenanceOutcomeBadge,
+  maintenanceRunSeconds,
+  undoStateBadge,
+} from './appendOnly'
 
 describe('appendOnly utils', () => {
   it.each([
@@ -20,6 +25,15 @@ describe('appendOnly utils', () => {
       label: 'later',
       tone: 'neutral',
     })
+  })
+
+  it.each([
+    ['running', 'Running', 'info'],
+    ['done', 'Undone', 'success'],
+    ['failed', 'Failed', 'danger'],
+    ['put_back', 'Put back', 'neutral'],
+  ] as const)('badges an undo that is %s', (state, label, tone) => {
+    expect(undoStateBadge(state)).toEqual({ label, tone })
   })
 
   it('measures how long a finished run took', () => {

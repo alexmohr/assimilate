@@ -351,6 +351,26 @@ pub async fn delete_maintenance(pool: &PgPool, repo_id: i64) -> Result<(), ApiEr
     Ok(())
 }
 
+/// Has the repository's maintenance wait for an admin, unless it already does.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the query fails.
+pub async fn stop_maintenance(
+    executor: impl sqlx::PgExecutor<'_>,
+    repo_id: i64,
+) -> Result<(), ApiError> {
+    sqlx::query!(
+        "UPDATE repo_maintenance
+         SET stopped_at = COALESCE(stopped_at, NOW()), next_run_at = NULL WHERE repo_id = $1",
+        repo_id,
+    )
+    .execute(executor)
+    .await
+    .map_err(ApiError::Database)?;
+    Ok(())
+}
+
 /// Lets a stopped repository's maintenance run again from `next_run_at`.
 ///
 /// # Errors
@@ -448,7 +468,8 @@ pub async fn list_due_maintenance(
 }
 
 /// Records that maintenance ran and when it runs next. A stopped run keeps
-/// `stopped_at` and has no next run until an admin resumes it.
+/// `stopped_at` and has no next run until an admin resumes it, and so does
+/// any other run while something deleted is still unaccounted for.
 ///
 /// # Errors
 ///
@@ -461,10 +482,16 @@ pub async fn finish_maintenance(
     stopped: bool,
 ) -> Result<(), ApiError> {
     sqlx::query!(
-        "UPDATE repo_maintenance
+        "WITH found AS (
+             SELECT $4
+                 OR EXISTS (SELECT 1 FROM repo_vanished_archives WHERE repo_id = $1)
+                 OR EXISTS (SELECT 1 FROM repo_deleted_data WHERE repo_id = $1) AS stopped
+         )
+         UPDATE repo_maintenance
          SET last_run_at = $2,
-             next_run_at = $3,
-             stopped_at = CASE WHEN $4 THEN COALESCE(stopped_at, $2) ELSE NULL END
+             next_run_at = CASE WHEN found.stopped THEN NULL ELSE $3::timestamptz END,
+             stopped_at = CASE WHEN found.stopped THEN COALESCE(stopped_at, $2::timestamptz) END
+         FROM found
          WHERE repo_id = $1",
         repo_id,
         ran_at,
@@ -640,6 +667,9 @@ pub async fn reconcile_vanished(
 /// another id is marked all the same: a deletion does not put another archive
 /// in its place.
 ///
+/// Anything marked also stops the repository's maintenance right away, so an
+/// admin sees it before maintenance would next have run.
+///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if a query fails.
@@ -658,7 +688,10 @@ pub async fn reconcile_disappeared(
         .map(|pending| pending.archive_name)
         .collect();
     let unexplained = disappeared.clone().unexplained_by(&queued).names();
-    mark_vanished(&mut *tx, repo_id, &unexplained).await?;
+    if !unexplained.is_empty() {
+        mark_vanished(&mut *tx, repo_id, &unexplained).await?;
+        stop_maintenance(&mut *tx, repo_id).await?;
+    }
     clear_vanished_present(&mut *tx, repo_id, present).await?;
     tx.commit().await.map_err(ApiError::Database)?;
     Ok(())

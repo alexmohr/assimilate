@@ -372,7 +372,7 @@ An [append-only repository](append-only.md) limits what a compromised backup mac
 - The server holds a second, unrestricted maintenance key that agents never receive. It is stored in `SSH_KEY_DIR` with mode 0600 and is never loaded into the SSH agent that the relay forwards.
 - Server-side borg uses the maintenance key with `IdentitiesOnly=yes` and no SSH agent, so it cannot fall back to the restricted key.
 - The maintenance key keeps full access to the host's login, as the server's key had before. Anyone who can read it can delete from the repository.
-- Maintenance compares the repository's archives with Assimilate's records before it writes. A deletion made over an append-only connection is permanent only once something writes with full access, so a run that finds archives it did not delete stops without writing.
+- Maintenance compares the repository's archives with Assimilate's records before it writes. A deletion made over an append-only connection is permanent only once something writes with full access, so a run that finds archives it did not delete, or data gone from others, stops without writing. The deletes are [reported at once and can be undone](append-only.md#when-archives-vanish).
 - A one-time SSH password, when needed to set the login up, is used for that request and is not stored or logged.
 
 ## Borg's Environment on the Server

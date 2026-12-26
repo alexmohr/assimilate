@@ -35,6 +35,29 @@ export type AuditEvent =
     };
   }
   | {
+    "action": "undo_deletes";
+    "details": {
+      /**
+       * The transaction it went back to.
+       */
+      target_transaction: bigint;
+      /**
+       * The transaction it went back from.
+       */
+      last_transaction: bigint;
+      /**
+       * The archives that came back.
+       */
+      restored: Array<string>;
+      /**
+       * The archives written later, which were lost.
+       */
+      lost: Array<string>;
+    };
+  }
+  | { "action": "put_back_undone_deletes"; "details": Record<symbol, never> }
+  | { "action": "remove_undone_deletes"; "details": Record<symbol, never> }
+  | {
     "action": "download_files";
     "details": {
       /**

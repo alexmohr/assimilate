@@ -20,6 +20,8 @@ mod lock;
 pub mod log_json;
 /// Draining a child's output without keeping all of it.
 pub mod output;
+/// Letting borg accept a repository the server rolled back.
+pub mod rollback;
 /// Whether a host can run borg, as its agent reports it.
 pub mod status;
 /// Which borg is installed, and the command line it takes.

@@ -23,4 +23,5 @@ export type EventType =
   | "restore_test_failed"
   | "offsite_copy_failed"
   | "offsite_copy_behind"
+  | "archives_vanished"
   | "summary_report";

@@ -180,6 +180,7 @@ fn build_test_state(pool: PgPool) -> server::AppState {
         power_sessions: server::power::PowerSessionTracker::default(),
         deployment_mode: shared::types::DeploymentMode::default(),
         cookie_security: server::cookies::CookieSecurity::default(),
+        private_endpoints: server::private_endpoints::PrivateEndpoints::default(),
         metrics: server::metrics::MetricsState::default(),
         deploy_jobs: server::deploy_jobs::DeployJobs::default(),
         pending_agent_updates: server::new_pending_map(),

@@ -284,7 +284,7 @@ Security properties:
 
 - **Every sign-in is used once, by the browser that started it, within 10 minutes.** The server creates a random state, nonce and PKCE verifier for it, and a secret in an `HttpOnly` cookie. The callback needs both the state and the cookie. The database holds only their hashes, and the sign-in is deleted as the callback reads it, so a replayed or forwarded callback does nothing.
 - **ID tokens are verified strictly.** The signature must match a key from the provider's key set, with an algorithm from a fixed list of asymmetric ones that is taken from that key, not from the token. Issuer, audience, authorized party, expiry, issue time and nonce are all required to match. The clock may be off by a minute.
-- **Requests to the provider** follow the rules of [outbound notification requests](#outbound-notification-requests): public addresses only, no redirects, the same timeouts, and answers of at most 512 KiB. An unknown key ID makes the server fetch the key set again at most once a minute.
+- **Requests to the provider** follow the rules of [outbound notification requests](#outbound-notification-requests): public addresses only unless [`ASSIMILATE_ALLOW_PRIVATE_ENDPOINTS`](configuration.md#sign-in-provider-or-s3-storage-on-your-own-network) is set, no redirects, the same timeouts, and answers of at most 512 KiB. An unknown key ID makes the server fetch the key set again at most once a minute.
 - **Accounts are matched by issuer and `sub` only**, never by username or email address. Linking an account needs its user's password or an admin.
 - **After signing in**, the server redirects to its own pages only.
 - **The client secret** is encrypted like a passphrase, and the API never returns it. Changing the issuer needs it entered again, so nobody can have the stored one sent to a server of theirs. Tokens, codes and the secret are never logged. The server keeps no token of the provider.
@@ -452,7 +452,7 @@ Every HTTP response from the server carries a standard set of hardening headers:
 
 ## Outbound Notification Requests
 
-These rules cover webhooks, Web Push and requests to a [single sign-on](sso.md) provider.
+These rules cover webhooks, Web Push, requests to a [single sign-on](sso.md) provider and the S3 endpoint of an [offsite copy](offsite-copies.md). An offsite copy uploads whole files, so its requests get 10 seconds to connect and 10 minutes to complete.
 
 Webhook URLs, ntfy and Gotify servers and Web Push endpoints are chosen by users, and any signed-in user can register a push endpoint, so the server checks every address such a request would go to. Before each request it resolves the host, refuses the request if any resolved address is blocked, and then connects only to the addresses it checked. Redirects are not followed. Each request must connect within 5 seconds and complete within 15 seconds, so an endpoint that accepts the connection and never answers cannot hold a delivery, or the server's resources, open.
 
@@ -465,9 +465,11 @@ The blocked addresses are:
 
 An IPv6 address that carries an IPv4 address is judged by that IPv4 address: IPv4-mapped (`::ffff:a.b.c.d`), IPv4-translated (`::ffff:0:a.b.c.d`), NAT64 (`64:ff9b::a.b.c.d`) and 6to4 (`2002::/16`).
 
-A delivery to a blocked address fails with an error saying the URL resolves to a private or reserved address. There is no setting to allow one, so a webhook receiver or sign-in provider on your own network or on a Tailscale address has to be reachable at a public address.
+A delivery to a blocked address fails with an error saying the URL resolves to a private or reserved address. There is no setting to allow one for webhooks and Web Push, so a webhook receiver on your own network or on a Tailscale address has to be reachable at a public address.
 
-ntfy and Gotify channels are the exception, because many people run those servers at home. Only an admin can create one, and it may also connect to private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`) and shared address space (`100.64.0.0/10`). Loopback, link-local and all other blocks above stay blocked, and so do the cloud metadata addresses inside the allowed ranges (`100.100.100.200` and `fd00:ec2::254`).
+ntfy and Gotify channels are the exception, because many people run those servers at home. Only an admin can create one, and it may also connect to private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`) and shared address space (`100.64.0.0/10`). Loopback, link-local and all other blocks above stay blocked, and so do the cloud metadata addresses inside the allowed ranges (`100.100.100.200`, `fd00:ec2::/32`, `fd20:ce::254` and `fd00:42::42`).
+
+A sign-in provider or an S3 endpoint may be on those same private networks, with the same exceptions, once the operator sets [`ASSIMILATE_ALLOW_PRIVATE_ENDPOINTS=true`](configuration.md#sign-in-provider-or-s3-storage-on-your-own-network) on the server. It is off by default, and an environment variable rather than a setting, so that nobody with an admin's session can open the server's network to its requests. While it is on, an admin can make the server connect to any host and port there. All other rules stay as they are: every address of a name is checked before each request, only checked addresses are connected to, and redirects are not followed.
 
 ## Sensitive Data Handling
 

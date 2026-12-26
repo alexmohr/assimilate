@@ -161,6 +161,7 @@ These are the settings of the server's `.env`:
 | `ASSIMILATE_SECRET_KEY` | — | Yes | The secret key |
 | `ASSIMILATE_SECURE_COOKIES` | `true` | No | `false` allows signing in over plain `http://` |
 | `ASSIMILATE_TRUSTED_PROXIES` | — | No | Networks of your [reverse proxies](configuration.md#trusted-proxies) |
+| `ASSIMILATE_ALLOW_PRIVATE_ENDPOINTS` | `false` | No | `true` allows a sign-in provider and S3 storage [on your own network](configuration.md#sign-in-provider-or-s3-storage-on-your-own-network) |
 | `ASSIMILATE_PREVIOUS_SECRET_KEY` | — | No | Set only while [rotating the secret key](configuration.md#rotating-the-secret-key) |
 | `ASSIMILATE_PORT` | `8080` | No | Port on the TrueNAS machine |
 | `ASSIMILATE_TAG` | `latest` | No | Tag of the image. The agent's `.env` takes it too |

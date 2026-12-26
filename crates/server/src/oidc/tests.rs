@@ -15,7 +15,7 @@ use super::{
     stand_in::{CLIENT_SECRET, StandIn, TestKey},
     *,
 };
-use crate::notifications::net::HttpTimeouts;
+use crate::{notifications::net::HttpTimeouts, private_endpoints::PrivateEndpoints};
 
 fn client() -> OidcClient {
     OidcClient::new(OutboundPolicy::Loopback)
@@ -491,7 +491,7 @@ async fn the_authorization_endpoint_must_be_a_web_address() {
 /// What a real server refuses, before any request is sent.
 #[tokio::test]
 async fn a_real_server_only_talks_to_public_https_addresses() {
-    let client = OidcClient::new(OutboundPolicy::PublicHttps);
+    let client = OidcClient::new(OutboundPolicy::Https(PrivateEndpoints::Refused));
     for (issuer, reason) in [
         ("http://idp.example.com", "must use https"),
         ("file:///etc/passwd", "must use https"),
@@ -505,6 +505,39 @@ async fn a_real_server_only_talks_to_public_https_addresses() {
             matches!(&result, Err(OidcError::BlockedUrl(why)) if why.contains(reason)),
             "{issuer}: {result:?}"
         );
+    }
+}
+
+/// A provider at home still needs https, and this machine stays out of reach.
+#[tokio::test]
+async fn a_provider_on_a_private_network_is_the_operators_choice() {
+    let blocked = async |private, issuer: &str| {
+        let mut client = OidcClient::new(OutboundPolicy::Https(private));
+        client.fetcher.limits.timeouts = HttpTimeouts {
+            connect: Duration::from_millis(50),
+            request: Duration::from_millis(50),
+        };
+        match client.discover(issuer).await {
+            Err(OidcError::BlockedUrl(why)) => Some(why),
+            _ => None,
+        }
+    };
+    let authentik = "https://192.168.1.20:9443/application/o/assimilate/";
+
+    let why = blocked(PrivateEndpoints::Refused, authentik).await.unwrap();
+    assert!(
+        why.contains("ASSIMILATE_ALLOW_PRIVATE_ENDPOINTS=true"),
+        "{why}"
+    );
+    assert_eq!(blocked(PrivateEndpoints::Allowed, authentik).await, None);
+    for (issuer, reason) in [
+        ("http://192.168.1.20", "must use https"),
+        ("https://127.0.0.1", "private/reserved"),
+        ("https://169.254.169.254", "private/reserved"),
+        ("https://[fd00:ec2::254]", "private/reserved"),
+    ] {
+        let why = blocked(PrivateEndpoints::Allowed, issuer).await.unwrap();
+        assert!(why.contains(reason), "{issuer}: {why}");
     }
 }
 

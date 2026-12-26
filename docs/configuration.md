@@ -33,6 +33,7 @@ Assimilate is configured in two places:
 | `ASSIMILATE_TRUSTED_PROXIES` | — | No | Comma-separated list of trusted proxy CIDR networks (e.g., `10.0.0.0/8,172.16.0.0/12`). When set, the server respects the `X-Forwarded-For` header from these proxies to determine the real client IP for rate limiting, and their `X-Forwarded-Host` and `X-Forwarded-Proto` headers to know the public origin the [live updates WebSocket](security.md#live-updates-websocket) is opened from. Leave empty to never trust forwarded headers. See [Trusted proxies](#trusted-proxies). |
 | `ASSIMILATE_ALLOWED_ORIGINS` | — | No | Comma- or space-separated list of extra web origins (`scheme://host[:port]`, e.g. `https://backup.example.com`) whose pages may open the [live updates WebSocket](security.md#live-updates-websocket), besides the origin the request was addressed to. Needed when the server is reached on a default port (80 or 443, so `Host` names no port) and no proxy listed in `ASSIMILATE_TRUSTED_PROXIES` sends `X-Forwarded-Proto`, or when a reverse proxy replaces the `Host` header; see [Same origin only](security.md#live-updates-websocket). Invalid entries are logged and skipped. Read once at startup. |
 | `ASSIMILATE_BORGBASE_API_URL` | `https://api.borgbase.com/graphql` | No | The GraphQL endpoint the server sends [BorgBase](provider-guides.md#borgbase) requests, with the stored API token, to. Only for a test or demo stand-in; leave it unset to use BorgBase. |
+| `ASSIMILATE_ALLOW_PRIVATE_ENDPOINTS` | `false` | No | `true` lets the [single sign-on](sso.md) provider and the S3 endpoint of an [offsite copy](offsite-copies.md) be on a private network, such as `192.168.1.20`. An empty value counts as `false`, and any other value stops the server at startup. Read once at startup, and cannot be changed in the web UI. See [Sign-in provider or S3 storage on your own network](#sign-in-provider-or-s3-storage-on-your-own-network). |
 
 !!! warning "Upgrading: `ASSIMILATE_SECRET_KEY` must be at least 32 bytes long"
     Earlier versions accepted a secret of any length, even an empty one. The server now stops at startup with an error if the secret is shorter than 32 bytes. **Do not just replace a short secret with a longer one**: the stored passphrases would become unreadable. Follow [Upgrading with a short secret key](#upgrading-with-a-short-secret-key). A secret made with `openssl rand -hex 32`, as the installation guide shows, is long enough and needs nothing.
@@ -58,6 +59,42 @@ Each hop may be written in any of the forms proxies use; a port is ignored:
 | IPv6 address in brackets, and port | `[2001:db8::7]:51234` |
 
 A hop in any other form, such as `unknown`, an obfuscated identifier or an empty entry, stops the walk: the server ignores the whole header and uses the address of the proxy that connected, and logs a warning. It never looks at the hops to the left of one it cannot read, because a client can write those itself. If the warning appears for normal traffic, configure the proxy to write plain addresses. The standard `Forwarded` header is not used to find the client address.
+
+### Sign-in provider or S3 storage on your own network
+
+By default the server sends requests to a [single sign-on](sso.md) provider or to the S3 storage of an [offsite copy](offsite-copies.md) only if its name resolves to public addresses. To use an Authentik or a MinIO server at home, set `ASSIMILATE_ALLOW_PRIVATE_ENDPOINTS=true` on the server and restart it. With the `docker-compose.yml` from this repository, add it under `environment` of the `server` service.
+
+These addresses then work too:
+
+* `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `fc00::/7`, the private networks. Docker networks are usually among them, so a container name works if both containers share one.
+* `100.64.0.0/10`, which Tailscale gives its devices.
+
+These never work, also not as one of several addresses of a name: the server itself as `localhost` or `127.0.0.1`, link-local addresses, cloud metadata addresses and everything else in the list under [Outbound Notification Requests](security.md#outbound-notification-requests). For a service on the same machine, use the machine's network address or the container name.
+
+The variable changes nothing for webhooks and push notifications, and nothing else about the two features:
+
+* **Single sign-on** still needs `https://` and a certificate the server trusts.
+* **Offsite copies** accept `https://` and `http://`, as they do for public addresses. Over `http://` the secret access key is not sent, only a signature made with it, but everyone on the way can read the files. Borg has encrypted their content unless the repository uses no encryption.
+
+!!! warning
+    With the variable on, everyone who can use an admin account, or an admin's stolen session or API token, can make the server connect to any host and port in your private networks, including other containers. Leave it off if you need neither feature on a private network.
+
+#### Certificates from a private authority
+
+Both features check the certificate, and there is no setting to turn that off. They trust the authorities of the system the server runs on, which in the Docker image are the public ones. To add your own, mount its certificate in PEM format, readable for every user, and name it together with the system's directory:
+
+```yaml
+services:
+  server:
+    environment:
+      ASSIMILATE_ALLOW_PRIVATE_ENDPOINTS: "true"
+      SSL_CERT_FILE: /certs/home-ca.pem
+      SSL_CERT_DIR: /etc/ssl/certs
+    volumes:
+      - ./home-ca.pem:/certs/home-ca.pem:ro
+```
+
+Set both variables. They apply to the whole server, and with `SSL_CERT_FILE` alone the connection to a mail server would trust only your own authority. Without Docker, installing the certificate in the system's store is enough, for example with `update-ca-certificates` on Debian. Restart the server afterwards.
 
 ### Rotating the secret key
 

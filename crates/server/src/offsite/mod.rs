@@ -181,7 +181,8 @@ async fn execute(state: &AppState, repo_id: i64, lost_data: LostData) -> Result<
         .await?
         .ok_or_else(|| CopyError::Settings("the offsite copy was turned off".to_owned()))?;
     // Resolved and checked anew each time: the name may point elsewhere now.
-    let (endpoint, addrs) = net::validate_outbound_url(&settings.endpoint).await?;
+    let (endpoint, addrs) =
+        net::validate_endpoint_url(&settings.endpoint, state.private_endpoints).await?;
     copy_to((&endpoint, &addrs), state, repo_id, &settings, lost_data).await
 }
 

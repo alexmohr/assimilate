@@ -205,7 +205,7 @@ See [Agent Management](agents.md) for setup and configuration details.
 | `GET` | `/api/repos/{repo_id}/passphrase` | Retrieve the stored passphrase (admin only) |
 | `PUT` | `/api/repos/{repo_id}/passphrase` | Store the passphrase the repository's key already has, after borg accepts it (admin only) |
 | `POST` | `/api/repos/{repo_id}/key/export` | Export the borg repository key |
-| `POST` | `/api/repos/{repo_id}/key/import` | Import a borg repository key |
+| `POST` | `/api/repos/{repo_id}/key/import` | Import a borg repository key. `204` when the stored passphrase opens it, `200` with a `warning` when it [may not](repositories.md#importing-an-older-key) |
 | `POST` | `/api/repos/{repo_id}/key/change-passphrase` | Change the repository passphrase |
 | `POST` | `/api/repos/{repo_id}/migrate-encryption` | Migrate the repository to a new encryption mode |
 | `GET` | `/api/repo-hosts` | List every [repository host](repository-hosts.md) with its repositories (admin only) |

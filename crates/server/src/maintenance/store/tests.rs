@@ -190,6 +190,15 @@ async fn what_was_set_aside_goes_back_to_where_it_was() {
     assert!(!exists(root, "index.5").await);
     assert!(exists(root, "config").await && exists(root, "nonce").await);
 
+    // borg gives the next backup the first number that is free.
+    assert!(!store.would_overwrite(&rolled_back, "aside").await.unwrap());
+    tokio::fs::write(root.join("data/0/4"), "new")
+        .await
+        .unwrap();
+    let written_to = store.layout().await.unwrap();
+    assert!(store.would_overwrite(&written_to, "aside").await.unwrap());
+    tokio::fs::remove_file(root.join("data/0/4")).await.unwrap();
+
     // borg indexed the repository as it is now.
     tokio::fs::write(root.join("index.3"), "new").await.unwrap();
     store.put_back(3, "aside").await.unwrap();

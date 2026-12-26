@@ -439,6 +439,29 @@ impl Store {
         Ok(())
     }
 
+    /// Whether `layout` holds a segment of the same number as one that
+    /// [`Self::set_aside`] moved into `folder`: borg gives new backups the
+    /// numbers that became free.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the folder cannot be read.
+    pub async fn would_overwrite(&self, layout: &Layout, folder: &str) -> std::io::Result<bool> {
+        for dir in self.read_dir(&format!("{folder}/data")).await? {
+            let files = self
+                .read_dir(&format!("{folder}/data/{}", dir.name))
+                .await?;
+            if files
+                .iter()
+                .filter_map(|file| file.name.parse().ok())
+                .any(|segment: u64| layout.segments.contains_key(&segment))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Moves what [`Self::set_aside`] moved into `folder` back to where it
     /// was, and removes the folder. Can be repeated if it fails part way.
     ///

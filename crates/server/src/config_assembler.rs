@@ -290,6 +290,7 @@ async fn build_repo_config(
     };
 
     let append_only = db::append_only::is_repo_append_only(pool, repo.id).await?;
+    let rollback = db::undo_deletes::latest_rollback(pool, repo.id).await?;
     let incomplete_archives = crate::incomplete::archives_of(pool, repo.id).await?;
 
     Ok(RepoConfig {
@@ -305,6 +306,7 @@ async fn build_repo_config(
         enabled: repo.enabled,
         accept_relocation: repo.relocation_pending,
         append_only,
+        rollback,
         remote_borg: repo.provider.defaults().remote_borg,
         borg_stall_timeout_secs: Some(stall_timeout_secs),
         incomplete_archives,

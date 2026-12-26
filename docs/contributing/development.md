@@ -183,7 +183,7 @@ npm run e2e:coverage   # writes frontend/coverage-e2e/lcov.info
 
 ### Unit coverage (Rust + Vitest)
 
-Rust coverage uses `cargo-llvm-cov`:
+Rust coverage uses `cargo-llvm-cov`. The tests of [undoing deletes](../append-only.md#undoing-deletes) run a real repository host, so install `borgbackup` and `openssh-server` first:
 
 ```bash
 # Install once

@@ -397,6 +397,18 @@ tokio::task_local! {
     pub(crate) static TEST_KEY_DIR: PathBuf;
 }
 
+/// `future` with the keys of the test that is running, for work it hands to
+/// another task.
+#[cfg(test)]
+pub(crate) fn with_the_same_test_keys<F: Future>(
+    future: F,
+) -> futures_util::future::Either<F, tokio::task::futures::TaskLocalFuture<PathBuf, F>> {
+    match TEST_KEY_DIR.try_with(PathBuf::clone) {
+        Ok(dir) => futures_util::future::Either::Right(TEST_KEY_DIR.scope(dir, future)),
+        Err(_) => futures_util::future::Either::Left(future),
+    }
+}
+
 /// Directory holding the server's own SSH keypair (`id_ed25519`/`id_ed25519.pub`).
 pub(crate) fn ssh_key_dir() -> PathBuf {
     #[cfg(test)]

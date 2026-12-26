@@ -251,7 +251,11 @@ describe('RepoAppendOnlyPane', () => {
           check_before_prune: true,
           next_run_at: null,
           last_run_at: null,
-          stopped: { since: '2026-10-19T04:31:00Z', vanished_archives: ['gone-1'] },
+          stopped: {
+            since: '2026-10-19T04:31:00Z',
+            vanished_archives: ['gone-1'],
+            deleted_data: null,
+          },
         },
       }),
     )

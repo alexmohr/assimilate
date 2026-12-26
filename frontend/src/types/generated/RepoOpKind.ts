@@ -15,4 +15,5 @@ export type RepoOpKind =
   | "mount"
   | "restore_test"
   | "server_backup"
-  | "offsite_copy";
+  | "offsite_copy"
+  | "undo_deletes";

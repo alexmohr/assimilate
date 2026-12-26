@@ -40,6 +40,7 @@ Assimilate can notify you when backups succeed, fail, or produce warnings. Email
 | Backup Catch Up Abandoned           | A backup missed by a host marked as not always online is dropped, because the host did not come back within its [give-up window](scheduling.md#hosts-that-are-not-always-online) |
 | Backup Skipped (Dependency Offline) | A scheduled backup was skipped because a [dependency host](dependency-hosts.md) it needs, marked as not always online, did not answer. A dependency that should always be there and does not answer is a **Backup Failed** instead |
 | Backup Waiting for Host             | A scheduled backup target was skipped, to be caught up later, because its schedule is set to [wait for a machine](power-management.md#waiting-for-a-machine) — a repository host or a dependency — that did not answer |
+| Archives Vanished                   | Something was deleted from an [append-only repository](append-only.md#when-archives-vanish) that Assimilate did not delete. Sent once for each finding, as soon as it is noticed |
 | Canary Failed                       | The [canary check](scheduling.md#canary-check) of the archive a backup just wrote failed, so the archive may not restore. The run itself ends as a warning |
 | Restore Test Failed                 | A [restore test](restore-tests.md) could not get every sampled file back from an archive as it was backed up |
 | Offsite Copy Failed                 | An [offsite copy](offsite-copies.md) of a repository failed, or stopped because the repository lost data |
@@ -50,6 +51,8 @@ Assimilate can notify you when backups succeed, fail, or produce warnings. Email
 **Canary Failed** is as urgent as a failed backup: when you upgrade, every channel with a **Backup Failed** rule gets a matching **Canary Failed** rule. A run whose only problem is its canary sends **Canary Failed** alone; one that also warned about something else sends its warning event too. A host whose agent is older than the server still reports the backup itself as a **Backup Success** first.
 
 **Restore Test Failed** is set up like that too: when you upgrade, every channel with a **Backup Failed** rule gets a matching rule.
+
+**Archives Vanished** used to be reported as **Check Failed**: when you upgrade, every channel with a **Check Failed** rule gets a matching **Archives Vanished** rule. Its link leads to the repository's append-only settings, where the deletes can be [undone](append-only.md#undoing-deletes) or accepted.
 
 **Backup Skipped (Dependency Offline)** and **Backup Waiting for Host** are off by default on every existing channel: switch them on where you want to hear about them. **Backup Waiting for Host** is kept apart from the two *Skipped* events, which mean the machine itself is marked as not always online, so a wait a schedule chose can be routed — or left quiet — on its own.
 
@@ -394,7 +397,7 @@ Each channel has one **rule** per event type it is told about. The wizard's **Ev
 Through the API, a rule can also be scoped to a specific **repository** (`repo_id`) or **agent** (`agent_id`), so only events about it trigger the rule. If no scope is set on a rule, the rule matches all events of its type (subject to channel-level scope).
 
 - A rule scoped to a repository fires only for events that name that repository; one scoped to an agent fires only for events that name that agent. A rule scoped to both needs both to match.
-- An event that names no repository or no agent does **not** fire a rule scoped to one. A **Check Failed** alert from the server's own [maintenance of an append-only repository](append-only.md#maintenance), for example, names the repository but no agent, so it fires a rule scoped to that repository and no rule scoped to an agent. This is stricter than [channel scope](#channel-scope), which lets such events through: a rule asks for events *about* a repository or agent, and an event about none is not.
+- An event that names no repository or no agent does **not** fire a rule scoped to one. A **Check Failed** or **Archives Vanished** alert about an [append-only repository](append-only.md#maintenance), for example, names the repository but no agent, so it fires a rule scoped to that repository and no rule scoped to an agent. This is stricter than [channel scope](#channel-scope), which lets such events through: a rule asks for events *about* a repository or agent, and an event about none is not.
 - A channel with several rules for the same event type is delivered to once if any of them matches.
 
 ## Summary Report

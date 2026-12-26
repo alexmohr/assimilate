@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE repo_maintenance\n         SET stopped_at = COALESCE(stopped_at, NOW()), next_run_at = NULL WHERE repo_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "618aef3a9f1122ff99b2f0ea2e462721395048f8cfd9d076f76d98b8aec1dbbf"
+}

@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT scanned_transaction AS \"transaction!\", scanned_archives AS archives\n           FROM repo_maintenance WHERE repo_id = $1 AND scanned_transaction IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "transaction!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "repo_maintenance",
+            "name": "scanned_transaction"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "archives",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "repo_maintenance",
+            "name": "scanned_archives"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "330e022c7414233f6474e69afd73f0e95f9734e2544a5543ea2ff39bd080450c"
+}

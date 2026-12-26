@@ -60,6 +60,8 @@ impl BackgroundTaskTracker {
         F: Future + Send + 'static,
     {
         let guard = self.begin();
+        #[cfg(test)]
+        let future = crate::ssh::with_the_same_test_keys(future);
         tokio::spawn(async move {
             let _guard = guard;
             let _output = future.await;

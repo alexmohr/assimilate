@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO repo_deleted_data (repo_id, first_transaction, objects) VALUES ($1, $2, $3)\n         ON CONFLICT (repo_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "24ec85c872030237f57a9faf24fd92f8c6cb96ef4c5c4f396d4e8a6001a7e846"
+}

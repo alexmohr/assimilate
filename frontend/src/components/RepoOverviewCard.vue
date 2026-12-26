@@ -55,6 +55,7 @@ function classifyLastOpKind(kind: string | null): RepoOpKind | 'unknown' {
     kind === 'maintenance' ||
     kind === 'server_backup' ||
     kind === 'offsite_copy' ||
+    kind === 'undo_deletes' ||
     kind === 'mount' ||
     kind === 'restore_test'
   ) {
@@ -85,6 +86,8 @@ function lastOpLabel(kind: string | null): string {
       return 'Server backup'
     case 'offsite_copy':
       return 'Offsite copy'
+    case 'undo_deletes':
+      return 'Undo deletes'
     case 'mount':
       return 'Archive mount'
     case 'restore_test':

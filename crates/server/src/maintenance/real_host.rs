@@ -50,15 +50,15 @@ fn ssh_command(key: &str) -> String {
     )
 }
 
-/// The `PATH` with the borg `ASSIMILATE_TEST_BORG` names first, if it names
-/// one: CI keeps borg off the `PATH`, where other tests expect none.
-async fn path_with_borg(root: &std::path::Path) -> String {
-    let bin = root.join("bin");
-    tokio::fs::create_dir(&bin).await.unwrap();
-    if let Some(borg) = std::env::var_os("ASSIMILATE_TEST_BORG") {
-        tokio::fs::symlink(borg, bin.join("borg")).await.unwrap();
-    }
-    format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())
+/// The `PATH`, after the directory of the borg `ASSIMILATE_TEST_BORG` names, if
+/// it names one: CI keeps borg off the `PATH`, where other tests expect none.
+fn path_with_borg() -> String {
+    let borg = std::env::var_os("ASSIMILATE_TEST_BORG").map(std::path::PathBuf::from);
+    let named = borg.iter().filter_map(|borg| borg.parent());
+    let path = std::env::var_os("PATH").unwrap();
+    let all = named.map(Into::into).chain(std::env::split_paths(&path));
+    let joined = std::env::join_paths(all).unwrap();
+    joined.into_string().unwrap()
 }
 
 impl RealHost {
@@ -126,7 +126,7 @@ impl RealHost {
 
         let port = free_port().await;
         let at = root.display();
-        let path = path_with_borg(root).await;
+        let path = path_with_borg();
         write(
             "sshd_config",
             format!(

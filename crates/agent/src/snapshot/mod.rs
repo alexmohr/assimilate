@@ -50,6 +50,8 @@ use shared::{
 };
 use tokio::sync::mpsc;
 pub use tools::Tools;
+#[cfg(target_os = "linux")]
+pub use tools::{ToolError, run as run_tool};
 #[cfg(windows)]
 pub use vss::archived_path;
 #[cfg(windows)]

@@ -9,12 +9,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use nix::mount::{MntFlags, umount2};
+use nix::{
+    errno::Errno,
+    mount::{MntFlags, umount2},
+};
 
 use super::MountHost;
 use crate::{
     backup::watchdog::{open_files, process_tree},
-    snapshot::MountTable,
+    snapshot::{MountTable, ToolError, run_tool},
 };
 
 /// What the kernel's mount table names as the source of the agent's mounts,
@@ -83,10 +86,53 @@ fn is_ours(source: &str) -> bool {
     source.starts_with(SOURCE_PREFIX)
 }
 
+/// FUSE's own helper for unmounting without root, by the name FUSE 3 and FUSE
+/// 2 give it.
+const FUSERMOUNT: [&str; 2] = ["fusermount3", "fusermount"];
+
+/// Why a mount could not be detached.
+#[derive(Debug, thiserror::Error)]
+pub enum DetachError {
+    #[error("unmounting it failed: {0}")]
+    Unmount(#[from] Errno),
+    #[error(transparent)]
+    Helper(#[from] ToolError),
+}
+
 /// Takes the mount on `point` out of the host's file tree at once, even
 /// while something still has a file on it open.
-pub fn detach(point: &Path) -> io::Result<()> {
-    umount2(point, MntFlags::MNT_DETACH | MntFlags::UMOUNT_NOFOLLOW).map_err(io::Error::from)
+pub async fn detach(point: &Path) -> Result<(), DetachError> {
+    match umount2(point, MntFlags::MNT_DETACH | MntFlags::UMOUNT_NOFOLLOW) {
+        Err(Errno::EPERM) => detach_without_root(&FUSERMOUNT, point).await,
+        done => Ok(done?),
+    }
+}
+
+/// Has the first of `helpers` the host has detach the mount on `point`. The
+/// kernel lets only root unmount, so there is no doing without the setuid
+/// helper, which does it for whoever made the mount.
+async fn detach_without_root(helpers: &[&str], point: &Path) -> Result<(), DetachError> {
+    let args = [
+        "-u".as_ref(),
+        "-z".as_ref(),
+        "--".as_ref(),
+        point.as_os_str(),
+    ];
+    let mut detached = Err(DetachError::Unmount(Errno::EPERM));
+    for helper in helpers {
+        detached = run_tool(Path::new(helper), &args)
+            .await
+            .map(drop)
+            .map_err(DetachError::from);
+        if !matches!(
+            &detached,
+            Err(DetachError::Helper(ToolError::Spawn { error, .. }))
+                if error.kind() == io::ErrorKind::NotFound
+        ) {
+            break;
+        }
+    }
+    detached
 }
 
 /// How many requests the processes below `roots` that serve a mount have read
@@ -131,7 +177,7 @@ pub async fn detach_leftovers(host: &MountHost) {
             continue;
         }
         let point = mount.point.display();
-        let error = detach(&mount.point).err();
+        let error = detach(&mount.point).await.err();
         tracing::info!(%point, ?error, "unmounting an archive an earlier run left mounted");
         if mount.point.starts_with(&host.base) {
             // Only ever an empty directory; one still mounted on stays.
@@ -211,6 +257,28 @@ mod tests {
         );
         assert_eq!(read_calls("rchar: 10\n"), None);
         assert_eq!(read_calls("syscr: many\n"), None);
+    }
+
+    /// The first helper the host has is asked, and its word is final.
+    #[tokio::test]
+    async fn without_root_the_helper_the_host_has_detaches() {
+        let point = Path::new("/srv/a");
+        detach_without_root(&["/no/such/helper", "true"], point)
+            .await
+            .unwrap();
+
+        let refused = detach_without_root(&["false", "true"], point).await;
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "false -u -z -- /srv/a failed: exited with exit status: 1"
+        );
+        let missing = detach_without_root(&["/no/such/helper"], point).await;
+        assert!(
+            missing
+                .unwrap_err()
+                .to_string()
+                .starts_with("could not start /no/such/helper")
+        );
     }
 
     /// Only a process with the device open serves a mount.

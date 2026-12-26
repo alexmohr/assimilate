@@ -2,17 +2,17 @@
 # SPDX-FileCopyrightText: 2026 Alexander Mohr
 name: Set up the server backup test environment
 description: >-
-  What the server's backup test needs on an Ubuntu runner - borg, and the PostgreSQL client programs of the postgres service's version. pg_dump refuses a server newer than itself, and the runner's is older, so it comes from the PostgreSQL project's own packages. Run this after setup-desktop-core-test-env, which takes the newest PostgreSQL it finds and needs a complete one.
+  What the server's backup test needs on an Ubuntu runner besides setup-test-borg - the PostgreSQL client programs of the postgres service's version. pg_dump refuses a server newer than itself, and the runner's is older, so it comes from the PostgreSQL project's own packages. Run this after setup-desktop-core-test-env, which takes the newest PostgreSQL it finds and needs a complete one.
 runs:
   using: composite
   steps:
-    - name: Install borg and the PostgreSQL client
+    - name: Install the PostgreSQL client
       shell: bash
       env:
         PG_MAJOR: "19"
       run: |
         sudo apt-get update
-        sudo apt-get install -y borgbackup postgresql-common
+        sudo apt-get install -y postgresql-common
         sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
         sudo apt-get install -y "postgresql-client-$PG_MAJOR"
         {

@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+name: Set up borg for the tests that need a real one
+description: >-
+  Installs borg on an Ubuntu runner outside the PATH and names it in ASSIMILATE_TEST_BORG. Other tests expect a runner without borg, to see how the agent reports a missing one. May run more than once in a job.
+runs:
+  using: composite
+  steps:
+    - name: Install borg
+      shell: bash
+      run: |
+        sudo mkdir -p /opt/assimilate-test
+        sudo dpkg-divert --local --rename --divert /opt/assimilate-test/borg --add /usr/bin/borg
+        sudo apt-get update
+        sudo apt-get install -y borgbackup
+        /opt/assimilate-test/borg --version
+        echo "ASSIMILATE_TEST_BORG=/opt/assimilate-test/borg" >> "$GITHUB_ENV"

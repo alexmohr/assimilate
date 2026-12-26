@@ -19,7 +19,7 @@ pub const MANIFEST_ID: ObjectId = [0; 32];
 pub const MAGIC: &[u8; 8] = b"BORG_SEG";
 
 /// The entry that ends a transaction: checksum, size and tag.
-pub const COMMIT_ENTRY: [u8; 9] = [0x40, 0xf4, 0x3c, 0x25, 9, 0, 0, 0, 2];
+pub const COMMIT_ENTRY: [u8; 9] = [0x40, 0xF4, 0x3C, 0x25, 9, 0, 0, 0, 2];
 
 /// The size of a segment holding nothing but a commit, which borg gives
 /// every commit.
@@ -202,7 +202,7 @@ pub(super) mod tests {
     }
 
     fn entry(tag: u8, body: &[u8]) -> Vec<u8> {
-        let size = u32::try_from(body.len() + 9).unwrap();
+        let size = u32::try_from(body.len().saturating_add(9)).unwrap();
         [&[0; 4], &size.to_le_bytes()[..], &[tag], body].concat()
     }
 
@@ -285,8 +285,8 @@ pub(super) mod tests {
     async fn what_is_not_a_segment_is_an_error() {
         let impossible = [&MAGIC[..], &[0; 4], &3u32.to_le_bytes(), &[2]].concat();
         let unknown = segment(&[entry(9, b"")]);
-        let cut_off = segment(&[put(object(1), b"data")]);
-        let cut_off = cut_off[..cut_off.len() - 1].to_vec();
+        let mut cut_off = segment(&[put(object(1), b"data")]);
+        cut_off.pop().unwrap();
         for bytes in [b"BORG_XXX".to_vec(), impossible, unknown, cut_off] {
             let error = entries(bytes.clone()).await.unwrap_err();
             assert_eq!(error.kind(), ErrorKind::InvalidData, "{bytes:?}");

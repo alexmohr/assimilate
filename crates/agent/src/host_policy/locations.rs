@@ -161,6 +161,7 @@ mod tests {
             enabled: true,
             accept_relocation: false,
             append_only: false,
+            rollback: None,
             remote_borg: None,
             borg_stall_timeout_secs: None,
             incomplete_archives: shared::types::IncompleteArchives::None,

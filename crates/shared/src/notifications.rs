@@ -172,6 +172,9 @@ pub enum EventType {
     OffsiteCopyFailed,
     /// A repository's offsite copy is older than its settings allow.
     OffsiteCopyBehind,
+    /// Archives, or data they need, are gone from an append-only repository
+    /// although Assimilate did not delete them, which can mean a break-in.
+    ArchivesVanished,
 }
 
 /// SMTP security mode for email delivery.

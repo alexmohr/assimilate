@@ -19924,6 +19924,207 @@ fn audit_errors_become_api_errors() {
     );
 }
 
+#[cfg(test)]
+mod undo_deletes_queries {
+    use server::{
+        db::{
+            self,
+            undo_deletes::{NewUndoRun, ResumableRow, ScannedRow},
+        },
+        error::ApiError,
+    };
+    use shared::{append_only::UndoState, borg::rollback::RepoRollback, time::Timestamp};
+    use sqlx::PgPool;
+
+    use super::create_test_repo;
+
+    async fn append_only_repo(pool: &PgPool) -> i64 {
+        let repo = create_test_repo(pool).await;
+        db::append_only::upsert_login(pool, repo.repo_host_id, &repo.ssh_user)
+            .await
+            .unwrap();
+        db::append_only::ensure_maintenance(pool, repo.id, Some(Timestamp::now()))
+            .await
+            .unwrap();
+        repo.id
+    }
+
+    async fn start_undo(pool: &PgPool, repo_id: i64, keep_until: Timestamp) -> i64 {
+        let run = NewUndoRun {
+            repo_id,
+            requested_by: "admin",
+            target_transaction: 5,
+            last_transaction: 9,
+            restored_archives: &["web-1".to_owned()],
+            lost_archives: &[],
+            borg_repository_id: "ab12",
+            manifest_timestamp: "2026-12-25T03:00:00.000000",
+        };
+        db::undo_deletes::start_undo_run(pool, &run, keep_until)
+            .await
+            .unwrap()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_finding_is_taken_once_and_keeps_maintenance_waiting(pool: PgPool) {
+        let repo_id = append_only_repo(&pool).await;
+        let unreported = || db::undo_deletes::take_unreported(&pool, repo_id);
+        assert_eq!(unreported().await.unwrap(), None);
+
+        db::append_only::reconcile_vanished(&pool, repo_id, &["b".into(), "a".into()], &[])
+            .await
+            .unwrap();
+        db::undo_deletes::record_deleted_data(&pool, repo_id, 7, 3)
+            .await
+            .unwrap();
+        assert_eq!(
+            db::undo_deletes::list_unreported(&pool).await.unwrap(),
+            [repo_id]
+        );
+        let found = unreported().await.unwrap().unwrap();
+        assert_eq!(found.archives, ["a", "b"]);
+        assert_eq!(found.objects, Some(3));
+        assert!(found.noticed_at.is_some());
+        assert_eq!(unreported().await.unwrap(), None);
+
+        // A run that ends well does not let maintenance go on either.
+        let now = Timestamp::now();
+        db::append_only::finish_maintenance(&pool, repo_id, now, Some(now), false)
+            .await
+            .unwrap();
+        let waiting = db::append_only::get_maintenance(&pool, repo_id).await;
+        let waiting = waiting.unwrap().unwrap();
+        assert!(waiting.stopped_at.is_some() && waiting.next_run_at.is_none());
+
+        db::append_only::clear_vanished_present(&pool, repo_id, &["a".into(), "b".into()])
+            .await
+            .unwrap();
+        assert_eq!(
+            db::undo_deletes::list_resumable(&pool).await.unwrap(),
+            Vec::new(),
+            "the deleted data is still missing"
+        );
+        let deleted = db::undo_deletes::get_deleted_data(&pool, repo_id).await;
+        assert_eq!(deleted.unwrap().unwrap().first_transaction, 7);
+        db::undo_deletes::clear_deleted_data(&pool, repo_id)
+            .await
+            .unwrap();
+        assert_eq!(
+            db::undo_deletes::list_resumable(&pool).await.unwrap(),
+            [ResumableRow {
+                repo_id,
+                cron_expression: waiting.cron_expression,
+            }]
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn how_far_a_repository_was_looked_through_is_kept_and_forgotten(pool: PgPool) {
+        let repo_id = append_only_repo(&pool).await;
+        let scanned = ScannedRow {
+            transaction: 9,
+            archives: vec!["ab12".to_owned()],
+        };
+        for state in [None, Some(scanned), None] {
+            db::undo_deletes::set_scanned(&pool, repo_id, state.as_ref())
+                .await
+                .unwrap();
+            let kept = db::undo_deletes::get_scanned(&pool, repo_id).await.unwrap();
+            assert_eq!(kept, state);
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn clients_accept_the_latest_undo_that_worked(pool: PgPool) {
+        let repo_id = append_only_repo(&pool).await;
+        let rollback = || db::undo_deletes::latest_rollback(&pool, repo_id);
+        let old = Timestamp::now();
+        let first = start_undo(&pool, repo_id, old).await;
+        assert_eq!(rollback().await.unwrap(), None);
+        db::undo_deletes::finish_undo_run(&pool, first, UndoState::Done, None, true)
+            .await
+            .unwrap();
+        let second = start_undo(&pool, repo_id, old).await;
+        assert_eq!(
+            db::undo_deletes::fail_interrupted_undo_runs(&pool, "restarted")
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            rollback().await.unwrap(),
+            Some(RepoRollback {
+                id: first,
+                repository_id: "ab12".to_owned(),
+                manifest_timestamp: "2026-12-25T03:00:00.000000".to_owned(),
+            })
+        );
+        assert_eq!(
+            db::undo_deletes::list_files_to_remove(&pool, Timestamp::now())
+                .await
+                .unwrap(),
+            [(first, repo_id)],
+            "one that failed keeps its files"
+        );
+
+        let latest = db::undo_deletes::latest_undo_run(&pool, repo_id).await;
+        let latest = latest.unwrap().unwrap();
+        assert_eq!((latest.id, latest.state), (second, UndoState::Failed));
+        assert_eq!(latest.detail.as_deref(), Some("restarted"));
+        assert_eq!(latest.restored_archives, ["web-1"]);
+    }
+
+    /// A newer server's state, after going back to an older version.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_undo_in_a_state_nobody_knows_is_an_error(pool: PgPool) {
+        let repo_id = append_only_repo(&pool).await;
+        start_undo(&pool, repo_id, Timestamp::now()).await;
+        for statement in [
+            "ALTER TABLE repo_undo_runs DROP CONSTRAINT repo_undo_runs_state_check",
+            "UPDATE repo_undo_runs SET state = 'paused'",
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+        }
+        let latest = db::undo_deletes::latest_undo_run(&pool, repo_id).await;
+        assert!(matches!(latest, Err(ApiError::Internal(why)) if why.contains("paused")));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn every_query_reports_a_database_that_is_away(pool: PgPool) {
+        use db::undo_deletes as undo;
+
+        let repo_id = append_only_repo(&pool).await;
+        pool.close().await;
+        let now = Timestamp::now();
+        let results = [
+            undo::take_unreported(&pool, repo_id).await.map(drop),
+            undo::list_unreported(&pool).await.map(drop),
+            undo::list_recent_backups(&pool, repo_id, 3).await.map(drop),
+            undo::list_resumable(&pool).await.map(drop),
+            undo::get_deleted_data(&pool, repo_id).await.map(drop),
+            undo::record_deleted_data(&pool, repo_id, 1, 1).await,
+            undo::clear_deleted_data(&pool, repo_id).await,
+            undo::get_scanned(&pool, repo_id).await.map(drop),
+            undo::set_scanned(&pool, repo_id, None).await,
+            undo::finish_undo_run(&pool, 1, UndoState::Done, None, true).await,
+            undo::restart_undo_run(&pool, 1).await,
+            undo::smallest_archive(&pool, repo_id, &[]).await.map(drop),
+            undo::set_files_kept_until(&pool, 1, None).await,
+            undo::fail_interrupted_undo_runs(&pool, "").await.map(drop),
+            undo::latest_undo_run(&pool, repo_id).await.map(drop),
+            undo::list_files_to_remove(&pool, now).await.map(drop),
+            undo::latest_rollback(&pool, repo_id).await.map(drop),
+            db::append_only::stop_maintenance(&pool, repo_id).await,
+        ];
+        for (index, result) in results.into_iter().enumerate() {
+            assert!(
+                matches!(result, Err(ApiError::Database(_))),
+                "{index}: {result:?}"
+            );
+        }
+    }
+}
+
 /// Append-only repositories: which logins are append-only, the maintenance
 /// schedule and its runs, and the archives vanished or queued for deletion.
 #[cfg(test)]

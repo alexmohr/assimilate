@@ -30,7 +30,7 @@ defineProps<{
     <span
       v-if="appendOnly.maintenance_stopped"
       class="badge badge--warning"
-      title="Archives vanished that Assimilate did not delete"
+      title="Something was deleted that Assimilate did not delete"
     >
       <AlertTriangle :size="12" />
       Maintenance stopped

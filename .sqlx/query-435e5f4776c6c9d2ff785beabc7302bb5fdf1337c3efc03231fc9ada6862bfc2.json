@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE repo_maintenance SET scanned_transaction = $2, scanned_archives = $3\n         WHERE repo_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "435e5f4776c6c9d2ff785beabc7302bb5fdf1337c3efc03231fc9ada6862bfc2"
+}

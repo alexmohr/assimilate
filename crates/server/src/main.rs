@@ -256,6 +256,7 @@ async fn release_interrupted(state: &AppState) {
     server::archive_index::release_interrupted(&state.pool).await;
     server::archive_growth::release_interrupted(&state.pool).await;
     server::server_backup::recover_interrupted(state).await;
+    server::maintenance::undo::fail_interrupted(state).await;
 }
 
 #[tokio::main]
@@ -1301,6 +1302,22 @@ fn append_only_routes() -> Router<AppState> {
         .route(
             "/api/repos/{repo_id}/append-only/maintenance/resume",
             post(api::append_only::resume_maintenance),
+        )
+        .route(
+            "/api/repos/{repo_id}/append-only/undo-deletes/plan",
+            post(api::append_only::undo::plan_undo_deletes),
+        )
+        .route(
+            "/api/repos/{repo_id}/append-only/undo-deletes",
+            post(api::append_only::undo::undo_deletes),
+        )
+        .route(
+            "/api/repos/{repo_id}/append-only/undo-deletes/put-back",
+            post(api::append_only::undo::put_back_undone_deletes),
+        )
+        .route(
+            "/api/repos/{repo_id}/append-only/undo-deletes/files",
+            delete(api::append_only::undo::remove_undone_deletes),
         )
 }
 

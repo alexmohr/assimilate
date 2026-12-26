@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import type { BadgeTone } from './badge'
-import type { MaintenanceOutcome, MaintenanceRunResponse } from '../types/generated'
+import type { MaintenanceOutcome, MaintenanceRunResponse, UndoState } from '../types/generated'
 
 // A record keyed by every outcome, so a variant added on the server and missing
 // here is a compile error instead of an outcome that quietly fails the narrow.
@@ -49,6 +49,20 @@ export function maintenanceOutcomeBadge(
   return isMaintenanceOutcome(run.outcome)
     ? outcomeBadge(run.outcome)
     : { label: run.outcome, tone: 'neutral' }
+}
+
+/** The badge for where undoing a repository's deletes stands. */
+export function undoStateBadge(state: UndoState): OutcomeBadge {
+  switch (state) {
+    case 'running':
+      return { label: 'Running', tone: 'info' }
+    case 'done':
+      return { label: 'Undone', tone: 'success' }
+    case 'failed':
+      return { label: 'Failed', tone: 'danger' }
+    case 'put_back':
+      return { label: 'Put back', tone: 'neutral' }
+  }
 }
 
 /** Seconds a run took, or null while it is still going. */

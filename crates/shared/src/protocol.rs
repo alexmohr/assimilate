@@ -77,6 +77,8 @@ pub enum RepoOpKind {
     ServerBackup,
     /// Copying the repository's directory to S3-compatible storage.
     OffsiteCopy,
+    /// Rolling an append-only repository back to before archives vanished.
+    UndoDeletes,
 }
 
 /// An active operation on a repository, including its queued depth.
@@ -1795,6 +1797,7 @@ mod tests {
             RepoOpKind::Maintenance,
             RepoOpKind::ServerBackup,
             RepoOpKind::OffsiteCopy,
+            RepoOpKind::UndoDeletes,
         ];
         for variant in variants {
             let name = variant.to_string();

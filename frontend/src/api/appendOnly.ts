@@ -6,6 +6,8 @@ import type {
   AppendOnlyStatusResponse,
   ReapplyAppendOnlyRequest,
   SetAppendOnlyRequest,
+  UndoDeletesRequest,
+  UndoPlanResponse,
   UpdateMaintenanceRequest,
 } from '../types/generated'
 
@@ -64,6 +66,27 @@ export async function resumeMaintenance(repoId: number): Promise<AppendOnlyStatu
     `${base(repoId)}/maintenance/resume`,
   )
   return response.data
+}
+
+/** What undoing the deletes would do. Changes nothing in the repository. */
+export async function planUndoDeletes(repoId: number): Promise<UndoPlanResponse> {
+  const response = await apiClient.post<UndoPlanResponse>(`${base(repoId)}/undo-deletes/plan`)
+  return response.data
+}
+
+/** Starts undoing the deletes in the background, as planned (202, no body). */
+export async function undoDeletes(repoId: number, plan: UndoDeletesRequest): Promise<void> {
+  await apiClient.post(`${base(repoId)}/undo-deletes`, plan)
+}
+
+/** Starts undoing the latest undo in the background (202, no body). */
+export async function putBackUndoneDeletes(repoId: number): Promise<void> {
+  await apiClient.post(`${base(repoId)}/undo-deletes/put-back`)
+}
+
+/** Removes the files the latest undo set aside on the host. */
+export async function removeUndoneDeletes(repoId: number): Promise<void> {
+  await apiClient.delete(`${base(repoId)}/undo-deletes/files`)
 }
 
 /** Undoes a queued deletion (the Keep button). */

@@ -48,7 +48,7 @@ When a line is hard to reach:
 
 ### Check before pushing
 
-Rust needs PostgreSQL running (see `skills/database/SKILL.md`). Use the toolchain that `RUST_COVERAGE_TOOLCHAIN` in `.github/workflows/ci.yml` names, because compilers attribute lines differently:
+Rust needs PostgreSQL running (see `skills/database/SKILL.md`), and `borg` and OpenSSH's `sshd` installed for the tests of undoing deletes. Use the toolchain that `RUST_COVERAGE_TOOLCHAIN` in `.github/workflows/ci.yml` names, because compilers attribute lines differently:
 
 ```bash
 # Once: cargo install cargo-llvm-cov --locked

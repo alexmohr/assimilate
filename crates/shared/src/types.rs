@@ -1988,6 +1988,10 @@ pub struct RepoConfig {
     /// Which incomplete archives the repository holds.
     #[serde(default)]
     pub incomplete_archives: IncompleteArchives,
+    /// The last time the server rolled the repository back, which borg takes
+    /// for an attack unless what it remembers of the repository goes back too.
+    #[serde(default)]
+    pub rollback: Option<crate::borg::rollback::RepoRollback>,
     /// Backup schedules configured for this repository.
     pub schedules: Vec<ScheduleConfig>,
 }
@@ -2008,6 +2012,7 @@ crate::redacted_debug!(struct RepoConfig {
     remote_borg,
     borg_stall_timeout_secs,
     incomplete_archives,
+    rollback,
     schedules,
 });
 

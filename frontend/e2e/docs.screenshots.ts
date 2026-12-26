@@ -554,6 +554,18 @@ test.describe('signed in', () => {
     await expect(page.getByText('Size in the bucket')).toBeVisible()
     await shot(page, 'repo-offsite', { fullPage: true })
 
+    // An archive of vault-media was deleted through the agents' key; the
+    // dialog only looks at the repository, and is never confirmed.
+    const vaultMedia = await seededIdByName(page, '/api/repos', 'vault-media')
+    await visit(page, `/repos/${vaultMedia}?tab=settings&section=append-only`)
+    await page.getByRole('button', { name: 'Undo deletes' }).click()
+    await expect(
+      page.getByRole('dialog', { name: 'Undo deletes' }),
+      'the plan of the undo',
+    ).toContainText('Archives that come back', { timeout: 60_000 })
+    await shot(page, 'repo-undo-deletes')
+    await page.keyboard.press('Escape')
+
     const imported = await seededIdByName(page, '/api/repos', 'offsite-imported')
     await visit(page, `/repos/${imported}`)
     await page.getByRole('button', { name: 'More repository actions' }).click()

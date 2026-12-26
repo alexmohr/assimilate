@@ -50,6 +50,8 @@ use shared::{
 };
 use tokio::sync::mpsc;
 pub use tools::Tools;
+#[cfg(target_os = "linux")]
+pub use tools::{ToolError, run as run_tool};
 #[cfg(windows)]
 pub use vss::host::{Snapshots, remove_leftovers as remove_vss_leftovers, take as take_vss};
 

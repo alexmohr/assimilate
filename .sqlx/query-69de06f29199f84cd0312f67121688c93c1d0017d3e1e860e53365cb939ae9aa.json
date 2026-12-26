@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE backup_reports SET archive_name = $3 WHERE repo_id = $1 AND archive_name = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "69de06f29199f84cd0312f67121688c93c1d0017d3e1e860e53365cb939ae9aa"
+}

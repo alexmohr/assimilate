@@ -14,4 +14,5 @@ export type RepoOpKind =
   | "maintenance"
   | "mount"
   | "server_backup"
-  | "offsite_copy";
+  | "offsite_copy"
+  | "undo_deletes";

@@ -10,10 +10,14 @@ import {
   checkAppendOnly,
   getAppendOnlyStatus,
   keepArchive,
+  planUndoDeletes,
+  putBackUndoneDeletes,
   reapplyAppendOnly,
+  removeUndoneDeletes,
   resumeMaintenance,
   runMaintenance,
   setAppendOnly,
+  undoDeletes,
   updateMaintenance,
 } from './appendOnly'
 
@@ -71,6 +75,26 @@ describe('appendOnly api', () => {
     vi.mocked(apiClient.post).mockResolvedValue({ data: { enabled: true } })
     await resumeMaintenance(4)
     expect(apiClient.post).toHaveBeenCalledWith('/repos/4/append-only/maintenance/resume')
+  })
+
+  it('plans undoing deletes, and undoes them as planned', async () => {
+    const plan = { target_transaction: 9, last_transaction: 13 }
+    vi.mocked(apiClient.post).mockResolvedValue({ data: plan })
+    await expect(planUndoDeletes(4)).resolves.toEqual(plan)
+    expect(apiClient.post).toHaveBeenCalledWith('/repos/4/append-only/undo-deletes/plan')
+
+    await undoDeletes(4, plan)
+    expect(apiClient.post).toHaveBeenCalledWith('/repos/4/append-only/undo-deletes', plan)
+  })
+
+  it('puts an undo back, and removes the files it set aside', async () => {
+    vi.mocked(apiClient.post).mockResolvedValue({ data: undefined })
+    await putBackUndoneDeletes(4)
+    expect(apiClient.post).toHaveBeenCalledWith('/repos/4/append-only/undo-deletes/put-back')
+
+    vi.mocked(apiClient.delete).mockResolvedValue({ data: undefined })
+    await removeUndoneDeletes(4)
+    expect(apiClient.delete).toHaveBeenCalledWith('/repos/4/append-only/undo-deletes/files')
   })
 
   it('keeps a queued archive, encoding its name', async () => {

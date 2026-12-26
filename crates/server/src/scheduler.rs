@@ -353,6 +353,8 @@ async fn run_maintenance_ticks(
 ) {
     let mut interval = tokio::time::interval(maintenance_check_interval());
     while ticked(&mut interval, &shutdown_token).await {
+        crate::maintenance::notices::sweep(&state).await;
+        crate::maintenance::undo::remove_old_files(&state).await;
         crate::maintenance::run_due(&state).await;
         crate::offsite::run_due(&state).await;
     }
@@ -7046,6 +7048,30 @@ esac
         let _subscriber_guard = tracing::subscriber::set_default(subscriber);
         run_index_eviction(pool, &RepoLock::default()).await;
         logs.entries(usize::MAX, Some(min_level), Some(message))
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn maintenance_ticks_report_what_was_noticed_until_the_server_stops(pool: sqlx::PgPool) {
+        let (repo_id, _, _) = setup_due_schedule(&pool, &tick_test_key()).await;
+        db::append_only::mark_vanished(&pool, repo_id, &["daily-1".to_owned()])
+            .await
+            .unwrap();
+        let state = crate::test_support::build_test_state(pool, b"maintenance-ticks");
+        let stop = tokio_util::sync::CancellationToken::new();
+        let ticks = tokio::spawn(run_maintenance_ticks(state.clone(), stop.clone()));
+
+        let started = tokio::time::Instant::now();
+        while !db::undo_deletes::list_unreported(&state.pool)
+            .await
+            .unwrap()
+            .is_empty()
+        {
+            assert!(started.elapsed() < Duration::from_secs(20), "not reported");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        stop.cancel();
+        ticks.await.unwrap();
     }
 
     #[ignore = "requires DATABASE_URL"]

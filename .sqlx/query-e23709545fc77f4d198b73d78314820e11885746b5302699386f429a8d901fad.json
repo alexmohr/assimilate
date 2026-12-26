@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT first_transaction, objects, found_at FROM repo_deleted_data WHERE repo_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "first_transaction",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "repo_deleted_data",
+            "name": "first_transaction"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "objects",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "repo_deleted_data",
+            "name": "objects"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "found_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "repo_deleted_data",
+            "name": "found_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "e23709545fc77f4d198b73d78314820e11885746b5302699386f429a8d901fad"
+}

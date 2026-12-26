@@ -90,6 +90,22 @@ pub enum AuditEvent {
         #[ts(optional, as = "Option<bool>")]
         forced: bool,
     },
+    /// An append-only repository was rolled back to before archives vanished.
+    UndoDeletes {
+        /// The transaction it went back to.
+        target_transaction: u64,
+        /// The transaction it went back from.
+        last_transaction: u64,
+        /// The archives that came back.
+        restored: Vec<String>,
+        /// The archives written later, which were lost.
+        lost: Vec<String>,
+    },
+    /// The files an undo of deletes had set aside were put back, which undid
+    /// the undo.
+    PutBackUndoneDeletes {},
+    /// The files an undo of deletes had set aside were removed for good.
+    RemoveUndoneDeletes {},
     /// Files from an archive were downloaded.
     DownloadFiles {
         /// The archive the files came from.

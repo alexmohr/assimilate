@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "ALTER TABLE repo_undo_runs DROP CONSTRAINT not_later",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "3cd315f64abb3bad3beebc14e2bf507e1bd9cbe4792734b2d345246f642b8138"
+}

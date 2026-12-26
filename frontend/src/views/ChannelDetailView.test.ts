@@ -174,7 +174,7 @@ describe('ChannelDetailView', () => {
 
       expect(wrapper.find('.detail-subtitle').text()).toBe('Webhook · hooks.example.com')
       expect(wrapper.find('.detail-header').text()).not.toContain('hunter2')
-      expect(wrapper.find('.detail-meta').text()).toContain('1 of 18 events')
+      expect(wrapper.find('.detail-meta').text()).toContain('1 of 19 events')
     })
 
     it('says so when the channel does not exist', async () => {
@@ -653,7 +653,7 @@ describe('ChannelDetailView', () => {
 
     it('lists every event type as a switch, on for the channel’s rules only', async () => {
       const wrapper = await mountChannel(1, 'events')
-      expect(wrapper.findAll('#acc-body-events .event-item')).toHaveLength(18)
+      expect(wrapper.findAll('#acc-body-events .event-item')).toHaveLength(19)
       expect(isOn(wrapper, 'Backup failed')).toBe(true)
       expect(isOn(wrapper, 'Backup success')).toBe(false)
     })
@@ -692,7 +692,7 @@ describe('ChannelDetailView', () => {
         enabled: true,
       })
       expect(isOn(wrapper, 'Backup success')).toBe(true)
-      expect(wrapper.find('.detail-meta').text()).toContain('2 of 18 events')
+      expect(wrapper.find('.detail-meta').text()).toContain('2 of 19 events')
     })
 
     it('deletes the rule when its event is switched off', async () => {

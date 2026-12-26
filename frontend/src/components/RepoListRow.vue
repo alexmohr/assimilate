@@ -129,7 +129,7 @@ const barTone = computed<BadgeTone>(() => {
           <span
             v-if="repo.append_only?.maintenance_stopped"
             class="repo-row-status--warning"
-            title="Archives vanished that Assimilate did not delete"
+            title="Something was deleted that Assimilate did not delete"
             >maintenance stopped</span
           >
           <span

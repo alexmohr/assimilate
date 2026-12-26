@@ -59,6 +59,8 @@ pub mod server_quota;
 pub mod ssh_host_keys;
 /// Tag database queries.
 pub mod tags;
+/// Reported deletes on append-only repositories, and undoing them.
+pub mod undo_deletes;
 /// Queries for a host's virtual-machine staging settings and its domains.
 pub mod vms;
 

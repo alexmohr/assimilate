@@ -175,7 +175,7 @@ async fn build_absolute_activity_url(
     event: &NotificationEvent,
 ) -> Option<String> {
     let payload = serde_json::to_value(event).ok()?;
-    let path = build_activity_path(&payload)?;
+    let path = maintenance_path(&payload).or_else(|| build_activity_path(&payload))?;
     let base_url = public_base_url(service).await?;
     Some(format!("{base_url}{path}"))
 }
@@ -731,6 +731,7 @@ pub(crate) fn event_label(event_type_str: &str) -> &'static str {
         EventType::BackupIncomplete => "Backup incomplete",
         EventType::OffsiteCopyFailed => "Offsite copy failed",
         EventType::OffsiteCopyBehind => "Offsite copy behind",
+        EventType::ArchivesVanished => "Archives vanished",
     }
 }
 
@@ -861,6 +862,7 @@ pub(crate) fn build_push_body(payload: &serde_json::Value) -> String {
                 | EventType::CanaryFailed
                 | EventType::OffsiteCopyFailed
                 | EventType::OffsiteCopyBehind
+                | EventType::ArchivesVanished
         )
     });
     let error_message = payload
@@ -881,6 +883,15 @@ pub(crate) fn build_push_body(payload: &serde_json::Value) -> String {
     }
 }
 
+/// Where to undo or accept what [`EventType::ArchivesVanished`] reports: the
+/// repository's maintenance settings. `None` for every other event.
+fn maintenance_path(payload: &serde_json::Value) -> Option<String> {
+    let event_type: EventType = payload.get("event_type")?.as_str()?.parse().ok()?;
+    let repo_id = payload.get("repo_id")?.as_i64()?;
+    (event_type == EventType::ArchivesVanished)
+        .then(|| format!("/repos/{repo_id}?tab=settings&section=append-only"))
+}
+
 /// Where a push notification's click leads: the channel's link setting when
 /// it has one (see [`apply_channel_link`]), otherwise where the event happened.
 /// An empty string is no link; the browser then opens the app's start page.
@@ -892,7 +903,7 @@ pub(crate) fn push_link(payload: &serde_json::Value) -> String {
 }
 
 pub(crate) fn build_push_url(payload: &serde_json::Value) -> String {
-    if let Some(path) = build_activity_path(payload) {
+    if let Some(path) = maintenance_path(payload).or_else(|| build_activity_path(payload)) {
         return path;
     }
 
@@ -1030,6 +1041,26 @@ mod tests {
             link_path(NotificationLinkTarget::Agent, &event).as_deref(),
             Some("/repos/7")
         );
+    }
+
+    #[test]
+    fn vanished_archives_lead_to_where_they_can_be_undone() {
+        let event = payload(serde_json::json!({
+            "event_type": "archives_vanished",
+            "hostname": "storage.example",
+            "repo_name": "offsite",
+            "repo_id": 7,
+            "error_message": "2 archives are gone",
+        }));
+        assert_eq!(
+            build_push_url(&event),
+            "/repos/7?tab=settings&section=append-only"
+        );
+        assert_eq!(
+            build_push_title(&event),
+            "Archives vanished: storage.example"
+        );
+        assert_eq!(build_push_body(&event), "offsite - 2 archives are gone");
     }
 
     #[test]

@@ -317,6 +317,18 @@ MANIFEST
                 "$ARCHIVE_DIR"
             rm -rf "$ARCHIVE_DIR"
         done
+        # The append-only repository an archive vanishes from. seed-demo.sh
+        # deletes the newest of these again through the agents' key.
+        for i in 4 3 2; do
+            ARCHIVE_DATE=$(archive_date "$((i * 86400))" %Y-%m-%dT04:00:00)
+            ARCHIVE_DIR=$(mktemp -d)
+            mkdir -p "$ARCHIVE_DIR/mnt/media/masters"
+            dd if=/dev/urandom of="$ARCHIVE_DIR/mnt/media/masters/album_$i.tif" bs=1024 count=300 2>/dev/null
+            borg create --lock-wait 60 --timestamp "$ARCHIVE_DATE" \
+                "ssh://borg-media@$REPO_HOST:22/backup/vault-media/vault-media::media-store-01-masters-$ARCHIVE_DATE" \
+                "$ARCHIVE_DIR"
+            rm -rf "$ARCHIVE_DIR"
+        done
         # The second host on the shared server-daily schedule - see the
         # db-server-01 branch above.
         for i in 5 29; do

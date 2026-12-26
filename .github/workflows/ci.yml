@@ -221,12 +221,17 @@ jobs:
           "$RUNNER_TEMP/minio" server "$RUNNER_TEMP/s3" --address 127.0.0.1:9000 > "$RUNNER_TEMP/minio.log" 2>&1 &
           curl --silent --fail --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:9000/minio/health/live
           echo "ASSIMILATE_TEST_S3_ENDPOINT=http://127.0.0.1:9000" >> "$GITHUB_ENV"
+      # The tests of undoing deletes run a real repository host.
+      - name: Install the OpenSSH server
+        run: |
+          sudo apt-get update && sudo apt-get install -y openssh-server
+          sudo mkdir -p /run/sshd
+      - uses: ./.github/actions/setup-test-borg
       - name: Run ignored library tests (require database)
         env:
           DATABASE_URL: postgres://borg:borg_secret@localhost:5432/borg
         run: cargo +nightly-2026-08-21 test -p server --lib -- --ignored --test-threads=1
       - uses: ./.github/actions/setup-desktop-core-test-env
-      - uses: ./.github/actions/setup-test-borg
       - uses: ./.github/actions/setup-server-backup-test-env
       - name: Run the server backup and recovery test
         env:
@@ -706,8 +711,13 @@ jobs:
       - *allow_userns
       # The SQLite dump tests run the real sqlite3 against scratch files, and
       # the Redis ones the real redis-server and redis-cli.
-      - name: Install sqlite3 and Redis
-        run: sudo apt-get update && sudo apt-get install -y sqlite3 redis-server
+      # The tests of undoing deletes run a real repository host behind OpenSSH's
+      # sshd.
+      - name: Install sqlite3, Redis and the OpenSSH server
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y sqlite3 redis-server openssh-server
+          sudo mkdir -p /run/sshd
       - uses: ./.github/actions/setup-test-borg
       - uses: ./.github/actions/setup-server-backup-test-env
       - name: Generate Rust coverage

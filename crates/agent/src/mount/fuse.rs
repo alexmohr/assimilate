@@ -102,16 +102,22 @@ pub enum DetachError {
 /// Takes the mount on `point` out of the host's file tree at once, even
 /// while something still has a file on it open.
 pub async fn detach(point: &Path) -> Result<(), DetachError> {
-    match umount2(point, MntFlags::MNT_DETACH | MntFlags::UMOUNT_NOFOLLOW) {
-        Err(Errno::EPERM) => detach_without_root(&FUSERMOUNT, point).await,
-        done => Ok(done?),
-    }
+    let answer = umount2(point, MntFlags::MNT_DETACH | MntFlags::UMOUNT_NOFOLLOW);
+    detach_as_allowed(answer, &FUSERMOUNT, point).await
 }
 
-/// Has the first of `helpers` the host has detach the mount on `point`. The
-/// kernel lets only root unmount, so there is no doing without the setuid
-/// helper, which does it for whoever made the mount.
-async fn detach_without_root(helpers: &[&str], point: &Path) -> Result<(), DetachError> {
+/// Goes by the kernel's `answer` to detaching the mount on `point`, unless
+/// that is that the agent may not: only root may, so the first of `helpers`
+/// the host has is asked instead. It is setuid, and unmounts for whoever made
+/// the mount.
+async fn detach_as_allowed(
+    answer: nix::Result<()>,
+    helpers: &[&str],
+    point: &Path,
+) -> Result<(), DetachError> {
+    if answer != Err(Errno::EPERM) {
+        return Ok(answer?);
+    }
     let args = [
         "-u".as_ref(),
         "-z".as_ref(),
@@ -263,21 +269,35 @@ mod tests {
     #[tokio::test]
     async fn without_root_the_helper_the_host_has_detaches() {
         let point = Path::new("/srv/a");
-        detach_without_root(&["/no/such/helper", "true"], point)
+        let not_allowed = Err(Errno::EPERM);
+        detach_as_allowed(not_allowed, &["/no/such/helper", "true"], point)
             .await
             .unwrap();
 
-        let refused = detach_without_root(&["false", "true"], point).await;
+        let refused = detach_as_allowed(not_allowed, &["false", "true"], point).await;
         assert_eq!(
             refused.unwrap_err().to_string(),
             "false -u -z -- /srv/a failed: exited with exit status: 1"
         );
-        let missing = detach_without_root(&["/no/such/helper"], point).await;
+        let missing = detach_as_allowed(not_allowed, &["/no/such/helper"], point).await;
         assert!(
             missing
                 .unwrap_err()
                 .to_string()
                 .starts_with("could not start /no/such/helper")
+        );
+    }
+
+    /// Any other answer of the kernel stands, and no helper is asked.
+    #[tokio::test]
+    async fn with_root_the_kernels_answer_stands() {
+        let point = Path::new("/srv/a");
+        detach_as_allowed(Ok(()), &["false"], point).await.unwrap();
+
+        let not_mounted = detach_as_allowed(Err(Errno::EINVAL), &["true"], point).await;
+        assert_eq!(
+            not_mounted.unwrap_err().to_string(),
+            "unmounting it failed: EINVAL: Invalid argument"
         );
     }
 

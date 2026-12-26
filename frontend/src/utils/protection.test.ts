@@ -108,5 +108,8 @@ describe('fixRoute', () => {
     expect(fixRoute({ kind: 'repository_append_only', repo_id: 5 }, 3)).toEqual(
       settings('/repos/5', 'append-only'),
     )
+    expect(fixRoute({ kind: 'repository_offsite_copy', repo_id: 5 }, 3)).toEqual(
+      settings('/repos/5', 'offsite'),
+    )
   })
 })

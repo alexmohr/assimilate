@@ -86,6 +86,8 @@ The settings page shows when the repository was last synced, how much is in the 
 
 Two [notification events](notifications.md#supported-events) report problems: **Offsite Copy Failed** for a copy that failed or stopped for a confirmation, and **Offsite Copy Behind** once when the copy gets too old.
 
+A current copy earns the hosts in the repository the **Offsite copy** points of their [protection score](protection-score.md#what-counts-as-offsite).
+
 ## Restoring from the bucket
 
 You need the bucket's credentials, [rclone](https://rclone.org/) or another S3 client, borg, and the repository's passphrase. Assimilate is not needed. The commands below use an rclone remote called `offsite`, and `<bucket>/<folder>` from the settings.

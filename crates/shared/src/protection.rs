@@ -122,6 +122,12 @@ pub enum ProtectionFix {
         #[ts(type = "number")]
         repo_id: i64,
     },
+    /// The settings of a repository's copy in S3 storage.
+    RepositoryOffsiteCopy {
+        /// The repository.
+        #[ts(type = "number")]
+        repo_id: i64,
+    },
 }
 
 /// One line of a host's breakdown.

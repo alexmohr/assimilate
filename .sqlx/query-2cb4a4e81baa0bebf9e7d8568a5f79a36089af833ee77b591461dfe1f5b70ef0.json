@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE backup_reports SET finished_at = NOW() - INTERVAL '10 hours'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "2cb4a4e81baa0bebf9e7d8568a5f79a36089af833ee77b591461dfe1f5b70ef0"
+}

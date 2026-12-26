@@ -95,9 +95,10 @@ pub async fn export_key(
 ) -> Result<Response, ApiError> {
     let (borg_repo, env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
 
+    // Without a PATH argument borg prints the key; it has no `--stdout` here.
     let output = Borg::new()
         .with_registry(state.task_registry.clone())
-        .run(&["key", "export", "--stdout", borg_repo.as_str()], &env)
+        .run(&["key", "export", borg_repo.as_str()], &env)
         .await
         .map_err(ApiError::admin_action_failed("failed to execute borg"))?;
     let stdout = ensure_borg_success(output).map_err(ApiError::shown_to_admin)?;
@@ -650,11 +651,20 @@ mod tests {
 
     /// A borg that prints whether the server's `DATABASE_URL` reached it, the
     /// passphrase it was given and the key `import` read from its standard
-    /// input, and keeps a copy in `borg.seen` next to itself.
-    const ENV_RECORDING_BORG: &str = "#!/bin/sh\nif [ \"$2\" = import ]; then key=\"$(cat)\"; \
-                                      fi\nprintf 'db=%s pass=%s key=%s\\n' \
-                                      \"${DATABASE_URL:-unset}\" \"${BORG_PASSPHRASE:-unset}\" \
-                                      \"${key:-none}\" | tee \"$0.seen\"\n";
+    /// input, and keeps a copy in `borg.seen` next to itself. Like the real
+    /// one, it refuses options `borg key export` and `borg key import` do not
+    /// have.
+    const ENV_RECORDING_BORG: &str = r#"#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    --paper | --qr-html) ;;
+    --*) echo "borg: error: unrecognized arguments: $arg" >&2; exit 2 ;;
+  esac
+done
+if [ "$2" = import ]; then key="$(cat)"; fi
+printf 'db=%s pass=%s key=%s\n' "${DATABASE_URL:-unset}" "${BORG_PASSPHRASE:-unset}" \
+  "${key:-none}" | tee "$0.seen"
+"#;
 
     #[sqlx::test(migrations = "./migrations")]
     #[ignore = "requires DATABASE_URL"]

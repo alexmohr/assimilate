@@ -7,8 +7,10 @@ on:
     branches: ["main"]
   pull_request:
     branches: ["main"]
-  # A required status check, so it runs in GitHub's merge queue too; see
-  # docs/contributing/development.md.
+  # Runs in the merge queue too (merge-queue.yml); see
+  # docs/contributing/development.md. `merge_group` is GitHub's own queue,
+  # which only organizations can turn on.
+  workflow_dispatch:
   merge_group:
     types: [checks_requested]
 

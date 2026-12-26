@@ -1123,6 +1123,8 @@ jobs:
           # Through the environment, not interpolated into the script body -
           # same reasoning as pr-status-labels.yml's own sync step.
           AUTO_MERGE_ENABLED: ${{ vars.AUTO_MERGE_ENABLED }}
+          # Only whether the secret exists; merge-queue.yml alone gets its value.
+          MERGE_QUEUE_ENABLED: ${{ secrets.MERGE_QUEUE_TOKEN != '' }}
           PR_NUMBER: ${{ needs.review.outputs.pr_number }}
         with:
           script: |
@@ -1156,4 +1158,5 @@ jobs:
               // seam is right for both, so both do it the same way.
               // See skills/review/SKILL.md's "Auto-merge".
               autoMergeEnabledRaw: process.env.AUTO_MERGE_ENABLED,
+              mergeQueueEnabled: process.env.MERGE_QUEUE_ENABLED === "true",
             });

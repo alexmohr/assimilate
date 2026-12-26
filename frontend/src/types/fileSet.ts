@@ -17,3 +17,9 @@ export interface FileSet {
   preCommands: HookCommand[]
   postCommands: HookCommand[]
 }
+
+/** The parts of a file set, each a row that opens on its own. */
+export type FilePart = keyof FileSet
+
+/** Which parts are open; a part left out is as it starts. */
+export type OpenFileParts = Partial<Record<FilePart, boolean>>

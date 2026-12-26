@@ -20,6 +20,9 @@ defineProps<{
   /** Starts open, for a link that leads to this part. */
   startOpen?: boolean
 }>()
+
+/** Whether it is open, for a caller that keeps track; `startOpen` until toggled. */
+const open = defineModel<boolean | undefined>('open', { default: undefined })
 </script>
 
 <template>
@@ -33,6 +36,7 @@ defineProps<{
     </div>
     <BaseDisclosure
       v-else
+      v-model:open="open"
       :title="title"
       :count="values?.length"
       :preview="values?.join(', ')"

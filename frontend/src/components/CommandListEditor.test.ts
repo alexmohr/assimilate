@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { flushPromises } from '@vue/test-utils'
 import { renderWithPlugins } from '../test-utils'
 import { hookCommand, MAX_HOOK_COMMAND_TIMEOUT_SECONDS } from '../utils/hookCommands'
 import CommandListEditor from './CommandListEditor.vue'
@@ -285,5 +286,120 @@ describe('CommandListEditor', () => {
   it('leaves the add button unlabeled when no accessible name is given', () => {
     const wrapper = mount([hookCommand('first')])
     expect(wrapper.find('.btn-ghost').attributes('aria-label')).toBeUndefined()
+  })
+
+  function previews(wrapper: ReturnType<typeof mount>): string[] {
+    return wrapper.findAll('.cmd-list-preview').map((preview) => preview.text())
+  }
+
+  function heads(wrapper: ReturnType<typeof mount>) {
+    return wrapper.findAll('.cmd-list-toggle')
+  }
+
+  it('folds each of several commands to one line and opens it in place', async () => {
+    const wrapper = mount([hookCommand('set -eu\nsync', 120), hookCommand('echo two')])
+    expect(heads(wrapper).map((head) => head.attributes('aria-expanded'))).toEqual([
+      'false',
+      'false',
+    ])
+    expect(heads(wrapper).map((head) => head.text().replace(/\s+/g, ' '))).toEqual([
+      '1sync2 linesMax 2 minutes',
+      '2echo two1 lineDefault timeout',
+    ])
+    expect(wrapper.find('textarea').isVisible()).toBe(false)
+
+    await heads(wrapper)[0].trigger('click')
+    expect(wrapper.find('textarea').isVisible()).toBe(true)
+    expect(wrapper.findAll('textarea')[1].isVisible()).toBe(false)
+  })
+
+  it('starts with a lone command and a new one open', async () => {
+    const wrapper = mount([hookCommand('first')])
+    expect(wrapper.find('textarea').isVisible()).toBe(true)
+    await wrapper.find('.btn-ghost').trigger('click')
+    expect(wrapper.findAll('textarea')[1].isVisible()).toBe(true)
+    expect(previews(wrapper)).toEqual(['first', 'New command'])
+  })
+
+  it('says on the folded row that its timeout is invalid', async () => {
+    const wrapper = mount([hookCommand('first', 60)])
+    await wrapper.find('input[type="number"]').setValue('')
+    expect(heads(wrapper)[0].text()).toContain('Invalid timeout')
+  })
+
+  describe('reordering', () => {
+    const three = [hookCommand('a'), hookCommand('b', 30), hookCommand('c')]
+
+    function mountAttached(commands: HookCommand[]): ReturnType<typeof mount> {
+      return renderWithPlugins(CommandListEditor, {
+        props: {
+          modelValue: commands,
+          ariaLabel: 'Pre-backup commands',
+          'onUpdate:modelValue': () => {},
+        },
+        attachTo: document.body,
+      })
+    }
+
+    function arrow(wrapper: ReturnType<typeof mount>, name: string) {
+      return wrapper.find(`[aria-label="Move Pre-backup commands ${name}"]`)
+    }
+
+    it('offers nothing to reorder for a single command', () => {
+      const wrapper = mount([hookCommand('only')])
+      expect(wrapper.find('.order-btn').exists()).toBe(false)
+      expect(wrapper.find('.cmd-list-grip').exists()).toBe(false)
+    })
+
+    it('moves a command with its timeout, and keeps the focus on its arrow', async () => {
+      const wrapper = mountAttached(three)
+      await arrow(wrapper, '3 up').trigger('click')
+      await flushPromises()
+      expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([[three[0], three[2], three[1]]])
+      expect(document.activeElement?.getAttribute('aria-label')).toBe(
+        'Move Pre-backup commands 2 up',
+      )
+      wrapper.unmount()
+    })
+
+    it('hands the focus to the other arrow at either end of the list', async () => {
+      const wrapper = mountAttached(three)
+      expect(arrow(wrapper, '1 up').attributes('disabled')).toBeDefined()
+      expect(arrow(wrapper, '3 down').attributes('disabled')).toBeDefined()
+
+      await arrow(wrapper, '2 down').trigger('click')
+      await flushPromises()
+      expect(previews(wrapper)).toEqual(['a', 'c', 'b'])
+      expect(document.activeElement?.getAttribute('aria-label')).toBe(
+        'Move Pre-backup commands 3 up',
+      )
+      wrapper.unmount()
+    })
+
+    it('moves a command by dragging its handle', async () => {
+      const wrapper = mountAttached(three)
+      // 40px rows, one under the other, wherever each is in the list now.
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+        this: HTMLElement,
+      ) {
+        const index = Array.from(this.parentElement?.children ?? []).indexOf(this)
+        return new DOMRect(0, index * 40, 200, 40)
+      })
+      wrapper
+        .findAll('.cmd-list-grip')[0]
+        .element.dispatchEvent(new MouseEvent('pointerdown', { button: 0, clientY: 20 }))
+      await flushPromises()
+      expect(wrapper.findAll('.cmd-list-row')[0].classes()).toContain('cmd-list-row--dragging')
+
+      window.dispatchEvent(new MouseEvent('pointermove', { clientY: 65 }))
+      await flushPromises()
+      expect(previews(wrapper)).toEqual(['b', 'a', 'c'])
+      window.dispatchEvent(new MouseEvent('pointerup'))
+      await flushPromises()
+      expect(wrapper.find('.cmd-list-row--dragging').exists()).toBe(false)
+      expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([[three[1], three[0], three[2]]])
+      vi.restoreAllMocks()
+      wrapper.unmount()
+    })
   })
 })

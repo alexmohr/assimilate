@@ -327,6 +327,18 @@
     opacity: 0.9;
   }
 
+  /* For removing one row of a list, where a solid red button on every row
+     would outshout the rows themselves. */
+  .btn-danger--quiet {
+    background: transparent;
+    color: var(--text-secondary);
+  }
+
+  .btn-danger--quiet:hover:not(:disabled) {
+    background: var(--danger-subtle);
+    color: var(--danger);
+  }
+
   .btn-danger-text {
     color: var(--danger);
     border-color: var(--danger);
@@ -377,9 +389,11 @@
     padding: var(--space-7);
   }
 
+  /* `clip`, not `hidden`: it rounds the corners the same, but leaves the page
+     as the scroller, so a form's Save bar inside can stick to the window. */
   .panel--sectioned {
     padding: 0;
-    overflow: hidden;
+    overflow: clip;
   }
 
   .panel-header {
@@ -4263,6 +4277,17 @@
     background: var(--success-subtle);
     border-color: var(--success);
     color: var(--text-primary);
+  }
+
+  /* Read out, not shown: a field's label where the row's title already says it. */
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   /* Secondary text: a hint, an "unset" placeholder, an inactive value. One

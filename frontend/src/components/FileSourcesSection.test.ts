@@ -410,4 +410,111 @@ describe('FileSourcesSection', () => {
     const wrapper = mountSection({}, { hint: () => 'Global excludes apply too.' })
     expect(wrapper.find('p.field-hint').text()).toBe('Global excludes apply too.')
   })
+
+  function openTitles(wrapper: ReturnType<typeof renderWithPlugins>): string[] {
+    return wrapper
+      .findAll('.disclosure-head[aria-expanded="true"]')
+      .map((head) => head.find('.disclosure-title').text())
+  }
+
+  function head(wrapper: ReturnType<typeof renderWithPlugins>, title: string) {
+    return wrapper.findAll('.disclosure-head').find((h) => h.text().startsWith(title))!
+  }
+
+  it('keeps the rows of the view when editing, with the open ones still open', async () => {
+    const wrapper = mountSection()
+    const titles = () => wrapper.findAll('.disclosure-title').map((t) => t.text())
+    const shown = titles()
+    for (const title of shown) await head(wrapper, title).trigger('click')
+    await head(wrapper, 'Backup paths').trigger('click')
+    await button(wrapper, 'Edit')!.trigger('click')
+    expect(titles()).toEqual(shown)
+    expect(openTitles(wrapper)).toEqual(shown.slice(1))
+
+    await head(wrapper, 'Include patterns').trigger('click')
+    expect(wrapper.find('#file-sources-includes').isVisible()).toBe(false)
+    await button(wrapper, 'Cancel')!.trigger('click')
+    expect(openTitles(wrapper)).toEqual([])
+  })
+
+  it('opens the commands for editing where a failed one led here', async () => {
+    const wrapper = mountSection()
+    await wrapper.vm.$router.push({ query: { open: 'commands' } })
+    await button(wrapper, 'Edit')!.trigger('click')
+    expect(openTitles(wrapper)).toEqual(['Pre-backup commands', 'Post-backup commands'])
+  })
+
+  it('starts a file set without paths at its paths', async () => {
+    const wrapper = mountSection({ value: fileSet({ paths: '' }) })
+    await button(wrapper, 'Edit')!.trigger('click')
+    expect(openTitles(wrapper)).toEqual(['Backup paths'])
+  })
+
+  it('marks what was changed and counts it beside Save', async () => {
+    const wrapper = mountSection()
+    await button(wrapper, 'Edit')!.trigger('click')
+    const status = wrapper.find('.edit-status')
+    expect(status.text()).toBe('No changes')
+    await wrapper.find('#file-sources-excludes').setValue('*.tmp')
+    expect(status.text()).toBe('1 part changed, not saved')
+    await wrapper
+      .findAllComponents({ name: 'CommandListEditor' })[1]
+      .vm.$emit('update:modelValue', [])
+    expect(status.text()).toBe('2 parts changed, not saved')
+    expect(head(wrapper, 'Exclude patterns').find('.badge').text()).toBe('Edited')
+    expect(head(wrapper, 'Backup paths').find('.badge').exists()).toBe(false)
+    expect(head(wrapper, 'Post-backup commands').find('.disclosure-count').text()).toBe('None')
+  })
+
+  it('keeps paths shown by the caller open or closed as they were', async () => {
+    const wrapper = mountSection(
+      {},
+      { viewPaths: () => h('div', 'per-host list'), editPaths: () => h('div', 'per-host fields') },
+    )
+    // They fit no preview line, so the row starts open, and stays so.
+    await button(wrapper, 'Edit')!.trigger('click')
+    expect(openTitles(wrapper)).toEqual(['Backup paths'])
+    await button(wrapper, 'Cancel')!.trigger('click')
+
+    await head(wrapper, 'Backup paths').trigger('click')
+    await button(wrapper, 'Edit')!.trigger('click')
+    expect(openTitles(wrapper)).toEqual([])
+  })
+
+  it('does not count changes when the caller edits the paths itself', async () => {
+    const wrapper = mountSection({}, { editPaths: () => h('div', 'per-host fields') })
+    await button(wrapper, 'Edit')!.trigger('click')
+    await wrapper.find('#file-sources-excludes').setValue('*.tmp')
+    expect(wrapper.find('.edit-status').text()).toBe('')
+  })
+
+  it('offers to back up an include pattern that lies outside every backup path', async () => {
+    const wrapper = mountSection({ value: fileSet({ paths: '/home', includes: '' }) })
+    await button(wrapper, 'Edit')!.trigger('click')
+    await wrapper.find('#file-sources-includes').setValue('/etc\n/srv/*/keep')
+    expect(head(wrapper, 'Include patterns').find('.badge').text()).toBe('2 warnings')
+    const warnings = wrapper.findAll('[data-testid="include-outside-paths"]')
+    expect(warnings[0].text()).toContain('/etc is not inside any backup path')
+    // A wildcard is no folder to back up.
+    expect(warnings[1].find('button').exists()).toBe(false)
+
+    await warnings[0].find('button').trigger('click')
+    expect(wrapper.find<HTMLTextAreaElement>('#file-sources-paths').element.value).toBe(
+      '/home\n/etc',
+    )
+    expect(wrapper.find('#file-sources-paths').isVisible()).toBe(true)
+    expect(wrapper.find<HTMLTextAreaElement>('#file-sources-includes').element.value).toBe(
+      '/srv/*/keep',
+    )
+    expect(head(wrapper, 'Include patterns').find('.badge').text()).toBe('1 warning')
+  })
+
+  it('says on the folded row which commands keep the form from saving', async () => {
+    const wrapper = mountSection({
+      value: fileSet({ preCommands: [{ command: 'sync', timeout_seconds: NaN }] }),
+    })
+    await button(wrapper, 'Edit')!.trigger('click')
+    expect(head(wrapper, 'Pre-backup commands').find('.badge').text()).toBe('Invalid timeout')
+    expect(button(wrapper, 'Save')!.attributes('disabled')).toBeDefined()
+  })
 })

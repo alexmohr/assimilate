@@ -88,7 +88,7 @@ const { backendUnreachable, retryCountdown, checking, retryNow } = useBackendSta
   border: none;
   border-radius: var(--radius-sm);
   background: var(--accent);
-  color: #fff;
+  color: var(--text-on-accent);
   cursor: pointer;
   transition:
     background var(--duration-base),

@@ -542,7 +542,7 @@ watch(() => props.modelValue, loadHelper, { immediate: true })
 .day-btn.selected {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--text-on-accent);
 }
 
 .day-btn:not(.selected):hover {
@@ -570,7 +570,7 @@ watch(() => props.modelValue, loadHelper, { immediate: true })
   border: none;
   border-radius: var(--radius-sm);
   background: var(--accent);
-  color: #fff;
+  color: var(--text-on-accent);
   font-size: var(--fs-xs);
   font-weight: 600;
   cursor: pointer;

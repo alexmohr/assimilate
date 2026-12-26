@@ -56,7 +56,7 @@ use crate::{
     borg::Borg,
     db::{self, append_only::RetentionRow},
     error::ApiError,
-    notifications::{self, EventType},
+    notifications::{self, EventType, NotificationEvent},
 };
 
 /// How long borg waits for the repository lock before giving up.

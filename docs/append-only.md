@@ -206,6 +206,8 @@ If a step fails, the repository is put back as it was, and the reason is shown. 
 
 Deletes of single objects are undone the same way.
 
+If the repository has an [offsite copy](offsite-copies.md), the next copy stops and says that the repository went back to an earlier transaction. Select **Copy it anyway** there once you have checked the repository.
+
 ### When deletes cannot be undone
 
 borg removes deleted data for good when something with full access writes to the repository. **Undo deletes** never goes back past such a write, and says so when what you miss was deleted before it. If only some of the archives can be brought back, the dialog lists those that stay gone.

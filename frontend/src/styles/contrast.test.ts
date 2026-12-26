@@ -147,6 +147,113 @@ function lighterDarkPairs(name: 'charcoal' | 'warm'): ColorPair[] {
   ]
 }
 
+// Color tokens extracted from frontend/src/style.css .dark.theme-borg-dark. It
+// inherits the plain dark theme's danger and violet and sets its own surfaces,
+// text, accent and success.
+const borgDark = {
+  bgBase: hex('#0a100d'),
+  bgCard: hex('#111a15'),
+  bgSidebar: hex('#0c140f'),
+  bgInput: hex('#0a100d'),
+  bgHover: hex('#17221c'),
+  bgElevated: hex('#15201a'),
+  textPrimary: hex('#ecf3ee'),
+  textSecondary: hex('#a9b8ae'),
+  textMuted: hex('#7f9187'),
+  accent: hex('#22c55e'),
+  textOnAccent: hex('#04130a'),
+  success: hex('#a3e635'),
+}
+
+// Color tokens extracted from frontend/src/style.css .theme-borg-light. It
+// inherits the light theme's base, input and elevated surfaces, danger and
+// violet, and sets its own tinted surfaces, text, accent and success.
+const borgLight = {
+  bgCard: hex('#f7faf8'),
+  bgSidebar: hex('#eef4f0'),
+  bgHover: hex('#eef4f0'),
+  textPrimary: hex('#0d1f15'),
+  textSecondary: hex('#46584d'),
+  accent: hex('#15803d'),
+  success: hex('#4d7c0f'),
+}
+
+function pairsOver(
+  theme: string,
+  surfaces: readonly (readonly [string, RGB])[],
+  foregrounds: readonly (readonly [string, RGB])[],
+): ColorPair[] {
+  return surfaces.flatMap(([surface, background]) =>
+    foregrounds.map(([fg, foreground]) => ({
+      name: `${theme}: ${fg} on ${surface}`,
+      foreground,
+      background,
+    })),
+  )
+}
+
+const borgDarkPairs: ColorPair[] = [
+  ...pairsOver(
+    'borg dark',
+    [
+      ['base', borgDark.bgBase],
+      ['card', borgDark.bgCard],
+      ['sidebar', borgDark.bgSidebar],
+      ['input', borgDark.bgInput],
+      ['hover', borgDark.bgHover],
+      ['elevated', borgDark.bgElevated],
+    ],
+    [
+      ['primary text', borgDark.textPrimary],
+      ['secondary text', borgDark.textSecondary],
+      ['muted text', borgDark.textMuted],
+      ['accent', borgDark.accent],
+      ['danger', dark.danger],
+      ['success', borgDark.success],
+      ['violet', dark.violet],
+    ],
+  ),
+  {
+    name: 'borg dark: text-on-accent on accent bg',
+    foreground: borgDark.textOnAccent,
+    background: borgDark.accent,
+  },
+]
+
+const borgLightPairs: ColorPair[] = [
+  ...pairsOver(
+    'borg light',
+    [
+      ['base', light.bgBase],
+      ['card', borgLight.bgCard],
+      ['sidebar', borgLight.bgSidebar],
+      ['hover', borgLight.bgHover],
+    ],
+    [
+      ['primary text', borgLight.textPrimary],
+      ['secondary text', borgLight.textSecondary],
+    ],
+  ),
+  ...pairsOver(
+    'borg light',
+    [
+      ['base', light.bgBase],
+      ['card', borgLight.bgCard],
+    ],
+    [
+      ['accent', borgLight.accent],
+      ['success', borgLight.success],
+      ['danger', light.danger],
+      ['violet', light.violet],
+    ],
+  ),
+  {
+    name: 'borg light: text-on-accent on accent bg',
+    foreground: light.textOnAccent,
+    background: borgLight.accent,
+  },
+]
+
 const WCAG_AA = 4.5
 
 const lightPairs: ColorPair[] = [
@@ -357,6 +464,23 @@ describe('WCAG AA contrast >= 4.5:1 — dark theme', () => {
 for (const name of ['charcoal', 'warm'] as const) {
   describe(`WCAG AA contrast >= 4.5:1 — ${name} theme`, () => {
     for (const pair of lighterDarkPairs(name)) {
+      it(pair.name, () => {
+        const ratio = contrastRatio(pair.foreground, pair.background)
+        expect(
+          ratio,
+          `${pair.name}: ratio ${ratio.toFixed(2)}:1 < required ${WCAG_AA}:1`,
+        ).toBeGreaterThanOrEqual(WCAG_AA)
+      })
+    }
+  })
+}
+
+for (const [name, pairs] of [
+  ['borg dark', borgDarkPairs],
+  ['borg light', borgLightPairs],
+] as const) {
+  describe(`WCAG AA contrast >= 4.5:1 — ${name} theme`, () => {
+    for (const pair of pairs) {
       it(pair.name, () => {
         const ratio = contrastRatio(pair.foreground, pair.background)
         expect(

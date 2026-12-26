@@ -3,4 +3,11 @@
 /**
  * A UI colour theme.
  */
-export type Theme = "light" | "dark" | "charcoal" | "warm" | "auto";
+export type Theme =
+  | "light"
+  | "dark"
+  | "charcoal"
+  | "warm"
+  | "borg-dark"
+  | "borg-light"
+  | "auto";

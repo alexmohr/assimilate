@@ -23,7 +23,13 @@ async function loadTheme(): Promise<ReturnType<typeof useTheme>> {
 describe('useTheme loadFromBackend', () => {
   beforeEach(() => {
     localStorage.clear()
-    document.documentElement.classList.remove('dark', 'theme-charcoal', 'theme-warm')
+    document.documentElement.classList.remove(
+      'dark',
+      'theme-charcoal',
+      'theme-warm',
+      'theme-borg-dark',
+      'theme-borg-light',
+    )
     getPreferences.mockReset()
   })
 
@@ -42,6 +48,8 @@ describe('useTheme loadFromBackend', () => {
     ['charcoal', ['dark', 'theme-charcoal'], ['theme-warm']],
     ['warm', ['dark', 'theme-warm'], ['theme-charcoal']],
     ['light', [], ['dark', 'theme-charcoal', 'theme-warm']],
+    ['borg-dark', ['dark', 'theme-borg-dark'], ['theme-borg-light', 'theme-charcoal']],
+    ['borg-light', ['theme-borg-light'], ['dark', 'theme-borg-dark']],
   ] as const)('sets exactly the classes of the %s theme', async (name, present, absent) => {
     getPreferences.mockResolvedValue({ theme: name })
     const { theme, loadFromBackend } = await loadTheme()
@@ -63,6 +71,35 @@ describe('useTheme loadFromBackend', () => {
     const classes = document.documentElement.classList
     expect(classes.contains('theme-warm')).toBe(true)
     expect(classes.contains('theme-charcoal')).toBe(false)
+  })
+
+  it('leaves the dark class behind when switching from Borg dark to Borg light', async () => {
+    const { setTheme } = await loadTheme()
+
+    setTheme('borg-dark')
+    setTheme('borg-light')
+
+    const classes = document.documentElement.classList
+    expect(classes.contains('theme-borg-light')).toBe(true)
+    expect(classes.contains('theme-borg-dark')).toBe(false)
+    expect(classes.contains('dark')).toBe(false)
+  })
+
+  it('restores a stored Borg light theme on load, without the dark class', async () => {
+    localStorage.setItem('theme', 'borg-light')
+    const { theme } = await loadTheme()
+
+    expect(theme.value).toBe('borg-light')
+    expect(document.documentElement.classList.contains('theme-borg-light')).toBe(true)
+    expect(document.documentElement.classList.contains('dark')).toBe(false)
+  })
+
+  it('restores a stored Borg theme on load', async () => {
+    localStorage.setItem('theme', 'borg-dark')
+    const { theme } = await loadTheme()
+
+    expect(theme.value).toBe('borg-dark')
+    expect(document.documentElement.classList.contains('theme-borg-dark')).toBe(true)
   })
 
   it('keeps the current theme when the backend has none stored', async () => {
@@ -87,7 +124,13 @@ describe('useTheme loadFromBackend', () => {
 describe('useTheme saving', () => {
   beforeEach(() => {
     localStorage.clear()
-    document.documentElement.classList.remove('dark', 'theme-charcoal', 'theme-warm')
+    document.documentElement.classList.remove(
+      'dark',
+      'theme-charcoal',
+      'theme-warm',
+      'theme-borg-dark',
+      'theme-borg-light',
+    )
     getPreferences.mockReset()
   })
 

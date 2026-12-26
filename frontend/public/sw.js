@@ -45,8 +45,8 @@ self.addEventListener('push', (event) => {
   const title = data.title || 'Assimilate'
   const options = {
     body: data.body || '',
-    icon: '/icon.png',
-    badge: '/icon.png',
+    // Only the small status icon: a picture on the card just takes up room.
+    badge: '/badge.png',
     tag: data.tag || 'assimilate-notification',
     data: { url: data.url || '/' },
   }

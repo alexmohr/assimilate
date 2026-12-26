@@ -23,7 +23,7 @@ import ToggleSwitch from '../components/ToggleSwitch.vue'
 import { formatDate } from '../utils/format'
 import { validatePassword } from '../utils/validation'
 import { extractError } from '../utils/error'
-import { Trash2, Monitor, Sun, Moon, MoonStar, Coffee, KeyRound } from '@lucide/vue'
+import { Trash2, Monitor, Sun, Moon, MoonStar, Coffee, Cpu, Leaf, KeyRound } from '@lucide/vue'
 import ApiTokenTable from '../components/ApiTokenTable.vue'
 import TokenExpiryField from '../components/TokenExpiryField.vue'
 import TokenAccessField from '../components/TokenAccessField.vue'
@@ -45,6 +45,8 @@ const THEME_OPTIONS: { value: Theme; label: string; icon: Component }[] = [
   { value: 'dark', label: 'Dark', icon: Moon },
   { value: 'charcoal', label: 'Charcoal', icon: MoonStar },
   { value: 'warm', label: 'Warm', icon: Coffee },
+  { value: 'borg-dark', label: 'Borg dark', icon: Cpu },
+  { value: 'borg-light', label: 'Borg light', icon: Leaf },
 ]
 const allTabs: SettingsSections<TabId> = [
   { id: 'password', label: 'Change password' },

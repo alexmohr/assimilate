@@ -111,8 +111,7 @@ describe('service worker (sw.js) push handler behavior', () => {
 
     expect(sw.showNotification).toHaveBeenCalledExactlyOnceWith('Backup failed', {
       body: 'host1 - failed: disk full',
-      icon: '/icon.png',
-      badge: '/icon.png',
+      badge: '/badge.png',
       tag: 'backup_failed',
       data: { url: '/agents/host1?tab=logs' },
     })
@@ -124,8 +123,7 @@ describe('service worker (sw.js) push handler behavior', () => {
 
     expect(sw.showNotification).toHaveBeenCalledExactlyOnceWith('Assimilate', {
       body: '',
-      icon: '/icon.png',
-      badge: '/icon.png',
+      badge: '/badge.png',
       tag: 'assimilate-notification',
       data: { url: '/' },
     })

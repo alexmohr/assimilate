@@ -101,8 +101,10 @@ The **Appearance** section lets you choose the theme. Your preference is saved s
 | Dark | Dark background, light text |
 | Charcoal | A lighter dark theme with neutral grey surfaces, for when Dark is too black |
 | Warm | A lighter dark theme with warm brown-grey surfaces |
+| Borg dark | A dark theme with green-tinted surfaces and a green accent, matching the app icon |
+| Borg light | A light theme with the same green accent |
 
-The theme applies immediately without a page reload.
+The theme applies immediately without a page reload. New accounts start on Auto. In the two Borg themes, successful results use a yellower green than buttons and selected items, so the two stay distinct.
 
 ## Two-Factor Authentication (TOTP)
 

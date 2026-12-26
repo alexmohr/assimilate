@@ -35,7 +35,7 @@ Use **Test now** in the **Restore tests** panel of the schedule's **Overview** t
 4. The agent compares each file's size and modification time with what borg lists for it, and its content with the SHA-256 checksum borg computes from the archive.
 5. The agent deletes the folder, whatever the outcome. After a crash it does so when it next starts.
 
-The folder is made in `/var/lib/assimilate/restore`, or in the system's temporary folder if the agent cannot write there. With `restore = "staging"` in the host policy only the first is used. Backups that run meanwhile leave the folder out. A test needs free space for its files plus 64 MiB, and gives up after 45 minutes.
+The folder is made in `/var/lib/assimilate/restore`, or in the system's temporary folder if the agent cannot write there or the disk is too full. With `restore = "staging"` in the host policy only the first is used. Backups that run meanwhile leave the folder out. A test needs free space for its files plus 64 MiB, and gives up after 45 minutes.
 
 ## Results
 

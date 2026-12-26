@@ -23,7 +23,7 @@ const HEADROOM_BYTES: u64 = 64 * 1024 * 1024;
 pub(in crate::executor) struct TestPlaces {
     /// Where the agent restores files to by itself.
     staging: PathBuf,
-    /// Used where the agent may not create `staging`.
+    /// Used where the agent may not create `staging`, or it has no room.
     temp: PathBuf,
     /// Marks the directories this run of the agent creates, which the
     /// removal of an earlier run's leftovers must not touch.
@@ -94,22 +94,35 @@ impl TestPlaces {
         rules: &RestoreRules,
         bytes: u64,
     ) -> Result<TestDir, PlaceError> {
-        let dir = match rules {
+        self.create_measured(rules, bytes, crate::vm::available_bytes)
+            .await
+    }
+
+    /// [`Self::create`], with `free` telling the free space at a path.
+    async fn create_measured(
+        &self,
+        rules: &RestoreRules,
+        bytes: u64,
+        free: impl AsyncFn(&Path) -> Option<u64>,
+    ) -> Result<TestDir, PlaceError> {
+        let fitting = async |dir: TestDir| {
+            ensure_fits(dir.path(), free(dir.path()).await, bytes)?;
+            Ok(dir)
+        };
+        let staged = async |staging: &Path| fitting(self.create_staged(staging).await?).await;
+        match rules {
             RestoreRules::Off => return Err(PolicyRefusal::RestoreOff.into()),
-            RestoreRules::Staging(staging) => self.create_staged(staging).await?,
+            RestoreRules::Staging(staging) => return staged(staging).await,
             // The staging directory is a Unix path.
-            RestoreRules::Anywhere if cfg!(windows) => self.create_in(&self.temp).await?,
-            RestoreRules::Anywhere => match self.create_staged(&self.staging).await {
-                Ok(dir) => dir,
+            RestoreRules::Anywhere if cfg!(windows) => {}
+            RestoreRules::Anywhere => match staged(&self.staging).await {
+                Ok(dir) => return Ok(dir),
                 Err(e) => {
                     tracing::debug!("testing a restore in the temporary directory instead: {e}");
-                    self.create_in(&self.temp).await?
                 }
             },
-        };
-        let available = crate::vm::available_bytes(dir.path()).await;
-        ensure_fits(dir.path(), available, bytes)?;
-        Ok(dir)
+        }
+        fitting(self.create_in(&self.temp).await?).await
     }
 
     async fn create_staged(&self, staging: &Path) -> Result<TestDir, PlaceError> {
@@ -309,6 +322,37 @@ mod tests {
             .await
             .unwrap_err();
         assert!(refused.to_string().contains("missing"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn a_full_staging_directory_leaves_the_temporary_one() {
+        let fixture = fixture().await;
+        let staging = fixture.root.join("state/restore");
+        let temp = fixture.root.join("tmp");
+        let only_temp_has_room =
+            async |path: &Path| Some(if path.starts_with(&temp) { u64::MAX } else { 0 });
+
+        let dir = fixture
+            .places
+            .create_measured(&RestoreRules::Anywhere, 1, only_temp_has_room)
+            .await
+            .unwrap();
+        assert!(dir.path().starts_with(&temp));
+
+        // A host that restores only into its staging directory never gets
+        // files anywhere else.
+        let refused = fixture
+            .places
+            .create_measured(
+                &RestoreRules::Staging(staging.clone()),
+                1,
+                only_temp_has_room,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(refused, PlaceError::Full { .. }), "{refused}");
+        let mut left = tokio::fs::read_dir(&staging).await.unwrap();
+        assert!(left.next_entry().await.unwrap().is_none());
     }
 
     #[tokio::test]

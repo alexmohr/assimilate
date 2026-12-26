@@ -93,7 +93,7 @@ pub(super) struct Progress {
 
 /// Where in S3 a repository is copied to.
 pub(super) struct S3Settings<'a> {
-    /// The endpoint, which [`net::validate_outbound_url`] checked.
+    /// The endpoint, which [`net::validate_endpoint_url`] checked.
     pub(super) endpoint: &'a reqwest::Url,
     /// The addresses the endpoint resolved to; the only ones connected to.
     pub(super) addrs: &'a [SocketAddr],

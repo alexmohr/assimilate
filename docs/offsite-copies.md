@@ -27,7 +27,7 @@ An offsite copy keeps a second copy of a borg repository in S3-compatible storag
 | Setting | Default | Description |
 |---------|---------|-------------|
 | **Scheduled copies** | On | Off, the repository is copied only when you click **Copy now**, and no alert is sent when the copy gets old |
-| **Endpoint** | — | URL of the S3 service without the bucket, for example `https://s3.eu-central-1.amazonaws.com`. It must resolve to public addresses, like [webhook URLs](notifications.md) |
+| **Endpoint** | — | URL of the S3 service without the bucket, for example `https://s3.eu-central-1.amazonaws.com`. `https://` or `http://`. It must resolve to public addresses, unless the server [allows private networks](configuration.md#sign-in-provider-or-s3-storage-on-your-own-network) |
 | **Region** | `us-east-1` | Region the requests are signed for. Use the default if your provider names none |
 | **Bucket** | — | Name of the bucket. It must exist |
 | **Folder** | `assimilate/repo-<id>` | Folder in the bucket. It belongs to one repository and must be empty before the first copy |
@@ -133,7 +133,8 @@ Practise this before you need it.
 - The server needs SFTP on the repository host. A host that allows its key only `borg serve`, and hosted repositories without file access such as BorgBase, cannot be copied. The copy then fails and says so. A Hetzner Storage Box and any host with OpenSSH's defaults work. On an [append-only](append-only.md) login the server reads with its maintenance key.
 - The repository host has to be on. A copy does not wake it.
 - The data passes through the server, so the server's connection carries it twice.
-- Endpoints that resolve to private or reserved addresses are refused, so a MinIO server in the same network cannot be used unless it has a public address.
+- Endpoints that resolve to private addresses are refused by default. For a MinIO server in the same network, set [`ASSIMILATE_ALLOW_PRIVATE_ENDPOINTS=true`](configuration.md#sign-in-provider-or-s3-storage-on-your-own-network) on the server. The server itself (`localhost`) and other reserved addresses are always refused.
+- The certificate of an `https://` endpoint has to come from a public authority or from [one you added](configuration.md#certificates-from-a-private-authority).
 - The bucket is addressed in the path (`https://endpoint/bucket`), not in the host name.
 - An upload that was interrupted can leave unfinished parts that the provider bills. Add a lifecycle rule to the bucket that deletes incomplete multipart uploads after a few days.
 

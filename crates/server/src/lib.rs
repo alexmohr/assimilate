@@ -66,6 +66,8 @@ pub mod pending;
 /// Waking, starting, stopping, and shutting down power-managed hosts around
 /// a backup.
 pub mod power;
+/// Whether sign-in providers and S3 storage may be on a private network.
+pub mod private_endpoints;
 /// Quota enforcement logic run after each backup.
 pub mod quota_enforcement;
 /// IP-based rate limiter middleware.
@@ -335,6 +337,9 @@ pub struct AppState {
     /// Whether session cookies carry `Secure` and responses send HSTS, read
     /// once from `ASSIMILATE_SECURE_COOKIES` at startup.
     pub cookie_security: cookies::CookieSecurity,
+    /// Whether an offsite copy may go to a private address, read once from
+    /// `ASSIMILATE_ALLOW_PRIVATE_ENDPOINTS` at startup.
+    pub private_endpoints: private_endpoints::PrivateEndpoints,
     /// The `/metrics` endpoint's rendering cache and the scheduler heartbeat
     /// it reports.
     pub metrics: metrics::MetricsState,

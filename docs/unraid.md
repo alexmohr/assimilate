@@ -150,6 +150,7 @@ The project ships no such container.
 | `DATABASE_URL` | — | Yes | Address of the database, with its password |
 | `ASSIMILATE_SECURE_COOKIES` | `true` | Yes | `false` allows signing in over plain `http://` |
 | `ASSIMILATE_TRUSTED_PROXIES` | — | No | Networks of your reverse proxies |
+| `ASSIMILATE_ALLOW_PRIVATE_ENDPOINTS` | `false` | No | `true` allows a sign-in provider and S3 storage [on your own network](configuration.md#sign-in-provider-or-s3-storage-on-your-own-network) |
 | `ASSIMILATE_PREVIOUS_SECRET_KEY` | — | No | Set only while [rotating the secret key](configuration.md#rotating-the-secret-key) |
 
 The [Configuration Reference](configuration.md) describes every variable. Add others with **Add another Path, Port, Variable, Label or Device**.

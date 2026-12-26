@@ -62,10 +62,14 @@ const PRIVATE_NETWORKS_V4: [(Ipv4Addr, u32); 4] = [
 /// The IPv6 block [`Reach::PrivateNetworks`] adds: unique local addresses.
 const PRIVATE_NETWORK_V6: (Ipv6Addr, u32) = (Ipv6Addr::new(0xFC00, 0, 0, 0, 0, 0, 0, 0), 7);
 
-/// Cloud metadata endpoints inside those blocks, which stay out of reach: Alibaba Cloud's
-/// and the IPv6 one of AWS.
-const METADATA_V4: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 200);
-const METADATA_V6: Ipv6Addr = Ipv6Addr::new(0xFD00, 0xEC2, 0, 0, 0, 0, 0, 0x254);
+/// Cloud metadata endpoints inside those blocks, which stay out of reach.
+const METADATA_V4: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 200); // Alibaba Cloud
+const METADATA_V6: [(Ipv6Addr, u32); 3] = [
+    // AWS: instance metadata (::254), pod credentials (::23) and its other local services.
+    (Ipv6Addr::new(0xFD00, 0xEC2, 0, 0, 0, 0, 0, 0), 32),
+    (Ipv6Addr::new(0xFD20, 0xCE, 0, 0, 0, 0, 0, 0x254), 128), // Google Cloud
+    (Ipv6Addr::new(0xFD00, 0x42, 0, 0, 0, 0, 0, 0x42), 128),  // Scaleway
+];
 
 /// The 6to4 block, whose bits 16 to 48 are the IPv4 address of the tunnel's other end.
 const SIX_TO_FOUR: (Ipv6Addr, u32) = (Ipv6Addr::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16);
@@ -95,7 +99,10 @@ fn is_on_private_network(ip: IpAddr) -> bool {
                     .iter()
                     .any(|&block| in_v4_block(v4, block))
         }
-        IpAddr::V6(v6) => v6 != METADATA_V6 && in_v6_block(v6, PRIVATE_NETWORK_V6),
+        IpAddr::V6(v6) => {
+            in_v6_block(v6, PRIVATE_NETWORK_V6)
+                && !METADATA_V6.iter().any(|&block| in_v6_block(v6, block))
+        }
     }
 }
 
@@ -216,6 +223,80 @@ mod tests {
             "fd00:ec2::254",
             "224.0.0.1",
             "255.255.255.255",
+        ];
+        assert_eq!(allowed(Reach::PrivateNetworks, &never), NONE);
+        assert_eq!(allowed(Reach::Public, &never), NONE);
+    }
+
+    #[test]
+    fn private_networks_end_at_their_edges() {
+        let inside = [
+            "10.0.0.0",
+            "10.255.255.255",
+            "100.64.0.0",
+            "100.100.100.199",
+            "100.100.100.201",
+            "100.127.255.255",
+            "172.16.0.0",
+            "172.31.255.255",
+            "192.168.0.0",
+            "192.168.255.255",
+            "fc00::",
+            "fd00:ec1:ffff::1",
+            "fd00:ec3::1",
+            "fd20:ce::253",
+            "fd00:42::43",
+            "fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        ];
+        assert_eq!(allowed(Reach::PrivateNetworks, &inside), inside);
+        assert_eq!(allowed(Reach::Public, &inside), NONE);
+        let public_neighbours = [
+            "9.255.255.255",
+            "11.0.0.0",
+            "100.63.255.255",
+            "100.128.0.0",
+            "172.15.255.255",
+            "172.32.0.0",
+            "192.167.255.255",
+            "192.169.0.0",
+        ];
+        assert_eq!(
+            allowed(Reach::Public, &public_neighbours),
+            public_neighbours
+        );
+    }
+
+    /// The first and last address of what stays refused, and private addresses in forms that
+    /// have no place on a private network.
+    #[test]
+    fn everything_else_reserved_stays_out_of_reach_at_its_edges() {
+        let never = [
+            "0.255.255.255",
+            "127.0.0.0",
+            "127.255.255.255",
+            "169.254.0.0",
+            "169.254.255.255",
+            "224.0.0.0",
+            "239.255.255.255",
+            "240.0.0.0",
+            "::",
+            "fe80::",
+            "febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+            "fec0::1",
+            "ff00::",
+            "::ffff:0.0.0.0",
+            "::ffff:224.0.0.1",
+            "64:ff9b::7f00:1",
+            "2002:7f00:1::1",
+            "2002:a9fe:a9fe::1",
+            "64:ff9b::a00:1",
+            "2002:a00:1::1",
+            "::ffff:0:10.0.0.1",
+            "fd00:ec2::",
+            "fd00:ec2::23",
+            "fd00:ec2:ffff:ffff:ffff:ffff:ffff:ffff",
+            "fd20:ce::254",
+            "fd00:42::42",
         ];
         assert_eq!(allowed(Reach::PrivateNetworks, &never), NONE);
         assert_eq!(allowed(Reach::Public, &never), NONE);

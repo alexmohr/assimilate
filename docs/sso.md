@@ -12,7 +12,8 @@ Single sign-on lets users sign in to Assimilate through an OpenID Connect provid
 ## Prerequisites
 
 - An OpenID Connect provider that publishes a discovery document at `<issuer>/.well-known/openid-configuration` and signs ID tokens with an asymmetric key: RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384 or EdDSA with Ed25519. RSA keys need at least 2048 bits. Tokens signed with the client secret (HS256) are refused.
-- The provider at a **public address**, over HTTPS with a certificate from a public authority. The server applies the same rules as to [webhooks](security.md#outbound-notification-requests) and refuses a provider whose name resolves to a private address. There is no setting to allow one.
+- The provider over HTTPS, with a certificate from a public authority or from [one you added](configuration.md#certificates-from-a-private-authority).
+- The provider at a **public address**, or `ASSIMILATE_ALLOW_PRIVATE_ENDPOINTS=true` set on the server for one [on your own network](configuration.md#sign-in-provider-or-s3-storage-on-your-own-network). Without it, the server applies the same rules as to [webhooks](security.md#outbound-notification-requests) and refuses a provider whose name resolves to a private address.
 - The server's **Public URL**, set on the **System** page under **General**. The provider sends users back to it.
 - Admin rights. Single sign-on is not available in the [desktop app](desktop.md).
 
@@ -168,7 +169,7 @@ The login page says what kind of problem stopped a sign-in. The server log has t
 | Message | Likely cause |
 |---------|--------------|
 | This sign-in is no longer valid | The sign-in took over 10 minutes, was finished in another browser, or started at another address than the public URL |
-| The sign-in provider cannot be reached | The provider is down, resolves to a private address, or its `issuer` differs from the configured one, often by a slash at the end |
+| The sign-in provider cannot be reached | The provider is down, resolves to a private address without [`ASSIMILATE_ALLOW_PRIVATE_ENDPOINTS`](configuration.md#sign-in-provider-or-s3-storage-on-your-own-network), has a certificate the server does not trust, or its `issuer` differs from the configured one, often by a slash at the end |
 | Failed a security check | The token is signed with an unsupported algorithm, or the server's clock is off by more than a minute |
 | No account is linked | Link the account, or turn on **Create accounts automatically** |
 | No account could be created | The username claim is missing from the ID token, or an account of that name exists |

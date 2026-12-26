@@ -8,15 +8,17 @@ use reqwest::{RequestBuilder, Url, header};
 use serde::de::DeserializeOwned;
 
 use super::{Endpoint, OidcError};
-use crate::notifications::net::{
-    HttpError, HttpTimeouts, Scheme, pinned_client, validate_outbound_url,
+use crate::{
+    notifications::net::{HttpError, HttpTimeouts, Scheme, pinned_client, validate_endpoint_url},
+    private_endpoints::PrivateEndpoints,
 };
 
 /// Which addresses a provider may be at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutboundPolicy {
-    /// HTTPS at a public address: the rules webhooks follow, plus encryption.
-    PublicHttps,
+    /// HTTPS at a public address, the rules webhooks follow plus encryption, or on a private
+    /// network if the operator allows that.
+    Https(PrivateEndpoints),
     /// Plain HTTP to this machine, for a provider the tests run. It does not exist in a real
     /// build, so nothing can switch it on.
     #[cfg(test)]
@@ -51,7 +53,7 @@ impl Fetcher {
             Url::parse(url).map_err(|e| OidcError::BlockedUrl(format!("invalid URL: {e}")))?;
         let scheme = Scheme::from(url.scheme());
         let allowed = match self.policy {
-            OutboundPolicy::PublicHttps => matches!(scheme, Scheme::Https),
+            OutboundPolicy::Https(_) => matches!(scheme, Scheme::Https),
             #[cfg(test)]
             OutboundPolicy::Loopback => matches!(scheme, Scheme::Http),
         };
@@ -70,8 +72,8 @@ impl Fetcher {
     ) -> Result<T, OidcError> {
         let url = self.parse_url(url)?;
         let addrs = match self.policy {
-            OutboundPolicy::PublicHttps => {
-                validate_outbound_url(url.as_str())
+            OutboundPolicy::Https(private) => {
+                validate_endpoint_url(url.as_str(), private)
                     .await
                     .map_err(|e| OidcError::BlockedUrl(e.to_string()))?
                     .1

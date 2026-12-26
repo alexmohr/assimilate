@@ -355,6 +355,7 @@ pub(crate) fn build_test_state(pool: sqlx::PgPool, key_material: &[u8]) -> crate
         power_sessions: crate::power::PowerSessionTracker::default(),
         deployment_mode: shared::types::DeploymentMode::default(),
         cookie_security: crate::cookies::CookieSecurity::default(),
+        private_endpoints: crate::private_endpoints::PrivateEndpoints::default(),
         metrics: crate::metrics::MetricsState::default(),
         deploy_jobs: crate::deploy_jobs::DeployJobs::default(),
         pending_agent_updates: crate::new_pending_map(),

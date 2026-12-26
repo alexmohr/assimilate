@@ -699,7 +699,8 @@ async fn run_initial_import_work(work: InitialImportWork<'_>) {
             repo_id,
             ui_broadcast.clone(),
             state_repo_lock,
-            false,
+            // `_import_lock` is held until this is done.
+            true,
             task_state.task_registry.clone(),
         )
         .await;
@@ -2860,6 +2861,55 @@ mod tests {
             tokio::fs::read_to_string(&seen_file).await.unwrap(),
             "borg-1.4"
         );
+    }
+
+    /// Prints one archive for the repository, and no files for the archive.
+    const ONE_ARCHIVE_BORG: &str = r#"#!/bin/sh
+case "$*" in
+  list*::*) ;;
+  list*) echo '{"archives": [{
+    "name": "web-1", "id": "aa", "hostname": "web",
+    "start": "2026-06-01T10:00:00.000000", "end": "2026-06-01T10:09:00.000000"
+  }]}' ;;
+  info*) echo '{
+    "encryption": {"mode": "repokey-blake2"}, "archives": [],
+    "cache": {"stats": {"total_size": 9, "total_csize": 8, "unique_csize": 7}}
+  }' ;;
+esac
+"#;
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn importing_a_repository_with_archives_indexes_them_and_ends(pool: PgPool) {
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let state = crate::test_support::build_test_state(pool.clone(), b"import-with-archives");
+        let repo_id =
+            provider_repo(&pool, &state, "archives.example", 22, HostProvider::Generic).await;
+        db::set_repo_importing(&pool, repo_id, true).await.unwrap();
+        let (dir, _guard) = test_helpers::install_fake_script(ONE_ARCHIVE_BORG).await;
+
+        // The import holds the repository's lock, so indexing must not wait
+        // for it.
+        let import = run_deferred_import(
+            &state,
+            repo_id,
+            dir.path().join("keys"),
+            "archives.example",
+            22,
+            HostProvider::Generic,
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(30), import)
+            .await
+            .expect("the import ends");
+
+        let repo = db::get_repo_with_stats(&pool, repo_id).await.unwrap();
+        assert!(!repo.importing);
+        assert_eq!(repo.import_error, None);
+        let indexed = crate::archive_index::list_indexed_archive_names(&pool, repo_id)
+            .await
+            .unwrap();
+        assert_eq!(indexed, ["web-1".to_owned()].into());
+        assert!(state.repo_lock.try_acquire(repo_id).await.is_some());
     }
 
     #[ignore = "requires DATABASE_URL"]

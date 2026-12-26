@@ -1,7 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
+import type { Page } from '@playwright/test'
 import { expect, loginAsAdmin, seededIdByName, test } from './fixtures'
+
+/** Queues the deletion of the repository's oldest archive, as the seed does. */
+async function queueOldestDeletion(page: Page, vault: number): Promise<void> {
+  const archives = (await (await page.request.get(`/api/repos/${vault}/archives`)).json()) as {
+    name: string
+  }[]
+  expect(archives.length).toBeGreaterThan(0)
+  const oldest = archives.map((a) => a.name).sort()[0]
+  const res = await page.request.delete(
+    `/api/repos/${vault}/archives/${encodeURIComponent(oldest)}`,
+  )
+  expect(res.status()).toBe(202)
+}
 
 /**
  * Append-only repositories (docs/append-only.md). The demo seeds
@@ -64,15 +78,7 @@ test.describe('Append-only repositories', () => {
 
     // Queue it again from the API, as the delete button does, so the seed's
     // state is back for the other tests.
-    const archives = (await (await page.request.get(`/api/repos/${vault}/archives`)).json()) as {
-      name: string
-    }[]
-    expect(archives.length).toBeGreaterThan(0)
-    const oldest = archives.map((a) => a.name).sort()[0]
-    const res = await page.request.delete(
-      `/api/repos/${vault}/archives/${encodeURIComponent(oldest)}`,
-    )
-    expect(res.status()).toBe(202)
+    await queueOldestDeletion(page, vault)
     await page.reload()
     await expect(
       page
@@ -80,6 +86,19 @@ test.describe('Append-only repositories', () => {
         .filter({ hasText: 'Pending deletions' })
         .getByRole('button', { name: /^Keep / }),
     ).toHaveCount(1)
+  })
+
+  test("the line for a Storage Box runs the provider's borg and keeps the relative path", async ({
+    page,
+  }) => {
+    await loginAsAdmin(page)
+    const box = await seededIdByName(page, '/api/repos', 'offsite-hetzner')
+    const res = await page.request.get(`/api/repos/${box}/append-only`)
+    expect(res.status()).toBe(200)
+    const body = (await res.json()) as { backup_key: { authorized_keys_line: string } }
+    expect(body.backup_key.authorized_keys_line).toContain(
+      `command="borg-1.4 serve --append-only --restrict-to-repository './backups/offsite-hetzner'",restrict `,
+    )
   })
 
   test('the switch turns append-only off and on again on the real login', async ({ page }) => {
@@ -113,15 +132,7 @@ test.describe('Append-only repositories', () => {
 
     // Queue the deletion again, as the delete button does, so the seed's state
     // is back for the other tests.
-    const archives = (await (await page.request.get(`/api/repos/${vault}/archives`)).json()) as {
-      name: string
-    }[]
-    expect(archives.length).toBeGreaterThan(0)
-    const oldest = archives.map((a) => a.name).sort()[0]
-    const res = await page.request.delete(
-      `/api/repos/${vault}/archives/${encodeURIComponent(oldest)}`,
-    )
-    expect(res.status()).toBe(202)
+    await queueOldestDeletion(page, vault)
   })
 
   test('the maintenance schedule is validated and saved', async ({ page }) => {

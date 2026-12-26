@@ -21,6 +21,7 @@ use russh::{
 use russh_sftp::protocol::{
     Attrs, Data, FileAttributes, Handle, Name, OpenFlags, SftpHandle, Status, StatusCode, Version,
 };
+use shared::provider::RemoteBorg;
 use ssh_key::PublicKey;
 use tokio::net::TcpListener;
 
@@ -28,7 +29,7 @@ use super::{
     TEST_KEY_DIR,
     append_only::{Access, BACKUP_COPY, KeysEdit, Login, SetupError, check, disable, enable, undo},
     authorized_keys::{self, MAINTENANCE_COMMENT, Restriction},
-    keys,
+    keys, ssh2_keys,
 };
 
 const AUTHORIZED_KEYS: &str = ".ssh/authorized_keys";
@@ -648,6 +649,7 @@ impl Fixture {
             user: "borg",
             port: self.port,
             host_key: None,
+            remote_borg: None,
         }
     }
 
@@ -977,6 +979,62 @@ async fn turning_it_off_restores_the_plain_key_and_removes_the_maintenance_key()
     assert!(!text.contains(MAINTENANCE_COMMENT), "{text}");
     assert!(text.contains("bob"), "{text}");
     assert!(!text.contains("command="), "{text}");
+}
+
+/// A Storage Box: the provider's borg, a path relative to the home directory,
+/// and the key also deployed in RFC 4716 format, as its port 22 wants it.
+#[tokio::test]
+async fn a_storage_box_runs_its_own_borg_and_loses_the_rfc_4716_copy_of_the_key() {
+    let host = Fixture::start(HostOptions::default()).await;
+    let copy = ssh2_keys::block(&host.backup);
+    host.set_authorized_keys(&format!("{}{copy}", host.authorized_keys()));
+    let login = Login {
+        remote_borg: Some(RemoteBorg::HetznerBorg14),
+        ..host.login()
+    };
+    let repos = paths(&["./backups/web"]);
+
+    host.scoped(enable(login, &repos, Access::ServerKey))
+        .await
+        .expect("enable");
+
+    let text = host.authorized_keys();
+    assert!(
+        text.contains(
+            "command=\"borg-1.4 serve --append-only --restrict-to-repository \
+             './backups/web'\",restrict "
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("SSH2 PUBLIC KEY"), "{text}");
+    let result = host.scoped(check(login, &repos)).await;
+    assert!(result.restriction_in_place, "{result:?}");
+    assert_eq!(result.error, None);
+}
+
+#[tokio::test]
+async fn the_check_notices_the_key_without_the_restriction_next_to_the_restricted_one() {
+    let host = Fixture::start(HostOptions::default()).await;
+    let repos = paths(&["/srv/borg/a"]);
+    host.enable_with_server_key(&["/srv/borg/a"])
+        .await
+        .expect("enable");
+    let copy = ssh2_keys::block(&host.backup);
+    host.set_authorized_keys(&format!("{}{copy}", host.authorized_keys()));
+
+    let result = host.scoped(check(host.login(), &repos)).await;
+
+    assert!(result.backup_key_ok && result.maintenance_key_ok);
+    assert!(!result.restriction_in_place, "{result:?}");
+    let error = result.error.expect("what is wrong");
+    assert!(error.contains("without the restriction"), "{error}");
+
+    // Reapply, which sets the login up again, takes the copy out.
+    host.enable_with_server_key(&["/srv/borg/a"])
+        .await
+        .expect("reapply");
+    let result = host.scoped(check(host.login(), &repos)).await;
+    assert!(result.restriction_in_place, "{result:?}");
 }
 
 #[tokio::test]

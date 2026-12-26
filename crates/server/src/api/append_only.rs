@@ -20,6 +20,7 @@ use shared::{
         MaintenanceSettingsResponse, MaintenanceStoppedResponse, PendingDeletionResponse,
         ReapplyAppendOnlyRequest, SetAppendOnlyRequest, UpdateMaintenanceRequest,
     },
+    provider::RemoteBorg,
     responses::RepoRef,
 };
 
@@ -55,6 +56,7 @@ struct Context {
     ssh_host: String,
     ssh_port: u16,
     ssh_host_key: Option<String>,
+    remote_borg: Option<RemoteBorg>,
     ssh_user: String,
     repo_host_id: i64,
     repos: Vec<LoginRepoRow>,
@@ -70,6 +72,7 @@ impl Context {
             ssh_port: ssh_port(host.ssh_port)?,
             ssh_host: host.ssh_host,
             ssh_host_key: host.ssh_host_key,
+            remote_borg: host.provider.defaults().remote_borg,
             ssh_user: repo.ssh_user,
             repo_host_id: host.id,
             repos,
@@ -82,6 +85,7 @@ impl Context {
             user: &self.ssh_user,
             port: self.ssh_port,
             host_key: self.ssh_host_key.as_deref(),
+            remote_borg: self.remote_borg,
         }
     }
 
@@ -131,7 +135,7 @@ async fn status(
     // A path the host cannot be told about is shown as a failure to read, not
     // as a failed request: the admin opening the pane is who can fix the path.
     let (backup_line, path_failure) =
-        match authorized_keys::restricted_line(&backup, &ctx.repo_paths()) {
+        match authorized_keys::restricted_line(&backup, ctx.remote_borg, &ctx.repo_paths()) {
             Ok(line) => (line, None),
             Err(e) => (
                 String::new(),
@@ -1108,6 +1112,7 @@ async fn write_login_paths(
         user: ssh_user,
         port,
         host_key: host.ssh_host_key.as_deref(),
+        remote_borg: host.provider.defaults().remote_borg,
     };
     if paths.is_empty() {
         // The last repository left the login, so there is nothing to restrict
@@ -1159,6 +1164,7 @@ mod tests {
     };
     use shared::{
         append_only::{ReapplyAppendOnlyRequest, SetAppendOnlyRequest, UpdateMaintenanceRequest},
+        provider::HostProvider,
         time::Timestamp,
     };
 
@@ -1398,6 +1404,44 @@ mod tests {
                 .unwrap()
                 .is_some(),
             "a sibling gets its own schedule"
+        );
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_shown_line_runs_the_borg_of_the_hosts_provider(pool: sqlx::PgPool) {
+        let repo = db::insert_repo_for_provider(
+            &pool,
+            &db::InsertRepoParams {
+                name: "box",
+                repo_path: "./backups/box",
+                ssh_user: "u1",
+                ssh_host: "u1.your-storagebox.de",
+                ssh_port: 23,
+                passphrase_encrypted: b"encrypted_data",
+                compression: "lz4",
+                encryption: "repokey",
+                owner_id: None,
+                sync_schedule: None,
+            },
+            Some(HostProvider::Hetzner),
+        )
+        .await
+        .unwrap();
+        let host = Fixture::start(HostOptions::default()).await;
+
+        let Json(status) = host
+            .scoped(get_append_only(State(state(pool)), admin(), Path(repo.id)))
+            .await
+            .unwrap();
+
+        let line = status.backup_key.authorized_keys_line;
+        assert!(
+            line.starts_with(
+                "command=\"borg-1.4 serve --append-only --restrict-to-repository \
+                 './backups/box'\",restrict "
+            ),
+            "{line}"
         );
     }
 

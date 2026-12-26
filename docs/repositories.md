@@ -258,6 +258,12 @@ The passphrase is never logged or transmitted in plaintext. See [Security](secur
     If you lose the passphrase, the repository contents are permanently inaccessible. Assimilate cannot recover it. Store the passphrase in a secure location (e.g., a password manager) independent of Assimilate.
     If `ASSIMILATE_SECRET_KEY` is lost, or replaced without [rotating it](configuration.md#rotating-the-secret-key), all stored passphrases become unreadable. Back it up separately.
 
+### Importing an older key
+
+A repository key is encrypted with the passphrase it had when it was exported. Importing it through the [API](api-reference.md) brings that passphrase back, so if you changed the passphrase since, the one Assimilate has stored no longer opens the repository and backups fail.
+
+Assimilate therefore tries the stored passphrase after every key import. If borg rejects it, or the repository could not be checked (for example because a backup holds its lock), the key is still imported and the response carries a `warning`. Use [Set passphrase](#setting-the-passphrase) to store the passphrase the key was exported with.
+
 ## Editing and Deleting
 
 **Editing** a repository updates its host, SSH user, path, compression, and enabled state. The encryption type cannot be changed after initialization — borg does not support re-encrypting an existing repository. The passphrase is set separately, with [Set passphrase](#setting-the-passphrase).

@@ -7,7 +7,7 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use shared::audit::AuditEvent;
 use tokio::io::AsyncWriteExt;
 
@@ -37,6 +37,50 @@ shared::redacted_debug!(
         key_data: _,
     }
 );
+
+/// What became of the stored passphrase when a key import may have undone it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StoredPassphrase {
+    /// It does not open the repository with the imported key.
+    Rejected,
+    /// The repository could not be opened to try it.
+    Unchecked,
+}
+
+/// Sent when a key was imported but the stored passphrase may not fit it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ImportKeyWarning {
+    /// Whether the stored passphrase was refused or could not be tried.
+    pub stored_passphrase: StoredPassphrase,
+    /// What happened and what to do about it.
+    pub warning: String,
+}
+
+impl ImportKeyWarning {
+    /// The warning for `error`, which trying the stored passphrase ended in.
+    fn new(error: &ApiError) -> Self {
+        let (stored_passphrase, found) = match error {
+            ApiError::BadRequest(reason) => (
+                StoredPassphrase::Rejected,
+                format!("the stored passphrase no longer opens the repository ({reason})"),
+            ),
+            _ => (
+                StoredPassphrase::Unchecked,
+                "it could not be checked that the stored passphrase still opens the repository"
+                    .to_owned(),
+            ),
+        };
+        Self {
+            stored_passphrase,
+            warning: format!(
+                "The key was imported, but {found}. An imported key has the passphrase it was \
+                 exported with. If the passphrase was changed since, store the earlier one with \
+                 Set passphrase, or backups will fail."
+            ),
+        }
+    }
+}
 
 /// Request payload for changing a repository passphrase.
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -132,7 +176,9 @@ pub async fn export_key(
     ),
     request_body = ImportKeyRequest,
     responses(
-        (status = 204, description = "Key imported successfully"),
+        (status = 200, description = "Key imported, but the stored passphrase may not open it",
+            body = ImportKeyWarning),
+        (status = 204, description = "Key imported, and the stored passphrase opens it"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Not found"),
@@ -140,6 +186,10 @@ pub async fn export_key(
     )
 )]
 /// Import a borg repository key.
+///
+/// A key brings back the passphrase it was exported with, so the stored one is
+/// tried afterwards. The import has already happened by then: a passphrase that
+/// does not fit, or could not be tried, is a warning and not an error.
 ///
 /// # Errors
 ///
@@ -152,7 +202,7 @@ pub async fn import_key(
     ip: ClientIp,
     AxumPath(repo_id): AxumPath<i64>,
     Json(req): Json<ImportKeyRequest>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Response, ApiError> {
     let (borg_repo, env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
 
     let mut child = Borg::new()
@@ -185,7 +235,13 @@ pub async fn import_key(
     )
     .await?;
 
-    Ok(StatusCode::NO_CONTENT)
+    match verify_repo_access(&state.pool, &borg_repo, &env, &state.task_registry).await {
+        Ok(()) => Ok(StatusCode::NO_CONTENT.into_response()),
+        Err(error) => {
+            tracing::warn!(repo_id, %error, "stored passphrase not confirmed after a key import");
+            Ok(Json(ImportKeyWarning::new(&error)).into_response())
+        }
+    }
 }
 
 #[utoipa::path(
@@ -653,8 +709,9 @@ mod tests {
     /// passphrase it was given and the key `import` read from its standard
     /// input, and keeps a copy in `borg.seen` next to itself. Like the real
     /// one, it refuses options `borg key export` and `borg key import` do not
-    /// have.
+    /// have. Its repository opens with any passphrase.
     const ENV_RECORDING_BORG: &str = r#"#!/bin/sh
+if [ "$1" = info ]; then echo '{"encryption":{"mode":"repokey"}}'; exit; fi
 for arg in "$@"; do
   case "$arg" in
     --paper | --qr-html) ;;
@@ -701,11 +758,72 @@ printf 'db=%s pass=%s key=%s\n' "${DATABASE_URL:-unset}" "${BORG_PASSPHRASE:-uns
         )
         .await
         .unwrap();
-        assert_eq!(imported, StatusCode::NO_CONTENT);
+        assert_eq!(imported.status(), StatusCode::NO_CONTENT);
         let seen = tokio::fs::read_to_string(borg_dir.path().join("borg.seen"))
             .await
             .unwrap();
         assert_eq!(seen, "db=unset pass=secret key=BORG_KEY abc\n");
+    }
+
+    /// Imports a key into a repository whose `borg info` runs `info`, and
+    /// returns the `stored_passphrase` and `warning` the caller is sent.
+    async fn warning_after_import(pool: &PgPool, info: &str) -> [String; 2] {
+        let state = build_test_state(pool.clone(), KEY_MATERIAL);
+        let repo_id = crate::test_support::insert_test_repo(&state, "old-key").await;
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let script = format!("#!/bin/sh\nif [ \"$1\" = info ]; then {info}; fi\ncat >/dev/null\n");
+        let (_borg_dir, _guard) = install_fake_borg(&script).await;
+
+        let response = import_key(
+            State(state.clone()),
+            RequireAdmin(insert_auth_user(pool, "key-importer").await),
+            crate::api::audit_trail::ClientIp::default(),
+            AxumPath(repo_id),
+            Json(ImportKeyRequest {
+                key_data: "BORG_KEY abc".to_owned(),
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(audit_events(pool).await, vec![AuditEvent::KeyImport {}]);
+        assert_eq!(stored_passphrase(&state, repo_id).await, "secret");
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let told: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        ["stored_passphrase", "warning"]
+            .map(|field| told.get(field).unwrap().as_str().unwrap().to_owned())
+    }
+
+    /// What borg 1.4 prints when the key's passphrase is another one.
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires DATABASE_URL"]
+    async fn an_imported_key_with_another_passphrase_is_warned_about(pool: PgPool) {
+        let [stored, warning] = warning_after_import(
+            &pool,
+            "echo 'passphrase supplied in BORG_PASSPHRASE is incorrect.' >&2; exit 2",
+        )
+        .await;
+
+        assert_eq!(stored, "rejected");
+        assert!(warning.contains("no longer opens"), "{warning}");
+        assert!(warning.contains("Set passphrase"), "{warning}");
+        assert!(!warning.contains("secret"), "{warning}");
+    }
+
+    /// The import has happened, so it is not reported as failed, and borg's
+    /// own output stays in the server's log.
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires DATABASE_URL"]
+    async fn an_imported_key_that_cannot_be_checked_is_warned_about(pool: PgPool) {
+        let [stored, warning] =
+            warning_after_import(&pool, "echo 'disk on fire' >&2; exit 2").await;
+
+        assert_eq!(stored, "unchecked");
+        assert!(warning.contains("could not be checked"), "{warning}");
+        assert!(!warning.contains("disk on fire"), "{warning}");
     }
 
     /// A passphrase borg changed is stored, and the change is recorded on the

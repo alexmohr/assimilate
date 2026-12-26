@@ -39,7 +39,9 @@ const JOB_INPUTS = Object.freeze({
     ...BUNDLE_INPUTS,
     /^crates\/desktop-core\//,
     /^desktop\//,
-    /^scripts\/(build-libxml2\.sh|glibc_floor\.py)$/,
+    /^packaging\/arch\//,
+    /^scripts\/(arch_pkgbuild|glibc_floor)\.py$/,
+    /^scripts\/(build-libxml2|test-desktop-package|with-unlocked-keyring)\.sh$/,
   ],
 });
 

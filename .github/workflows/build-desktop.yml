@@ -20,8 +20,9 @@ env:
   TAURI_CLI_VERSION: "2.12.3"
 # Builds the desktop installers for every platform the app supports, checks
 # that the server, agent and PostgreSQL inside each one start the whole stack
-# (and, on Windows, that the bundled borg stops cleanly on cancel), and
-# uploads each target's installers as a desktop-<target> artifact.
+# (and, on Windows, that the bundled borg stops cleanly on cancel), repeats
+# that on Fedora and Arch Linux, and uploads each target's installers, and the
+# PKGBUILD for Arch Linux, as a desktop-<target> artifact.
 jobs:
   build:
     name: Desktop installer (${{ matrix.target }})
@@ -240,6 +241,37 @@ jobs:
             cp "$file" "dist/assimilate-desktop-${VERSION}-${TARGET}.${file##*.}"
           done
           ls -l dist
+      # The same smoke test in containers of the other supported
+      # distributions, which install the files as a user does.
+      - name: Collect the smoke test
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "$RUNNER_TEMP/tests"
+          cargo "+${RUST_STABLE_TOOLCHAIN}" test --locked -p desktop-core --test desktop_runtime --test embedded_postgres --no-run --message-format=json > "$RUNNER_TEMP/cargo.json"
+          jq -r 'select(.executable != null) | "\(.executable) \(.target.name)"' "$RUNNER_TEMP/cargo.json" |
+            while read -r executable name; do
+              cp "$executable" "$RUNNER_TEMP/tests/$name"
+            done
+      - name: Test on Fedora 44
+        timeout-minutes: 20
+        if: runner.os == 'Linux'
+        run: scripts/test-desktop-package.sh dist "$RUNNER_TEMP/tests" fedora:44
+      - name: Test on Fedora 45
+        timeout-minutes: 20
+        if: runner.os == 'Linux'
+        run: scripts/test-desktop-package.sh dist "$RUNNER_TEMP/tests" fedora:45
+      # Arch Linux builds its package from the .deb with this PKGBUILD, which
+      # is released next to it. Arch Linux itself exists only for x86_64.
+      - name: Write the PKGBUILD for Arch Linux
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        env:
+          NIGHTLY: ${{ inputs.version == '' && '--nightly' || '' }}
+        run: >
+          python scripts/arch_pkgbuild.py --version "$VERSION" ${NIGHTLY:+"$NIGHTLY"} --deb "dist/assimilate-desktop-${VERSION}-${TARGET}.deb" --out "dist/assimilate-desktop-${VERSION}-arch.PKGBUILD"
+      - name: Test on Arch Linux
+        timeout-minutes: 20
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: scripts/test-desktop-package.sh dist "$RUNNER_TEMP/tests" archlinux:base-devel
       - name: Upload the installers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

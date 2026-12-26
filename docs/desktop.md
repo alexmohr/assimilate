@@ -13,8 +13,11 @@ Download the installer for your computer from the assets of a [GitHub release](h
 
 | Platform | Download | Requires |
 |----------|----------|----------|
-| Linux (x86_64) | `assimilate-desktop-<version>-x86_64-unknown-linux-gnu.deb` or `.rpm` | Ubuntu 26.04 or newer, Debian 13 or newer |
-| Linux (ARM64) | `assimilate-desktop-<version>-aarch64-unknown-linux-gnu.deb` or `.rpm` | Ubuntu 26.04 or newer, Debian 13 or newer |
+| Debian and Ubuntu (x86_64) | `assimilate-desktop-<version>-x86_64-unknown-linux-gnu.deb` | Ubuntu 26.04 or newer, Debian 13 or newer |
+| Debian and Ubuntu (ARM64) | `assimilate-desktop-<version>-aarch64-unknown-linux-gnu.deb` | Ubuntu 26.04 or newer, Debian 13 or newer |
+| Fedora (x86_64) | `assimilate-desktop-<version>-x86_64-unknown-linux-gnu.rpm` | Fedora 44 or 45 |
+| Fedora (ARM64) | `assimilate-desktop-<version>-aarch64-unknown-linux-gnu.rpm` | Fedora 44 or 45 |
+| Arch Linux (x86_64) | `assimilate-desktop-<version>-arch.PKGBUILD` | A fully updated system |
 | macOS (Apple silicon) | `assimilate-desktop-<version>-aarch64-apple-darwin.dmg` | macOS 15 or newer |
 | macOS (Intel) | `assimilate-desktop-<version>-x86_64-apple-darwin.dmg` | macOS 15 or newer |
 | Windows (x86_64) | `assimilate-desktop-<version>-x86_64-pc-windows-msvc.exe` | Windows 10 or newer |
@@ -23,7 +26,32 @@ Each release also lists a `SHA256SUMS` file and carries GitHub build provenance 
 
 The latest build of `main` is the [Nightly](https://github.com/alexmohr/assimilate/releases/tag/nightly) prerelease, with the same files. It's replaced on every push to `main`, like the `nightly` container images, so use a version release for anything you depend on.
 
-On Linux, install the `.deb` with `sudo apt install ./assimilate-desktop-<version>-<target>.deb`, or the `.rpm` with `sudo dnf install ./assimilate-desktop-<version>-<target>.rpm`. The app keeps its secrets in the Secret Service, which GNOME and KDE desktops provide.
+### Linux
+
+On Debian and Ubuntu:
+
+```bash
+sudo apt install ./assimilate-desktop-<version>-<target>.deb
+```
+
+On Fedora:
+
+```bash
+sudo dnf install ./assimilate-desktop-<version>-<target>.rpm
+```
+
+On Arch Linux, the `PKGBUILD` downloads the release's `.deb`, checks its SHA-256 and repackages it as `assimilate-desktop-bin`. Run it in a directory of its own:
+
+```bash
+sudo pacman -Syu --needed base-devel
+makepkg -si -p assimilate-desktop-<version>-arch.PKGBUILD
+```
+
+The `PKGBUILD` of the Nightly prerelease stops working when the next nightly replaces the `.deb`. Download the new one then, or keep the `.deb` next to the `PKGBUILD`: `makepkg` uses it instead of downloading. There is no AUR package.
+
+The app keeps its secrets in the Secret Service, which GNOME and KDE desktops provide. On another desktop, install a keyring such as `gnome-keyring` first: the app doesn't start without one.
+
+### macOS
 
 !!! warning "macOS: the app isn't signed"
     The macOS app isn't signed with an Apple Developer ID or notarized, so macOS refuses to open it after download. Drag it to **Applications**, then remove the download quarantine once, as below.
@@ -32,7 +60,9 @@ On Linux, install the `.deb` with `sudo apt install ./assimilate-desktop-<versio
 xattr -dr com.apple.quarantine /Applications/Assimilate.app
 ```
 
-The installer ships everything the app runs: the server and the agent, PostgreSQL 18 (built by [theseus-rs/postgresql-binaries](https://github.com/theseus-rs/postgresql-binaries)) and borg 1.4 (BorgBackup's own release build; on Windows, which BorgBackup doesn't build for, the [marcpope/borg-windows](https://github.com/marcpope/borg-windows) build), with their license texts in the app's `licenses` folder. On Linux it also ships the libxml2 2.13 library PostgreSQL links (`libxml2.so.2`), built from source, because Ubuntu 26.04 no longer provides that version. Nothing is downloaded when the app runs.
+### What the installer contains
+
+The installer ships everything the app runs: the server and the agent, PostgreSQL 18 (built by [theseus-rs/postgresql-binaries](https://github.com/theseus-rs/postgresql-binaries)) and borg 1.4 (BorgBackup's own release build; on Windows, which BorgBackup doesn't build for, the [marcpope/borg-windows](https://github.com/marcpope/borg-windows) build), with their license texts in the app's `licenses` folder. On Linux it also ships the libxml2 2.13 library PostgreSQL links (`libxml2.so.2`), built from source, because Ubuntu 26.04 no longer provides that version. The window's WebKitGTK, OpenSSL 3 and, except on Debian and Ubuntu, the `ssh` client come from the distribution, as dependencies of the package. Nothing is downloaded when the app runs.
 
 ## How it works
 
@@ -185,7 +215,30 @@ Then build the installers:
 cd desktop && npx @tauri-apps/cli@2.12.3 build --config tauri.bundle.conf.json
 ```
 
-CI builds the installers for all four targets on every pull request, checks the GitHub build attestation of each download `bundle.toml` marks `attested` (borg; the pinned PostgreSQL release publishes none), and starts the whole stack from the server, agent and PostgreSQL exactly as each installer ships them. On every push to `main` it replaces the Nightly prerelease's files with the new build. A version tag creates its GitHub release, if there isn't one yet, once the container images, the agent binaries and the installers are all built, and attaches the installers, the Linux packages and the agent binaries.
+CI builds the installers for all four targets on every pull request, checks the GitHub build attestation of each download `bundle.toml` marks `attested` (borg; the pinned PostgreSQL release publishes none), and starts the whole stack from the server, agent and PostgreSQL exactly as each installer ships them. It then installs the `.rpm` in Fedora containers and the package built from the `PKGBUILD` in an Arch Linux one, starts the stack there too, and opens the app itself. On every push to `main` it replaces the Nightly prerelease's files with the new build. A version tag creates its GitHub release, if there isn't one yet, once the container images, the agent binaries and the installers are all built, and attaches the installers, the Linux packages and the agent binaries.
+
+### Testing on another distribution
+
+`scripts/test-desktop-package.sh` runs that container test. It needs Docker, a directory with the installer under its release name, and the compiled smoke test:
+
+```bash
+mkdir -p target/smoke-test
+cargo test --locked -p desktop-core --test desktop_runtime --test embedded_postgres \
+  --no-run --message-format=json |
+  jq -r 'select(.executable != null) | "\(.executable) \(.target.name)"' |
+  while read -r executable name; do cp "$executable" "target/smoke-test/$name"; done
+scripts/test-desktop-package.sh <installer-dir> target/smoke-test fedora:44
+```
+
+For Arch Linux, first write the `PKGBUILD` for the x86_64 `.deb` next to it, then run the test with the image `archlinux:base-devel`:
+
+```bash
+python3 scripts/arch_pkgbuild.py --version <version> \
+  --deb <installer-dir>/assimilate-desktop-<version>-x86_64-unknown-linux-gnu.deb \
+  --out <installer-dir>/assimilate-desktop-<version>-arch.PKGBUILD
+```
+
+`packaging/arch/desktop.pkgbuild.in` is the template it fills in.
 
 ## If the app can't start
 

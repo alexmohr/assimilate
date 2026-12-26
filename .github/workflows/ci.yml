@@ -6,11 +6,12 @@ on:
     branches: ["main"]
   pull_request:
     branches: ["main"]
-  # GitHub's merge queue: every PR is tested once more on top of `main` plus
-  # whatever is queued ahead of it, before `main` moves. Without this, two PRs
-  # that each pass against an older `main` can break it together. Every job
-  # below that is a required status check must run here, or the queue waits
-  # for it until it times out; see docs/contributing/development.md.
+  # The merge queue (merge-queue.yml): every PR is tested once more on top of
+  # the current `main` before it is merged. Without this, two PRs that each
+  # pass against an older `main` can break it together. See
+  # docs/contributing/development.md.
+  workflow_dispatch:
+  # GitHub's own merge queue, which only organizations can turn on.
   merge_group:
     types: [checks_requested]
 # A push to a pull request cancels the run of its previous commit, whose result
@@ -749,11 +750,10 @@ jobs:
       # artifact" step below actually rely on) - continue-on-error keeps a
       # rerun from failing the whole job over the external dashboard report
       # alone.
-      # Not from the merge queue: its temporary gh-readonly-queue/... branch
-      # would show up on Coveralls as a branch of its own. The same commit is
-      # reported by main's push run once the queue merges it.
+      # Not from a merge queue: its temporary branch would show up on Coveralls
+      # as a branch of its own. main's push run reports the merged commit.
       - uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2
-        if: github.event_name != 'merge_group'
+        if: github.event_name != 'merge_group' && github.event_name != 'workflow_dispatch'
         continue-on-error: true
         with:
           file: final.info

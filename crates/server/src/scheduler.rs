@@ -7061,13 +7061,13 @@ esac
         let stop = tokio_util::sync::CancellationToken::new();
         let ticks = tokio::spawn(run_maintenance_ticks(state.clone(), stop.clone()));
 
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let started = tokio::time::Instant::now();
         while !db::undo_deletes::list_unreported(&state.pool)
             .await
             .unwrap()
             .is_empty()
         {
-            assert!(tokio::time::Instant::now() < deadline, "not reported");
+            assert!(started.elapsed() < Duration::from_secs(20), "not reported");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         stop.cancel();

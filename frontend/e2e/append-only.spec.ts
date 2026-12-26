@@ -1,7 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
+import type { Page } from '@playwright/test'
 import { expect, loginAsAdmin, seededIdByName, test } from './fixtures'
+
+/**
+ * Queues the deletion of the oldest archive from the API, as the delete button
+ * does, so the seed's state is back for the other tests.
+ */
+async function queueOldestForDeletion(page: Page, repoId: number): Promise<void> {
+  const archives = (await (await page.request.get(`/api/repos/${repoId}/archives`)).json()) as {
+    name: string
+  }[]
+  expect(archives.length).toBeGreaterThan(0)
+  const oldest = archives.map((a) => a.name).sort()[0]
+  const res = await page.request.delete(
+    `/api/repos/${repoId}/archives/${encodeURIComponent(oldest)}`,
+  )
+  expect(res.status()).toBe(202)
+}
 
 /**
  * Append-only repositories (docs/append-only.md). The demo seeds
@@ -64,17 +81,7 @@ test.describe('Append-only repositories', () => {
     await pending.getByRole('button', { name: /^Keep / }).click()
     await expect(pending.getByRole('button', { name: /^Keep / })).toHaveCount(0)
 
-    // Queue it again from the API, as the delete button does, so the seed's
-    // state is back for the other tests.
-    const archives = (await (await page.request.get(`/api/repos/${vault}/archives`)).json()) as {
-      name: string
-    }[]
-    expect(archives.length).toBeGreaterThan(0)
-    const oldest = archives.map((a) => a.name).sort()[0]
-    const res = await page.request.delete(
-      `/api/repos/${vault}/archives/${encodeURIComponent(oldest)}`,
-    )
-    expect(res.status()).toBe(202)
+    await queueOldestForDeletion(page, vault)
     await page.reload()
     await expect(
       page
@@ -113,17 +120,7 @@ test.describe('Append-only repositories', () => {
     await expect(toggle).toBeChecked()
     await expect(pane.getByRole('heading', { name: 'Recent runs' })).toBeVisible()
 
-    // Queue the deletion again, as the delete button does, so the seed's state
-    // is back for the other tests.
-    const archives = (await (await page.request.get(`/api/repos/${vault}/archives`)).json()) as {
-      name: string
-    }[]
-    expect(archives.length).toBeGreaterThan(0)
-    const oldest = archives.map((a) => a.name).sort()[0]
-    const res = await page.request.delete(
-      `/api/repos/${vault}/archives/${encodeURIComponent(oldest)}`,
-    )
-    expect(res.status()).toBe(202)
+    await queueOldestForDeletion(page, vault)
   })
 
   test('the maintenance schedule is validated and saved', async ({ page }) => {

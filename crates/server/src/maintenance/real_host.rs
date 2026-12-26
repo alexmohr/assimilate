@@ -124,19 +124,33 @@ impl RealHost {
             ),
         )
         .await;
+        // From OpenSSH 9.8 on, sshd turns an address away for a while after
+        // failed logins, which some tests make on purpose. Older ones do not
+        // know the option.
+        let no_penalties = ["-o", "PerSourcePenalties=no"];
+        let known = Command::new("/usr/sbin/sshd")
+            .args(["-t", "-f"])
+            .arg(root.join("sshd_config"))
+            .args(no_penalties)
+            .stderr(Stdio::null())
+            .status()
+            .await
+            .is_ok_and(|status| status.success());
+        let no_penalties = known.then_some(no_penalties).into_iter().flatten();
         let sshd = Command::new("/usr/sbin/sshd")
             .args(["-D", "-e", "-f"])
             .arg(root.join("sshd_config"))
+            .args(no_penalties)
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()
             .expect("the tests with a real repository host need OpenSSH's sshd");
-        let mut tries = 0;
+        let mut tries = 0u32;
         while tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
             .is_err()
         {
-            tries += 1;
+            tries = tries.saturating_add(1);
             assert!(tries < 100, "sshd does not answer");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }

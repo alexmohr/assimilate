@@ -19924,6 +19924,7 @@ fn audit_errors_become_api_errors() {
     );
 }
 
+#[cfg(test)]
 mod undo_deletes_queries {
     use server::{
         db::{

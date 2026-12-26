@@ -145,8 +145,9 @@ async fn a_deleted_archive_is_reported_once_and_comes_back(pool: PgPool) {
 
         let alerts = host.alerts().await;
         assert_eq!(alerts.len(), 1, "{alerts:?}");
-        assert_eq!(alerts[0].0, vanished_alert());
-        assert!(alerts[0].1.contains(": web-1."), "{alerts:?}");
+        let (event_type, message) = alerts.first().unwrap();
+        assert_eq!(*event_type, vanished_alert());
+        assert!(message.contains(": web-1."), "{alerts:?}");
         assert_eq!(admin.stopped_for().await, Some(vec!["web-1".to_owned()]));
 
         let plan = admin.plan().await.unwrap();
@@ -219,12 +220,13 @@ async fn a_deleted_archive_is_reported_once_and_comes_back(pool: PgPool) {
         // Maintenance is content with the result.
         maintenance::run(&host.state, host.repo_id, "admin").await;
         let runs = admin.status().await.recent_runs;
+        let run = runs.first().unwrap();
         assert_eq!(
-            runs[0].outcome,
+            run.outcome,
             shared::append_only::MaintenanceOutcome::Ok,
             "{runs:?}"
         );
-        assert_eq!(runs[0].detail, None);
+        assert_eq!(run.detail, None);
     })
     .await;
 }
@@ -329,7 +331,7 @@ async fn data_deleted_from_an_archive_still_listed_stops_maintenance_and_comes_b
 
         maintenance::run(&host.state, host.repo_id, "admin").await;
         let status = admin.status().await;
-        let run = &status.recent_runs[0];
+        let run = status.recent_runs.first().unwrap();
         assert_eq!(
             run.outcome,
             shared::append_only::MaintenanceOutcome::Stopped
@@ -340,8 +342,9 @@ async fn data_deleted_from_an_archive_still_listed_stops_maintenance_and_comes_b
         assert_eq!(stopped.deleted_data.unwrap().objects, 1);
         let alerts = host.alerts().await;
         assert_eq!(alerts.len(), 1, "{alerts:?}");
-        assert_eq!(alerts[0].0, vanished_alert());
-        assert!(alerts[0].1.contains("still listed"), "{alerts:?}");
+        let (event_type, message) = alerts.first().unwrap();
+        assert_eq!(*event_type, vanished_alert());
+        assert!(message.contains("still listed"), "{alerts:?}");
 
         // It stays that way, and is not reported again.
         maintenance::run(&host.state, host.repo_id, "admin").await;
@@ -795,7 +798,8 @@ async fn an_archive_no_state_holds_cannot_come_back(pool: PgPool) {
         let log = host.path("repo/transactions");
         let logged = tokio::fs::read_to_string(&log).await.unwrap();
         // Every transaction there is, the first ones included.
-        let first: String = (0..4).map(|n| format!("transaction {n}, UTC\n")).collect();
+        let first: Vec<String> = (0..4).map(|n| format!("transaction {n}, UTC\n")).collect();
+        let first = first.concat();
         tokio::fs::write(&log, format!("{first}{logged}"))
             .await
             .unwrap();

@@ -556,8 +556,8 @@ test.describe('signed in', () => {
 
     // An archive of vault-media was deleted through the agents' key; the
     // dialog only looks at the repository, and is never confirmed.
-    const media = await seededIdByName(page, '/api/repos', 'vault-media')
-    await visit(page, `/repos/${media}?tab=settings&section=append-only`)
+    const vaultMedia = await seededIdByName(page, '/api/repos', 'vault-media')
+    await visit(page, `/repos/${vaultMedia}?tab=settings&section=append-only`)
     await page.getByRole('button', { name: 'Undo deletes' }).click()
     await expect(
       page.getByRole('dialog', { name: 'Undo deletes' }),

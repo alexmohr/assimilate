@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE repos SET ssh_user = 'other' WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a46b6787e39b0013a99eee5031f5c2b3c654dd2a4841f7d0d530a74d9210f1bb"
+}

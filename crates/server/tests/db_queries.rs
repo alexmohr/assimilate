@@ -360,6 +360,61 @@ async fn the_relocation_pending_migration_resolves_hostnames(pool: PgPool) {
     );
 }
 
+/// What agents are running while the server is upgraded stays on record, so
+/// the relay goes on signing its logins; what is over does not.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_repo_jobs_migration_takes_over_what_is_running(pool: PgPool) {
+    let (agent, repo, _schedule) = create_test_schedule(&pool).await;
+    sqlx::query!(
+        "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, run_id) \
+         VALUES ($1, $2, now(), now(), 'started', 'running'), ($1, $2, now() - interval '1 hour', \
+         now(), 'pending', 'queued'), ($1, $2, now() - interval '2 hours', now(), 'success', \
+         'done')",
+        agent.id,
+        repo.id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "INSERT INTO restore_runs (id, agent_id, repo_id, archive_name, paths, target_path, \
+         status, requested_by) SELECT gen_random_uuid(), $1, $2, 'nightly', '{}', '/restore', \
+         status, 'admin' FROM unnest(ARRAY['running', 'pending', 'success']) AS status",
+        agent.id,
+        repo.id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    for step in [
+        "DROP TABLE repo_jobs",
+        include_str!("../migrations/20261226171500_repo_jobs.sql"),
+    ] {
+        sqlx::raw_sql(step).execute(&pool).await.unwrap();
+    }
+
+    let jobs = sqlx::query!(
+        "SELECT kind, request_id FROM repo_jobs WHERE agent_id = $1 AND repo_id = $2 ORDER BY id",
+        agent.id,
+        repo.id
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let backups: std::collections::BTreeSet<_> = jobs
+        .iter()
+        .filter(|job| job.kind == "backup")
+        .filter_map(|job| job.request_id.as_deref())
+        .collect();
+    assert_eq!(
+        backups.into_iter().collect::<Vec<_>>(),
+        ["queued", "running"]
+    );
+    let restores = jobs.iter().filter(|job| job.kind == "restore").count();
+    assert_eq!((restores, jobs.len()), (1, 3));
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn agent_list(pool: PgPool) {
     db::insert_agent(&pool, "alpha", None, "h1", None, None)

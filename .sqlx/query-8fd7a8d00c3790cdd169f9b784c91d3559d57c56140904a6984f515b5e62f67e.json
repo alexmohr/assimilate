@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "ALTER TABLE repo_jobs RENAME TO repo_jobs_unreadable",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "8fd7a8d00c3790cdd169f9b784c91d3559d57c56140904a6984f515b5e62f67e"
+}

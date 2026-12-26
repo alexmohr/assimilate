@@ -76,6 +76,8 @@ pub mod rate_limit;
 mod redaction_tests;
 /// Catching up a run that failed because the repository host was away.
 pub mod repo_catch_up;
+/// The jobs agents have outstanding, which decide what the SSH relay signs.
+pub mod repo_jobs;
 /// Per-repository mutex that serialises borg operations on the same repo.
 pub mod repo_lock;
 /// Tracks active/queued repository operations for the UI.
@@ -331,6 +333,8 @@ pub struct AppState {
     /// Failed agent authentications per client address, on both agent
     /// endpoints.
     pub agent_auth_failures: IpFailureLimiter,
+    /// When each agent's refused SSH logins were last reported to the admin.
+    pub refusal_reports: ws::ssh_relay::RefusalReports,
     /// Cached session idle timeout in minutes (default 480/8h).
     /// Read from `system_settings` on startup and refreshed when the admin updates it.
     pub session_idle_timeout_minutes: Arc<AtomicI64>,

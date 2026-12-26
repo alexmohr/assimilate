@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO restore_runs (id, agent_id, repo_id, archive_name, paths, target_path, status, requested_by) SELECT gen_random_uuid(), $1, $2, 'nightly', '{}', '/restore', status, 'admin' FROM unnest(ARRAY['running', 'pending', 'success']) AS status",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7412e87b83a51db674faefa98e9ce62bbe1f355e671bde01b6c0629c485715a4"
+}

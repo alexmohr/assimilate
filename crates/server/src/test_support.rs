@@ -269,6 +269,19 @@ pub(crate) async fn insert_agent_schedule(
     schedule.id
 }
 
+/// What `agent_id` has outstanding that the SSH relay signs logins for.
+pub(crate) async fn jobs_on_record(
+    pool: &sqlx::PgPool,
+    agent_id: i64,
+) -> Vec<crate::repo_jobs::RepoJobKind> {
+    crate::db::repo_jobs::list(pool, agent_id)
+        .await
+        .expect("list the agent's jobs")
+        .into_iter()
+        .map(|job| job.kind)
+        .collect()
+}
+
 /// Whether `schedule_id` is enabled.
 pub(crate) async fn schedule_enabled(pool: &sqlx::PgPool, schedule_id: i64) -> bool {
     crate::db::get_schedule_by_id(pool, schedule_id)
@@ -371,6 +384,7 @@ pub(crate) fn build_test_state(pool: sqlx::PgPool, key_material: &[u8]) -> crate
             std::time::Duration::from_mins(1),
         ),
         agent_auth_failures: crate::ws::pre_auth::agent_auth_failure_limiter(),
+        refusal_reports: crate::ws::ssh_relay::RefusalReports::default(),
     }
 }
 

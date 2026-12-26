@@ -45,6 +45,8 @@ pub mod quota;
 /// Repository hosts: the machines borg writes to, and their address, key,
 /// power and availability settings.
 pub mod repo_hosts;
+/// Jobs that need a repository and that agents have outstanding.
+pub mod repo_jobs;
 /// Restores of archive files onto an agent.
 pub mod restore_runs;
 /// Backup run power-management event log queries.

@@ -486,6 +486,7 @@ fn build_app_state(args: BuildAppStateArgs) -> AppState {
         task_registry,
         user_rate_limiter,
         agent_auth_failures: server::ws::pre_auth::agent_auth_failure_limiter(),
+        refusal_reports: server::ws::ssh_relay::RefusalReports::default(),
         session_idle_timeout_minutes: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(480)),
         power_sessions,
         deployment_mode,

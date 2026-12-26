@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE repo_jobs SET started_at = $4 WHERE id = (SELECT id FROM repo_jobs WHERE agent_id = $1 AND repo_id = $2 AND kind = 'backup' AND ($3::TEXT IS NULL OR request_id = $3) ORDER BY id LIMIT 1) AND started_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "40f61f4ad5bd5f44efe7f56741e9b2b775e8ea74f339e889f2e9c6d002e1712c"
+}

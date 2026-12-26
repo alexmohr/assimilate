@@ -6,10 +6,9 @@ use std::path::PathBuf;
 use axum::{Json, extract::State};
 use serde::{Deserialize, Serialize};
 use shared::{
-    protocol::{ServerToAgent, ServerToUi},
+    protocol::ServerToUi,
     responses::{AgentChannelKeyResponse, RepoRef},
     ssh::{SshKeyRegeneratedResponse, SshPublicKeysResponse},
-    types::RepoId,
 };
 use sqlx::PgPool;
 
@@ -23,6 +22,7 @@ use crate::{
     cookies::CookieSecurity,
     db,
     error::ApiError,
+    repo_jobs,
     settings::{
         BackupStallTimeout, BorgQueryTimeout, Bounded, BoundedSetting, DumpStallTimeout,
         RetentionDays, StartedRunLimit,
@@ -729,10 +729,9 @@ pub async fn reset_system(
 
     for agent_id in &agents {
         for repo in &repos {
-            let msg = ServerToAgent::CancelBackup {
-                repo_id: RepoId(repo.id),
-            };
-            if let Err(e) = state.registry.send_to(*agent_id, msg).await {
+            if let Err(e) =
+                repo_jobs::send_cancel(&state.pool, &state.registry, *agent_id, repo.id).await
+            {
                 tracing::warn!(
                     agent_id = *agent_id,
                     repo_id = repo.id,
@@ -777,11 +776,13 @@ pub async fn reset_system(
 
 #[cfg(test)]
 mod tests {
-    use shared::time::Timestamp;
+    use shared::{protocol::ServerToAgent, time::Timestamp, types::RepoId};
     use sqlx::PgPool;
 
     use super::*;
-    use crate::test_support::{build_test_state, insert_auth_user, test_channel_key};
+    use crate::test_support::{
+        build_test_state, insert_auth_user, insert_test_repo, jobs_on_record, test_channel_key,
+    };
 
     /// The reset cancels every in-flight report and announces each backup the
     /// UI still shows as running as stopped, so no progress card is left
@@ -841,6 +842,51 @@ mod tests {
             e,
             ServerToUi::BackupStopped { repo_id: r, .. } if *r == repo_id
         )));
+    }
+
+    /// The reset ends a connected agent's backup, and with it the logins the
+    /// SSH relay signs for it, but for those of the cleanup.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn reset_ends_the_jobs_of_connected_agents(pool: PgPool) {
+        let admin = insert_auth_user(&pool, "reset-admin").await;
+        let state = build_test_state(pool.clone(), b"system-reset-test");
+        let agent = db::insert_agent(&pool, "reset-host", None, "hash", None, None)
+            .await
+            .unwrap();
+        let repo_id = insert_test_repo(&state, "reset-repo").await;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        state
+            .registry
+            .register(agent.id, tx, false, None, None)
+            .await;
+        let backup = ServerToAgent::RunBackupNow {
+            repo_id: RepoId(repo_id),
+            schedule_id: None,
+            request_id: None,
+            run_id: None,
+        };
+        repo_jobs::send(&pool, &state.registry, agent.id, backup)
+            .await
+            .unwrap();
+
+        let Json(response) = reset_system(RequireAdmin(admin), State(state))
+            .await
+            .unwrap();
+
+        assert_eq!(response.notified_agents, 1);
+        assert!(matches!(
+            rx.recv().await,
+            Some(ServerToAgent::RunBackupNow { .. })
+        ));
+        assert!(matches!(
+            rx.recv().await,
+            Some(ServerToAgent::CancelBackup { .. })
+        ));
+        assert_eq!(
+            jobs_on_record(&pool, agent.id).await,
+            [repo_jobs::RepoJobKind::CancelledBackup]
+        );
     }
 
     /// Any signed-in user can read the key, and it is the one the server's

@@ -181,6 +181,8 @@ async fn handle_agent_message_impl(
         }
     };
 
+    crate::repo_jobs::observe(&state.pool, agent_id, &msg).await;
+
     match msg {
         AgentToServer::Pong => {
             if let Err(e) = db::update_last_seen(&state.pool, agent_id).await {
@@ -6628,6 +6630,13 @@ exit 0
             m,
             ServerToAgent::RunBackupNow { run_id: Some(run_id), .. } if run_id == "run-pending"
         )));
+        assert_eq!(
+            crate::test_support::jobs_on_record(&state.pool, agent.id).await,
+            [
+                crate::repo_jobs::RepoJobKind::CancelledBackup,
+                crate::repo_jobs::RepoJobKind::Backup
+            ]
+        );
     }
 
     /// Only the runs a person queued with Run now are handed to a
@@ -6772,6 +6781,11 @@ exit 0
         assert!(
             logs.contains("failed to send pending RunBackupNow on reconnect"),
             "{logs}"
+        );
+        assert_eq!(
+            crate::test_support::jobs_on_record(&pool, agent.id).await,
+            [],
+            "what was not sent is no job"
         );
 
         pool.close().await;

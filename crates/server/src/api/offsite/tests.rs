@@ -100,7 +100,9 @@ fn settings_that_cannot_work_are_refused() {
 #[tokio::test]
 async fn an_endpoint_is_a_public_origin() {
     assert_eq!(
-        validated_endpoint("https://9.9.9.9:9000/").await.unwrap(),
+        validated_endpoint("https://9.9.9.9:9000/", PrivateEndpoints::Refused)
+            .await
+            .unwrap(),
         "https://9.9.9.9:9000"
     );
     for endpoint in [
@@ -111,10 +113,43 @@ async fn an_endpoint_is_a_public_origin() {
         "http://192.168.1.10:9000",
         "s3.example.com",
     ] {
-        let error = validated_endpoint(endpoint).await.unwrap_err();
+        let error = validated_endpoint(endpoint, PrivateEndpoints::Refused)
+            .await
+            .unwrap_err();
         assert!(
             matches!(&error, ApiError::BadRequest(message) if message.starts_with("endpoint")),
             "{endpoint}: {error}"
+        );
+    }
+}
+
+/// With private endpoints allowed, an S3 server at home works over http too,
+/// but nothing else about the endpoint gets looser.
+#[tokio::test]
+async fn an_endpoint_on_a_private_network_is_the_operators_choice() {
+    let minio = "http://192.168.1.10:9000";
+    let refused = validated_endpoint(minio, PrivateEndpoints::Refused).await;
+    let message = refused.unwrap_err().to_string();
+    assert!(
+        message.contains("ASSIMILATE_ALLOW_PRIVATE_ENDPOINTS=true"),
+        "{message}"
+    );
+    let allowed = validated_endpoint(minio, PrivateEndpoints::Allowed).await;
+    assert_eq!(allowed.unwrap(), minio);
+
+    for endpoint in [
+        "http://127.0.0.1:9000",
+        "http://[::1]:9000",
+        "http://169.254.169.254",
+        "http://[fd00:ec2::254]",
+        "http://192.168.1.10:9000/backups",
+        "http://user:pw@192.168.1.10:9000",
+        "ftp://192.168.1.10",
+    ] {
+        let result = validated_endpoint(endpoint, PrivateEndpoints::Allowed).await;
+        assert!(
+            matches!(&result, Err(ApiError::BadRequest(_))),
+            "{endpoint}: {result:?}"
         );
     }
 }

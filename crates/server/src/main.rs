@@ -62,6 +62,8 @@ enum StartupError {
     RustlsProvider,
     #[error("invalid ASSIMILATE_DEPLOYMENT_MODE (expected `server` or `desktop`): {0}")]
     DeploymentMode(#[from] strum::ParseError),
+    #[error(transparent)]
+    PrivateEndpoints(#[from] server::private_endpoints::InvalidPrivateEndpoints),
 }
 
 /// How startup keeps trying to reach a database that may still be booting.
@@ -278,6 +280,7 @@ async fn main() -> Result<(), StartupError> {
     let secret_key = server::secret_key::SecretKey::from_env()?;
     let deployment_mode = deployment_mode()?;
     let cookie_security = server::cookies::CookieSecurity::from_env();
+    let private_endpoints = server::private_endpoints::PrivateEndpoints::from_env()?;
 
     let max_connections: u32 = std::env::var("ASSIMILATE_DB_MAX_CONN")
         .ok()
@@ -326,6 +329,7 @@ async fn main() -> Result<(), StartupError> {
         shutdown_token: shutdown_token.clone(),
         deployment_mode,
         cookie_security,
+        private_endpoints,
     });
 
     // Load the cached session idle timeout from the database
@@ -435,6 +439,7 @@ struct BuildAppStateArgs {
     shutdown_token: tokio_util::sync::CancellationToken,
     deployment_mode: shared::types::DeploymentMode,
     cookie_security: server::cookies::CookieSecurity,
+    private_endpoints: server::private_endpoints::PrivateEndpoints,
 }
 
 fn build_app_state(args: BuildAppStateArgs) -> AppState {
@@ -451,6 +456,7 @@ fn build_app_state(args: BuildAppStateArgs) -> AppState {
         shutdown_token,
         deployment_mode,
         cookie_security,
+        private_endpoints,
     } = args;
     let task_registry = shared::task_registry::TaskRegistry::default();
 
@@ -493,6 +499,7 @@ fn build_app_state(args: BuildAppStateArgs) -> AppState {
         power_sessions,
         deployment_mode,
         cookie_security,
+        private_endpoints,
         metrics: server::metrics::MetricsState::default(),
         deploy_jobs: server::deploy_jobs::DeployJobs::default(),
         pending_agent_updates: server::new_pending_map(),
@@ -1712,9 +1719,9 @@ fn build_router(state: &AppState, login_router: Router<AppState>) -> Router<AppS
         .merge(login_router)
         .merge(authenticated_routes)
         .merge(misc_routes())
-        .layer(axum::Extension(OidcClient::new(
-            OutboundPolicy::PublicHttps,
-        )))
+        .layer(axum::Extension(OidcClient::new(OutboundPolicy::Https(
+            state.private_endpoints,
+        ))))
 }
 
 /// Adds the docs and the frontend build, where their directories exist, and
@@ -1986,6 +1993,7 @@ mod tests {
             shutdown_token: tokio_util::sync::CancellationToken::new(),
             deployment_mode: shared::types::DeploymentMode::default(),
             cookie_security: server::cookies::CookieSecurity::default(),
+            private_endpoints: server::private_endpoints::PrivateEndpoints::default(),
             pool,
         })
     }

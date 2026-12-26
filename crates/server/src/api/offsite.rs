@@ -28,6 +28,7 @@ use crate::{
     error::{ApiError, ApiJson},
     notifications::net,
     offsite::{self, LostData},
+    private_endpoints::PrivateEndpoints,
 };
 
 /// The longest a copy may be behind before an alert: a year.
@@ -127,9 +128,13 @@ fn validate(req: &UpdateOffsiteCopyRequest) -> Result<(), ApiError> {
 }
 
 /// The endpoint without a trailing slash, checked like every other URL an
-/// admin has the server send requests to.
-async fn validated_endpoint(endpoint: &str) -> Result<String, ApiError> {
-    let (url, _) = net::validate_outbound_url(endpoint)
+/// admin has the server send requests to, except that the operator can allow
+/// one on a private network.
+async fn validated_endpoint(
+    endpoint: &str,
+    private_endpoints: PrivateEndpoints,
+) -> Result<String, ApiError> {
+    let (url, _) = net::validate_endpoint_url(endpoint, private_endpoints)
         .await
         .map_err(|e| ApiError::BadRequest(format!("endpoint: {e}")))?;
     let origin = url.origin().ascii_serialization();
@@ -201,7 +206,7 @@ pub async fn update_offsite_copy(
 ) -> Result<Json<Option<OffsiteCopyResponse>>, ApiError> {
     ensure_repo(&state, repo_id).await?;
     validate(&req)?;
-    let endpoint = validated_endpoint(&req.endpoint).await?;
+    let endpoint = validated_endpoint(&req.endpoint, state.private_endpoints).await?;
     let secret_access_key_encrypted = match &req.secret_access_key {
         Some(secret) => shared::crypto::encrypt_passphrase(secret, &state.encryption_key)?,
         None => db::offsite::get(&state.pool, repo_id)

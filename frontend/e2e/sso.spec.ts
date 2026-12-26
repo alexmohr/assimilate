@@ -5,8 +5,8 @@ import { expect, loginAsAdmin, openSettingsSection, test } from './fixtures'
 import type { Locator, Page } from '@playwright/test'
 
 /**
- * Single sign-on in the browser. The server only talks to a provider at a
- * public address, so no provider can run next to it here: signing in from end
+ * Single sign-on in the browser. The demo server only talks to a provider
+ * at a public address, so no provider can run next to it here: signing in from end
  * to end is covered by the server's own tests (`api/sso/tests.rs`), and these
  * cover the settings and what a user sees on either side of the provider.
  */
@@ -55,6 +55,17 @@ test('a provider at a private address cannot be turned on', async ({ page }) => 
 
   const options = await page.request.get('/api/auth/sso')
   expect(await options.json()).toEqual({ button_label: null, required: false })
+})
+
+test('a refused provider on the own network names the setting that allows it', async ({ page }) => {
+  const panel = await openSsoPanel(page)
+
+  await panel.getByRole('switch', { name: 'Enable single sign-on' }).click()
+  await panel.locator('#sso-issuer').fill('https://192.168.1.20')
+  await panel.locator('#sso-client-id').fill('assimilate')
+  await panel.locator('#sso-client-secret').fill('e2e-client-secret')
+  await panel.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(panel.locator('.form-error')).toContainText('ASSIMILATE_ALLOW_PRIVATE_ENDPOINTS')
 })
 
 test('the login page sends the user to the provider and back to the page they asked for', async ({

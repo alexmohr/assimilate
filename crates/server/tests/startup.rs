@@ -149,3 +149,83 @@ async fn a_server_whose_port_is_taken_exits_without_announcing_it(pool: PgPool) 
     let announced = tokio::fs::try_exists(dir.path().join("server.addr")).await;
     assert!(!announced.unwrap());
 }
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires DATABASE_URL"]
+async fn an_unknown_choice_about_private_endpoints_stops_the_server(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let server = server(&pool, dir.path(), "127.0.0.1:0", PASSWORD)
+        .await
+        .env("ASSIMILATE_ALLOW_PRIVATE_ENDPOINTS", "yes")
+        .spawn()
+        .unwrap();
+
+    let status = exit_of(server).await;
+
+    assert!(!status.success());
+    let log = log_of(dir.path()).await;
+    assert!(
+        log.contains("ASSIMILATE_ALLOW_PRIVATE_ENDPOINTS must be `true` or `false`, not \"yes\""),
+        "{log}"
+    );
+}
+
+/// Turns single sign-on on with a provider at a private address, on a server
+/// started with `private_endpoints`, and returns why that failed.
+#[cfg(test)]
+async fn private_provider_failure(pool: &PgPool, private_endpoints: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let _server = server(pool, dir.path(), "127.0.0.1:0", PASSWORD)
+        .await
+        .env("ASSIMILATE_ALLOW_PRIVATE_ENDPOINTS", private_endpoints)
+        .spawn()
+        .unwrap();
+    let addr = announced(dir.path()).await;
+    server::db::set_setting(pool, "public_url", "https://backup.example.com")
+        .await
+        .unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let login = client
+        .post(format!("http://{addr}/api/auth/login"))
+        .json(&json!({"username": "admin", "password": PASSWORD}))
+        .send()
+        .await
+        .unwrap();
+    let cookie = login.headers().get("set-cookie").unwrap();
+    let cookie = cookie.to_str().unwrap().split(';').next().unwrap();
+    let saved = client
+        .put(format!("http://{addr}/api/system/sso"))
+        .header("cookie", cookie)
+        .json(&json!({
+            "enabled": true,
+            // The discard port, so that nothing answers.
+            "issuer": "https://10.255.255.254:9",
+            "client_id": "assimilate",
+            "client_secret": "not-used",
+            "scopes": "openid",
+            "button_label": "Sign in",
+            "username_claim": "preferred_username",
+            "groups_claim": null,
+            "auto_provision": false,
+            "break_glass_user_id": null,
+            "mappings": [],
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(saved.status(), StatusCode::BAD_GATEWAY);
+    saved.text().await.unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires DATABASE_URL"]
+async fn the_environment_decides_whether_a_provider_may_be_on_a_private_network(pool: PgPool) {
+    let refused = private_provider_failure(&pool, "false").await;
+    assert!(
+        refused.contains("ASSIMILATE_ALLOW_PRIVATE_ENDPOINTS=true"),
+        "{refused}"
+    );
+
+    let tried = private_provider_failure(&pool, "true").await;
+    assert!(tried.contains("could not be reached"), "{tried}");
+}

@@ -8,6 +8,7 @@ use sqlx::PgPool;
 use super::*;
 use crate::{
     db::offsite::OffsiteCopySettings,
+    private_endpoints::PrivateEndpoints,
     test_support::{build_test_state, insert_test_repo},
 };
 
@@ -178,6 +179,37 @@ async fn an_endpoint_that_became_private_is_not_contacted(pool: PgPool) {
 
     let error = stored(&state, repo_id).await.last_error.unwrap();
     assert!(error.contains("private/reserved"), "{error}");
+}
+
+/// The stored folder is not valid either, so that once the endpoint is allowed
+/// the copy stops there, before anything is sent.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_stored_endpoint_on_a_private_network_needs_the_operators_choice(pool: PgPool) {
+    let mut state = build_test_state(pool, b"offsite-run-test-key-material-32");
+    let repo_id = insert_test_repo(&state, "private-network").await;
+    configure(&state, repo_id, "http://192.168.1.10:9000").await;
+    sqlx::query!("UPDATE offsite_copies SET prefix = 'a//b'")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    let error = execute(&state, repo_id, LostData::Refuse)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, CopyError::Settings(_)), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("ASSIMILATE_ALLOW_PRIVATE_ENDPOINTS"),
+        "{error}"
+    );
+
+    state.private_endpoints = PrivateEndpoints::Allowed;
+    let error = execute(&state, repo_id, LostData::Refuse)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, CopyError::Store(_)), "{error}");
 }
 
 #[ignore = "requires DATABASE_URL"]

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use std::{net::SocketAddr, time::Duration};
+use std::{
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
 
 pub use self::http_error::HttpError;
 pub(crate) use self::{
@@ -9,6 +12,7 @@ pub(crate) use self::{
     ip::Reach,
 };
 use super::NotificationError;
+use crate::private_endpoints::{PRIVATE_ENDPOINTS_VAR, PrivateEndpoints};
 
 mod http_error;
 mod ip;
@@ -97,6 +101,60 @@ pub(crate) async fn validate_url_within(
     url: &str,
     reach: Reach,
 ) -> Result<(reqwest::Url, Vec<SocketAddr>), NotificationError> {
+    let (url, addrs) = resolve(url).await?;
+    check_addresses(&addrs, reach)?;
+    Ok((url, addrs))
+}
+
+/// [`validate_outbound_url`] for a single sign-on provider or an S3 endpoint, which may be on a
+/// private network if the operator allows that. A refusal says how, if it would help.
+pub(crate) async fn validate_endpoint_url(
+    url: &str,
+    private_endpoints: PrivateEndpoints,
+) -> Result<(reqwest::Url, Vec<SocketAddr>), NotificationError> {
+    let (url, addrs) = resolve(url).await?;
+    check_endpoint_addresses(&addrs, private_endpoints)?;
+    Ok((url, addrs))
+}
+
+fn check_endpoint_addresses(
+    addrs: &[SocketAddr],
+    private_endpoints: PrivateEndpoints,
+) -> Result<(), NotificationError> {
+    check_addresses(addrs, private_endpoints.reach()).map_err(|refused| {
+        if check_addresses(addrs, PrivateEndpoints::Allowed.reach()).is_ok() {
+            NotificationError::Config(format!(
+                "{refused}; to use a server on a private network, start Assimilate with \
+                 {PRIVATE_ENDPOINTS_VAR}=true"
+            ))
+        } else {
+            refused.into()
+        }
+    })
+}
+
+/// A host resolved to an address that requests must not go to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("URL resolves to a private/reserved address ({0}) which is not allowed")]
+struct BlockedAddress(IpAddr);
+
+impl From<BlockedAddress> for NotificationError {
+    fn from(refused: BlockedAddress) -> Self {
+        Self::Config(refused.to_string())
+    }
+}
+
+/// Fails if any of `addrs` is out of `reach`, so a name cannot hide one behind another.
+fn check_addresses(addrs: &[SocketAddr], reach: Reach) -> Result<(), BlockedAddress> {
+    addrs
+        .iter()
+        .map(SocketAddr::ip)
+        .find(|&ip| !reach.allows(ip))
+        .map_or(Ok(()), |ip| Err(BlockedAddress(ip)))
+}
+
+/// Checks that `url` is `http(s)`, and returns it with every address its host resolves to.
+async fn resolve(url: &str) -> Result<(reqwest::Url, Vec<SocketAddr>), NotificationError> {
     let parsed = reqwest::Url::parse(url)
         .map_err(|e| NotificationError::Config(format!("invalid URL: {e}")))?;
 
@@ -118,21 +176,12 @@ pub(crate) async fn validate_url_within(
         .map_err(|e| NotificationError::Config(format!("failed to resolve host '{host}': {e}")))?
         .collect();
 
-    for addr in &addrs {
-        if !reach.allows(addr.ip()) {
-            return Err(NotificationError::Config(format!(
-                "URL resolves to a private/reserved address ({}) which is not allowed",
-                addr.ip()
-            )));
-        }
-    }
-
     Ok((parsed, addrs))
 }
 
 #[cfg(test)]
 pub(super) mod tests {
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use std::net::{Ipv4Addr, Ipv6Addr};
 
     use super::{ip::is_private_ip, *};
 
@@ -280,6 +329,64 @@ pub(super) mod tests {
         assert_eq!(parsed.as_str(), url);
         let ips: Vec<IpAddr> = addrs.iter().map(SocketAddr::ip).collect();
         assert_eq!(ips, ["192.168.1.20".parse::<IpAddr>().unwrap()]);
+    }
+
+    fn addrs(ips: &[&str]) -> Vec<SocketAddr> {
+        ips.iter()
+            .map(|ip| SocketAddr::new(ip.parse().unwrap(), 443))
+            .collect()
+    }
+
+    fn endpoint_refusal(ips: &[&str], private_endpoints: PrivateEndpoints) -> Option<String> {
+        check_endpoint_addresses(&addrs(ips), private_endpoints)
+            .err()
+            .map(|e| e.to_string())
+    }
+
+    #[test]
+    fn a_name_is_refused_if_any_of_its_addresses_is() {
+        use PrivateEndpoints::{Allowed, Refused};
+        let private_too = ["9.9.9.9", "192.168.1.20", "fd12::1"];
+        let refusal = endpoint_refusal(&private_too, Refused).unwrap();
+        assert!(refusal.contains("(192.168.1.20)"), "{refusal}");
+        assert_eq!(endpoint_refusal(&private_too, Allowed), None);
+        assert_eq!(endpoint_refusal(&["9.9.9.9", "2620:fe::fe"], Refused), None);
+
+        for never in ["127.0.0.1", "169.254.169.254", "fd00:ec2::254"] {
+            let mixed = ["9.9.9.9", "192.168.1.20", never];
+            let refusal = endpoint_refusal(&mixed, Allowed).unwrap();
+            assert!(refusal.contains(&format!("({never})")), "{refusal}");
+        }
+        assert!(check_addresses(&addrs(&private_too), Reach::Public).is_err());
+    }
+
+    /// Only where setting the variable makes the difference.
+    #[test]
+    fn an_endpoint_refusal_names_the_variable_that_would_allow_it() {
+        let hint = |ips: &[&str], private_endpoints| {
+            endpoint_refusal(ips, private_endpoints)
+                .unwrap()
+                .contains("ASSIMILATE_ALLOW_PRIVATE_ENDPOINTS=true")
+        };
+        assert!(hint(&["10.0.0.5"], PrivateEndpoints::Refused));
+        assert!(!hint(&["127.0.0.1"], PrivateEndpoints::Refused));
+        assert!(!hint(&["10.0.0.5", "::1"], PrivateEndpoints::Refused));
+        assert!(!hint(&["127.0.0.1"], PrivateEndpoints::Allowed));
+    }
+
+    /// The variable is for sign-in providers and S3 only: this check, which webhooks and push
+    /// endpoints go through, takes no part of it and does not suggest it.
+    #[tokio::test]
+    async fn webhooks_and_push_do_not_get_private_networks() {
+        for url in [
+            "https://10.0.0.5",
+            "https://100.64.0.1",
+            "https://[fd12::1]",
+        ] {
+            let refusal = validate_outbound_url(url).await.unwrap_err().to_string();
+            assert!(refusal.contains("private/reserved"), "{refusal}");
+            assert!(!refusal.contains("ASSIMILATE_"), "{refusal}");
+        }
     }
 
     #[tokio::test]

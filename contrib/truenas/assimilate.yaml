@@ -39,6 +39,8 @@ services:
       # false allows signing in over plain http://
       ASSIMILATE_SECURE_COOKIES: ${ASSIMILATE_SECURE_COOKIES:-true}
       ASSIMILATE_TRUSTED_PROXIES: ${ASSIMILATE_TRUSTED_PROXIES:-}
+      # true allows a sign-in provider and S3 storage on your own network
+      ASSIMILATE_ALLOW_PRIVATE_ENDPOINTS: ${ASSIMILATE_ALLOW_PRIVATE_ENDPOINTS:-false}
     volumes:
       - type: bind
         source: ./ssh

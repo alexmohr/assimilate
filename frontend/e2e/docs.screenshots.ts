@@ -46,9 +46,17 @@ interface Named {
   name?: string | null
 }
 
+interface SettleOptions {
+  /**
+   * False while a sandboxed frame is open, during which Chromium never reports
+   * the network as idle. Wait for the frame's content instead.
+   */
+  networkIdle?: boolean
+}
+
 /** Waits for loading indicators to clear and late layout to settle. */
-async function settle(page: Page): Promise<void> {
-  await page.waitForLoadState('networkidle')
+async function settle(page: Page, opts: SettleOptions = {}): Promise<void> {
+  if (opts.networkIdle ?? true) await page.waitForLoadState('networkidle')
   await expect(page.locator('.spinner-wrapper[role="status"]')).toHaveCount(0, {
     timeout: 15_000,
   })
@@ -93,12 +101,17 @@ async function shotTo(
   )
 }
 
-async function shotOf(locator: Locator, name: string): Promise<void> {
-  await shotOfTo(locator, DOCS_DIR, name)
+async function shotOf(locator: Locator, name: string, opts: SettleOptions = {}): Promise<void> {
+  await shotOfTo(locator, DOCS_DIR, name, opts)
 }
 
-async function shotOfTo(locator: Locator, dir: string, name: string): Promise<void> {
-  await settle(locator.page())
+async function shotOfTo(
+  locator: Locator,
+  dir: string,
+  name: string,
+  opts: SettleOptions = {},
+): Promise<void> {
+  await settle(locator.page(), opts)
   await locator.scrollIntoViewIfNeeded()
   await save(locator.page(), dir, name, (path) =>
     locator.screenshot({ path, animations: 'disabled' }),
@@ -675,6 +688,17 @@ test.describe('signed in', () => {
         name,
       )
     }
+
+    // The email channel's weekly report: when it is sent, and what it says.
+    await visit(page, `/notifications/channels/${email}?section=report`)
+    const report = page
+      .locator('.accordion-list > section')
+      .filter({ has: page.locator('#acc-body-report') })
+    await shotOf(report, 'notification-summary-report')
+    await report.getByRole('button', { name: 'Preview' }).click()
+    const mail = page.locator('iframe[title="Email preview"]')
+    await expect(mail.contentFrame().getByRole('heading', { name: 'Backups' })).toBeVisible()
+    await shotOf(mail, 'summary-report-email', { networkIdle: false })
 
     // New opens the channel wizard on a page of its own, not a dialog.
     await visit(page, '/notifications/new')

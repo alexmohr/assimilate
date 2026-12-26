@@ -619,6 +619,7 @@ fn test_app_stats_and_notification_routes() -> Router<server::AppState> {
             "/api/notifications/channels/{id}/test",
             post(server::api::notifications::test_channel),
         )
+        .merge(summary_report_routes())
         .route(
             "/api/notifications/validate-smtp",
             post(server::api::notifications::validate_smtp),
@@ -640,6 +641,23 @@ fn test_app_stats_and_notification_routes() -> Router<server::AppState> {
         .route(
             "/api/system/settings",
             get(server::api::system::get_settings).put(server::api::system::update_settings),
+        )
+}
+
+#[cfg(test)]
+fn summary_report_routes() -> Router<server::AppState> {
+    Router::new()
+        .route(
+            "/api/notifications/channels/{id}/report",
+            put(server::api::notifications::update_report),
+        )
+        .route(
+            "/api/notifications/channels/{id}/report/preview",
+            get(server::api::notifications::preview_report),
+        )
+        .route(
+            "/api/notifications/channels/{id}/report/send",
+            post(server::api::notifications::send_report),
         )
 }
 
@@ -22602,4 +22620,39 @@ async fn test_messaging_service_settings_are_validated() {
     let resp = oneshot(&mut app, req).await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     assert!(body_json(resp).await.to_string().contains("topic"));
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_summary_reports_are_set_previewed_and_sent_by_admins_only() {
+    let (pool, mut app) = authed_test_app().await;
+    let id = create_ntfy_channel_with_token(&mut app).await;
+    let path = format!("/api/notifications/channels/{id}/report");
+    let weekly = json!({ "frequency": "weekly", "weekday": "friday", "time": "06:30" });
+
+    let saved = oneshot(&mut app, json_request("PUT", &path, Some(weekly.clone()))).await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    assert_eq!(body_json(saved).await.get("report"), Some(&weekly));
+    let bad = json!({ "frequency": "daily", "time": "25:00" });
+    let refused = oneshot(&mut app, json_request("PUT", &path, Some(bad))).await;
+    assert!(refused.status().is_client_error());
+
+    let preview = oneshot(&mut app, get_request(&format!("{path}/preview"))).await;
+    assert_eq!(preview.status(), StatusCode::OK);
+    let preview = body_json(preview).await.to_string();
+    assert!(preview.contains("Weekly backup report"), "{preview}");
+
+    let viewer = insert_viewer_only_session(&pool, "summary-report").await;
+    for (method, uri, body) in [
+        ("PUT", path.clone(), Some(weekly)),
+        ("GET", format!("{path}/preview"), None),
+        ("POST", format!("{path}/send"), None),
+    ] {
+        let mut request = json_request(method, &uri, body);
+        request
+            .headers_mut()
+            .insert("cookie", format!("session={viewer}").parse().unwrap());
+        let resp = oneshot(&mut app, request).await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{method} {uri}");
+    }
 }

@@ -56,6 +56,7 @@ import {
   type ServiceDraft,
 } from '../utils/serviceChannels'
 import { validateEmailConfig } from '../utils/smtpValidation'
+import { carriesReports } from '../utils/summaryReport'
 import {
   duplicateHeaderNames,
   headersForRequest,
@@ -86,6 +87,7 @@ import PaneRow from '../components/PaneRow.vue'
 import ScopeSelector from '../components/ScopeSelector.vue'
 import ServiceConfigFields from '../components/ServiceConfigFields.vue'
 import SettingsRail, { type SettingsSections } from '../components/SettingsRail.vue'
+import SummaryReportSection from '../components/SummaryReportSection.vue'
 
 /**
  * One notification channel: where it delivers, which events it is told
@@ -118,14 +120,18 @@ const section = computed<ChannelSection>({
   },
 })
 
-const sections: SettingsSections<ChannelSection> = [
-  { id: 'settings', label: 'Delivery' },
-  { id: 'events', label: 'Events' },
-  { id: 'scope', label: 'Scope' },
-  { id: 'link', label: 'Link' },
-  { id: 'content', label: 'Content' },
-  { id: 'history', label: 'Delivery history' },
-]
+const sections = computed((): SettingsSections<ChannelSection> => {
+  const reports = channel.value && carriesReports(channel.value.channel_type)
+  return [
+    { id: 'settings', label: 'Delivery' },
+    { id: 'events', label: 'Events' },
+    { id: 'scope', label: 'Scope' },
+    { id: 'link', label: 'Link' },
+    { id: 'content', label: 'Content' },
+    ...(reports ? [{ id: 'report', label: 'Summary report' } as const] : []),
+    { id: 'history', label: 'Delivery history' },
+  ]
+})
 
 /** This channel's deliveries, newest first. */
 const ownDeliveries = computed((): NotificationDeliveryResponse[] =>
@@ -698,6 +704,13 @@ async function confirmDelete(): Promise<void> {
             :key="channel.id"
             :channel="channel"
             standalone
+            @updated="channel = $event"
+          />
+
+          <SummaryReportSection
+            v-else-if="current === 'report'"
+            :key="channel.id"
+            :channel="channel"
             @updated="channel = $event"
           />
 

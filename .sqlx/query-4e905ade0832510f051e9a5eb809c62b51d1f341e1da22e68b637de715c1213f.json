@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE notification_channels SET report_covered_until = CASE WHEN (report_frequency, report_weekday, report_time) = ($2::text, $3::text, $4::text) THEN report_covered_until ELSE NOW() END, report_frequency = $2, report_weekday = $3, report_time = $4, updated_at = NOW() WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4e905ade0832510f051e9a5eb809c62b51d1f341e1da22e68b637de715c1213f"
+}

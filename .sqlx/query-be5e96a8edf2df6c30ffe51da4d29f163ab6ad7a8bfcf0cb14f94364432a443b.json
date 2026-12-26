@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE notification_deliveries SET status = 'failed', error_message = 'the server stopped while this was being sent' WHERE channel_id = $1 AND event_type = $2 AND status = 'pending'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "be5e96a8edf2df6c30ffe51da4d29f163ab6ad7a8bfcf0cb14f94364432a443b"
+}

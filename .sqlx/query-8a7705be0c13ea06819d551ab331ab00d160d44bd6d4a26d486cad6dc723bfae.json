@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE notification_deliveries SET status = CASE WHEN $2::text IS NULL THEN 'sent' ELSE 'failed' END, error_message = $2 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8a7705be0c13ea06819d551ab331ab00d160d44bd6d4a26d486cad6dc723bfae"
+}

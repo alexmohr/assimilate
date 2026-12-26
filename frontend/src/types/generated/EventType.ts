@@ -21,4 +21,5 @@ export type EventType =
   | "canary_failed"
   | "backup_incomplete"
   | "offsite_copy_failed"
-  | "offsite_copy_behind";
+  | "offsite_copy_behind"
+  | "summary_report";

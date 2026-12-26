@@ -1549,6 +1549,18 @@ fn notification_routes() -> Router<AppState> {
             post(api::notifications::test_channel),
         )
         .route(
+            "/api/notifications/channels/{id}/report",
+            put(api::notifications::update_report),
+        )
+        .route(
+            "/api/notifications/channels/{id}/report/preview",
+            get(api::notifications::preview_report),
+        )
+        .route(
+            "/api/notifications/channels/{id}/report/send",
+            post(api::notifications::send_report),
+        )
+        .route(
             "/api/notifications/rules",
             get(api::notifications::list_rules).post(api::notifications::create_rule),
         )

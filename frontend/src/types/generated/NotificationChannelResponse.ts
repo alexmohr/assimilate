@@ -6,6 +6,7 @@ import type { MessageTemplates } from "./MessageTemplates";
 import type { NotificationLink } from "./NotificationLink";
 import type { NtfyConfig } from "./NtfyConfig";
 import type { PushoverConfig } from "./PushoverConfig";
+import type { SummaryReportSettings } from "./SummaryReportSettings";
 import type { TelegramConfig } from "./TelegramConfig";
 import type { WebPushConfig } from "./WebPushConfig";
 import type { WebhookConfig } from "./WebhookConfig";
@@ -52,6 +53,10 @@ export type NotificationChannelResponse =
      * Where this channel's notifications link to.
      */
     link: NotificationLink;
+    /**
+     * When this channel sends a summary report.
+     */
+    report: SummaryReportSettings;
     /**
      * When the channel was created.
      */

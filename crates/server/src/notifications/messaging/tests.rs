@@ -323,6 +323,7 @@ fn events_are_as_serious_as_they_sound() {
     for (event_type, severity) in [
         (EventType::BackupSuccess, Severity::Success),
         (EventType::AgentConnected, Severity::Info),
+        (EventType::SummaryReport, Severity::Info),
         (EventType::AgentDisconnected, Severity::Warning),
         (EventType::BackupIncomplete, Severity::Warning),
         (EventType::CanaryFailed, Severity::Failure),

@@ -35,6 +35,7 @@ vi.mock('../api/notifications', () => ({
   subscribePush: vi.fn(),
   validateSmtp: vi.fn(),
   previewTemplate: vi.fn(),
+  updateSummaryReport: vi.fn(),
 }))
 
 vi.mock('../api/client', () => ({
@@ -65,6 +66,7 @@ import {
   subscribePush,
   testChannel,
   updateChannel,
+  updateSummaryReport,
   validateSmtp,
 } from '../api/notifications'
 import { apiClient } from '../api/client'
@@ -845,6 +847,27 @@ describe('ChannelDetailView', () => {
       )
       expect(wrapper.find('.detail-name').text()).toBe('Ops Webhook')
       expect(scopeBoxes(wrapper)).toHaveLength(0)
+    })
+  })
+
+  describe('summary report', () => {
+    it('shows the saved schedule', async () => {
+      const report = { frequency: 'daily', weekday: 'monday', time: '06:00' } as const
+      vi.mocked(updateSummaryReport).mockResolvedValue({ ...EMAIL_CHANNEL, report })
+      const wrapper = await mountChannel(2, 'report')
+      const pane = wrapper.find('#acc-body-report')
+      expect(infoGrid(pane)).toEqual({ Sent: 'Off' })
+
+      await pane.find('button').trigger('click')
+      await wrapper.find('#report-frequency').setValue('daily')
+      await click(wrapper, 'Save')
+      expect(infoGrid(wrapper.find('#acc-body-report'))).toEqual({ Sent: 'Daily at 06:00' })
+    })
+
+    it('is not offered for a channel whose messages are too short', async () => {
+      const wrapper = await mountChannel(3)
+      expect(wrapper.find('#acc-head-history').exists()).toBe(true)
+      expect(wrapper.find('#acc-head-report').exists()).toBe(false)
     })
   })
 

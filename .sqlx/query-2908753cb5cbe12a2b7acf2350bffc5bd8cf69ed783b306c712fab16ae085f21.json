@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE notification_channels SET report_covered_until = $3 WHERE id = $1 AND report_covered_until = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2908753cb5cbe12a2b7acf2350bffc5bd8cf69ed783b306c712fab16ae085f21"
+}

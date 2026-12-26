@@ -10,6 +10,8 @@ import type {
   NotificationRuleResponse,
   PushSubscriptionResponse,
   SmtpSecurity,
+  SummaryReportPreview,
+  SummaryReportSettings,
   TemplatePreviewRequest,
   TemplatePreviewResponse,
   UpdateChannelRequest,
@@ -47,6 +49,31 @@ export async function deleteChannel(id: number): Promise<void> {
 
 export async function testChannel(id: number): Promise<void> {
   await apiClient.post(`/notifications/channels/${id}/test`)
+}
+
+/** Sets when a channel sends its summary report. */
+export async function updateSummaryReport(
+  id: number,
+  settings: SummaryReportSettings,
+): Promise<NotificationChannelResponse> {
+  const response = await apiClient.put<NotificationChannelResponse>(
+    `/notifications/channels/${id}/report`,
+    settings,
+  )
+  return response.data
+}
+
+/** The summary report a channel would send now. */
+export async function previewSummaryReport(id: number): Promise<SummaryReportPreview> {
+  const response = await apiClient.get<SummaryReportPreview>(
+    `/notifications/channels/${id}/report/preview`,
+  )
+  return response.data
+}
+
+/** Sends a channel's summary report now, besides the scheduled ones. */
+export async function sendSummaryReport(id: number): Promise<void> {
+  await apiClient.post(`/notifications/channels/${id}/report/send`)
 }
 
 export async function listRules(): Promise<NotificationRuleResponse[]> {

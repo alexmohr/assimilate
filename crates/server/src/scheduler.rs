@@ -206,6 +206,11 @@ pub async fn run(state: AppState) {
         supervised("session cleanup", &state, run_session_cleanup_ticks),
         supervised("stale run sweep", &state, run_stale_run_sweeps),
         supervised("mount sweep", &state, crate::mounts::run_sweeps),
+        supervised(
+            "summary reports",
+            &state,
+            crate::notifications::summary_report::run_ticks
+        ),
     );
 }
 
@@ -675,6 +680,10 @@ async fn handle_scheduled_sync_success(success: ScheduledSyncSuccess<'_>) {
 /// rather than a report/event retention policy a user would want to tune.
 const LOGIN_ATTEMPT_RETENTION_DAYS: i64 = 90;
 
+/// Not user-configurable either: only the summary reports read check results,
+/// and none looks back further than the last one sent.
+const CHECK_RESULT_RETENTION_DAYS: i64 = 90;
+
 /// Reads a `*_retention_days` setting, falling back to `legacy` (the old
 /// single `retention_days` setting) and then `default` if unset or
 /// unparseable.
@@ -741,6 +750,9 @@ async fn run_retention_cleanup(pool: &PgPool) -> Result<(), crate::error::ApiErr
     {
         login_attempts_deleted = db::delete_login_attempts_before(pool, cutoff).await?;
     }
+    let checks_from =
+        Timestamp::now().saturating_sub(shared::time::days(CHECK_RESULT_RETENTION_DAYS));
+    db::summary_reports::delete_check_results_before(pool, checks_from).await?;
 
     let now = Timestamp::now();
     if let Some(cutoff) = retention_cutoff("report_retention_days", report_days, now) {

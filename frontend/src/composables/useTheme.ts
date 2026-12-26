@@ -26,7 +26,15 @@ function getSystemPreference(): ResolvedTheme {
 }
 
 function isTheme(v: string): v is Theme {
-  return v === 'light' || v === 'dark' || v === 'charcoal' || v === 'warm' || v === 'auto'
+  return (
+    v === 'light' ||
+    v === 'dark' ||
+    v === 'charcoal' ||
+    v === 'warm' ||
+    v === 'borg-dark' ||
+    v === 'borg-light' ||
+    v === 'auto'
+  )
 }
 
 function getStoredTheme(): Theme | null {
@@ -47,22 +55,29 @@ function resolveTheme(t: Theme): ResolvedTheme {
   return t
 }
 
-/** Whether a theme is one of the dark ones, which all carry the `dark` class. */
-function isDarkTheme(t: ResolvedTheme): boolean {
-  return t !== 'light'
+/** Whether each theme is a dark one; the dark ones all carry the `dark` class. */
+const THEME_IS_DARK: Record<ResolvedTheme, boolean> = {
+  light: false,
+  dark: true,
+  charcoal: true,
+  warm: true,
+  'borg-dark': true,
+  'borg-light': false,
 }
 
-/** The class a theme adds on top of `dark`; the plain dark theme has none. */
+/** The class a theme adds of its own; the plain light and dark themes have none. */
 const THEME_CLASS: Record<ResolvedTheme, string | null> = {
   light: null,
   dark: null,
   charcoal: 'theme-charcoal',
   warm: 'theme-warm',
+  'borg-dark': 'theme-borg-dark',
+  'borg-light': 'theme-borg-light',
 }
 
 function applyTheme(t: ResolvedTheme): void {
   const html = document.documentElement
-  html.classList.toggle('dark', isDarkTheme(t))
+  html.classList.toggle('dark', THEME_IS_DARK[t])
   for (const cls of Object.values(THEME_CLASS)) {
     if (cls !== null) html.classList.toggle(cls, cls === THEME_CLASS[t])
   }

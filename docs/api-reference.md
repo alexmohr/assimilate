@@ -137,7 +137,7 @@ For full request/response schemas, use the [interactive explorer](#interactive-a
 | `GET` | `/api/auth/sso/callback` | Where the provider sends the browser back to; always answers with a redirect |
 | `POST` | `/api/auth/sso/link` | Start linking the signed-in user's account; needs `current_password` and a signed-in session, not an API token |
 | `GET` / `DELETE` | `/api/auth/sso/account` | How the signed-in user's account is linked, or unlink it |
-| `GET` / `PUT` | `/api/auth/preferences` | Get or replace the current user's UI preferences (`{"theme": "light" \| "dark" \| "charcoal" \| "warm" \| "auto"}`) |
+| `GET` / `PUT` | `/api/auth/preferences` | Get or replace the current user's UI preferences (`{"theme": "light" \| "dark" \| "charcoal" \| "warm" \| "borg-dark" \| "borg-light" \| "auto"}`) |
 
 ### Users
 

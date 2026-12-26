@@ -230,6 +230,52 @@
   --bg-code: #302f2c;
 }
 
+/* The two Borg themes take their green from the app icon. The dark one also
+   carries `.dark` (see useTheme); the light one does not, so it overrides the
+   light tokens of `:root`. In both, `--success` is a yellower green than the
+   accent, so a finished backup does not look like a selected control. */
+.dark.theme-borg-dark {
+  --bg-base: #0a100d;
+  --bg-card: #111a15;
+  --bg-sidebar: #0c140f;
+  --bg-input: #0a100d;
+  --bg-field: #1a2620;
+  --bg-field-hover: #213029;
+  --bg-hover: #17221c;
+  --bg-elevated: #15201a;
+  --border: #24342b;
+  --border-subtle: #17221c;
+  --text-primary: #ecf3ee;
+  --text-secondary: #a9b8ae;
+  --text-muted: #7f9187;
+  --accent: #22c55e;
+  --accent-hover: #4ade80;
+  --accent-subtle: rgba(34, 197, 94, 0.14);
+  --text-on-accent: #04130a;
+  --success: #a3e635;
+  --success-subtle: rgba(163, 230, 53, 0.12);
+  --bg-code: #1a2620;
+}
+
+.theme-borg-light {
+  --bg-card: #f7faf8;
+  --bg-sidebar: #eef4f0;
+  --bg-field: #e9f0eb;
+  --bg-field-hover: #dfe9e2;
+  --bg-hover: #eef4f0;
+  --border: #d9e4dc;
+  --border-subtle: #eef4f0;
+  --text-primary: #0d1f15;
+  --text-secondary: #46584d;
+  --text-muted: #8a9a90;
+  --accent: #15803d;
+  --accent-hover: #166534;
+  --accent-subtle: rgba(21, 128, 61, 0.1);
+  --success: #4d7c0f;
+  --success-subtle: rgba(77, 124, 15, 0.1);
+  --bg-code: #eef4f0;
+}
+
 @layer components {
   .btn {
     display: inline-flex;

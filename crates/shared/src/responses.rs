@@ -3421,7 +3421,7 @@ pub struct UserPreferences {
 /// A UI colour theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, utoipa::ToSchema)]
 #[ts(export)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum Theme {
     /// Always light.
     Light,
@@ -3431,6 +3431,10 @@ pub enum Theme {
     Charcoal,
     /// Dark with lighter, warm brown-grey surfaces.
     Warm,
+    /// Dark with green-tinted surfaces and a green accent.
+    BorgDark,
+    /// Light with green-tinted surfaces and a green accent.
+    BorgLight,
     /// Follow the operating system's setting.
     Auto,
 }
@@ -3767,6 +3771,8 @@ mod tests {
             (Theme::Dark, "dark"),
             (Theme::Charcoal, "charcoal"),
             (Theme::Warm, "warm"),
+            (Theme::BorgDark, "borg-dark"),
+            (Theme::BorgLight, "borg-light"),
             (Theme::Auto, "auto"),
         ];
         for (theme, name) in cases {

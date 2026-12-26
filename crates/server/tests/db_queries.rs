@@ -6033,7 +6033,13 @@ async fn user_delete(pool: PgPool) {
 async fn user_preferences(pool: PgPool) {
     let user = db::insert_user(&pool, "prefuser", "hash").await.unwrap();
 
-    for theme in [Theme::Dark, Theme::Charcoal, Theme::Warm] {
+    for theme in [
+        Theme::Dark,
+        Theme::Charcoal,
+        Theme::Warm,
+        Theme::BorgDark,
+        Theme::BorgLight,
+    ] {
         let prefs = UserPreferences { theme: Some(theme) };
         db::set_user_preferences(&pool, user.id, &prefs)
             .await

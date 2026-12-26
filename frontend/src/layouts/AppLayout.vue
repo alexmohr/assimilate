@@ -178,7 +178,6 @@ onMounted(() => {
       :class="{ 'mobile-open': uiStore.sidebarMobileOpen }"
     >
       <div class="brand">
-        <span class="brand-text">Assimilate</span>
         <button
           class="collapse-toggle"
           :aria-label="uiStore.sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'"
@@ -384,21 +383,6 @@ onMounted(() => {
   gap: var(--space-4);
   margin-bottom: var(--space-8);
   padding: 0 var(--space-4);
-}
-
-.brand-text {
-  font-size: var(--fs-lg);
-  font-weight: 700;
-  color: var(--text-primary);
-  white-space: nowrap;
-  opacity: 1;
-  transition: opacity var(--duration-base) ease;
-}
-
-.collapsed .brand-text {
-  opacity: 0;
-  width: 0;
-  overflow: hidden;
 }
 
 .collapsed .brand {
@@ -761,7 +745,6 @@ onMounted(() => {
     padding: var(--space-7);
   }
 
-  .collapsed .brand-text,
   .collapsed .nav-label,
   .collapsed .nav-group-chevron {
     display: inline;

@@ -161,13 +161,14 @@ impl Kdf {
         {
             return Err(KitError::Malformed);
         }
-        let params = Params::new(work.memory_kib, work.passes, work.lanes, None)?;
         let mut key = [0; 32];
-        Argon2::new(Algorithm::Argon2id, Version::V0x13, params).hash_password_into(
-            passphrase.as_bytes(),
-            &salt,
-            &mut key,
-        )?;
+        Params::new(work.memory_kib, work.passes, work.lanes, None).and_then(|params| {
+            Argon2::new(Algorithm::Argon2id, Version::V0x13, params).hash_password_into(
+                passphrase.as_bytes(),
+                &salt,
+                &mut key,
+            )
+        })?;
         Ok(key)
     }
 }

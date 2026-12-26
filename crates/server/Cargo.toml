@@ -22,7 +22,6 @@ tracing-subscriber = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true }
-tempfile = { workspace = true }
 thiserror = { workspace = true }
 rand = { workspace = true }
 jiff = { workspace = true }

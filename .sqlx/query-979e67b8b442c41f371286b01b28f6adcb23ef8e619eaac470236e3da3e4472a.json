@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM repo_jobs WHERE agent_id = $1 AND sent_at < $2 AND ($3 OR (agent_instance IS NOT NULL AND agent_instance IS DISTINCT FROM $4) OR (kind = 'backup' AND request_id IS NOT NULL AND NOT (request_id = ANY($5::TEXT[]))))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Timestamptz",
+        "Bool",
+        "Text",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "979e67b8b442c41f371286b01b28f6adcb23ef8e619eaac470236e3da3e4472a"
+}

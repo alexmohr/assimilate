@@ -6,7 +6,7 @@ SSH agent forwarding lets every agent machine authenticate to borg repositories 
 
 In a typical multi-host borg setup each backup machine needs its own copy of the SSH private key that authorises access to the borg repository server. This creates a key-management burden and a larger attack surface — a compromised agent machine exposes the repository key.
 
-Assimilate eliminates this by relaying the SSH agent protocol over WebSocket. The server holds the key; agents borrow signing operations from it on demand. From borg's perspective it is talking to a local SSH agent — the relay is transparent.
+Assimilate eliminates this by relaying the SSH agent protocol over WebSocket. The server holds the key; agents borrow signing operations from it while they run a job. From borg's perspective it is talking to a local SSH agent — the relay is transparent.
 
 See [Architecture](architecture.md) for the high-level component diagram.
 
@@ -44,7 +44,7 @@ sequenceDiagram
         Borg->>UDS: SSH agent request bytes
         UDS->>Agent: Read bytes from Unix socket
         Agent->>Server: Forward as WebSocket binary frame
-        Server->>Server: Sign requests: only for the bound session, host and user
+        Server->>Server: Sign requests: only for the bound session, host and user,<br/>and only while a job of the agent needs that host
         Server->>LocalAgent: Write to server's Unix socket
         LocalAgent->>Server: SSH agent response bytes
         Server->>Agent: Forward as WebSocket binary frame
@@ -60,24 +60,61 @@ Before each backup the agent creates a temporary Unix domain socket in a private
 
 Before that, the server refuses a hostname in the path that is longer than 253 characters or holds a control or invisible format character, a token that is not sent within 5 seconds or is larger than 64 KiB, and a client IP address that failed to authenticate 10 times within the last minute, as [Before an agent authenticates](security.md#before-an-agent-authenticates) describes. These refusals close the relay without a close code, unlike the agent's main connection: the agent opens a new relay connection for every connection borg makes to its socket and never retries a refused one, whatever the code, so borg's `ssh` falls back to the agent machine's own keys and its next connection tries the relay again.
 
-The relay reads each request's message type and forwards only the two a backup needs: listing the keys (`SSH_AGENTC_REQUEST_IDENTITIES`) and signing an SSH login with one of them (`SSH_AGENTC_SIGN_REQUEST`). A signature is forwarded only for a login to one of the agent's own repository hosts, as described in [Which logins the relay signs](#which-logins-the-relay-signs). Every other request, such as adding, removing or locking keys or a protocol extension other than `session-bind@openssh.com`, would change the SSH agent that every agent machine and the server itself share, so the server answers it with `SSH_AGENT_FAILURE` without passing it on and logs a warning naming the host. A message larger than 256 KiB, the limit OpenSSH's own agent applies, ends the relay. As soon as either side closes, the server closes the other, so no connection to the SSH agent outlives its WebSocket. When the backup finishes the temporary socket directory is removed automatically.
+The relay reads each request's message type and forwards only the two a backup needs: listing the keys (`SSH_AGENTC_REQUEST_IDENTITIES`) and signing an SSH login with one of them (`SSH_AGENTC_SIGN_REQUEST`). A signature is forwarded only for a login to one of the agent's own repository hosts during a job there, as described in [Which logins the relay signs](#which-logins-the-relay-signs). Every other request, such as adding, removing or locking keys or a protocol extension other than `session-bind@openssh.com`, would change the SSH agent that every agent machine and the server itself share, so the server answers it with `SSH_AGENT_FAILURE` without passing it on and logs a warning naming the host. A message larger than 256 KiB, the limit OpenSSH's own agent applies, ends the relay. As soon as either side closes, the server closes the other, so no connection to the SSH agent outlives its WebSocket. When the backup finishes the temporary socket directory is removed automatically.
 
 ### Which logins the relay signs
 
-Every agent machine borrows the same server key, and every repository host trusts it, so a signature from it would log in to any of them. The relay therefore signs a login only when it can tell which repository host the login is for and that host belongs to the agent asking.
+Every agent machine borrows the same server key, and every repository host trusts it, so a signature from it would log in to any of them. The relay therefore signs a login only when it can tell which repository host the login is for, that host belongs to the agent asking, and the agent has a job to do there.
 
 OpenSSH 8.9 and later tell their SSH agent which server a connection logs in to with the `session-bind@openssh.com` extension. It carries the server's host key, the SSH session's identifier, and the server's own signature over that identifier, which only a connection that really reached that server can produce. For each relay connection the server:
 
 1. Verifies the host's signature in the `session-bind`. Ed25519, ECDSA (P-256, P-384, P-521) and RSA (`rsa-sha2-256`, `rsa-sha2-512`) host keys are supported.
 2. Accepts the bind only if the host key is the one [pinned](#agent-setup) for a repository host that one of the agent's own schedules backs up to, and answers it with `SSH_AGENT_SUCCESS` itself. The server's SSH agent never sees it.
 3. Forwards a sign request only if it signs an SSH public key login (`publickey`, or OpenSSH's host-bound variant) whose session identifier is the one bound last on that connection, whose host key, when the login names one, is the bound one, and whose user is the SSH user of one of the agent's repositories on that host.
+4. Signs that login only while the server has a job outstanding on that agent for a repository on that host with that SSH user. This is checked for every signature, not when the relay opens.
 
-Anything else is answered with `SSH_AGENT_FAILURE` and a warning naming the agent's host and the reason, with no key material in it. That includes a sign request before any bind, a bind to some other agent's repository host, and a request to sign anything other than an SSH login, such as an `ssh-keygen -Y sign` file signature. A login an agent machine cannot complete through the relay falls back to the keys on that machine itself, if it has any.
+Anything else is answered with `SSH_AGENT_FAILURE` and a warning naming the agent's host and the reason, with no key material in it. That includes a sign request before any bind, a bind to some other agent's repository host, and a request to sign anything other than an SSH login, such as an `ssh-keygen -Y sign` file signature.
+
+Listing the keys and binding a session need no job, since neither has anything signed. A login an agent machine cannot complete through the relay falls back to the keys on that machine itself, if it has any.
 
 !!! warning
     This check is fail-closed. A login the relay cannot tie to one of the agent's own repository hosts is never signed. That happens when the agent machine's OpenSSH is older than 8.9, which sends no `session-bind`, and when the repository host has no pinned host key. See [Troubleshooting](#relay-refuses-to-sign-a-login).
 
 Repositories on the same repository host share its host key, so the relay cannot tell them apart. On the repository host itself, limit each key to its repositories with `borg serve --restrict-to-path`, as described in [Borg Repository Authorization](#borg-repository-authorization).
+
+### When an agent has a job
+
+An agent never starts borg on its own: everything it does with a repository follows a message from the server. The server records each such job in its database before it sends the message, and removes the record when the agent reports the end. Agents of any version work with this; nothing changes for them.
+
+| Job | Logins are signed from | Until |
+|-----|------------------------|-------|
+| Backup, scheduled, manual or caught up, with its canary check, prune, compact and retries | the server handing it to the agent, so also while it waits in the agent's queue | the agent reports the result, or refuses the run |
+| Cancelled backup | the cancel, which ends the backup's own record | the agent says nothing was running, or 5 minutes have passed. The agent deletes the checkpoint of a backup with [database dumps](database-dumps.md) once borg has stopped |
+| Check, verification | the server handing it over | the agent reports the result |
+| Restore of files or a database, dry run, deletion of a host's archives | the server handing it over | the agent reports the result or an error. A request that timed out in the web UI meanwhile does not end it |
+| [Mounted archive](mounts.md) | the mount being requested | the archive is unmounted |
+
+A backup that writes several repositories has one job for each, and each covers only its own repository host and SSH user.
+
+A job whose end never arrives does not stay open:
+
+- An agent that connects as a new process has lost what the old one was doing, so those jobs end. One that comes back as the same process keeps them, except for backups it says it no longer holds.
+- An agent that has been disconnected from the server for more than 5 minutes gets no logins until it is back. After a server restart every agent gets those 5 minutes.
+- Every job ends at the latest 15 minutes after the [**Longest backup**](scheduling.md) setting allows (48 hours by default), counted from the start of a backup and from the hand-over of anything else; a mount 25 minutes after its longest life of 8 hours.
+
+### What refusing logins outside a job does not stop
+
+It keeps a stolen agent token, or a compromised machine, from logging in to the repository host while there is nothing to do. It does not make the machine harmless:
+
+- **While a job runs, a compromised machine still gets logins**, as many as it asks for, to that job's repository host as that job's user. It can wait for the next scheduled backup, and it can leave out the report that ends a job, which keeps its logins until the limits above. Whoever holds a stolen token can connect as the agent and be handed its jobs.
+- **An SSH connection that is open stays open.** The relay is asked only at login, so a connection made during a job can outlast it.
+- **The relay cannot see or restrict what runs on the connection.** It signs a login; the session itself goes straight from the machine to the repository host.
+
+What protects existing archives from deletion is the repository host itself: make the repository [append-only](append-only.md), and restrict the key to `borg serve` as described in [Borg Repository Authorization](#borg-repository-authorization).
+
+### Refused logins in the activity log
+
+Every refusal is written to the server's log. One that an agent doing its work does not cause is also shown as a security event (`security_violation`) in the [activity log](activity.md), with the agent and the reason: a login with no job, one to a repository host or user that no current job needs, one from an agent that has been disconnected for minutes, and one to a host or user that none of the agent's repositories use. To keep an attacker or a retrying client from flooding the log, each agent gets one event right away and then at most one per hour, which says how many refusals were left out.
 
 ### Which keys the relay offers
 
@@ -227,6 +264,9 @@ Every other repository host needs the new public key in its `authorized_keys`, i
 | Agent sends a request other than listing keys, binding the session or signing | Server answers `SSH_AGENT_FAILURE` and keeps relaying; the server's SSH agent never sees the request. A request to change keys logs a warning naming the host; an unknown protocol extension is logged at debug level |
 | `session-bind` names a host that is not one of the agent's repository hosts, or its signature does not verify | Server answers `SSH_AGENT_FAILURE`, logs `ssh relay: refused a session-bind` with the reason, and signs nothing on that connection |
 | Sign request without an accepted `session-bind` (OpenSSH older than 8.9), or for another session, host or user | Server answers `SSH_AGENT_FAILURE` and logs `ssh relay: refused a sign request` with the reason; `ssh` falls back to the agent machine's own keys |
+| Sign request while the agent has no job, or none for that host and user | Same, and a security event in the activity log, at most one per agent and hour |
+| Which jobs the agent has cannot be read from the database | Server answers `SSH_AGENT_FAILURE` and logs an error; nothing is signed until the database answers |
+| A job could not be recorded in the database | The job is sent all the same and the server logs `failed to record which jobs an agent has`; its logins are refused |
 | Repository host has no pinned host key | Logins to it are never signed through the relay |
 | The agent's repository hosts cannot be read from the database | Relay closes; backup falls back to local keys |
 | The agent's connection to the server drops while borg logs in (the server or its reverse proxy restarts) | The login finds no key. The agent reports the relay, not `Permission denied (publickey)`, waits for its connection to come back and runs that borg step again; see [When the connection drops during a backup](#when-the-connection-drops-during-a-backup) |
@@ -290,6 +330,10 @@ If the server logs `ssh relay: refused a sign request` or `ssh relay: refused a 
 - **sign request on a connection without an accepted session-bind**: the agent machine's OpenSSH is older than 8.9 and sends no `session-bind`. Check with `ssh -V` on the agent machine and upgrade OpenSSH. The relay cannot tell which host such a client logs in to, so it never signs for it.
 - **session-bind names a host that is not one of this agent's repository hosts**: the host the agent connected to presents a host key no repository host of this agent has pinned. Either the agent has no schedule backing up to that repository host, or the host's key changed (see [Repository host key rotated](#repository-host-key-rotated)), or the agent reached a different machine than intended.
 - **sign request logs in as a user no repository of this agent uses on the bound host**: the agent machine logged in as another user than the repository's configured SSH user. Check the repository's **SSH user**.
+- **the agent has no job that needs a repository**: something on the agent machine asked for a login while the server had no job for it. If nobody ran borg or `ssh` through the agent's socket by hand, treat it as a sign that the machine or its token is compromised: [regenerate the token](security.md#agent-tokens) and look into the machine. A job that ran past its longest time ends up here too.
+- **the agent's jobs use another repository host or SSH user**: the agent has a job, but the login is to another of its repositories. Treat it like the one before. It can also follow a change of a repository's host or SSH user while a job was running.
+- **the agent has not been connected to the server for minutes**: a login was asked for while the agent's main connection was gone. Check why the agent does not reconnect.
+- **the agent's jobs could not be read**: the database did not answer. The server log has the error.
 - **session-bind signature does not verify** or **unsupported or unreadable type**: the host's signature could not be checked. DSA host keys are not supported; use an Ed25519, ECDSA or RSA host key.
 
 A repository host with no pinned host key is never signed for. Saving the repository again pins the key the host presents.

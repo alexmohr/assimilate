@@ -7,13 +7,10 @@
 //! treats it as running - a dispatch task waiting on the completion bus, the
 //! repository's op tracker, the UI's progress card - has to be told here.
 
-use shared::{
-    protocol::{ServerToAgent, ServerToUi},
-    types::RepoId,
-};
+use shared::protocol::{ServerToAgent, ServerToUi};
 use tokio::sync::mpsc::error::SendError;
 
-use crate::{AppState, db, error::ApiError, ws::completion_bus::OperationOutcome};
+use crate::{AppState, db, error::ApiError, repo_jobs, ws::completion_bus::OperationOutcome};
 
 /// Whether [`cancel`] announces the end of a backup it found nothing in
 /// flight for.
@@ -59,15 +56,7 @@ pub async fn request_cancel(
             );
             Vec::new()
         });
-    state
-        .registry
-        .send_to(
-            agent_id,
-            ServerToAgent::CancelBackup {
-                repo_id: RepoId(repo_id),
-            },
-        )
-        .await?;
+    repo_jobs::send_cancel(&state.pool, &state.registry, agent_id, repo_id).await?;
     if !undispatched.is_empty() {
         announce_stopped(
             state,

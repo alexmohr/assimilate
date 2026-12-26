@@ -20,16 +20,18 @@ use self::{
     agent_protocol::{
         AgentRequest, FAILURE_REPLY, FrameError, ReplyError, RequestBuffer, SUCCESS_REPLY,
     },
-    scope::{RelayScope, Session},
+    scope::{Refusal, RelayScope, Session},
     session_bind::{Extension, ExtensionName},
 };
 use crate::{
     AppState,
     api::audit_trail::ClientIp,
+    repo_jobs,
     ws::pre_auth::{self, AgentAuth, AgentHostname, RELAY_TOKEN_TIMEOUT},
 };
 
 mod agent_protocol;
+mod refusal_reports;
 mod scope;
 mod session_bind;
 mod sign_request;
@@ -37,12 +39,14 @@ mod sign_request;
 mod test_messages;
 mod wire;
 
+pub use self::refusal_reports::RefusalReports;
+
 /// WebSocket upgrade handler for SSH agent forwarding.
 ///
 /// Opens the encrypted agent channel, authenticates the agent by the token it
 /// sends inside it, then relays the SSH agent requests it is allowed to make
-/// (listing keys, and signing a login to one of its own repository hosts) to
-/// the server's local `SSH_AUTH_SOCK`.
+/// (listing keys, and signing a login to one of its own repository hosts
+/// while it has a job there) to the server's local `SSH_AUTH_SOCK`.
 pub fn ssh_relay_handler(
     ws: WebSocketUpgrade,
     Path(hostname): Path<String>,
@@ -156,10 +160,55 @@ async fn handle_ssh_relay(
         stream,
         agent,
         Session::new(scope),
-        hostname.as_str(),
+        &RelayAgent {
+            state: &state,
+            id: authenticated.id,
+            hostname: hostname.as_str(),
+        },
         ends,
     )
     .await;
+}
+
+/// The agent a relay was opened by.
+struct RelayAgent<'a> {
+    state: &'a AppState,
+    id: i64,
+    hostname: &'a str,
+}
+
+impl RelayAgent<'_> {
+    /// Checks that the sign request whose body is `body` signs a login that
+    /// `session` allows and a job of this agent needs now. Asked for every
+    /// signature: the jobs change while a relay stays open.
+    async fn authorize_sign(&self, session: &Session, body: &[u8]) -> Result<(), Refusal> {
+        let login = session.authorize_sign(body)?;
+        let covered = repo_jobs::covers_login(self.state, self.id, |host_key, user| {
+            login.is_to(host_key, user)
+        })
+        .await;
+        match covered {
+            Ok(covered) => Ok(covered?),
+            Err(e) => {
+                tracing::error!(
+                    hostname = %self.hostname,
+                    error = %e,
+                    "ssh relay: failed to read the agent's jobs"
+                );
+                Err(Refusal::JobsUnknown)
+            }
+        }
+    }
+
+    /// Tells the admin about `refusal`, if it is one to worry about.
+    async fn report(&self, refusal: &Refusal) {
+        if refusal.is_suspicious() {
+            self.state
+                .refusal_reports
+                .report(&self.state.pool, self.id, self.hostname, refusal)
+                .await;
+        }
+    }
 }
 
 /// What, besides either side closing it, ends a relay.
@@ -196,7 +245,7 @@ async fn relay<S, Si, St, E>(
     mut ws_stream: St,
     agent: S,
     mut session: Session,
-    hostname: &str,
+    of: &RelayAgent<'_>,
     ends: RelayEnds<'_>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -204,12 +253,13 @@ async fn relay<S, Si, St, E>(
     St: Stream<Item = Result<Message, E>> + Unpin,
     E: std::fmt::Display,
 {
+    let hostname = of.hostname;
     tracing::info!(hostname = %hostname, "ssh relay connection opened");
 
     // Either side closing ends the relay: the SSH agent never closes a
     // connection on its own, and a closed WebSocket gets no further replies.
     tokio::select! {
-        result = relay_requests(&mut ws_sink, &mut ws_stream, agent, &mut session, hostname) => {
+        result = relay_requests(&mut ws_sink, &mut ws_stream, agent, &mut session, of) => {
             if let Err(e) = result {
                 tracing::warn!(hostname = %hostname, error = %e, "ssh relay ended");
             }
@@ -235,7 +285,8 @@ async fn relay<S, Si, St, E>(
 /// change the agent every host shares, so the relay answers it with
 /// `SSH_AGENT_FAILURE` itself. The key every repository host trusts would
 /// sign a login to any of them, so a sign request is forwarded only for a
-/// login `session` allows, and refused like the rest otherwise. Taking one
+/// login `session` allows and a job of `of` needs, and refused like the rest
+/// otherwise. Taking one
 /// request at a time keeps those replies in order with the agent's own, as
 /// the protocol requires.
 async fn relay_requests<S, Si, St, E>(
@@ -243,7 +294,7 @@ async fn relay_requests<S, Si, St, E>(
     ws_stream: &mut St,
     mut agent: S,
     session: &mut Session,
-    hostname: &str,
+    of: &RelayAgent<'_>,
 ) -> Result<(), RelayError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -251,11 +302,12 @@ where
     St: Stream<Item = Result<Message, E>> + Unpin,
     E: std::fmt::Display,
 {
+    let hostname = of.hostname;
     let mut requests = RequestBuffer::default();
     while let Some(request) = next_request(ws_stream, &mut requests, &mut agent).await? {
         let reply = match request.kind {
             AgentRequest::RequestIdentities => forward(&mut agent, &request.bytes).await?,
-            AgentRequest::SignRequest => match session.authorize_sign(request.body()) {
+            AgentRequest::SignRequest => match of.authorize_sign(session, request.body()).await {
                 Ok(()) => forward(&mut agent, &request.bytes).await?,
                 Err(refusal) => {
                     tracing::warn!(
@@ -263,10 +315,11 @@ where
                         reason = %refusal,
                         "ssh relay: refused a sign request"
                     );
+                    of.report(&refusal).await;
                     FAILURE_REPLY.to_vec()
                 }
             },
-            AgentRequest::Extension => extension_reply(session, request.body(), hostname).to_vec(),
+            AgentRequest::Extension => extension_reply(session, request.body(), of).await.to_vec(),
             AgentRequest::Refused(message_type) => {
                 tracing::warn!(
                     hostname = %hostname,
@@ -298,7 +351,8 @@ where
 
 /// The relay's own answer to an extension request whose body is `body`:
 /// success for a `session-bind` it accepts, failure for anything else.
-fn extension_reply(session: &mut Session, body: &[u8], hostname: &str) -> [u8; 5] {
+async fn extension_reply(session: &mut Session, body: &[u8], of: &RelayAgent<'_>) -> [u8; 5] {
+    let hostname = of.hostname;
     let extension = match Extension::parse(body) {
         Ok(extension) => extension,
         Err(e) => {
@@ -322,6 +376,7 @@ fn extension_reply(session: &mut Session, body: &[u8], hostname: &str) -> [u8; 5
                     reason = %refusal,
                     "ssh relay: refused a session-bind"
                 );
+                of.report(&refusal).await;
                 FAILURE_REPLY
             }
         },
@@ -472,14 +527,15 @@ mod tests {
     }
 
     /// Gives the agent `agent_id` a backup schedule to a repository on a
-    /// host pinned to `host_key`, logging in as `ssh_user`.
+    /// host pinned to `host_key`, logging in as `ssh_user`, and returns the
+    /// repository's id.
     async fn add_repo_host(
         pool: &PgPool,
         agent_id: i64,
         repo_name: &str,
         host_key: &HostKey,
         ssh_user: &str,
-    ) {
+    ) -> i64 {
         let repo = crate::db::insert_repo(
             pool,
             &crate::db::InsertRepoParams {
@@ -511,6 +567,29 @@ mod tests {
         crate::db::insert_schedule_targets(pool, schedule.id, &[(agent_id, 0)])
             .await
             .expect("target the agent");
+        repo.id
+    }
+
+    /// Hands the agent `agent_id` a backup of `repo_id` as the run `run_id`.
+    async fn hand_backup(pool: &PgPool, agent_id: i64, repo_id: i64, run_id: &str) {
+        let backup = shared::protocol::ServerToAgent::RunBackupNow {
+            repo_id: shared::types::RepoId(repo_id),
+            schedule_id: None,
+            request_id: None,
+            run_id: Some(run_id.to_owned()),
+        };
+        repo_jobs::record(pool, agent_id, None, &backup)
+            .await
+            .expect("record the job");
+    }
+
+    async fn violations(pool: &PgPool) -> Vec<String> {
+        sqlx::query_scalar!(
+            "SELECT message FROM system_events WHERE event_type = 'security_violation' ORDER BY id"
+        )
+        .fetch_all(pool)
+        .await
+        .expect("read the events")
     }
 
     /// Serves the relay as [`connect`] does and returns the raw, not yet
@@ -524,7 +603,8 @@ mod tests {
     }
 
     /// As [`open`], for an agent with a repository on each of `repo_hosts`
-    /// as [`connect_with_repo_hosts`] describes.
+    /// as [`connect_with_repo_hosts`] describes, and a backup of each under
+    /// way.
     async fn open_with_repo_hosts(
         pool: PgPool,
         hostname: &'static str,
@@ -537,7 +617,8 @@ mod tests {
             .expect("insert agent");
         for (index, (host_key, ssh_user)) in repo_hosts.iter().enumerate() {
             let repo_name = format!("{hostname}-repo-{index}");
-            add_repo_host(&pool, agent_row.id, &repo_name, host_key, ssh_user).await;
+            let repo_id = add_repo_host(&pool, agent_row.id, &repo_name, host_key, ssh_user).await;
+            hand_backup(&pool, agent_row.id, repo_id, "run").await;
         }
         let state = crate::test_support::build_test_state(pool, b"ssh-relay-test-secret-key");
         let app = axum::Router::new()
@@ -1031,6 +1112,84 @@ mod tests {
         assert_eq!(first, no_keys());
         assert_eq!(second, large);
         assert_eq!(agent.await.expect("agent"), vec![list_keys(), sign]);
+    }
+
+    /// A machine with a valid token gets a login only while the server has a
+    /// job for it: decided for each signature, on a relay that was open
+    /// before the job began and stays open after it ends. The admin hears of
+    /// the refusals once, not once per try.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_login_is_signed_only_while_a_job_needs_it(pool: PgPool) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (listener, path) = fake_agent(&dir);
+        let host = HostKey::generate();
+        let signature = message(14, b"signature");
+        let signature_reply = signature.clone();
+        let login = LoginRequest::new(b"session", b"borg").encode();
+        let login_len = login.len();
+        let agent = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let mut request = vec![0; login_len];
+            stream.read_exact(&mut request).await.expect("read");
+            stream.write_all(&signature_reply).await.expect("write");
+            let mut rest = Vec::new();
+            stream.read_to_end(&mut rest).await.expect("read rest");
+            [request, rest].concat()
+        });
+
+        let mut ws = connect_with_repo_hosts(
+            pool.clone(),
+            "relay-idle-host",
+            Some(path),
+            &[(&host, "borg")],
+        )
+        .await;
+        send(&mut ws, &session_bind(&host, b"session", false)).await;
+        assert_eq!(receive(&mut ws, SUCCESS_REPLY.len()).await, SUCCESS_REPLY);
+        send(&mut ws, &login).await;
+        assert_eq!(receive(&mut ws, signature.len()).await, signature);
+
+        let agent_id = crate::db::get_agent_by_hostname(&pool, "relay-idle-host", None)
+            .await
+            .expect("read the agent")
+            .id;
+        sqlx::query!("DELETE FROM repo_jobs")
+            .execute(&pool)
+            .await
+            .expect("end the job");
+        for _ in 0..3 {
+            send(&mut ws, &login).await;
+            assert_eq!(receive(&mut ws, FAILURE_REPLY.len()).await, FAILURE_REPLY);
+        }
+        assert_eq!(
+            violations(&pool).await,
+            [format!(
+                "Refused to sign an SSH login for agent 'relay-idle-host' (id={agent_id}): the \
+                 agent has no job that needs a repository"
+            )]
+        );
+
+        // Jobs that cannot be read are no reason to sign, nor to suspect the
+        // agent.
+        sqlx::query!("ALTER TABLE repo_jobs RENAME TO repo_jobs_unreadable")
+            .execute(&pool)
+            .await
+            .expect("hide the jobs");
+        let (reply, logs) = crate::test_support::formatted_logs_while(Box::pin(async {
+            send(&mut ws, &login).await;
+            receive(&mut ws, FAILURE_REPLY.len()).await
+        }))
+        .await;
+        ws.sink.close().await.expect("close");
+
+        assert_eq!(reply, FAILURE_REPLY);
+        assert!(
+            logs.contains("ssh relay: failed to read the agent's jobs"),
+            "{logs}"
+        );
+        assert_eq!(violations(&pool).await.len(), 1);
+        assert_eq!(agent.await.expect("agent"), login);
     }
 
     /// The attack the bind check closes: one agent machine having the

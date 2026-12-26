@@ -53,7 +53,7 @@ A path such as `./backups/web` is relative to the login's home directory. The re
 
 Agents log in with the server's own key, through [SSH agent forwarding](ssh-agent-forwarding.md). On a host that ignores the restriction, that key has the server's full access to the login. A compromised backup machine can use it to delete or overwrite everything that login can reach, the repositories of other machines included.
 
-The server [signs a login only for the SSH users of the agent's own repositories](ssh-agent-forwarding.md#which-logins-the-relay-signs). A separate SSH user or sub-account for each backup machine therefore keeps one machine away from the others' repositories. It does not protect a machine's own history from that machine.
+The server [signs a login only for the SSH users of the agent's own repositories](ssh-agent-forwarding.md#which-logins-the-relay-signs). A separate SSH user or sub-account for each backup machine therefore keeps one machine away from the others' repositories. It does not protect a machine's own history from that machine. Nor does signing logins only [while the machine has a job](ssh-agent-forwarding.md#when-an-agent-has-a-job): a compromised machine can use the login of its next backup.
 
 As a stopgap, use snapshots that the provider or the host's filesystem takes and that the SSH login cannot delete, such as [Storage Box snapshots](provider-guides.md#append-only-on-a-storage-box). They bring the storage back to the time they were taken. They are not append-only: what was written since the last one is lost, and a deletion nobody notices before the oldest snapshot expires is permanent.
 

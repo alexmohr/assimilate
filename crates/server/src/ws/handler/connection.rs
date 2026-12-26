@@ -28,7 +28,9 @@ use super::{
 use crate::{
     AppState,
     api::audit_trail::ClientIp,
-    catch_up, config_assembler, db,
+    catch_up, config_assembler,
+    db::{self, repo_jobs::Reconnect},
+    repo_jobs,
     restore_runs::{self},
     ws::{
         pre_auth::{self, AgentAuth, AgentHostname},
@@ -62,6 +64,25 @@ struct PendingBackupRow {
     repo_id: i64,
     schedule_id: Option<i64>,
     run_id: Option<String>,
+}
+
+/// What an agent's `Hello` says about the process that sent it.
+struct ConnectedProcess {
+    instance_id: Option<String>,
+    running_backups: Option<Vec<String>>,
+    /// Read before the agent is registered, so whatever is sent to it on
+    /// this connection is later.
+    connected_at: Timestamp,
+}
+
+impl ConnectedProcess {
+    fn of(hello: &HelloFields) -> Self {
+        Self {
+            instance_id: hello.instance_id.clone(),
+            running_backups: hello.running_backups.clone(),
+            connected_at: Timestamp::now(),
+        }
+    }
 }
 
 /// The agent a presented token belongs to.
@@ -244,7 +265,7 @@ pub(super) async fn serve_agent<Si, St, E>(
     };
 
     record_agent_seen(&state.pool, agent_id, &hello).await;
-    let (instance_id, running_backups) = (hello.instance_id.clone(), hello.running_backups.clone());
+    let process = ConnectedProcess::of(&hello);
 
     let (outbound_tx, mut outbound_rx) = mpsc::channel::<ServerToAgent>(CHANNEL_BUFFER);
     let ping_tx = outbound_tx.clone();
@@ -265,15 +286,7 @@ pub(super) async fn serve_agent<Si, St, E>(
     // First, before anything new is started for the agent: what this gives up
     // on is what the previous connection left, not a catch-up run that is only
     // just being sent on this one.
-    settle_previous_connection(
-        &state,
-        agent_id,
-        &hostname,
-        replaced_connection,
-        instance_id.as_deref(),
-        running_backups.as_deref(),
-    )
-    .await;
+    settle_previous_connection(&state, agent_id, &hostname, replaced_connection, &process).await;
 
     reenable_system_disabled_schedules_on_reconnect(&state, agent_id, &hostname).await;
 
@@ -287,7 +300,14 @@ pub(super) async fn serve_agent<Si, St, E>(
         agent_id,
     });
 
-    send_reconnect_catchup(&state, &mut ws_sink, &hostname, agent_id, instance_id).await;
+    send_reconnect_catchup(
+        &state,
+        &mut ws_sink,
+        &hostname,
+        agent_id,
+        process.instance_id,
+    )
+    .await;
 
     tokio::spawn(ping_loop(ping_tx, state.shutdown_token.clone()));
 
@@ -454,9 +474,9 @@ async fn settle_previous_connection(
     agent_id: i64,
     hostname: &str,
     replaced_connection: bool,
-    instance_id: Option<&str>,
-    running_backups: Option<&[String]>,
+    process: &ConnectedProcess,
 ) {
+    let instance_id = process.instance_id.as_deref();
     let previous_instance = state.registry.last_instance(agent_id).await;
     let restarted = state.registry.record_instance(agent_id, instance_id).await;
     // The same process replacing a connection the server had not seen close
@@ -467,12 +487,20 @@ async fn settle_previous_connection(
         abandon_stale_operations_on_reconnect(state, agent_id, hostname).await;
     } else if restarted {
         abandon_backups_of_previous_instance(state, agent_id, hostname).await;
-    } else if let Some(running) = running_backups {
+    } else if let Some(running) = &process.running_backups {
         // The same process is back (or the server restarted and cannot tell
         // which process it last saw): what it no longer holds is over.
         crate::stale_runs::reconcile_on_reconnect(state, agent_id, running).await;
     }
-    if (replaced_connection && !same_process) || restarted {
+    let new_process = (replaced_connection && !same_process) || restarted;
+    let reconnect = Reconnect {
+        at: process.connected_at,
+        new_process,
+        instance: instance_id,
+        running: process.running_backups.as_deref(),
+    };
+    repo_jobs::settle_reconnect(&state.pool, agent_id, reconnect).await;
+    if new_process {
         state
             .registry
             .forget_results_of_other_instances(agent_id, instance_id)
@@ -649,6 +677,25 @@ where
         .is_ok()
 }
 
+/// Writes `msg` to the agent, with the job it hands over on record.
+async fn send_job<Si>(
+    state: &AppState,
+    ws_sink: &mut Si,
+    agent_id: i64,
+    instance_id: Option<&str>,
+    msg: &ServerToAgent,
+) -> bool
+where
+    Si: Sink<Message> + Unpin,
+{
+    let job = repo_jobs::record(&state.pool, agent_id, instance_id, msg).await;
+    let sent = send_ws_message(ws_sink, msg).await;
+    if !sent {
+        repo_jobs::forget(&state.pool, agent_id, job).await;
+    }
+    sent
+}
+
 /// Catches the agent up on state it may have missed while offline: pushes a
 /// fresh config, notifies it of any backups the user cancelled while it was
 /// disconnected, re-triggers any backup runs a person queued (via "Run
@@ -691,7 +738,7 @@ pub(super) async fn send_reconnect_catchup<Si>(
             let msg = ServerToAgent::CancelBackup {
                 repo_id: shared::types::RepoId(repo_id),
             };
-            if !send_ws_message(ws_sink, &msg).await {
+            if !send_job(state, ws_sink, agent_id, instance_id.as_deref(), &msg).await {
                 tracing::warn!(
                     hostname = %hostname,
                     repo_id,
@@ -730,7 +777,7 @@ pub(super) async fn send_reconnect_catchup<Si>(
                 request_id: None,
                 run_id,
             };
-            if send_ws_message(ws_sink, &msg).await {
+            if send_job(state, ws_sink, agent_id, instance_id.as_deref(), &msg).await {
                 tracing::info!(
                     hostname = %hostname,
                     repo_id,

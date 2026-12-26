@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM repo_jobs",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "b533c705e331d6c3ffa78cf2c632612208bb7e9c9df254cfef40fcd4c27d38cc"
+}

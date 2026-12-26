@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE repo_jobs SET sent_at = $1::TIMESTAMPTZ, started_at = CASE WHEN started_at IS NULL THEN NULL ELSE $1::TIMESTAMPTZ END",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d05cc54b870af4f89d7b524e70a472a2aa74ff626c39f8b82dc56a890542c4c4"
+}

@@ -18,6 +18,7 @@ use crate::{
     borg_failure::BorgFailure,
     db,
     error::{ApiError, ApiJson},
+    repo_jobs,
 };
 
 /// Request payload for a backup dry-run.
@@ -114,7 +115,10 @@ pub async fn dry_run(
         schedule_id: req.schedule_id,
     };
 
-    if state.registry.send_to(target.agent_id, msg).await.is_err() {
+    if repo_jobs::send(&state.pool, &state.registry, target.agent_id, msg)
+        .await
+        .is_err()
+    {
         state.pending_dryruns.remove(&request_id).await;
         return Err(ApiError::ServiceUnavailable("agent is offline".to_owned()));
     }

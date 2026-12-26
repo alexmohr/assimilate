@@ -29,7 +29,7 @@ flowchart LR
     Server -->|"SSH relay"| BorgRepo
 ```
 
-The server never initiates connections to agents — agents always connect outward. This means agents can run behind NAT or firewalls without any inbound port requirements. The server holds SSH keys and relays them to agents on demand so no SSH private keys need to be distributed to backup machines.
+The server never initiates connections to agents — agents always connect outward. This means agents can run behind NAT or firewalls without any inbound port requirements. The server holds SSH keys and lends them to agents through a relay while they run a job, so no SSH private keys need to be distributed to backup machines.
 
 ## Crate Structure
 

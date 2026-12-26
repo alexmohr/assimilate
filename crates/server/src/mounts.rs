@@ -39,6 +39,7 @@ use crate::{
     api::audit_trail::{self, AuditTarget},
     db,
     error::ApiError,
+    repo_jobs,
     repo_op_tracker::RepoOpGuard,
 };
 
@@ -233,7 +234,8 @@ pub async fn start(state: &AppState, new: NewMount) -> Result<ArchiveMount, ApiE
         mount_point,
         idle_timeout_minutes: idle_timeout.minutes(),
     });
-    if state.registry.send_to(agent_id, request).await.is_err() {
+    let sent = repo_jobs::send(&state.pool, &state.registry, agent_id, request).await;
+    if sent.is_err() {
         end(state, &mount.id).await;
         return Err(offline(&mount.hostname));
     }
@@ -283,6 +285,7 @@ async fn release(hold: Option<Hold>) {
 /// Takes the mount `id` off the list and frees its repository.
 async fn end(state: &AppState, id: &str) -> Option<ArchiveMount> {
     let Session { mount, hold, .. } = state.registry.mounts().remove(id)?;
+    repo_jobs::end_request(&state.pool, mount.agent_id, id).await;
     release(hold).await;
     announce(state, mount.repo_id).await;
     Some(mount)

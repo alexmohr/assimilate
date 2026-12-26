@@ -17,7 +17,7 @@ use shared::{
 };
 
 use crate::{
-    AppState, config_assembler, db, power,
+    AppState, config_assembler, db, power, repo_jobs,
     repo_op_tracker::RepoOpTracker,
     ws::{
         completion_bus,
@@ -728,8 +728,11 @@ pub(crate) async fn send_trigger(
         repo_id,
         hostname,
     } = target;
+    // Before the lock, which holds a database connection of its own.
+    let trigger = repo_jobs::prepare(pool, registry, agent_id, msg).await;
     let lock = match db::dispatch::lock_report_for_dispatch(pool, run_id, agent_id, repo_id).await {
         Ok(db::dispatch::DispatchLock::Cancelled) => {
+            trigger.discard(pool).await;
             return Ok(TriggerSent::CancelledBeforeDispatch);
         }
         Ok(db::dispatch::DispatchLock::Locked(tx)) => Some(tx),
@@ -743,7 +746,7 @@ pub(crate) async fn send_trigger(
             None
         }
     };
-    let sent = registry.send_to(agent_id, msg).await;
+    let sent = trigger.send(pool, registry).await;
     if let Some(tx) = lock {
         // Nothing was written: committing only releases the lock, and a
         // failure to do so releases it just the same when the connection
@@ -1302,6 +1305,11 @@ mod tests {
                     if op.kind == shared::protocol::RepoOpKind::AgentCheck
             ),
             "{shown:?}"
+        );
+        assert_eq!(
+            crate::test_support::jobs_on_record(&pool, agent.id).await,
+            [crate::repo_jobs::RepoJobKind::Check],
+            "the relay signs its logins"
         );
         assert!(!state.repo_op_tracker.any_active().await);
     }

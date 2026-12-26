@@ -19,7 +19,7 @@ const CONNECTIVITY_POLL_INTERVAL: Duration = Duration::from_secs(30);
 /// once; the agent reconnects within seconds and its backup, still running,
 /// reports once it is back, so giving up on the first missed poll would close
 /// a run that is about to report.
-const RECONNECT_GRACE: Duration = Duration::from_mins(5);
+pub(crate) const RECONNECT_GRACE: Duration = Duration::from_mins(5);
 
 /// How often a wait checks on the agent, and how long it waits for one that
 /// went away.

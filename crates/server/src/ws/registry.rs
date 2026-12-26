@@ -4,7 +4,7 @@
 use std::{
     collections::{HashMap, VecDeque, hash_map::Entry},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use shared::{
@@ -17,7 +17,7 @@ use tokio::sync::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::mounts::ArchiveMounts;
+use crate::{mounts::ArchiveMounts, ws::completion_bus::RECONNECT_GRACE};
 
 /// How long a message may wait for room in an agent's outbound channel. An
 /// agent whose channel stays full that long has stopped taking messages, and
@@ -131,7 +131,7 @@ impl Revocations {
 /// Keyed by ID rather than hostname because more than one agent can share
 /// an OS hostname (agents in different domains) -- hostname alone can't
 /// safely address a specific live connection.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct AgentRegistry {
     connections: Arc<RwLock<HashMap<i64, AgentConnection>>>,
     /// The agent process each agent last connected as, kept after it
@@ -149,6 +149,29 @@ pub struct AgentRegistry {
     awaited: Arc<Mutex<AwaitedResults>>,
     /// The archives mounted on the agents, kept across a reconnect too.
     mounts: ArchiveMounts,
+    /// When each agent that is not connected was last, for
+    /// [`Self::presence`].
+    left_at: Arc<Mutex<HashMap<i64, Instant>>>,
+    /// When this registry, and so the server, started.
+    started_at: Instant,
+}
+
+impl Default for AgentRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Whether an agent is there to do the jobs it was handed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Presence {
+    /// Connected, as the process named, if it names itself.
+    Connected(Option<String>),
+    /// Not connected, but it may still be at work and come back as the
+    /// process named, if the server knows it.
+    Away(Option<String>),
+    /// Not connected for longer than an agent gets to come back.
+    Gone,
 }
 
 /// A result an agent reports only when the server asked for it.
@@ -237,7 +260,32 @@ impl AgentRegistry {
             revocations: Arc::new(Mutex::new(Revocations::default())),
             awaited: Arc::new(Mutex::new(AwaitedResults::default())),
             mounts: ArchiveMounts::default(),
+            left_at: Arc::default(),
+            started_at: Instant::now(),
         }
+    }
+
+    /// Whether `agent_id` is connected or may come back as the same process.
+    /// Every agent gets that chance after a server restart too.
+    pub(crate) async fn presence(&self, agent_id: i64) -> Presence {
+        if let Some(process) = self.instance_id(agent_id).await {
+            return Presence::Connected(process);
+        }
+        let left_at = self.left_at.lock().await.get(&agent_id).copied();
+        if left_at.unwrap_or(self.started_at).elapsed() >= RECONNECT_GRACE {
+            return Presence::Gone;
+        }
+        Presence::Away(self.last_instance(agent_id).await)
+    }
+
+    /// Makes `agent_id` count as gone since `at`.
+    #[cfg(test)]
+    pub(crate) async fn set_left_at(&self, agent_id: i64, at: Instant) {
+        self.left_at.lock().await.insert(agent_id, at);
+    }
+
+    async fn note_left(&self, agent_id: i64) {
+        self.left_at.lock().await.insert(agent_id, Instant::now());
     }
 
     /// Register a newly connected agent. Returns `true` if this replaced an
@@ -394,6 +442,7 @@ impl AgentRegistry {
     /// Remove a disconnected agent from the registry.
     pub async fn unregister(&self, agent_id: i64) {
         self.connections.write().await.remove(&agent_id);
+        self.note_left(agent_id).await;
     }
 
     /// Removes `agent_id`'s entry only if it still belongs to the connection
@@ -410,7 +459,11 @@ impl AgentRegistry {
         agent_id: i64,
         sender: &mpsc::Sender<ServerToAgent>,
     ) -> bool {
-        remove_if_current(&mut *self.connections.write().await, agent_id, sender)
+        let removed = remove_if_current(&mut *self.connections.write().await, agent_id, sender);
+        if removed {
+            self.note_left(agent_id).await;
+        }
+        removed
     }
 
     /// Sends `msg` to `agent_id`. The message waits at most
@@ -559,7 +612,9 @@ impl AgentRegistry {
     /// [`unregister_if_current`]: Self::unregister_if_current
     async fn give_up(&self, agent_id: i64, route: &Route) {
         let mut connections = self.connections.write().await;
-        remove_if_current(&mut connections, agent_id, &route.sender);
+        if remove_if_current(&mut connections, agent_id, &route.sender) {
+            self.note_left(agent_id).await;
+        }
         route.stalled.cancel();
     }
 
@@ -687,7 +742,10 @@ mod tests {
         task::JoinHandle,
     };
 
-    use super::{AgentRegistry, AwaitedResult, Registration, Revoked, SEND_TIMEOUT};
+    use super::{
+        AgentRegistry, AwaitedResult, Instant, Presence, RECONNECT_GRACE, Registration, Revoked,
+        SEND_TIMEOUT,
+    };
 
     /// Lets every other task run until it parks.
     async fn settle() {
@@ -802,6 +860,29 @@ mod tests {
         assert!(stuck.stalled.is_cancelled());
         assert!(!live.stalled.is_cancelled());
         assert!(registry.unregister_if_current(1, &live_tx).await);
+    }
+
+    #[tokio::test]
+    async fn an_agent_is_away_before_it_is_gone() {
+        let registry = AgentRegistry::default();
+        assert_eq!(registry.presence(1).await, Presence::Away(None));
+
+        let (tx, _rx) = mpsc::channel(1);
+        registry
+            .register(1, tx, false, None, Some("a".to_owned()))
+            .await;
+        registry.record_instance(1, Some("a")).await;
+        let process = Some("a".to_owned());
+        assert_eq!(
+            registry.presence(1).await,
+            Presence::Connected(process.clone())
+        );
+
+        registry.unregister(1).await;
+        assert_eq!(registry.presence(1).await, Presence::Away(process));
+        let long_ago = Instant::now().checked_sub(RECONNECT_GRACE).unwrap();
+        registry.set_left_at(1, long_ago).await;
+        assert_eq!(registry.presence(1).await, Presence::Gone);
     }
 
     #[tokio::test]

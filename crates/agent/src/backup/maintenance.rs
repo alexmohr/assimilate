@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
+use std::path::Path;
+
 use shared::{archive_names, borg::item_metadata, prune::keep_args};
 use tracing::{error, info, warn};
 
@@ -8,6 +10,23 @@ use super::{
     BackupEngine, BackupError, BackupTarget, CanaryResult, CanaryToken, CreateResult, Retention,
     borg_env, parse::describe_borg_failure, relay_retry::BorgStep, warning_status_log,
 };
+
+/// The path borg archives the live file `path` under. It is relative, so
+/// joined to the folder an archive is extracted into it stays in there.
+#[cfg(windows)]
+fn archived_path(path: &Path) -> String {
+    crate::snapshot::archived_path(&path.to_string_lossy())
+}
+
+/// The path borg archives the live file `path` under. It is relative, so
+/// joined to the folder an archive is extracted into it stays in there.
+#[cfg(not(windows))]
+fn archived_path(path: &Path) -> String {
+    path.strip_prefix("/")
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned()
+}
 
 impl BackupEngine {
     pub(super) async fn run_borg_prune(&self, target: &BackupTarget) -> Result<(), BackupError> {
@@ -275,7 +294,7 @@ impl BackupEngine {
         Ok(1)
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub async fn verify_canary(
         &self,
         target: &BackupTarget,
@@ -324,12 +343,7 @@ impl BackupEngine {
         let extract_dir = tempfile::tempdir()?;
         let archive_ref = format!("::{archive_name}");
 
-        let canary_relative = canary
-            .canary_path
-            .strip_prefix("/")
-            .unwrap_or(&canary.canary_path)
-            .to_string_lossy()
-            .into_owned();
+        let canary_relative = archived_path(&canary.canary_path);
 
         let extract_args = [
             "extract",

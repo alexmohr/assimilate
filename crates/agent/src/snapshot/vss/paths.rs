@@ -43,16 +43,10 @@ impl DrivePath {
         if letters.next().is_some() || !rest.starts_with(SEPARATORS) {
             return None;
         }
-        let mut names: Vec<String> = Vec::new();
-        for name in rest.split(SEPARATORS) {
-            match PathName::from(name) {
-                PathName::Here => {}
-                // Above the root is the root again, as for Windows.
-                PathName::Up => drop(names.pop()),
-                PathName::Named => names.push(name.to_owned()),
-            }
-        }
-        Some(Self { letter, names })
+        Some(Self {
+            letter,
+            names: names_in(rest),
+        })
     }
 
     /// Whether this is the root of its drive.
@@ -87,6 +81,27 @@ impl DrivePath {
                 .zip(&other.names)
                 .all(|(name, outer)| name.to_lowercase() == outer.to_lowercase())
     }
+}
+
+/// The names `path` consists of, without its `.` and `..`.
+fn names_in(path: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for name in path.split(SEPARATORS) {
+        match PathName::from(name) {
+            PathName::Here => {}
+            // Above the root is the root again, as for Windows.
+            PathName::Up => drop(names.pop()),
+            PathName::Named => names.push(name.to_owned()),
+        }
+    }
+    names
+}
+
+/// The path borg archives the live file `path` under. It is always relative:
+/// a file on a network share (`\\server\share\x`) is `server/share/x`.
+#[must_use]
+pub fn archived_path(path: &str) -> String {
+    DrivePath::parse(path).map_or_else(|| names_in(path).join("/"), |path| path.archived())
 }
 
 /// One name of a path.
@@ -326,6 +341,24 @@ mod tests {
             r":\x",
         ] {
             assert_eq!(DrivePath::parse(path), None, "{path}");
+        }
+    }
+
+    /// What borg-windows 1.4.5 archives these as: `normpath`, then
+    /// `make_path_safe`.
+    #[test]
+    fn a_live_file_has_the_path_borg_archives_it_under() {
+        for (path, archived) in [
+            (r"C:\Users\me\.canary", "C/Users/me/.canary"),
+            (r"C:/Users/me\.canary", "C/Users/me/.canary"),
+            (r"c:\.canary", "c/.canary"),
+            (r"\\nas\share\.canary", "nas/share/.canary"),
+            (r"//nas/share/docs\.canary", "nas/share/docs/.canary"),
+            (r"\\nas\share\a\..\b\.\.canary", "nas/share/b/.canary"),
+            (r"\\localhost\C$\x\.canary", "localhost/C$/x/.canary"),
+            (r"\\?\C:\Users\.canary", "?/C:/Users/.canary"),
+        ] {
+            assert_eq!(archived_path(path), archived, "{path}");
         }
     }
 

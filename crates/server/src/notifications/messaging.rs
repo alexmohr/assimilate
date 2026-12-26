@@ -63,6 +63,7 @@ impl From<EventType> for Severity {
             | EventType::CheckFailed
             | EventType::CanaryFailed
             | EventType::OffsiteCopyFailed
+            | EventType::ArchivesVanished
             | EventType::BackupCatchUpAbandoned
             | EventType::ScheduleAutoDisabled => Self::Failure,
         }

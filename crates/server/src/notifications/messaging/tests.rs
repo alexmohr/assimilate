@@ -326,6 +326,7 @@ fn events_are_as_serious_as_they_sound() {
         (EventType::AgentDisconnected, Severity::Warning),
         (EventType::BackupIncomplete, Severity::Warning),
         (EventType::CanaryFailed, Severity::Failure),
+        (EventType::ArchivesVanished, Severity::Failure),
         (EventType::ScheduleAutoDisabled, Severity::Failure),
     ] {
         assert_eq!(Severity::from(event_type), severity, "{event_type}");

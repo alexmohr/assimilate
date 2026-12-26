@@ -1,5 +1,5 @@
 {
   "test": "dependency used by",
   "pages": ["frontend/src/views/DependencyHostDetailView.vue"],
-  "fingerprint": "effa84ea5ce62ef4d54071c227a431e1f7d561f3fcce3b8ddcaf3a38f9f94f06"
+  "fingerprint": "c0a72d1eeb99b70e38bc7ac8fecfa8550da2394f414b382ac8100edfb4ccaba7"
 }

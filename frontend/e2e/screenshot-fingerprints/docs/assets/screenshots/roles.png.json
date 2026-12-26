@@ -1,5 +1,5 @@
 {
   "test": "settings pages",
   "pages": ["frontend/src/views/RolesView.vue"],
-  "fingerprint": "a9f4dc21de3dac626566316bc55797d5cc84d6b789595ce3703de67dbc76eed6"
+  "fingerprint": "d5e707c4a37f296ccaeaee28ce9c1e710f95bf964063c5c9096b52113bb7a470"
 }

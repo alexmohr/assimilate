@@ -6,7 +6,7 @@
 
 use shared::time::Timestamp;
 
-use super::next_cron_run;
+use super::{next_cron_run, repo_alert};
 use crate::{
     AppState,
     db::{
@@ -14,7 +14,7 @@ use crate::{
         undo_deletes::{RecentBackupRow, UnreportedDeletes},
     },
     error::ApiError,
-    notifications::{self, EventType, NotificationEvent},
+    notifications::{self, EventType},
 };
 
 /// How many of the latest backups an alert names.
@@ -98,28 +98,12 @@ async fn try_announce(state: &AppState, repo_id: i64) -> Result<(), ApiError> {
         objects = found.objects,
         "something deleted from an append-only repository"
     );
-    let event = NotificationEvent {
-        event_type: EventType::ArchivesVanished,
-        hostname: repo.ssh_host,
-        repo_name: repo.name,
-        status: shared::types::ReportStatus::Failed.to_string(),
-        error_message: Some(message(&found, &backups)),
-        timestamp: Timestamp::now(),
-        repo_id: Some(repo_id),
-        agent_id: None,
-        schedule_id: None,
-        schedule_name: None,
-        archive_name: None,
-        run_id: None,
-        duration_secs: None,
-        original_size: None,
-        compressed_size: None,
-        deduplicated_size: None,
-        files_processed: None,
-        warnings: Vec::new(),
-        next_run_at: None,
-        activity_url: None,
-    };
+    let event = repo_alert(
+        EventType::ArchivesVanished,
+        (repo_id, repo.name),
+        repo.ssh_host,
+        message(&found, &backups),
+    );
     state
         .ui_broadcast
         .send(shared::protocol::ServerToUi::DataChanged);

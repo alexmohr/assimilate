@@ -39,11 +39,11 @@ pub async fn write_repo(dir: &Path, segments: &[Option<Vec<Vec<u8>>>], log: &[u6
             .await
             .unwrap();
     }
-    let log: String = log
+    let log: Vec<String> = log
         .iter()
         .map(|t| format!("transaction {t}, UTC time 2026-12-25T03:00:00.000000\n"))
         .collect();
-    tokio::fs::write(dir.join("transactions"), log)
+    tokio::fs::write(dir.join("transactions"), log.concat())
         .await
         .unwrap();
 }

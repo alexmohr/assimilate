@@ -254,7 +254,7 @@ impl MountJob {
             let _ = tokio::time::timeout(self.timing.stop, self.borg.run(&args, &[])).await;
         }
         if self.host.is_mounted(point).await {
-            let error = detach(point).err();
+            let error = detach(point).await.err();
             tracing::warn!(point = %point.display(), ?error, "borg left its mount; detached it");
         }
     }

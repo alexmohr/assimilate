@@ -13,12 +13,15 @@ import {
   rolloutSummary,
   rolloutTitle,
   sshCredentials,
+  sshReason,
   upgradeNote,
   upgradePlan,
   type UpgradeContext,
 } from './agentUpgrade'
 import { policyReport, upgradeAgent } from '../test-utils/hostPolicyFixtures'
+import type { AgentRow } from '../types/agent'
 import type {
+  SelfUpdateStatus,
   UpgradeHostState,
   UpgradeHostStatus,
   UpgradeRolloutResponse,
@@ -143,6 +146,30 @@ describe('upgradeNote', () => {
   it('gives a locked host its reason', () => {
     const agent = upgradeAgent({ host_policy: policyReport({}, { updates: 'off' }) })
     expect(upgradeNote(agent, upgradePlan(agent, SIGNED), true)).toBe(UPDATES_OFF_REASON)
+  })
+})
+
+describe('sshReason', () => {
+  const UNSIGNED: UpgradeContext = { signedAgentAvailable: false, canSsh: true }
+
+  it('says what a host lacks to update itself', () => {
+    const reasonFor = (agent: AgentRow, context = SIGNED): string | null =>
+      sshReason(agent, upgradePlan(agent, context))
+    const reporting = (self_update: SelfUpdateStatus): AgentRow =>
+      upgradeAgent({ host_policy: policyReport({ self_update }) })
+
+    expect(reasonFor(upgradeAgent({ host_policy: null }))).toBe('Installed before signed updates')
+    expect(reasonFor(reporting('no_updater'))).toBe('No updater yet · this upgrade installs it')
+    expect(reasonFor(reporting('no_release_key'))).toContain('no release key')
+    expect(reasonFor(reporting('unsupported'))).toContain('only Linux hosts with systemd')
+    expect(reasonFor(reporting('ready'), UNSIGNED)).toContain('agent build is not signed')
+  })
+
+  it('has none for a host that does not upgrade over SSH', () => {
+    expect(sshReason(upgradeAgent(), { kind: 'self_update' })).toBeNull()
+    expect(sshReason(upgradeAgent(), { kind: 'locked', reason: UPDATES_OFF_REASON })).toBeNull()
+    const off = upgradeAgent({ host_policy: policyReport({ self_update: 'disabled_by_host' }) })
+    expect(sshReason(off, { kind: 'ssh' })).toBeNull()
   })
 })
 

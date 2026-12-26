@@ -7,6 +7,8 @@ import { ref, nextTick, type ComponentPublicInstance } from 'vue'
 import { mockToast, toastSpies } from '../test-utils/sharedMocks'
 import { dismissModal, openModals, renderWithPlugins } from '../test-utils'
 import AgentDetailView from './AgentDetailView.vue'
+import UpgradeAgentsDialog from '../components/UpgradeAgentsDialog.vue'
+import { policyReport } from '../test-utils/hostPolicyFixtures'
 import { hookCache } from '../test-utils/hookOutputCacheMock'
 import MergeAgentDialog from '../components/MergeAgentDialog.vue'
 import { logger } from '../utils/logger'
@@ -272,7 +274,10 @@ async function mountAsAdmin(
   return wrapper
 }
 
-/** Clicks the header's Upgrade button, opening `AgentDeployDialog`. */
+/**
+ * Clicks the header's Upgrade button, opening `UpgradeAgentsDialog` for a host
+ * that can update itself and `AgentDeployDialog` for any other.
+ */
 async function openUpgradeDialog(wrapper: VueWrapper<ComponentPublicInstance>): Promise<void> {
   await wrapper
     .findAll('.detail-actions > button')
@@ -1798,6 +1803,84 @@ describe('AgentDetailView - tab structure and settings', () => {
     await flushPromises()
 
     expect(wrapper.findComponent({ name: 'AgentDeployDialog' }).exists()).toBe(false)
+  })
+
+  describe('for a host that can update itself', () => {
+    const rollout = (state: string): Record<string, unknown> => ({
+      state,
+      target_version: '2.0.0',
+      concurrency: 1,
+      hosts: [],
+      started_at: '2026-12-17T10:00:00Z',
+    })
+
+    /** Opens Upgrade on a ready host, with `existing` as the server's rollout, if any. */
+    async function openSelfUpdate(
+      existing: Record<string, unknown> | null = null,
+      agentVersion: string | null = '2.0.0',
+    ): Promise<VueWrapper<ComponentPublicInstance>> {
+      vi.mocked(apiClient.get).mockImplementation((url: string) => {
+        if (url === '/agents')
+          return Promise.resolve({
+            data: [{ ...mockAgent, agent_commit_count: 1, host_policy: policyReport() }],
+          })
+        if (url === '/system/version')
+          return Promise.resolve({
+            data: {
+              agent_version: agentVersion,
+              server_commit_count: 2,
+              signed_agent_available: true,
+            },
+          })
+        if (url === '/agent-upgrades')
+          return existing ? Promise.resolve({ data: existing }) : Promise.reject(new Error('404'))
+        return emptyAgentGet(url)
+      })
+      const wrapper = await mountAsAdmin({ can_upgrade_agent: true })
+      await openUpgradeDialog(wrapper)
+      return wrapper
+    }
+
+    it('opens the upgrade that needs no SSH, and closes it', async () => {
+      const wrapper = await openSelfUpdate()
+      const dialog = wrapper.findComponent(UpgradeAgentsDialog)
+      expect(dialog.props('agents').map((a) => a.hostname)).toEqual(['test-host'])
+      expect(dialog.props('offerSsh')).toBe(true)
+      expect(wrapper.findComponent({ name: 'AgentDeployDialog' }).exists()).toBe(false)
+
+      dialog.vm.$emit('close')
+      await flushPromises()
+      expect(wrapper.findComponent(UpgradeAgentsDialog).exists()).toBe(false)
+    })
+
+    // The commit counts alone offer Upgrade when the server cannot run its build.
+    it('opens the SSH deploy when the server does not know its build version', async () => {
+      const wrapper = await openSelfUpdate(null, null)
+      expect(wrapper.findComponent(UpgradeAgentsDialog).exists()).toBe(false)
+      expect(wrapper.findComponent({ name: 'AgentDeployDialog' }).exists()).toBe(true)
+    })
+
+    it('switches to the SSH deploy when asked to', async () => {
+      const wrapper = await openSelfUpdate()
+      wrapper.findComponent(UpgradeAgentsDialog).vm.$emit('useSsh')
+      await flushPromises()
+      expect(wrapper.findComponent(UpgradeAgentsDialog).exists()).toBe(false)
+      const deploy = wrapper.findComponent({ name: 'AgentDeployDialog' })
+      expect(deploy.props('forceRedeploy')).toBe(false)
+    })
+
+    it('forgets a finished rollout, and shows one still running', async () => {
+      vi.mocked(apiClient.delete).mockResolvedValue({ data: null })
+      const fresh = await openSelfUpdate(rollout('finished'))
+      expect(apiClient.delete).toHaveBeenCalledWith('/agent-upgrades')
+      expect(fresh.findComponent(UpgradeAgentsDialog).props('rollout').status.value).toBeNull()
+      fresh.unmount()
+
+      const running = await openSelfUpdate(rollout('running'))
+      const status = running.findComponent(UpgradeAgentsDialog).props('rollout').status.value
+      expect(status?.state).toBe('running')
+      running.unmount()
+    })
   })
 
   // AgentDeployDialog shows its own success message once `deployed` fires

@@ -34,6 +34,17 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: node .github/scripts/release.js check "$TAG"
+      # Without the key, build-agent.yml leaves the agents unsigned with only a
+      # warning, and no host could update itself to the release.
+      - name: Check that the release can be signed
+        env:
+          AGENT_SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY }}
+          AGENT_SIGNING_PUBLIC_KEY: ${{ secrets.AGENT_SIGNING_PUBLIC_KEY }}
+        run: |
+          if [ -z "$AGENT_SIGNING_KEY" ] || [ -z "$AGENT_SIGNING_PUBLIC_KEY" ]; then
+            echo "::error::Set the secrets AGENT_SIGNING_KEY and AGENT_SIGNING_PUBLIC_KEY to release; see 'Before the first release' in docs/contributing/releasing.md"
+            exit 1
+          fi
 
   # Dockerfile.server bundles prebuilt agent binaries from agents/, so they must
   # be built for every architecture before the server image.
@@ -46,6 +57,7 @@ jobs:
       sign: true
     secrets:
       AGENT_SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY }}
+      AGENT_SIGNING_PUBLIC_KEY: ${{ secrets.AGENT_SIGNING_PUBLIC_KEY }}
 
   desktop:
     name: Build Desktop

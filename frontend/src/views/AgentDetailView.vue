@@ -24,6 +24,7 @@ import { listSchedules, getScheduleHealth } from '../api/schedules'
 import { getSystemVersion } from '../api/system'
 import { useAuthStore } from '../stores/auth'
 import { useEscapeKey } from '../composables/useEscapeKey'
+import { useAgentUpgradeRollout } from '../composables/useAgentUpgradeRollout'
 import { useWebSocket } from '../composables/useWebSocket'
 import { useClipboard } from '../composables/useClipboard'
 import { useElapsedClock } from '../composables/useElapsedTimer'
@@ -34,6 +35,7 @@ import { logger } from '../utils/logger'
 import BaseSpinner from '../components/BaseSpinner.vue'
 import MergeAgentDialog from '../components/MergeAgentDialog.vue'
 import AgentDeployDialog from '../components/AgentDeployDialog.vue'
+import UpgradeAgentsDialog from '../components/UpgradeAgentsDialog.vue'
 import SshKeyDeployPanel from '../components/SshKeyDeployPanel.vue'
 import type { AgentRow } from '../types/agent'
 import type { ReportRow } from '../types/report'
@@ -48,6 +50,7 @@ import type { ScheduleHealthEntry } from '../utils/scheduleHealth'
 import { isSettingsSection, type SettingsSection } from '../utils/agentSettings'
 import { isSourcesSection, type SourcesSection } from '../utils/agentSources'
 import { domainParams } from '../utils/agent'
+import { upgradePlan } from '../utils/agentUpgrade'
 import type { Repo } from '../types/repo'
 import BaseModal from '../components/BaseModal.vue'
 import BaseTabs, { type TabOption } from '../components/BaseTabs.vue'
@@ -204,6 +207,9 @@ const availableAgentVersion = ref<string | null>(null)
 const serverCommitCount = ref<number | null>(null)
 const showDeployDialog = ref(false)
 const deployForceRedeploy = ref(false)
+const signedAgentAvailable = ref(false)
+const showSelfUpdateDialog = ref(false)
+const upgradeRollout = useAgentUpgradeRollout()
 
 // Deploy SSH key
 const showDeploySshKey = ref(false)
@@ -232,6 +238,37 @@ const headerDeployLabel = computed(() =>
 const canRedeploy = computed(
   () => !isImported.value && authStore.canDeployAgent && !!agent.value?.agent_version,
 )
+
+async function forgetFinishedRollout(): Promise<void> {
+  if (upgradeRollout.status.value?.state === 'finished') await upgradeRollout.dismiss()
+}
+
+/**
+ * Deploys or upgrades the agent. A host that can update itself does so, as in
+ * "Upgrade all"; any other is deployed to over SSH. The server runs one rollout
+ * at a time, so one already under way is shown instead of starting another.
+ * It also refuses one while it cannot tell which version its build is.
+ */
+async function openDeployDialog(target: AgentRow): Promise<void> {
+  const context = {
+    signedAgentAvailable: signedAgentAvailable.value && availableAgentVersion.value !== null,
+    canSsh: authStore.canDeployAgent,
+  }
+  if (upgradePlan(target, context).kind !== 'self_update') {
+    openSshDeploy()
+    return
+  }
+  await upgradeRollout.resume()
+  await forgetFinishedRollout()
+  showSelfUpdateDialog.value = true
+}
+
+function openSshDeploy(): void {
+  showSelfUpdateDialog.value = false
+  deployForceRedeploy.value = false
+  showDeployDialog.value = true
+  void forgetFinishedRollout()
+}
 
 function openRedeployDialog(): void {
   deployForceRedeploy.value = true
@@ -422,6 +459,7 @@ function closeAgentScopedModals(): void {
   showDeploySshKey.value = false
   showMergeDialog.value = false
   showDeployDialog.value = false
+  showSelfUpdateDialog.value = false
   showCleanFailedDialog.value = false
   editingIdentity.value = false
 }
@@ -663,6 +701,7 @@ onMounted(() => {
   getSystemVersion()
     .then((res) => {
       availableAgentVersion.value = res.agent_version
+      signedAgentAvailable.value = res.signed_agent_available === true
       serverCommitCount.value = res.server_commit_count
     })
     .catch(logger.error)
@@ -894,12 +933,7 @@ watch(wsStatus, (newStatus, oldStatus) => {
         :adopt-loading="adoptLoading"
         @adopt="adoptHost"
         @merge="openMergeDialog"
-        @deploy="
-          () => {
-            deployForceRedeploy = false
-            showDeployDialog = true
-          }
-        "
+        @deploy="openDeployDialog(agent)"
         @redeploy="openRedeployDialog"
         @activity-log="goToActivityLog"
         @edit-identity="startEditIdentity"
@@ -1192,6 +1226,20 @@ watch(wsStatus, (newStatus, oldStatus) => {
       :all-agents="allAgents"
       @merged="onMerged"
       @cancel="showMergeDialog = false"
+    />
+
+    <!-- Upgrade of a host that can update itself, without SSH -->
+    <UpgradeAgentsDialog
+      v-if="showSelfUpdateDialog && agent && availableAgentVersion"
+      :agents="[agent]"
+      :target-version="upgradeRollout.status.value?.target_version ?? availableAgentVersion"
+      :signed-agent-available="signedAgentAvailable"
+      :can-ssh="authStore.canDeployAgent"
+      :backing-up="new Set(hasActiveBackups ? [agent.id] : [])"
+      :rollout="upgradeRollout"
+      :offer-ssh="agent.host_policy?.policy.ssh_deploy !== false"
+      @close="showSelfUpdateDialog = false"
+      @use-ssh="openSshDeploy"
     />
 
     <!-- Deploy Agent Dialog -->

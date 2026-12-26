@@ -1015,6 +1015,7 @@ jobs:
       sign: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     secrets:
       AGENT_SIGNING_KEY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.AGENT_SIGNING_KEY || '' }}
+      AGENT_SIGNING_PUBLIC_KEY: ${{ secrets.AGENT_SIGNING_PUBLIC_KEY }}
   docker:
     name: Docker Compose (build + start)
     runs-on: ubuntu-26.04

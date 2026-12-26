@@ -31,7 +31,11 @@ on:
     secrets:
       AGENT_SIGNING_KEY:
         description: >-
-          The minisign secret key (unencrypted) that signs agent builds. Its public key is the repository variable AGENT_SIGNING_PUBLIC_KEY, which every build embeds.
+          The minisign secret key (unencrypted) that signs agent builds. Its public key is AGENT_SIGNING_PUBLIC_KEY.
+        required: false
+      AGENT_SIGNING_PUBLIC_KEY:
+        description: >-
+          The public half of AGENT_SIGNING_KEY, which every Linux agent build embeds, signed or not. It is not confidential, only kept next to the key it belongs to.
         required: false
 env:
   # Pinned stable compiler for the release agent binaries. Reusable workflows
@@ -74,7 +78,7 @@ jobs:
       - name: Build agent
         env:
           APP_VERSION_OVERRIDE: ${{ inputs.version || steps.crate-version.outputs.version }}
-          ASSIMILATE_RELEASE_PUBLIC_KEY: ${{ vars.AGENT_SIGNING_PUBLIC_KEY }}
+          ASSIMILATE_RELEASE_PUBLIC_KEY: ${{ secrets.AGENT_SIGNING_PUBLIC_KEY }}
         run: cargo "+${RUST_STABLE_TOOLCHAIN}" build --release --locked -p agent
       # Debian 13 is the oldest supported distribution; its glibc is older
       # than the runner's.
@@ -90,7 +94,7 @@ jobs:
         if: inputs.sign
         env:
           AGENT_SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY }}
-          ASSIMILATE_RELEASE_PUBLIC_KEY: ${{ vars.AGENT_SIGNING_PUBLIC_KEY }}
+          ASSIMILATE_RELEASE_PUBLIC_KEY: ${{ secrets.AGENT_SIGNING_PUBLIC_KEY }}
           VERSION: ${{ inputs.version || steps.crate-version.outputs.version }}
           ARCH: ${{ matrix.arch }}
         run: |

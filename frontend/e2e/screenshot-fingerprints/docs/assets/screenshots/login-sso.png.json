@@ -1,5 +1,5 @@
 {
   "test": "login with single sign-on",
   "pages": ["frontend/src/views/LoginView.vue"],
-  "fingerprint": "e963e62b1dde998a5eded9f6f19d9dfecdeb4994dedf47ff87b9eea72cb3dd29"
+  "fingerprint": "4a4bff0b795e42d205a4fde9fdac0dfce7002fba6ad8f6dc513b86f8a036cd83"
 }

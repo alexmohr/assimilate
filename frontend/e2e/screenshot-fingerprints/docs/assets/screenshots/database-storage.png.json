@@ -1,5 +1,5 @@
 {
   "test": "settings pages",
   "pages": ["frontend/src/views/DatabaseStorageView.vue"],
-  "fingerprint": "373c9af2fb0a1b4ed1f51f6623326f639539dc29ac41b5a370257a37e2dba405"
+  "fingerprint": "82092b24bc46328285a4aa0714cb5290bcb9db43748294a80fa5bec3b88cf98d"
 }

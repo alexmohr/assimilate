@@ -69,11 +69,10 @@ Commands that keep their name in borg 2 still write their 1.x arguments where th
 | `mount --foreground -o fsname=X ::ARCHIVE DIR` | The archive argument is gone: `mount -a ARCHIVE DIR`. The archive's files are then under `DIR/ARCHIVE` instead of `DIR` |
 | `umount DIR` | Same |
 | `break-lock REPO` | Same name, repository through `-r` or `BORG_REPO` |
+| `key export REPO` | Same name, repository through `-r`. Writes the key to stdout when no path is given |
 | `key import REPO -` | Same name, repository through `-r`. Reading the key from stdin works |
 | `key change-passphrase REPO` | Same name, repository through `-r`. `BORG_NEW_PASSPHRASE` works |
 | `serve --append-only` | `--append-only` is gone, `serve --permissions no-delete` is accepted |
-
-`borg key export --stdout REPO`, which the server's key export runs, is refused by both versions: neither knows `--stdout`. Both write the key to stdout when no path is given.
 
 ## Flags
 

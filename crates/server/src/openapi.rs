@@ -467,6 +467,8 @@ use crate::{
         SearchResponse,
         LogEntryResponse,
         crate::api::keys::ImportKeyRequest,
+        crate::api::keys::ImportKeyWarning,
+        crate::api::keys::StoredPassphrase,
         crate::api::keys::ChangePassphraseRequest,
         crate::api::keys::SetPassphraseRequest,
         crate::api::restore::DownloadFilesRequest,

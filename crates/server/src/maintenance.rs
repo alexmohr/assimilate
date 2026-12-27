@@ -29,7 +29,7 @@ use listing::{Disappeared, Listing};
 use shared::{
     append_only::MaintenanceOutcome,
     archive_names::{legacy_glob, schedule_glob},
-    borg::{CommandLine, item_metadata},
+    borg::{CommandLine, item_metadata, log_json::truncate_chars},
     job_queue::JobOrigin,
     protocol::RepoOpKind,
     prune::Retention,
@@ -52,6 +52,10 @@ use crate::{
 
 /// How long borg waits for the repository lock before giving up.
 const LOCK_WAIT_SECS: &str = "600";
+
+/// How much of what a failed check found is kept: borg can write a line for
+/// each chunk that is missing.
+const MAX_CHECK_CHARS: usize = 4000;
 
 /// What a finished run reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -587,14 +591,18 @@ async fn check_then_look(
         repo.url.clone(),
     ];
     let output = repo.run(&args).await?;
-    let passed = matches!(output.status.code(), Some(0 | 1));
+    // Elsewhere exit code 1 is a warning, but `borg check` uses it for damage.
+    // Data no archive uses, which a force delete leaves behind, does not count
+    // here: borg only looks for it when it checks the archives too.
+    let passed = output.status.success();
     db::repo_checks::remember_server_check(&state.pool, repo_id, passed).await;
     if !passed {
+        let stderr = String::from_utf8_lossy(&output.stderr);
         return Ok(Looked::Stopped(Finished::of(
             MaintenanceOutcome::CheckFailed,
             format!(
                 "borg check failed, so nothing was pruned: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
+                truncate_chars(stderr.trim().to_owned(), MAX_CHECK_CHARS)
             ),
         )));
     }

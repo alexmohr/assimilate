@@ -465,7 +465,7 @@ A backup that lost a source skips steps 2 to 4; see [below](#when-a-source-goes-
 
 Pruning only removes archives whose names start with this agent's hostname and this schedule's id. Archives created outside Assimilate, and archives other agents wrote into the same repository, are not touched.
 
-A verify run checks the newest archive this agent wrote: it lists the archives that start with the agent's hostname and skips those of a host whose name merely continues it (`db-2` for `db`).
+A verify run checks the newest archive this agent wrote: it lists the archives that start with the agent's hostname and skips those of a host whose name merely continues it (`db-2` for `db`). It fails when a file in that archive is damaged; see [Archive Integrity](archives.md#archive-integrity).
 
 An [append-only](append-only.md) repository is not pruned or compacted by the backup: the agent's key cannot delete from it. The server applies every schedule's retention, once per agent, during the repository's maintenance run. A schedule's retention settings table lists where retention runs for each target repository.
 

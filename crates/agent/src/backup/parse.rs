@@ -252,6 +252,78 @@ pub(crate) fn describe_borg_failure(stderr: &str) -> String {
     }
 }
 
+/// How many damaged files or problems a failure names. With
+/// [`MAX_NAMED_CHARS`] each, they fit into the 8,000 characters the server
+/// keeps of an error message.
+const MAX_NAMED: usize = 20;
+
+/// How much of each damaged file's path or problem a failure shows.
+const MAX_NAMED_CHARS: usize = 300;
+
+/// The first [`MAX_NAMED`] of `found`, and how many more there are.
+pub(super) fn name_some(found: &[String]) -> String {
+    let named = found
+        .iter()
+        .take(MAX_NAMED)
+        .map(|one| truncate_chars(one.clone(), MAX_NAMED_CHARS))
+        .collect::<Vec<_>>()
+        .join("; ");
+    match found.len().saturating_sub(MAX_NAMED) {
+        0 => named,
+        more => format!("{named}; and {more} more"),
+    }
+}
+
+/// What a line of borg's stderr says of a file `borg extract` could not read,
+/// after the file's path: in borg 1.4, and in the two cases of borg 1.2.
+const DAMAGED_FILE: [&str; 3] = [
+    ": backup error",
+    ": File has damaged (all-zero) chunks",
+    ": Size inconsistency detected: ",
+];
+
+/// Why the verification of `archive` fails whose `borg extract`, run without
+/// `--log-json`, ended with its warning status: the files it could not read.
+pub(super) fn describe_damage(archive: &str, stderr: &str) -> String {
+    let damaged: Vec<String> = stderr_lines(stderr)
+        .filter_map(|line| {
+            let path = |told: &&str| line.rsplit_once(told).map(|(path, _)| path.to_owned());
+            DAMAGED_FILE.iter().find_map(path)
+        })
+        .collect();
+    if damaged.is_empty() {
+        let said = describe_borg_failure(stderr);
+        format!("borg could not read all of the archive '{archive}': {said}")
+    } else {
+        format!(
+            "the archive '{archive}' is damaged, borg could not read {} of its files: {}",
+            damaged.len(),
+            name_some(&damaged)
+        )
+    }
+}
+
+/// What a `borg check` that ended with its warning status found wrong. Without
+/// `--repair`, borg ends that way whenever it finds anything.
+///
+/// Empty when all it found is data no archive uses, which a force delete
+/// leaves behind: that wastes space, but every archive is whole.
+pub(super) fn check_problems(stderr: &str) -> Vec<String> {
+    let found = parse_diagnostics(stderr).warnings;
+    let (unused_data, problems): (Vec<_>, Vec<_>) = found
+        .into_iter()
+        .partition(|message| message.ends_with(" orphaned objects found!"));
+    // borg closes with this summary whatever it found.
+    let only_summary = problems
+        .iter()
+        .all(|message| message.starts_with("Archive consistency check complete"));
+    if only_summary && !unused_data.is_empty() {
+        Vec::new()
+    } else {
+        problems
+    }
+}
+
 /// Whether borg signalled a warning or worse on stderr. Unlike
 /// [`parse_diagnostics`] this counts the `--show-rc` footer: an exit code of 1
 /// with nothing but the footer is still borg reporting a warning, it just is

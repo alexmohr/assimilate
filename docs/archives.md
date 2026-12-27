@@ -413,6 +413,16 @@ Borg uses content-addressed, deduplicated chunk storage. Every chunk is identifi
 
 To actively verify repository integrity, run a **Check** schedule (see [Scheduling](scheduling.md)). A check reads all chunks and verifies their hashes without extracting files.
 
+A check fails when borg finds anything wrong, and its error message says what. Data that no archive uses, which a force delete can leave behind, wastes space but damages nothing, so on its own it does not fail the check.
+
+A **Verify** schedule reads every file of the newest archive without writing any of them. It fails when borg cannot read a file completely. The error message says how many files are damaged and names the first 20.
+
+Run both. After `borg check --repair`, the parts of files that were lost are filled with zeros and later checks pass, because the repository is consistent again. Only a verification still finds the damaged files. If the next backup stores the lost data again, another `borg check --repair` heals them.
+
+A check or verification whose borg was killed, for example because the machine ran out of memory, fails too.
+
+A failed check sends the **Check Failed** [notification](notifications.md#supported-events). A failed verification sends none: it is listed in the [summary report](notifications.md#summary-report), and the names of the damaged files are in the agent's log.
+
 If the repository is corrupted beyond what borg can repair, the affected archives may become unreadable. Assimilate surfaces borg error output in the backup report. An archive that makes deleting or pruning fail can be [force deleted](#force-deleting-a-damaged-archive). For recovery options, refer to the [BorgBackup documentation](https://borgbackup.readthedocs.io/en/stable/usage/check.html).
 
 <!--

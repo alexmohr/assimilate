@@ -1846,6 +1846,9 @@ mod incomplete;
 #[cfg(unix)]
 mod maintenance;
 
+#[cfg(unix)]
+mod damaged;
+
 // The mock borg logs in through a Unix socket.
 #[cfg(unix)]
 mod relay_drop;

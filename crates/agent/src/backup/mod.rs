@@ -444,7 +444,8 @@ impl BackupEngine {
             &target.include_patterns,
         )));
 
-        let canary_result = match canary {
+        // A run whose `borg create` failed fails whatever its canary says.
+        let canary_result = match canary.filter(|_| !create_result.has_failed()) {
             Some(canary) => {
                 self.verify_canary_after_create(target, canary, &mut create_result)
                     .await
@@ -460,6 +461,7 @@ impl BackupEngine {
         self.finish_run(target, log_tx.as_ref(), &mut create_result)
             .await
             .map_err(|e| e.with_snapshot_warnings(&canary_failure))?;
+        create_result.name_incomplete_archive_of_a_failure();
         // An archive a failed run set aside is told by its name. Under its
         // ordinary name, only this report can tell that it is incomplete.
         let archive_name = Some(create_result.archive_name).filter(|name| {
@@ -564,13 +566,18 @@ impl BackupEngine {
 
     /// Runs the post-backup commands up to the first that fails, which fails
     /// the run. After an incomplete backup the run still has a result: its
-    /// report has to say that the archive it leaves behind is incomplete.
+    /// report has to say that the archive it leaves behind is incomplete. None
+    /// runs once `borg create` has failed the run: one may delete what was
+    /// never backed up.
     async fn run_post_backup_commands(
         &self,
         target: &BackupTarget,
         create_result: &mut CreateResult,
         log_tx: Option<&mpsc::Sender<String>>,
     ) -> Result<(), BackupError> {
+        if create_result.has_failed() {
+            return Ok(());
+        }
         for hook in HookRun::all_of(target, HookPhase::PostBackup) {
             if let Err(e) = self.run_hook_command(&hook, log_tx).await {
                 if !create_result.is_incomplete() {
@@ -606,8 +613,8 @@ impl BackupEngine {
         };
         if create_result.is_incomplete() {
             create_result.note_warnings(vec![
-                "A backup source went away during the backup, so this archive is incomplete. Old \
-                 archives were not pruned and the repository was not compacted."
+                "A backup source was missing or went away during the backup, so this archive is \
+                 incomplete. Old archives were not pruned and the repository was not compacted."
                     .to_owned(),
             ]);
             return Ok(());
@@ -922,9 +929,34 @@ struct CreateResult {
 }
 
 impl CreateResult {
-    /// Whether a backup source went away while borg read it.
+    /// Whether a backup source was missing, or went away while borg read it.
     fn is_incomplete(&self) -> bool {
         self.warning_kind == BackupWarningKind::SourceUnreadable
+    }
+
+    fn has_failed(&self) -> bool {
+        self.status == BackupStatus::Failed
+    }
+
+    /// Adds the incomplete archive a failed run left behind to its error: the
+    /// report of a failed run lists no archive.
+    fn name_incomplete_archive_of_a_failure(&mut self) {
+        if !self.has_failed() || !self.is_incomplete() {
+            return;
+        }
+        let name = &self.archive_name;
+        let archive = if archive_names::is_set_aside(name) {
+            format!("the incomplete archive it wrote was set aside as '{name}'")
+        } else {
+            format!("the archive it wrote, '{name}', is incomplete and could not be set aside")
+        };
+        let message: Vec<String> = self
+            .error_message
+            .take()
+            .into_iter()
+            .chain([archive])
+            .collect();
+        self.error_message = Some(message.join("; "));
     }
 
     /// Notes `warnings` about the run, such as a source its snapshots left

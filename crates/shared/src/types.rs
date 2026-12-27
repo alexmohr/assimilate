@@ -934,8 +934,8 @@ pub enum BackupWarningKind {
     /// Every warning left after the file change patterns ran was borg's
     /// `FileChangedWarning`: a file changed while borg was reading it.
     FileChanged,
-    /// A backup source went away while borg was reading it, whatever else
-    /// the run warned about: the archive lacks files the source holds.
+    /// A backup source was missing, or went away while borg was reading it,
+    /// whatever else the run warned about: the archive lacks files the source holds.
     ///
     /// Never sent under this name, which an older server would refuse along
     /// with the whole report: see [`BackupWarningKind::to_wire`].

@@ -168,7 +168,7 @@ sys.exit(0 if any(re.search(p, path) for p in sys.argv[2:]) else 1)' "${fifo#/}"
     fi
 
     # An rc 1 run that warned with the given message, as borg does for a file
-    # or directory it could not read.
+    # or directory it could not read, and with the msgid it gave it.
     # More warnings than the agent keeps, before and after the one that counts.
     create_noise() {
       local i
@@ -178,7 +178,8 @@ sys.exit(0 if any(re.search(p, path) for p in sys.argv[2:]) else 1)' "${fifo#/}"
     }
     create_noise
     if [[ -n "${MOCK_BORG_CREATE_WARNING:-}" ]]; then
-      printf '{"type": "log_message", "time": 1704067200, "levelname": "WARNING", "name": "borg.archiver", "message": "%s"}\n' "$MOCK_BORG_CREATE_WARNING" >&2
+      msgid="${MOCK_BORG_CREATE_WARNING_MSGID:+\"msgid\": \"$MOCK_BORG_CREATE_WARNING_MSGID\", }"
+      printf '{"type": "log_message", "time": 1704067200, "levelname": "WARNING", "name": "borg.archiver", %s"message": "%s"}\n' "$msgid" "$MOCK_BORG_CREATE_WARNING" >&2
     fi
     create_noise
 

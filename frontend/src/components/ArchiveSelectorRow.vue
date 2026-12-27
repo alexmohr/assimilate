@@ -89,7 +89,7 @@ const time = computed(() =>
       <span
         v-if="archive.incomplete"
         class="archive-row-incomplete"
-        title="A backup source went away during this backup, so files are missing from it"
+        title="A backup source was missing or went away during this backup, so files are missing from it"
         >Incomplete</span
       >
       <span

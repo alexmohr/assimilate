@@ -1,5 +1,5 @@
 {
   "test": "job queue",
   "pages": ["frontend/src/views/QueueView.vue"],
-  "fingerprint": "14598371ca5d4de9b68115215936db38575301f6746260134899e4d26a788b81"
+  "fingerprint": "897364dfeefe05d8315f74497fc95c4e356ab80d4d4ba22ec88c0202f463f1f7"
 }

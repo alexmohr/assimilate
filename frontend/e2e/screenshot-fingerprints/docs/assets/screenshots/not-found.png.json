@@ -1,5 +1,5 @@
 {
   "test": "settings pages",
   "pages": ["frontend/src/views/NotFoundView.vue"],
-  "fingerprint": "7612472f4a6ee61e866ba7377d349ad230e86052b6901f90d15e8bc788303f8e"
+  "fingerprint": "3ae3eb281f5fae09b7d242c26c559a50eadaa31dac9a700bd379abe6c0ef743d"
 }

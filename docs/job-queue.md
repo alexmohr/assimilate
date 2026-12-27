@@ -25,7 +25,7 @@ A job starts once every limit has room for it. A new limit applies as soon as it
 
 | Counted, and waits for its turn | Not counted, never waits for a limit |
 |---------------------------------|--------------------------------------|
-| Backups, checks and verifies, whether scheduled, started with **Run now** or caught up | Restores and downloads |
+| Backups, checks and verifies, whether scheduled, started with **Run now** or caught up | Restores, [restore tests](restore-tests.md) and downloads |
 | Maintenance of [append-only repositories](append-only.md) | Mounted archives and browsing |
 | | Repository syncs, imports and indexing |
 | | [Offsite copies](offsite-copies.md) and [server backups](server-backup.md) |

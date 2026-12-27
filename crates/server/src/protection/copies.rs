@@ -96,9 +96,8 @@ pub(super) fn offsite(copy: &TargetRow) -> Verdict {
 }
 
 /// Whether a copy is out of reach of its host. The setting only means something
-/// on a host whose SSH server obeys it, which not every hosting provider
-/// promises, and `BorgBase` has a setting of its own that the server does not
-/// see.
+/// on a host whose SSH server obeys it, which is untested for rsync.net, and
+/// `BorgBase` has a setting of its own that the server does not see.
 pub(super) fn append_only(copy: &TargetRow) -> Verdict {
     let repo = &copy.repo_name;
     let fix = ProtectionFix::RepositoryAppendOnly {
@@ -108,20 +107,20 @@ pub(super) fn append_only(copy: &TargetRow) -> Verdict {
         (HostProvider::Borgbase, _) => Verdict::Unknown(format!(
             "BorgBase decides whether {repo} is append-only, and the server cannot read that"
         )),
-        (HostProvider::Hetzner | HostProvider::RsyncNet, true) => Verdict::Unknown(format!(
+        (HostProvider::RsyncNet, true) => Verdict::Unknown(format!(
             "The provider of {repo} may not enforce append-only"
         )),
-        // Turning it on there would not help, so the way out is another copy.
-        (HostProvider::Hetzner | HostProvider::RsyncNet, false) => Verdict::Missing(
-            format!("{repo} is at a provider that does not enforce append-only"),
+        // Turning it on there would not settle it, so the way out is another copy.
+        (HostProvider::RsyncNet, false) => Verdict::Missing(
+            format!("{repo} is not append-only, and its provider may not enforce that"),
             ProtectionFix::ScheduleTargets {
                 schedule_id: copy.schedule_id,
             },
         ),
-        (HostProvider::Generic, false) => {
+        (HostProvider::Generic | HostProvider::Hetzner, false) => {
             Verdict::Missing(format!("{repo} is not append-only"), fix)
         }
-        (HostProvider::Generic, true) => match copy.restriction_in_place {
+        (HostProvider::Generic | HostProvider::Hetzner, true) => match copy.restriction_in_place {
             Some(false) => Verdict::Missing(
                 format!("The append-only restriction of {repo} is gone"),
                 fix,

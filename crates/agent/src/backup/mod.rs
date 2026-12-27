@@ -40,19 +40,21 @@ pub(crate) mod watchdog;
 
 pub use shared::prune::Retention;
 
+pub use self::{
+    canary::RunCanary,
+    relay_retry::RelayRetry,
+    target::{BackupTarget, Pruning},
+};
+pub(crate) use self::{
+    create::SKIP_MARKED_FOLDERS,
+    parse::{describe_borg_failure, is_damage, keep_diagnostics, name_some, warning_status_log},
+    system_files::never_backed_up,
+};
 use self::{
     hook_run::HookRun,
     include_descent::{Rules, Selection},
     relay_retry::{BorgStep, Next},
     user_excludes::UserExcludes,
-};
-pub(crate) use self::{
-    parse::{describe_borg_failure, is_damage, keep_diagnostics, name_some, warning_status_log},
-    system_files::never_backed_up,
-};
-pub use self::{
-    relay_retry::RelayRetry,
-    target::{BackupTarget, Pruning},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -343,8 +345,14 @@ impl BackupEngine {
         canary: Option<&CanaryToken>,
         log_tx: Option<mpsc::Sender<String>>,
     ) -> Result<BackupResult, BackupError> {
-        self.run_backup_with_dumps::<crate::database::RuntimeClients>(target, canary, log_tx, None)
-            .await
+        let mut canary = canary.cloned().map(RunCanary::written);
+        self.run_backup_with_dumps::<crate::database::RuntimeClients>(
+            target,
+            canary.as_mut(),
+            log_tx,
+            None,
+        )
+        .await
     }
 
     /// The files telling borg what to leave out of the archive of `target`,
@@ -380,12 +388,13 @@ impl BackupEngine {
         })
     }
 
-    /// Like [`Self::run_backup`], streaming `dumps` into the archive while
-    /// `borg create` runs.
+    /// Runs the whole backup of `target`, streaming `dumps` into the archive
+    /// while `borg create` runs. `canary` is written, checked and removed
+    /// again on the way.
     pub async fn run_backup_with_dumps<E: CommandExec>(
         &self,
         target: &BackupTarget,
-        canary: Option<&CanaryToken>,
+        mut canary: Option<&mut RunCanary>,
         log_tx: Option<mpsc::Sender<String>>,
         dumps: Option<&PreparedDumps<E>>,
     ) -> Result<BackupResult, BackupError> {
@@ -403,9 +412,8 @@ impl BackupEngine {
             )));
         }
 
-        for hook in HookRun::all_of(target, HookPhase::PreBackup) {
-            self.run_hook_command(&hook, log_tx.as_ref()).await?;
-        }
+        self.run_pre_backup_commands(target, canary.as_deref_mut(), log_tx.as_ref())
+            .await?;
 
         let patterns = Self::write_pattern_files(target, dumps.map(PreparedDumps::dir)).await?;
 
@@ -426,6 +434,10 @@ impl BackupEngine {
                 },
             )
             .await;
+        // A post-backup command may unmount the source.
+        if let Some(canary) = &mut canary {
+            canary.remove().await;
+        }
         let snapshot_warnings = match snapshots {
             Some(snapshots) => {
                 let mut warnings = snapshots.warnings().to_vec();
@@ -445,6 +457,7 @@ impl BackupEngine {
         )));
 
         // A run whose `borg create` failed fails whatever its canary says.
+        let canary = canary.as_deref().and_then(RunCanary::token);
         let canary_result = match canary.filter(|_| !create_result.has_failed()) {
             Some(canary) => {
                 self.verify_canary_after_create(target, canary, &mut create_result)
@@ -486,6 +499,23 @@ impl BackupEngine {
             failed_command_source: create_result.failed_command_source,
             canary_result,
         })
+    }
+
+    /// Runs the pre-backup commands, then writes `canary`: one of them may
+    /// have mounted the source, and a snapshot has to hold the file.
+    async fn run_pre_backup_commands(
+        &self,
+        target: &BackupTarget,
+        canary: Option<&mut RunCanary>,
+        log_tx: Option<&mpsc::Sender<String>>,
+    ) -> Result<(), BackupError> {
+        for hook in HookRun::all_of(target, HookPhase::PreBackup) {
+            self.run_hook_command(&hook, log_tx).await?;
+        }
+        if let Some(canary) = canary {
+            canary.write(&target.backup_sources).await;
+        }
+        Ok(())
     }
 
     /// What follows a written archive: its maintenance, then the post-backup
@@ -900,7 +930,7 @@ fn timeout_secs(timeout: Duration) -> u64 {
     timeout.as_secs().max(1)
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CanaryToken {
     pub nonce: String,
     pub canary_path: PathBuf,

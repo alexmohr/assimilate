@@ -154,3 +154,45 @@ fn a_cleanup_dropped_without_a_runtime_does_nothing() {
 
     assert_eq!(engine.task_registry().pending_count(), 0);
 }
+
+/// A cancel drops the run where it stands, so its canary goes with it.
+#[tokio::test]
+async fn a_cancelled_run_leaves_no_canary_in_the_source() {
+    let Cancelled {
+        dir,
+        engine,
+        target,
+    } = Cancelled::new("source/file").await;
+    let (source, log) = (dir.path().join("source"), dir.path().join("log"));
+    let registry = engine.task_registry().clone();
+    let run = tokio::spawn(async move {
+        let mut canary = RunCanary::new(engine.task_registry().clone());
+        engine
+            .run_backup_with_dumps::<crate::database::RuntimeClients>(
+                &target,
+                Some(&mut canary),
+                None,
+                None,
+            )
+            .await
+    });
+    let canary_is_there = || {
+        let mut names = std::fs::read_dir(&source).unwrap();
+        names.any(|entry| entry.unwrap().file_name() != "file")
+    };
+    let reading = async {
+        while !tokio::fs::try_exists(&log).await.unwrap() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), reading)
+        .await
+        .expect("borg starts reading");
+    assert!(canary_is_there());
+
+    run.abort();
+    assert!(run.await.unwrap_err().is_cancelled());
+
+    assert_eq!(registry.shutdown(Duration::from_secs(30)).await, 0);
+    assert!(!canary_is_there());
+}

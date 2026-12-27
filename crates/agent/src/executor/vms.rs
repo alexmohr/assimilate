@@ -18,7 +18,7 @@ use tracing::{info, warn};
 use super::{Executor, send_outbound};
 use crate::{
     backup::{BackupEngine, BackupTarget},
-    vm::VmStager,
+    vm::{VmError, VmStager},
 };
 
 /// Stages the domains of a host whose schedule asked for them, if any. A
@@ -35,6 +35,35 @@ pub(super) async fn stage_configured_machines(
     };
     info!("Staging virtual machines into {}", vm_config.staging_dir);
     stage_virtual_machines(&engine.vm_stager(vm_config), schedule_id, outbound_tx).await
+}
+
+/// The run's warning about the virtual machines its host selects by name that
+/// libvirt no longer lists, if any is gone. Nothing else would say so: there
+/// is no domain to stage, and so none to fail.
+pub(super) async fn missing_machines_warning(
+    target: &BackupTarget,
+    engine: &BackupEngine,
+) -> Result<Option<String>, String> {
+    let Some(config) = &target.vm_snapshot else {
+        return Ok(None);
+    };
+    let missing = engine
+        .vm_stager(config.clone())
+        .missing_domains()
+        .await
+        .map_err(|e| list_failure(&e))?;
+    Ok((!missing.is_empty()).then(|| {
+        format!(
+            "These virtual machines are selected on this host, but it no longer has them, so this \
+             run staged no image of them: {}. Turn them off in the host's virtual machine \
+             settings if they are gone for good.",
+            missing.join(", ")
+        )
+    }))
+}
+
+fn list_failure(error: &VmError) -> String {
+    format!("could not list the virtual machines of this host: {error}")
 }
 
 /// Stages this host's domains and reports what happened to each. Returns the
@@ -55,9 +84,7 @@ async fn stage_virtual_machines(
                 outcomes: Vec::new(),
             };
             send_outbound(outbound_tx, msg).await;
-            return Err(format!(
-                "could not list the virtual machines of this host: {e}"
-            ));
+            return Err(list_failure(&e));
         }
     };
 

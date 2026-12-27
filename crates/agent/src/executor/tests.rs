@@ -2080,7 +2080,7 @@ mod vm_staging {
     use shared::{protocol::AgentToServer, vm::VmSnapshotConfig};
     use tokio::sync::mpsc;
 
-    use super::super::vms::stage_configured_machines;
+    use super::super::vms::{missing_machines_warning, stage_configured_machines};
     use crate::{
         backup::{BackupEngine, BackupTarget},
         vm::MockVmTools,
@@ -2185,6 +2185,175 @@ mod vm_staging {
             "{error}"
         );
         assert_eq!(reported_outcomes(&sent), vec!["web-01".to_owned()]);
+    }
+
+    /// `target`, with each of `domains` selected by name or not.
+    fn selecting(mut target: BackupTarget, domains: &[(&str, Option<bool>)]) -> BackupTarget {
+        target.vm_snapshot.as_mut().unwrap().domains = domains
+            .iter()
+            .map(|&(name, included)| shared::vm::VmDomainConfig {
+                name: name.to_owned(),
+                included,
+                limit_bytes: None,
+            })
+            .collect();
+        target
+    }
+
+    #[tokio::test]
+    async fn a_selected_machine_the_host_no_longer_has_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        std::fs::create_dir(&state).unwrap();
+        std::fs::write(state.join("domains"), "web-01\n").unwrap();
+        let engine =
+            BackupEngine::with_config(mock_borg(), Vec::new()).with_vm_tools(MockVmTools { state });
+        let target = target(&dir.path().join("staging"));
+
+        for (domains, named) in [
+            (
+                &[
+                    ("web-01", Some(true)),
+                    ("db-01", Some(true)),
+                    ("mail", Some(true)),
+                    ("excluded", Some(false)),
+                    ("untouched", None),
+                ][..],
+                Some("image of them: db-01, mail."),
+            ),
+            (&[("web-01", Some(true)), ("untouched", None)], None),
+            (&[], None),
+        ] {
+            let warning = missing_machines_warning(&selecting(target.clone(), domains), &engine)
+                .await
+                .unwrap();
+            let shown = warning.as_deref().unwrap_or_default();
+            assert_eq!(warning.is_some(), named.is_some(), "{shown}");
+            assert!(shown.contains(named.unwrap_or_default()), "{shown}");
+        }
+        let nothing_staged = missing_machines_warning(&BackupTarget::default(), &engine).await;
+        assert_eq!(nothing_staged, Ok(None));
+    }
+
+    #[tokio::test]
+    async fn machines_that_cannot_be_looked_for_fail_the_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        std::fs::write(&state, "").unwrap();
+        let engine =
+            BackupEngine::with_config(mock_borg(), Vec::new()).with_vm_tools(MockVmTools { state });
+        let target = selecting(target(dir.path()), &[("web-01", Some(true))]);
+
+        let error = missing_machines_warning(&target, &engine)
+            .await
+            .unwrap_err();
+
+        assert!(
+            error.starts_with("could not list the virtual machines of this host"),
+            "{error}"
+        );
+    }
+
+    /// What is selected but not there is nothing to fail for: the rest of
+    /// the host is backed up, and the run says what it lacks.
+    #[tokio::test]
+    async fn a_run_without_what_was_selected_ends_with_a_warning() {
+        use shared::database::{
+            DatabaseBackupConfig, DatabaseRuntime, DatabaseRuntimes, DatabaseSourceConfig,
+            DatabaseSourceId,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        std::fs::create_dir(&state).unwrap();
+        let docker = crate::tests::fake_docker::FakeDocker::start(Vec::new());
+        let database_backup = DatabaseBackupConfig {
+            enabled: true,
+            sources: vec![DatabaseSourceConfig {
+                id: DatabaseSourceId {
+                    runtime: DatabaseRuntime::Docker,
+                    namespace: "shop".to_owned(),
+                    name: "orders".to_owned(),
+                },
+                included: Some(true),
+            }],
+            runtimes: DatabaseRuntimes {
+                docker: true,
+                docker_socket: Some(docker.socket()),
+                ..DatabaseRuntimes::default()
+            },
+            ..DatabaseBackupConfig::default()
+        };
+        let target = BackupTarget {
+            backup_sources: vec![dir.path().to_string_lossy().into_owned()],
+            database_backup: Some(database_backup),
+            ..selecting(
+                target(&dir.path().join("staging")),
+                &[("db-01", Some(true))],
+            )
+        };
+        let engine =
+            BackupEngine::with_config(mock_borg(), Vec::new()).with_vm_tools(MockVmTools { state });
+
+        let report = report_of(target, &engine).await;
+
+        assert_eq!(report.status, shared::types::BackupStatus::Warning);
+        for missing in ["db-01", "docker:shop/orders"] {
+            assert!(
+                report.warnings.iter().any(|w| w.contains(missing)),
+                "{missing}: {:?}",
+                report.warnings
+            );
+        }
+    }
+
+    /// The report `engine`'s run of `target` sends.
+    async fn report_of(target: BackupTarget, engine: &BackupEngine) -> shared::types::BackupReport {
+        let context = crate::executor::BackupTaskContext {
+            hostname: "hostname".to_owned(),
+            server: crate::endpoint::test_support::endpoint("ws://127.0.0.1:9"),
+            run_id: Some("run-1".to_owned()),
+        };
+        let (tx, mut rx) = mpsc::channel(64);
+        crate::executor::backup_task::run_backup_task(
+            shared::types::RepoId(1),
+            target,
+            context,
+            engine,
+            &tx,
+        )
+        .await;
+        drop(tx);
+        while let Some(msg) = rx.recv().await {
+            if let AgentToServer::BackupCompleted { report, .. } = msg {
+                return report;
+            }
+        }
+        panic!("the run reports how it ended");
+    }
+
+    /// A run that ends between writing its canary and starting borg takes the
+    /// file with it.
+    #[tokio::test]
+    async fn a_run_that_cannot_snapshot_its_source_leaves_no_canary() {
+        let source = tempfile::tempdir().unwrap();
+        let target = BackupTarget {
+            // What is not on the disk can be in no snapshot.
+            backup_sources: vec![
+                source.path().to_string_lossy().into_owned(),
+                "/nonexistent/source".to_owned(),
+            ],
+            canary_enabled: true,
+            fs_snapshot: shared::snapshot::FsSnapshotMode::Required,
+            ..BackupTarget::default()
+        };
+        let engine = BackupEngine::with_config(mock_borg(), Vec::new());
+
+        let report = report_of(target, &engine).await;
+
+        assert_eq!(report.status, shared::types::BackupStatus::Failed);
+        let mut left = tokio::fs::read_dir(source.path()).await.unwrap();
+        assert!(left.next_entry().await.unwrap().is_none());
     }
 }
 

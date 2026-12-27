@@ -720,6 +720,15 @@ impl DatabaseBackupConfig {
             .and_then(|source| source.included)
             .unwrap_or_else(|| self.selection.includes_untouched())
     }
+
+    /// The sources somebody turned on by name, as opposed to those only
+    /// [`DatabaseBackupConfig::selection`] includes.
+    pub fn selected(&self) -> impl Iterator<Item = &DatabaseSourceId> {
+        self.sources
+            .iter()
+            .filter(|source| source.included == Some(true))
+            .map(|source| &source.id)
+    }
 }
 
 /// One dump inside an archive, as listed in its manifest.

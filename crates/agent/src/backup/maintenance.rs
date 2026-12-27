@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
+#[cfg(not(windows))]
+use std::path::Component;
 use std::{path::Path, process::Output};
 
 use shared::{archive_names, borg::item_metadata, prune::keep_args};
@@ -34,13 +36,31 @@ fn archived_path(path: &Path) -> String {
 }
 
 /// The path borg archives the live file `path` under. It is relative, so
-/// joined to the folder an archive is extracted into it stays in there.
+/// joined to the folder an archive is extracted into it stays in there. Of a
+/// path with `/./` in it, borg archives only what follows the first one.
 #[cfg(not(windows))]
 fn archived_path(path: &Path) -> String {
-    path.strip_prefix("/")
-        .unwrap_or(path)
-        .to_string_lossy()
-        .into_owned()
+    let names = names_in(path);
+    let path = path.to_string_lossy();
+    let archived = path
+        .split_once("/./")
+        .and_then(|(stripped, _)| names.strip_prefix(names_in(Path::new(stripped))).ok())
+        .unwrap_or(&names);
+    archived.to_string_lossy().into_owned()
+}
+
+/// The names `path` consists of, without its `.` and `..`.
+#[cfg(not(windows))]
+fn names_in(path: &Path) -> std::path::PathBuf {
+    path.components()
+        .fold(<_>::default(), |mut names: std::path::PathBuf, part| {
+            match part {
+                Component::Normal(name) => names.push(name),
+                Component::ParentDir => drop(names.pop()),
+                Component::Prefix(_) | Component::RootDir | Component::CurDir => {}
+            }
+            names
+        })
 }
 
 impl BackupEngine {

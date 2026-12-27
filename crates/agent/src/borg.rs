@@ -55,6 +55,13 @@ fn default_binary() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("borg"))
 }
 
+/// The real borg tests run against. CI installs it outside the `PATH` and
+/// names it in `ASSIMILATE_TEST_BORG`.
+#[cfg(all(test, unix))]
+pub fn test_binary() -> PathBuf {
+    std::env::var_os("ASSIMILATE_TEST_BORG").map_or_else(default_binary, PathBuf::from)
+}
+
 /// What the last [`probe`] found, which every [`Borg`] goes by.
 static INSTALLED: LazyLock<InstalledBorg> = LazyLock::new(InstalledBorg::default);
 

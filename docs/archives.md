@@ -421,7 +421,7 @@ A check fails when borg finds anything wrong, and its error message says what. D
 
 A **Verify** schedule reads every file of the newest archive without writing any of them. It fails when borg cannot read a file completely. The error message says how many files are damaged and names the first 20.
 
-Run both. After `borg check --repair`, the parts of files that were lost are filled with zeros and later checks pass, because the repository is consistent again. Only a verification still finds the damaged files. If the next backup stores the lost data again, another `borg check --repair` heals them.
+Run both. After `borg check --repair`, the parts of files that were lost are filled with zeros and later checks pass, because the repository is consistent again. Only a verification, a [restore](restore.md#incomplete-restores) or a [restore test](restore-tests.md) that picks one still finds the damaged files. A `tar.lz4` export does not report them. If the next backup stores the lost data again, another `borg check --repair` heals them.
 
 A check or verification whose borg was killed, for example because the machine ran out of memory, fails too.
 

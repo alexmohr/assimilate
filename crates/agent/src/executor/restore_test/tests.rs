@@ -22,6 +22,8 @@ use crate::{
     host_policy::PolicyRefusal,
 };
 
+mod damaged;
+
 /// A host whose restore tests stay below a directory of the test's own.
 struct Host {
     _root: tempfile::TempDir,

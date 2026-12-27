@@ -263,7 +263,7 @@ const MAX_NAMED: usize = 20;
 const MAX_NAMED_CHARS: usize = 300;
 
 /// The first [`MAX_NAMED`] of `found`, and how many more there are.
-pub(super) fn name_some(found: &[String]) -> String {
+pub(crate) fn name_some(found: &[String]) -> String {
     let named = found
         .iter()
         .take(MAX_NAMED)
@@ -283,6 +283,13 @@ const DAMAGED_FILE: [&str; 3] = [
     ": File has damaged (all-zero) chunks",
     ": Size inconsistency detected: ",
 ];
+
+/// Whether `reason`, what borg's warning says after an extracted file's path,
+/// means that data of the file is lost. Anything else, such as an owner it
+/// could not set, is no fault of the archive.
+pub(crate) fn is_damage(reason: &str) -> bool {
+    DAMAGED_FILE.iter().any(|told| reason.starts_with(told))
+}
 
 /// Why the verification of `archive` fails whose `borg extract`, run without
 /// `--log-json`, ended with its warning status: the files it could not read.

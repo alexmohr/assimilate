@@ -31,6 +31,9 @@ The server streams data live from the borg repository. For details on the export
 !!! note "Large downloads"
     Large downloads stream data live over SSH and are not time-limited by the server. For multi-GB restores, agent-side restore avoids holding a browser connection open for the duration of the transfer. While the selection bar's **Download** is in progress, a **Cancel download** button sits beside it; cancelling stops the transfer and the underlying `borg` process on the server immediately. If the download fails, the notification gives the server's reason and its reference id.
 
+!!! warning "Damaged files"
+    A download of a single file that is [damaged in the archive](#incomplete-restores) fails, or breaks off if it is a large one. A `tar.lz4` download gives no such sign: borg writes damaged files into it, with zeros in place of the lost data, and does not report them. If a check has repaired the repository, use an agent-side restore, or run a [Verify schedule](archives.md#archive-integrity) first.
+
 ## Virtual Machines
 
 A staged virtual machine is restored in two stages: the file restore below puts its directory back on disk, then the agent merges the increment chain and defines the domain. Both stages are driven from the **Virtual machines** section of the agent's **Sources** tab - see [VM Snapshots](vm-snapshots.md#restore-a-domain).
@@ -58,7 +61,7 @@ A restore runs in the background. Starting one records it and returns at once, h
 | **Waiting for agent** | The host is offline. The restore starts as soon as its agent connects again. |
 | **Restoring** | The agent is running `borg extract`. |
 | **Restored** | `borg extract` finished; the number of files restored is recorded: everything in a restored folder counts, a file borg warned it could not restore does not, and a folder restored empty counts as one. A database restore counts one per dump. |
-| **Failed** | `borg extract` failed, or the agent restarted while it ran. The reason is recorded. |
+| **Failed** | `borg extract` failed, the restore is [incomplete](#incomplete-restores), or the agent restarted while it ran. The reason is recorded. |
 | **Cancelled** | It was cancelled while it was still waiting for the agent. |
 
 The archive browser shows a notification when a restore starts and another when it ends.
@@ -75,6 +78,20 @@ Every restore is listed on the **Restores** tab of the [Activity Log](activity.m
 
 !!! note "Database errors"
     If the server's database rejects the result the agent reports, for example while the database is briefly unreachable, the server keeps the result and tries again, waiting up to a minute between tries, until the database accepts it. The restore stays **Restoring** until then. A result that has not been stored when the server shuts down is lost; the restore then stays **Restoring** until the agent process next restarts.
+
+### Incomplete Restores
+
+A restore ends as **Failed** with *the restore is incomplete* when:
+
+- **Files are damaged in the archive.** After a repository lost data and `borg check --repair` ran, borg fills the lost parts of a file with zeros. The restored copy has the right size but lacks that data. The reason says how many files are damaged and names the first 20.
+- **A requested path was not restored at all**, because the archive does not hold it or borg could not write it.
+
+Everything else is restored, and the number of files that came back whole is recorded. Do not use the damaged copies: restore those files from another archive, or see [Archive Integrity](archives.md#archive-integrity) for how a later backup can heal them.
+
+What the host does not allow is no fault of the archive and does not fail a restore, for example an owner or an extended attribute that borg could not set. Inside a restored folder, a file that borg could not write is left out of the count. The agent's log has borg's warnings.
+
+!!! note "Hard links"
+    borg does not say that a file is damaged when you restore only a second hard link to it, without the name it was archived under first. Restore the folder that holds both.
 
 ### Overwriting Existing Files
 

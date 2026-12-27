@@ -376,6 +376,8 @@ The agent streams the dump straight out of the archive into the engine's restore
 
 A dump the archive holds no data for fails the restore before the engine's restore client runs: the original database is never touched, and a new database created for the restore is dropped again. This happens when the archive lists a dump borg never read while it was created (that backup run ended with a warning naming the missing dump), so borg finds nothing to extract for it. The restore is reported as failed with *the archive holds no data for the dump …: it is empty, so nothing was restored*, followed by borg's own warning when it gave one. For SQLite this means an empty scratch file is never copied over the live database.
 
+A dump that is damaged in the archive is not restored either: after the repository lost data and `borg check --repair` ran, borg fills the lost parts of the dump with zeros. The agent asks borg about the dump first, and fails the restore with *borg cannot read all of the dump …* before it creates a database or runs a client. Restore the dump from another archive. If borg only finds out while it reads the dump, the restore fails too, but the database it wrote to may hold incomplete data; the reason then says *was restored from a damaged dump*.
+
 For PostgreSQL:
 
 ```bash

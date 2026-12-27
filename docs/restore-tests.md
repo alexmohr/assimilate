@@ -47,7 +47,7 @@ The folder is made in `/var/lib/assimilate/restore`, or in the system's temporar
 
 Every result is written to the [Activity Log](activity.md). A failed test also sends the **Restore Test Failed** [notification](notifications.md#supported-events).
 
-If a test fails, run a check of the repository and look at the reason in the panel. **Data integrity error** means that the repository lost data the archive needs.
+If a test fails, run a check of the repository and look at the reason in the panel. **Data integrity error** means that the repository lost data the archive needs. **Has parts borg check could not repair** names a file that `borg check --repair` filled with zeros where its data was lost.
 
 ## The restorable badge
 

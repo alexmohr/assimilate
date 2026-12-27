@@ -19,6 +19,7 @@ use std::{
     task::{Context, Poll, ready},
 };
 
+use serde::Deserialize;
 use shared::{
     borg::GracefulChild,
     database::{
@@ -40,7 +41,7 @@ use super::{
     send_outbound, transport::setup_ssh_forward,
 };
 use crate::{
-    backup::BackupTarget,
+    backup::{BackupTarget, is_damage},
     borg::{Borg, StreamingBorg},
     database::{RestoreError, RuntimeClients, SourceCandidate, find_all, read_tail, restore_dump},
 };
@@ -172,6 +173,17 @@ pub(super) async fn run_database_restore_task(
 
     let _ssh_forward = setup_ssh_forward(&mut target, hostname, server).await;
     let env_vars = crate::backup::borg_env(&target);
+    if is_damaged(borg, &env_vars, &archive_name, &restore.archive_path).await {
+        let message = format!(
+            "borg cannot read all of the dump {}, it is damaged in the archive, so nothing was \
+             restored",
+            restore.archive_path
+        );
+        error!(repo_id = ?repo_id, "database restore failed: {message}");
+        let msg = restore_completed(request_id, Some(message));
+        send_outbound(outbound_tx, msg).await;
+        return;
+    }
     let args = extract_dump_args(&archive_name, &restore.archive_path);
     info!(
         repo_id = ?repo_id,
@@ -219,6 +231,13 @@ pub(super) async fn run_database_restore_task(
             Some(format!("{e} (borg: {})", borg_stderr.trim()))
         }
         (_, Err(e)) => Some(e.to_string()),
+        // Nothing before this said that the dump is damaged, so the database
+        // was restored from it.
+        (_, Ok(())) if says_damaged(&borg_stderr, &restore.archive_path) => Some(format!(
+            "the database {} was restored from a damaged dump and lacks data: {}",
+            restore.target_database(),
+            borg_stderr.trim()
+        )),
         (_, Ok(())) => None,
     };
     // Borg's warnings (exit 1) do not fail the restore, but are logged the
@@ -235,14 +254,65 @@ pub(super) async fn run_database_restore_task(
         let database = restore.target_database();
         info!(repo_id = ?repo_id, database, "database restored");
     }
+    send_outbound(outbound_tx, restore_completed(request_id, error)).await;
+}
+
+/// The answer to a restore that ran, and failed if there is an `error`.
+fn restore_completed(request_id: String, error: Option<String>) -> AgentToServer {
     let success = error.is_none();
-    let msg = AgentToServer::RestoreCompleted {
+    AgentToServer::RestoreCompleted {
         request_id,
         success,
         files_restored: u64::from(success),
         error_message: error,
+    }
+}
+
+/// The one field [`is_damaged`] reads of what `borg list` says about a file.
+#[derive(Deserialize)]
+struct ListedDump {
+    /// `false` once `borg check --repair` replaced a lost part of the file
+    /// with zeros.
+    healthy: Option<bool>,
+}
+
+/// Whether borg knows the dump at `archive_path` as damaged. It would write
+/// the dump all the same, and only warn after the last of it: a restore client
+/// may have loaded it by then, and one in a container takes it for complete.
+///
+/// A listing that fails says nothing about the dump. The extract after it
+/// runs into the same trouble and reports it.
+async fn is_damaged(
+    borg: &Borg,
+    env: &[(String, String)],
+    archive_name: &str,
+    archive_path: &str,
+) -> bool {
+    let archive_spec = format!("::{archive_name}");
+    let args = Borg::args_with_positional(
+        &["list", "--json-lines", "--lock-wait", "600", &archive_spec],
+        &[archive_path],
+    );
+    let listed = match borg.run(&args, env).await {
+        Ok(output) => output.stdout,
+        Err(e) => {
+            warn!("could not ask borg about the dump {archive_path}: {e}");
+            return false;
+        }
     };
-    send_outbound(outbound_tx, msg).await;
+    String::from_utf8_lossy(&listed)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<ListedDump>(line).ok())
+        .any(|dump| dump.healthy == Some(false))
+}
+
+/// Whether `stderr` of the `borg extract` of the dump at `archive_path` says
+/// that borg could not read all of it.
+fn says_damaged(stderr: &str, archive_path: &str) -> bool {
+    stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix(archive_path))
+        .any(is_damage)
 }
 
 /// borg's arguments for streaming the dump at `archive_path` to stdout.

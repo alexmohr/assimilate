@@ -352,6 +352,46 @@ async fn a_borg_warning_restores_the_dump_and_is_logged() {
     );
 }
 
+/// Damage that borg's listing does not know of only shows once borg has read
+/// the whole dump.
+#[tokio::test]
+async fn a_dump_borg_could_not_read_in_full_is_not_reported_as_restored() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let pg = HostPostgres::install(&[]).await;
+    let restore = into_new();
+    let dir = tempfile::tempdir().unwrap();
+    let binary = dir.path().join("borg");
+    let script = format!(
+        "#!/bin/sh\n[ \"$1\" = extract ] || exit 0\necho dump\necho '{}: backup error' >&2\nexit \
+         1\n",
+        restore.archive_path
+    );
+    tokio::fs::write(&binary, script).await.unwrap();
+    tokio::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))
+        .await
+        .unwrap();
+
+    let reply = run_task(
+        restore,
+        pg.runtimes(),
+        Borg::with_extra_env(binary, Vec::new()),
+    )
+    .await;
+
+    assert_eq!(
+        reply.pointer("/payload/success"),
+        Some(&serde_json::json!(false))
+    );
+    let error = error(&reply);
+    assert!(
+        error.starts_with(
+            "the database orders_restored was restored from a damaged dump and lacks data: "
+        ),
+        "{error}"
+    );
+}
+
 #[tokio::test]
 async fn a_borg_that_cannot_start_is_an_operation_failure() {
     let pg = HostPostgres::install(&[]).await;

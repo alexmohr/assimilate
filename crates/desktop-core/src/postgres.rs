@@ -66,7 +66,10 @@ impl PostgresConfig {
             .port(self.port)
             // Without this the library deletes the data directory on drop.
             .temporary(false)
-            .timeout(Some(PG_CTL_TIMEOUT));
+            .timeout(Some(PG_CTL_TIMEOUT))
+            // The library starts the server with `-F` (no fsync), so a power
+            // cut could corrupt the database. This comes after it and wins.
+            .config("fsync", "on");
         #[cfg(unix)]
         let builder = listen_privately(builder, paths);
         #[cfg(windows)]
@@ -243,6 +246,16 @@ mod tests {
             superuser_password: Secret::from_stored("pw".to_string()),
             port: 54_321,
         }
+    }
+
+    #[test]
+    fn settings_turn_fsync_back_on() {
+        let settings = config().settings(&DesktopPaths::at(PathBuf::from("/app")));
+
+        assert_eq!(
+            settings.configuration.get("fsync").map(String::as_str),
+            Some("on")
+        );
     }
 
     #[cfg(unix)]

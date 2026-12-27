@@ -711,6 +711,16 @@ api PUT "/api/schedules/$DUAL_TARGET_SCHEDULE_ID/machines" "{
     \"machines\": [{ \"machine_id\": $LOCALHOST_MACHINE_ID, \"mode\": \"wait\" }]
 }" > /dev/null
 
+# Its runs are seeded further down and counted there, so it must not add one of
+# its own meanwhile. A demo started shortly before 03:30 Berlin time would do
+# that, so this night's run is left out.
+PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -v ON_ERROR_STOP=1 <<SQL > /dev/null
+UPDATE schedules
+SET next_run_at = next_run_at + interval '1 day'
+WHERE id = $DUAL_TARGET_SCHEDULE_ID
+  AND next_run_at < NOW() + interval '1 hour';
+SQL
+
 api POST "/api/schedules" "{
     \"name\": \"Offline agent due soon\",
     \"agent_ids\": [$OFFLINE_DUE_ID],

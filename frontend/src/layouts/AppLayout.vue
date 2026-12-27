@@ -635,7 +635,7 @@ onMounted(() => {
 
 .sidebar-actions {
   display: flex;
-  padding: 0 var(--space-4);
+  padding: 0 var(--space-5);
   align-items: center;
   gap: var(--space-4);
   flex-wrap: wrap;
@@ -806,7 +806,7 @@ onMounted(() => {
 
   .collapsed .sidebar-actions {
     justify-content: flex-start;
-    padding: 0 var(--space-4);
+    padding: 0 var(--space-5);
   }
 
   .collapsed .signout-btn {

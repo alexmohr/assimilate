@@ -197,6 +197,7 @@ pub fn backup_target_from_repo(
         skip_targets: Vec::new(),
         exclude_patterns: schedule.map_or_else(Vec::new, |s| s.exclude_patterns.clone()),
         include_patterns: schedule.map_or_else(Vec::new, |s| s.include_patterns.clone()),
+        kept_out: Vec::new(),
         file_change_patterns: schedule.map_or_else(Vec::new, |s| s.file_change_patterns.clone()),
         ssh_auth_sock: None,
         relay_losses: None,

@@ -81,7 +81,7 @@ fn regex_in_snapshot(regex: &str) -> Option<String> {
 
 /// Copies a character class, whose `[` was read, up to and with its `]`: a
 /// colon in it is one of several characters, not the drive's.
-fn copy_class(chars: &mut Peekable<Chars<'_>>, out: &mut String) {
+pub fn copy_class(chars: &mut Peekable<Chars<'_>>, out: &mut String) {
     out.push('[');
     out.extend(chars.next_if_eq(&'^'));
     // Right behind the start, `]` is a character of the class.

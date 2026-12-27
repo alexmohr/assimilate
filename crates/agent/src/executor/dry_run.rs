@@ -11,7 +11,28 @@ use super::{
     DryRunTaskParams, FreeTaskContext, send_operation_failed, send_outbound,
     transport::setup_ssh_forward,
 };
-use crate::borg::Borg;
+use crate::{
+    backup::include_descent::{Rules, Selection},
+    borg::Borg,
+};
+
+/// What was `written`, or `None` once an `OperationFailed` said why `what`
+/// could not be.
+pub(super) async fn written_or_reported<T>(
+    written: std::io::Result<T>,
+    what: &str,
+    request_id: &str,
+    outbound_tx: &mpsc::Sender<AgentToServer>,
+) -> Option<T> {
+    match written {
+        Ok(written) => Some(written),
+        Err(e) => {
+            let error = format!("failed to write {what} file: {e}");
+            send_operation_failed(outbound_tx, request_id.to_owned(), error).await;
+            None
+        }
+    }
+}
 
 /// Writes the exclude and (when present) include patterns files a dry-run
 /// preview needs, reporting `OperationFailed` and returning `None` if either
@@ -22,31 +43,27 @@ pub(super) async fn write_dry_run_pattern_files(
     request_id: &str,
     outbound_tx: &mpsc::Sender<AgentToServer>,
 ) -> Option<(tempfile::NamedTempFile, Option<tempfile::NamedTempFile>)> {
-    let exclude_file = match shared::borg::env::write_exclude_file(exclude_patterns) {
-        Ok(f) => f,
-        Err(e) => {
-            send_operation_failed(
-                outbound_tx,
-                request_id.to_owned(),
-                format!("failed to write exclude file: {e}"),
-            )
-            .await;
-            return None;
-        }
-    };
-    let include_file = match shared::borg::env::write_include_patterns_file(include_patterns) {
-        Ok(f) => f,
-        Err(e) => {
-            send_operation_failed(
-                outbound_tx,
-                request_id.to_owned(),
-                format!("failed to write include patterns file: {e}"),
-            )
-            .await;
-            return None;
-        }
-    };
-    Some((exclude_file, include_file))
+    let exclude = shared::borg::env::write_exclude_file(exclude_patterns);
+    let exclude = written_or_reported(exclude, "exclude", request_id, outbound_tx).await?;
+    let include = shared::borg::env::write_include_patterns_file(include_patterns);
+    let include = written_or_reported(include, "include patterns", request_id, outbound_tx).await?;
+    Some((exclude, include))
+}
+
+/// Like [`write_dry_run_pattern_files`], with what the backup adds to them
+/// for borg to reach the includes.
+async fn write_dry_run_rules(
+    rules: &Rules,
+    include_patterns: &[String],
+    request_id: &str,
+    outbound_tx: &mpsc::Sender<AgentToServer>,
+) -> Option<(tempfile::NamedTempFile, Option<tempfile::NamedTempFile>)> {
+    let files =
+        write_dry_run_pattern_files(&rules.excludes, include_patterns, request_id, outbound_tx)
+            .await?;
+    let appended = rules.append_to(files.1.as_ref());
+    written_or_reported(appended, "include patterns", request_id, outbound_tx).await?;
+    Some(files)
 }
 
 /// Builds the `borg create --dry-run` flags, placing `--patterns-from`
@@ -92,13 +109,14 @@ pub(super) async fn run_dry_run_task(
 
     let _ssh_forward = setup_ssh_forward(&mut target, hostname, server).await;
 
-    let Some((exclude_file, include_file)) = write_dry_run_pattern_files(
-        &exclude_patterns,
-        &include_patterns,
-        &request_id,
-        outbound_tx,
-    )
-    .await
+    let rules = Rules::new(Selection {
+        includes: &include_patterns,
+        excludes: exclude_patterns,
+        kept_out: &target.kept_out,
+        sources: &backup_sources,
+    });
+    let Some((exclude_file, include_file)) =
+        write_dry_run_rules(&rules, &include_patterns, &request_id, outbound_tx).await
     else {
         return;
     };
@@ -205,3 +223,7 @@ pub(super) fn parse_dry_run_output(stderr: &str) -> (Vec<DryRunFile>, i64) {
 
     (files, total_size)
 }
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests;

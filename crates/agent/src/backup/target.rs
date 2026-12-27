@@ -76,6 +76,9 @@ pub struct BackupTarget {
     /// matching one is backed up even if a broader exclude would otherwise
     /// skip it.
     pub include_patterns: Vec<String>,
+    /// Those of `exclude_patterns` for what the agent put there itself, such
+    /// as mounted archives, which no include pattern brings back.
+    pub kept_out: Vec<String>,
     pub rate_limit_kbps: Option<u32>,
     pub ssh_auth_sock: Option<PathBuf>,
     /// The SSH relay connections `ssh_auth_sock`'s clients lost, which tell
@@ -139,6 +142,7 @@ impl Default for BackupTarget {
             skip_targets: Vec::new(),
             exclude_patterns: Vec::new(),
             include_patterns: Vec::new(),
+            kept_out: Vec::new(),
             rate_limit_kbps: None,
             ssh_auth_sock: None,
             relay_losses: None,
@@ -155,6 +159,12 @@ impl Default for BackupTarget {
 }
 
 impl BackupTarget {
+    /// Excludes `patterns` even where an include pattern matches.
+    pub fn keep_out(&mut self, patterns: Vec<String>) {
+        self.exclude_patterns.extend(patterns.iter().cloned());
+        self.kept_out.extend(patterns);
+    }
+
     pub fn retention(&self) -> Retention {
         Retention {
             hourly: self.keep_hourly,

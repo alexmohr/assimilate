@@ -104,9 +104,7 @@ impl Executor {
 
     /// `target`, with mounted archives kept out of its backup.
     pub(super) fn leave_out_mounts(&self, mut target: BackupTarget) -> BackupTarget {
-        target
-            .exclude_patterns
-            .extend(self.mounted.mounts.exclude_patterns());
+        target.keep_out(self.mounted.mounts.exclude_patterns());
         target
     }
 

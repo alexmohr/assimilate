@@ -297,7 +297,26 @@ The table under the section lists every target host with the paths, commands, vi
 
 ### Exclude and include patterns
 
-Exclude patterns are passed to `borg create --exclude` and follow [borg's pattern syntax](https://borgbackup.readthedocs.io/en/stable/usage/help.html#borg-patterns). Include patterns rescue paths from a broader exclude instead of adding to it — useful when you want to skip a directory in general but keep one thing inside it, e.g. excluding `/home` but still backing up `/home/keep`. They are checked before every exclude, so a path matching one is backed up even if a broader exclude covers it. They do not add folders: a pattern outside every backup path has no effect. The form warns about one and offers **Move to backup paths**.
+Exclude patterns are passed to `borg create --exclude` and follow [borg's pattern syntax](https://borgbackup.readthedocs.io/en/stable/usage/help.html#borg-patterns). Include patterns rescue paths from a broader exclude instead of adding to it — useful when you want to skip a directory in general but keep one thing inside it, e.g. excluding `/home` but still backing up `/home/keep`. They are checked before every exclude, so a path matching one is backed up even if an exclude covers it or a folder above it. They do not add folders: a pattern outside every backup path has no effect. The form warns about one and offers **Move to backup paths**.
+
+borg does not look into an excluded folder. To reach an included path, the agent makes it enter the folders above that path, and only those. With `/home` excluded and `/home/keep` included, borg enters `/home`, backs up `keep` and skips every other folder there unread. `/home` itself gets no entry in the archive.
+
+A pattern without a prefix is `fm:` as an exclude, where `*` matches `/` too, and `sh:` as an include, where it does not. How an include pattern is written decides which excluded folders borg enters:
+
+| Include pattern | Excluded folders borg enters |
+|-----------------|------------------------------|
+| `/home/keep`, `pp:/home/keep`, `pf:/home/keep` | `/home` |
+| `/home/*/keep` | `/home` and each folder directly in it |
+| `/home/**/keep`, `fm:/home/*/keep` | `/home` and every folder below it |
+| `**/keep`, `fm:*/keep`, any `re:` pattern | All of them, except `/proc` and `/sys` |
+
+An include pattern of the last two kinds finds everything it matches, but reading large excluded folders takes time, and a folder that borg cannot read there gives a warning. Start an include pattern with the folder it applies to where you can.
+
+Include patterns bring nothing back from:
+
+- a folder left out because of a `.nobackup` file or a `CACHEDIR.TAG` in it or above it
+- archives that Assimilate has mounted on the host, and files of a running restore test
+- `/dev`, `/proc`, `/sys` and `/run` in a run that [dumps databases](database-dumps.md)
 
 Both are part of a file set: set them on a host's **Sources → Files**, or in a schedule's own files.
 

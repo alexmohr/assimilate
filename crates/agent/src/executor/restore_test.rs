@@ -91,9 +91,7 @@ impl Executor {
     /// `target`, with the directories of restore tests kept out of its
     /// backup.
     pub(super) async fn leave_out_restore_tests(&self, mut target: BackupTarget) -> BackupTarget {
-        target
-            .exclude_patterns
-            .extend(self.restore_tests.exclude_patterns().await);
+        target.keep_out(self.restore_tests.exclude_patterns().await);
         target
     }
 }

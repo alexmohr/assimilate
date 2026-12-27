@@ -364,6 +364,8 @@ async fn run(
         tracing::info!(policy = ?limits.policy, "the host's policy limits what the server can do");
     }
     borg::locate_bundled_borg().await;
+    #[cfg(windows)]
+    shared::ssh::locate_ssh().await;
 
     let (exec_cmd_tx, exec_cmd_rx) = mpsc::channel::<ExecutorCommand>(16);
     let (outbound_tx, outbound_rx) = mpsc::channel::<AgentToServer>(64);

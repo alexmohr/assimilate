@@ -34,7 +34,13 @@ const BUNDLE_INPUTS = [
 /** The files each group of jobs depends on, by the name of its job output. */
 const JOB_INPUTS = Object.freeze({
   // The macOS checks and the macOS and Windows agent packages.
-  agent: [...BUILD_INPUTS, ...AGENT_SOURCES, ...BUNDLE_INPUTS],
+  // The script is the repository host the Windows agent is tested against.
+  agent: [
+    ...BUILD_INPUTS,
+    ...AGENT_SOURCES,
+    ...BUNDLE_INPUTS,
+    /^scripts\/wsl-borg-host\.sh$/,
+  ],
   // The Windows checks, which lint every crate, the server included.
   windows: [...BUILD_INPUTS, /^crates\//, /^\.sqlx\//, /^testdata\//],
   // The installers. They also contain the server, the agent and the web UI,

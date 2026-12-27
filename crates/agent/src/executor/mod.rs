@@ -43,6 +43,9 @@ mod transport;
 #[cfg(any(target_os = "linux", all(test, unix)))]
 pub(crate) use transport::setup_ssh_forward;
 mod vms;
+#[cfg(windows)]
+#[cfg(test)]
+mod windows_relay_tests;
 
 pub use self::{
     command::{

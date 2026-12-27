@@ -10,6 +10,7 @@ use std::{
 use shared::agent_channel::ChannelPublicKey;
 
 use crate::{
+    instance::{InstanceError, InstanceLock},
     paths::DesktopPaths,
     ports::{announced_port, free_loopback_port},
     postgres::{EmbeddedPostgres, PostgresConfig, PostgresError, remove_if_present},
@@ -54,6 +55,9 @@ pub struct RuntimeConfig {
 /// Why the desktop runtime couldn't start or stop cleanly.
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
+    /// Another copy of the app is running, or the lock that tells failed.
+    #[error(transparent)]
+    Instance(#[from] InstanceError),
     /// The OS keychain failed.
     #[error(transparent)]
     Secret(#[from] SecretError),
@@ -94,6 +98,8 @@ pub struct DesktopRuntime {
     port: u16,
     session: AdminSession,
     admin_password: Secret,
+    /// Last, so that everything using the data folder is gone before it.
+    _instance: InstanceLock,
 }
 
 impl DesktopRuntime {
@@ -103,11 +109,13 @@ impl DesktopRuntime {
     ///
     /// # Errors
     ///
-    /// Fails with the first step that fails.
+    /// Fails with the first step that fails, before touching anything if
+    /// another copy of the app uses the same data folder.
     pub async fn start(
         config: &RuntimeConfig,
         store: Arc<dyn SecretStore + Send + Sync>,
     ) -> Result<Self, RuntimeError> {
+        let instance = InstanceLock::acquire(&config.paths).await?;
         let secret_key = load_secret(Arc::clone(&store), SecretName::ServerSecretKey).await?;
         let admin_password = load_secret(Arc::clone(&store), SecretName::AdminPassword).await?;
         let postgres_password = load_secret(store, SecretName::PostgresPassword).await?;
@@ -132,6 +140,7 @@ impl DesktopRuntime {
                 port: started.port,
                 session: started.session,
                 admin_password,
+                _instance: instance,
             }),
             Err(e) => {
                 let _ = postgres

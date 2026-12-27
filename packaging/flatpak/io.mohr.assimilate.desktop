@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+[Desktop Entry]
+Type=Application
+Name=Assimilate
+Comment=Borg backups for this computer
+Exec=assimilate-flatpak
+Icon=io.mohr.assimilate
+StartupWMClass=assimilate-desktop
+Categories=Utility;
+Terminal=false

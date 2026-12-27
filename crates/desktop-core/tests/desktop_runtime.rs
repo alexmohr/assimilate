@@ -9,6 +9,7 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use desktop_core::{
+    instance::InstanceError,
     paths::DesktopPaths,
     ports::{announced_port, free_loopback_port},
     postgres::{EmbeddedPostgres, PostgresConfig},
@@ -288,6 +289,30 @@ async fn brings_the_stack_up_signs_in_and_restarts_with_the_same_secrets() {
         200
     );
     wait_for_agent_connection(&runtime).await;
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires ASSIMILATE_TEST_PG_INSTALL_DIR, ASSIMILATE_TEST_SERVER_BIN and \
+            ASSIMILATE_TEST_AGENT_BIN"]
+async fn a_second_copy_is_refused_and_leaves_the_first_one_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let config = config(root.path().to_path_buf());
+    let store: Arc<dyn SecretStore + Send + Sync> = Arc::new(InMemoryStore::default());
+    let runtime = DesktopRuntime::start(&config, Arc::clone(&store))
+        .await
+        .unwrap();
+
+    let second = DesktopRuntime::start(&config, store).await;
+
+    assert!(matches!(
+        second.err(),
+        Some(RuntimeError::Instance(InstanceError::AlreadyRunning))
+    ));
+    assert_eq!(
+        get_with_session(&runtime, "/api/auth/me").await.status(),
+        200
+    );
     runtime.shutdown().await.unwrap();
 }
 

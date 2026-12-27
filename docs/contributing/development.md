@@ -264,6 +264,10 @@ pins. It leaves these to be changed by hand:
   `RUST_TOOLCHAIN` in `.devcontainer/demo/Dockerfile.demo`.
 - The Fedora releases the desktop installer is tested on, in
   `.github/workflows/build-desktop.yml`; `docs/desktop.md` lists the same ones.
+- The GNOME runtime of the Flatpak, in `scripts/build-flatpak.sh`. It is named
+  by its version, not by a commit, because Flathub keeps a commit for only about
+  two months. The libraries in `packaging/flatpak/tray-libraries.txt` are pinned by
+  SHA-256.
 - The cargo-deny version in `.github/workflows/advisories.yml`.
 - Every action in `.github/workflows/duplicate-code-check.yml`: its checkout of
   the pull request has to stay on v6. Copy the other pins from another workflow.

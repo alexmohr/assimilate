@@ -106,7 +106,8 @@ pub struct EmbeddedPostgres {
 
 impl EmbeddedPostgres {
     /// Initialises the cluster on first run, starts it, and creates the
-    /// server's database if it doesn't exist yet.
+    /// server's database if it doesn't exist yet. The caller holds the data
+    /// folder's [`crate::instance::InstanceLock`].
     ///
     /// # Errors
     ///
@@ -139,6 +140,8 @@ impl EmbeddedPostgres {
         remove_if_present(&password_file).await?;
         setup?;
 
+        #[cfg(target_os = "linux")]
+        forget_a_dead_postmaster(&paths.postgres_data()).await?;
         if let Err(error) = instance.start().await {
             let log = start_log_tail(&paths.postgres_data().join(START_LOG)).await;
             return Err(PostgresError::NotStarted { error, log });
@@ -165,6 +168,41 @@ impl EmbeddedPostgres {
         self.instance.stop().await?;
         Ok(())
     }
+}
+
+/// Where the running `PostgreSQL` server keeps its process id, first line, in
+/// the data directory.
+#[cfg(target_os = "linux")]
+const POSTMASTER_PID: &str = "postmaster.pid";
+
+/// Removes the pid file of a server that is gone.
+///
+/// `PostgreSQL` refuses to start while any process has the id a crashed server
+/// left behind. A Flatpak sandbox or a container numbers its processes from 1
+/// at every start, so some process or thread of the app almost always has it.
+/// The server's working directory is its data directory, which tells it from
+/// such a process. Everything unclear is left to `PostgreSQL`.
+#[cfg(target_os = "linux")]
+async fn forget_a_dead_postmaster(data_dir: &Path) -> Result<(), std::io::Error> {
+    let pid_file = data_dir.join(POSTMASTER_PID);
+    let Ok(contents) = tokio::fs::read_to_string(&pid_file).await else {
+        return Ok(());
+    };
+    let pid = contents.lines().next().map(str::parse::<u32>);
+    let Some(Ok(pid)) = pid else {
+        return Ok(());
+    };
+    let Ok(working_dir) = tokio::fs::read_link(format!("/proc/{pid}/cwd")).await else {
+        return Ok(());
+    };
+    if working_dir == tokio::fs::canonicalize(data_dir).await? {
+        return Ok(());
+    }
+    tracing::info!(
+        pid,
+        "removing the pid file of a database server that is gone"
+    );
+    remove_if_present(&pid_file).await
 }
 
 /// Writes `contents` to a new file only the current user can read (and, on
@@ -345,6 +383,45 @@ mod tests {
         assert_eq!(tail.len(), START_LOG_TAIL_BYTES - 1);
         let missing = start_log_tail(&root.path().join("missing.log")).await;
         assert!(missing.contains("could not be read"), "{missing}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn only_the_pid_file_of_another_process_is_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("postgres");
+        tokio::fs::create_dir(&data).await.unwrap();
+        let pid_file = data.join(POSTMASTER_PID);
+        forget_a_dead_postmaster(&data).await.unwrap();
+
+        // Not a pid file, and a process no one has: left to PostgreSQL.
+        for left_alone in ["", "postmaster\n", "4294967295\n/data\n"] {
+            tokio::fs::write(&pid_file, left_alone).await.unwrap();
+            forget_a_dead_postmaster(&data).await.unwrap();
+            assert!(tokio::fs::try_exists(&pid_file).await.unwrap());
+        }
+
+        // A process in the data directory is the server.
+        let mut server = tokio::process::Command::new("sleep")
+            .arg("60")
+            .current_dir(&data)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = server.id().unwrap();
+        tokio::fs::write(&pid_file, format!("{pid}\n/data\n"))
+            .await
+            .unwrap();
+        forget_a_dead_postmaster(&data).await.unwrap();
+        assert!(tokio::fs::try_exists(&pid_file).await.unwrap());
+        server.kill().await.unwrap();
+
+        // This test is not.
+        tokio::fs::write(&pid_file, format!("{}\n/data\n", std::process::id()))
+            .await
+            .unwrap();
+        forget_a_dead_postmaster(&data).await.unwrap();
+        assert!(!tokio::fs::try_exists(&pid_file).await.unwrap());
     }
 
     #[tokio::test]

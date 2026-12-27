@@ -146,6 +146,12 @@ impl DesktopPaths {
         self.root.join("server.addr")
     }
 
+    /// Locked for as long as a copy of the app uses this folder.
+    #[must_use]
+    pub fn instance_lock_file(&self) -> PathBuf {
+        self.root.join("app.lock")
+    }
+
     /// The server's SSH key directory (`SSH_KEY_DIR`).
     #[must_use]
     pub fn ssh_keys(&self) -> PathBuf {

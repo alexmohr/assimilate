@@ -18,6 +18,8 @@ Download the installer for your computer from the assets of a [GitHub release](h
 | Fedora (x86_64) | `assimilate-desktop-<version>-x86_64-unknown-linux-gnu.rpm` | Fedora 44 or 45 |
 | Fedora (ARM64) | `assimilate-desktop-<version>-aarch64-unknown-linux-gnu.rpm` | Fedora 44 or 45 |
 | Arch Linux (x86_64) | `assimilate-desktop-<version>-arch.PKGBUILD` | A fully updated system |
+| Other Linux distributions (x86_64) | `assimilate-desktop-<version>-x86_64-unknown-linux-gnu.flatpak` | [Flatpak](#flatpak) 1.16 or newer |
+| Linux without a package that fits (x86_64, ARM64) | The `.deb` above and `assimilate-desktop-<version>.Dockerfile` | [Docker](#docker) 23 or newer, a Wayland or X11 desktop |
 | macOS (Apple silicon) | `assimilate-desktop-<version>-aarch64-apple-darwin.dmg` | macOS 15 or newer |
 | macOS (Intel) | `assimilate-desktop-<version>-x86_64-apple-darwin.dmg` | macOS 15 or newer |
 | Windows (x86_64) | `assimilate-desktop-<version>-x86_64-pc-windows-msvc.exe` | Windows 10 or newer |
@@ -49,7 +51,81 @@ makepkg -si -p assimilate-desktop-<version>-arch.PKGBUILD
 
 The `PKGBUILD` of the Nightly prerelease stops working when the next nightly replaces the `.deb`. Download the new one then, or keep the `.deb` next to the `PKGBUILD`: `makepkg` uses it instead of downloading. There is no AUR package.
 
-The app keeps its secrets in the Secret Service, which GNOME and KDE desktops provide. On another desktop, install a keyring such as `gnome-keyring` first: the app doesn't start without one.
+However it is installed, the app keeps its secrets in the Secret Service, which GNOME and KDE desktops provide. On another desktop, install a keyring such as `gnome-keyring` first: the app doesn't start without one.
+
+### Flatpak
+
+Use the `.deb`, `.rpm` or `PKGBUILD` where one fits: the Flatpak runs in a sandbox and [can do less](#limits-of-the-flatpak-and-the-container). It isn't on Flathub. The file holds the app; Flatpak downloads the GNOME runtime it needs from Flathub.
+
+```bash
+flatpak install --user ./assimilate-desktop-<version>-x86_64-unknown-linux-gnu.flatpak
+flatpak run io.mohr.assimilate
+```
+
+To update, install the file of the newer version the same way.
+
+The app needs these permissions, which `flatpak info --show-permissions io.mohr.assimilate` lists:
+
+| Permission | Why |
+|------------|-----|
+| `filesystem=host`, `filesystem=~/.var/app` | Read the files to back up, keep repositories on local drives, and write restored files back |
+| `talk-name=org.freedesktop.secrets` | Keep the app's secrets in the keyring. The keyring doesn't separate apps, so the app could read other entries too, like an app installed as a package. |
+| `share=network` | Reach remote repositories |
+| `talk-name=org.kde.StatusNotifierWatcher`, `filesystem=xdg-run/tray-icon` | Show the tray icon |
+| `socket=wayland`, `socket=fallback-x11`, `share=ipc`, `device=dri` | Show the window |
+
+It can't start programs outside the sandbox. If you only back up to remote repositories, you can take away its write access to your files. Restores to their original place then fail until you give it back with `flatpak override --user --reset io.mohr.assimilate`, which resets all your overrides for the app:
+
+```bash
+flatpak override --user --filesystem=host:ro --filesystem='~/.var/app:ro' io.mohr.assimilate
+```
+
+### Docker
+
+For a Linux desktop that no package fits, the app can run in a container and show its window on your desktop. No image is published: you build it from the release's `.deb`. Put these three files of the same release in a directory of their own:
+
+- `assimilate-desktop-<version>-<target>.deb`
+- `assimilate-desktop-<version>.Dockerfile`
+- `assimilate-desktop-<version>-run-docker.sh`
+
+Then build the image there and start the app, as the user who is logged in to the desktop, not as root:
+
+```bash
+docker build -t assimilate-desktop -f assimilate-desktop-<version>.Dockerfile .
+bash assimilate-desktop-<version>-run-docker.sh
+```
+
+To update, quit the app and do the same with the files of the newer version. The app runs until you quit it from its tray icon, or with `docker stop assimilate-desktop` on a desktop without one.
+
+The container sees your home directory at its real path, so archives hold the same paths as those of an app installed as a package. **It sees no other folder of the computer.** Mount each one that you want to back up, or that holds a repository, at its own path. Arguments of the script go to `docker run`:
+
+```bash
+bash assimilate-desktop-<version>-run-docker.sh -v /srv/photos:/srv/photos -v /mnt/backup:/mnt/backup
+```
+
+A drive you plug in while the app runs only appears if its parent folder is mounted with `rslave`, for example `-v /media:/media:rslave`.
+
+The script also gives the container:
+
+- your display, over Wayland or X11;
+- your session bus, through which the app keeps its secrets in the desktop's keyring and shows the tray icon. There is no other place for the secrets: without a keyring the app doesn't start;
+- your user and group ids, and the names in `/etc/passwd` and `/etc/group`. A user who exists only in a directory service such as LDAP doesn't work.
+
+!!! warning "The container doesn't protect your computer from the app"
+    A program with your home directory and your session bus can do whatever you can. The container makes the app run on more systems. It is no security boundary.
+
+CI tests this with Docker running as root. Rootless Docker and Podman map user ids differently and aren't supported.
+
+### Limits of the Flatpak and the container
+
+!!! warning "System folders inside the sandbox aren't the computer's"
+    `/etc`, `/usr`, `/var` and `/tmp` belong to the Flatpak or the container. A schedule that names one of them backs up the sandbox's files without an error. In the Flatpak, the computer's own are at `/run/host/etc` and `/run/host/usr`, and `/var` can't be reached. In the container, mount a system folder at another path, such as `-v /etc:/host/etc:ro`.
+
+- [Mounting an archive](mounts.md) doesn't work, because the sandbox has no FUSE. Browse and restore from the app instead.
+- Hook commands run inside the sandbox, with the few programs it has.
+- Database dumps, virtual machines, filesystem snapshots and Docker volumes need programs or rights of the computer, so back those up with a [package](#linux) or an [agent](agents.md).
+- After a crash or a power cut during a backup, a local repository can stay locked. Unlock it with **Break lock** on the repository's page once no other borg uses it.
+- The app doesn't start with your session. Neither does an app installed as a package.
 
 ### macOS
 
@@ -89,7 +165,9 @@ Until the server is up, the window shows a bundled startup page under a strict C
 
 ![The desktop window's startup page, saying it is starting the backup service on this computer](assets/screenshots/desktop-startup.png)
 
-Closing the window keeps backups running in the background. Open the window again or quit the app from its tray icon. Quitting stops the agent, the server and the database, in that order.
+Closing the window keeps backups running in the background. Open the window again or quit the app from its tray icon. Quitting stops the agent, the server and the database, in that order. So does a `SIGTERM` on Linux and macOS.
+
+Only one copy of the app uses a data folder at a time. A second one says that Assimilate is already running and starts nothing.
 
 The tray icon also shows how the backups are doing. It gets a red dot when a scheduled backup's last finished run failed, or when one is overdue, and its tooltip says how many: for example *Assimilate: 1 backup failed, 2 backups overdue*. Otherwise the tooltip says the backups are up to date, that the first backup hasn't run yet, or that nothing is scheduled. Disabled schedules don't count. The app checks once a minute, and the dot goes away once the next run of each failed backup succeeds.
 
@@ -131,9 +209,13 @@ The app also issues its agent a fresh token every time it starts, so **Regenerat
 |----------|-------------|
 | macOS | `~/Library/Application Support/assimilate` |
 | Linux | `$XDG_DATA_HOME/assimilate`, or `~/.local/share/assimilate` |
+| Linux, Flatpak | `~/.var/app/io.mohr.assimilate/data/assimilate` |
+| Linux, Docker | `$XDG_DATA_HOME/assimilate-docker`, or `~/.local/share/assimilate-docker` |
 | Windows | `%LOCALAPPDATA%\assimilate` |
 
 The data folder holds the database, the server's SSH keys and the logs: `logs/server.log` and `logs/agent.log` for the server and the agent, and `logs/desktop.log` for the app itself. The app appends to its log on every start and creates the `logs` folder if it's missing. Debug builds also print the app's log to the terminal. With `ASSIMILATE_DESKTOP_DATA_DIR` set, the logs are under that directory instead.
+
+Each way to install the app on Linux has its own data folder, so its own repositories and schedules. They share the secrets in the keychain. Removing the Flatpak with `--delete-data` deletes its folder.
 
 The app keeps three secrets in the OS keychain (Keychain Services on macOS, the Secret Service on Linux, the Credential Manager on Windows), under the service name `assimilate-desktop`:
 
@@ -217,7 +299,7 @@ Then build the installers:
 cd desktop && npx @tauri-apps/cli@2.12.3 build --config tauri.bundle.conf.json
 ```
 
-CI builds the installers for all four targets on every pull request, checks the GitHub build attestation of each download `bundle.toml` marks `attested` (borg; the pinned PostgreSQL release publishes none), and starts the whole stack from the server, agent and PostgreSQL exactly as each installer ships them. It then installs the `.rpm` in Fedora containers and the package built from the `PKGBUILD` in an Arch Linux one, starts the stack there too, and opens the app itself. On every push to `main` it replaces the Nightly prerelease's files with the new build. A version tag creates its GitHub release, if there isn't one yet, once the container images, the agent binaries and the installers are all built, and attaches the installers, the Linux packages and the agent binaries.
+CI builds the installers for all four targets on every pull request, checks the GitHub build attestation of each download `bundle.toml` marks `attested` (borg; the pinned PostgreSQL release publishes none), and starts the whole stack from the server, agent and PostgreSQL exactly as each installer ships them. It then installs the `.rpm` in Fedora containers and the package built from the `PKGBUILD` in an Arch Linux one, starts the stack there too, and opens the app itself. The Flatpak and the container, both made from the x86_64 `.deb`, are tested the same way. On every push to `main` it replaces the Nightly prerelease's files with the new build. A version tag creates its GitHub release, if there isn't one yet, once the container images, the agent binaries and the installers are all built, and attaches the installers, the Linux packages and the agent binaries.
 
 ### Testing on another distribution
 
@@ -241,6 +323,17 @@ python3 scripts/arch_pkgbuild.py --version <version> \
 ```
 
 `packaging/arch/desktop.pkgbuild.in` is the template it fills in.
+
+For the Flatpak and the container, build them from the installer and test them on this computer. This needs Flatpak or Docker, `xvfb`, `dbus-daemon` and `gnome-keyring`, and doesn't work as root:
+
+```bash
+scripts/build-flatpak.sh <installer-dir>/*.deb target/assimilate.flatpak
+scripts/test-desktop-sandbox.sh flatpak target/assimilate.flatpak target/smoke-test
+docker build -t assimilate-desktop -f Dockerfile.desktop <installer-dir>
+scripts/test-desktop-sandbox.sh docker assimilate-desktop target/smoke-test
+```
+
+`packaging/flatpak/` holds what the Flatpak adds to the `.deb`, and `packaging/docker/run-desktop.sh` is the script that starts the container.
 
 ## If the app can't start
 

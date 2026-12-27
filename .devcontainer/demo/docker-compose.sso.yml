@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+#
+# Overlay for the end-to-end test that signs in through a real provider
+# (frontend/e2e/sso-login.spec.ts). It adds that provider and a second, empty
+# server that may reach it.
+#
+# The provider is on the compose network, so the server needs
+# ASSIMILATE_ALLOW_PRIVATE_ENDPOINTS. The demo server stays without it, since
+# other tests check that it refuses such a provider. The second server checks
+# the provider's certificate like every other server: it trusts the authority
+# sso-certificate.sh made, the way docs/configuration.md describes.
+#
+# Use it on top of the coverage overlay, with a new database volume:
+#   .devcontainer/demo/sso-certificate.sh
+#   docker compose \
+#     -f .devcontainer/demo/docker-compose.demo.yml \
+#     -f .devcontainer/demo/docker-compose.coverage-override.yml \
+#     -f .devcontainer/demo/docker-compose.sso.yml \
+#     up -d
+
+services:
+  postgres:
+    volumes:
+      - ./sso-database.sql:/docker-entrypoint-initdb.d/sso-database.sql:ro
+
+  sso-provider:
+    image: node:26-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
+    command: ["node", "/app/sso-provider.mjs"]
+    volumes:
+      - ./sso-provider.mjs:/app/sso-provider.mjs:ro
+      - ./sso-certs:/certs:ro
+    environment:
+      SSO_ISSUER: https://sso-provider:9443
+      SSO_BROWSER_URL: https://localhost:9443
+      SSO_CLIENT_ID: assimilate-e2e
+      # Not a secret: it exists only in this test. The characters after the
+      # dash survive a Basic header only when they are form-encoded.
+      SSO_CLIENT_SECRET: "e2e-+ %:/"
+      SSO_REDIRECT_URI: http://localhost:8081/api/auth/sso/callback
+      SSO_GROUPS: e2e-operators
+      SSO_CERT_FILE: /certs/provider.pem
+      SSO_KEY_FILE: /certs/provider.key
+    ports:
+      - "9443:9443"
+
+  sso-server:
+    # Its backend coverage is not collected: the server's own tests cover the
+    # same code.
+    image: assimilate-demo:coverage
+    entrypoint: ["/app/server"]
+    volumes:
+      - ../../frontend/dist:/app/static:ro
+      - ./sso-certs/ca.pem:/certs/ca.pem:ro
+    environment:
+      DATABASE_URL: postgres://borg:borg_demo@postgres:5432/borg_sso
+      ASSIMILATE_SECRET_KEY: beefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdead
+      ASSIMILATE_BIND_ADDR: "0.0.0.0:8080"
+      ASSIMILATE_INITIAL_ADMIN_PASSWORD: e2e-admin-password
+      ASSIMILATE_ALLOW_PRIVATE_ENDPOINTS: "true"
+      SSL_CERT_FILE: /certs/ca.pem
+      RUST_LOG: debug
+    ports:
+      - "8081:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      sso-provider:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8080/api/health"]
+      interval: 3s
+      timeout: 2s
+      retries: 40

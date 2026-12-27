@@ -6,9 +6,9 @@ import type { Locator, Page } from '@playwright/test'
 
 /**
  * Single sign-on in the browser. The demo server only talks to a provider
- * at a public address, so no provider can run next to it here: signing in from end
- * to end is covered by the server's own tests (`api/sso/tests.rs`), and these
- * cover the settings and what a user sees on either side of the provider.
+ * at a public address, so these cover the settings and what a user sees on
+ * either side of the provider. `sso-login.spec.ts` signs in through a real one,
+ * on a server that may reach it.
  */
 
 async function openSsoPanel(page: Page): Promise<Locator> {

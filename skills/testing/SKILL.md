@@ -75,6 +75,8 @@ cd frontend
 npm run e2e
 ```
 
+`sso-login.spec.ts` signs in through an OpenID Connect provider and needs a second server that may reach it. Both come from `.devcontainer/demo/docker-compose.sso.yml`, which the commands under [Run with coverage](#run-with-coverage) start too. It fails against the plain demo.
+
 ### Run with coverage
 
 The e2e tests are instrumented with Istanbul when `VITE_COVERAGE=true`. Coverage JSON files accumulate in `frontend/.nyc_output/` during the run; `nyc report` converts them to LCOV.
@@ -86,9 +88,11 @@ VITE_COVERAGE=true npm run build
 
 # 2. Start the demo, mounting the instrumented build over the container's static dir
 cd ..
+.devcontainer/demo/sso-certificate.sh
 docker compose \
   -f .devcontainer/demo/docker-compose.demo.yml \
   -f .devcontainer/demo/docker-compose.coverage-override.yml \
+  -f .devcontainer/demo/docker-compose.sso.yml \
   up -d
 
 # 3. Run tests (coverage JSON files land in frontend/.nyc_output/)

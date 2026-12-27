@@ -152,6 +152,8 @@ cd frontend
 npm run e2e
 ```
 
+`sso-login.spec.ts` signs in through an OpenID Connect provider and needs a second server that may reach it. Both come from `.devcontainer/demo/docker-compose.sso.yml`, which the commands under [Run with coverage](#run-with-coverage) start too. It fails against the plain demo.
+
 ### Run with coverage
 
 Istanbul instrumentation is activated by setting `VITE_COVERAGE=true` at build time. The instrumented bundle writes `window.__coverage__` in the browser; the Playwright fixture captures it after each test and saves JSON files to `frontend/.nyc_output/`.
@@ -163,9 +165,11 @@ VITE_COVERAGE=true npm run build
 
 # 2. Start the demo, mounting the instrumented build over the container's static files
 cd ..
+.devcontainer/demo/sso-certificate.sh
 docker compose \
   -f .devcontainer/demo/docker-compose.demo.yml \
   -f .devcontainer/demo/docker-compose.coverage-override.yml \
+  -f .devcontainer/demo/docker-compose.sso.yml \
   up -d
 
 # 3. Run tests — coverage JSON files accumulate in frontend/.nyc_output/

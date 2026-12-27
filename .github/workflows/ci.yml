@@ -831,7 +831,7 @@ jobs:
     runs-on: ubuntu-26.04
     needs: [frontend, demo-image]
     env:
-      COMPOSE_FILES: -f .devcontainer/demo/docker-compose.demo.yml -f .devcontainer/demo/docker-compose.coverage-override.yml
+      COMPOSE_FILES: -f .devcontainer/demo/docker-compose.demo.yml -f .devcontainer/demo/docker-compose.coverage-override.yml -f .devcontainer/demo/docker-compose.sso.yml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Setup Node.js
@@ -867,7 +867,9 @@ jobs:
         run: docker load --input "$RUNNER_TEMP/demo-image.tar"
       - name: Start demo environment (with instrumented frontend)
         run: |
+          .devcontainer/demo/sso-certificate.sh
           docker compose $COMPOSE_FILES up -d
+          docker compose $COMPOSE_FILES up -d --wait sso-server
           scripts/wait-for-demo.sh
       - name: Run Playwright tests
         run: |
@@ -905,7 +907,7 @@ jobs:
           # container unconditionally, so a Playwright failure otherwise
           # leaves no record of what the demo/agent containers were doing at
           # the time - e.g. whether an agent's SSH server was ever reachable.
-          for svc in demo web-server-01 db-server-01 media-store-01 old-webserver legacy-db-prod win-files-01; do
+          for svc in demo web-server-01 db-server-01 media-store-01 old-webserver legacy-db-prod win-files-01 sso-server sso-provider; do
             echo "=== docker compose logs $svc ==="
             docker compose $COMPOSE_FILES logs "$svc" --no-color --timestamps 2>&1 || echo "(no logs for $svc)"
           done

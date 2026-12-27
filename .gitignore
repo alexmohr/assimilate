@@ -53,3 +53,6 @@ __pycache__/
 # Staged for the desktop installers by scripts/desktop_bundle.py.
 desktop/binaries/
 desktop/resources/
+
+# Made by .devcontainer/demo/sso-certificate.sh for the end-to-end tests.
+.devcontainer/demo/sso-certs/

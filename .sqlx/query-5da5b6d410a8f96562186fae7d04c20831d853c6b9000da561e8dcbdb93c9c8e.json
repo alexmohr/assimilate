@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM open_check_runs WHERE run_id = $1 AND (automatic OR sent_at IS NOT NULL)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5da5b6d410a8f96562186fae7d04c20831d853c6b9000da561e8dcbdb93c9c8e"
+}

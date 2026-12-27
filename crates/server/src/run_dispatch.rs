@@ -102,6 +102,7 @@ pub async fn run_targets_sequential(
             }
         }
     }
+    crate::open_checks::close_run(&state.pool, &request.run_id).await;
     dispatched
 }
 
@@ -835,7 +836,18 @@ pub(crate) async fn send_trigger(
             None
         }
     };
+    let is_check = matches!(
+        msg,
+        ServerToAgent::RunCheckNow { .. } | ServerToAgent::RunVerifyNow { .. }
+    );
+    // Before it is sent: the result can be in before the sender goes on.
+    if is_check {
+        crate::open_checks::set_sent(pool, target, true).await;
+    }
     let sent = registry.send_to(agent_id, msg).await;
+    if is_check && sent.is_err() {
+        crate::open_checks::set_sent(pool, target, false).await;
+    }
     if let Some(tx) = lock {
         // Nothing was written: committing only releases the lock, and a
         // failure to do so releases it just the same when the connection
@@ -1637,6 +1649,55 @@ mod tests {
             matches!(rx.try_recv(), Ok(ServerToAgent::RunCheckNow { .. })),
             "the trigger must reach the agent"
         );
+    }
+
+    /// A check a person asked for stays queued when its agent is gone by the
+    /// time it is sent, and one the server started itself does not.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_check_that_reaches_no_agent_stays_queued_if_a_person_asked_for_it(
+        pool: sqlx::PgPool,
+    ) {
+        let (agent, repo, schedule) =
+            insert_schedule_with_target(&pool, "check-away-host", "0 2 * * *").await;
+        for (run_id, trigger) in [
+            ("run-asked-for", db::PendingTrigger::Manual),
+            ("run-caught-up", db::PendingTrigger::Automatic),
+        ] {
+            let run = db::PendingRun {
+                agent_id: agent.id,
+                repo_id: repo.id,
+                schedule_id: Some(schedule.id),
+                run_id,
+                triggered_at: Timestamp::now(),
+            };
+            db::insert_pending_run(&pool, ScheduleType::Verify, run, trigger)
+                .await
+                .unwrap();
+            let site = power::RunEventSite {
+                run_id,
+                agent_id: agent.id,
+                repo_id: repo.id,
+                hostname: &agent.hostname,
+            };
+            let msg = ServerToAgent::RunVerifyNow {
+                repo_id: RepoId(repo.id),
+                request_id: None,
+            };
+            let sent = send_trigger(&pool, &AgentRegistry::new(), site, msg).await;
+            assert!(sent.is_err(), "the agent is away");
+            crate::open_checks::close_run(&pool, run_id).await;
+        }
+
+        let left = sqlx::query!("SELECT run_id, sent_at FROM open_check_runs")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let left: Vec<_> = left
+            .iter()
+            .map(|r| (r.run_id.as_str(), r.sent_at))
+            .collect();
+        assert_eq!(left, [("run-asked-for", None)]);
     }
 
     /// A pending run is dispatched as usual; one cancelled before its trigger

@@ -7,8 +7,8 @@
 use serde::Serialize;
 use shared::{
     hooks::HookSource,
-    time::Timestamp,
-    types::{AcknowledgedFilter, BackupStatus, ReportStatus},
+    time::{SignedDuration, Timestamp},
+    types::{AcknowledgedFilter, BackupStatus, ReportStatus, ScheduleType},
 };
 use sqlx::PgPool;
 
@@ -393,48 +393,101 @@ pub async fn insert_automatic_backup_pending(
     insert_pending_report(pool, run, PendingTrigger::Automatic).await
 }
 
-/// One target of a run whose `pending` report is being recorded.
-struct PendingRun<'a> {
-    agent_id: i64,
-    repo_id: i64,
-    schedule_id: Option<i64>,
-    run_id: &'a str,
-    triggered_at: Timestamp,
+/// Records a run that is about to be queued, by what it does: a backup gets
+/// its `pending` report, a check or verify is noted as open. The latter must
+/// not have a report: it is no backup, and nothing would ever settle it as one.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn insert_pending_run(
+    pool: &PgPool,
+    schedule_type: ScheduleType,
+    run: PendingRun<'_>,
+    trigger: PendingTrigger,
+) -> Result<(), ApiError> {
+    match schedule_type {
+        ScheduleType::Backup => insert_pending_report(pool, run, trigger).await,
+        ScheduleType::Check | ScheduleType::Verify => {
+            super::open_checks::insert(pool, run, trigger).await
+        }
+    }
 }
 
-/// What queued a `pending` report.
-#[derive(Clone, Copy)]
-enum PendingTrigger {
+/// One target of a run that is being recorded before it is queued.
+#[derive(Debug, Clone, Copy)]
+pub struct PendingRun<'a> {
+    /// The agent it runs on.
+    pub agent_id: i64,
+    /// The repository it uses.
+    pub repo_id: i64,
+    /// The schedule it belongs to.
+    pub schedule_id: Option<i64>,
+    /// The run.
+    pub run_id: &'a str,
+    /// When it was asked for, or came due.
+    pub triggered_at: Timestamp,
+}
+
+/// What queued a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingTrigger {
     /// A person, through Run now.
     Manual,
     /// The scheduler or a catch-up.
     Automatic,
 }
 
+impl PendingTrigger {
+    /// Whether the server started it on its own.
+    #[must_use]
+    pub const fn is_automatic(self) -> bool {
+        match self {
+            Self::Manual => false,
+            Self::Automatic => true,
+        }
+    }
+}
+
+/// Records `run`'s `pending` report. No two unfinished reports of an agent and
+/// repository can have the same start time, but two schedules that come due in
+/// the same pass do: the later one is then recorded a microsecond on, so that
+/// each run has a report of its own to settle.
 async fn insert_pending_report(
     pool: &PgPool,
     run: PendingRun<'_>,
     trigger: PendingTrigger,
 ) -> Result<(), ApiError> {
-    let automatic = match trigger {
-        PendingTrigger::Manual => false,
-        PendingTrigger::Automatic => true,
-    };
-    sqlx::query!(
+    let mut started_at = run.triggered_at;
+    while !try_insert_pending_report(pool, run, trigger, started_at).await? {
+        started_at = started_at.saturating_add(SignedDuration::from_micros(1));
+    }
+    Ok(())
+}
+
+/// Returns whether the report was recorded, which it is not if there is one
+/// for `started_at` already.
+async fn try_insert_pending_report(
+    pool: &PgPool,
+    run: PendingRun<'_>,
+    trigger: PendingTrigger,
+    started_at: Timestamp,
+) -> Result<bool, ApiError> {
+    let inserted = sqlx::query!(
         "INSERT INTO backup_reports (agent_id, repo_id, schedule_id, started_at, finished_at, \
          status, run_id, automatic) VALUES ($1, $2, $3, $4, $4, 'pending', $5, $6) ON CONFLICT \
          (repo_id, agent_id, started_at) WHERE archive_name IS NULL DO NOTHING",
         run.agent_id,
         run.repo_id,
         run.schedule_id,
-        run.triggered_at,
+        started_at,
         run.run_id,
-        automatic,
+        trigger.is_automatic(),
     )
     .execute(pool)
     .await
     .map_err(ApiError::Database)?;
-    Ok(())
+    Ok(inserted.rows_affected() > 0)
 }
 
 /// Settles the `pending` report row a run inserted for one target, for a
@@ -600,6 +653,10 @@ pub async fn fail_started_backups_for_agent_restart(
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn cancel_all_active_backups(pool: &PgPool) -> Result<u64, ApiError> {
+    sqlx::query!("DELETE FROM open_check_runs")
+        .execute(pool)
+        .await
+        .map_err(ApiError::Database)?;
     let result = sqlx::query!(
         "UPDATE backup_reports SET status = 'cancelled', finished_at = NOW(), \
          cancellation_acknowledged = false WHERE status IN ('pending', 'started')",

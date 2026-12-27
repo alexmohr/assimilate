@@ -35,6 +35,8 @@ pub mod metrics;
 pub mod offsite;
 /// Single sign-on: the provider, linked identities and sign-ins under way.
 pub mod oidc;
+/// Checks and verifies the server waits to hear back about.
+pub mod open_checks;
 /// Hostname pattern-matching queries.
 pub mod patterns;
 /// Persisted holds on power-managed hosts, so a restart mid-run does not

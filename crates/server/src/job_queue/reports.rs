@@ -65,12 +65,14 @@ pub(super) async fn settle_unadmitted(pool: &PgPool, target: Option<&RunTarget>,
         }
     };
     log_failure(target, settled);
+    log_failure(target, db::open_checks::forget(pool, target).await);
 }
 
 /// Settles the runs a previous server process still had queued: the queue is
 /// gone with it, so nothing would ever start them. Called once at startup,
 /// before anything joins the new queue.
 pub async fn settle_interrupted(pool: &PgPool) {
+    crate::open_checks::drop_interrupted(pool).await;
     match db::job_queue::settle_interrupted(pool, Timestamp::now()).await {
         Ok(0) => {}
         Ok(settled) => tracing::info!(settled, "settled runs that were queued before the restart"),

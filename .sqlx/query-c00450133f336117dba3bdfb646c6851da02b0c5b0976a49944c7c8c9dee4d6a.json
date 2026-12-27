@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "ALTER TABLE open_check_runs ADD CONSTRAINT test_rejects_rows CHECK (false)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "c00450133f336117dba3bdfb646c6851da02b0c5b0976a49944c7c8c9dee4d6a"
+}

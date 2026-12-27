@@ -54,13 +54,13 @@ You see the jobs of the repositories and agents you have access to. Jobs you can
 
 ## Cancelling a job
 
-**Cancel** takes a waiting job out of the queue, and its run is recorded as cancelled. On a running backup it asks the agent to stop, like **Cancel backup** on the schedule. Other jobs that wait for the same agent and repository keep waiting. A check, a verify or repository maintenance can't be stopped once it runs, so there is no button for it then.
+**Cancel** takes a waiting job out of the queue, and its backup is recorded as cancelled; a check or verify leaves no record. On a running backup it asks the agent to stop, like **Cancel backup** on the schedule. Other jobs that wait for the same agent and repository keep waiting. A check, a verify or repository maintenance can't be stopped once it runs, so there is no button for it then.
 
 Cancelling needs permission to modify schedules on the repository, the same as cancelling a backup elsewhere.
 
 ## Restarting the server
 
-The queue is kept in memory. When the server restarts, a scheduled run that was still waiting is closed: as **skipped** if its schedule is due again and starts anew, otherwise as **failed** with the reason. A **Run now** that was waiting is sent once its agent reconnects.
+The queue is kept in memory. When the server restarts, a scheduled run that was still waiting is closed: as **skipped** if its schedule is due again and starts anew, otherwise as **failed** with the reason. A **Run now** that was waiting is sent once its agent reconnects. A check or verify that was waiting is dropped without a record unless it was started with **Run now**.
 
 ## Metrics
 

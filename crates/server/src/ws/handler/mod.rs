@@ -612,6 +612,7 @@ mod tests {
     mod abandoned_runs;
     mod awaited_results;
     mod mounts;
+    mod open_checks;
     mod queued_runs;
     mod shared_repo;
 

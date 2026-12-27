@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM open_check_runs WHERE run_id = $1 AND agent_id = $2 AND repo_id = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7f3b1eef73aa2e68a6939b866b54d0be0278fdb32e338d6c52db16c0b6f35e27"
+}

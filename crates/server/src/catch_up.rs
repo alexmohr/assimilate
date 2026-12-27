@@ -222,27 +222,26 @@ pub(crate) async fn spawn_catch_up_run(state: &AppState, run: CatchUpRun) {
         return;
     }
     let run_id = run.run_id;
-    if matches!(run.schedule_type, ScheduleType::Backup) {
-        for target in &run.targets {
-            for repo_id in &run.repo_ids {
-                if let Err(e) = db::insert_automatic_backup_pending(
-                    &state.pool,
-                    target.agent_id,
-                    *repo_id,
-                    run.schedule_id,
-                    &run_id,
-                    run.now,
-                )
-                .await
-                {
-                    tracing::warn!(
-                        hostname = %target.hostname,
-                        schedule_id = run.schedule_id,
-                        repo_id = *repo_id,
-                        error = %e,
-                        "catch-up run: failed to insert pending record"
-                    );
-                }
+    for target in &run.targets {
+        for repo_id in &run.repo_ids {
+            let pending = db::PendingRun {
+                agent_id: target.agent_id,
+                repo_id: *repo_id,
+                schedule_id: Some(run.schedule_id),
+                run_id: &run_id,
+                triggered_at: run.now,
+            };
+            let trigger = db::PendingTrigger::Automatic;
+            if let Err(e) =
+                db::insert_pending_run(&state.pool, run.schedule_type, pending, trigger).await
+            {
+                tracing::warn!(
+                    hostname = %target.hostname,
+                    schedule_id = run.schedule_id,
+                    repo_id = *repo_id,
+                    error = %e,
+                    "catch-up run: failed to insert pending record"
+                );
             }
         }
     }
@@ -613,6 +612,47 @@ mod tests {
         assert_eq!(reports, 0);
         let held = db::get_schedule_by_id(&pool, schedule.id).await.unwrap();
         assert!(held.next_run_at.is_some_and(|due| due <= Timestamp::now()));
+    }
+
+    /// A caught-up check whose record the database refuses runs all the same.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_caught_up_check_that_cannot_be_recorded_is_logged(pool: sqlx::PgPool) {
+        let state = crate::test_support::build_test_state(pool.clone(), b"catch-up-check-key");
+        let repo_id = crate::test_support::insert_test_repo(&state, "check-repo").await;
+        let agent = db::insert_agent(&pool, "laptop", None, "hash", None, None)
+            .await
+            .unwrap();
+        let schedule_id =
+            crate::test_support::insert_agent_schedule(&pool, repo_id, agent.id, "weekly").await;
+        sqlx::query!("ALTER TABLE open_check_runs ADD CONSTRAINT test_rejects_rows CHECK (false)")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let run = CatchUpRun {
+            schedule_id,
+            schedule_type: ScheduleType::Check,
+            cron_expression: "0 2 * * *".to_owned(),
+            targets: vec![db::ScheduleRunTarget {
+                agent_id: agent.id,
+                hostname: agent.hostname,
+            }],
+            repo_ids: vec![repo_id],
+            now: Timestamp::now(),
+            run_id: "caught-up-check".to_owned(),
+        };
+        let ((), logs) =
+            crate::test_support::formatted_logs_while(spawn_catch_up_run(&state, run)).await;
+
+        assert!(
+            logs.contains("catch-up run: failed to insert pending record"),
+            "{logs}"
+        );
+        state
+            .background_task_tracker
+            .assert_idle(std::time::Duration::from_secs(10))
+            .await;
     }
 
     /// An abandoned catch-up goes out as its own event, not as a plain failed

@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM backup_reports WHERE run_id = $1 AND agent_id = $2 AND ($3::bigint IS NULL OR repo_id = $3) AND status IN ('pending', 'started')) OR EXISTS (SELECT 1 FROM open_check_runs WHERE run_id = $1 AND agent_id = $2 AND ($3::bigint IS NULL OR repo_id = $3) AND sent_at IS NOT NULL) AS \"in_flight!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "in_flight!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "c2b5ffa1a7570d1bde68f7d227492eb74e46df2f82a069d5c879e84182543e9d"
+}

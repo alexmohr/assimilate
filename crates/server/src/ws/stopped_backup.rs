@@ -69,6 +69,9 @@ pub async fn request_cancel_of(
 ) -> Result<(), Box<SendError<ServerToAgent>>> {
     let jobs = state.repo_lock.jobs();
     let spared = jobs.runs_spared(agent_id, repo_id, scope);
+    if let CancelScope::Schedule(schedule_id) = scope {
+        crate::open_checks::cancel_unsent(&state.pool, agent_id, repo_id, schedule_id).await;
+    }
     let undispatched =
         db::dispatch::cancel_pending_backup_reports_except(&state.pool, agent_id, repo_id, &spared)
             .await
@@ -410,6 +413,48 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, ServerToUi::BackupStopped { .. }))
         );
+    }
+
+    /// Cancelling a check schedule calls off the run that waits for its agent,
+    /// and leaves those of other schedules.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_queued_check_can_be_cancelled(pool: PgPool) {
+        let state = build_test_state(pool.clone());
+        let (agent_id, repo_id) = agent_and_repo(&pool).await;
+        let mut schedules = Vec::new();
+        for name in ["cancelled", "kept"] {
+            let schedule_id =
+                crate::test_support::insert_agent_schedule(&pool, repo_id, agent_id, name).await;
+            let run = db::PendingRun {
+                agent_id,
+                repo_id,
+                schedule_id: Some(schedule_id),
+                run_id: name,
+                triggered_at: Timestamp::now(),
+            };
+            db::insert_pending_run(
+                &pool,
+                shared::types::ScheduleType::Check,
+                run,
+                db::PendingTrigger::Manual,
+            )
+            .await
+            .unwrap();
+            schedules.push(schedule_id);
+        }
+
+        let cancelled = *schedules.first().unwrap();
+        let asked =
+            request_cancel_of(&state, agent_id, repo_id, CancelScope::Schedule(cancelled)).await;
+
+        assert!(asked.is_err(), "the agent is away");
+        let left: Vec<_> = crate::open_checks::queued_for_agent(&pool, agent_id)
+            .await
+            .into_iter()
+            .map(|check| check.run_id)
+            .collect();
+        assert_eq!(left, ["kept"]);
     }
 
     /// Registers a connection for `agent_id`, returning what is sent to it.

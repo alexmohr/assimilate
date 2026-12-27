@@ -11,7 +11,9 @@ use shared::{
 };
 
 use super::{
-    agent_text, completion::refuse_unsolicited, notify::spawn_notification_dispatch,
+    agent_text,
+    completion::{conclude_refused, refuse_unsolicited},
+    notify::{spawn_labelled_dispatch, spawn_notification_dispatch},
     validate_agent_repo,
 };
 use crate::{
@@ -74,20 +76,23 @@ pub(super) async fn handle_check_completed(args: CheckCompletedArgs<'_>) {
         duration_secs,
         "check completed"
     );
-    if !validate_agent_repo(&state.pool, agent_id, repo_id.0, hostname, "CheckCompleted").await {
-        return;
-    }
-    if !was_awaited(state, agent_id, hostname, repo_id.0, AwaitedResult::Check).await {
-        return;
-    }
-    let error_message = agent_text::bounded_error(error_message);
-    state.completion_bus.publish(OperationOutcome {
+    let outcome = OperationOutcome {
         agent_id,
         repo_id: repo_id.0,
         kind: ScheduleType::Check,
         run_id: None,
         success,
-    });
+    };
+    if !validate_agent_repo(&state.pool, agent_id, repo_id.0, hostname, "CheckCompleted").await {
+        conclude_refused(state, hostname, outcome);
+        return;
+    }
+    crate::open_checks::close_reported(&state.pool, agent_id, repo_id.0).await;
+    if !was_awaited(state, agent_id, hostname, repo_id.0, AwaitedResult::Check).await {
+        return;
+    }
+    let error_message = agent_text::bounded_error(error_message);
+    state.completion_bus.publish(outcome);
     record_result(
         &state.pool,
         CheckResult {
@@ -109,13 +114,46 @@ pub(super) async fn handle_check_completed(args: CheckCompletedArgs<'_>) {
         error_message: error_message.clone(),
     });
 
+    let finding = Finding {
+        kind: ScheduleType::Check,
+        repo_id: repo_id.0,
+        repo_name,
+        success,
+        duration_secs,
+        error_message,
+    };
+    notify_finding(state, hostname, agent_id, finding).await;
+
+    state.ui_broadcast.send(ServerToUi::DataChanged);
+}
+
+/// What a check or verify found, as its notification tells it.
+struct Finding {
+    kind: ScheduleType,
+    repo_id: i64,
+    repo_name: String,
+    success: bool,
+    duration_secs: i64,
+    error_message: Option<String>,
+}
+
+/// Tells the notification channels. A verify goes out under the rules for
+/// checks, so that whoever follows those hears of it, but named as a verify.
+async fn notify_finding(state: &AppState, hostname: &str, agent_id: i64, finding: Finding) {
+    let Finding {
+        kind,
+        repo_id,
+        repo_name,
+        success,
+        duration_secs,
+        error_message,
+    } = finding;
     // The agent only reports a repo id, not which schedule triggered the
-    // check, so infer it from the agent/repo/type combination.
-    let schedule =
-        db::get_schedule_for_agent_repo(&state.pool, agent_id, repo_id.0, ScheduleType::Check)
-            .await
-            .ok()
-            .flatten();
+    // run, so infer it from the agent/repo/type combination.
+    let schedule = db::get_schedule_for_agent_repo(&state.pool, agent_id, repo_id, kind)
+        .await
+        .ok()
+        .flatten();
     let schedule_name = match &schedule {
         Some(s) if !s.name.trim().is_empty() => Some(s.name.clone()),
         Some(_) => Some(repo_name.clone()),
@@ -123,6 +161,11 @@ pub(super) async fn handle_check_completed(args: CheckCompletedArgs<'_>) {
     };
     let next_run_at = schedule.as_ref().and_then(|s| s.next_run_at);
 
+    let label = match (kind, success) {
+        (ScheduleType::Verify, true) => Some("Verify succeeded"),
+        (ScheduleType::Verify, false) => Some("Verify failed"),
+        (ScheduleType::Check | ScheduleType::Backup, _) => None,
+    };
     let event_type = if success {
         EventType::CheckSuccess
     } else {
@@ -135,7 +178,7 @@ pub(super) async fn handle_check_completed(args: CheckCompletedArgs<'_>) {
         status: if success { "success" } else { "failed" }.to_owned(),
         error_message,
         timestamp: Timestamp::now(),
-        repo_id: Some(repo_id.0),
+        repo_id: Some(repo_id),
         agent_id: Some(agent_id),
         schedule_id: schedule.map(|s| s.id),
         schedule_name,
@@ -150,9 +193,7 @@ pub(super) async fn handle_check_completed(args: CheckCompletedArgs<'_>) {
         next_run_at,
         activity_url: None,
     };
-    spawn_notification_dispatch(state, event);
-
-    state.ui_broadcast.send(ServerToUi::DataChanged);
+    spawn_labelled_dispatch(state, event, label);
 }
 
 pub(super) struct VerifyCompletedArgs<'a> {
@@ -186,6 +227,13 @@ pub(super) async fn handle_verify_completed(args: VerifyCompletedArgs<'_>) {
         files_verified,
         "verify completed"
     );
+    let outcome = OperationOutcome {
+        agent_id,
+        repo_id: repo_id.0,
+        kind: ScheduleType::Verify,
+        run_id: None,
+        success,
+    };
     if !validate_agent_repo(
         &state.pool,
         agent_id,
@@ -195,19 +243,15 @@ pub(super) async fn handle_verify_completed(args: VerifyCompletedArgs<'_>) {
     )
     .await
     {
+        conclude_refused(state, hostname, outcome);
         return;
     }
+    crate::open_checks::close_reported(&state.pool, agent_id, repo_id.0).await;
     if !was_awaited(state, agent_id, hostname, repo_id.0, AwaitedResult::Verify).await {
         return;
     }
     let error_message = agent_text::bounded_error(error_message);
-    state.completion_bus.publish(OperationOutcome {
-        agent_id,
-        repo_id: repo_id.0,
-        kind: ScheduleType::Verify,
-        run_id: None,
-        success,
-    });
+    state.completion_bus.publish(outcome);
     record_result(
         &state.pool,
         CheckResult {
@@ -218,15 +262,32 @@ pub(super) async fn handle_verify_completed(args: VerifyCompletedArgs<'_>) {
         },
     )
     .await;
-    if let Ok(target_name) = db::get_repo_name(&state.pool, repo_id.0).await {
-        state.ui_broadcast.send(ServerToUi::VerifyCompleted {
-            hostname: hostname.to_owned(),
-            agent_id,
-            target_name,
-            success,
-            error_message,
-        });
-    }
+    let repo_name = db::get_repo_name(&state.pool, repo_id.0)
+        .await
+        .unwrap_or_else(|_| repo_id.0.to_string());
+    state.ui_broadcast.send(ServerToUi::VerifyCompleted {
+        hostname: hostname.to_owned(),
+        agent_id,
+        target_name: repo_name.clone(),
+        success,
+        error_message: error_message.clone(),
+    });
+    // The agent verifies the newest archive it wrote, and does not name it.
+    let error_message = (!success).then(|| {
+        format!(
+            "verify of the newest archive of '{hostname}' in '{repo_name}' failed: {}",
+            error_message.as_deref().unwrap_or("no detail")
+        )
+    });
+    let finding = Finding {
+        kind: ScheduleType::Verify,
+        repo_id: repo_id.0,
+        repo_name,
+        success,
+        duration_secs,
+        error_message,
+    };
+    notify_finding(state, hostname, agent_id, finding).await;
     state.ui_broadcast.send(ServerToUi::DataChanged);
 }
 

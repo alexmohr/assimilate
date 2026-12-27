@@ -979,16 +979,15 @@ async fn dispatch_due_schedules(
         let run_id = Uuid::new_v4().to_string();
 
         for target in &targets {
-            if let Err(e) = db::insert_automatic_backup_pending(
-                pool,
-                target.agent_id,
-                target.repo_id,
-                schedule_id,
-                &run_id,
-                now,
-            )
-            .await
-            {
+            let run = db::PendingRun {
+                agent_id: target.agent_id,
+                repo_id: target.repo_id,
+                schedule_id: Some(schedule_id),
+                run_id: &run_id,
+                triggered_at: now,
+            };
+            let trigger = db::PendingTrigger::Automatic;
+            if let Err(e) = db::insert_pending_run(pool, target.schedule_type, run, trigger).await {
                 tracing::warn!(
                     schedule_id,
                     hostname = %target.hostname,
@@ -1147,6 +1146,9 @@ struct SequentialTargetCtx<'a> {
     dependencies_down: &'a tokio::sync::Mutex<
         std::collections::HashMap<i64, db::dependency_hosts::RequiredDependency>,
     >,
+    /// Agents of this tick already reported as offline, so that one writing
+    /// several repositories is reported once.
+    reported_offline: &'a std::sync::Mutex<std::collections::HashSet<i64>>,
     /// What this run does about each machine it needs: the schedule's own
     /// per-machine choices, and which repository hosts it waits for.
     repo_wait: &'a crate::repo_wait::RepoWaitPlan,
@@ -1209,6 +1211,7 @@ async fn run_sequential_schedule(ctx: SequentialExecution) {
         .first()
         .map_or(MAX_CONSECUTIVE_FAILURES, |t| t.missed_backup_threshold);
     let dependencies_down = tokio::sync::Mutex::default();
+    let reported_offline = std::sync::Mutex::default();
     let target_ctx = SequentialTargetCtx {
         pool: &pool,
         registry: &registry,
@@ -1230,6 +1233,7 @@ async fn run_sequential_schedule(ctx: SequentialExecution) {
         run_id: &run_id,
         missed_backup_threshold,
         dependencies_down: &dependencies_down,
+        reported_offline: &reported_offline,
         repo_wait: &repo_wait,
     };
 
@@ -1271,10 +1275,15 @@ async fn run_sequential_schedule(ctx: SequentialExecution) {
     // arm above) only ever advances next_run_at/last_run_at; the counter itself
     // resets here, unless it already did when the tick's last target was
     // dispatched with no failure recorded (see record_target_dispatched).
-    if !recorded_failure
-        && !streak_cleared
-        && let Err(e) = db::reset_schedule_consecutive_failures(&pool, schedule_id).await
-    {
+    let healthy = !recorded_failure && !streak_cleared;
+    finish_run(&pool, schedule_id, &run_id, healthy).await;
+}
+
+/// Closes what the run left open, and ends the schedule's streak of failures
+/// if the run was `healthy` and has not done so yet.
+async fn finish_run(pool: &PgPool, schedule_id: i64, run_id: &str, healthy: bool) {
+    crate::open_checks::close_run(pool, run_id).await;
+    if healthy && let Err(e) = db::reset_schedule_consecutive_failures(pool, schedule_id).await {
         tracing::error!(
             schedule_id,
             error = %e,
@@ -2310,7 +2319,8 @@ async fn mark_schedule_triggered_once(ctx: &SequentialTargetCtx<'_>, marked_trig
 /// tick counts, mirroring [`mark_schedule_triggered_once`],
 /// since a schedule with multiple targets shouldn't be double-counted for one tick -
 /// callers don't need to guard this themselves, it early-returns if `recorded_failure`
-/// is already `true`.
+/// is already `true`. The Activity Log entry and the notification are about a host
+/// rather than the schedule, so those go out for every host that was offline.
 /// `offline` is `Some` only for a connectivity miss, carrying whether a catch-up
 /// was recorded for it. `agent_id` is recorded as the schedule's
 /// `auto_disabled_by_agent_id` only then, so a reconnect only ever re-enables a
@@ -2343,6 +2353,9 @@ async fn record_schedule_failure_once(
     recorded_failure: &mut bool,
 ) {
     if *recorded_failure {
+        if let Some(catch_up) = offline {
+            dispatch_agent_offline_notification(ctx, target, catch_up).await;
+        }
         return;
     }
     let agent_unreachable = offline.is_some();
@@ -2507,7 +2520,8 @@ async fn dispatch_schedule_auto_disabled_notification(
 
 /// Tells the Activity Log and any configured channel that this run's agent was
 /// not there to start it, without waiting for the schedule to cross
-/// `missed_backup_threshold` and auto-disable. Only called for a genuine
+/// `missed_backup_threshold` and auto-disable. Says so once per host and run,
+/// however many repositories the host would have written. Only called for a genuine
 /// connectivity miss (`agent_unreachable`), never for a local/data failure such
 /// as a config-assembly error - see the doc comment on
 /// [`record_schedule_failure_once`].
@@ -2534,6 +2548,14 @@ async fn dispatch_agent_offline_notification(
     catch_up: CatchUp,
 ) {
     let (agent_id, repo_id, schedule_id) = (target.agent_id, target.repo_id, ctx.schedule_id);
+    let first_report = ctx
+        .reported_offline
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(agent_id);
+    if !first_report {
+        return;
+    }
     let hostname = target.hostname.as_str();
     let (system_event, event_type, status, verb) = match catch_up {
         CatchUp::Recorded => (
@@ -7174,6 +7196,213 @@ esac
         .await
         .unwrap();
         assert!(waiting.is_empty(), "nothing waits on the dependency");
+    }
+
+    /// A check is no backup: it leaves no report that would never finish, and
+    /// that the next backup would fail. It counts as open until its result.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn tick_records_no_backup_for_a_check_or_verify(pool: sqlx::PgPool) {
+        let key = tick_test_key();
+        let (repo_id, schedule_id, agent_id) = setup_due_schedule(&pool, &key).await;
+        for (schedule_type, connected) in [("check", true), ("verify", true), ("check", false)] {
+            sqlx::query!(
+                "UPDATE schedules SET schedule_type = $1 WHERE id = $2",
+                schedule_type,
+                schedule_id,
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            make_due(&pool, schedule_id).await;
+            if connected {
+                let _sent_to = tick_with_connected_agent(&pool, &key, agent_id).await;
+            } else {
+                let fixture = TickFixture::new(&pool);
+                fixture.run(&pool).await;
+                fixture
+                    .background_task_tracker
+                    .assert_idle(std::time::Duration::from_secs(10))
+                    .await;
+            }
+
+            assert_eq!(settled_reports(&pool, repo_id).await, vec![]);
+            let open = sqlx::query_scalar!("SELECT COUNT(*) AS \"count!\" FROM open_check_runs",)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(open, i64::from(connected), "{schedule_type}");
+            db::open_checks::close_reported(&pool, agent_id, repo_id)
+                .await
+                .unwrap();
+        }
+    }
+
+    /// Two schedules of one host and repository that come due together each
+    /// have a report. The one without would have its result refused.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn two_schedules_due_in_one_pass_each_have_their_own_report(pool: sqlx::PgPool) {
+        let key = tick_test_key();
+        let (repo_id, first, agent_id) = setup_due_schedule(&pool, &key).await;
+        let second = insert_tick_schedule(
+            &pool,
+            repo_id,
+            "second",
+            shared::types::OnFailure::Stop,
+            &[(agent_id, 0)],
+        )
+        .await;
+        make_due(&pool, second).await;
+
+        let fixture = TickFixture::new(&pool);
+        let mut rx = register_fake_agent(&fixture.registry, agent_id).await;
+        // The second waits for the repository until the first has reported.
+        let agent = async {
+            let mut ran = Vec::new();
+            while ran.len() < 2 {
+                let message = rx.recv().await.expect("the agent stays connected");
+                if let shared::protocol::ServerToAgent::RunBackupNow { run_id, .. } = message {
+                    ran.push(run_id.clone());
+                    fixture.bus.publish(completion_bus::OperationOutcome {
+                        agent_id,
+                        repo_id,
+                        kind: ScheduleType::Backup,
+                        run_id,
+                        success: true,
+                    });
+                }
+            }
+            ran
+        };
+        let ((), mut ran) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            tokio::join!(fixture.run(&pool), agent)
+        })
+        .await
+        .expect("both run");
+
+        let reports = sqlx::query!(
+            "SELECT schedule_id AS \"schedule_id!\", run_id FROM backup_reports ORDER BY \
+             schedule_id"
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let of: Vec<i64> = reports.iter().map(|r| r.schedule_id).collect();
+        assert_eq!(of, [first, second]);
+        let mut reported: Vec<_> = reports.into_iter().map(|r| r.run_id).collect();
+        reported.sort_unstable();
+        ran.sort_unstable();
+        assert_eq!(reported, ran);
+    }
+
+    /// Every offline host of a run is told about, once even if it would have
+    /// written two repositories. The run still counts as one miss.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn every_offline_host_of_a_run_is_reported_once(pool: sqlx::PgPool) {
+        let fixture = TickFixture::new(&pool);
+        let mut targets = Vec::new();
+        for (order, name) in (0..).zip(["away-1", "away-2"]) {
+            let agent = db::insert_agent(&pool, name, None, "hash", None, None)
+                .await
+                .unwrap();
+            targets.push((agent.id, order));
+        }
+        let mut repos = Vec::new();
+        for stem in ["first", "second"] {
+            let repo = insert_tick_repo(&pool, &fixture.key, stem, "ssh-ed25519 AAAATICK").await;
+            repos.push((repo.id, true));
+        }
+        let schedule_id = insert_tick_schedule(
+            &pool,
+            repos.first().unwrap().0,
+            "fleet",
+            shared::types::OnFailure::Continue,
+            &targets,
+        )
+        .await;
+        db::replace_schedule_repos(&pool, schedule_id, &repos)
+            .await
+            .unwrap();
+        make_due(&pool, schedule_id).await;
+        let channel_id = webhook_channel(&pool, &["backup_failed"]).await;
+
+        fixture.run(&pool).await;
+        fixture
+            .background_task_tracker
+            .assert_idle(std::time::Duration::from_secs(10))
+            .await;
+        assert_eq!(fixture.outstanding_deliveries().await, 0);
+
+        let mut told = sqlx::query_scalar!(
+            "SELECT payload->>'hostname' AS \"hostname!\" FROM notification_deliveries WHERE \
+             channel_id = $1",
+            channel_id,
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        told.sort_unstable();
+        assert_eq!(told, ["away-1", "away-2"]);
+        assert_eq!(
+            system_event_count(&pool, "backup_failed_agent_offline").await,
+            2
+        );
+        let (misses, _, _) = schedule_failure_state(&pool, schedule_id).await;
+        assert_eq!(misses, 1, "one run, one miss");
+    }
+
+    /// The same for hosts whose configuration cannot be put together: each has
+    /// its report settled, and the run counts as one miss.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn several_failed_targets_of_a_run_are_one_miss(pool: sqlx::PgPool) {
+        let fixture = TickFixture::new(&pool);
+        let repo = insert_tick_repo(&pool, &fixture.key, "broken", "ssh-ed25519 AAAATICK").await;
+        let mut targets = Vec::new();
+        let mut inboxes = Vec::new();
+        for (order, name) in (0..).zip(["here-1", "here-2"]) {
+            let agent = db::insert_agent(&pool, name, None, "hash", None, None)
+                .await
+                .unwrap();
+            inboxes.push(register_fake_agent(&fixture.registry, agent.id).await);
+            targets.push((agent.id, order));
+        }
+        let schedule_id = insert_tick_schedule(
+            &pool,
+            repo.id,
+            "fleet",
+            shared::types::OnFailure::Continue,
+            &targets,
+        )
+        .await;
+        make_due(&pool, schedule_id).await;
+
+        tick(&TickDeps {
+            // Not the key the passphrase was encrypted with.
+            encryption_key: &[7u8; 32],
+            ..fixture.deps(&pool)
+        })
+        .await
+        .unwrap();
+        fixture
+            .background_task_tracker
+            .assert_idle(std::time::Duration::from_secs(10))
+            .await;
+
+        let settled: Vec<_> = settled_reports(&pool, repo.id)
+            .await
+            .into_iter()
+            .map(|(agent_id, status, _)| (agent_id, status))
+            .collect();
+        let failed: Vec<_> = targets
+            .iter()
+            .map(|&(agent_id, _)| (agent_id, ReportStatus::Failed))
+            .collect();
+        assert_eq!(settled, failed);
+        let (misses, _, _) = schedule_failure_state(&pool, schedule_id).await;
+        assert_eq!(misses, 1, "one run, one miss");
     }
 
     /// Runs one pass of the scheduler's index eviction, returning the entries

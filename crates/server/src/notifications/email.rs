@@ -229,10 +229,6 @@ pub async fn validate_credentials(
 }
 
 pub(crate) fn build_email_subject(payload: &serde_json::Value) -> String {
-    let event_type_str = payload
-        .get("event_type")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("");
     let hostname = payload
         .get("hostname")
         .and_then(serde_json::Value::as_str)
@@ -241,7 +237,7 @@ pub(crate) fn build_email_subject(payload: &serde_json::Value) -> String {
         .get("repo_name")
         .and_then(serde_json::Value::as_str)
         .filter(|s| !s.is_empty());
-    let label = super::event_label(event_type_str);
+    let label = super::payload_label(payload);
 
     match (hostname, repo_name) {
         (Some(hostname), Some(repo_name)) => format!("{label}: {hostname} / {repo_name}"),
@@ -270,7 +266,7 @@ fn format_size_line(
 
 pub(crate) fn build_email_body(payload: &serde_json::Value) -> String {
     let fields = TemplateFields::from_payload(payload);
-    let event_label = super::event_label(fields.event_type);
+    let event_label = super::payload_label(payload);
 
     let mut parts = vec![format!("Event:       {event_label}")];
     if !fields.hostname.is_empty() {

@@ -63,6 +63,8 @@ pub mod notifications;
 pub mod offsite;
 /// Signing in with an `OpenID` Connect provider.
 pub mod oidc;
+/// The record of checks and verifies the server waits on.
+pub(crate) mod open_checks;
 /// `OpenAPI` (utoipa) documentation struct.
 pub mod openapi;
 /// Requests sent to one agent that the server is waiting on.

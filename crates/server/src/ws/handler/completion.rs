@@ -207,6 +207,28 @@ async fn handle_post_backup_report_side_effects(
     }
 }
 
+/// What [`accepted_report`] makes of the report. One it refuses still ends the
+/// job that waits for it, see [`conclude_refused`].
+async fn accepted_or_ended(
+    state: &AppState,
+    hostname: &str,
+    agent_id: i64,
+    report: shared::types::BackupReport,
+) -> Option<shared::types::BackupReport> {
+    let reported = report.run_id.clone().map(|run_id| OperationOutcome {
+        agent_id,
+        repo_id: report.repo_id.0,
+        kind: shared::types::ScheduleType::Backup,
+        run_id: Some(run_id),
+        success: !matches!(report.status, BackupStatus::Failed),
+    });
+    let accepted = accepted_report(state, hostname, agent_id, report).await;
+    if let (None, Some(reported)) = (&accepted, reported) {
+        conclude_refused(state, hostname, reported);
+    }
+    accepted
+}
+
 /// The report as far as the server accepts it: `None` when the agent is not
 /// assigned to its repository or the report settles no run the server awaits
 /// a result of, and without its schedule when that schedule does not
@@ -277,6 +299,35 @@ async fn settles_awaited_run(
     }
 }
 
+/// Ends the wait for a job whose result was refused, for example because its
+/// report could not be recorded when it was queued. The agent is done with it
+/// either way, so waiting on would keep the repository locked for good. A
+/// result that names no job running there now ends nothing.
+pub(super) fn conclude_refused(state: &AppState, hostname: &str, refused: OperationOutcome) {
+    let run_id = refused.run_id.as_deref();
+    let running = state.repo_lock.jobs().is_running(
+        refused.agent_id,
+        refused.repo_id,
+        &crate::scheduler::repo_op_kind_for(refused.kind),
+        run_id,
+    );
+    if !running {
+        return;
+    }
+    tracing::warn!(
+        hostname = %hostname,
+        repo_id = refused.repo_id,
+        run_id,
+        "the refused result is of the job running now; ending it"
+    );
+    // Before the end is published, or it could take the next run's card down.
+    state
+        .ui_broadcast
+        .clear_active_backup(refused.repo_id, refused.agent_id);
+    state.completion_bus.publish(refused);
+    state.ui_broadcast.send(ServerToUi::DataChanged);
+}
+
 /// Logs a completion that matches no run the server is waiting for.
 pub(super) fn refuse_unsolicited(agent_id: i64, hostname: &str, kind: CompletionKind) {
     tracing::warn!(
@@ -343,7 +394,7 @@ pub(super) async fn handle_backup_completed(
         status = ?report.status,
         "backup completed"
     );
-    let Some(report) = accepted_report(state, hostname, agent_id, report).await else {
+    let Some(report) = accepted_or_ended(state, hostname, agent_id, report).await else {
         return;
     };
     let repo_id = report.repo_id.0;

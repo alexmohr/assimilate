@@ -156,7 +156,8 @@ pub async fn list_power_holds(pool: &PgPool) -> Result<Vec<PowerHoldRow>, ApiErr
 }
 
 /// Whether `owner`'s run still has a backup report in flight (pending or
-/// started) - one that is yet to be settled by its agent. A hold without a
+/// started), or a check or verify its agent was sent - one that is yet to be
+/// settled by its agent. A hold without a
 /// repository asks about every report of its run and agent.
 ///
 /// # Errors
@@ -165,8 +166,9 @@ pub async fn list_power_holds(pool: &PgPool) -> Result<Vec<PowerHoldRow>, ApiErr
 pub async fn hold_run_in_flight(pool: &PgPool, owner: HoldOwner<'_>) -> Result<bool, ApiError> {
     let in_flight = sqlx::query_scalar!(
         "SELECT EXISTS (SELECT 1 FROM backup_reports WHERE run_id = $1 AND agent_id = $2 AND \
-         ($3::bigint IS NULL OR repo_id = $3) AND status IN ('pending', 'started')) AS \
-         \"in_flight!\"",
+         ($3::bigint IS NULL OR repo_id = $3) AND status IN ('pending', 'started')) OR EXISTS \
+         (SELECT 1 FROM open_check_runs WHERE run_id = $1 AND agent_id = $2 AND ($3::bigint IS \
+         NULL OR repo_id = $3) AND sent_at IS NOT NULL) AS \"in_flight!\"",
         owner.run_id,
         owner.agent_id,
         owner.repo_id,

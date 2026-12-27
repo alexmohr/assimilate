@@ -518,15 +518,19 @@ impl JobQueue {
     }
 
     /// Takes the jobs that wait for a turn on `agent_id` with `repo_id`, and
-    /// that `scope` covers, out of the queue. Returns how many there were. One
-    /// that has had its turn finds out by itself, right before it would be sent
-    /// to the agent.
+    /// that `scope` covers, out of the queue. Returns how many there were. A
+    /// backup that has had its turn finds out by itself, from its report, right
+    /// before it would be sent to the agent. A check or verify has no report to
+    /// find out from, so it is taken out as long as it does not run.
     #[must_use]
     pub fn withdraw_for_target(&self, agent_id: i64, repo_id: i64, scope: CancelScope) -> usize {
         let mut state = self.state();
         let ids: Vec<Uuid> = state
             .jobs_for(agent_id, repo_id, scope)
-            .filter(|(entry, covered)| *covered && entry.waits())
+            .filter(|(entry, covered)| {
+                let finds_out = entry.spec.kind == RepoOpKind::AgentBackup;
+                *covered && (entry.waits() || (!finds_out && !entry.runs()))
+            })
             .map(|(entry, _)| entry.id)
             .collect();
         state.withdraw(|entry| ids.contains(&entry.id))
@@ -541,6 +545,24 @@ impl JobQueue {
             .filter(|(_, covered)| !covered)
             .filter_map(|(entry, _)| entry.spec.run_id.clone())
             .collect()
+    }
+
+    /// Whether `agent_id` is running a job of `kind` with `repo_id`: the run
+    /// `run_id`, or any if that is not known.
+    #[must_use]
+    pub fn is_running(
+        &self,
+        agent_id: i64,
+        repo_id: i64,
+        kind: &RepoOpKind,
+        run_id: Option<&str>,
+    ) -> bool {
+        self.state().entries.iter().any(|entry| {
+            entry.runs()
+                && entry.is_for(agent_id, repo_id)
+                && entry.spec.kind == *kind
+                && run_id.is_none_or(|run_id| entry.spec.run_id.as_deref() == Some(run_id))
+        })
     }
 
     /// Whether the backup `agent_id` runs with `repo_id` is one that a cancel
@@ -566,14 +588,24 @@ impl JobQueue {
         self.state().withdraw(|_| true);
     }
 
+    /// Every run on `agent_id` that waits or runs, as its run id and repository.
+    #[must_use]
+    pub fn runs_of(&self, agent_id: i64) -> Vec<(String, i64)> {
+        self.runs_where(agent_id, |_| true)
+    }
+
     /// The runs on `agent_id` that have not been sent to it yet, as their run
     /// id and repository.
     #[must_use]
     pub fn unsent_runs(&self, agent_id: i64) -> Vec<(String, i64)> {
+        self.runs_where(agent_id, |entry| !entry.runs())
+    }
+
+    fn runs_where(&self, agent_id: i64, wanted: impl Fn(&Entry) -> bool) -> Vec<(String, i64)> {
         self.state()
             .entries
             .iter()
-            .filter(|entry| !entry.runs() && entry.spec.agent_id() == Some(agent_id))
+            .filter(|entry| entry.spec.agent_id() == Some(agent_id) && wanted(entry))
             .filter_map(|entry| Some((entry.spec.run_id.clone()?, entry.spec.repo.id)))
             .collect()
     }

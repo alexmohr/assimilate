@@ -1847,16 +1847,15 @@ pub async fn run_schedule_now(
 
     for target in &targets {
         for repo_id in &repo_ids {
-            if let Err(e) = db::insert_backup_pending(
-                &state.pool,
-                target.agent_id,
-                repo_id.0,
-                Some(id),
-                &run_id,
-                now,
-            )
-            .await
-            {
+            let run = db::PendingRun {
+                agent_id: target.agent_id,
+                repo_id: repo_id.0,
+                schedule_id: Some(id),
+                run_id: &run_id,
+                triggered_at: now,
+            };
+            let trigger = db::PendingTrigger::Manual;
+            if let Err(e) = db::insert_pending_run(&state.pool, schedule_type, run, trigger).await {
                 tracing::warn!(
                     hostname = %target.hostname,
                     repo_id = repo_id.0,

@@ -29,7 +29,7 @@ A job starts once every limit has room for it. A new limit applies as soon as it
 | Maintenance of [append-only repositories](append-only.md) | Mounted archives and browsing |
 | | Repository syncs, imports and indexing |
 | | [Offsite copies](offsite-copies.md) and [server backups](server-backup.md) |
-| | Deleting archives, breaking a lock and the Borg console |
+| | Deleting archives, [undoing deletes](append-only.md#undoing-deletes), breaking a lock and the Borg console |
 
 A restore never waits for a limit, and a job that waits for a limit does not keep the repository from it. It still waits while something else uses its repository, as before.
 

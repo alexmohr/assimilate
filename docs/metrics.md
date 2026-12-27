@@ -85,7 +85,7 @@ A schedule target is one host backing up to one repository of one schedule. A sc
 | `assimilate_backup_last_run_status` | target labels, `status` | One series per outcome (`success`, `warning`, `failed`): `1` for the outcome the latest finished backup ended with, `0` for the others. Absent until a backup has finished. A running, cancelled or skipped run does not count as finished. |
 | `assimilate_backup_deadline_timestamp_seconds` | target labels | Unix time after which the target is overdue: the next scheduled run after its latest success, plus a 30 minute grace period. This is the same deadline the [dashboard](dashboard.md) uses. Absent for a disabled schedule, a target that has never succeeded, and a cron expression that does not parse. |
 | `assimilate_backup_overdue_seconds` | target labels | Seconds the target is past its deadline, `0` while it is not overdue. Present exactly when the deadline is. |
-| `assimilate_last_run_queue_seconds` | target labels | Seconds the target's last run spent in the [job queue](job-queue.md) before it started. Absent until a run has been through the queue. |
+| `assimilate_last_run_queue_seconds` | target labels | Seconds the target's last backup spent in the [job queue](job-queue.md) before it started. Absent until a backup has been through the queue, and for check and verify schedules. |
 
 Target labels are `schedule_id`, `schedule`, `host`, `repository` and `repository_host`. The backup metrics cover `backup` schedules only. Targets on hidden hosts, imported placeholder hosts and disabled repositories are left out, as they are on the dashboard.
 

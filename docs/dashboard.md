@@ -64,7 +64,7 @@ Findings include the affected agent, schedule, or repository, the reason, an age
 
 - Latest failed or warning backup for an enabled schedule target.
 - Overdue enabled schedule targets based on the schedule cron expression and a 30-minute grace window.
-- Enabled targets that have run but have never succeeded.
+- Enabled backup targets that have run but have never succeeded.
 - Offline agents with an enabled schedule due within two hours.
 - Eligible agents with no enabled backup assignment.
 - Enabled repositories with no enabled backup schedule.
@@ -83,7 +83,7 @@ When no findings exist, the Needs Attention panel is hidden entirely and the pan
 
 ## Protection Coverage
 
-Protection Coverage compares protected agents with all eligible visible agents. It separately reports agents with no enabled assignment, enabled schedule targets that have never succeeded, and agents whose assignments are all disabled.
+Protection Coverage compares protected agents with all eligible visible agents. It separately reports agents with no enabled assignment, enabled schedule targets that have never succeeded, and agents whose assignments are all disabled. Only backup schedules count: a check or verify protects nothing.
 
 Select the coverage score or any reported condition to open the Agents page with the corresponding coverage filter applied.
 

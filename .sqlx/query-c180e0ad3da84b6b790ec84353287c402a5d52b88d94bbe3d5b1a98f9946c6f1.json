@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT o.run_id, o.repo_id, o.schedule_id FROM open_check_runs o JOIN schedule_targets st ON st.schedule_id = o.schedule_id AND st.agent_id = o.agent_id WHERE o.agent_id = $1 AND o.sent_at IS NULL AND NOT o.automatic ORDER BY o.requested_at, o.repo_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "run_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "open_check_runs",
+            "name": "run_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "repo_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "open_check_runs",
+            "name": "repo_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "schedule_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "open_check_runs",
+            "name": "schedule_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "c180e0ad3da84b6b790ec84353287c402a5d52b88d94bbe3d5b1a98f9946c6f1"
+}

@@ -30,8 +30,8 @@ Assimilate can notify you when backups succeed, fail, or produce warnings. Email
 | Backup File Changed                 | A backup completes and every warning borg reported was a file changing while it was being read (see [File Change Patterns](file-change-patterns.md))                             |
 | Backup Incomplete                   | A backup source [went away during the backup](scheduling.md#when-a-source-goes-away-during-a-backup), so the archive lacks files — sent instead of Backup Warning, whatever else borg warned about |
 | Backup Failed                       | A backup fails — including an unreachable agent or repository host [expected to always be online](scheduling.md#hosts-that-are-not-always-online)                                |
-| Check Success                       | A repository consistency check passes                                                                                                                                            |
-| Check Failed                        | A repository consistency check fails                                                                                                                                             |
+| Check Success                       | A repository consistency check or an archive verify passes                                                                                                                       |
+| Check Failed                        | A repository consistency check or an archive verify fails                                                                                                                        |
 | Agent Connected                     | An agent establishes a WebSocket connection                                                                                                                                      |
 | Agent Disconnected                  | An agent drops its WebSocket connection                                                                                                                                          |
 | Schedule Auto Disabled              | The scheduler disables a schedule after it reaches its [missed backup threshold](scheduling.md#missed-backup-threshold)                                                          |
@@ -46,6 +46,8 @@ Assimilate can notify you when backups succeed, fail, or produce warnings. Email
 | Offsite Copy Failed                 | An [offsite copy](offsite-copies.md) of a repository failed, or stopped because the repository lost data |
 | Offsite Copy Behind                 | An [offsite copy](offsite-copies.md) got older than its **Alert when behind** setting. Sent once until a copy succeeds |
 
+A verify goes out as **Check Success** or **Check Failed**, so a channel that follows checks needs no change to hear of it. The message is titled **Verify succeeded** or **Verify failed**, and a failure names the host whose newest archive was verified, the repository and borg's error. A webhook tells it from a check by the `event_label` field in its payload, which checks do not have.
+
 **Offsite Copy Failed** and **Offsite Copy Behind** are only sent for repositories that have an offsite copy. When you upgrade, every channel with a **Backup Failed** rule gets matching rules for both.
 
 **Canary Failed** is as urgent as a failed backup: when you upgrade, every channel with a **Backup Failed** rule gets a matching **Canary Failed** rule. A run whose only problem is its canary sends **Canary Failed** alone; one that also warned about something else sends its warning event too. A host whose agent is older than the server still reports the backup itself as a **Backup Success** first.
@@ -53,6 +55,8 @@ Assimilate can notify you when backups succeed, fail, or produce warnings. Email
 **Restore Test Failed** is set up like that too: when you upgrade, every channel with a **Backup Failed** rule gets a matching rule.
 
 **Archives Vanished** used to be reported as **Check Failed**: when you upgrade, every channel with a **Check Failed** rule gets a matching **Archives Vanished** rule. Its link leads to the repository's append-only settings, where the deletes can be [undone](append-only.md#undoing-deletes) or accepted.
+
+When a run finds several of its hosts offline, there is one notification and one [Activity Log](activity.md) entry for each of them, however many repositories the host writes to. The run still counts as a single miss toward the [missed backup threshold](scheduling.md#missed-backup-threshold).
 
 **Backup Skipped (Dependency Offline)** and **Backup Waiting for Host** are off by default on every existing channel: switch them on where you want to hear about them. **Backup Waiting for Host** is kept apart from the two *Skipped* events, which mean the machine itself is marked as not always online, so a wait a schedule chose can be routed — or left quiet — on its own.
 

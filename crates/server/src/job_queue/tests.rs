@@ -544,6 +544,34 @@ fn a_cancel_takes_only_the_jobs_it_covers() {
     }
 }
 
+/// A check has no report that would tell it, once it had its turn, that it
+/// was cancelled: it is taken out of the queue until it runs.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_cancelled_check_does_not_start_once_its_repository_is_free(pool: PgPool) {
+    let repo_lock = RepoLock::default();
+    let queue = repo_lock.jobs().clone();
+    let check = JobSpec {
+        kind: RepoOpKind::AgentCheck,
+        ..backup(1)
+    };
+    let ticket = queue.join(check.clone()).unwrap();
+    assert!(has_turn(&ticket));
+
+    assert_eq!(queue.withdraw_for_target(1, 1, CancelScope::Schedule(1)), 1);
+    let locked = ticket.lock_repository(&pool, &repo_lock).await;
+    assert_eq!(locked.err(), Some(NotAdmitted::Withdrawn));
+
+    let ticket = queue.join(check).unwrap();
+    let _held = ticket.lock_repository(&pool, &repo_lock).await.unwrap();
+    assert_eq!(
+        queue.withdraw_for_target(1, 1, CancelScope::Schedule(1)),
+        0,
+        "it already runs"
+    );
+    assert_eq!(queue.runs_of(1), [("run-1".to_owned(), 1)]);
+}
+
 /// The same run is queued once, and being refused a second place leaves its
 /// report to the first.
 #[ignore = "requires DATABASE_URL"]

@@ -132,8 +132,8 @@ pub async fn restore_waiting(
 /// so that one the agent did get after all is put right by its report.
 ///
 /// Runs a person asked for are left alone: they are handed to their agent
-/// when it reconnects. So are checks and verifies, whose reports do not say
-/// whether they ran.
+/// when it reconnects. Checks and verifies have no report, see
+/// [`super::open_checks`].
 ///
 /// Returns how many were settled.
 ///

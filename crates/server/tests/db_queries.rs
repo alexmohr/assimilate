@@ -16301,6 +16301,242 @@ async fn finish_migrating_from_repo_hosts(mut conn: sqlx::pool::PoolConnection<s
     }
 }
 
+/// Checks and verifies used to leave backup reports that nothing settled. The
+/// migration removes those, and keeps every report that can be a real backup:
+/// one of a backup schedule, one whose schedule is gone, and the backup an
+/// agent ran in place of a check when it reconnected.
+#[sqlx::test(migrations = false)]
+async fn the_open_checks_migration_removes_only_reports_of_checks(pool: PgPool) {
+    use sqlx::migrate::Migrate;
+
+    const MIGRATION: i64 = 20_261_227_100_900;
+    let mut conn = pool.acquire().await.unwrap();
+    conn.ensure_migrations_table(MIGRATIONS_TABLE)
+        .await
+        .unwrap();
+    let migrator = sqlx::migrate!("./migrations");
+    let (before, after): (Vec<_>, Vec<_>) = migrator
+        .iter()
+        .filter(|m| m.migration_type.is_up_migration())
+        .partition(|m| m.version < MIGRATION);
+    for migration in before {
+        conn.apply(MIGRATIONS_TABLE, migration).await.unwrap();
+    }
+    let agent_id: i64 = sqlx::query_scalar(
+        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('web-1', 'hash') RETURNING id",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    let repo = create_test_repo(&pool).await;
+    let mut schedule_ids = Vec::new();
+    for schedule_type in ["backup", "check", "verify"] {
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO schedules (name, repo_id, cron_expression, schedule_type) VALUES ($1, \
+             $2, '0 3 * * *', $1) RETURNING id",
+        )
+        .bind(schedule_type)
+        .bind(repo.id)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        schedule_ids.push(Some(id));
+    }
+    let [backup, check, verify] = schedule_ids.try_into().unwrap();
+    let offline = "Agent 'web-1' did not reconnect; backup abandoned";
+    let rows = [
+        ("kept: a backup", backup, "pending", None, None, false),
+        ("kept: schedule gone", None, "pending", None, None, false),
+        (
+            "kept: ran as a backup",
+            check,
+            "failed",
+            Some("borg create"),
+            Some(offline),
+            false,
+        ),
+        (
+            "kept: borg's own error",
+            check,
+            "failed",
+            None,
+            Some("disk full"),
+            false,
+        ),
+        ("kept: running", check, "started", None, None, false),
+        ("kept: succeeded", check, "success", None, None, false),
+        ("check pending", check, "pending", None, None, false),
+        ("verify pending", verify, "pending", None, None, false),
+        ("check cancelled", check, "cancelled", None, None, false),
+        (
+            "check not run",
+            check,
+            "failed",
+            None,
+            Some("not run: agent away"),
+            false,
+        ),
+        (
+            "verify abandoned",
+            verify,
+            "failed",
+            None,
+            Some("gave up"),
+            true,
+        ),
+        (
+            "check left behind",
+            check,
+            "failed",
+            None,
+            Some(offline),
+            false,
+        ),
+    ];
+    for (n, (run_id, schedule_id, status, command, error, abandoned)) in (0i32..).zip(rows) {
+        sqlx::query(
+            "INSERT INTO backup_reports (agent_id, repo_id, schedule_id, run_id, started_at, \
+             finished_at, status, borg_command, error_message, abandoned) VALUES ($1, $2, $3, $4, \
+             NOW() + $5 * INTERVAL '1 minute', NOW(), $6, $7, $8, $9)",
+        )
+        .bind(agent_id)
+        .bind(repo.id)
+        .bind(schedule_id)
+        .bind(run_id)
+        .bind(n)
+        .bind(status)
+        .bind(command)
+        .bind(error)
+        .bind(abandoned)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    }
+
+    for migration in after {
+        conn.apply(MIGRATIONS_TABLE, migration).await.unwrap();
+    }
+
+    let left: Vec<String> = sqlx::query_scalar("SELECT run_id FROM backup_reports ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let kept: Vec<&str> = rows
+        .iter()
+        .map(|row| row.0)
+        .filter(|name| name.starts_with("kept"))
+        .collect();
+    assert_eq!(left, kept);
+}
+
+/// A check protects nothing: it is not among the targets coverage and the
+/// never-succeeded finding go by, nor does it count for its host. When it is
+/// due next is known all the same.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_dashboard_keeps_checks_apart_from_backups(pool: PgPool) {
+    let (agent, repo) = agent_and_test_repo(&pool, "check-host").await;
+    let check = db::insert_schedule(
+        &pool,
+        repo.id,
+        &ScheduleParams {
+            schedule_type: shared::types::ScheduleType::Check,
+            ..test_schedule_params("weekly-check")
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    db::insert_schedule_targets(&pool, check.id, &[(agent.id, 0)])
+        .await
+        .unwrap();
+    sqlx::query("UPDATE schedules SET last_run_at = NOW(), next_run_at = NOW() WHERE id = $1")
+        .bind(check.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    assert!(db::dashboard::targets(&pool).await.unwrap().is_empty());
+    let checks = db::dashboard::check_targets(&pool).await.unwrap();
+    let [target] = checks.as_slice() else {
+        panic!("one check target: {checks:?}");
+    };
+    assert_eq!(target.schedule_id, check.id);
+    assert!(target.next_run_at.is_some());
+    assert_eq!(target.schedule_last_run_at, None, "nothing has to succeed");
+    let hosts = db::dashboard::eligible_hosts(&pool).await.unwrap();
+    assert_eq!(
+        hosts.first().map(|host| host.enabled_assignment_count),
+        Some(Some(0))
+    );
+}
+
+/// After a restart the server knows of a check what its agent was sent: that
+/// one is in flight until it reports or has been silent for days, and one it
+/// had only queued itself is dropped.
+#[sqlx::test(migrations = "./migrations")]
+async fn open_checks_survive_a_restart_only_if_they_can_finish(pool: PgPool) {
+    use db::power_holds::hold_run_in_flight;
+    use server::power::HoldOwner;
+
+    let (agent, repo) = agent_and_test_repo(&pool, "check-host").await;
+    let check = db::insert_schedule(&pool, repo.id, &test_schedule_params("check"), None)
+        .await
+        .unwrap();
+    for (run_id, trigger) in [
+        ("sent", PendingTrigger::Automatic),
+        ("sent-long-ago", PendingTrigger::Automatic),
+        ("queued-by-server", PendingTrigger::Automatic),
+        ("queued-by-person", PendingTrigger::Manual),
+    ] {
+        let run = PendingRun {
+            agent_id: agent.id,
+            repo_id: repo.id,
+            schedule_id: Some(check.id),
+            run_id,
+            triggered_at: Timestamp::now(),
+        };
+        db::insert_pending_run(&pool, shared::types::ScheduleType::Check, run, trigger)
+            .await
+            .unwrap();
+    }
+    for run_id in ["sent", "sent-long-ago"] {
+        db::open_checks::set_sent(&pool, run_id, agent.id, repo.id, true)
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "UPDATE open_check_runs SET sent_at = NOW() - INTERVAL '8 days' WHERE run_id = \
+         'sent-long-ago'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    db::open_checks::drop_interrupted(&pool).await.unwrap();
+
+    let left: Vec<String> =
+        sqlx::query_scalar("SELECT run_id FROM open_check_runs ORDER BY run_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(left, ["queued-by-person", "sent"]);
+    let in_flight = async |run_id| {
+        hold_run_in_flight(&pool, HoldOwner::target(run_id, agent.id, repo.id)).await
+    };
+    assert!(in_flight("sent").await.unwrap());
+    assert!(!in_flight("queued-by-person").await.unwrap());
+    db::open_checks::close_reported(&pool, agent.id, repo.id)
+        .await
+        .unwrap();
+    assert!(!in_flight("sent").await.unwrap());
+
+    db::cancel_all_active_backups(&pool).await.unwrap();
+    let queued = db::open_checks::queued_for_agent(&pool, agent.id)
+        .await
+        .unwrap();
+    assert_eq!(queued, [], "a system reset calls off what is queued");
+}
+
 /// When the repositories on one host split evenly between two pinned keys,
 /// the host keeps the key of the one written to most recently - the key known
 /// to work today - rather than that of whichever repository was added last.

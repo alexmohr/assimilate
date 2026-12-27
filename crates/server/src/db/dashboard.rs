@@ -110,10 +110,26 @@ pub struct RepositoryRow {
     pub last_synced_at: Option<Timestamp>,
 }
 
+/// The targets of every backup schedule.
+///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn targets(pool: &PgPool) -> Result<Vec<TargetRow>, ApiError> {
+    targets_of(pool, true).await
+}
+
+/// The targets of every check and verify schedule. They make no backups, so
+/// each reads as one that has not run: only when it is due next means anything.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn check_targets(pool: &PgPool) -> Result<Vec<TargetRow>, ApiError> {
+    targets_of(pool, false).await
+}
+
+async fn targets_of(pool: &PgPool, backups: bool) -> Result<Vec<TargetRow>, ApiError> {
     sqlx::query_as!(
         TargetRow,
         r#"
@@ -121,7 +137,7 @@ pub async fn targets(pool: &PgPool) -> Result<Vec<TargetRow>, ApiError> {
                COALESCE(NULLIF(s.name, ''), r.name) AS schedule_name,
                s.cron_expression,
                s.enabled AS schedule_enabled,
-               s.last_run_at AS schedule_last_run_at,
+               CASE WHEN $2 THEN s.last_run_at END AS schedule_last_run_at,
                s.next_run_at,
                c.id AS agent_id,
                c.hostname,
@@ -145,14 +161,14 @@ pub async fn targets(pool: &PgPool) -> Result<Vec<TargetRow>, ApiError> {
             SELECT br.id, br.started_at, br.finished_at, br.status, br.error_message,
                    br.warnings, br.acknowledged
             FROM backup_reports br
-            WHERE br.schedule_id = s.id AND br.agent_id = c.id AND br.repo_id = s.repo_id
+            WHERE $2 AND br.schedule_id = s.id AND br.agent_id = c.id AND br.repo_id = s.repo_id
             ORDER BY br.started_at DESC
             LIMIT 1
         ) latest ON true
         LEFT JOIN LATERAL (
             SELECT br.finished_at
             FROM backup_reports br
-            WHERE br.schedule_id = s.id AND br.agent_id = c.id AND br.repo_id = s.repo_id
+            WHERE $2 AND br.schedule_id = s.id AND br.agent_id = c.id AND br.repo_id = s.repo_id
               AND br.status = 'success'
             ORDER BY br.finished_at DESC
             LIMIT 1
@@ -160,15 +176,19 @@ pub async fn targets(pool: &PgPool) -> Result<Vec<TargetRow>, ApiError> {
         WHERE c.is_hidden = false
           AND c.agent_token_hash <> $1
           AND r.enabled = true
+          AND (s.schedule_type = 'backup') = $2
         ORDER BY s.id, c.id
         "#,
         IMPORTED_TOKEN_HASH,
+        backups,
     )
     .fetch_all(pool)
     .await
     .map_err(ApiError::Database)
 }
 
+/// Every visible, real host, with how many backup schedules cover it.
+///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
@@ -193,7 +213,7 @@ pub async fn eligible_hosts(pool: &PgPool) -> Result<Vec<EligibleAgentRow>, ApiE
                ) AS successful_enabled_assignment_count
          FROM agents c
          LEFT JOIN schedule_targets st ON st.agent_id = c.id
-         LEFT JOIN schedules s ON s.id = st.schedule_id
+         LEFT JOIN schedules s ON s.id = st.schedule_id AND s.schedule_type = 'backup'
          LEFT JOIN repos r ON r.id = s.repo_id
          WHERE c.is_hidden = false
            AND c.agent_token_hash <> $1

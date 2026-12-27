@@ -155,6 +155,7 @@ pub async fn dashboard_overview(
     auth: AuthUser,
 ) -> Result<Json<DashboardOverviewResponse>, ApiError> {
     let restore_tests = super::restore_tests::visible_targets(&state, &auth).await?;
+    let checks = db::dashboard::check_targets(&state.pool).await?;
     let (targets, hosts, upcoming, repositories, dismissed, repos, agents) = tokio::try_join!(
         db::dashboard::targets(&state.pool),
         db::dashboard::eligible_hosts(&state.pool),
@@ -164,9 +165,15 @@ pub async fn dashboard_overview(
         readable_repos(&state.pool, auth.principal()),
         visible_agents(&state.pool, auth.principal()),
     )?;
-    let targets: Vec<_> = targets
-        .into_iter()
-        .filter(|t| repos.allows(t.repo_id) && agents.allows(t.agent_id))
+    let visible =
+        |t: &db::dashboard::TargetRow| repos.allows(t.repo_id) && agents.allows(t.agent_id);
+    let targets: Vec<_> = targets.into_iter().filter(visible).collect();
+    // Check and verify schedules are due and wait for their agents like any
+    // other, but protect nothing.
+    let scheduled: Vec<_> = targets
+        .iter()
+        .cloned()
+        .chain(checks.into_iter().filter(visible))
         .collect();
     let hosts: Vec<_> = hosts
         .into_iter()
@@ -200,7 +207,7 @@ pub async fn dashboard_overview(
     let hosts_protection =
         super::protection::visible_protection(&state, &auth, &restore_tests, now).await?;
     let mut findings = dashboard_findings(
-        &targets,
+        &scheduled,
         &restore_tests,
         &hosts,
         &repositories,
@@ -222,7 +229,7 @@ pub async fn dashboard_overview(
     findings.sort_by_key(|finding| severity_rank(finding.severity));
     let running_operations = dashboard_running_operations(&targets);
     let protection = dashboard_protection_coverage(&targets, &hosts);
-    let upcoming_schedules = dashboard_upcoming_schedules(upcoming, &targets, &connected);
+    let upcoming_schedules = dashboard_upcoming_schedules(upcoming, &scheduled, &connected);
 
     let total_storage_bytes = repositories.iter().map(|repo| repo.deduplicated_size).sum();
     let repository_capacity = repositories.iter().map(repository_capacity).collect();

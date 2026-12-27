@@ -28,7 +28,9 @@ use super::{
 use crate::{
     AppState,
     api::audit_trail::ClientIp,
-    catch_up, config_assembler, db, job_queue,
+    catch_up, config_assembler,
+    db::{self, open_checks::QueuedCheck},
+    job_queue,
     restore_runs::{self},
     run_dispatch::{RunOrigin, RunRequest, run_targets_sequential},
     ws::{
@@ -713,6 +715,7 @@ pub(super) async fn send_reconnect_catchup<Si>(
     // out: one per missed occurrence would stack up here, and what a missed
     // occurrence runs is the catch-up's to decide - see `crate::catch_up`.
     hand_over_pending_runs(state, ws_sink, hostname, agent_id).await;
+    hand_over_queued_checks(state, hostname, agent_id).await;
 
     // After the config push above: the agent needs the repo's config to run
     // a restore handed to it.
@@ -783,6 +786,27 @@ where
                 "failed to send pending RunBackupNow on reconnect"
             );
         }
+    }
+}
+
+/// Starts the checks and verifies a person asked for while the agent was away.
+/// Always through the job queue, which waits for their results.
+async fn hand_over_queued_checks(state: &AppState, hostname: &str, agent_id: i64) {
+    let in_queue = state.repo_lock.jobs().runs_of(agent_id);
+    for check in crate::open_checks::queued_for_agent(&state.pool, agent_id).await {
+        let QueuedCheck {
+            run_id,
+            repo_id,
+            schedule_id,
+        } = check;
+        if in_queue.contains(&(run_id.clone(), repo_id)) {
+            continue;
+        }
+        let target = db::ScheduleRunTarget {
+            agent_id,
+            hostname: hostname.to_owned(),
+        };
+        queue_pending_run(state, target, repo_id, schedule_id, run_id).await;
     }
 }
 

@@ -30,10 +30,21 @@ pub(super) fn warning_event_type(kind: shared::types::BackupWarningKind) -> Even
 /// still-in-flight webhook/email/push delivery. Shared by every call site that builds
 /// a [`NotificationEvent`] and fires it off in the background.
 pub(crate) fn spawn_notification_dispatch(state: &AppState, event: NotificationEvent) {
+    spawn_labelled_dispatch(state, event, None);
+}
+
+/// Sends `event` as [`spawn_notification_dispatch`] does, called `label` if given
+/// instead of what its type is called.
+pub(super) fn spawn_labelled_dispatch(
+    state: &AppState,
+    event: NotificationEvent,
+    label: Option<&'static str>,
+) {
     let service = state.notification_service.clone();
     let task_registry = state.task_registry.clone();
     state.background_task_tracker.spawn_tracked(async move {
-        if let Err(e) = notifications::dispatch(&service, event, &task_registry).await {
+        let sent = notifications::dispatch_labelled(&service, event, label, &task_registry).await;
+        if let Err(e) = sent {
             tracing::error!(error = %e, "notification dispatch failed");
         }
     });

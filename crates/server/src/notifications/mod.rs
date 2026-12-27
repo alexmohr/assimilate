@@ -297,7 +297,22 @@ fn channel_payload(
 /// delivery when the process exits.
 pub async fn dispatch(
     service: &NotificationService,
+    event: NotificationEvent,
+    task_registry: &TaskRegistry,
+) -> Result<(), NotificationError> {
+    dispatch_labelled(service, event, None, task_registry).await
+}
+
+/// Sends an event as [`dispatch`] does, but called `label` instead of what its
+/// type is called, for one that goes out under the rules of a related type.
+///
+/// # Errors
+///
+/// Returns [`NotificationError`] if the event's channels could not be determined.
+pub(crate) async fn dispatch_labelled(
+    service: &NotificationService,
     mut event: NotificationEvent,
+    label: Option<&str>,
     task_registry: &TaskRegistry,
 ) -> Result<(), NotificationError> {
     if event.activity_url.is_none() {
@@ -342,7 +357,10 @@ pub async fn dispatch(
     channels.retain(|channel| channel.rule_scope().admits(&event));
     channels.dedup_by_key(|channel| channel.id);
 
-    let payload = serde_json::to_value(&event)?;
+    let mut payload = serde_json::to_value(&event)?;
+    if let Some((label, fields)) = label.zip(payload.as_object_mut()) {
+        fields.insert(EVENT_LABEL_FIELD.to_owned(), label.into());
+    }
     let base_url = public_base_url(service).await;
 
     for channel in channels {
@@ -710,6 +728,15 @@ async fn push_to_subscription(
     }
 }
 
+/// The payload field naming an event that is not called what its type is.
+const EVENT_LABEL_FIELD: &str = "event_label";
+
+/// What the event in `payload` is called: its own label, or else that of its type.
+pub(crate) fn payload_label(payload: &serde_json::Value) -> &str {
+    let text = |field| payload.get(field).and_then(serde_json::Value::as_str);
+    text(EVENT_LABEL_FIELD).unwrap_or_else(|| event_label(text("event_type").unwrap_or("")))
+}
+
 /// Human-readable label for an event type string (e.g. `"backup_failed"` -> `"Backup
 /// failed"`), shared by the email subject and web push title builders. Falls back to
 /// `"Notification"` for an empty or unrecognized event type.
@@ -828,11 +855,7 @@ pub(crate) fn build_activity_path(payload: &serde_json::Value) -> Option<String>
 }
 
 pub(crate) fn build_push_title(payload: &serde_json::Value) -> String {
-    let event_type_str = payload
-        .get("event_type")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("");
-    let label = event_label(event_type_str);
+    let label = payload_label(payload);
     match payload
         .get("hostname")
         .and_then(serde_json::Value::as_str)

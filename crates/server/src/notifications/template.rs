@@ -191,7 +191,7 @@ impl<'a> TemplateFields<'a> {
 /// visible in the delivered notification instead of silently disappearing.
 pub(crate) fn render_template(template: &str, payload: &serde_json::Value) -> String {
     let fields = TemplateFields::from_payload(payload);
-    let event_label = super::event_label(fields.event_type);
+    let event_label = super::payload_label(payload);
 
     let warnings = if fields.warnings.is_empty() {
         String::new()

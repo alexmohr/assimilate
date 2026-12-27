@@ -425,7 +425,7 @@ Run both. After `borg check --repair`, the parts of files that were lost are fil
 
 A check or verification whose borg was killed, for example because the machine ran out of memory, fails too.
 
-A failed check sends the **Check Failed** [notification](notifications.md#supported-events). A failed verification sends none: it is listed in the [summary report](notifications.md#summary-report), and the names of the damaged files are in the agent's log.
+A failed check or verification sends the **Check Failed** [notification](notifications.md#supported-events). After a failed verification, the names of the damaged files are also in the agent's log.
 
 If the repository is corrupted beyond what borg can repair, the affected archives may become unreadable. Assimilate surfaces borg error output in the backup report. An archive that makes deleting or pruning fail can be [force deleted](#force-deleting-a-damaged-archive). For recovery options, refer to the [BorgBackup documentation](https://borgbackup.readthedocs.io/en/stable/usage/check.html).
 

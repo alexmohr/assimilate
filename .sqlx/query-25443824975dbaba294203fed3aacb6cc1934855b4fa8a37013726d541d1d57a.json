@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM open_check_runs WHERE (automatic AND sent_at IS NULL) OR sent_at < NOW() - INTERVAL '7 days'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "25443824975dbaba294203fed3aacb6cc1934855b4fa8a37013726d541d1d57a"
+}

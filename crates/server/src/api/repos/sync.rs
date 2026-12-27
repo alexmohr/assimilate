@@ -639,7 +639,9 @@ pub(super) async fn sync_archives(
     } = partition_archives_to_sync(pool, repo_id, &archives, mode).await?;
 
     let repo_archive_count = i64::try_from(borg_names.len()).unwrap_or(i64::MAX);
-    // Archives imported earlier may still lack their sizes.
+    // Archives imported earlier may still lack their sizes. Call this only once
+    // the repository's own `borg info` is done: borgs that create its cache at
+    // the same time can break each other and leave the cache locked.
     let enrich_stats = |archive_names| {
         enrich_archive_stats_background(
             pool.clone(),
@@ -653,9 +655,6 @@ pub(super) async fn sync_archives(
     };
 
     if to_import.is_empty() {
-        if !unchanged.is_empty() {
-            enrich_stats(unchanged);
-        }
         refresh_repo_info_stats(
             pool,
             &borg_repo,
@@ -666,6 +665,9 @@ pub(super) async fn sync_archives(
             task_registry,
         )
         .await;
+        if !unchanged.is_empty() {
+            enrich_stats(unchanged);
+        }
         return Ok((0, removed));
     }
 
@@ -699,7 +701,7 @@ pub(super) async fn sync_archives(
         task_registry,
     )
     .await?;
-    enrich_stats([archive_names.clone(), unchanged].concat());
+    let may_lack_sizes = [archive_names.clone(), unchanged].concat();
 
     finish_archive_sync(FinishArchiveSyncArgs {
         pool,
@@ -718,6 +720,7 @@ pub(super) async fn sync_archives(
         processed,
     })
     .await;
+    enrich_stats(may_lack_sizes);
 
     Ok((processed, removed))
 }

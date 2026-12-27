@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM check_results c WHERE c.finished_at < $1 AND EXISTS (SELECT 1 FROM check_results newer WHERE newer.repo_id = c.repo_id AND newer.kind = c.kind AND (newer.finished_at, newer.id) > (c.finished_at, c.id))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ab1eeb09bbaf9780dfeb293fc044480eaa263cf2283516cdc78d802968a7ccbb"
+}

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "DROP TABLE repo_checks",
+  "query": "DROP TABLE check_results",
   "describe": {
     "columns": [],
     "parameters": {
@@ -8,5 +8,5 @@
     },
     "nullable": []
   },
-  "hash": "6de287c7f4cb3d1f448a131173438a4174db9a2e5315ca417c4b273a749470be"
+  "hash": "545229f0ffb06f371b8f52a15c402a134c08ec425b11b1345d17131a0f2664ce"
 }

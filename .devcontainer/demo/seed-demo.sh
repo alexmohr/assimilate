@@ -2807,15 +2807,15 @@ FROM (VALUES ($VAULT_ID), ($HETZNER_ID)) AS r(repo_id);
 UPDATE schedules SET restore_test_interval_days = 30 WHERE id = $EDGE_SCHEDULE_ID;
 
 -- The media store's weekly repository did not pass, like its restore test.
-INSERT INTO repo_checks (repo_id, kind, passed, finished_at, last_passed_at)
-SELECT r.id, 'check', r.name <> 'media-weekly', NOW() - interval '3 days',
-       NOW() - CASE r.name WHEN 'media-weekly' THEN interval '34 days' ELSE interval '3 days' END
-FROM repos r
-WHERE r.name IN ('server-daily', 'media-weekly', 'vault-offsite', 'offsite-hetzner',
-                 'stale-report-repo')
-ON CONFLICT (repo_id, kind) DO UPDATE
-SET passed = EXCLUDED.passed, finished_at = EXCLUDED.finished_at,
-    last_passed_at = EXCLUDED.last_passed_at;
+CREATE TEMPORARY TABLE checked ON COMMIT DROP AS
+SELECT id, name FROM repos
+WHERE name IN ('server-daily', 'media-weekly', 'vault-offsite', 'offsite-hetzner',
+               'stale-report-repo');
+DELETE FROM check_results WHERE repo_id IN (SELECT id FROM checked);
+INSERT INTO check_results (repo_id, kind, success, finished_at)
+SELECT id, 'check', name <> 'media-weekly', NOW() - interval '3 days' FROM checked
+UNION ALL
+SELECT id, 'check', TRUE, NOW() - interval '34 days' FROM checked WHERE name = 'media-weekly';
 
 -- Set up like the copy of vault-offsite below, whose comment explains it.
 INSERT INTO offsite_copies

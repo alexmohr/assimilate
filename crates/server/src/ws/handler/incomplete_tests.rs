@@ -332,6 +332,21 @@ async fn an_incomplete_archive_of_a_failed_run_is_set_aside_and_imported(pool: P
     assert_eq!(listed, vec![BackupStatus::Success.to_string()]);
 }
 
+/// What an agent sends after a source did not exist: the run failed and lists
+/// no archive, as the agent has set it aside already.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_failed_run_whose_agent_set_its_archive_aside_is_tried_once_more(pool: PgPool) {
+    let _gate = crate::borg::acquire_test_binary_gate().await;
+    let (_dir, _borg) = install_fake_borg(&borg_listing(SET_ASIDE)).await;
+    let fx = Fixture::new(pool).await;
+
+    fx.report(BackupStatus::Failed, None, true).await;
+
+    assert_eq!(fx.archives().await, IncompleteArchives::SetAside);
+    assert_eq!(fx.due().await, 1);
+}
+
 #[ignore = "requires DATABASE_URL"]
 #[sqlx::test(migrations = "./migrations")]
 async fn a_source_that_stays_broken_gets_one_catch_up_per_regular_run(pool: PgPool) {

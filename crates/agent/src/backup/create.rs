@@ -6,7 +6,7 @@ use std::{ffi::OsStr, io::Write as _, path::Path};
 use shared::{
     borg::log_json::{BorgDiagnostics, parse_diagnostics},
     time::Timestamp,
-    types::{BackupStatus, Compression, build_repo_url},
+    types::{BackupStatus, BackupWarningKind, Compression, build_repo_url},
 };
 use tokio::sync::mpsc;
 use tracing::{error, info};
@@ -15,7 +15,7 @@ use super::{
     BackupEngine, BackupError, BackupTarget, CreateResult, borg_env,
     checkpoint::CheckpointCleanup,
     parse::{
-        describe_borg_failure, filter_file_change_warnings, parse_json_stats,
+        describe_borg_failure, filter_file_change_warnings, is_about_a_source, parse_json_stats,
         parse_source_not_found_errors, run_warning_kind, source_gone_warnings, stderr_has_warnings,
         summarize_warnings, suppressed_error_exit, unexplained_exit,
     },
@@ -43,6 +43,43 @@ fn restore_missing(warnings: &mut Vec<String>, gone: &[String]) {
         .cloned()
         .collect();
     warnings.extend(dropped);
+}
+
+/// The result of a `borg create` that failed with `error` although borg wrote
+/// the archive, if that archive lacks a whole one of `sources`: one that did
+/// not exist, or that went away. Only a run with a result gets its archive set
+/// aside, and until it is, a prune takes the archive for a complete one.
+fn failed_with_incomplete_archive(
+    error: BackupError,
+    sources: &[String],
+    output: &std::process::Output,
+    archive_name: String,
+    borg_command: String,
+) -> Result<CreateResult, BackupError> {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let warnings = parse_diagnostics(&stderr).warnings;
+    let lacks_a_source = !source_gone_warnings(&warnings).is_empty()
+        || parse_source_not_found_errors(&stderr)
+            .iter()
+            .any(|message| is_about_a_source(message, sources));
+    if !lacks_a_source {
+        return Err(error);
+    }
+    // borg prints the statistics once the archive is committed, and not before.
+    let Ok(stats) = parse_json_stats(&output.stdout) else {
+        return Err(error);
+    };
+    error!(archive = %archive_name, %error, "backup failed and left an incomplete archive");
+    Ok(CreateResult {
+        status: BackupStatus::Failed,
+        stats,
+        error_message: Some(error.to_string()),
+        warnings,
+        warning_kind: BackupWarningKind::SourceUnreadable,
+        archive_name,
+        borg_command,
+        failed_command_source: None,
+    })
 }
 
 /// The time an archive is named after: now.
@@ -187,8 +224,15 @@ impl BackupEngine {
         };
         cleanup.disarm();
 
-        let mut result =
-            Self::interpret_create_output(target, &output, archive_name, borg_command)?;
+        let mut result = Self::interpret_create_output(
+            target,
+            &output,
+            &archive_name,
+            &borg_command,
+        )
+        .or_else(|error| {
+            failed_with_incomplete_archive(error, &sources, &output, archive_name, borg_command)
+        })?;
         if !unread.is_empty() {
             result.note_warnings(vec![format!(
                 "borg did not read these database dumps, so the archive does not hold them \
@@ -268,8 +312,8 @@ impl BackupEngine {
     fn interpret_create_output(
         target: &BackupTarget,
         output: &std::process::Output,
-        archive_name: String,
-        borg_command: String,
+        archive_name: &str,
+        borg_command: &str,
     ) -> Result<CreateResult, BackupError> {
         let exit_code = output.status.code().unwrap_or(-1);
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -307,8 +351,8 @@ impl BackupEngine {
                     error_message: None,
                     warnings,
                     warning_kind,
-                    archive_name,
-                    borg_command,
+                    archive_name: archive_name.to_owned(),
+                    borg_command: borg_command.to_owned(),
                     failed_command_source: None,
                 })
             }
@@ -355,8 +399,8 @@ impl BackupEngine {
                     error_message,
                     warnings,
                     warning_kind,
-                    archive_name,
-                    borg_command,
+                    archive_name: archive_name.to_owned(),
+                    borg_command: borg_command.to_owned(),
                     failed_command_source: None,
                 })
             }

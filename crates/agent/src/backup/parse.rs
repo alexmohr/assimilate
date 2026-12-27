@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
+use std::path::{Component, Path, PathBuf};
+
 use shared::{
     borg::{
         Keep,
@@ -297,6 +299,40 @@ pub(crate) fn filter_file_change_warnings(
         }
     }
     Ok(filtered)
+}
+
+/// Whether `message`, `<path>: <operation>: [Errno 2] ...`, is about one of
+/// `sources` itself. borg words it the same way for a file that was deleted
+/// while it read the folder around it, and nothing is wrong with that archive.
+pub(super) fn is_about_a_source(message: &str, sources: &[String]) -> bool {
+    message.match_indices(": [").any(|(end, _)| {
+        message
+            .get(..end)
+            .and_then(|head| head.rsplit_once(": "))
+            .is_some_and(|(path, _)| sources.iter().any(|source| is_same_path(path, source)))
+    })
+}
+
+/// Whether two paths are the same once borg has tidied them up: it prints
+/// `/srv/../mnt//x/` as `/mnt/x`.
+fn is_same_path(a: &str, b: &str) -> bool {
+    let tidied = |path: &str| {
+        Path::new(path)
+            .components()
+            .fold(PathBuf::new(), |mut tidied, component| {
+                match component {
+                    Component::ParentDir => {
+                        tidied.pop();
+                    }
+                    Component::CurDir => {}
+                    Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                        tidied.push(component);
+                    }
+                }
+                tidied
+            })
+    };
+    tidied(a) == tidied(b)
 }
 
 pub(crate) fn parse_source_not_found_errors(stderr: &str) -> Vec<String> {

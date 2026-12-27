@@ -66,7 +66,7 @@ impl BackupEngine {
         )))
     }
 
-    /// Sets the archive of `created` aside if its run lost a backup source.
+    /// Sets the archive of `created` aside if it lacks a whole backup source.
     /// Done before anything else touches the repository: until then only the
     /// run's report could tell a later prune that the archive is incomplete.
     /// One that cannot be renamed keeps its name, with a warning; the server
@@ -87,7 +87,7 @@ impl BackupEngine {
             .await;
         match renamed {
             Ok(()) => {
-                warn!(archive = %set_aside, "a backup source went away; set the archive aside");
+                warn!(archive = %set_aside, "the archive lacks a backup source; set it aside");
                 created.archive_name = set_aside;
             }
             Err(e) => {

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-//! What follows a backup whose source went away while borg was reading it.
+//! What follows a backup whose source was missing, or went away while borg was
+//! reading it.
 //!
 //! Its archive lacks files the source holds, so no prune may keep it in place
 //! of a complete one. The agent renames ("sets aside") the archive to a name
@@ -225,8 +226,8 @@ async fn run_catch_up(
         SystemEventType::ScheduleCatchUp,
         &first.hostname,
         &format!(
-            "Running schedule '{}' on '{}' once more: a backup source went away during its run of \
-             {}",
+            "Running schedule '{}' on '{}' once more: a backup source was missing or went away \
+             during its run of {}",
             first.schedule_name, first.hostname, first.run_started_at
         ),
     )

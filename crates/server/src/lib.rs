@@ -41,7 +41,7 @@ pub mod deploy_jobs;
 pub mod error;
 /// Creating the built-in admin on a server that has no users yet.
 pub mod first_admin;
-/// Backups whose source went away while borg was reading it.
+/// Backups whose source was missing or went away while borg was reading it.
 pub mod incomplete;
 /// How many jobs run at once, and the queue the others wait in.
 pub mod job_queue;

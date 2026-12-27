@@ -143,6 +143,6 @@ For the first release there is no earlier one. Skip steps 1 and 2 and delete the
 
 ## Related pages
 
-- [Development](development.md): CI, the merge queue and the nightly builds
+- [Development](development.md): CI and the nightly builds
 - [Host Policy](../host-policy.md#signed-agent-updates): how hosts check signed agent builds
 - [Agent Management](../agents.md#upgrading-every-agent-at-once): upgrading agents from the server

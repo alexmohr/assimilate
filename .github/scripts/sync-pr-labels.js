@@ -11,16 +11,16 @@
 const { ensureLabelExists } = require("./lib/labels");
 const { waitForAllChecks, latestRunPerName } = require("./lib/wait-for-check");
 const { MERGEABILITY, resolveMergeability } = require("./lib/mergeability");
-const {
-  MERGE_QUEUE_LABEL,
-  QUEUE_CHECK_NAME,
-  QUEUE_EVENT,
-  TRUSTED_AUTOMATION_LOGIN,
-  lastQueueLabelChange,
-  queueGaveUpOn,
-} = require("./lib/merge-queue");
 
 const CI_WORKFLOW_FILE = "ci.yml";
+
+// This repository's own automation. A claude-approved label is trusted only
+// from this actor (see claudeApprovedIsGenuine). The label changes here and
+// claude-review.yml's "Publish the reviewer's verdict" step run under the
+// workflow's own GITHUB_TOKEN, which GitHub always attributes to this exact
+// login. Anyone adding a label through the UI or their own token shows up
+// under their real account instead.
+const TRUSTED_AUTOMATION_LOGIN = "github-actions[bot]";
 
 // Name of the check run that enforces the status label as a mergeability
 // gate. Must be added as a required status check in branch protection for
@@ -888,52 +888,6 @@ async function announceMainUpdated(github, core, owner, repo) {
   }
 }
 
-// The counterpart of autoMergeIfApproved while the merge queue is on: puts a
-// PR that is ready to merge into the queue instead of merging it, under the
-// same conditions. A PR a person queued by hand is left to merge-queue.js,
-// which checks who that was. Starts the queue either way, as it may have been
-// waiting for exactly this PR to become ready.
-async function queueIfApproved(github, core, owner, repo, prNumber, pr, { queued, autoMerge, approvalCoversHead }) {
-  if (!queued) {
-    const change = await lastQueueLabelChange(github, owner, repo, prNumber);
-    if (change && !change.added && change.login !== TRUSTED_AUTOMATION_LOGIN) {
-      core.info(`PR #${prNumber}: ${change.login} took it out of the merge queue - not queueing it again.`);
-    } else {
-      const refusal = await queueRefusal(github, owner, repo, prNumber, pr, { autoMerge, approvalCoversHead });
-      if (refusal) {
-        core.info(
-          `PR #${prNumber}: ready to merge, but ${refusal} - add the \`${MERGE_QUEUE_LABEL.name}\` label by hand to queue it.`,
-        );
-        return;
-      }
-      await ensureLabelExists(github, owner, repo, MERGE_QUEUE_LABEL);
-      await github.rest.issues.addLabels({
-        owner,
-        repo,
-        issue_number: prNumber,
-        labels: [MERGE_QUEUE_LABEL.name],
-      });
-      core.info(`PR #${prNumber}: added to the merge queue.`);
-    }
-  }
-  await github.rest.repos.createDispatchEvent({ owner, repo, event_type: QUEUE_EVENT });
-}
-
-// Why the automation may not queue this PR on its own, or null.
-async function queueRefusal(github, owner, repo, prNumber, pr, { autoMerge, approvalCoversHead }) {
-  if (!autoMerge) return "auto-merge is switched off";
-  // `!== true` for the same reason as in autoMergeIfApproved.
-  if (approvalCoversHead !== true) return "no approving review was submitted against this exact commit";
-  if (await queueGaveUpOn(github, owner, repo, pr.head.sha)) return "this commit already failed in the merge queue";
-  const files = await github.paginate(github.rest.pulls.listFiles, {
-    owner,
-    repo,
-    pull_number: prNumber,
-    per_page: 100,
-  });
-  return autoMergeBlockedReason(files);
-}
-
 // `pending` is true only for states where nothing has actually failed and
 // we're purely still waiting on other work to finish (CI hasn't concluded
 // yet, or every other check hasn't reached a conclusion). Publishing those
@@ -1023,10 +977,6 @@ module.exports = async ({
   // either of those dispatch would let a review job re-trigger a second,
   // concurrent review of the same commit while the first is still running.
   dispatchOnNeedsReview = false,
-  // Whether merge-queue.yml merges instead of this script. Off by default, so
-  // a caller that does not say keeps the behavior without a queue. The
-  // workflows set it when the MERGE_QUEUE_TOKEN secret exists.
-  mergeQueueEnabled = false,
 }) => {
   const owner = context.repo.owner;
   const repo = context.repo.repo;
@@ -1068,8 +1018,7 @@ module.exports = async ({
     // code themselves are deliberately NOT included here - see the comment
     // on DUPLICATE_CODE_LABEL/COVERAGE_LABEL above for why they own their
     // own clearing instead.
-    // The merge queue label was put on the previous commit as well.
-    const staleVerdictLabels = [...Object.values(REVIEW_VERDICT_LABELS), MERGE_QUEUE_LABEL]
+    const staleVerdictLabels = Object.values(REVIEW_VERDICT_LABELS)
       .map((l) => l.name)
       .filter((name) => existingLabels.includes(name));
     for (const name of staleVerdictLabels) {
@@ -1181,9 +1130,7 @@ module.exports = async ({
     owner,
     repo,
     ref: pr.head.sha,
-    // Failing in the merge queue says nothing about the PR on its own, and a
-    // person may queue the same commit again.
-    excludeNames: [...selfCheckNames, GATE_CHECK_NAME, QUEUE_CHECK_NAME],
+    excludeNames: [...selfCheckNames, GATE_CHECK_NAME],
     timeoutMs: 0,
   });
 
@@ -1416,14 +1363,7 @@ module.exports = async ({
   // above and skills/review/SKILL.md) - reaching this branch already
   // implies `approved`, nothing left to re-derive here.
   if (status.name === STATUS_LABELS.READY_TO_MERGE.name) {
-    const autoMerge = resolveAutoMerge({ autoMergeEnabled, autoMergeEnabledRaw, core });
-    if (mergeQueueEnabled) {
-      await queueIfApproved(github, core, owner, repo, prNumber, pr, {
-        queued: existingLabels.includes(MERGE_QUEUE_LABEL.name),
-        autoMerge,
-        approvalCoversHead: await approvalCoversMergeHead(github, owner, repo, prNumber, pr, nativeReviewDecision),
-      });
-    } else if (!autoMerge) {
+    if (!resolveAutoMerge({ autoMergeEnabled, autoMergeEnabledRaw, core })) {
       core.info(
         `PR #${prNumber}: ready to merge with a genuine approval, but auto-merge is switched off - leaving it for a human to merge.`,
       );
@@ -1479,12 +1419,6 @@ module.exports.resolveAutoMerge = resolveAutoMerge;
 // would merge exactly the changes the guard exists to hold back, and these
 // scripts are not lcov-instrumented, so `node --test` is the only net.
 module.exports.autoMergeIfApproved = autoMergeIfApproved;
-module.exports.queueIfApproved = queueIfApproved;
-// Exported for merge-queue.js, which asks the same questions again before it
-// tests and merges a PR.
-module.exports.hasWriteAccess = hasWriteAccess;
-module.exports.isSameRepoPr = isSameRepoPr;
-module.exports.resolveReviewDecision = resolveReviewDecision;
 module.exports.approvalIsCurrent = approvalIsCurrent;
 module.exports.claudeVerdictCoversHead = claudeVerdictCoversHead;
 module.exports.approvalCoversThisHead = approvalCoversThisHead;

@@ -989,6 +989,10 @@ fn archives_by_repo(rows: Vec<AgentArchiveRow>) -> Vec<(shared::types::RepoId, V
         .collect()
 }
 
+/// The archives of an agent and of the imported placeholders its hostname
+/// aliases match, by repository. Another registered agent whose name an alias
+/// matches keeps its archives to itself.
+///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
@@ -1007,16 +1011,20 @@ pub async fn get_archives_for_agent_with_patterns(
             hostname: String,
         }
 
-        let all_agents = sqlx::query_as!(
+        // An agent is one that was never registered when it holds the token
+        // placeholders are created with, or carries their name.
+        let placeholders = sqlx::query_as!(
             IdHostname,
-            "SELECT id, hostname FROM agents WHERE id != $1",
-            agent_id
+            "SELECT id, hostname FROM agents WHERE id != $1 AND (agent_token_hash = $2 OR \
+             hostname LIKE '% (imported)')",
+            agent_id,
+            IMPORTED_TOKEN_HASH,
         )
         .fetch_all(pool)
         .await
         .map_err(ApiError::Database)?;
 
-        for a in &all_agents {
+        for a in &placeholders {
             let hostname_base = a
                 .hostname
                 .strip_suffix(" (imported)")

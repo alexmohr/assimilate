@@ -17,6 +17,7 @@ use shared::{
     responses::{
         AgentResponse, CreateAgentResponse, DeleteAgentArchivesResponse, MergeAgentResponse,
     },
+    types::RepoId,
 };
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -26,7 +27,8 @@ use super::{
     auth::{AuthUser, RequireAdmin},
     helpers::{self, DomainQuery, MaxLen},
     permissions::check_repo_permission,
-    read_scope::{get_visible_agent, visible_agents},
+    principal,
+    read_scope::{get_visible_agent, require_visible_agent, visible_agents},
 };
 use crate::{
     AppState, config_assembler,
@@ -261,17 +263,36 @@ fn redact_wake_secrets(response: &mut AgentResponse) {
         (status = 201, description = "Agent registered", body = CreateAgentResponse),
         (status = 400, description = "Validation error"),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Forbidden"),
     )
 )]
-/// Register a new agent.
+/// Register a new agent. Needs the **Create Agent** role capability; the
+/// caller becomes the agent's owner.
 ///
 /// # Errors
 ///
-/// Returns an error if the underlying operation fails.
+/// Returns [`ApiError::Forbidden`] without the role capability, or another
+/// error if the underlying operation fails.
 pub async fn create_agent(
     State(state): State<AppState>,
-    RequireAdmin(admin): RequireAdmin,
+    auth: AuthUser,
     ApiJson(req): ApiJson<CreateAgentRequest>,
+) -> Result<(StatusCode, Json<CreateAgentResponse>), ApiError> {
+    let effective = principal::effective_permissions(&state.pool, auth.principal()).await?;
+    if !effective.can_create_agent && !principal::administers_repos(auth.principal(), &effective) {
+        return Err(ApiError::Forbidden(
+            "creating agents requires the create agent permission".to_owned(),
+        ));
+    }
+    register_agent(&state, &auth, &req).await
+}
+
+/// Stores the agent `req` describes, owned by `owner`, and hands out its
+/// token, which is not stored and cannot be read again.
+async fn register_agent(
+    state: &AppState,
+    owner: &AuthUser,
+    req: &CreateAgentRequest,
 ) -> Result<(StatusCode, Json<CreateAgentResponse>), ApiError> {
     helpers::validate_non_empty(&req.hostname, "hostname")?;
     helpers::validate_max_len(&req.hostname, "hostname", MaxLen::Hostname)?;
@@ -287,7 +308,7 @@ pub async fn create_agent(
         &req.hostname,
         req.display_name.as_deref(),
         &token_hash,
-        Some(admin.user_id),
+        Some(owner.user_id),
         req.domain.as_deref(),
     )
     .await?;
@@ -295,7 +316,7 @@ pub async fn create_agent(
     Ok((
         StatusCode::CREATED,
         Json(CreateAgentResponse {
-            agent: build_agent_response(&state, agent).await,
+            agent: build_agent_response(state, agent).await,
             token: token_hex,
         }),
     ))
@@ -583,33 +604,89 @@ pub async fn update_agent_process(
     responses(
         (status = 204, description = "Deleted"),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Forbidden"),
         (status = 404, description = "Not found"),
         (status = 409, description = "Hostname is ambiguous; specify a domain"),
     )
 )]
-/// Delete an agent.
+/// Delete an agent. Needs the **Delete Agent** role capability, or **Delete
+/// Own Agent** for one the caller created.
 ///
 /// # Errors
 ///
-/// Returns an error if the underlying operation fails.
+/// Returns [`ApiError::Forbidden`] without the role capability,
+/// [`ApiError::NotFound`] for an agent the caller cannot see, or another
+/// error if the underlying operation fails.
 pub async fn delete_agent(
     State(state): State<AppState>,
-    RequireAdmin(_admin): RequireAdmin,
+    auth: AuthUser,
     Path(hostname): Path<String>,
     Query(query): Query<DomainQuery>,
 ) -> Result<StatusCode, ApiError> {
+    let effective = principal::effective_permissions(&state.pool, auth.principal()).await?;
+    let may_delete_some = effective.can_delete_agent
+        || effective.can_delete_own_agent
+        || principal::administers_repos(auth.principal(), &effective);
+    if !may_delete_some {
+        return Err(delete_agent_forbidden());
+    }
     let agent = db::get_agent_by_hostname(&state.pool, &hostname, query.domain.as_deref()).await?;
+    require_may_delete(&state.pool, &auth, &effective, &agent).await?;
+    remove_agent(&state, agent.id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
 
-    if let Ok(tunnel) = db::get_tunnel_by_agent_id(&state.pool, agent.id).await {
+fn delete_agent_forbidden() -> ApiError {
+    ApiError::Forbidden("deleting this agent requires the delete agent permission".to_owned())
+}
+
+/// Requires that the caller, whose role grants `effective`, may delete
+/// `agent`: an admin any, a holder of **Delete Agent** any they can see, a
+/// holder of **Delete Own Agent** one they created. A hidden agent is only
+/// the admin's to delete, whoever created it. Deleting an agent stops its
+/// backups to every repository, so an API token limited to some repositories
+/// deletes only an agent that backs up to no other.
+async fn require_may_delete(
+    pool: &sqlx::PgPool,
+    auth: &AuthUser,
+    effective: &db::RoleRow,
+    agent: &AgentRow,
+) -> Result<(), ApiError> {
+    if principal::administers_repos(auth.principal(), effective) {
+        return Ok(());
+    }
+    let owned = agent.owner_id == Some(auth.user_id) && !agent.is_hidden;
+    if !(owned && effective.can_delete_own_agent) {
+        require_visible_agent(pool, auth, agent).await?;
+        if !effective.can_delete_agent {
+            return Err(delete_agent_forbidden());
+        }
+    }
+    let Some(token) = auth.principal().token else {
+        return Ok(());
+    };
+    let repos = db::list_repos_for_agent_public(pool, agent.id).await?;
+    if repos.iter().all(|repo| token.reaches_repo(repo.id)) {
+        Ok(())
+    } else {
+        Err(ApiError::Forbidden(
+            "this agent backs up to a repository the API token does not reach".to_owned(),
+        ))
+    }
+}
+
+/// Deletes an agent and ends what still runs for it.
+async fn remove_agent(state: &AppState, agent_id: i64) -> Result<(), ApiError> {
+    if let Ok(tunnel) = db::get_tunnel_by_agent_id(&state.pool, agent_id).await {
         state.tunnel_manager.stop_tunnel(tunnel.id).await;
     }
 
-    db::delete_agent(&state.pool, agent.id).await?;
+    db::delete_agent(&state.pool, agent_id).await?;
     // After the delete, so a session that checks the agent's token from here
     // on finds no agent.
-    state.registry.revoke(agent.id).await;
-    state.ui_broadcast.clear_active_backups_of(agent.id);
-    Ok(StatusCode::NO_CONTENT)
+    state.registry.revoke(agent_id).await;
+    state.ui_broadcast.clear_active_backups_of(agent_id);
+    Ok(())
 }
 
 #[utoipa::path(
@@ -1014,100 +1091,201 @@ pub async fn unhide_agent(
 )]
 /// Delete all borg archives belonging to this agent and remove the agent.
 ///
+/// The archives are the agent's own and those of imported placeholders one
+/// of its hostname aliases matches, never those of another registered agent.
+///
 /// # Errors
 ///
 /// Returns an error if the underlying operation fails.
 pub async fn delete_agent_archives(
     State(state): State<AppState>,
-    RequireAdmin(_admin): RequireAdmin,
+    RequireAdmin(admin): RequireAdmin,
+    ip: ClientIp,
     Path(hostname): Path<String>,
     Query(query): Query<DomainQuery>,
 ) -> Result<Json<DeleteAgentArchivesResponse>, ApiError> {
     let agent = db::get_agent_by_hostname(&state.pool, &hostname, query.domain.as_deref()).await?;
+    // Carried on when the caller goes away, so every archive that was deleted
+    // is also recorded.
+    let (done, removal) = oneshot::channel();
+    state
+        .background_task_tracker
+        .clone()
+        .spawn_tracked(async move {
+            done.send(remove_agent_and_archives(&state, &agent, Actor::new(&admin, ip)).await)
+        });
+    removal
+        .await
+        .map_err(|_| ApiError::Internal("the deletion ended unexpectedly".to_owned()))?
+        .map(Json)
+}
 
+/// Deletes `agent`'s archives, one repository after the other, and then the
+/// agent, unless some archives could not be deleted.
+async fn remove_agent_and_archives(
+    state: &AppState,
+    agent: &AgentRow,
+    actor: Actor<'_>,
+) -> Result<DeleteAgentArchivesResponse, ApiError> {
     let archives_by_repo = db::get_archives_for_agent_with_patterns(&state.pool, agent.id).await?;
 
     let mut total_deleted: u32 = 0;
     let mut errors: Vec<String> = Vec::new();
-
-    for (repo_id, archive_names) in &archives_by_repo {
-        let targets = db::get_schedule_target_agents_for_repo(&state.pool, repo_id.0).await?;
-
-        let mut connected_agent_id = None;
-        for t in &targets {
-            if state.registry.is_connected(t.agent_id).await {
-                connected_agent_id = Some(t.agent_id);
-                break;
-            }
-        }
-
-        let Some(connected_agent_id) = connected_agent_id else {
-            errors.push(format!(
-                "no connected agent for repo {} -- skipped {} archives",
-                repo_id.0,
-                archive_names.len()
-            ));
-            continue;
-        };
-
-        let request_id = Uuid::new_v4().to_string();
-        let (tx, rx) = oneshot::channel();
-
-        state
-            .pending_deletes
-            .insert(request_id.clone(), connected_agent_id, tx)
-            .await;
-
-        let msg = ServerToAgent::DeleteArchives {
-            request_id: request_id.clone(),
-            repo_id: *repo_id,
-            archive_names: archive_names.clone(),
-        };
-
-        if state
-            .registry
-            .send_to(connected_agent_id, msg)
-            .await
-            .is_err()
-        {
-            state.pending_deletes.remove(&request_id).await;
-            errors.push(format!("failed to send to agent for repo {}", repo_id.0));
-            continue;
-        }
-
-        match tokio::time::timeout(Duration::from_mins(5), rx).await {
-            Ok(Ok((true, count, _))) => {
-                total_deleted = total_deleted.saturating_add(count);
-            }
-            Ok(Ok((false, count, Some(err)))) => {
-                total_deleted = total_deleted.saturating_add(count);
-                errors.push(format!("repo {}: {err}", repo_id.0));
-            }
-            Ok(Ok((false, count, None))) => {
-                total_deleted = total_deleted.saturating_add(count);
-                errors.push(format!("repo {}: unknown error", repo_id.0));
-            }
-            Ok(Err(_)) => {
-                errors.push(format!("repo {}: response channel closed", repo_id.0));
-            }
-            Err(_) => {
-                state.pending_deletes.remove(&request_id).await;
-                errors.push(format!("repo {}: timed out", repo_id.0));
-            }
-        }
+    for (repo_id, mut archive_names) in archives_by_repo {
+        archive_names.sort_unstable();
+        archive_names.dedup();
+        let outcome = delete_archives_in_repo(state, repo_id, archive_names, actor).await?;
+        total_deleted = total_deleted.saturating_add(outcome.deleted);
+        errors.extend(outcome.error);
     }
 
     if errors.is_empty() {
-        db::delete_agent(&state.pool, agent.id).await?;
-        state.registry.revoke(agent.id).await;
-        state.ui_broadcast.clear_active_backups_of(agent.id);
+        remove_agent(state, agent.id).await?;
     }
 
-    Ok(Json(DeleteAgentArchivesResponse {
+    Ok(DeleteAgentArchivesResponse {
         success: errors.is_empty(),
         total_deleted,
         errors,
-    }))
+    })
+}
+
+/// How deleting an agent's archives from one repository went.
+struct RepoDeletion {
+    deleted: u32,
+    error: Option<String>,
+}
+
+impl RepoDeletion {
+    fn skipped(error: String) -> Self {
+        Self {
+            deleted: 0,
+            error: Some(error),
+        }
+    }
+}
+
+/// Has a connected agent delete `archive_names` from `repo_id`, while nothing
+/// else works on the repository, and records each deletion as
+/// `delete_archive` does.
+///
+/// Skips a repository something else is using rather than waiting for it, as
+/// a backup can take hours, and an append-only one, where the agents' key
+/// cannot delete: an archive there is deleted on the repository's page and
+/// goes with the next maintenance run.
+async fn delete_archives_in_repo(
+    state: &AppState,
+    repo_id: RepoId,
+    archive_names: Vec<String>,
+    actor: Actor<'_>,
+) -> Result<RepoDeletion, ApiError> {
+    let RepoId(id) = repo_id;
+    let count = archive_names.len();
+    let Some(_repo_guard) = state.repo_lock.try_acquire(id).await else {
+        return Ok(RepoDeletion::skipped(format!(
+            "repo {id} is busy with another operation -- skipped {count} archives, try again once \
+             it has finished"
+        )));
+    };
+    if db::append_only::is_repo_append_only(&state.pool, id).await? {
+        return Ok(RepoDeletion::skipped(format!(
+            "repo {id} is append-only -- skipped {count} archives, delete them on the \
+             repository's Archives tab"
+        )));
+    }
+
+    let targets = db::get_schedule_target_agents_for_repo(&state.pool, id).await?;
+    let mut connected_agent_id = None;
+    for t in &targets {
+        if state.registry.is_connected(t.agent_id).await {
+            connected_agent_id = Some(t.agent_id);
+            break;
+        }
+    }
+    let Some(connected_agent_id) = connected_agent_id else {
+        return Ok(RepoDeletion::skipped(format!(
+            "no connected agent for repo {id} -- skipped {count} archives"
+        )));
+    };
+
+    let request_id = Uuid::new_v4().to_string();
+    let (tx, rx) = oneshot::channel();
+    state
+        .pending_deletes
+        .insert(request_id.clone(), connected_agent_id, tx)
+        .await;
+    let msg = ServerToAgent::DeleteArchives {
+        request_id: request_id.clone(),
+        repo_id,
+        archive_names: archive_names.clone(),
+    };
+    if state
+        .registry
+        .send_to(connected_agent_id, msg)
+        .await
+        .is_err()
+    {
+        state.pending_deletes.remove(&request_id).await;
+        return Ok(RepoDeletion::skipped(format!(
+            "failed to send to agent for repo {id}"
+        )));
+    }
+
+    let reply = tokio::time::timeout(ARCHIVE_DELETION_TIMEOUT, rx).await;
+    let (confirmed, error) = match reply {
+        Ok(Ok((true, deleted, _))) => (Some(deleted), None),
+        Ok(Ok((false, deleted, why))) => {
+            let why = why.unwrap_or_else(|| "unknown error".to_owned());
+            (Some(deleted), Some(format!("repo {id}: {why}")))
+        }
+        Ok(Err(_)) => (None, Some(format!("repo {id}: response channel closed"))),
+        Err(_) => {
+            state.pending_deletes.remove(&request_id).await;
+            (None, Some(format!("repo {id}: timed out")))
+        }
+    };
+    record_deleted_archives(state, id, &archive_names, confirmed, actor).await;
+    Ok(RepoDeletion {
+        deleted: confirmed.unwrap_or(0),
+        error,
+    })
+}
+
+/// How long an agent has to delete an agent's archives from one repository.
+const ARCHIVE_DELETION_TIMEOUT: Duration = Duration::from_mins(5);
+
+/// Writes an audit log entry for each archive an agent deleted, and forgets
+/// those it `confirmed` as gone. The agent deletes them in the order they
+/// were sent and stops at the first that fails, so `confirmed` names how many
+/// of the first ones are gone. Without an answer it may still be deleting
+/// them, so all of them are recorded.
+async fn record_deleted_archives(
+    state: &AppState,
+    repo_id: i64,
+    archive_names: &[String],
+    confirmed: Option<u32>,
+    actor: Actor<'_>,
+) {
+    let gone = confirmed.map_or(0, |deleted| {
+        usize::try_from(deleted).map_or(archive_names.len(), |n| n.min(archive_names.len()))
+    });
+    let (gone, left) = archive_names.split_at(gone);
+    let unanswered = if confirmed.is_none() { left } else { &[] };
+    for archive in gone.iter().chain(unanswered) {
+        audit_trail::record(
+            &state.pool,
+            actor,
+            Some(AuditTarget::Repo(repo_id)),
+            AuditEvent::DeleteArchive {
+                archive: archive.clone(),
+                forced: false,
+            },
+        )
+        .await;
+    }
+    if let Err(e) = db::delete_archive_records_by_names(&state.pool, repo_id, gone).await {
+        tracing::error!(repo_id, error = %e, "failed to delete archive records");
+    }
 }
 
 #[utoipa::path(
@@ -1160,7 +1338,38 @@ mod tests {
     use sqlx::PgPool;
 
     use super::*;
-    use crate::test_support::{audit_entries, build_test_state, insert_auth_user};
+    use crate::test_support::{audit_entries, build_test_state, insert_auth_user, make_admin};
+
+    /// Registers an agent as someone with the admin role.
+    async fn create_agent(
+        State(state): State<AppState>,
+        RequireAdmin(admin): RequireAdmin,
+        ApiJson(req): ApiJson<CreateAgentRequest>,
+    ) -> Result<(StatusCode, Json<CreateAgentResponse>), ApiError> {
+        make_admin(&state.pool, admin.user_id).await;
+        super::create_agent(State(state), admin, ApiJson(req)).await
+    }
+
+    /// Deletes an agent as someone with the admin role.
+    async fn delete_agent(
+        State(state): State<AppState>,
+        RequireAdmin(admin): RequireAdmin,
+        hostname: Path<String>,
+        query: Query<DomainQuery>,
+    ) -> Result<StatusCode, ApiError> {
+        make_admin(&state.pool, admin.user_id).await;
+        super::delete_agent(State(state), admin, hostname, query).await
+    }
+
+    /// Deletes an agent and its archives for a caller with no known address.
+    async fn delete_agent_archives(
+        state: State<AppState>,
+        admin: RequireAdmin,
+        hostname: Path<String>,
+        query: Query<DomainQuery>,
+    ) -> Result<Json<DeleteAgentArchivesResponse>, ApiError> {
+        super::delete_agent_archives(state, admin, ClientIp::default(), hostname, query).await
+    }
 
     fn update_request(body: &Value) -> UpdateAgentRequest {
         serde_json::from_value(body.clone()).unwrap()

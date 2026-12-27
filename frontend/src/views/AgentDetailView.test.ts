@@ -1794,6 +1794,32 @@ describe('AgentDetailView - tab structure and settings', () => {
   // Removing the host used to be a Settings section of its own; it now sits
   // at the end of the header's overflow menu, like the schedule page's Delete.
   describe('removing the host', () => {
+    it.each([
+      ['any agent', { can_delete_agent: true }, 3, true],
+      ['an own agent', { can_delete_own_agent: true }, 7, true],
+      ["another user's agent", { can_delete_own_agent: true }, 3, false],
+      ['an agent nobody owns', { can_delete_own_agent: true }, null, false],
+      ['nothing', null, 7, false],
+    ])('offers a non-admin who may delete %s what they may', async (_, role, ownerId, offered) => {
+      vi.mocked(apiClient.get).mockImplementation((url: string) => {
+        if (url === '/agents')
+          return Promise.resolve({ data: [{ ...mockAgent, owner_id: ownerId }] })
+        if (url === '/users/7/effective-permissions')
+          return role
+            ? Promise.resolve({ data: { can_delete_agent: false, ...role } })
+            : Promise.reject(new Error('network error'))
+        return emptyAgentGet(url)
+      })
+      const wrapper = renderWithPlugins(AgentDetailView, {
+        props: { hostname: 'test-host' },
+        storeState: { auth: { user: { id: 7, role: 'agent-admin' } } },
+      })
+      await flushPromises()
+
+      expect(wrapper.findComponent({ name: 'AgentHeader' }).props('canDelete')).toBe(offered)
+      expect(wrapper.findComponent({ name: 'AgentRemovalDialogs' }).exists()).toBe(offered)
+    })
+
     it('drops the danger zone from the settings sub-nav', async () => {
       const wrapper = await render()
       await goTo(wrapper, { tab: 'settings' })

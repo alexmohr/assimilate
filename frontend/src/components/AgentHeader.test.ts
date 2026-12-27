@@ -233,6 +233,19 @@ describe('AgentHeader', () => {
     expect(menuLabels(wrapper)).not.toContain('Delete agent')
   })
 
+  it('offers only Delete agent to a non-admin whose role allows it', async () => {
+    const wrapper = mount({ is_hidden: true }, { isAdmin: false, canDelete: true })
+    await openMenu(wrapper)
+    expect(menuLabels(wrapper)).toContain('Delete agent')
+    expect(menuLabels(wrapper)).not.toContain('Unhide agent')
+    await clickMenuItemStartingWith(wrapper, 'Delete agent')
+    expect(wrapper.emitted('deleteAgent')).toHaveLength(1)
+
+    const imported = mount({ is_imported: true }, { isAdmin: false, canDelete: true })
+    await openMenu(imported)
+    expect(menuLabels(imported)).toEqual(['Activity log'])
+  })
+
   // Restart is offered only where it can work: it needs a supervisor that
   // supports it and an agent that is reachable.
   it.each([

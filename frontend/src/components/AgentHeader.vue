@@ -45,8 +45,10 @@ const props = defineProps<{
   restartLoading: boolean
   regenLoading: boolean
   restartError: string | null
-  /** Only admins may delete, hide, or bulk-delete failed report history. */
+  /** Only admins may hide, or bulk-delete archives or failed report history. */
   isAdmin: boolean
+  /** Whether a role lets a caller who is not an admin delete this agent. */
+  canDelete?: boolean
   /** How many of this agent's backup runs currently show as failed. */
   failedReportCount: number
   /** True while an adoption is in flight, so a second click cannot start another. */
@@ -277,7 +279,7 @@ const restartNote = computed(() =>
         <!--
           The removal actions come last, so the destructive end of the menu is
           where a reader expects it. They used to be a Settings section of
-          their own; they are admin-only, so absent rather than disabled.
+          their own; absent rather than disabled for whoever may not use them.
         -->
         <template v-if="isAdmin">
           <button
@@ -308,16 +310,16 @@ const restartNote = computed(() =>
               Delete archives and remove
             </button>
           </template>
-          <button
-            v-else
-            class="overflow-menu-item overflow-menu-item--danger"
-            role="menuitem"
-            type="button"
-            @click="run(() => emit('deleteAgent'))"
-          >
-            Delete agent
-          </button>
         </template>
+        <button
+          v-if="!isImported && (isAdmin || canDelete)"
+          class="overflow-menu-item overflow-menu-item--danger"
+          role="menuitem"
+          type="button"
+          @click="run(() => emit('deleteAgent'))"
+        >
+          Delete agent
+        </button>
       </OverflowMenu>
     </template>
 

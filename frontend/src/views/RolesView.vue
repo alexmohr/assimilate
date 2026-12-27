@@ -31,22 +31,28 @@ type PermissionKey =
   | 'can_upgrade_agent'
   | 'can_view_all_agents'
 
-const PERMISSION_LABELS: { key: PermissionKey; label: string }[] = [
+/**
+ * `adminOnly` marks a permission that changes nothing: what it names takes an
+ * admin. The API still carries it, so it is listed, but cannot be ticked.
+ */
+const PERMISSION_LABELS: { key: PermissionKey; label: string; adminOnly?: boolean }[] = [
   { key: 'can_create_agent', label: 'Create Agent' },
   { key: 'can_delete_agent', label: 'Delete Agent' },
   { key: 'can_delete_own_agent', label: 'Delete Own Agent' },
-  { key: 'can_create_repo', label: 'Create Repo' },
+  { key: 'can_create_repo', label: 'Create Repo', adminOnly: true },
   { key: 'can_delete_repo', label: 'Delete Repo' },
-  { key: 'can_delete_own_repo', label: 'Delete Own Repo' },
+  { key: 'can_delete_own_repo', label: 'Delete Own Repo', adminOnly: true },
   { key: 'can_create_schedule', label: 'Create Schedule' },
   { key: 'can_delete_schedule', label: 'Delete Schedule' },
   { key: 'can_delete_own_schedule', label: 'Delete Own Schedule' },
   { key: 'can_manage_tags', label: 'Manage Tags' },
   { key: 'can_view_all_repos', label: 'View All Repos' },
-  { key: 'can_manage_tunnels', label: 'Manage Tunnels' },
+  { key: 'can_manage_tunnels', label: 'Manage Tunnels', adminOnly: true },
   { key: 'can_upgrade_agent', label: 'Upgrade Agent' },
   { key: 'can_view_all_agents', label: 'View All Agents' },
 ]
+
+const ADMIN_ONLY_HINT = 'Only an admin can do this, whatever this permission says'
 
 const SEEDED_ROLES = new Set(['admin', 'operator', 'viewer'])
 
@@ -216,8 +222,8 @@ onMounted((): void => {
 
     <p class="page-description">
       Roles define sets of system-wide permissions that control what actions a user can perform.
-      Assign a role to a user to grant capabilities like creating agents, managing repositories, or
-      configuring schedules. Unlike groups, roles do not control access to specific repositories.
+      Assign a role to a user to grant capabilities like creating agents, creating schedules, or
+      seeing every repository. Unlike groups, roles do not control access to specific repositories.
     </p>
 
     <div class="toolbar">
@@ -260,6 +266,7 @@ onMounted((): void => {
               v-for="perm in PERMISSION_LABELS"
               :key="perm.key"
               class="perm-col"
+              :title="perm.adminOnly ? ADMIN_ONLY_HINT : undefined"
             >
               <span class="perm-header">{{ perm.label }}</span>
             </th>
@@ -345,12 +352,15 @@ onMounted((): void => {
           v-for="perm in PERMISSION_LABELS"
           :key="perm.key"
           class="perm-checkbox"
+          :class="{ 'perm-checkbox--disabled': perm.adminOnly }"
+          :title="perm.adminOnly ? ADMIN_ONLY_HINT : undefined"
         >
           <input
             v-model="createForm[perm.key]"
             type="checkbox"
+            :disabled="perm.adminOnly"
           />
-          <span>{{ perm.label }}</span>
+          <span>{{ perm.label }}{{ perm.adminOnly ? ' (admin only)' : '' }}</span>
         </label>
       </div>
 
@@ -387,12 +397,15 @@ onMounted((): void => {
           v-for="perm in PERMISSION_LABELS"
           :key="perm.key"
           class="perm-checkbox"
+          :class="{ 'perm-checkbox--disabled': perm.adminOnly }"
+          :title="perm.adminOnly ? ADMIN_ONLY_HINT : undefined"
         >
           <input
             v-model="editForm[perm.key]"
             type="checkbox"
+            :disabled="perm.adminOnly"
           />
-          <span>{{ perm.label }}</span>
+          <span>{{ perm.label }}{{ perm.adminOnly ? ' (admin only)' : '' }}</span>
         </label>
       </div>
 

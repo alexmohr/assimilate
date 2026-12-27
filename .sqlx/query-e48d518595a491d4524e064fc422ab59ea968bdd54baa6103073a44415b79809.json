@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM backup_reports WHERE schedule_id = $1 AND status = 'failed' AND archive_name IS NULL AND ($2::BIGINT[] IS NULL OR repo_id = ANY($2))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e48d518595a491d4524e064fc422ab59ea968bdd54baa6103073a44415b79809"
+}

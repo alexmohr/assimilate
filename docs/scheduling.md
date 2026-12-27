@@ -442,7 +442,7 @@ An agent whose connection only dropped, as when the server or a reverse proxy in
 
 **Cancel** also stops a run that has not reached its agent yet, for example one still waking its hosts or waiting for another operation on its repository to finish. The run is closed as cancelled right away and never sent to the agent, so pressing **Cancel** straight after **Run now** never leaves a backup running. The same goes for a scheduled run.
 
-Manual runs follow the same retention policy and exclude patterns as scheduled runs, and write every [backup target](#backup-targets) in the same order, so **Run now** produces the same copies the cron would. Because it writes them all, it needs permission on every target repository, not only the schedule's primary one. **Cancel** stops the run on all of them and asks only for permission on the schedule, so whoever can pause it can also stop a run already going.
+Manual runs follow the same retention policy and exclude patterns as scheduled runs, and write every [backup target](#backup-targets) in the same order, so **Run now** produces the same copies the cron would. Because it writes them all, it needs `can_backup` or `can_modify_schedules` on every target repository, not only the schedule's primary one. **Cancel** stops the run on all of them and asks only for `can_modify_schedules` on the schedule's repository, so whoever can pause it can also stop a run already going.
 
 A manual run also updates **Last run** and **Next run** exactly as a scheduled one does, so the schedule doesn't look overdue right after you've just run it, and the regular cron run for the same occurrence is skipped rather than duplicating the work.
 
@@ -628,7 +628,11 @@ A run can wait a long time before it starts, for example behind another backup o
 
 Saving an already-enabled schedule only re-checks that its target repositories are reachable over SSH when the save re-enables it from Disabled, or changes which repositories it writes into. A rename, a re-time, or a retention/hook edit that leaves an enabled schedule's targets untouched saves even if one of those targets is temporarily unreachable — the save isn't handing the schedule anything new to reach. Re-enabling from Disabled, or adding, removing, or swapping a target, always confirms every resulting target reachable first, same as turning the **Enabled** switch back on.
 
-**Deleting:** Deleting a schedule removes it from the database and pushes an updated configuration to the agent. Any backup currently in progress is not interrupted — it runs to completion. Archives already created by the deleted schedule remain in the repository and must be pruned manually if desired.
+A save is stored completely or not at all: if any part of it is refused, the schedule stays as it was. If two people save a schedule at the same moment, the second save is applied after the first. It is refused if the first one changed the schedule's hosts or repositories; load the schedule again and repeat the change. A path listed twice is stored once, at its first place in the list.
+
+A schedule may also write to a repository you cannot see. You can still edit the rest of it, but only an admin can then change its repositories.
+
+**Deleting:** Deleting a schedule needs `can_modify_schedules` on its repository or a role that [may delete schedules](access-control.md#custom-roles). The schedule is removed from the database and the agent receives an updated configuration. Any backup currently in progress is not interrupted — it runs to completion. Archives already created by the deleted schedule remain in the repository and must be pruned manually if desired.
 
 ## Backup Flow
 

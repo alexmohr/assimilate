@@ -22,6 +22,7 @@ import {
 } from '../api/agents'
 import { listSchedules, getScheduleHealth } from '../api/schedules'
 import { getSystemVersion } from '../api/system'
+import { getEffectivePermissions } from '../api/users'
 import { useAuthStore } from '../stores/auth'
 import { useEscapeKey } from '../composables/useEscapeKey'
 import { useAgentUpgradeRollout } from '../composables/useAgentUpgradeRollout'
@@ -38,6 +39,7 @@ import AgentDeployDialog from '../components/AgentDeployDialog.vue'
 import UpgradeAgentsDialog from '../components/UpgradeAgentsDialog.vue'
 import SshKeyDeployPanel from '../components/SshKeyDeployPanel.vue'
 import type { AgentRow } from '../types/agent'
+import type { RoleResponse } from '../types/generated'
 import type { ReportRow } from '../types/report'
 import type { ScheduleRow } from '../types/schedule'
 import { normalizeBackupStatus } from '../utils/backupStatus'
@@ -177,6 +179,29 @@ const overdueHighlighted = computed(() => isOverdueQuery(route.query.health))
 
 const isAdmin = computed(() => authStore.isAdmin)
 const isImported = computed(() => agent.value?.is_imported ?? false)
+
+/** What the caller's roles let them do; read only for someone who is not an admin. */
+const rolePermissions = ref<RoleResponse | null>(null)
+
+const canDelete = computed(() => {
+  const role = rolePermissions.value
+  if (isAdmin.value || role === null) return isAdmin.value
+  const owned = agent.value?.owner_id != null && agent.value.owner_id === authStore.user?.id
+  return role.can_delete_agent || (owned && role.can_delete_own_agent)
+})
+
+watch(
+  () => (isAdmin.value ? undefined : authStore.user?.id),
+  async (userId) => {
+    if (userId === undefined) return
+    try {
+      rolePermissions.value = await getEffectivePermissions(userId)
+    } catch (e: unknown) {
+      logger.error('could not load the role permissions', e)
+    }
+  },
+  { immediate: true },
+)
 
 /** Merge back the fields the defaults panel just wrote, leaving the rest. */
 function onDefaultsSaved(updated: AgentRow): void {
@@ -952,6 +977,7 @@ watch(wsStatus, (newStatus, oldStatus) => {
         :regen-loading="regenLoading"
         :restart-error="restartError"
         :is-admin="isAdmin"
+        :can-delete="canDelete"
         :failed-report-count="failedReportCount"
         :adopt-loading="adoptLoading"
         @adopt="adoptHost"
@@ -976,7 +1002,7 @@ watch(wsStatus, (newStatus, oldStatus) => {
       />
 
       <AgentRemovalDialogs
-        v-if="isAdmin"
+        v-if="canDelete"
         ref="removalDialogs"
         :agent="agent"
       />

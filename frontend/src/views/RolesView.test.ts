@@ -150,6 +150,24 @@ describe('RolesView', () => {
     expect(perms.length).toBe(14)
   })
 
+  // What they name takes an admin, so ticking one would promise something the
+  // server never honours.
+  it.each(['New', 'Edit'])('does not let %s tick a permission that does nothing', async (open) => {
+    const wrapper = renderWithPlugins(RolesView)
+    await flushPromises()
+    await clickButtonWithText(wrapper, open)
+
+    const disabled = wrapper
+      .findAll('.perm-checkbox')
+      .filter((label) => label.find<HTMLInputElement>('input').element.disabled)
+      .map((label) => label.text())
+    expect(disabled).toEqual([
+      'Create Repo (admin only)',
+      'Delete Own Repo (admin only)',
+      'Manage Tunnels (admin only)',
+    ])
+  })
+
   it('opens the edit modal and populates the form', async () => {
     const wrapper = renderWithPlugins(RolesView)
 

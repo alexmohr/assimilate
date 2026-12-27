@@ -1309,8 +1309,25 @@ pub async fn list_reports_for_schedule(
     limit: i64,
     offset: i64,
 ) -> Result<Vec<ReportRow>, ApiError> {
+    list_reports_for_schedule_in(pool, schedule_id, None, limit, offset).await
+}
+
+/// A schedule's reports about the repositories in `repo_ids`, or all of them
+/// for `None`, newest first.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn list_reports_for_schedule_in(
+    pool: &PgPool,
+    schedule_id: i64,
+    repo_ids: Option<&[i64]>,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<ReportRow>, ApiError> {
     let filter = ReportFilter {
         schedule_id: Some(schedule_id),
+        repo_ids,
         ..ReportFilter::default()
     };
     list_reports(pool, &filter, limit, offset).await
@@ -1320,6 +1337,19 @@ pub async fn list_reports_for_schedule(
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn count_reports_for_schedule(pool: &PgPool, schedule_id: i64) -> Result<i64, ApiError> {
+    count_reports_for_schedule_in(pool, schedule_id, None).await
+}
+
+/// How many reports [`list_reports_for_schedule_in`] pages through.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn count_reports_for_schedule_in(
+    pool: &PgPool,
+    schedule_id: i64,
+    repo_ids: Option<&[i64]>,
+) -> Result<i64, ApiError> {
     #[derive(sqlx::FromRow)]
     struct CountRow {
         count: Option<i64>,
@@ -1327,8 +1357,10 @@ pub async fn count_reports_for_schedule(pool: &PgPool, schedule_id: i64) -> Resu
 
     let row = sqlx::query_as!(
         CountRow,
-        "SELECT COUNT(*) as count FROM backup_reports WHERE schedule_id = $1",
+        "SELECT COUNT(*) as count FROM backup_reports WHERE schedule_id = $1 AND ($2::BIGINT[] IS \
+         NULL OR repo_id = ANY($2))",
         schedule_id,
+        repo_ids,
     )
     .fetch_one(pool)
     .await
@@ -1554,10 +1586,25 @@ pub async fn delete_failed_backup_reports_for_schedule(
     pool: &PgPool,
     schedule_id: i64,
 ) -> Result<u64, ApiError> {
+    delete_failed_backup_reports_for_schedule_in(pool, schedule_id, None).await
+}
+
+/// Deletes a schedule's failed backup-run history about the repositories in
+/// `repo_ids`, or all of it for `None`.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn delete_failed_backup_reports_for_schedule_in(
+    pool: &PgPool,
+    schedule_id: i64,
+    repo_ids: Option<&[i64]>,
+) -> Result<u64, ApiError> {
     let result = sqlx::query!(
         "DELETE FROM backup_reports WHERE schedule_id = $1 AND status = 'failed' AND archive_name \
-         IS NULL",
+         IS NULL AND ($2::BIGINT[] IS NULL OR repo_id = ANY($2))",
         schedule_id,
+        repo_ids,
     )
     .execute(pool)
     .await
@@ -1610,6 +1657,19 @@ pub async fn count_failed_backup_reports_for_schedule(
     pool: &PgPool,
     schedule_id: i64,
 ) -> Result<i64, ApiError> {
+    count_failed_backup_reports_for_schedule_in(pool, schedule_id, None).await
+}
+
+/// Counts what [`delete_failed_backup_reports_for_schedule_in`] deletes.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn count_failed_backup_reports_for_schedule_in(
+    pool: &PgPool,
+    schedule_id: i64,
+    repo_ids: Option<&[i64]>,
+) -> Result<i64, ApiError> {
     #[derive(sqlx::FromRow)]
     struct CountRow {
         count: Option<i64>,
@@ -1618,8 +1678,9 @@ pub async fn count_failed_backup_reports_for_schedule(
     let row = sqlx::query_as!(
         CountRow,
         "SELECT COUNT(*) as count FROM backup_reports WHERE schedule_id = $1 AND status = \
-         'failed' AND archive_name IS NULL",
+         'failed' AND archive_name IS NULL AND ($2::BIGINT[] IS NULL OR repo_id = ANY($2))",
         schedule_id,
+        repo_ids,
     )
     .fetch_one(pool)
     .await

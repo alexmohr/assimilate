@@ -57,6 +57,8 @@ pub mod metrics;
 pub mod middleware;
 /// Archives mounted on agents.
 pub mod mounts;
+/// Giving enabled schedules without a next run one, at startup.
+pub mod next_run_repair;
 /// Notification channels (webhook, email, push).
 pub mod notifications;
 /// Copying repositories to S3-compatible storage.

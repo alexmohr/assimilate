@@ -17,6 +17,7 @@ use shared::{
     provider::HostProvider,
     responses::{ScheduleBackupPolicy, ScheduleCaptureOptions},
     restore_test::MAX_RESTORE_TEST_INTERVAL_DAYS,
+    schedule::calculate_next_run,
     time::Timestamp,
     types::ScheduleFilesMode,
 };
@@ -391,6 +392,7 @@ async fn import_all(
         .filter_map(CheckedRepoEdit::new_path)
         .collect();
     let write = async {
+        let timezone = db::get_schedule_timezone(&state.pool).await?;
         let mut tx = state.pool.begin().await.map_err(ApiError::Database)?;
         let mut result = ImportResult::default();
         let mut pins = Vec::new();
@@ -404,7 +406,8 @@ async fn import_all(
             &mut pins,
         )
         .await?;
-        import_hosts_and_schedules(&mut tx, payload, &repo_name_to_id, &mut result).await?;
+        import_hosts_and_schedules(&mut tx, payload, &repo_name_to_id, &timezone, &mut result)
+            .await?;
         tx.commit().await.map_err(ApiError::Database)?;
         Ok((result, pins))
     };
@@ -430,11 +433,12 @@ async fn import_all(
 
 /// Imports `payload`'s hosts, then its schedules, which name the hosts they
 /// run on and the repositories they write to, counting what changed in
-/// `result`.
+/// `result`. `timezone` is the one the schedules' cron expressions are in.
 async fn import_hosts_and_schedules(
     tx: &mut PgConnection,
     payload: &ConfigExport,
     repo_name_to_id: &HashMap<String, i64>,
+    timezone: &jiff::tz::TimeZone,
     result: &mut ImportResult,
 ) -> Result<(), ApiError> {
     let existing_agents = db::list_agents(&mut *tx, true).await?;
@@ -453,7 +457,15 @@ async fn import_hosts_and_schedules(
         .collect();
 
     for sched in &payload.schedules {
-        import_schedule(tx, sched, &mut hostname_to_id, &repo_name_to_id, result).await?;
+        import_schedule(
+            tx,
+            sched,
+            &mut hostname_to_id,
+            &repo_name_to_id,
+            timezone,
+            result,
+        )
+        .await?;
     }
 
     Ok(())
@@ -582,6 +594,7 @@ async fn import_schedule(
     sched: &ScheduleExport,
     hostname_to_id: &mut HashMap<(String, Option<String>), i64>,
     repo_name_to_id: &HashMap<&str, i64>,
+    timezone: &jiff::tz::TimeZone,
     result: &mut ImportResult,
 ) -> Result<(), ApiError> {
     let Some(repo_name) = &sched.repo_name else {
@@ -673,10 +686,6 @@ async fn import_schedule(
     // A newer one carries the full list; a repository it names that this
     // server does not have is warned about and skipped rather than failing
     // the whole import.
-    //
-    // Safe to do in a second transaction: import never sets `next_run_at`, and
-    // `list_due_schedules` skips a schedule without one, so nothing dispatches
-    // an imported schedule while its target list is still the seeded primary.
     let (resolved_targets, mut target_warnings) =
         resolve_imported_repo_targets(sched, repo_name_to_id);
     result.warnings.append(&mut target_warnings);
@@ -702,7 +711,31 @@ async fn import_schedule(
         .await?;
     }
 
+    if sched.enabled {
+        set_first_run(tx, new_sched.id, sched, timezone, result).await?;
+    }
+
     result.schedules_created = result.schedules_created.saturating_add(1);
+    Ok(())
+}
+
+/// Gives the imported schedule `schedule_id` its next run, without which the
+/// scheduler never looks at it. It sees the schedule once the import commits,
+/// complete with its targets.
+async fn set_first_run(
+    tx: &mut PgConnection,
+    schedule_id: i64,
+    sched: &ScheduleExport,
+    timezone: &jiff::tz::TimeZone,
+    result: &mut ImportResult,
+) -> Result<(), ApiError> {
+    match calculate_next_run(&sched.cron_expression, Timestamp::now(), timezone) {
+        Ok(next) => db::set_next_run_at(tx, schedule_id, next).await?,
+        Err(e) => result.warnings.push(format!(
+            "schedule {:?} will not run until its cron expression is corrected: {e}",
+            sched.name
+        )),
+    }
     Ok(())
 }
 

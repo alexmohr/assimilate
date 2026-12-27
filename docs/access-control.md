@@ -29,7 +29,7 @@ Built-in roles cannot be deleted or renamed (see [Keeping an Admin](#keeping-an-
 | Role | Description |
 |------|-------------|
 | **admin** | Full access to everything. The `can_delete_repo` permission serves as the admin bypass — all permission checks pass for users with this capability. |
-| **operator** | Can create and manage agents, repos, and schedules, and sees every repository and agent, but cannot manage users or system settings. |
+| **operator** | Sees every repository and agent, manages archive tags, creates agents and schedules (on repositories where they also hold `can_modify_schedules`), and deletes the agents and schedules they created. Cannot add or change repositories, or manage users or system settings. |
 | **viewer** | Read-only access. Cannot create or modify resources. |
 
 ![Roles](assets/screenshots/roles.png)
@@ -40,20 +40,22 @@ Admins can create custom roles with any combination of these capabilities:
 
 | Capability | Effect |
 |------------|--------|
-| Create Agent | Create new backup agents |
-| Delete Agent | Delete any agent |
-| Delete Own Agent | Delete only agents the user created |
-| Create Repo | Register new borg repositories |
-| Delete Repo | Delete any repository |
-| Delete Own Repo | Delete only repositories the user created |
+| Create Agent | Create new backup agents, whose token is shown to the user once. Give **View All Agents** too, or the user does not see the new agent until a schedule they may see backs it up. The [install command](agents.md#install-with-one-command) stays admin-only |
+| Delete Agent | Delete any agent the user can see |
+| Delete Own Agent | Delete only agents the user created. One an admin has hidden stays the admin's alone |
+| Create Repo | Nothing: only an admin can register a repository, since the server then logs in with its own key to the host that is named. The **Roles** page shows it as admin only |
+| Delete Repo | Delete any repository, and everything else: this is what makes someone an admin (see [Admin Bypass](#admin-bypass)) |
+| Delete Own Repo | Nothing, for the same reason as **Create Repo** |
 | Create Schedule | Create backup schedules, on repositories where the user also holds `can_modify_schedules` |
-| Delete Schedule | Delete any schedule |
-| Delete Own Schedule | Delete only schedules the user created |
+| Delete Schedule | Delete any schedule the user can see |
+| Delete Own Schedule | Delete only schedules the user created and can still see |
 | Manage Tags | List, add and remove [archive tags](archives.md#archive-tags), only in repositories the user may also view (`can_view`); in any other repository the archive tag endpoints answer `404 Not Found`, as for one that does not exist. Tags are labels that change nothing about an archive, so no other repository permission is needed |
 | View All Repos | See every repository, schedule, agent, report and statistic regardless of per-repo permissions |
-| Manage Tunnels | Configure SSH reverse tunnels |
+| Manage Tunnels | Nothing: only an admin can configure [SSH reverse tunnels](ssh-tunnels.md). The **Roles** page shows it as admin only |
 | Upgrade Agent | Deploy, upgrade and redeploy the agent binary on remote hosts via SSH. Includes **View All Agents**, since deploying to a host needs seeing it, but not a hidden agent, which stays the admin's alone. Only to the SSH host, port and user already recorded for the agent, keeping the server URL the host's agent service already uses, since a deploy uploads the agent's new token to that host and the agent hands it to that server; an agent's first deploy needs an admin. See [Who may deploy where](agents.md#who-may-deploy-where). The token itself is never shown. Every deploy is [audited](audit-log.md#agents) |
 | View All Agents | See every agent, including a new one no schedule backs up yet, and point schedules at it |
+
+An API token [limited to some repositories](api-reference.md#authentication) deletes an agent or a schedule only when it reaches every repository the agent or schedule backs up to, since deleting it ends those backups.
 
 ### Admin Bypass
 
@@ -109,8 +111,8 @@ The following permissions can be granted to a group (with its **Permissions** bu
 | Permission | Effect |
 |------------|--------|
 | `can_view` | See the repository and its archives |
-| `can_backup` | Trigger a backup run |
-| `can_modify_schedules` | Create and edit backup schedules for this repository |
+| `can_backup` | Start a schedule's backup with **Run now** or **Retry**. A run that writes to several repositories needs this, or `can_modify_schedules`, on each of them. Cancelling a run needs `can_modify_schedules` |
+| `can_modify_schedules` | Create, edit, run, cancel and delete backup schedules for this repository, and clear their failed runs |
 | `can_extract` | Browse and extract archive contents |
 | `can_delete` | Delete archives from this repository |
 
@@ -128,7 +130,8 @@ Everything a user who is not an admin can see follows from their `can_view` gran
 | Agent | An admin has not hidden it, and one of those schedules backs it up or the user's role has **View All Agents** or **Upgrade Agent**. Give one of those to whoever sets up new agents: a new agent has no schedule yet. Only an admin sees a hidden agent |
 | Dependency host | A schedule the user may see needs it for an agent they may see, or the files of an agent they may see require it. One nothing visible needs is admin-only |
 | Machine | One of its roles is visible: an agent the user may see, a repository host they may read a repository on, or a dependency host they may see. Only those roles are listed, with only the waits of schedules and repositories the user may see. A schedule's machines leave out those of agents and repositories they may not see |
-| Reports, activity, calendar, trends and dashboard figures | They belong to a repository the user may see |
+| Reports, activity, calendar, trends and dashboard figures | They belong to a repository the user may see. A schedule that writes to several repositories shows only the runs and targets of those |
+| [Storage quotas](quotas.md) | The user is an admin or holds **View All Repos**. Anyone else sees a repository, on the dashboard too, as if it had no quota |
 | System events | They name an agent the user may see or none, and concern a repository the user may read or none. Repository syncs and archive deletion or compaction failures concern their repository |
 | Live updates | The same rule, applied to every event the UI receives |
 
@@ -160,7 +163,7 @@ When evaluating whether a user can perform an action on a repository:
 | "Should this user see repository X?" | **Group** (or direct grant) — `can_view` on X, which also shows its schedules and agents |
 | "Should this team share the same repo access?" | **Group** — add all team members to one group |
 | "Should this user set up new agents?" | **Role** — **View All Agents**, or **Upgrade Agent** to deploy them too |
-| "Should this user be able to delete schedules?" | **Role** — this is a system capability |
+| "Should this user be able to delete schedules?" | **Role** for those they can see, or `can_modify_schedules` on the schedule's repository |
 | "Should this user trigger backups on repo Y?" | **Group** (or direct grant) — per-repo `can_backup` |
 
 !!! tip "Rule of thumb"

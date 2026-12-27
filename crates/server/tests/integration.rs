@@ -23078,3 +23078,1039 @@ async fn test_summary_reports_are_set_previewed_and_sent_by_admins_only() {
         assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{method} {uri}");
     }
 }
+
+/// What roles, repository grants and API tokens let someone do, and that a
+/// refused change leaves nothing behind.
+#[cfg(test)]
+mod access {
+    use std::time::Duration;
+
+    use server::{db, pending::Claim};
+    use shared::protocol::ServerToAgent;
+    use tokio::sync::mpsc;
+
+    use super::*;
+
+    /// A user with a session and no role, and that session's id.
+    async fn user(pool: &PgPool, name: &str) -> (i64, String) {
+        let id = db::insert_user(pool, name, "hash").await.unwrap().id;
+        let session = format!("{name}-session-000000000000000000000000");
+        insert_session(pool, id, &session).await;
+        (id, session)
+    }
+
+    /// An administrator's session id.
+    async fn admin(pool: &PgPool) -> String {
+        let (id, session) = user(pool, "access-admin").await;
+        grant_role(pool, id, "admin").await;
+        session
+    }
+
+    /// Gives `user_id` a role of their own that holds `capabilities` alone.
+    async fn give_role(pool: &PgPool, user_id: i64, capabilities: &[&str]) {
+        let name = format!("role-{user_id}");
+        sqlx::query("INSERT INTO roles (name) VALUES ($1)")
+            .bind(&name)
+            .execute(pool)
+            .await
+            .unwrap();
+        for capability in capabilities {
+            let set = format!("UPDATE roles SET {capability} = true WHERE name = $1");
+            sqlx::query(sqlx::AssertSqlSafe(set))
+                .bind(&name)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        grant_role(pool, user_id, &name).await;
+    }
+
+    /// Gives `user_id` `can_view` and `grants` on `repo_id`.
+    async fn grant(pool: &PgPool, user_id: i64, repo_id: i64, grants: &[&str]) {
+        db::upsert_repo_permission(
+            pool,
+            &db::UpsertRepoPermissionParams {
+                user_id,
+                repo_id,
+                can_view: true,
+                can_backup: grants.contains(&"backup"),
+                can_modify_schedules: grants.contains(&"modify_schedules"),
+                can_extract: false,
+                can_delete: false,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    /// Sends a request in `session` and returns the answer's status and body.
+    async fn send(
+        app: &mut Router,
+        method: &str,
+        uri: &str,
+        session: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        answer(app, request_as(method, uri, session, body.as_ref())).await
+    }
+
+    async fn answer(app: &mut Router, request: Request<Body>) -> (StatusCode, Value) {
+        let response = oneshot(app, request).await;
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    /// A restricted token of the user of `session`.
+    async fn token(app: &mut Router, session: &str, permissions: Value) -> String {
+        let body = json!({ "name": "t", "scope": "restricted", "permissions": permissions });
+        let (status, created) = send(app, "POST", "/api/tokens", session, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        plaintext_of(&created)
+    }
+
+    async fn texts(pool: &PgPool, sql: &'static str, id: i64) -> Vec<String> {
+        sqlx::query_scalar(sql)
+            .bind(id)
+            .fetch_all(pool)
+            .await
+            .unwrap()
+    }
+
+    /// Everything a schedule save writes, to compare before and after one.
+    async fn stored(pool: &PgPool, schedule_id: i64) -> Vec<String> {
+        let mut stored = Vec::new();
+        for sql in [
+            "SELECT to_jsonb(s)::text FROM schedules s WHERE id = $1",
+            "SELECT to_jsonb(b)::text FROM backup_sources b WHERE schedule_id = $1 ORDER BY id",
+            "SELECT to_jsonb(t)::text FROM schedule_targets t WHERE schedule_id = $1 ORDER BY \
+             agent_id",
+            "SELECT to_jsonb(r)::text FROM schedule_repos r WHERE schedule_id = $1 ORDER BY \
+             repo_id",
+            "SELECT to_jsonb(c)::text FROM per_agent_commands c WHERE schedule_id = $1",
+        ] {
+            stored.extend(texts(pool, sql, schedule_id).await);
+        }
+        stored
+    }
+
+    async fn paths(pool: &PgPool, schedule_id: i64) -> Vec<String> {
+        texts(
+            pool,
+            "SELECT path FROM backup_sources WHERE schedule_id = $1 ORDER BY agent_id NULLS \
+             FIRST, sort_order",
+            schedule_id,
+        )
+        .await
+    }
+
+    /// A schedule save that sets `extra` on top of the required fields.
+    fn save(extra: Value) -> Value {
+        let mut body = json!({
+            "name": "docs",
+            "cron_expression": "0 3 * * *",
+            "enabled": true,
+            "files_mode": "own",
+        });
+        let Value::Object(extra) = extra else {
+            panic!("extra fields must be an object")
+        };
+        body.as_object_mut().unwrap().extend(extra);
+        body
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_refused_schedule_save_changes_nothing(pool: PgPool) {
+        let mut app = build_test_app(pool.clone());
+        let admin = admin(&pool).await;
+        let first = insert_test_agent(&pool, "save-1").await;
+        let second = insert_test_agent(&pool, "save-2").await;
+        let repo = insert_test_repo(&pool, "save-repo").await;
+        let other = insert_test_repo(&pool, "save-other").await;
+        let schedule = insert_test_schedule(&pool, first, repo).await;
+        let uri = format!("/api/schedules/{schedule}");
+        let commands = |timeout: Value| {
+            json!([{
+                "agent_id": first,
+                "pre_backup_commands": [{ "command": "dump-db", "timeout_seconds": timeout }],
+                "post_backup_commands": [],
+            }])
+        };
+        // Disabled, so that no save is refused for an unreachable repository.
+        let good = save(json!({
+            "enabled": false,
+            "agent_ids": [first, second],
+            "backup_sources": ["/etc", "/home"],
+            "commands_per_agent": commands(json!(30)),
+        }));
+        let (status, body) = send(&mut app, "PUT", &uri, &admin, Some(good)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let before = stored(&pool, schedule).await;
+
+        for refused in [
+            json!({ "agent_ids": [first, 987_654_321] }),
+            json!({ "agent_ids": [first, first] }),
+            json!({ "agent_ids": [] }),
+            json!({ "commands_per_agent": commands(json!(0)) }),
+            json!({ "exclude_patterns_per_agent": [{ "agent_id": 987_654_321, "raw_text": "x" }] }),
+        ] {
+            let mut extra = json!({
+                "enabled": false,
+                "name": "renamed",
+                "repo_targets": [{ "repo_id": other }],
+                "backup_sources": ["/srv"],
+            });
+            extra
+                .as_object_mut()
+                .unwrap()
+                .extend(refused.as_object().unwrap().clone());
+            let (status, _) = send(&mut app, "PUT", &uri, &admin, Some(save(extra))).await;
+            assert_ne!(status, StatusCode::OK, "{refused}");
+            assert_eq!(stored(&pool, schedule).await, before, "{refused}");
+        }
+        // Without the refused part the same save goes through.
+        let rest = json!({
+            "enabled": false,
+            "repo_targets": [{ "repo_id": other }],
+            "backup_sources": ["/srv"],
+        });
+        let (status, body) = send(&mut app, "PUT", &uri, &admin, Some(save(rest))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // Neither does a refused new schedule leave one behind.
+        for refused in [
+            json!({ "commands_per_agent": commands(json!(0)) }),
+            json!({ "agent_ids": [first, first] }),
+        ] {
+            let mut extra = json!({
+                "name": "brand new", "enabled": false, "repo_id": repo, "agent_ids": [first],
+            });
+            extra
+                .as_object_mut()
+                .unwrap()
+                .extend(refused.as_object().unwrap().clone());
+            let (status, _) = send(
+                &mut app,
+                "POST",
+                "/api/schedules",
+                &admin,
+                Some(save(extra)),
+            )
+            .await;
+            assert_ne!(status, StatusCode::CREATED, "{refused}");
+        }
+        let schedules: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM schedules")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(schedules, 1);
+    }
+
+    /// Every kind of per-host setting is stored by a create and replaced by
+    /// a save, and a save that names another repository moves the schedule.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn per_host_settings_are_stored_and_replaced(pool: PgPool) {
+        let mut app = build_test_app(pool.clone());
+        let admin = admin(&pool).await;
+        let agent = insert_test_agent(&pool, "per-host").await;
+        let repo = insert_test_repo(&pool, "per-host-repo").await;
+        let other = insert_test_repo(&pool, "per-host-other").await;
+        let settings = |text: &str, repo_id: i64| {
+            let raw = json!([{ "agent_id": agent, "raw_text": text }]);
+            save(json!({
+                "enabled": false,
+                "repo_id": repo_id,
+                "agent_ids": [agent],
+                "backup_sources": ["/etc"],
+                "exclude_patterns_per_agent": raw,
+                "include_patterns_per_agent": raw,
+                "file_change_patterns_per_agent": raw,
+                "commands_per_agent": [{
+                    "agent_id": agent,
+                    "pre_backup_commands": [{ "command": text }],
+                    "post_backup_commands": [],
+                }],
+            }))
+        };
+
+        let body = Some(settings("/first", repo));
+        let (status, created) = send(&mut app, "POST", "/api/schedules", &admin, body).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let id = created.get("id").and_then(Value::as_i64).unwrap();
+        let uri = format!("/api/schedules/{id}");
+        for (text, repo_id) in [("/first", repo), ("/second", other)] {
+            let body = Some(settings(text, repo_id));
+            if repo_id == other {
+                let (status, saved) = send(&mut app, "PUT", &uri, &admin, body).await;
+                assert_eq!(status, StatusCode::OK, "{saved}");
+            }
+            let sources = format!("{uri}/sources");
+            let (status, shown) = send(&mut app, "GET", &sources, &admin, None).await;
+            assert_eq!(status, StatusCode::OK, "{shown}");
+            for field in [
+                "exclude_patterns_per_agent",
+                "include_patterns_per_agent",
+                "file_change_patterns_per_agent",
+                "commands_per_agent",
+            ] {
+                let stored = shown.get(field).unwrap().to_string();
+                assert!(stored.contains(text), "{field}: {stored}");
+                assert_eq!(stored.matches("agent_id").count(), 1, "{field}: {stored}");
+            }
+            let repos = "SELECT repo_id::text FROM schedule_repos WHERE schedule_id = $1";
+            assert_eq!(texts(&pool, repos, id).await, [repo_id.to_string()]);
+        }
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_path_listed_twice_is_stored_once(pool: PgPool) {
+        let mut app = build_test_app(pool.clone());
+        let admin = admin(&pool).await;
+        let agent = insert_test_agent(&pool, "twice").await;
+        let repo = insert_test_repo(&pool, "twice-repo").await;
+        let lists = json!({
+            "backup_sources": ["/srv", "/etc", "/srv", "/home", "/etc"],
+            "backup_sources_per_agent": [
+                { "agent_id": agent, "paths": ["/var", "/opt", "/var"] },
+                { "agent_id": agent, "paths": ["/opt"] },
+            ],
+        });
+        let once = ["/srv", "/etc", "/home", "/var", "/opt"];
+
+        let mut create = lists.clone();
+        create.as_object_mut().unwrap().extend(
+            json!({ "enabled": false, "repo_id": repo, "agent_ids": [agent] })
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        let (status, created) = send(
+            &mut app,
+            "POST",
+            "/api/schedules",
+            &admin,
+            Some(save(create)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let schedule = created.get("id").and_then(Value::as_i64).unwrap();
+        assert_eq!(paths(&pool, schedule).await, once);
+
+        let mut update = lists;
+        update
+            .as_object_mut()
+            .unwrap()
+            .insert("enabled".to_owned(), json!(false));
+        let uri = format!("/api/schedules/{schedule}");
+        let (status, body) = send(&mut app, "PUT", &uri, &admin, Some(save(update))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(paths(&pool, schedule).await, once);
+    }
+
+    /// Runs `change` as a save that got the schedule's row first, while a
+    /// save of `body` waits for it, and returns the answer to the latter.
+    async fn save_during(
+        pool: &PgPool,
+        schedule: i64,
+        session: &str,
+        body: Value,
+        change: &'static str,
+    ) -> StatusCode {
+        let mut first = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM schedules WHERE id = $1 FOR UPDATE")
+            .bind(schedule)
+            .execute(&mut *first)
+            .await
+            .unwrap();
+        let mut app = build_test_app(pool.clone());
+        let uri = format!("/api/schedules/{schedule}");
+        let session = session.to_owned();
+        let second =
+            tokio::spawn(async move { send(&mut app, "PUT", &uri, &session, Some(body)).await.0 });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() \
+                 AND wait_event_type = 'Lock')",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the second save waits for the first");
+        sqlx::query(change)
+            .bind(schedule)
+            .execute(&mut *first)
+            .await
+            .unwrap();
+        first.commit().await.unwrap();
+        second.await.unwrap()
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn two_saves_at_once_do_not_mix(pool: PgPool) {
+        let admin = admin(&pool).await;
+        let agent = insert_test_agent(&pool, "at-once").await;
+        let repo = insert_test_repo(&pool, "at-once-repo").await;
+        let schedule = insert_test_schedule(&pool, agent, repo).await;
+
+        // What the second save leaves out keeps what the first one stored.
+        let mut body = save(json!({ "backup_sources": ["/etc"] }));
+        body.as_object_mut().unwrap().remove("name");
+        let rename = "UPDATE schedules SET name = 'first' WHERE id = $1";
+        let status = save_during(&pool, schedule, &admin, body.clone(), rename).await;
+        assert_eq!(status, StatusCode::OK);
+        let row = db::get_schedule_by_id(&pool, schedule).await.unwrap();
+        assert_eq!(row.name, "first");
+        assert_eq!(paths(&pool, schedule).await, ["/etc"]);
+
+        // The second one's permissions were checked against other hosts.
+        insert_test_agent(&pool, "at-once-new").await;
+        let add_host = "INSERT INTO schedule_targets (schedule_id, agent_id, execution_order) \
+                        SELECT $1, id, 1 FROM agents WHERE hostname = 'at-once-new'";
+        body = save(json!({ "name": "second" }));
+        let status = save_during(&pool, schedule, &admin, body, add_host).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let row = db::get_schedule_by_id(&pool, schedule).await.unwrap();
+        assert_eq!(row.name, "first");
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_imported_schedule_gets_its_next_run(pool: PgPool) {
+        let mut app = build_test_app(pool.clone());
+        let admin = admin(&pool).await;
+        let agent = insert_test_agent(&pool, "imported").await;
+        let repo = insert_test_repo(&pool, "imported-repo").await;
+        let schedule = insert_test_schedule(&pool, agent, repo).await;
+        let (status, mut export) = send(&mut app, "GET", "/api/config/export", &admin, None).await;
+        assert_eq!(status, StatusCode::OK);
+        sqlx::query("DELETE FROM schedules WHERE id = $1")
+            .bind(schedule)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let exported = export.pointer("/schedules/0").unwrap().clone();
+        let with = |field: &str, value: Value, name: &str| {
+            let mut schedule = exported.clone();
+            *schedule.get_mut(field).unwrap() = value;
+            *schedule.get_mut("name").unwrap() = json!(name);
+            schedule
+        };
+        *export.pointer_mut("/schedules").unwrap() = json!([
+            with("enabled", json!(true), "on"),
+            with("enabled", json!(false), "off"),
+            with("cron_expression", json!("every now and then"), "unreadable"),
+        ]);
+
+        let (status, imported) =
+            send(&mut app, "POST", "/api/config/import", &admin, Some(export)).await;
+        assert_eq!(status, StatusCode::OK, "{imported}");
+
+        let next_runs: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT name, next_run_at IS NOT NULL AND next_run_at > NOW() FROM schedules ORDER BY \
+             name",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            next_runs,
+            [
+                ("off".to_owned(), false),
+                ("on".to_owned(), true),
+                ("unreadable".to_owned(), false),
+            ]
+        );
+        let warnings = imported.get("warnings").unwrap().to_string();
+        assert!(
+            warnings.contains("will not run until its cron expression is corrected"),
+            "{warnings}"
+        );
+    }
+
+    /// An agent `web-old` whose alias `web-*` also matches a registered agent
+    /// and an imported placeholder, all with archives in one repository that
+    /// `web-live` is connected for.
+    struct Archives {
+        app: Router,
+        state: server::AppState,
+        pool: PgPool,
+        session: String,
+        repo: i64,
+        live: i64,
+        inbox: mpsc::Receiver<ServerToAgent>,
+    }
+
+    impl Archives {
+        async fn new(pool: &PgPool) -> Self {
+            let (_, state) = build_test_app_with_state(pool.clone());
+            let app = Router::new()
+                .route(
+                    "/api/agents/{hostname}/delete-archives",
+                    post(server::api::agents::delete_agent_archives),
+                )
+                .with_state(state.clone());
+            let session = admin(pool).await;
+            let old = insert_test_agent(pool, "web-old").await;
+            let live = insert_test_agent(pool, "web-live").await;
+            let placeholder = insert_test_agent(pool, "web-older (imported)").await;
+            let repo = insert_test_repo(pool, "web-repo").await;
+            // Comes first, but is not connected.
+            insert_test_schedule(pool, old, repo).await;
+            insert_test_schedule(pool, live, repo).await;
+            sqlx::query(
+                "INSERT INTO agent_hostname_patterns (agent_id, pattern) VALUES ($1, 'web-*')",
+            )
+            .bind(old)
+            .execute(pool)
+            .await
+            .unwrap();
+            for (agent, archive) in [
+                (old, "web-old-1"),
+                (old, "web-old-2"),
+                (live, "web-live-1"),
+                (placeholder, "web-older-1"),
+            ] {
+                insert_archive_report(pool, agent, repo, archive).await;
+            }
+            let (sender, inbox) = mpsc::channel(8);
+            state
+                .registry
+                .register(live, sender, false, None, None)
+                .await;
+            Self {
+                app,
+                state,
+                pool: pool.clone(),
+                session,
+                repo,
+                live,
+                inbox,
+            }
+        }
+
+        /// Asks for the deletion and lets the agent handle it with `agent`,
+        /// which is handed the archives it is to delete.
+        async fn delete<F>(&mut self, agent: impl FnOnce(Vec<String>, Claim<Reply>) -> F) -> Value
+        where
+            F: Future<Output = ()>,
+        {
+            let uri = "/api/agents/web-old/delete-archives";
+            let request = send(&mut self.app, "POST", uri, &self.session, None);
+            let work = async {
+                let Some(ServerToAgent::DeleteArchives {
+                    request_id,
+                    archive_names,
+                    ..
+                }) = self.inbox.recv().await
+                else {
+                    panic!("the agent is told to delete the archives")
+                };
+                let claim = self
+                    .state
+                    .pending_deletes
+                    .claim(&request_id, self.live)
+                    .await;
+                agent(archive_names, claim).await;
+            };
+            let ((status, body), ()) = tokio::join!(request, work);
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body
+        }
+
+        /// Asks for the deletion, which is to stop before any agent is told.
+        async fn refused(&mut self) -> String {
+            let uri = "/api/agents/web-old/delete-archives";
+            let (status, body) = send(&mut self.app, "POST", uri, &self.session, None).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body.get("success"), Some(&json!(false)));
+            assert_eq!(self.audited().await, Vec::<String>::new());
+            self.assert_kept().await;
+            only_error(&body)
+        }
+
+        /// The archives the audit log says were deleted, and from where.
+        async fn audited(&self) -> Vec<String> {
+            texts(
+                &self.pool,
+                "SELECT details->>'archive' FROM audit_log WHERE action = 'delete_archive' AND \
+                 target_type = 'repo' AND target_id = $1 ORDER BY id",
+                self.repo,
+            )
+            .await
+        }
+
+        async fn archives(&self) -> Vec<String> {
+            texts(
+                &self.pool,
+                "SELECT archive_name FROM backup_reports WHERE repo_id = $1 ORDER BY archive_name",
+                self.repo,
+            )
+            .await
+        }
+
+        async fn assert_kept(&self) {
+            db::get_agent_by_hostname(&self.pool, "web-old", None)
+                .await
+                .expect("the agent stays while archives of it are left");
+        }
+    }
+
+    type Reply = (bool, u32, Option<String>);
+
+    /// The answer of an agent that got through `deleted` of the archives.
+    fn reply(claim: Claim<Reply>, reply: Reply) {
+        let Claim::Claimed(answer) = claim else {
+            panic!("the request waits for this agent")
+        };
+        answer.send(reply).unwrap();
+    }
+
+    fn only_error(body: &Value) -> String {
+        let [error] = body
+            .get("errors")
+            .and_then(Value::as_array)
+            .unwrap()
+            .as_slice()
+        else {
+            panic!("expected one error: {body}")
+        };
+        error.as_str().unwrap().to_owned()
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn deleting_an_agents_archives_spares_other_agents_and_is_recorded(pool: PgPool) {
+        let mut web = Archives::new(&pool).await;
+
+        let mut told = Vec::new();
+        let body = web
+            .delete(async |archives, claim| {
+                told = archives;
+                reply(claim, (true, 3, None));
+            })
+            .await;
+
+        let own = ["web-old-1", "web-old-2", "web-older-1"];
+        assert_eq!(told, own);
+        assert_eq!(body.get("success"), Some(&json!(true)));
+        assert_eq!(body.get("total_deleted"), Some(&json!(3)));
+        assert_eq!(web.audited().await, own);
+        assert_eq!(web.archives().await, ["web-live-1"]);
+        assert!(
+            db::get_agent_by_hostname(&pool, "web-old", None)
+                .await
+                .is_err()
+        );
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn only_the_archives_an_agent_got_through_are_recorded(pool: PgPool) {
+        let mut web = Archives::new(&pool).await;
+
+        let body = web
+            .delete(async |_, claim| reply(claim, (false, 1, Some("no space".to_owned()))))
+            .await;
+        assert_eq!(only_error(&body), format!("repo {}: no space", web.repo));
+        assert_eq!(body.get("total_deleted"), Some(&json!(1)));
+        assert_eq!(web.audited().await, ["web-old-1"]);
+        assert_eq!(
+            web.archives().await,
+            ["web-live-1", "web-old-2", "web-older-1"]
+        );
+        web.assert_kept().await;
+
+        // Its records cannot be cleaned up: it still counts as deleted.
+        sqlx::query("ALTER TABLE archive_dirs RENAME TO archive_dirs_away")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let body = web
+            .delete(async |_, claim| reply(claim, (false, 1, None)))
+            .await;
+        assert_eq!(
+            only_error(&body),
+            format!("repo {}: unknown error", web.repo)
+        );
+        assert_eq!(web.audited().await, ["web-old-1", "web-old-2"]);
+        web.assert_kept().await;
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_deletion_without_an_answer_is_recorded_too(pool: PgPool) {
+        let mut web = Archives::new(&pool).await;
+        let all = ["web-old-1", "web-old-2", "web-older-1"];
+
+        let body = web.delete(async |_, claim| drop(claim)).await;
+        assert_eq!(
+            only_error(&body),
+            format!("repo {}: response channel closed", web.repo)
+        );
+        assert_eq!(web.audited().await, all);
+        assert_eq!(web.archives().await.len(), 4);
+
+        let mut unanswered = None;
+        let body = web
+            .delete(async |_, claim| {
+                unanswered = Some(claim);
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_secs(301)).await;
+                tokio::time::resume();
+            })
+            .await;
+        assert_eq!(only_error(&body), format!("repo {}: timed out", web.repo));
+        assert_eq!(web.audited().await, [all, all].concat());
+        web.assert_kept().await;
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn archives_that_cannot_be_deleted_now_are_skipped(pool: PgPool) {
+        let mut web = Archives::new(&pool).await;
+
+        let busy = web.state.repo_lock.try_acquire(web.repo).await.unwrap();
+        assert!(web.refused().await.contains("is busy"));
+        drop(busy);
+
+        web.inbox.close();
+        assert!(web.refused().await.contains("failed to send to agent"));
+        sqlx::query("DELETE FROM schedule_targets")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(web.refused().await.contains("no connected agent"));
+
+        sqlx::query(
+            "INSERT INTO append_only_logins (repo_host_id, ssh_user) SELECT repo_host_id, \
+             ssh_user FROM repos WHERE id = $1",
+        )
+        .bind(web.repo)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(web.refused().await.contains("is append-only"));
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_role_decides_who_creates_and_deletes_agents(pool: PgPool) {
+        let mut app = build_test_app(pool.clone());
+        let admin = admin(&pool).await;
+        let (nobody_id, nobody) = user(&pool, "nobody").await;
+        give_role(&pool, nobody_id, &["can_view_all_agents"]).await;
+        let (creator_id, creator) = user(&pool, "creator").await;
+        give_role(
+            &pool,
+            creator_id,
+            &["can_create_agent", "can_delete_own_agent"],
+        )
+        .await;
+        let (deleter_id, deleter) = user(&pool, "deleter").await;
+        give_role(&pool, deleter_id, &["can_delete_agent"]).await;
+        let (operator_id, operator) = user(&pool, "operator").await;
+        grant_role(&pool, operator_id, "operator").await;
+        let host = |name: &str| Some(json!({ "hostname": name }));
+
+        let (status, _) = send(&mut app, "POST", "/api/agents", &nobody, host("x")).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        for name in ["own", "own-hidden", "own-foreign"] {
+            let (status, body) = send(&mut app, "POST", "/api/agents", &creator, host(name)).await;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+        }
+        let (status, _) = send(&mut app, "POST", "/api/agents", &admin, host("admins")).await;
+        assert_eq!(status, StatusCode::CREATED);
+        sqlx::query("UPDATE agents SET is_hidden = true WHERE hostname = 'own-hidden'")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        for (session, name, expected) in [
+            // Seeing an agent is not enough to delete it.
+            (&nobody, "own", StatusCode::FORBIDDEN),
+            // Nor is the right to delete one's own enough for another's.
+            (&operator, "own", StatusCode::FORBIDDEN),
+            // One the caller cannot see does not exist for them.
+            (&deleter, "own", StatusCode::NOT_FOUND),
+            (&creator, "own-hidden", StatusCode::NOT_FOUND),
+            (&creator, "admins", StatusCode::NOT_FOUND),
+            (&creator, "own", StatusCode::NO_CONTENT),
+            (&admin, "own-hidden", StatusCode::NO_CONTENT),
+        ] {
+            let uri = format!("/api/agents/{name}");
+            let (status, _) = send(&mut app, "DELETE", &uri, session, None).await;
+            assert_eq!(status, expected, "{name}");
+        }
+
+        // The deleter sees the agent once they may read what it backs up to,
+        // and a token of theirs only counts for the repositories it names.
+        let agent = db::get_agent_by_hostname(&pool, "own-foreign", None)
+            .await
+            .unwrap()
+            .id;
+        let repo = insert_test_repo(&pool, "deleter-repo").await;
+        let other = insert_test_repo(&pool, "deleter-other").await;
+        let schedule = insert_test_schedule(&pool, agent, repo).await;
+        add_optional_schedule_copy(&pool, schedule, other).await;
+        grant(&pool, deleter_id, repo, &[]).await;
+        grant(&pool, deleter_id, other, &[]).await;
+        for (repo_ids, expected) in [
+            (json!([repo]), StatusCode::FORBIDDEN),
+            (json!([repo, other]), StatusCode::NO_CONTENT),
+        ] {
+            let limited = token(
+                &mut app,
+                &deleter,
+                json!({
+                    "role_permissions": ["delete_agent"],
+                    "repo_permissions": ["view"],
+                    "repo_ids": repo_ids,
+                }),
+            )
+            .await;
+            let request =
+                bearer_json_request("DELETE", "/api/agents/own-foreign", &limited, &json!({}));
+            let (status, body) = answer(&mut app, request).await;
+            assert_eq!(status, expected, "{body}");
+        }
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_role_decides_who_deletes_schedules(pool: PgPool) {
+        let mut app = build_test_app(pool.clone());
+        let agent = insert_test_agent(&pool, "schedule-host").await;
+        let repo = insert_test_repo(&pool, "schedule-repo").await;
+        let other = insert_test_repo(&pool, "schedule-other").await;
+        let (any_id, any) = user(&pool, "deletes-any").await;
+        give_role(&pool, any_id, &["can_delete_schedule"]).await;
+        let (own_id, own) = user(&pool, "deletes-own").await;
+        give_role(&pool, own_id, &["can_delete_own_schedule"]).await;
+        grant(&pool, own_id, repo, &[]).await;
+        let theirs = insert_test_schedule(&pool, agent, repo).await;
+        let foreign = insert_test_schedule(&pool, agent, repo).await;
+        sqlx::query("UPDATE schedules SET owner_id = $1 WHERE id = $2")
+            .bind(own_id)
+            .bind(theirs)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let uri = |id: i64| format!("/api/schedules/{id}");
+
+        // The role does not reach a schedule the caller cannot see.
+        let (status, _) = send(&mut app, "DELETE", &uri(foreign), &any, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = send(&mut app, "DELETE", &uri(foreign), &own, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, body) = send(&mut app, "DELETE", &uri(theirs), &own, None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+        // One whose repository is gone is the admin's to delete.
+        let orphan = insert_test_schedule(&pool, agent, repo).await;
+        sqlx::query("UPDATE schedules SET repo_id = NULL WHERE id = $1")
+            .bind(orphan)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (status, _) = send(&mut app, "DELETE", &uri(orphan), &any, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (repos_id, repos) = user(&pool, "deletes-repos").await;
+        give_role(&pool, repos_id, &["can_delete_repo"]).await;
+        let (status, body) = send(&mut app, "DELETE", &uri(orphan), &repos, None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+        grant(&pool, any_id, repo, &[]).await;
+        grant(&pool, any_id, other, &[]).await;
+        add_optional_schedule_copy(&pool, foreign, other).await;
+        for (repo_ids, expected) in [
+            (json!([repo]), StatusCode::FORBIDDEN),
+            (json!([repo, other]), StatusCode::NO_CONTENT),
+        ] {
+            let limited = token(
+                &mut app,
+                &any,
+                json!({
+                    "role_permissions": ["delete_schedule"],
+                    "repo_permissions": ["view"],
+                    "repo_ids": repo_ids,
+                }),
+            )
+            .await;
+            let request = bearer_json_request("DELETE", &uri(foreign), &limited, &json!({}));
+            let (status, body) = answer(&mut app, request).await;
+            assert_eq!(status, expected, "{body}");
+        }
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_backup_grant_allows_run_now(pool: PgPool) {
+        let (mut app, state) = build_test_app_with_state(pool.clone());
+        let agent = insert_test_agent(&pool, "run-host").await;
+        let unreachable = insert_test_repo(&pool, "run-unreachable").await;
+        let repo = insert_test_repo(&pool, "run-repo").await;
+        let schedule = insert_test_schedule(&pool, agent, unreachable).await;
+        add_optional_schedule_copy(&pool, schedule, repo).await;
+        let (viewer_id, viewer) = user(&pool, "run-viewer").await;
+        grant(&pool, viewer_id, repo, &[]).await;
+        let (runner_id, runner) = user(&pool, "runner").await;
+        grant(&pool, runner_id, repo, &["backup"]).await;
+        let run = format!("/api/schedules/{schedule}/run");
+        let one = json!({ "repo_ids": [repo] });
+
+        for (session, body, expected) in [
+            (&viewer, one.clone(), StatusCode::FORBIDDEN),
+            (&runner, json!({}), StatusCode::FORBIDDEN),
+            (&runner, one, StatusCode::ACCEPTED),
+        ] {
+            let (status, answer) = send(&mut app, "POST", &run, session, Some(body)).await;
+            assert_eq!(status, expected, "{answer}");
+        }
+        assert_eq!(pending_report_agents(&pool, schedule).await, [agent]);
+        // Starting a backup is not changing the schedule, nor stopping one.
+        for (method, uri) in [
+            ("POST", format!("/api/schedules/{schedule}/cancel")),
+            ("DELETE", format!("/api/schedules/{schedule}")),
+        ] {
+            let (status, _) = send(&mut app, method, &uri, &runner, None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
+        }
+        state
+            .background_task_tracker
+            .assert_idle(Duration::from_secs(30))
+            .await;
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_schedule_shows_only_runs_of_repositories_the_caller_reads(pool: PgPool) {
+        let mut app = build_test_app(pool.clone());
+        let admin = admin(&pool).await;
+        let agent = insert_test_agent(&pool, "runs-host").await;
+        let seen = insert_test_repo(&pool, "runs-seen").await;
+        let secret = insert_test_repo(&pool, "runs-secret").await;
+        let schedule = insert_test_schedule(&pool, agent, seen).await;
+        add_optional_schedule_copy(&pool, schedule, secret).await;
+        for repo in [seen, secret] {
+            let report = insert_failed_report(&pool, agent, repo).await;
+            sqlx::query("UPDATE backup_reports SET schedule_id = $1 WHERE id = $2")
+                .bind(schedule)
+                .bind(report)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let (reader_id, reader) = user(&pool, "runs-reader").await;
+        grant(&pool, reader_id, seen, &[]).await;
+        let base = format!("/api/schedules/{schedule}");
+        let failed = format!("{base}/reports/failed");
+        let repos_of = |list: &Value| -> Vec<i64> {
+            list.as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|entry| entry.get("repo_id").and_then(Value::as_i64))
+                .collect()
+        };
+
+        for (session, expected) in [(&reader, vec![seen]), (&admin, vec![seen, secret])] {
+            let count = json!(expected.len());
+            let uri = format!("{base}/reports");
+            let (status, body) = send(&mut app, "GET", &uri, session, None).await;
+            assert_eq!(status, StatusCode::OK);
+            let mut reported = repos_of(body.get("reports").unwrap());
+            reported.sort_unstable();
+            assert_eq!(reported, expected);
+            assert_eq!(body.get("total"), Some(&count));
+            let uri = format!("{failed}/count");
+            let (_, body) = send(&mut app, "GET", &uri, session, None).await;
+            assert_eq!(body.get("count"), Some(&count));
+            let uri = format!("{base}/repos");
+            let (_, body) = send(&mut app, "GET", &uri, session, None).await;
+            assert_eq!(repos_of(&body), expected);
+        }
+
+        let (status, _) = send(&mut app, "DELETE", &failed, &reader, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        grant(&pool, reader_id, seen, &["modify_schedules"]).await;
+        for (session, left) in [(&reader, vec![secret]), (&admin, vec![])] {
+            let (status, body) = send(&mut app, "DELETE", &failed, session, None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body.get("deleted"), Some(&json!(1)));
+            let repos: Vec<i64> = sqlx::query_scalar("SELECT repo_id FROM backup_reports")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+            assert_eq!(repos, left);
+        }
+
+        // Changing the repositories would drop the one they cannot see.
+        let body = save(json!({ "repo_targets": [{ "repo_id": seen }] }));
+        let (status, body) = send(&mut app, "PUT", &base, &reader, Some(body)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(body.to_string().contains("you may not see"), "{body}");
+        let (status, body) = send(&mut app, "PUT", &base, &reader, Some(save(json!({})))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_dashboard_keeps_quotas_from_whoever_may_not_see_them(pool: PgPool) {
+        let mut app = build_test_app(pool.clone());
+        let admin = admin(&pool).await;
+        let repo = insert_test_repo(&pool, "capacity-repo").await;
+        db::quota::upsert_quota(
+            &pool,
+            repo,
+            Some(1_000),
+            Some(2_000),
+            shared::types::QuotaAction::NotifyOnly,
+            shared::types::QuotaAction::NotifyOnly,
+            true,
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO repo_stats (repo_id, deduplicated_size) VALUES ($1, 5000) ON CONFLICT \
+             (repo_id) DO UPDATE SET deduplicated_size = 5000",
+        )
+        .bind(repo)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (reader_id, reader) = user(&pool, "quota-reader").await;
+        grant(&pool, reader_id, repo, &["backup", "modify_schedules"]).await;
+        let (auditor_id, auditor) = user(&pool, "quota-auditor").await;
+        give_role(&pool, auditor_id, &["can_view_all_repos"]).await;
+
+        for (session, limit, finding) in [
+            (&reader, Value::Null, false),
+            (&auditor, json!(2_000), true),
+            (&admin, json!(2_000), true),
+        ] {
+            let uri = "/api/stats/dashboard-overview";
+            let (status, body) = send(&mut app, "GET", uri, session, None).await;
+            assert_eq!(status, StatusCode::OK);
+            let capacity = body.pointer("/repository_capacity/0").unwrap();
+            assert_eq!(capacity.get("quota_bytes"), Some(&limit), "{capacity}");
+            assert_eq!(
+                capacity.get("quota_utilization_percent").unwrap().is_null(),
+                !finding,
+                "{capacity}"
+            );
+            let findings = body.get("findings").unwrap().to_string();
+            assert_eq!(findings.contains("quota"), finding, "{findings}");
+        }
+    }
+}

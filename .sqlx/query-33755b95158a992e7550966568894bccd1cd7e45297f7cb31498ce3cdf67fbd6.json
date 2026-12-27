@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, hostname FROM agents WHERE id != $1",
+  "query": "SELECT id, cron_expression FROM schedules WHERE enabled AND next_run_at IS NULL ORDER BY id",
   "describe": {
     "columns": [
       {
@@ -9,32 +9,30 @@
         "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "agents",
+            "table": "schedules",
             "name": "id"
           }
         }
       },
       {
         "ordinal": 1,
-        "name": "hostname",
+        "name": "cron_expression",
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "agents",
-            "name": "hostname"
+            "table": "schedules",
+            "name": "cron_expression"
           }
         }
       }
     ],
     "parameters": {
-      "Left": [
-        "Int8"
-      ]
+      "Left": []
     },
     "nullable": [
       false,
       false
     ]
   },
-  "hash": "b221b77ef6e777868701ebc822c119cac5d77b9604fe1388e3744707ab43b79c"
+  "hash": "33755b95158a992e7550966568894bccd1cd7e45297f7cb31498ce3cdf67fbd6"
 }

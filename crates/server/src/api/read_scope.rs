@@ -27,7 +27,9 @@
 //! - sees which repository host a dependency shares a machine with only when
 //!   they may read a repository on that host.
 //!
-//! A resource's `owner_id` and `visibility` columns grant nothing.
+//! A resource's `owner_id` and `visibility` columns show nobody anything. The
+//! owner only counts when deleting an agent or a schedule, for a role that may
+//! delete its own.
 //!
 //! Editing a schedule needs `can_modify_schedules` on its repository, not
 //! `can_view`, so what an editor may set on one - its dependencies, its

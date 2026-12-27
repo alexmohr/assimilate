@@ -8,7 +8,7 @@ import type {
   RoleResponse,
 } from '../types/generated'
 
-/** Every role permission, in the order the roles page lists them. */
+/** Every role permission the API has, in the order the roles page lists them. */
 export const ROLE_PERMISSIONS: readonly { value: RolePermission; label: string }[] = [
   { value: 'create_agent', label: 'Create agent' },
   { value: 'delete_agent', label: 'Delete agent' },
@@ -45,6 +45,16 @@ export const SPANNING_ROLE_PERMISSIONS: readonly RolePermission[] = [
   'view_all_repos',
   'view_all_agents',
   'upgrade_agent',
+]
+
+/**
+ * The role permissions that change nothing: what they name takes an admin.
+ * The API still carries them, but no form offers them.
+ */
+export const ADMIN_ONLY_ROLE_PERMISSIONS: readonly RolePermission[] = [
+  'create_repo',
+  'delete_own_repo',
+  'manage_tunnels',
 ]
 
 export function isSpanning(permission: RolePermission): boolean {

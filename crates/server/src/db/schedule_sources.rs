@@ -199,14 +199,14 @@ pub async fn insert_backup_source_for_schedule_agent(
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn delete_backup_sources_for_schedule(
-    pool: &PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     schedule_id: i64,
 ) -> Result<(), ApiError> {
     sqlx::query!(
         "DELETE FROM backup_sources WHERE schedule_id = $1 AND agent_id IS NULL",
         schedule_id,
     )
-    .execute(pool)
+    .execute(executor)
     .await
     .map_err(ApiError::Database)?;
     Ok(())
@@ -216,14 +216,14 @@ pub async fn delete_backup_sources_for_schedule(
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn delete_per_agent_backup_sources_for_schedule(
-    pool: &PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     schedule_id: i64,
 ) -> Result<(), ApiError> {
     sqlx::query!(
         "DELETE FROM backup_sources WHERE schedule_id = $1 AND agent_id IS NOT NULL",
         schedule_id,
     )
-    .execute(pool)
+    .execute(executor)
     .await
     .map_err(ApiError::Database)?;
     Ok(())
@@ -286,14 +286,14 @@ pub async fn upsert_per_agent_excludes_raw(
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn delete_per_agent_excludes_for_schedule(
-    pool: &PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     schedule_id: i64,
 ) -> Result<(), ApiError> {
     sqlx::query!(
         "DELETE FROM per_agent_excludes WHERE schedule_id = $1",
         schedule_id
     )
-    .execute(pool)
+    .execute(executor)
     .await
     .map_err(ApiError::Database)?;
     Ok(())
@@ -374,14 +374,14 @@ pub async fn upsert_per_agent_includes_raw(
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn delete_per_agent_includes_for_schedule(
-    pool: &PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     schedule_id: i64,
 ) -> Result<(), ApiError> {
     sqlx::query!(
         "DELETE FROM per_agent_includes WHERE schedule_id = $1",
         schedule_id
     )
-    .execute(pool)
+    .execute(executor)
     .await
     .map_err(ApiError::Database)?;
     Ok(())
@@ -512,14 +512,14 @@ pub async fn upsert_per_agent_commands(
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn delete_per_agent_commands_for_schedule(
-    pool: &PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     schedule_id: i64,
 ) -> Result<(), ApiError> {
     sqlx::query!(
         "DELETE FROM per_agent_commands WHERE schedule_id = $1",
         schedule_id
     )
-    .execute(pool)
+    .execute(executor)
     .await
     .map_err(ApiError::Database)?;
     Ok(())
@@ -588,14 +588,14 @@ pub async fn upsert_per_agent_file_change_patterns_raw(
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn delete_per_agent_file_change_patterns_for_schedule(
-    pool: &PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     schedule_id: i64,
 ) -> Result<(), ApiError> {
     sqlx::query!(
         "DELETE FROM per_agent_file_change_patterns WHERE schedule_id = $1",
         schedule_id
     )
-    .execute(pool)
+    .execute(executor)
     .await
     .map_err(ApiError::Database)?;
     Ok(())

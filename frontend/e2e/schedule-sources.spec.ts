@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { expect, loginAsAdmin, openSettingsSection, seededIdByName, test } from './fixtures'
 
 /**
@@ -44,6 +44,29 @@ async function pausedSchedule(
   return ((await created.json()) as { id: number }).id
 }
 
+/** Switches a schedule to files of its own and opens them for editing. */
+async function editOwnFiles(sources: Locator): Promise<Locator> {
+  await sources
+    .getByRole('radiogroup', { name: 'Files' })
+    .getByRole('radio', { name: 'Own files' })
+    .click()
+  const own = sources.locator('.own-files')
+  await own.getByRole('button', { name: 'Edit' }).click()
+  return own
+}
+
+/** Saves the open own files, which saves the schedule, and returns what was sent. */
+async function saveOwnFiles(page: Page, own: Locator, id: number): Promise<unknown> {
+  const [saved] = await Promise.all([
+    page.waitForResponse(
+      (resp) => resp.url().endsWith(`/api/schedules/${id}`) && resp.request().method() === 'PUT',
+    ),
+    own.getByRole('button', { name: 'Save' }).click(),
+  ])
+  expect(saved.ok()).toBe(true)
+  return saved.request().postDataJSON()
+}
+
 test.describe('Schedule sources', () => {
   test('a schedule takes each host files, then sets only /home of its own', async ({ page }) => {
     await loginAsAdmin(page)
@@ -63,22 +86,12 @@ test.describe('Schedule sources', () => {
       await expect(table).toContainText('/var/lib/postgresql')
 
       // Own files: the same form as the host's, saved from the section.
-      await files.getByRole('radio', { name: 'Own files' }).click()
-      const own = sources.locator('.own-files')
-      await own.getByRole('button', { name: 'Edit' }).click()
+      const own = await editOwnFiles(sources)
       // Without paths the form starts at them; the other parts start folded.
       await own.locator('#file-sources-paths').fill('/home')
       await own.getByRole('button', { name: 'Exclude patterns' }).click()
       await own.locator('#file-sources-excludes').fill('*/.cache')
-      const [saved] = await Promise.all([
-        page.waitForResponse(
-          (resp) =>
-            resp.url().endsWith(`/api/schedules/${id}`) && resp.request().method() === 'PUT',
-        ),
-        own.getByRole('button', { name: 'Save' }).click(),
-      ])
-      expect(saved.ok()).toBe(true)
-      expect(saved.request().postDataJSON()).toMatchObject({
+      expect(await saveOwnFiles(page, own, id)).toMatchObject({
         files_mode: 'own',
         backup_sources: ['/home'],
         exclude_patterns_raw: '*/.cache',
@@ -104,12 +117,7 @@ test.describe('Schedule sources', () => {
     try {
       await page.goto(`/schedules/${id}?tab=settings&section=sources`)
       const sources = await openSettingsSection(page, 'Sources')
-      await sources
-        .getByRole('radiogroup', { name: 'Files' })
-        .getByRole('radio', { name: 'Own files' })
-        .click()
-      const own = sources.locator('.own-files')
-      await own.getByRole('button', { name: 'Edit' }).click()
+      const own = await editOwnFiles(sources)
       await own.locator('#file-sources-paths').fill('/home')
       await own.getByRole('button', { name: 'Include patterns' }).click()
       await own.locator('#file-sources-includes').fill('/home/keep\n/srv/outside')
@@ -119,15 +127,7 @@ test.describe('Schedule sources', () => {
       await warning.getByRole('button', { name: 'Move to backup paths' }).click()
       await expect(warning).toHaveCount(0)
 
-      const [saved] = await Promise.all([
-        page.waitForResponse(
-          (resp) =>
-            resp.url().endsWith(`/api/schedules/${id}`) && resp.request().method() === 'PUT',
-        ),
-        own.getByRole('button', { name: 'Save' }).click(),
-      ])
-      expect(saved.ok()).toBe(true)
-      expect(saved.request().postDataJSON()).toMatchObject({
+      expect(await saveOwnFiles(page, own, id)).toMatchObject({
         backup_sources: ['/home', '/srv/outside'],
         include_patterns_raw: '/home/keep',
       })

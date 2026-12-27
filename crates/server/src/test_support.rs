@@ -519,6 +519,24 @@ pub(crate) async fn install_fake_borg(
     (tempdir, guard)
 }
 
+/// Unsets `TZ` when dropped.
+pub(crate) struct TimeZoneGuard;
+
+impl Drop for TimeZoneGuard {
+    fn drop(&mut self) {
+        // SAFETY: the guard's holder also holds the borg binary gate.
+        unsafe { std::env::remove_var("TZ") };
+    }
+}
+
+/// Runs the server in the time zone `zone`. The caller holds
+/// [`crate::borg::acquire_test_binary_gate`].
+pub(crate) fn set_time_zone(zone: &str) -> TimeZoneGuard {
+    // SAFETY: serialized by the borg binary gate.
+    unsafe { std::env::set_var("TZ", zone) };
+    TimeZoneGuard
+}
+
 /// One line from an SMTP client, as far as [`fake_smtp_server`] cares.
 enum SmtpCommand {
     Hello,

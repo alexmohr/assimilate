@@ -47,6 +47,8 @@ Borg reaches a repository at `ssh://user@host:port/path` and passes `user@host` 
 | **SSH host** | A host name (labels of letters, digits, `-` and `_`, separated by dots) or an IPv4 or IPv6 address |
 | **Repo path** | Any text without control characters such as line breaks or tabs |
 
+Borg reads the repository path as absolute, with or without its leading slash: `backups/web` is `/backups/web`. For a path in the login's home directory, write `./backups/web` or `~/backups/web`.
+
 An IPv6 host is written without brackets, for example `2001:db8::1`; the server puts it in brackets in the repository URL, giving `ssh://borg@[2001:db8::1]:22/path`, so that its colons are not read as the port.
 
 A value outside these rules is refused with a message naming the field, for example `ssh_user may only contain letters, digits, '.', '_' and '-', and must not start with '-'`. The same rules apply when a repository is created, initialized or edited, when a [configuration import](configuration.md#config-export-import) brings one in, and when a host is renamed on its [host page](repository-hosts.md#connection).
@@ -121,6 +123,8 @@ During a full repository sync, Assimilate also prunes archives that no longer ex
 
 A borg archive never changes, so a full sync reads the hostname and end time only of archives it does not have them for: new ones, ones deleted and created again under the same name, and ones imported without an end time. It reads them all with a single `borg list`, and asks `borg info` archive by archive only for what that listing does not tell.
 
+A server whose time zone is not UTC used to import archives with their local time, which could put a second record next to the one the backup itself had left. The next sync corrects these records and removes the second ones. Content indexes built back then still hold local file times; **Danger zone → Reset and re-import** builds them again.
+
 ### Sync after every backup
 
 Every finished backup run is followed by a sync of the repository it wrote to, whatever the run's outcome. A failed run still syncs: `borg create` may have written an archive [without a missing source](scheduling.md#when-a-source-goes-away-during-a-backup), or a complete one before `borg prune`, `borg compact` or a post-backup hook failed the run. A cancelled run syncs too, since an archive written before the cancellation, or one pruned before it, has changed the repository all the same. The sync imports archives the database does not know yet and removes the records of archives the run's [retention policy](scheduling.md#retention-policy) pruned, so the archive list matches the repository without waiting for the next disk sync. The archive the run reported writing is always kept.
@@ -164,9 +168,11 @@ Admins can migrate a repository to a different encryption mode (e.g. from `repok
 
 The server:
 
-1. Renames the existing repository to `<path>.migrated-<date>` on the remote host.
+1. Renames the existing repository to `<path>.migrated-<date>` on the remote host, or `<path>.migrated-<date>-2` and so on if that is taken.
 2. Runs `borg init` at the original path with the new encryption mode.
 3. Updates the database record.
+
+If `borg init` fails, the old repository is moved back. Anything `borg init` left at the path is kept at `<path>.failed-<date>`.
 
 The old repository is preserved at the `.migrated-*` path and can be removed manually once you've confirmed the migration is successful. This operation is audit-logged.
 
@@ -292,7 +298,7 @@ This means borg will only accept a repository relocation **once**, immediately a
 The repository's **Settings → Danger zone** offers two ways to get rid of it, both admin-only and both behind a confirmation:
 
 - **Remove repository** removes it from Assimilate — the database record, the stored passphrase and its backup reports. Its schedules are **disabled** and lose their repository link, to be reassigned or deleted by hand. The remote borg repository and its archives are **not** touched.
-- **Delete repository** does the same and also deletes the repository from the remote filesystem with `rm -rf`. This cannot be undone.
+- **Delete repository** does the same and also deletes the repository from the remote filesystem with `rm -rf`. This cannot be undone. Before anything is deleted, the server checks on the host that the path holds a borg repository. If the repository is gone already, or the path is a symbolic link or some other directory, nothing is deleted and the message says so; use **Remove repository** to remove only its entry.
 
 ## Borg Console
 
@@ -301,6 +307,8 @@ The **Borg console** section of a repository's **Settings** runs a borg command 
 The console runs borg on the Assimilate server, with the server's own keys, so it accepts only the subcommands and options listed below. It refuses anything else before borg starts and says which argument it refused. It always refuses options that make borg run a command or open another repository (`--rsh`, `--remote-path`), read or write a local file (`--exclude-from`, `--patterns-from`, `--debug-profile`, `--timestamp`), or change how borg reaches the repository (`--upload-ratelimit`, `--upload-buffer`, `--bypass-lock`, `--umask`).
 
 Borg started from the console does not get the server's environment, like every borg the server starts. It gets the repository location, its passphrase, the SSH command and the server's SSH agent socket, and from the server's own environment only the non-secret variables listed in [Borg's environment on the server](security.md#borgs-environment-on-the-server). Secrets such as `ASSIMILATE_SECRET_KEY` and `DATABASE_URL` never reach it.
+
+Times in the output are in the server's own time zone, and so are the days a `prune` goes by.
 
 Every run is recorded in the [audit log](audit-log.md) as `exec_borg` before borg starts.
 

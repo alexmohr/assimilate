@@ -385,6 +385,7 @@ Borg gets the variables the operation sets for its repository:
 - `BORG_RSH`, the SSH command, with the repository's pinned `known_hosts` file once a host key is on record, and the [maintenance key](append-only.md) for a delete on an append-only repository.
 - `SSH_AUTH_SOCK` with the server's own SSH agent socket, when the server has one and the operation uses the agent.
 - `BORG_REMOTE_PATH` for a [provider](provider-guides.md) that runs borg under another name.
+- `TZ=UTC`, because borg prints times without saying which time zone they are in. The Borg console and `borg prune` go by the server's own `TZ` instead.
 - `BORG_RELOCATED_REPO_ACCESS_IS_OK=yes` only while a [relocation](#repository-relocation-protection) is pending.
 
 From the server's own environment borg gets only these variables, when they are set:

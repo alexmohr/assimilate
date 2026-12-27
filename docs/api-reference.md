@@ -193,7 +193,7 @@ See [Agent Management](agents.md) for setup and configuration details.
 | `GET` | `/api/repos/stats` | List repositories with storage statistics |
 | `POST` | `/api/repos/init` | Initialize a new borg repository on the agent |
 | `GET` / `PUT` / `DELETE` | `/api/repos/{repo_id}` | Get, update, or delete a repository record |
-| `POST` | `/api/repos/{repo_id}/destroy` | Run `borg delete` to destroy the remote repository |
+| `POST` | `/api/repos/{repo_id}/destroy` | Delete the repository's directory on its host (`rm -rf`) and its record. `409` if there is no borg repository at its path; nothing is deleted then |
 | `POST` | `/api/repos/{repo_id}/sync` | Sync archive metadata from the repository |
 | `POST` | `/api/repos/{repo_id}/rescan` | Rebuild the searchable archive file index |
 | `POST` | `/api/repos/{repo_id}/reset-and-sync` | Clear cached metadata and re-sync |

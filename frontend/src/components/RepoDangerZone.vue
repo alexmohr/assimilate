@@ -106,11 +106,12 @@ async function confirmDelete(): Promise<void> {
   deleteLoading.value = true
   try {
     await destroyRepo(props.repo.id)
-    showDeleteDialog.value = false
     void router.push('/repos')
   } catch (e: unknown) {
     emit('error', extractError(e))
   } finally {
+    // The error, and Remove repository, which it may point to, are behind it.
+    showDeleteDialog.value = false
     deleteLoading.value = false
   }
 }

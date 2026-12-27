@@ -52,7 +52,7 @@ pub struct DiffQuery {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum ChangeCategory {
+pub(super) enum ChangeCategory {
     Added,
     Removed,
     Modified,
@@ -70,16 +70,19 @@ enum BorgDiffChangeType {
     Unknown(String),
 }
 
+/// Borg names what an added or removed entry is, except for a regular file.
 impl From<&str> for BorgDiffChangeType {
     fn from(value: &str) -> Self {
         match value {
-            "added" => Self::Added,
-            "removed" => Self::Removed,
+            "added" | "added directory" | "added link" | "added fifo" | "added chrdev"
+            | "added blkdev" => Self::Added,
+            "removed" | "removed directory" | "removed link" | "removed fifo"
+            | "removed chrdev" | "removed blkdev" => Self::Removed,
             "modified" => Self::Modified,
-            "mode changed" => Self::ModeChanged,
-            "owner changed" => Self::OwnerChanged,
-            "link target changed" => Self::LinkTargetChanged,
-            "time changed" => Self::TimeChanged,
+            "mode" | "mode changed" => Self::ModeChanged,
+            "owner" | "owner changed" => Self::OwnerChanged,
+            "changed link" | "link target changed" => Self::LinkTargetChanged,
+            "ctime" | "mtime" | "time changed" => Self::TimeChanged,
             other => Self::Unknown(other.to_string()),
         }
     }
@@ -101,7 +104,7 @@ fn classify_change(change_type: &BorgDiffChangeType) -> ChangeCategory {
 /// Parses one line of `borg diff --json-lines` output into a `(path, category)` pair,
 /// logging and skipping (rather than failing the whole diff) a line that isn't valid
 /// JSON or has no `path`.
-fn parse_diff_line(line: &str) -> Option<(String, ChangeCategory)> {
+pub(super) fn parse_diff_line(line: &str) -> Option<(String, ChangeCategory)> {
     let v: serde_json::Value = serde_json::from_str(line)
         .inspect_err(|e| {
             tracing::trace!(error = %e, "skipping unparseable borg diff line");
@@ -414,6 +417,41 @@ printf '%s\n' \
             classify_change(&BorgDiffChangeType::from("unknown type")),
             ChangeCategory::Modified
         );
+    }
+
+    /// Lines as borg 1.4.5 prints them.
+    #[test]
+    fn added_and_removed_entries_of_every_kind_are_told_from_modified_ones() {
+        use ChangeCategory::{Added, Modified, Removed};
+        for (changes, category) in [
+            (r#"{"size": 2, "type": "added"}"#, Added),
+            (r#"{"type": "added directory"}"#, Added),
+            (r#"{"type": "added link"}"#, Added),
+            (r#"{"type": "added fifo"}"#, Added),
+            (r#"{"type": "added chrdev"}"#, Added),
+            (r#"{"type": "added blkdev"}"#, Added),
+            (r#"{"size": 2, "type": "removed"}"#, Removed),
+            (r#"{"type": "removed directory"}"#, Removed),
+            (r#"{"type": "removed link"}"#, Removed),
+            (r#"{"type": "removed fifo"}"#, Removed),
+            (r#"{"type": "removed chrdev"}"#, Removed),
+            (r#"{"type": "removed blkdev"}"#, Removed),
+            (
+                r#"{"added": 7, "removed": 2, "type": "modified"}"#,
+                Modified,
+            ),
+            (r#"{"type": "changed link"}, {"type": "mtime"}"#, Modified),
+            (r#"{"type": "mode"}, {"type": "ctime"}"#, Modified),
+            (r#"{"type": "owner"}"#, Modified),
+            (r#"{"type": "ctime"}"#, Modified),
+        ] {
+            let line = format!(r#"{{"changes": [{changes}], "path": "etc/x"}}"#);
+            assert_eq!(
+                parse_diff_line(&line),
+                Some(("etc/x".to_owned(), category)),
+                "{line}"
+            );
+        }
     }
 
     #[test]

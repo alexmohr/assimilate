@@ -18,6 +18,7 @@ use super::{
     },
     indexing::{QueueArchiveIndexingArgs, queue_archive_indexing},
     listed_metadata::{MetadataListing, StoredArchives},
+    shifted_imports::correct_shifted_imports,
 };
 use crate::{
     AppState, RepoLock, api::archives::LOCK_WAIT_SECS, borg::Borg, db, error::ApiError,
@@ -441,6 +442,11 @@ pub(super) async fn partition_archives_to_sync<'a>(
         }
         removed
     };
+
+    let kept = archives
+        .iter()
+        .filter(|a| a["name"].as_str().is_none_or(|n| !replaced.contains(n)));
+    correct_shifted_imports(pool, repo_id, kept).await?;
 
     let mut unchanged = Vec::new();
     let to_import: Vec<&serde_json::Value> = match mode {

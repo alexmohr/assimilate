@@ -44,6 +44,9 @@ pub struct DomainQuery {
 /// entire large table.
 const MAX_PAGE_LIMIT: i64 = 1000;
 
+/// The environment variable borg reads its time zone from.
+const TZ_ENV_KEY: &str = "TZ";
+
 /// Rejects a negative `limit`/`offset`, or a `limit` above [`MAX_PAGE_LIMIT`],
 /// before either reaches a SQL `LIMIT`/`OFFSET` clause. Postgres itself
 /// refuses a negative value there, which without this check surfaces as an
@@ -95,10 +98,23 @@ pub fn borg_base_env(passphrase: &str) -> HashMap<String, String> {
     let mut env = HashMap::from([
         ("BORG_PASSPHRASE".to_owned(), passphrase.to_owned()),
         ("BORG_RSH".to_owned(), borg_rsh()),
+        // Borg 1.x prints local time without saying so; everything that reads
+        // its output takes it for UTC.
+        (TZ_ENV_KEY.to_owned(), "UTC".to_owned()),
     ]);
     if let Ok(sock) = std::env::var("SSH_AUTH_SOCK") {
         env.insert("SSH_AUTH_SOCK".to_owned(), sock);
     }
+    env
+}
+
+/// `env` for a borg command that goes by the server's own time zone instead of
+/// UTC: one whose output a person reads, or a prune, whose days and weeks end
+/// at local midnight.
+#[must_use]
+pub(crate) fn in_local_time(env: &HashMap<String, String>) -> HashMap<String, String> {
+    let mut env = env.clone();
+    env.remove(TZ_ENV_KEY);
     env
 }
 
@@ -323,6 +339,9 @@ pub fn generate_random_hex(len_bytes: usize) -> String {
     })
 }
 
+/// Checks that the directory borg will open for the repository path `path` can
+/// be listed on the host.
+///
 /// # Errors
 ///
 /// Returns [`ApiError::BadRequest`] if the request is invalid, and
@@ -338,7 +357,7 @@ pub async fn validate_path_exists(
         ssh_host: ssh_host.to_string(),
         ssh_user: ssh_user.to_string(),
         ssh_port: Some(ssh_port),
-        path: path.to_string(),
+        path: crate::repo_dir::RepoDir::from(path).sftp(),
     };
     let res = ssh::list_dir(&req).await?;
     if let Some(err) = res.error {
@@ -361,9 +380,9 @@ mod tests {
     use shared::provider::HostProvider;
 
     use super::{
-        BCRYPT_COST, borg_base_env_for_provider, borg_env_for_repo, is_below_current_cost,
-        padding_costs, validate_compression, validate_pagination, validate_path_exists,
-        validate_single_line, verify_password,
+        BCRYPT_COST, borg_base_env_for_provider, borg_env_for_repo, in_local_time,
+        is_below_current_cost, padding_costs, validate_compression, validate_pagination,
+        validate_path_exists, validate_single_line, verify_password,
     };
     use crate::{
         error::ApiError,
@@ -514,6 +533,16 @@ mod tests {
     }
 
     #[test]
+    fn borg_prints_utc_unless_it_is_to_go_by_the_servers_time_zone() {
+        let env = borg_base_env_for_provider("pw", HostProvider::Generic);
+        assert_eq!(env.get("TZ").map(String::as_str), Some("UTC"));
+
+        let local = in_local_time(&env);
+        assert!(!local.contains_key("TZ"));
+        assert_eq!(local.len(), env.len() - 1);
+    }
+
+    #[test]
     fn validate_pagination_accepts_zero_and_positive_values() {
         assert!(validate_pagination(0, 0).is_ok());
         assert!(validate_pagination(50, 100).is_ok());
@@ -589,5 +618,14 @@ mod tests {
             "{refused}"
         );
         assert!(check("/srv/borg").await.is_ok());
+
+        // Borg opens this one in the root directory as well, not in the
+        // login's home.
+        let refused = check("srv/private").await.unwrap_err().to_string();
+        assert!(
+            refused.contains("repo_path 'srv/private' does not"),
+            "{refused}"
+        );
+        assert!(check("./srv/private").await.is_ok());
     }
 }

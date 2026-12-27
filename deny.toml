@@ -8,7 +8,13 @@ all-features = true
 version = 2
 yanked = "deny"
 unmaintained = "workspace"
-ignore = []
+ignore = [
+    # zbus before 6.9 stops reading from D-Bus at a message with an unknown
+    # header field, so another local program can cut the desktop app off from
+    # the keychain on Linux. keyring 4 needs zbus 5, and keyring 5, which uses
+    # zbus 6, has no stable release yet. Remove with that update, see #1044.
+    "RUSTSEC-2026-0724",
+]
 
 [licenses]
 version = 2

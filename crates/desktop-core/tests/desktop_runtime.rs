@@ -15,11 +15,12 @@ use desktop_core::{
     process::{ChildSpec, EnvValue, Supervised},
     provision::{LocalServer, ProvisionError},
     runtime::{DesktopRuntime, RuntimeConfig, RuntimeError},
-    secrets::{InMemoryStore, SecretName, SecretStore, load_or_create},
+    secrets::{InMemoryStore, Secret, SecretName, SecretStore, load_or_create},
     status::BackupHealth,
     tray::{BackupAction, Pause},
 };
 use serde_json::{Value, json};
+use sqlx::{Connection as _, PgConnection};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::TcpListener,
@@ -415,4 +416,30 @@ async fn a_squatter_is_never_contacted_when_the_server_exits() {
 
     assert!(matches!(error, Some(RuntimeError::ServerExited(_))));
     assert_eq!(squatter_got, None);
+}
+
+#[tokio::test]
+#[ignore = "requires ASSIMILATE_TEST_PG_INSTALL_DIR"]
+async fn the_database_server_runs_with_fsync_on() {
+    let root = tempfile::tempdir().unwrap();
+    let config = PostgresConfig {
+        install_dir: env_path("ASSIMILATE_TEST_PG_INSTALL_DIR"),
+        superuser_password: Secret::generate(),
+        port: free_loopback_port().unwrap(),
+    };
+    let postgres = EmbeddedPostgres::start(&DesktopPaths::at(root.path().to_path_buf()), &config)
+        .await
+        .unwrap();
+
+    let mut connection = PgConnection::connect(postgres.database_url().expose())
+        .await
+        .unwrap();
+    let fsync: String = sqlx::query_scalar("SHOW fsync")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+    postgres.stop().await.unwrap();
+
+    assert_eq!(fsync, "on");
 }

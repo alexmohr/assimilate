@@ -228,17 +228,35 @@ jobs:
       # repository. Its root filesystem is pinned, and apt checks the packages
       # with the keys in it. Git's ssh.exe is first on this shell's PATH, so
       # this also shows that the agent does not pick that one.
+      # The runner was once lost in this step, without a log. So WSL gets less
+      # than its default of half the memory and every processor, a step that
+      # hangs ends while the runner can still send its log, and the log shows
+      # the memory and the processes over time.
       - name: Back up to a Linux repository host with the relayed SSH key
+        timeout-minutes: 15
         env:
           ROOTFS_URL: https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-amd64.tar.gz
           ROOTFS_SHA256: e77b6f10c2590cef872b33ee9f635a0e3fd1f57fb074c0e52b5c7f56147a0c86
           # Leaves the Linux paths below as they are.
           MSYS_NO_PATHCONV: "1"
           WSL_UTF8: "1"
+          # Ends by itself, so it cannot keep the step open.
+          FIGURES: |
+            foreach ($i in 1..40) {
+              $os = Get-CimInstance Win32_OperatingSystem
+              '{0:HH:mm:ss} {1:N0} MB free' -f (Get-Date), ($os.FreePhysicalMemory / 1KB)
+              Get-Process agent*, borg, ssh, vmmem* -ErrorAction SilentlyContinue |
+                ForEach-Object { '  {0} {1}: {2:N0} MB, {3:N0} s CPU' -f $_.Name, $_.Id, ($_.WorkingSet64 / 1MB), $_.CPU }
+              Start-Sleep 15
+            }
         run: |
           temp=$(cygpath -m "$RUNNER_TEMP")
           shared="$temp/borg-host-shared"
           mkdir "$shared"
+          printf '[wsl2]\nmemory=2GB\nprocessors=2\nswap=0\n' > "$(cygpath -u "$USERPROFILE")/.wslconfig"
+          pwsh -NoProfile -Command "$FIGURES" &
+          monitor=$!
+          trap 'kill "$monitor" || true' EXIT
           curl -fsSL --retry 5 -o "$temp/rootfs.tar.gz" "$ROOTFS_URL"
           echo "$ROOTFS_SHA256  $temp/rootfs.tar.gz" | sha256sum -c -
           wsl.exe --import borg-host "$(cygpath -w "$temp/borg-host")" "$(cygpath -w "$temp/rootfs.tar.gz")" --version 2
@@ -248,7 +266,7 @@ jobs:
           linux_shared="/mnt/${drive,,}${shared#*:}"
           log="$temp/borg-host.log"
           wsl.exe -d borg-host -u root --cd / -- bash "$linux_shared/borg-host.sh" "$linux_shared" > "$log" 2>&1 &
-          trap 'cat "$log"; wsl.exe --terminate borg-host || true' EXIT
+          trap 'kill "$monitor" || true; cat "$log"; wsl.exe --terminate borg-host || true' EXIT
           # WSL forwards localhost to it, or it is reached at its own address.
           host=
           for _ in $(seq 100); do

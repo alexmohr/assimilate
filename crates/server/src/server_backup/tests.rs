@@ -3,7 +3,10 @@
 
 use std::{collections::HashSet, time::Duration};
 
-use shared::types::{DeploymentMode, FindingKind};
+use shared::{
+    server_backup::ServerBackupHealth,
+    types::{DeploymentMode, FindingKind},
+};
 use sqlx::PgPool;
 use tempfile::TempDir;
 
@@ -543,4 +546,84 @@ async fn the_dashboard_asks_for_a_backup_and_then_for_a_kit(pool: PgPool) {
             .unwrap()
             .is_empty()
     );
+}
+
+/// Asks for the status all the while runs end, as a page or a script does.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_status_read_while_a_backup_ends_does_not_contradict_itself(pool: PgPool) {
+    let _gate = acquire_test_binary_gate().await;
+    let server = Fixture::new(pool, BORG).await;
+    server.choose(&["one"]).await;
+    let state = &server.state;
+    let result = RunResult {
+        outcome: ServerBackupOutcome::Ok,
+        archive_name: None,
+        size_bytes: None,
+        error: None,
+    };
+
+    // Each round ends the run at another point of the reading.
+    for pause in (0..4000).step_by(200).cycle().take(60) {
+        sqlx::query!("DELETE FROM server_backup_runs")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        let handle = state.server_backup.try_start(&state.shutdown_token);
+        let repos = db::server_backup::list_destinations(&state.pool)
+            .await
+            .unwrap();
+        let id = db::server_backup::start_run(&state.pool, repos.first().unwrap().repo_id)
+            .await
+            .unwrap();
+        let ends = async {
+            tokio::time::sleep(Duration::from_micros(pause)).await;
+            db::server_backup::finish_run(&state.pool, id, &result)
+                .await
+                .unwrap();
+            drop(handle);
+        };
+        let asks = async {
+            loop {
+                let status = status::response(state).await.unwrap();
+                let recorded = status.runs.first().unwrap().outcome.is_some();
+                assert!(
+                    !recorded || status.health == ServerBackupHealth::Current,
+                    "after {pause} µs: {status:?}"
+                );
+                assert!(recorded || status.running, "after {pause} µs: {status:?}");
+                if !status.running {
+                    break;
+                }
+            }
+        };
+        tokio::join!(ends, asks);
+    }
+}
+
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn the_pages_hear_of_the_end_once_the_backup_is_over(pool: PgPool) {
+    let _gate = acquire_test_binary_gate().await;
+    let server = Fixture::new(pool, BORG).await;
+    let state = &server.state;
+    let mut messages = state.ui_broadcast.subscribe();
+    let handle = state
+        .server_backup
+        .try_start(&state.shutdown_token)
+        .unwrap();
+    // Without its settings a run ends at once, and says so all the same.
+    sqlx::query!("DELETE FROM server_backup_settings")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    spawn(state, "alice".to_owned(), handle);
+
+    let message = tokio::time::timeout(Duration::from_secs(30), messages.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(message, ServerToUi::DataChanged), "{message:?}");
+    assert!(!state.server_backup.is_running());
 }

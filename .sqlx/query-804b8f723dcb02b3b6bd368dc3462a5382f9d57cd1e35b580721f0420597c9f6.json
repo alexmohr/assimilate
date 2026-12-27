@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM server_backup_settings",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "804b8f723dcb02b3b6bd368dc3462a5382f9d57cd1e35b580721f0420597c9f6"
+}

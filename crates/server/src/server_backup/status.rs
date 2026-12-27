@@ -231,9 +231,13 @@ fn run_response(row: RunRow) -> ServerBackupRunResponse {
 ///
 /// Returns an [`ApiError`] if any of them cannot be read.
 pub async fn response(state: &AppState) -> Result<ServerBackupResponse, ApiError> {
+    // In this order, because a backup may end in between: it records each run
+    // before it is over, and a repository's last success comes from its runs.
+    // So whatever is read as over here also counts in what is read after it.
+    let running = state.server_backup.is_running();
+    let runs = db::server_backup::list_runs(&state.pool, RECENT_RUNS).await?;
     let settings = db::server_backup::get_settings(&state.pool).await?;
     let destinations = db::server_backup::list_destinations(&state.pool).await?;
-    let runs = db::server_backup::list_runs(&state.pool, RECENT_RUNS).await?;
     let assessment = assess_rows(state, &settings, &destinations).await?;
     Ok(ServerBackupResponse {
         enabled: settings.enabled,
@@ -242,7 +246,7 @@ pub async fn response(state: &AppState) -> Result<ServerBackupResponse, ApiError
         keep_weekly: settings.keep_weekly,
         keep_monthly: settings.keep_monthly,
         next_run_at: settings.next_run_at,
-        running: state.server_backup.is_running(),
+        running,
         health: assessment.health,
         recovery_kit: RecoveryKitStatusResponse {
             state: assessment.kit,

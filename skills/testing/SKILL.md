@@ -75,7 +75,7 @@ cd frontend
 npm run e2e
 ```
 
-`sso-login.spec.ts` signs in through an OpenID Connect provider and needs a second server that may reach it. Both come from `.devcontainer/demo/docker-compose.sso.yml`, which the commands under [Run with coverage](#run-with-coverage) start too. It fails against the plain demo.
+The single sign-on test (`sso-login.spec.ts`) fails against the plain demo. Add the overlay from the next section, `docker-compose.sso.yml`, to run it.
 
 ### Run with coverage
 

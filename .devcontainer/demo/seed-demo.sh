@@ -2768,10 +2768,12 @@ echo "==> Seeding hosts with different protection scores..."
 # vault-offsite, which is append-only, and to offsite-hetzner at a hosting
 # provider, and both were checked and restore-tested. stale-report-01 is overdue
 # and has a single repository, so its score is low although that one passed a
-# check and has a current copy in S3 storage, and
-# unassigned-01 has no schedule at all. The yearly cron and an agent that never
-# connects keep the schedule from running. Its reports name no archive, so the
-# two repositories list no more archives than they hold.
+# check and has a current copy in S3 storage, and unassigned-01 has no schedule
+# at all. Two things keep edge-proxy's schedule from running: its agent never
+# connects, and its yearly run is due half a year after the seed. Its reports
+# name no archive, so the two repositories list no more archives than they hold.
+# They are 20 hours old, which leaves the dashboard's five recent activities to
+# the hosts that do back up.
 EDGE_ID=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc \
     "SELECT id FROM agents WHERE hostname = 'edge-proxy' AND domain = 'dc1.example.com'")
 HETZNER_ID=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc \
@@ -2780,8 +2782,10 @@ HETZNER_ID=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc \
 # the storage box cannot be reached.
 EDGE_SCHEDULE_ID=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -v ON_ERROR_STOP=1 -qtAc \
     "INSERT INTO schedules (name, repo_id, cron_expression, last_run_at, next_run_at)
-     VALUES ('Edge proxy, two offsite copies', $VAULT_ID, '0 6 1 1 *', NOW() - interval '1 hour',
-             date_trunc('year', NOW()) + interval '1 year 6 hours')
+     SELECT 'Edge proxy, two offsite copies', $VAULT_ID,
+            '0 6 1 ' || EXTRACT(MONTH FROM due_month) || ' *', NOW() - interval '20 hours',
+            due_month + interval '6 hours'
+     FROM (SELECT date_trunc('month', NOW() + interval '6 months') AS due_month) AS due
      RETURNING id")
 PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -v ON_ERROR_STOP=1 <<SQL > /dev/null
 BEGIN;
@@ -2793,15 +2797,15 @@ INSERT INTO backup_sources (schedule_id, path) VALUES ($EDGE_SCHEDULE_ID, '/etc/
 INSERT INTO backup_reports
     (agent_id, repo_id, schedule_id, started_at, finished_at, status, original_size,
      compressed_size, deduplicated_size, files_processed, duration_secs)
-SELECT $EDGE_ID, repo_id, $EDGE_SCHEDULE_ID, NOW() - interval '61 minutes',
-       NOW() - interval '1 hour', 'success', 1048576, 262144, 131072, 42, 60
+SELECT $EDGE_ID, repo_id, $EDGE_SCHEDULE_ID, NOW() - interval '20 hours 1 minute',
+       NOW() - interval '20 hours', 'success', 1048576, 262144, 131072, 42, 60
 FROM (VALUES ($VAULT_ID), ($HETZNER_ID)) AS r(repo_id);
 
 INSERT INTO restore_tests
     (id, schedule_id, agent_id, repo_id, archive_name, status, files_verified,
      bytes_verified, started_at, finished_at)
 SELECT gen_random_uuid(), $EDGE_SCHEDULE_ID, $EDGE_ID, repo_id, 'edge-proxy-haproxy',
-       'passed', 42, 1048576, NOW() - interval '51 minutes', NOW() - interval '50 minutes'
+       'passed', 42, 1048576, NOW() - interval '19 hours 1 minute', NOW() - interval '19 hours'
 FROM (VALUES ($VAULT_ID), ($HETZNER_ID)) AS r(repo_id);
 
 UPDATE schedules SET restore_test_interval_days = 30 WHERE id = $EDGE_SCHEDULE_ID;

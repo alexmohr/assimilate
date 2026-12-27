@@ -314,11 +314,6 @@ async function saveIdentity(): Promise<void> {
         hostname: hostnameChanged ? newHostname : undefined,
         display_name: identityDisplayName.value.trim() || null,
         domain: newDomain,
-        default_backup_paths: agent.value.default_backup_paths,
-        default_exclude_patterns: agent.value.default_exclude_patterns,
-        default_pre_backup_commands: agent.value.default_pre_backup_commands,
-        default_post_backup_commands: agent.value.default_post_backup_commands,
-        default_file_change_patterns_raw: agent.value.default_file_change_patterns_raw,
       },
       agent.value.domain,
     )

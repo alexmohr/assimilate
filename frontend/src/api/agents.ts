@@ -25,6 +25,7 @@ export interface CreateAgentRequest {
   domain?: string | null
 }
 
+/** A default that is left out keeps its value; an empty one clears it. */
 export interface UpdateAgentRequest {
   hostname?: string
   display_name?: string | null

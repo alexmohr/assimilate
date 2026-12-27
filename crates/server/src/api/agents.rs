@@ -49,6 +49,8 @@ pub struct CreateAgentRequest {
 }
 
 /// Request payload for updating an agent's configuration.
+///
+/// A default that is left out keeps its value. An empty one clears it.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct UpdateAgentRequest {
     /// New hostname (if changing).
@@ -59,23 +61,17 @@ pub struct UpdateAgentRequest {
     /// the same hostname.
     pub domain: Option<String>,
     /// Default backup source paths.
-    #[serde(default)]
-    pub default_backup_paths: Vec<String>,
+    pub default_backup_paths: Option<Vec<String>>,
     /// Default exclude patterns.
-    #[serde(default)]
-    pub default_exclude_patterns: Vec<String>,
+    pub default_exclude_patterns: Option<Vec<String>>,
     /// Include patterns: exceptions to the excludes.
-    #[serde(default)]
-    pub default_include_patterns: Vec<String>,
+    pub default_include_patterns: Option<Vec<String>>,
     /// Default pre-backup commands.
-    #[serde(default)]
-    pub default_pre_backup_commands: Vec<HookCommand>,
+    pub default_pre_backup_commands: Option<Vec<HookCommand>>,
     /// Default post-backup commands.
-    #[serde(default)]
-    pub default_post_backup_commands: Vec<HookCommand>,
+    pub default_post_backup_commands: Option<Vec<HookCommand>>,
     /// Default file change detection patterns.
-    #[serde(default)]
-    pub default_file_change_patterns_raw: String,
+    pub default_file_change_patterns_raw: Option<String>,
 }
 
 /// Rejects an agent update whose strings exceed their [`MaxLen`] caps.
@@ -84,22 +80,22 @@ fn validate_update_agent_lengths(req: &UpdateAgentRequest) -> Result<(), ApiErro
     helpers::validate_opt_max_len(req.display_name.as_deref(), "display_name", MaxLen::Name)?;
     helpers::validate_opt_max_len(req.domain.as_deref(), "domain", MaxLen::Hostname)?;
     helpers::validate_each_max_len(
-        &req.default_backup_paths,
+        req.default_backup_paths.as_deref().unwrap_or_default(),
         "default_backup_paths",
         MaxLen::Path,
     )?;
     helpers::validate_each_max_len(
-        &req.default_exclude_patterns,
+        req.default_exclude_patterns.as_deref().unwrap_or_default(),
         "default_exclude_patterns",
         MaxLen::Path,
     )?;
     helpers::validate_each_max_len(
-        &req.default_include_patterns,
+        req.default_include_patterns.as_deref().unwrap_or_default(),
         "default_include_patterns",
         MaxLen::Path,
     )?;
-    helpers::validate_max_len(
-        &req.default_file_change_patterns_raw,
+    helpers::validate_opt_max_len(
+        req.default_file_change_patterns_raw.as_deref(),
         "default_file_change_patterns_raw",
         MaxLen::Text,
     )
@@ -409,7 +405,7 @@ pub async fn get_agent(
         (status = 409, description = "Hostname is ambiguous; specify a domain"),
     )
 )]
-/// Update an agent.
+/// Update an agent. Defaults that are left out of the request keep their value.
 ///
 /// # Errors
 ///
@@ -424,8 +420,15 @@ pub async fn update_agent(
     validate_update_agent_lengths(&req)?;
     let existing =
         db::get_agent_by_hostname(&state.pool, &hostname, query.domain.as_deref()).await?;
-    super::schedules::validate_hook_commands(&req.default_pre_backup_commands)?;
-    super::schedules::validate_hook_commands(&req.default_post_backup_commands)?;
+    for commands in [
+        &req.default_pre_backup_commands,
+        &req.default_post_backup_commands,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        super::schedules::validate_hook_commands(commands)?;
+    }
     let new_hostname = req.hostname.as_deref().unwrap_or(&hostname);
     let agent = db::update_agent(
         &state.pool,
@@ -434,12 +437,30 @@ pub async fn update_agent(
         db::AgentDefaults {
             display_name: req.display_name.as_deref(),
             domain: req.domain.as_deref(),
-            default_backup_paths: &req.default_backup_paths,
-            default_exclude_patterns: &req.default_exclude_patterns,
-            default_include_patterns: &req.default_include_patterns,
-            default_pre_backup_commands: &req.default_pre_backup_commands,
-            default_post_backup_commands: &req.default_post_backup_commands,
-            default_file_change_patterns_raw: &req.default_file_change_patterns_raw,
+            default_backup_paths: req
+                .default_backup_paths
+                .as_deref()
+                .unwrap_or(&existing.default_backup_paths),
+            default_exclude_patterns: req
+                .default_exclude_patterns
+                .as_deref()
+                .unwrap_or(&existing.default_exclude_patterns),
+            default_include_patterns: req
+                .default_include_patterns
+                .as_deref()
+                .unwrap_or(&existing.default_include_patterns),
+            default_pre_backup_commands: req
+                .default_pre_backup_commands
+                .as_deref()
+                .unwrap_or(&existing.default_pre_backup_commands),
+            default_post_backup_commands: req
+                .default_post_backup_commands
+                .as_deref()
+                .unwrap_or(&existing.default_post_backup_commands),
+            default_file_change_patterns_raw: req
+                .default_file_change_patterns_raw
+                .as_deref()
+                .unwrap_or(&existing.default_file_change_patterns_raw),
         },
     )
     .await?;
@@ -1297,6 +1318,70 @@ mod tests {
         .unwrap();
         assert!(deleted.success);
         assert!(state.ui_broadcast.current_active_backups().is_empty());
+    }
+
+    /// The defaults of `agent`, as its `GET` answer names them.
+    fn defaults_of(agent: &AgentResponse) -> Value {
+        json!({
+            "default_backup_paths": agent.default_backup_paths,
+            "default_exclude_patterns": agent.default_exclude_patterns,
+            "default_include_patterns": agent.default_include_patterns,
+            "default_pre_backup_commands": agent.default_pre_backup_commands,
+            "default_post_backup_commands": agent.default_post_backup_commands,
+            "default_file_change_patterns_raw": agent.default_file_change_patterns_raw,
+        })
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_agent_update_keeps_the_defaults_it_leaves_out(pool: PgPool) {
+        let state = build_test_state(pool.clone(), b"agents-update-test-key");
+        let admin = insert_auth_user(&pool, "agent-editor").await;
+        db::insert_agent(&pool, "files-host", None, "hash", None, None)
+            .await
+            .unwrap();
+        let update = async |body: Value| {
+            update_agent(
+                State(state.clone()),
+                RequireAdmin(admin.clone()),
+                Path("files-host".to_owned()),
+                Query(DomainQuery { domain: None }),
+                ApiJson(update_request(&body)),
+            )
+            .await
+            .map(|Json(agent)| agent)
+        };
+        let all = json!({
+            "default_backup_paths": ["/home"],
+            "default_exclude_patterns": ["/home/*/.cache"],
+            "default_include_patterns": ["/home/*/.cache/keep"],
+            "default_pre_backup_commands": [{ "command": "sync", "timeout_seconds": 30 }],
+            "default_post_backup_commands": [{ "command": "date", "timeout_seconds": null }],
+            "default_file_change_patterns_raw": "*.log ignore",
+        });
+        let set = update(all.clone()).await.unwrap();
+        assert_eq!(defaults_of(&set), all);
+
+        let renamed = update(json!({ "display_name": "Files" })).await.unwrap();
+        assert_eq!(renamed.display_name.as_deref(), Some("Files"));
+        assert_eq!(defaults_of(&renamed), all);
+
+        let refused = update(json!({
+            "default_post_backup_commands": [{ "command": "date", "timeout_seconds": 0 }],
+        }))
+        .await;
+        assert!(matches!(refused, Err(ApiError::BadRequest(_))));
+
+        let empty = json!({
+            "default_backup_paths": [],
+            "default_exclude_patterns": [],
+            "default_include_patterns": [],
+            "default_pre_backup_commands": [],
+            "default_post_backup_commands": [],
+            "default_file_change_patterns_raw": "",
+        });
+        let cleared = update(empty.clone()).await.unwrap();
+        assert_eq!(defaults_of(&cleared), empty);
     }
 
     #[ignore = "requires DATABASE_URL"]

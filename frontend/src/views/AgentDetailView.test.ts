@@ -1261,6 +1261,25 @@ describe('AgentDetailView - identity, token and merge', () => {
     expect(wrapper.text()).not.toContain('Hostname changed from')
   })
 
+  // The server keeps what a request leaves out. Listing the host's files here
+  // once missed the include patterns, and every save cleared them.
+  it("sends only the identity, so the host's files stay as they are", async () => {
+    const wrapper = await render({
+      domain: null,
+      default_backup_paths: ['/home'],
+      default_include_patterns: ['/home/*/.cache/keep'],
+    })
+    vi.mocked(apiClient.put).mockResolvedValue({ data: { ...mockAgent } } as never)
+
+    await clickMenuAction(wrapper, 'Edit identity')
+    await wrapper.find('input[placeholder="Optional friendly name"]').setValue('Test Box')
+    await clickButton(wrapper, 'Save')
+
+    expect(vi.mocked(apiClient.put).mock.calls).toEqual([
+      ['/agents/test-host', { display_name: 'Test Box', domain: null }, { params: {} }],
+    ])
+  })
+
   // Changing only the domain must not trigger the hostname-rename alias
   // offer, but it does need to land in the URL so a bookmarked/shared link
   // to this agent keeps resolving to it once its domain is set.

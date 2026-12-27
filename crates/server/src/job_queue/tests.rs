@@ -543,3 +543,32 @@ fn a_cancel_takes_only_the_jobs_it_covers() {
         assert_eq!(queue.unsent_runs(1).len(), spared.len(), "{scope:?}");
     }
 }
+
+/// The same run is queued once, and being refused a second place leaves its
+/// report to the first.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_run_in_the_queue_is_not_queued_again(pool: PgPool) {
+    let (target, spec) = queued_run(&pool, "queued-twice").await;
+    let spec = JobSpec {
+        origin: JobOrigin::Manual,
+        ..spec
+    };
+    allow_one_job(&pool).await;
+    let queue = JobQueue::default();
+    let _running = queue.admit(&pool, backup(99)).await.unwrap();
+    let _waiting = queue.join(spec.clone()).unwrap();
+
+    let again = queue.admit(&pool, spec.clone()).await;
+
+    assert_eq!(again.err(), Some(NotAdmitted::AlreadyQueued));
+    assert_eq!(queue.list().len(), 2);
+    let (status, reason, abandoned) = report_of(&pool, &target).await;
+    assert_eq!((status, abandoned), (ReportStatus::Pending, false));
+    assert_eq!(reason, None);
+    let another_run = JobSpec {
+        run_id: Some("asked-for-again".to_owned()),
+        ..spec
+    };
+    assert!(queue.join(another_run).is_ok(), "a run of its own");
+}

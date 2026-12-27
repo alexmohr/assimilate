@@ -350,6 +350,10 @@ pub enum NotAdmitted {
     /// The same work was still waiting from an earlier occurrence.
     #[error("not run: the schedule's previous run was still waiting in the job queue")]
     AlreadyWaiting,
+    /// The very same run is in the queue already, and has not been sent yet.
+    /// Its report is that one's to settle.
+    #[error("the run is already in the job queue")]
+    AlreadyQueued,
 }
 
 /// What [`JobQueue::withdraw`] found.
@@ -399,12 +403,15 @@ impl JobQueue {
     ///
     /// # Errors
     ///
-    /// Returns why the job will not run: it was taken out of the queue, or it
-    /// came due while the same work was still waiting.
+    /// Returns why the job will not run: it was taken out of the queue, it is
+    /// in there already, or it came due while the same work was still waiting.
     pub async fn admit(&self, pool: &PgPool, spec: JobSpec) -> Result<JobTicket, NotAdmitted> {
         self.refresh_limits(pool).await;
         let report = spec.report();
-        let ticket = self.join(spec);
+        let ticket = match spec.origin {
+            JobOrigin::Manual => self.join_once(spec),
+            JobOrigin::Schedule | JobOrigin::CatchUp => self.join(spec),
+        };
         // Settled here, so that every caller leaves the same report behind.
         let admitted = match ticket {
             Ok(ticket) => {
@@ -444,11 +451,34 @@ impl JobQueue {
         self.state().limits
     }
 
+    /// Adds a job as [`Self::join`] does, but refuses a run that is in the
+    /// queue already and has not been sent, such as one that two reconnects of
+    /// its agent both found pending.
+    fn join_once(&self, spec: JobSpec) -> Result<JobTicket, NotAdmitted> {
+        let state = self.state();
+        if let Some(report) = spec.report()
+            && state
+                .entries
+                .iter()
+                .any(|entry| !entry.runs() && entry.spec.report().as_ref() == Some(&report))
+        {
+            return Err(NotAdmitted::AlreadyQueued);
+        }
+        self.join_locked(state, spec)
+    }
+
     /// Adds a job to the queue, and gives it its turn at once if it can have
     /// one. A job that came due while the same work still waits is refused:
     /// two runs back to back would only do the same thing twice.
     pub(crate) fn join(&self, spec: JobSpec) -> Result<JobTicket, NotAdmitted> {
-        let mut state = self.state();
+        self.join_locked(self.state(), spec)
+    }
+
+    fn join_locked(
+        &self,
+        mut state: MutexGuard<'_, QueueState>,
+        spec: JobSpec,
+    ) -> Result<JobTicket, NotAdmitted> {
         if spec.origin == JobOrigin::Schedule && state.has_unstarted(&spec) {
             return Err(NotAdmitted::AlreadyWaiting);
         }

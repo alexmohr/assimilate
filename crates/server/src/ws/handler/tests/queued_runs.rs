@@ -4,6 +4,8 @@
 //! Runs a person asked for while the agent was away, once jobs are limited:
 //! they go through the job queue instead of straight to the agent.
 
+use futures_util::FutureExt as _;
+
 use super::*;
 use crate::test_support::take_the_only_turn;
 
@@ -92,4 +94,81 @@ async fn a_pending_run_whose_schedule_is_gone_is_not_queued(pool: PgPool) {
         "{logs}"
     );
     assert_eq!(queued(&state).len(), 0);
+}
+
+/// Two connections in quick succession can both find a run pending. The one
+/// that comes second must not run it again.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_pending_run_two_connections_found_runs_once(pool: PgPool) {
+    let (agent, repo, schedule) = create_agent_repo_schedule(&pool).await;
+    crate::db::update_repo_ssh_host_key(&pool, repo.id, "ssh-ed25519 AAAATEST")
+        .await
+        .expect("pin host key");
+    let state = build_test_state(pool.clone());
+    let running = take_the_only_turn(&pool, state.repo_lock.jobs()).await;
+    let now = Timestamp::now();
+    crate::db::insert_backup_pending(
+        &pool,
+        agent.id,
+        repo.id,
+        Some(schedule.id),
+        "run-twice",
+        now,
+    )
+    .await
+    .expect("queue run");
+    let (tx, mut rx) = mpsc::channel(32);
+    state
+        .registry
+        .register(agent.id, tx, false, None, None)
+        .await;
+    let hand_over = || {
+        let target = crate::db::ScheduleRunTarget {
+            agent_id: agent.id,
+            hostname: agent.hostname.clone(),
+        };
+        let run_id = "run-twice".to_owned();
+        super::super::connection::queue_pending_run(&state, target, repo.id, schedule.id, run_id)
+    };
+
+    hand_over().await;
+    hand_over().await;
+    while queued(&state).len() < 2 {
+        tokio::task::yield_now().await;
+    }
+    drop(running);
+    let mut next_start = async || loop {
+        let message = rx.recv().await.expect("the agent stays connected");
+        if let ServerToAgent::RunBackupNow { run_id, .. } = message {
+            break run_id;
+        }
+    };
+    let started = tokio::time::timeout(Duration::from_secs(10), next_start())
+        .await
+        .expect("it runs once it has its turn");
+    assert_eq!(started.as_deref(), Some("run-twice"));
+    let run_id = Some("run-twice");
+    crate::db::insert_backup_started(&pool, agent.id, repo.id, None, now, None, run_id)
+        .await
+        .expect("start run");
+    // Another arrives while it runs, still going by what it read before.
+    hand_over().await;
+    state
+        .completion_bus
+        .publish(crate::ws::completion_bus::OperationOutcome {
+            agent_id: agent.id,
+            repo_id: repo.id,
+            kind: shared::types::ScheduleType::Backup,
+            run_id: run_id.map(str::to_owned),
+            success: true,
+        });
+
+    state
+        .background_task_tracker
+        .assert_idle(Duration::from_secs(10))
+        .await;
+    assert_eq!(queued(&state).len(), 0);
+    let again = next_start().now_or_never();
+    assert_eq!(again, None, "it has run already");
 }

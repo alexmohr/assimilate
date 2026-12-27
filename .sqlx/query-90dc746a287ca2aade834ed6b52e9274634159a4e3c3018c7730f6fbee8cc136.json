@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT status AS \"status: ReportStatus\", abandoned FROM backup_reports WHERE run_id = $1 AND agent_id = $2 AND repo_id = $3 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "status: ReportStatus",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "backup_reports",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "abandoned",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "backup_reports",
+            "name": "abandoned"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "90dc746a287ca2aade834ed6b52e9274634159a4e3c3018c7730f6fbee8cc136"
+}

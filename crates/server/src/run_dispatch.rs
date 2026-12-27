@@ -19,7 +19,7 @@ use shared::{
 
 use crate::{
     AppState, config_assembler, db,
-    job_queue::{JobAgent, JobRepo, JobSpec, JobTicket},
+    job_queue::{JobAgent, JobRepo, JobSpec, JobTicket, NotAdmitted},
     power,
     repo_op_tracker::RepoOpTracker,
     ws::{
@@ -229,6 +229,16 @@ async fn run_target(
             release_target(state, target, request, &dependencies, released).await;
             return false;
         }
+        TargetDispatch::AlreadyStarted => {
+            tracing::info!(
+                hostname = %target.hostname,
+                schedule_id,
+                %origin,
+                "started already; not sending it again"
+            );
+            release_target(state, target, request, &dependencies, released).await;
+            return false;
+        }
         TargetDispatch::NotSent(unsent) => match origin {
             // A manual backup stays `pending`, queued for the agent's reconnect.
             RunOrigin::Manual => false,
@@ -320,7 +330,8 @@ async fn show_until_done(
 }
 
 /// Waits in the job queue until `target` may run, however long that takes.
-/// `None` when it was cancelled there, which settles its report.
+/// `None` when it was cancelled there, which settles its report, or when the
+/// same run is in the queue already.
 async fn wait_for_turn(
     state: &AppState,
     target: &db::ScheduleRunTarget,
@@ -344,8 +355,15 @@ async fn wait_for_turn(
         .jobs()
         .admit(&state.pool, spec)
         .await
-        .inspect_err(|_| {
-            log_cancelled_before_dispatch(target, request);
+        .inspect_err(|why| match why {
+            NotAdmitted::AlreadyQueued => tracing::info!(
+                hostname = %target.hostname,
+                schedule_id = request.schedule_id,
+                "in the job queue already; not queueing it again"
+            ),
+            NotAdmitted::Withdrawn | NotAdmitted::AlreadyWaiting => {
+                log_cancelled_before_dispatch(target, request);
+            }
         })
         .ok()
 }
@@ -625,6 +643,8 @@ enum TargetDispatch {
     NotSent(Unsent),
     /// The run was cancelled before its command went out, so none was sent.
     CancelledBeforeDispatch,
+    /// The agent has started the run already, so no second command was sent.
+    AlreadyStarted,
 }
 
 /// Why a run's command did not reach its agent.
@@ -738,6 +758,7 @@ async fn trigger_target(
             TargetDispatch::Sent
         }
         Ok(TriggerSent::CancelledBeforeDispatch) => TargetDispatch::CancelledBeforeDispatch,
+        Ok(TriggerSent::AlreadyStarted) => TargetDispatch::AlreadyStarted,
         Err(e) => {
             tracing::warn!(
                 hostname = %target.hostname,
@@ -757,10 +778,13 @@ pub(crate) enum TriggerSent {
     Sent,
     /// The run was cancelled before its trigger went out, so it was not sent.
     CancelledBeforeDispatch,
+    /// The agent has started the run already, so it was not sent again.
+    AlreadyStarted,
 }
 
 /// Sends a run's trigger (`RunBackupNow` and the like) to its agent, unless
-/// the run was cancelled since its pending report was recorded. Every
+/// the run was cancelled, or has started, since its pending report was
+/// recorded. Every
 /// dispatch of a run - a scheduled tick, Run now and a catch-up - sends it
 /// through here.
 ///
@@ -796,6 +820,9 @@ pub(crate) async fn send_trigger(
     let lock = match db::dispatch::lock_report_for_dispatch(pool, run_id, agent_id, repo_id).await {
         Ok(db::dispatch::DispatchLock::Cancelled) => {
             return Ok(TriggerSent::CancelledBeforeDispatch);
+        }
+        Ok(db::dispatch::DispatchLock::AlreadyStarted) => {
+            return Ok(TriggerSent::AlreadyStarted);
         }
         Ok(db::dispatch::DispatchLock::Locked(tx)) => Some(tx),
         Err(e) => {
@@ -1679,6 +1706,57 @@ mod tests {
             rx.try_recv().is_err(),
             "the cancelled run's trigger must not be sent"
         );
+    }
+
+    /// A run its agent has started is not sent a second time. One the server
+    /// gave up on may be: nothing says the agent still runs it.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn send_trigger_does_not_send_a_run_that_has_started(pool: sqlx::PgPool) {
+        let (agent, repo, schedule) =
+            insert_schedule_with_target(&pool, "send-once-host", "0 2 * * *").await;
+        let registry = AgentRegistry::new();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        registry.register(agent.id, tx, false, None, None).await;
+        let send = || {
+            let site = power::RunEventSite {
+                run_id: "run-once",
+                agent_id: agent.id,
+                repo_id: repo.id,
+                hostname: &agent.hostname,
+            };
+            let msg = ServerToAgent::RunBackupNow {
+                repo_id: RepoId(repo.id),
+                schedule_id: Some(schedule.id),
+                request_id: None,
+                run_id: Some("run-once".to_owned()),
+            };
+            send_trigger(&pool, &registry, site, msg)
+        };
+        let now = Timestamp::now();
+        db::insert_backup_pending(&pool, agent.id, repo.id, Some(schedule.id), "run-once", now)
+            .await
+            .unwrap();
+        let schedule_id = Some(schedule.id);
+        db::insert_backup_started(
+            &pool,
+            agent.id,
+            repo.id,
+            schedule_id,
+            now,
+            None,
+            Some("run-once"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(send().await.unwrap(), TriggerSent::AlreadyStarted);
+        assert!(rx.try_recv().is_err(), "it must not run twice");
+
+        db::fail_started_backups_for_agent_restart(&pool, agent.id, &agent.hostname)
+            .await
+            .unwrap();
+        assert_eq!(send().await.unwrap(), TriggerSent::Sent);
     }
 
     /// Gives a schedule a missed-backup streak of `count`, as earlier ticks

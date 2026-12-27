@@ -1553,7 +1553,10 @@ async fn run_sequential_target(
     match crate::run_dispatch::send_trigger(ctx.pool, ctx.registry, target_site(ctx, target), msg)
         .await
     {
-        Ok(crate::run_dispatch::TriggerSent::CancelledBeforeDispatch) => {
+        Ok(
+            crate::run_dispatch::TriggerSent::CancelledBeforeDispatch
+            | crate::run_dispatch::TriggerSent::AlreadyStarted,
+        ) => {
             return skip_cancelled_target(ctx, power, target, marked_triggered, triggered_tx).await;
         }
         Ok(crate::run_dispatch::TriggerSent::Sent) => {
@@ -1690,7 +1693,7 @@ async fn skip_cancelled_target(
         hostname = %target.hostname,
         repo_id = target.repo_id,
         schedule_id = ctx.schedule_id,
-        "sequential: cancelled before dispatch, not starting this target"
+        "sequential: cancelled or started before dispatch, not starting this target"
     );
     teardown_power_for_target(power).await;
     spend_occurrence(ctx, marked_triggered, triggered_tx).await;

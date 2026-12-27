@@ -42,13 +42,15 @@ pub(super) async fn record_dequeued(pool: &PgPool, target: Option<&RunTarget>) {
     }
 }
 
-/// Settles the report of a job that will not run.
+/// Settles the report of a job that will not run, unless the same run is still
+/// in the queue to settle it.
 pub(super) async fn settle_unadmitted(pool: &PgPool, target: Option<&RunTarget>, why: NotAdmitted) {
     let Some(target) = target else {
         return;
     };
     let reason = why.to_string();
     let settled = match why {
+        NotAdmitted::AlreadyQueued => return,
         NotAdmitted::Withdrawn => db::job_queue::cancel_unsent(pool, target, &reason).await,
         NotAdmitted::AlreadyWaiting => {
             db::settle_pending_report_for_target(

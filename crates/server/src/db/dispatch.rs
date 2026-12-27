@@ -5,6 +5,7 @@
 //! that arrives before the run's trigger went out keeps the trigger from
 //! being sent - see [`crate::run_dispatch::send_trigger`].
 
+use shared::types::ReportStatus;
 use sqlx::PgPool;
 
 use crate::error::ApiError;
@@ -58,14 +59,18 @@ pub async fn cancel_pending_backup_reports_except(
 pub enum DispatchLock {
     /// The run was cancelled before its trigger went out: send nothing.
     Cancelled,
+    /// The agent has started the run already, so it was sent before: send
+    /// nothing, or it would run twice.
+    AlreadyStarted,
     /// Send the trigger, then commit: a cancel of the run waits until then.
     Locked(sqlx::Transaction<'static, sqlx::Postgres>),
 }
 
 /// Locks run `run_id`'s report rows for `agent_id` and `repo_id` while its
-/// trigger is sent, and tells whether the run was cancelled before that. A run
-/// with no report row, such as a check or verify a catch-up starts, is never
-/// found cancelled.
+/// trigger is sent, and tells whether the run was cancelled or has started
+/// before that. A run with no report row, such as a check or verify a catch-up
+/// starts, is never found to be either. One the server gave up on may be sent
+/// again: it counts as started only once the agent reports it.
 ///
 /// # Errors
 ///
@@ -77,9 +82,9 @@ pub async fn lock_report_for_dispatch(
     repo_id: i64,
 ) -> Result<DispatchLock, ApiError> {
     let mut tx = pool.begin().await.map_err(ApiError::Database)?;
-    let cancelled = sqlx::query_scalar!(
-        "SELECT status = 'cancelled' AS \"cancelled!\" FROM backup_reports WHERE run_id = $1 AND \
-         agent_id = $2 AND repo_id = $3 FOR UPDATE",
+    let reports = sqlx::query!(
+        "SELECT status AS \"status: ReportStatus\", abandoned FROM backup_reports WHERE run_id = \
+         $1 AND agent_id = $2 AND repo_id = $3 FOR UPDATE",
         run_id,
         agent_id,
         repo_id,
@@ -87,9 +92,18 @@ pub async fn lock_report_for_dispatch(
     .fetch_all(&mut *tx)
     .await
     .map_err(ApiError::Database)?;
-    if cancelled.contains(&true) {
+    let refused = reports.into_iter().find_map(|report| match report.status {
+        ReportStatus::Cancelled => Some(DispatchLock::Cancelled),
+        _ if report.abandoned => None,
+        ReportStatus::Started
+        | ReportStatus::Success
+        | ReportStatus::Warning
+        | ReportStatus::Failed => Some(DispatchLock::AlreadyStarted),
+        ReportStatus::Pending | ReportStatus::Skipped => None,
+    });
+    if let Some(refused) = refused {
         tx.rollback().await.map_err(ApiError::Database)?;
-        return Ok(DispatchLock::Cancelled);
+        return Ok(refused);
     }
     Ok(DispatchLock::Locked(tx))
 }

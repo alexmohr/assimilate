@@ -101,7 +101,7 @@ Select an entry to open its activity record or schedule configuration.
 
 ## Repository Capacity
 
-Repository Capacity shows one row per enabled repository with current deduplicated size and configured quota utilization. Quota state is displayed as unconfigured, healthy, warning, or critical.
+Repository Capacity shows one row per enabled repository with current deduplicated size and configured quota utilization. Quota state is displayed as unconfigured, healthy, warning, or critical. A user who [may not see quotas](quotas.md) sees every repository as unconfigured, and no quota findings.
 
 The current repository schema does not provide enough authoritative historical samples for defensible growth and exhaustion estimates. The dashboard therefore displays **Insufficient history** instead of extrapolating from incomplete data.
 

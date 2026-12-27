@@ -28,6 +28,7 @@ use super::{
     auth::{AuthUser, RequireAdmin},
     helpers::{Days, PageLimit},
     permissions::{administers_every_repo, check_repo_permission},
+    principal,
     read_scope::{
         readable_repos, require_readable_repo, visible_agent_hostnames, visible_agents,
         visible_schedules,
@@ -184,10 +185,19 @@ pub async fn dashboard_overview(
         .filter(|u| repos.allows(u.repo_id))
         .collect();
     let sees_detail = administers_every_repo(&state.pool, &auth).await?;
+    // A quota is for whoever reads every repository, as in the repository
+    // list. Anyone else is shown the repository as if it had none.
+    let sees_quotas = principal::reads_every_repo(
+        auth.principal(),
+        &principal::effective_permissions(&state.pool, auth.principal()).await?,
+    );
     let repositories: Vec<_> = repositories
         .into_iter()
         .filter(|r| repos.allows(r.repo_id))
         .map(|r| db::dashboard::RepositoryRow {
+            quota_enabled: r.quota_enabled.filter(|_| sees_quotas),
+            warn_bytes: r.warn_bytes.filter(|_| sees_quotas),
+            critical_bytes: r.critical_bytes.filter(|_| sees_quotas),
             import_error: r
                 .import_error
                 .map(|error| borg_failure::for_reader(error, sees_detail)),

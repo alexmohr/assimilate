@@ -141,6 +141,19 @@ const { onMessage } = useWebSocket()
 const selectedAgentIds = ref<number[]>([])
 const repoTargets = ref<ScheduleRepoTarget[]>([])
 /**
+ * The targets as loaded or last saved. They leave out a repository the caller
+ * may not read, so a save sends the list only when it was changed: sending it
+ * back would ask to drop the ones left out.
+ */
+const storedRepoTargets = ref<ScheduleRepoTarget[]>([])
+
+function sameTargets(a: ScheduleRepoTarget[], b: ScheduleRepoTarget[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((t, i) => t.repo_id === b[i].repo_id && t.required === b[i].required)
+  )
+}
+/**
  * The schedule's repositories whose host did not answer for an occurrence and
  * are waiting to be caught up. Kept apart from `repoTargets`, which is the
  * Settings form's own state and is sent back on save.
@@ -556,6 +569,7 @@ async function loadData(): Promise<void> {
       repo_id: t.repo_id,
       required: t.required,
     }))
+    storedRepoTargets.value = repoTargets.value.map((t) => ({ ...t }))
     pendingRepoCatchUps.value = repoTargetRows
       .filter((t) => t.catch_up_pending_for != null)
       .map((t) => t.repo_id)
@@ -750,7 +764,9 @@ async function save(): Promise<void> {
         saveError.value = 'Schedule not found'
         return
       }
-      if (repoTargetsProblem(repoTargets.value)) {
+      const savedTargets = repoTargets.value.map((t) => ({ ...t }))
+      const targetsChanged = !sameTargets(savedTargets, storedRepoTargets.value)
+      if (targetsChanged && repoTargetsProblem(savedTargets)) {
         saveError.value = 'Select at least one repository, and mark at least one of them required.'
         return
       }
@@ -786,11 +802,14 @@ async function save(): Promise<void> {
       const updated = await updateSchedule(scheduleId, {
         ...payload,
         agent_ids: selectedAgentIds.value,
-        repo_id: primaryTargetRepoId(repoTargets.value),
-        repo_targets: repoTargets.value,
+        ...(targetsChanged && {
+          repo_id: primaryTargetRepoId(savedTargets),
+          repo_targets: savedTargets,
+        }),
         on_failure: onFailure.value,
       })
       schedule.value = updated
+      storedRepoTargets.value = savedTargets
       // The schedule row carries no paths (they are their own endpoint, read
       // on load), so the ones just saved are kept rather than blanked.
       const savedPaths = form.value.backup_sources

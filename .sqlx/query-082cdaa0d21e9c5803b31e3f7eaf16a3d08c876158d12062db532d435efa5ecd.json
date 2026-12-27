@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE schedules SET next_run_at = $2 WHERE id = $1 AND enabled AND next_run_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "082cdaa0d21e9c5803b31e3f7eaf16a3d08c876158d12062db532d435efa5ecd"
+}

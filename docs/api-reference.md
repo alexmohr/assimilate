@@ -115,6 +115,8 @@ A backup schedule's `files_mode` decides whose files it reads: `host` (each host
 
 A save moves the schedule's next run only when it changes when the schedule fires: a different `cron_expression`, or `enabled` turning on or off. Turning a schedule on or off this way also resets its failure count and auto-disable state. Any other edit keeps the next run where it was, so a run that is already due still starts.
 
+A save is written in one transaction, so a refused one changes nothing. It answers `409 Conflict` when another save changed the schedule's agents or repositories while this one was being checked, and `403` when `repo_targets` or `repo_id` would drop a repository the caller cannot see. A path that `backup_sources`, or one agent's list in `backup_sources_per_agent`, names twice is stored once, at its first place; the same goes for `POST /api/schedules`.
+
 ### Repository Sync Schedule
 
 `PUT /api/repos/{repo_id}` reads `sync_schedule` three ways: a cron expression sets the repository's scheduled sync, `null` switches it off, and leaving the field out keeps the current schedule.
@@ -165,8 +167,8 @@ Agents are keyed by **hostname**. Hostname alone is not always unique — two ho
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/agents` | List all registered agents |
-| `POST` | `/api/agents` | Register a new agent |
-| `GET` / `PUT` / `DELETE` | `/api/agents/{hostname}` | Get, update, or delete an agent. An update keeps the default files, patterns and commands it leaves out |
+| `POST` | `/api/agents` | Register a new agent (admin or **Create Agent**) |
+| `GET` / `PUT` / `DELETE` | `/api/agents/{hostname}` | Get, update, or delete an agent (delete: admin, **Delete Agent**, or **Delete Own Agent** for one the caller created). An update keeps the default files, patterns and commands it leaves out |
 | `POST` | `/api/agents/{hostname}/regenerate-token` | Issue a new agent token; closes the agent's open connections, which used the old one |
 | `POST` | `/api/agents/{hostname}/restart` | Send a restart command to the agent |
 | `POST` / `GET` / `DELETE` | `/api/agents/{hostname}/deploy` | Start pushing the agent binary and installing a systemd unit over SSH (answers `202` at once), read the deploy's steps and result, or dismiss the result. Needs an admin or **Upgrade Agent**, and an agent the caller can see; any other answers `404` like an agent that does not exist. A caller who is not an admin may only use the SSH host, port and user recorded for the agent (`403` otherwise), and the deploy keeps the `server_url` the host's agent unit sets: one that differs fails the deploy. `server_url` may be omitted to keep the host's, and is refused with `400` if it contains a control character or line break. The result's `token` is always `null` |
@@ -174,7 +176,7 @@ Agents are keyed by **hostname**. Hostname alone is not always unique — two ho
 | `DELETE` | `/api/agents/{hostname}/hostname-patterns/{pattern_id}` | Delete a hostname alias pattern |
 | `POST` | `/api/agents/{hostname}/merge-from/{source_id}` | Merge an imported placeholder agent into this one |
 | `PUT` | `/api/agents/{hostname}/hide` / `/unhide` | Hide or reveal an imported placeholder agent |
-| `POST` | `/api/agents/{hostname}/delete-archives` | Delete selected archives owned by the agent |
+| `POST` | `/api/agents/{hostname}/delete-archives` | Delete the agent's archives and those of imported agents one of its aliases matches, then the agent (admin only). Repositories that are busy, append-only or without a connected agent are skipped and named in `errors`, and the agent is then kept |
 | `GET` | `/api/agents/{hostname}/repos` | List repositories assigned to the agent |
 | `POST` | `/api/agents/{hostname}/repos/{repo_id}/cancel-backup` | Cancel the backup currently in progress for a repository on the agent |
 | `GET` | `/api/agents/{hostname}/reports` | List backup reports for the agent |
@@ -312,12 +314,12 @@ The request also takes `archive_name` (left out, all archives are mounted, which
 | `GET` | `/api/schedules/cron-preview` | Check a cron expression (`cron_expression`) with the validator saving a schedule uses and, if it is valid, list its next runs (`count`, 1-10, default 3) in the server's timezone |
 | `GET` / `PUT` / `DELETE` | `/api/schedules/pause` | Read `paused_until`, [pause every schedule](scheduling.md#pausing-every-schedule) until a time, or end the pause (pause and end: admin only). `PUT` takes `{"until": "2026-12-28T08:00:00Z"}`, in the future and at most 90 days ahead (`400` otherwise) |
 | `GET` | `/api/schedules/templates` | List the [workload templates](scheduling.md#start-from-a-template) a new schedule can start from |
-| `GET` / `PUT` / `DELETE` | `/api/schedules/{id}` | Get, update, or delete a schedule |
-| `POST` | `/api/schedules/{id}/run` | Trigger an immediate run for this schedule |
+| `GET` / `PUT` / `DELETE` | `/api/schedules/{id}` | Get, update, or delete a schedule (delete: `can_modify_schedules`, **Delete Schedule**, or **Delete Own Schedule** for one the caller created) |
+| `POST` | `/api/schedules/{id}/run` | Trigger an immediate run for this schedule. Needs `can_backup` or `can_modify_schedules` on every repository the run writes to; `repo_ids` limits it to some of them |
 | `POST` | `/api/schedules/{id}/cancel` | Cancel a running backup for this schedule |
-| `POST` | `/api/schedules/{id}/restore-test` | Start a [restore test](restore-tests.md) of this schedule now; returns `202 Accepted`, and the tests run in the background. Needs the permission to run the schedule. `400` when the schedule has restore tests turned off, `409 Conflict` when no host can be tested or a test is already running |
+| `POST` | `/api/schedules/{id}/restore-test` | Start a [restore test](restore-tests.md) of this schedule now; returns `202 Accepted`, and the tests run in the background. Needs `can_modify_schedules`. `400` when the schedule has restore tests turned off, `409 Conflict` when no host can be tested or a test is already running |
 | `GET` | `/api/restore-tests` | List where the restore tests of every schedule, host and repository the caller can see stand: `state` is `pending`, `verified`, `stale` or `failed` |
-| `GET` | `/api/schedules/{id}/reports` | List reports produced by this schedule |
+| `GET` | `/api/schedules/{id}/reports` | List reports produced by this schedule about repositories the caller can see |
 | `GET` | `/api/schedules/{id}/sources` | List the schedule's backup sources |
 | `GET` | `/api/schedules/{id}/catch-up` | List the schedule's agents and repository hosts that are marked as not always online |
 | `GET` / `PUT` | `/api/schedules/{id}/dependencies` | Get or set the [dependency hosts](dependency-hosts.md) each target agent the caller can see needs, and list the runs waiting on one. Setting a dependency the caller cannot see is refused with `400 unknown dependency`. For setting, a repository the caller may change schedules on counts as one they can see |

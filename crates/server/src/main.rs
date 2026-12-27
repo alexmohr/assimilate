@@ -633,6 +633,9 @@ async fn resume_interrupted_imports(state: AppState) {
 /// `resume_interrupted_imports` finish on their own shortly after startup
 /// regardless, so registering them just gives shutdown visibility into stragglers.
 fn spawn_background_tasks(state: &AppState, tunnel_manager: &TunnelManager) {
+    let repair_handle = tokio::spawn(server::next_run_repair::run(state.pool.clone()));
+    state.task_registry.register(repair_handle);
+
     let scheduler_handle = tokio::spawn(server::scheduler::run(state.clone()));
     state.task_registry.register(scheduler_handle);
 

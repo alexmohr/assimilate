@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COUNT(*) as count FROM backup_reports WHERE schedule_id = $1 AND status = 'failed' AND archive_name IS NULL AND ($2::BIGINT[] IS NULL OR repo_id = ANY($2))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "25a125c082f4992bc442e581fc7b98d6931b0614eed50b12b3309da46f42b7c5"
+}

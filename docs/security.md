@@ -208,8 +208,8 @@ Users with `can_view_all_repos` can see all repositories. For others, fine-grain
 | Permission | Effect |
 |------------|--------|
 | `can_view` | User can see the repository and its archives |
-| `can_backup` | User can trigger a backup run |
-| `can_modify_schedules` | User can create and edit backup schedules |
+| `can_backup` | User can start a schedule's backup with **Run now** |
+| `can_modify_schedules` | User can create, edit, run, cancel and delete backup schedules |
 | `can_extract` | User can browse and extract archive contents |
 | `can_delete` | User can delete archives |
 

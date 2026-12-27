@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
+use std::collections::HashSet;
+
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -22,7 +24,7 @@ use shared::{
     time::Timestamp,
     types::{CronStatus, OnFailure, RepoId, ScheduleFilesMode, ScheduleType, ScheduleWakeOverride},
 };
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 
 /// Pausing every schedule at once.
 pub mod pause;
@@ -129,7 +131,8 @@ use super::{
     auth::AuthUser,
     helpers,
     permissions::{check_agents_visible, check_repo_permission, get_visible_schedule},
-    read_scope::visible_schedules,
+    principal,
+    read_scope::{readable_repos, visible_schedules},
 };
 use crate::{
     AppState, config_assembler,
@@ -702,7 +705,7 @@ fn resolve_repo_targets(
         .iter()
         .map(|t| (t.repo_id, t.required.unwrap_or(true)))
         .collect();
-    let unique: std::collections::HashSet<i64> = resolved.iter().map(|(id, _)| *id).collect();
+    let unique: HashSet<i64> = resolved.iter().map(|(id, _)| *id).collect();
     if unique.len() != resolved.len() {
         return Err(ApiError::BadRequest(
             "repo_targets must not name the same repository twice".into(),
@@ -764,8 +767,7 @@ pub async fn create_schedule(
     auth: AuthUser,
     ApiJson(req): ApiJson<CreateScheduleRequest>,
 ) -> Result<(StatusCode, Json<ScheduleView>), ApiError> {
-    let effective =
-        crate::api::principal::effective_permissions(&state.pool, auth.principal()).await?;
+    let effective = principal::effective_permissions(&state.pool, auth.principal()).await?;
     if !(effective.can_create_schedule || effective.can_delete_repo) {
         return Err(ApiError::Forbidden(
             "your role does not allow creating schedules".into(),
@@ -785,6 +787,7 @@ pub async fn create_schedule(
     check_agents_visible(&state.pool, &auth, req.agent_ids.iter().copied()).await?;
     let primary_repo_id = primary_target(&repo_targets).unwrap_or(req.repo_id);
     check_cron_expression(&req.cron_expression)?;
+    validate_per_agent_commands(req.commands_per_agent.as_deref())?;
     let schedule_type = req.schedule_type.unwrap_or_default();
     // Before any field is taken out of `req`, which would leave it partially
     // moved and unborrowable.
@@ -844,42 +847,59 @@ pub async fn create_schedule(
         on_failure,
     };
 
-    let schedule =
-        db::insert_schedule(&state.pool, primary_repo_id, &params, Some(auth.user_id)).await?;
-
-    // `insert_schedule` seeds the primary target; anything beyond a single
-    // required repository replaces that seed with the requested list.
-    //
-    // Two transactions rather than one, which is safe only because a schedule
-    // is not dispatchable until `refresh_next_run` below sets `next_run_at` -
-    // `list_due_schedules` requires it to be non-null, and it is written last,
-    // after both the target list and the agent targets. Keep it last: moving
-    // it earlier would open a window where a tick dispatches a run that
-    // silently skips every secondary target.
-    if req.repo_targets.is_some() {
-        db::replace_schedule_repos(&state.pool, schedule.id, &repo_targets).await?;
-    }
-
-    let targets: Vec<(i64, i32)> = req
-        .agent_ids
-        .iter()
-        .enumerate()
-        .map(|(i, &cid)| {
-            let order = i32::try_from(i).unwrap_or(0);
-            (cid, order)
-        })
-        .collect();
-    db::insert_schedule_targets(&state.pool, schedule.id, &targets).await?;
-
-    insert_create_schedule_overrides(&state.pool, schedule.id, &req).await?;
-
-    if enabled {
-        refresh_next_run(&state.pool, schedule.id, &req.cron_expression).await?;
-    }
+    let schedule = store_new_schedule(
+        &state.pool,
+        &req,
+        &params,
+        primary_repo_id,
+        &repo_targets,
+        auth.user_id,
+    )
+    .await?;
 
     config_assembler::push_config_to_all_schedule_targets(&state, schedule.id).await;
 
     Ok((StatusCode::CREATED, Json(schedule.into())))
+}
+
+/// Writes a new schedule with everything the request sets on it, in one
+/// transaction: either all of it is stored or, when any part is refused,
+/// none of it. A schedule left behind half-written would never run, and the
+/// scheduler only ever sees it once its repositories, hosts and next run are
+/// all there.
+async fn store_new_schedule(
+    pool: &PgPool,
+    req: &CreateScheduleRequest,
+    params: &ScheduleParams<'_>,
+    primary_repo_id: i64,
+    repo_targets: &[(i64, bool)],
+    owner_id: i64,
+) -> Result<ScheduleRow, ApiError> {
+    let tz = db::get_schedule_timezone(pool).await?;
+    let mut tx = pool.begin().await?;
+    let schedule = db::insert_schedule_in(&mut tx, primary_repo_id, params, Some(owner_id)).await?;
+    // `insert_schedule_in` seeds the primary target; anything beyond a single
+    // required repository replaces that seed with the requested list.
+    if req.repo_targets.is_some() {
+        db::replace_schedule_repos_in(&mut tx, schedule.id, repo_targets).await?;
+    }
+    db::insert_schedule_targets_in(&mut tx, schedule.id, &ordered_targets(&req.agent_ids)).await?;
+    insert_create_schedule_overrides(&mut tx, schedule.id, req).await?;
+    if params.enabled {
+        let next = next_run_after_now(params.cron_expression, &tz)?;
+        db::set_next_run_at(&mut *tx, schedule.id, next).await?;
+    }
+    tx.commit().await?;
+    Ok(schedule)
+}
+
+/// The agents a schedule runs on, each with its place in the order given.
+fn ordered_targets(agent_ids: &[i64]) -> Vec<(i64, i32)> {
+    agent_ids
+        .iter()
+        .enumerate()
+        .map(|(i, &agent_id)| (agent_id, i32::try_from(i).unwrap_or(0)))
+        .collect()
 }
 
 #[utoipa::path(
@@ -917,6 +937,15 @@ struct RepoTargetPlan {
     effective_repo_id: Option<i64>,
     /// The repositories the schedule was already writing to.
     existing_targets: Vec<i64>,
+}
+
+/// The schedule as it was when an update's permissions were checked.
+struct CheckedSchedule {
+    schedule: ScheduleRow,
+    /// The agents it ran on, in order.
+    agent_ids: Vec<i64>,
+    /// Where it wrote to and where the update has it write to.
+    plan: RepoTargetPlan,
 }
 
 /// Every repository an enabled schedule is about to write to has to be
@@ -1002,18 +1031,28 @@ async fn authorize_repo_targets(
         .and_then(|targets| primary_target(targets))
         .or(req.repo_id)
         .or(existing.repo_id);
-    let existing_targets: Vec<i64> = db::list_schedule_repos(&state.pool, existing.id)
-        .await?
-        .into_iter()
-        .map(|target| target.repo_id)
-        .collect();
+    let existing_targets = target_repo_ids(&state.pool, existing.id).await?;
     let plan = RepoTargetPlan {
         requested,
         effective_repo_id,
         existing_targets,
     };
+    let readable = readable_repos(&state.pool, auth.principal()).await?;
     for repo_id in repos_needing_permission(&plan, existing.repo_id) {
-        check_repo_permission(&state.pool, auth, repo_id, |p| p.can_modify_schedules).await?;
+        match check_repo_permission(&state.pool, auth, repo_id, |p| p.can_modify_schedules).await {
+            // The list the caller was shown leaves this one out, so they
+            // cannot know that they are about to drop it.
+            Err(ApiError::Forbidden(_))
+                if plan.existing_targets.contains(&repo_id) && !readable.allows(repo_id) =>
+            {
+                return Err(ApiError::Forbidden(
+                    "this schedule also writes to a repository you may not see, so only an admin \
+                     can change its repositories"
+                        .into(),
+                ));
+            }
+            checked => checked?,
+        }
     }
     Ok(plan)
 }
@@ -1090,14 +1129,19 @@ pub async fn update_schedule(
     KeepCounts::from(&req.settings).validate("")?;
     let existing = db::get_schedule_by_id(&state.pool, id).await?;
     check_schedule_edit_permission(&state, &auth, &existing).await?;
+    if req.agent_ids.as_ref().is_some_and(Vec::is_empty) {
+        return Err(ApiError::BadRequest(
+            "agent_ids must contain at least one entry".into(),
+        ));
+    }
     let target_plan = authorize_repo_targets(&state, &auth, &req, &existing).await?;
-    authorize_agent_targets(&state, &auth, &req, existing.id).await?;
+    let agent_ids = target_agent_ids(&state.pool, existing.id).await?;
+    authorize_agent_targets(&state, &auth, &req, &agent_ids).await?;
     check_cron_expression(&req.cron_expression)?;
+    validate_per_agent_commands(req.commands_per_agent.as_deref())?;
     let values = resolve_effective_schedule_values(&req, &existing)?;
+    updated_schedule_params(&req, &existing, &values)?;
     ensure_updated_backup_sources_available(&state, &req, &existing).await?;
-    // An omitted `enabled` keeps the schedule's own state: defaulting it to
-    // `true` would quietly re-enable a schedule a user or quota enforcement
-    // disabled, and clear its failure bookkeeping, on an unrelated rename.
     let enabled = req.enabled.unwrap_or(existing.enabled);
     // Re-checking reachability on every save - a rename, a retention tweak, a
     // cron change - would make an otherwise unrelated edit fail whenever a
@@ -1110,17 +1154,40 @@ pub async fn update_schedule(
         check_targets_reachable(&state.pool, &target_plan, existing.repo_id).await?;
     }
 
+    let checked = CheckedSchedule {
+        schedule: existing,
+        agent_ids,
+        plan: target_plan,
+    };
+    let schedule = store_updated_schedule(&state.pool, &req, &checked).await?;
+
+    config_assembler::push_config_to_all_schedule_targets(&state, schedule.id).await;
+
+    Ok(Json(schedule.into()))
+}
+
+/// What an update stores in the schedule's own row: what the request sets,
+/// and `existing`'s value for everything it leaves out.
+///
+/// An omitted `enabled` keeps the schedule's own state: defaulting it to
+/// `true` would quietly re-enable a schedule a user or quota enforcement
+/// disabled, and clear its failure bookkeeping, on an unrelated rename.
+fn updated_schedule_params<'a>(
+    req: &'a UpdateScheduleRequest,
+    existing: &ScheduleRow,
+    values: &'a EffectiveScheduleValues,
+) -> Result<ScheduleParams<'a>, ApiError> {
     let lvm_snapshot_percent = match req.settings.lvm_snapshot_percent {
         Some(percent) => validate_lvm_snapshot_percent(percent)?,
         None => existing.lvm_snapshot_percent,
     };
 
-    let params = ScheduleParams {
+    Ok(ScheduleParams {
         wake_override: req.wake_override.unwrap_or(existing.wake_override),
         name: &values.name,
         schedule_type: existing.schedule_type,
         cron_expression: &req.cron_expression,
-        enabled,
+        enabled: req.enabled.unwrap_or(existing.enabled),
         canary_enabled: req
             .settings
             .canary_enabled
@@ -1167,33 +1234,92 @@ pub async fn update_schedule(
         catch_up_min_lead_minutes: values.catch_up_min_lead_minutes,
         restore_test_interval_days: values.restore_test_interval_days,
         on_failure: values.on_failure,
-    };
+    })
+}
 
-    match &target_plan.requested {
-        Some(targets) => db::replace_schedule_repos(&state.pool, id, targets).await?,
+/// Writes an update, in one transaction: either all of it is stored or, when
+/// any part is refused, none of it.
+///
+/// Holds the schedule's row from the first statement on, so a second save
+/// waits for this one, and reads it again once it holds it, so what a request
+/// leaves out keeps the value the save before it stored. `checked` is the
+/// schedule the caller's permissions were checked against: if its
+/// repositories or agents changed since, those checks no longer say anything
+/// about this write, and it is refused. The lock also keeps a run that fails
+/// at the same moment from landing between reading the old agents and
+/// resetting the failures of one the update drops.
+async fn store_updated_schedule(
+    pool: &PgPool,
+    req: &UpdateScheduleRequest,
+    checked: &CheckedSchedule,
+) -> Result<ScheduleRow, ApiError> {
+    let id = checked.schedule.id;
+    let tz = db::get_schedule_timezone(pool).await?;
+    let mut tx = pool.begin().await?;
+    db::lock_schedule_cron(&mut tx, id).await?;
+    let existing = db::get_schedule_by_id(&mut *tx, id).await?;
+    let agent_ids = target_agent_ids(&mut *tx, id).await?;
+    let repo_ids = target_repo_ids(&mut *tx, id).await?;
+    if existing.repo_id != checked.schedule.repo_id
+        || agent_ids != checked.agent_ids
+        || repo_ids != checked.plan.existing_targets
+    {
+        return Err(ApiError::Conflict(
+            "someone else changed this schedule's hosts or repositories at the same time; load it \
+             again and repeat your change"
+                .into(),
+        ));
+    }
+    let values = resolve_effective_schedule_values(req, &existing)?;
+    let params = updated_schedule_params(req, &existing, &values)?;
+
+    match &checked.plan.requested {
+        Some(targets) => db::replace_schedule_repos_in(&mut tx, id, targets).await?,
         None => {
-            if target_plan.effective_repo_id != existing.repo_id
-                && let Some(new_rid) = target_plan.effective_repo_id
+            if checked.plan.effective_repo_id != existing.repo_id
+                && let Some(new_rid) = checked.plan.effective_repo_id
             {
-                db::update_schedule_repo(&state.pool, id, new_rid).await?;
+                db::update_schedule_repo_in(&mut tx, id, new_rid).await?;
             }
         }
     }
-    let schedule = db::update_schedule(&state.pool, id, &params).await?;
+    let schedule = db::update_schedule(&mut *tx, id, &params).await?;
+    apply_schedule_target_overrides(&mut tx, id, &agent_ids, req).await?;
 
-    apply_schedule_target_overrides(&state.pool, schedule.id, &req).await?;
-
-    if next_run_needs_recompute(&existing, &req.cron_expression, enabled) {
-        if enabled {
-            refresh_next_run(&state.pool, schedule.id, &req.cron_expression).await?;
+    if next_run_needs_recompute(&existing, &req.cron_expression, params.enabled) {
+        let next = if params.enabled {
+            next_run_after_now(&req.cron_expression, &tz)?
         } else {
-            db::set_next_run_at(&state.pool, schedule.id, Timestamp::now()).await?;
-        }
+            Timestamp::now()
+        };
+        db::set_next_run_at(&mut *tx, id, next).await?;
     }
+    tx.commit().await?;
+    Ok(schedule)
+}
 
-    config_assembler::push_config_to_all_schedule_targets(&state, schedule.id).await;
+/// The agents a schedule runs on, in order.
+async fn target_agent_ids(
+    executor: impl sqlx::PgExecutor<'_>,
+    schedule_id: i64,
+) -> Result<Vec<i64>, ApiError> {
+    Ok(db::list_schedule_targets(executor, schedule_id)
+        .await?
+        .into_iter()
+        .map(|target| target.agent_id)
+        .collect())
+}
 
-    Ok(Json(schedule.into()))
+/// The repositories a schedule writes to, in write order.
+async fn target_repo_ids(
+    executor: impl sqlx::PgExecutor<'_>,
+    schedule_id: i64,
+) -> Result<Vec<i64>, ApiError> {
+    Ok(db::list_schedule_repos(executor, schedule_id)
+        .await?
+        .into_iter()
+        .map(|target| target.repo_id)
+        .collect())
 }
 
 /// Whether an update has to move the schedule's `next_run_at`.
@@ -1219,18 +1345,12 @@ async fn authorize_agent_targets(
     state: &AppState,
     auth: &AuthUser,
     req: &UpdateScheduleRequest,
-    schedule_id: i64,
+    existing: &[i64],
 ) -> Result<(), ApiError> {
-    let Some(requested) = req.agent_ids.as_deref() else {
-        return Ok(());
-    };
-    let existing: Vec<i64> = db::list_schedule_targets(&state.pool, schedule_id)
-        .await?
-        .into_iter()
-        .map(|t| t.agent_id)
-        .collect();
-    let added = requested
+    let added = req
+        .agent_ids
         .iter()
+        .flatten()
         .copied()
         .filter(|agent_id| !existing.contains(agent_id));
     check_agents_visible(&state.pool, auth, added).await
@@ -1246,7 +1366,7 @@ pub(crate) async fn check_schedule_edit_permission(
 ) -> Result<(), ApiError> {
     if let Some(rid) = existing.repo_id {
         check_repo_permission(&state.pool, auth, rid, |p| p.can_modify_schedules).await?;
-    } else if !crate::api::principal::effective_permissions(&state.pool, auth.principal())
+    } else if !principal::effective_permissions(&state.pool, auth.principal())
         .await?
         .can_delete_repo
     {
@@ -1257,84 +1377,54 @@ pub(crate) async fn check_schedule_edit_permission(
     Ok(())
 }
 
-/// Not wrapped in a transaction or a `lock_schedules_targeting_agent`-style row lock,
-/// unlike `delete_agent`/`merge_agent`: a concurrent `record_schedule_failure` for
-/// this schedule can in principle land between the `old_agent_ids` read below and the
-/// `reset_schedule_failure_tracking_if_target_dropped` call at the end, using
-/// `old_agent_ids`/`new_agent_ids` values that no longer reflect that write.
-///
-/// Accepted as a narrower, self-correcting case rather than hardened like delete/merge:
-/// `reset_schedule_failure_tracking_if_target_dropped`'s "already auto-disabled" branch
-/// (the one that matters once a concurrent failure write has landed) decides purely
-/// from the schedule row's *live* `auto_disabled_by_agent_id` against `new_agent_ids` -
-/// it never reads `old_agent_ids` in that branch - so a failure write racing in here
-/// doesn't make it decide wrong, only (at worst) run one write behind, which the next
-/// scheduler tick or retarget naturally corrects. Contrast `delete_agent`/`merge_agent`,
-/// where the same race can permanently strand a schedule with no agent left to ever
-/// reconnect and fix it - that's what actually needed the row lock.
+/// Replaces the schedule's agents and every per-schedule and per-agent list the
+/// request carries. `old_agent_ids` are the agents it ran on until now.
 async fn apply_schedule_target_overrides(
-    pool: &sqlx::PgPool,
+    conn: &mut PgConnection,
     schedule_id: i64,
+    old_agent_ids: &[i64],
     req: &UpdateScheduleRequest,
 ) -> Result<(), ApiError> {
     if let Some(agent_ids) = &req.agent_ids {
-        if agent_ids.is_empty() {
-            return Err(ApiError::BadRequest(
-                "agent_ids must contain at least one entry".into(),
-            ));
-        }
-        let old_agent_ids: Vec<i64> = db::list_schedule_targets(pool, schedule_id)
-            .await?
-            .into_iter()
-            .map(|t| t.agent_id)
-            .collect();
-        db::delete_schedule_targets(pool, schedule_id).await?;
-        let targets: Vec<(i64, i32)> = agent_ids
-            .iter()
-            .enumerate()
-            .map(|(i, &cid)| {
-                let order = i32::try_from(i).unwrap_or(0);
-                (cid, order)
-            })
-            .collect();
-        db::insert_schedule_targets(pool, schedule_id, &targets).await?;
+        db::delete_schedule_targets(&mut *conn, schedule_id).await?;
+        db::insert_schedule_targets_in(conn, schedule_id, &ordered_targets(agent_ids)).await?;
         db::reset_schedule_failure_tracking_if_target_dropped(
-            pool,
+            &mut *conn,
             schedule_id,
-            &old_agent_ids,
+            old_agent_ids,
             agent_ids,
         )
         .await?;
     }
 
     if let Some(sources) = &req.backup_sources {
-        db::delete_backup_sources_for_schedule(pool, schedule_id).await?;
-        insert_schedule_sources(pool, schedule_id, sources).await?;
+        db::delete_backup_sources_for_schedule(&mut *conn, schedule_id).await?;
+        insert_schedule_sources(conn, schedule_id, sources).await?;
     }
 
     if let Some(per_agent) = &req.backup_sources_per_agent {
-        db::delete_per_agent_backup_sources_for_schedule(pool, schedule_id).await?;
-        insert_per_agent_sources(pool, schedule_id, per_agent).await?;
+        db::delete_per_agent_backup_sources_for_schedule(&mut *conn, schedule_id).await?;
+        insert_per_agent_sources(conn, schedule_id, per_agent).await?;
     }
 
     if let Some(per_agent) = &req.exclude_patterns_per_agent {
-        db::delete_per_agent_excludes_for_schedule(pool, schedule_id).await?;
-        insert_per_agent_excludes(pool, schedule_id, per_agent).await?;
+        db::delete_per_agent_excludes_for_schedule(&mut *conn, schedule_id).await?;
+        insert_per_agent_excludes(conn, schedule_id, per_agent).await?;
     }
 
     if let Some(per_agent) = &req.include_patterns_per_agent {
-        db::delete_per_agent_includes_for_schedule(pool, schedule_id).await?;
-        insert_per_agent_includes(pool, schedule_id, per_agent).await?;
+        db::delete_per_agent_includes_for_schedule(&mut *conn, schedule_id).await?;
+        insert_per_agent_includes(conn, schedule_id, per_agent).await?;
     }
 
     if let Some(per_agent) = &req.commands_per_agent {
-        db::delete_per_agent_commands_for_schedule(pool, schedule_id).await?;
-        insert_per_agent_commands(pool, schedule_id, per_agent).await?;
+        db::delete_per_agent_commands_for_schedule(&mut *conn, schedule_id).await?;
+        insert_per_agent_commands(conn, schedule_id, per_agent).await?;
     }
 
     if let Some(per_agent) = &req.file_change_patterns_per_agent {
-        db::delete_per_agent_file_change_patterns_for_schedule(pool, schedule_id).await?;
-        insert_per_agent_file_change_patterns(pool, schedule_id, per_agent).await?;
+        db::delete_per_agent_file_change_patterns_for_schedule(&mut *conn, schedule_id).await?;
+        insert_per_agent_file_change_patterns(conn, schedule_id, per_agent).await?;
     }
 
     Ok(())
@@ -1353,7 +1443,9 @@ async fn apply_schedule_target_overrides(
         (status = 404, description = "Not found"),
     )
 )]
-/// Delete a schedule.
+/// Delete a schedule. Needs `can_modify_schedules` on its repository, the
+/// **Delete Schedule** role capability, or **Delete Own Schedule** for one the
+/// caller created.
 ///
 /// # Errors
 ///
@@ -1364,14 +1456,17 @@ pub async fn delete_schedule(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let existing = db::get_schedule_by_id(&state.pool, id).await?;
-    let effective =
-        crate::api::principal::effective_permissions(&state.pool, auth.principal()).await?;
-    if let Some(rid) = existing.repo_id {
-        check_repo_permission(&state.pool, &auth, rid, |p| p.can_modify_schedules).await?;
-    } else if !effective.can_delete_repo {
-        return Err(ApiError::Forbidden(
-            "only admins can delete orphaned schedules".into(),
-        ));
+    if !role_allows_deleting(&state.pool, &auth, &existing).await? {
+        if let Some(rid) = existing.repo_id {
+            check_repo_permission(&state.pool, &auth, rid, |p| p.can_modify_schedules).await?;
+        } else if !principal::effective_permissions(&state.pool, auth.principal())
+            .await?
+            .can_delete_repo
+        {
+            return Err(ApiError::Forbidden(
+                "only admins can delete orphaned schedules".into(),
+            ));
+        }
     }
 
     let targets = db::get_schedule_targets_for_run(&state.pool, id).await.ok();
@@ -1391,6 +1486,36 @@ pub async fn delete_schedule(
     }
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Whether the caller's role lets them delete `schedule` without a grant to
+/// modify its repository's schedules: **Delete Schedule** any schedule they
+/// can see, **Delete Own Schedule** one they can see and created. Deleting it
+/// stops the backups to each of its repositories, so an API token limited to
+/// some has to reach them all.
+async fn role_allows_deleting(
+    pool: &PgPool,
+    auth: &AuthUser,
+    schedule: &ScheduleRow,
+) -> Result<bool, ApiError> {
+    let effective = principal::effective_permissions(pool, auth.principal()).await?;
+    let owned = schedule.owner_id == Some(auth.user_id);
+    if !(effective.can_delete_schedule || owned && effective.can_delete_own_schedule) {
+        return Ok(false);
+    }
+    if !visible_schedules(pool, auth.principal())
+        .await?
+        .allows(schedule.id)
+    {
+        return Ok(false);
+    }
+    let Some(token) = auth.principal().token else {
+        return Ok(true);
+    };
+    Ok(schedule_run_repo_ids(pool, schedule)
+        .await?
+        .into_iter()
+        .all(|repo_id| token.reaches_repo(repo_id)))
 }
 
 async fn check_ssh_reachability(pool: &PgPool, repo_id: i64) -> Result<(), ApiError> {
@@ -1561,30 +1686,40 @@ fn validate_lvm_snapshot_percent(percent: u8) -> Result<i16, ApiError> {
     Ok(i16::from(percent))
 }
 
+/// Stores the schedule's own paths. One listed twice is stored once, where it
+/// was listed first.
 async fn insert_schedule_sources(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     schedule_id: i64,
     sources: &[String],
 ) -> Result<(), ApiError> {
-    for (i, path) in sources.iter().enumerate() {
+    let mut seen = HashSet::new();
+    for (i, path) in sources.iter().filter(|path| seen.insert(*path)).enumerate() {
         let sort_order =
             i32::try_from(i).map_err(|_| ApiError::BadRequest("too many sources".into()))?;
-        db::insert_backup_source_for_schedule(pool, schedule_id, path, sort_order).await?;
+        db::insert_backup_source_for_schedule(&mut *conn, schedule_id, path, sort_order).await?;
     }
     Ok(())
 }
 
+/// Stores each agent's paths. One listed twice for an agent is stored once,
+/// where it was listed first.
 async fn insert_per_agent_sources(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     schedule_id: i64,
     per_agent: &[AgentBackupSources],
 ) -> Result<(), ApiError> {
+    let mut seen = HashSet::new();
     for entry in per_agent {
-        for (i, path) in entry.paths.iter().enumerate() {
+        let paths = entry
+            .paths
+            .iter()
+            .filter(|path| seen.insert((entry.agent_id, *path)));
+        for (i, path) in paths.enumerate() {
             let sort_order =
                 i32::try_from(i).map_err(|_| ApiError::BadRequest("too many sources".into()))?;
             db::insert_backup_source_for_schedule_agent(
-                pool,
+                &mut *conn,
                 schedule_id,
                 entry.agent_id,
                 path,
@@ -1597,24 +1732,24 @@ async fn insert_per_agent_sources(
 }
 
 async fn insert_per_agent_excludes(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     schedule_id: i64,
     per_agent: &[AgentExcludePatterns],
 ) -> Result<(), ApiError> {
     for entry in per_agent {
-        db::upsert_per_agent_excludes_raw(pool, schedule_id, entry.agent_id, &entry.raw_text)
+        db::upsert_per_agent_excludes_raw(&mut *conn, schedule_id, entry.agent_id, &entry.raw_text)
             .await?;
     }
     Ok(())
 }
 
 async fn insert_per_agent_includes(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     schedule_id: i64,
     per_agent: &[AgentIncludePatterns],
 ) -> Result<(), ApiError> {
     for entry in per_agent {
-        db::upsert_per_agent_includes_raw(pool, schedule_id, entry.agent_id, &entry.raw_text)
+        db::upsert_per_agent_includes_raw(&mut *conn, schedule_id, entry.agent_id, &entry.raw_text)
             .await?;
     }
     Ok(())
@@ -1624,41 +1759,48 @@ async fn insert_per_agent_includes(
 /// request may carry (backup sources, exclude/include patterns, commands,
 /// file-change patterns).
 async fn insert_create_schedule_overrides(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     schedule_id: i64,
     req: &CreateScheduleRequest,
 ) -> Result<(), ApiError> {
     if let Some(sources) = &req.backup_sources {
-        insert_schedule_sources(pool, schedule_id, sources).await?;
+        insert_schedule_sources(conn, schedule_id, sources).await?;
     }
     if let Some(per_agent) = &req.backup_sources_per_agent {
-        insert_per_agent_sources(pool, schedule_id, per_agent).await?;
+        insert_per_agent_sources(conn, schedule_id, per_agent).await?;
     }
     if let Some(per_agent) = &req.exclude_patterns_per_agent {
-        insert_per_agent_excludes(pool, schedule_id, per_agent).await?;
+        insert_per_agent_excludes(conn, schedule_id, per_agent).await?;
     }
     if let Some(per_agent) = &req.include_patterns_per_agent {
-        insert_per_agent_includes(pool, schedule_id, per_agent).await?;
+        insert_per_agent_includes(conn, schedule_id, per_agent).await?;
     }
     if let Some(per_agent) = &req.commands_per_agent {
-        insert_per_agent_commands(pool, schedule_id, per_agent).await?;
+        insert_per_agent_commands(conn, schedule_id, per_agent).await?;
     }
     if let Some(per_agent) = &req.file_change_patterns_per_agent {
-        insert_per_agent_file_change_patterns(pool, schedule_id, per_agent).await?;
+        insert_per_agent_file_change_patterns(conn, schedule_id, per_agent).await?;
     }
     Ok(())
 }
 
+/// Checked before anything is written, since the commands are among the last
+/// things stored.
+fn validate_per_agent_commands(per_agent: Option<&[AgentCommands]>) -> Result<(), ApiError> {
+    per_agent.unwrap_or_default().iter().try_for_each(|entry| {
+        validate_hook_commands(&entry.pre_backup_commands)?;
+        validate_hook_commands(&entry.post_backup_commands)
+    })
+}
+
 async fn insert_per_agent_commands(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     schedule_id: i64,
     per_agent: &[AgentCommands],
 ) -> Result<(), ApiError> {
     for entry in per_agent {
-        validate_hook_commands(&entry.pre_backup_commands)?;
-        validate_hook_commands(&entry.post_backup_commands)?;
         db::upsert_per_agent_commands(
-            pool,
+            &mut *conn,
             schedule_id,
             entry.agent_id,
             &entry.pre_backup_commands,
@@ -1670,13 +1812,13 @@ async fn insert_per_agent_commands(
 }
 
 async fn insert_per_agent_file_change_patterns(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     schedule_id: i64,
     per_agent: &[AgentFileChangePatterns],
 ) -> Result<(), ApiError> {
     for entry in per_agent {
         db::upsert_per_agent_file_change_patterns_raw(
-            pool,
+            &mut *conn,
             schedule_id,
             entry.agent_id,
             &entry.raw_text,
@@ -1686,16 +1828,13 @@ async fn insert_per_agent_file_change_patterns(
     Ok(())
 }
 
-async fn refresh_next_run(
-    pool: &PgPool,
-    schedule_id: i64,
+/// The first time `cron_expression` fires after now, in the schedule timezone.
+fn next_run_after_now(
     cron_expression: &str,
-) -> Result<(), ApiError> {
-    let now = Timestamp::now();
-    let tz = db::get_schedule_timezone(pool).await?;
-    let next = calculate_next_run(cron_expression, now, &tz)
-        .map_err(|e| ApiError::Internal(format!("failed to calculate next run: {e}")))?;
-    db::set_next_run_at(pool, schedule_id, next).await
+    tz: &jiff::tz::TimeZone,
+) -> Result<Timestamp, ApiError> {
+    calculate_next_run(cron_expression, Timestamp::now(), tz)
+        .map_err(|e| ApiError::Internal(format!("failed to calculate next run: {e}")))
 }
 
 /// Request payload for triggering a schedule run.
@@ -1727,7 +1866,7 @@ fn restrict_to_requested<T>(
     let Some(requested) = requested.filter(|ids| !ids.is_empty()) else {
         return Ok(all);
     };
-    let requested: std::collections::HashSet<i64> = requested.into_iter().collect();
+    let requested: HashSet<i64> = requested.into_iter().collect();
     let filtered: Vec<T> = all
         .into_iter()
         .filter(|item| requested.contains(&id_of(item)))
@@ -1762,9 +1901,44 @@ async fn schedule_run_repo_ids(
     Ok(targets)
 }
 
+/// Whether a grant on a repository lets its holder start a backup into it:
+/// `can_backup`, or `can_modify_schedules`, which could have the schedule run
+/// at any time anyway.
+fn may_back_up(grant: &db::RepoPermissionRow) -> bool {
+    grant.can_backup || grant.can_modify_schedules
+}
+
+/// The schedule `id` and every repository it writes to, once the caller is
+/// known to be allowed to back up to one of them.
+///
+/// Which ones a run writes to is the caller's choice, so the run itself still
+/// has to check each.
+async fn schedule_to_run(
+    pool: &PgPool,
+    auth: &AuthUser,
+    id: i64,
+) -> Result<(ScheduleRow, Vec<i64>), ApiError> {
+    let schedule = db::get_schedule_by_id(pool, id).await?;
+    let repo_ids = schedule_run_repo_ids(pool, &schedule).await?;
+    let Some((&first, others)) = repo_ids.split_first() else {
+        return Err(ApiError::BadRequest(
+            "schedule has no repository assigned".into(),
+        ));
+    };
+    let mut allowed = check_repo_permission(pool, auth, first, may_back_up).await;
+    for &repo_id in others {
+        if allowed.is_ok() {
+            break;
+        }
+        allowed = check_repo_permission(pool, auth, repo_id, may_back_up).await;
+    }
+    allowed?;
+    Ok((schedule, repo_ids))
+}
+
 /// The schedule `id`, once it is known to write to a repository whose
-/// schedules the caller may modify - what starting or cancelling one of its
-/// runs takes.
+/// schedules the caller may modify - what cancelling one of its runs, or
+/// testing a restore, takes.
 pub(super) async fn schedule_the_caller_may_run(
     pool: &PgPool,
     auth: &AuthUser,
@@ -1804,14 +1978,16 @@ pub(super) async fn schedule_the_caller_may_run(
 /// # Errors
 ///
 /// Returns [`ApiError::BadRequest`] if the request is invalid, e.g. an
-/// `agent_ids` or `repo_ids` entry that is not a target of this schedule.
+/// `agent_ids` or `repo_ids` entry that is not a target of this schedule, and
+/// [`ApiError::Forbidden`] unless the caller holds `can_backup` or
+/// `can_modify_schedules` on every repository the run writes to.
 pub async fn run_schedule_now(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<i64>,
     payload: Option<Json<RunScheduleRequest>>,
 ) -> Result<StatusCode, ApiError> {
-    let schedule = schedule_the_caller_may_run(&state.pool, &auth, id).await?;
+    let (schedule, all_repo_ids) = schedule_to_run(&state.pool, &auth, id).await?;
 
     let (agent_ids, requested_repo_ids) =
         payload.map_or((None, None), |Json(p)| (p.agent_ids, p.repo_ids));
@@ -1826,7 +2002,7 @@ pub async fn run_schedule_now(
     // does, in the same order - unless the caller names the ones it wants,
     // as a retry of one failed copy does.
     let repo_ids: Vec<RepoId> = restrict_to_requested(
-        schedule_run_repo_ids(&state.pool, &schedule).await?,
+        all_repo_ids,
         requested_repo_ids,
         |repo_id| *repo_id,
         "repo_ids",
@@ -1839,7 +2015,7 @@ pub async fn run_schedule_now(
     // unchanged targets, but this is not metadata: it starts a real borg run
     // against each of them, at a time of the caller's choosing.
     for repo_id in &repo_ids {
-        check_repo_permission(&state.pool, &auth, repo_id.0, |p| p.can_modify_schedules).await?;
+        check_repo_permission(&state.pool, &auth, repo_id.0, may_back_up).await?;
     }
     let schedule_type = schedule.schedule_type;
     let run_id = Uuid::new_v4().to_string();
@@ -1990,7 +2166,8 @@ pub struct ListScheduleReportsQuery {
         (status = 404, description = "Not found"),
     )
 )]
-/// List backup reports for a schedule, newest first.
+/// List a schedule's backup reports about repositories the caller may read,
+/// newest first.
 ///
 /// # Errors
 ///
@@ -2002,12 +2179,15 @@ pub async fn list_schedule_reports(
     Query(query): Query<ListScheduleReportsQuery>,
 ) -> Result<Json<ReportListResponse>, ApiError> {
     get_visible_schedule(&state.pool, &auth, id).await?;
+    let repo_ids = readable_repos(&state.pool, auth.principal())
+        .await?
+        .sql_ids();
     let limit = query.limit.unwrap_or(20);
     let offset = query.offset.unwrap_or(0);
     helpers::validate_pagination(limit, offset)?;
     let (rows, total) = tokio::try_join!(
-        db::list_reports_for_schedule(&state.pool, id, limit, offset),
-        db::count_reports_for_schedule(&state.pool, id),
+        db::list_reports_for_schedule_in(&state.pool, id, repo_ids.as_deref(), limit, offset),
+        db::count_reports_for_schedule_in(&state.pool, id, repo_ids.as_deref()),
     )?;
     let reports: Vec<_> = rows
         .into_iter()
@@ -2029,29 +2209,45 @@ pub async fn list_schedule_reports(
         (status = 404, description = "Not found"),
     )
 )]
-/// Delete all failed backup reports for a schedule.
+/// Delete a schedule's failed backup reports about the repositories whose
+/// schedules the caller may modify.
 ///
 /// # Errors
 ///
-/// Returns an error if the underlying operation fails.
+/// Returns [`ApiError::Forbidden`] when that is none of the repositories the
+/// schedule writes to, or an error if the underlying operation fails.
 pub async fn delete_failed_schedule_reports(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<i64>,
 ) -> Result<Json<DeleteFailedReportsResponse>, ApiError> {
     let schedule = db::get_schedule_by_id(&state.pool, id).await?;
-    if let Some(rid) = schedule.repo_id {
-        check_repo_permission(&state.pool, &auth, rid, |p| p.can_modify_schedules).await?;
+    let effective = principal::effective_permissions(&state.pool, auth.principal()).await?;
+    let repo_ids = if principal::administers_repos(auth.principal(), &effective) {
+        None
     } else {
-        let effective =
-            crate::api::principal::effective_permissions(&state.pool, auth.principal()).await?;
-        if !effective.can_delete_repo {
-            return Err(ApiError::Forbidden(
-                "only admins can delete orphaned schedules' reports".into(),
-            ));
+        let modifiable: Vec<i64> =
+            principal::effective_repo_permissions(&state.pool, auth.principal())
+                .await?
+                .into_iter()
+                .filter(|grant| grant.can_modify_schedules)
+                .map(|grant| grant.repo_id)
+                .collect();
+        if !schedule_run_repo_ids(&state.pool, &schedule)
+            .await?
+            .iter()
+            .any(|repo_id| modifiable.contains(repo_id))
+        {
+            return Err(ApiError::Forbidden("insufficient repo permission".into()));
         }
-    }
-    let deleted = db::delete_failed_backup_reports_for_schedule(&state.pool, id).await?;
+        Some(modifiable)
+    };
+    let deleted = db::delete_failed_backup_reports_for_schedule_in(
+        &state.pool,
+        schedule.id,
+        repo_ids.as_deref(),
+    )
+    .await?;
     Ok(Json(DeleteFailedReportsResponse { deleted }))
 }
 
@@ -2067,9 +2263,10 @@ pub async fn delete_failed_schedule_reports(
         (status = 404, description = "Not found"),
     )
 )]
-/// Count a schedule's failed backup reports, unbounded by the report list's
-/// own pagination window - the true number a "clean up failed backups"
-/// confirmation is about to delete.
+/// Count a schedule's failed backup reports about repositories the caller may
+/// read, unbounded by the report list's own pagination window - for whoever
+/// may also modify their schedules, the true number a "clean up failed
+/// backups" confirmation is about to delete.
 ///
 /// # Errors
 ///
@@ -2080,7 +2277,12 @@ pub async fn count_failed_schedule_reports(
     Path(id): Path<i64>,
 ) -> Result<Json<FailedReportCountResponse>, ApiError> {
     get_visible_schedule(&state.pool, &auth, id).await?;
-    let count = db::count_failed_backup_reports_for_schedule(&state.pool, id).await?;
+    let repo_ids = readable_repos(&state.pool, auth.principal())
+        .await?
+        .sql_ids();
+    let count =
+        db::count_failed_backup_reports_for_schedule_in(&state.pool, id, repo_ids.as_deref())
+            .await?;
     Ok(Json(FailedReportCountResponse { count }))
 }
 
@@ -2127,7 +2329,8 @@ pub async fn list_schedule_targets(
         (status = 404, description = "Not found"),
     )
 )]
-/// List the repositories a schedule writes into, in write order.
+/// List the repositories a schedule writes into, in write order, leaving out
+/// those the caller may not read.
 ///
 /// # Errors
 ///
@@ -2138,9 +2341,11 @@ pub async fn list_schedule_repos(
     Path(id): Path<i64>,
 ) -> Result<Json<Vec<ScheduleRepoResponse>>, ApiError> {
     get_visible_schedule(&state.pool, &auth, id).await?;
+    let readable = readable_repos(&state.pool, auth.principal()).await?;
     let repos: Vec<ScheduleRepoResponse> = db::list_schedule_repos(&state.pool, id)
         .await?
         .into_iter()
+        .filter(|target| readable.allows(target.repo_id))
         .map(Into::into)
         .collect();
     Ok(Json(repos))
@@ -2406,6 +2611,71 @@ mod tests {
     }
 
     use super::*;
+
+    /// A schedule created enabled is stored with its next run and with every
+    /// repository it was given. Each has to answer first.
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires DATABASE_URL"]
+    async fn an_enabled_schedule_is_created_with_its_repositories_and_next_run(pool: PgPool) {
+        use crate::{
+            ssh::append_only_tests::{Fixture, HostOptions},
+            test_support::{build_test_state, insert_auth_user, insert_test_repo, make_admin},
+        };
+
+        let state = build_test_state(pool.clone(), b"enabled-schedule-key-material");
+        let host = Fixture::start(HostOptions::default()).await;
+        let mut repo_ids = Vec::new();
+        for name in ["primary", "copy"] {
+            repo_ids.push(insert_test_repo(&state, name).await);
+        }
+        // Both are on one host.
+        let repo = db::get_repo_by_id(&pool, *repo_ids.first().unwrap())
+            .await
+            .unwrap();
+        db::repo_hosts::update_repo_host_address(
+            &pool,
+            repo.repo_host_id,
+            "127.0.0.1",
+            i32::from(host.port),
+        )
+        .await
+        .unwrap();
+        let agent = db::insert_agent(&pool, "enabled", None, "hash", None, None)
+            .await
+            .unwrap();
+        let admin = insert_auth_user(&pool, "enabled-admin").await;
+        make_admin(&pool, admin.user_id).await;
+        let request = serde_json::json!({
+            "cron_expression": "0 3 * * *",
+            "agent_ids": [agent.id],
+            "repo_id": repo_ids.first(),
+            "repo_targets": repo_ids
+                .iter()
+                .map(|id| serde_json::json!({ "repo_id": id }))
+                .collect::<Vec<_>>(),
+            "backup_sources": ["/etc"],
+        });
+
+        let (status, Json(created)) = host
+            .scoped(Box::pin(create_schedule(
+                State(state),
+                admin,
+                ApiJson(serde_json::from_value(request).unwrap()),
+            )))
+            .await
+            .unwrap();
+
+        assert_eq!(status, StatusCode::CREATED);
+        let created = serde_json::to_value(&created).unwrap();
+        let id = created
+            .get("id")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap();
+        let stored = db::get_schedule_by_id(&pool, id).await.unwrap();
+        assert!(stored.enabled);
+        assert!(stored.next_run_at.is_some());
+        assert_eq!(target_repo_ids(&pool, id).await.unwrap(), repo_ids);
+    }
 
     fn utc(y: i16, mo: i8, d: i8, h: i8, m: i8) -> Timestamp {
         Timestamp::utc(y, mo, d, h, m, 0).unwrap()

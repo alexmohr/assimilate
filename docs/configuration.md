@@ -271,6 +271,11 @@ The import is additive:
   one. Importing the same export twice therefore duplicates its schedules; to
   re-apply hosts and repositories only, remove the `schedules` entries from the
   payload first (for example with `jq '.schedules = []'`).
+* An enabled schedule runs at its next regular time after the import; nothing
+  it missed before is made up for. One whose cron expression cannot be read is
+  imported with a warning and does not run until the expression is corrected.
+  Schedules imported by an earlier version, which never ran, get their next
+  run when the server starts.
 * No entities are **deleted** (the import never removes existing hosts,
   schedules, or repositories not present in the payload).
 

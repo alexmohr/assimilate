@@ -677,7 +677,7 @@ Actions are graded by how often and how safely they are used:
 | Placement | Actions |
 |-----------|---------|
 | Primary button | **Deploy agent** / **Upgrade agent**, when a newer build is available. On an imported host, **Adopt** and **Merge into...** instead |
-| Overflow menu (**...**) | **Activity log**, **Clean up failed backups (N)** for admins when there are any, **Edit identity**, **Deploy SSH key**, **Redeploy agent**, **Regenerate token**, **Restart agent**, and for admins **Delete agent** — or **Hide agent** and **Delete archives and remove** on an imported host. A hidden host offers admins **Unhide agent** in place of **Hide agent** |
+| Overflow menu (**...**) | **Activity log**, **Clean up failed backups (N)** for admins when there are any, **Edit identity**, **Deploy SSH key**, **Redeploy agent**, **Regenerate token**, **Restart agent**, **Delete agent** for admins and whoever [may delete it](#deleting-an-agent) — or, for admins, **Hide agent** and **Delete archives and remove** on an imported host. A hidden host offers admins **Unhide agent** in place of **Hide agent** |
 
 Edit identity and Deploy SSH key open dialogs rather than expanding inline, so the page below them does not move. **Deploy SSH key** installs the server's admin key, the one it logs in to the agent's host with, using the SSH password once; it is not the repository key the agents borrow. Over SFTP, the server waits for the host to confirm that `~/.ssh/authorized_keys` was written and closed. If the host refuses, for example because its disk is full, the dialog shows the host's reason, such as *failed to save authorized_keys: writing failed*, instead of reporting that the key was uploaded but could not log in. **Deploy Key** in the repository dialog works the same way.
 
@@ -805,7 +805,9 @@ Tags let you organize agents for filtering on the Agents list page.
 ## Deleting an Agent
 
 1. Open the agent detail page.
-2. Choose **Delete agent** from the header's **...** menu (admins only) and confirm in the dialog.
+2. Choose **Delete agent** from the header's **...** menu and confirm in the dialog.
+
+This needs an admin, the **Delete Agent** [role capability](access-control.md#custom-roles), or **Delete Own Agent** for an agent you created.
 
 **What is removed:**
 
@@ -856,7 +858,9 @@ For imported agents whose archive data is no longer needed, you can permanently 
 2. Choose **Delete archives and remove** from the header's **...** menu (admins only).
 3. Confirm in the dialog — this action is irreversible.
 
-The server sends `borg delete` commands to connected agents for each repository containing archives from this agent. Once all archives are deleted, the agent record is removed from the database.
+The server sends `borg delete` commands to connected agents for each repository containing archives from this agent. Once all archives are deleted, the agent record is removed from the database. Every deleted archive is recorded in the [audit log](audit-log.md#archives).
+
+Besides its own archives, those of other imported agents that match one of its hostname aliases are deleted. The archives of a registered agent never are, even if an alias matches its name.
 
 !!! danger
     This permanently destroys backup data. All borg archives belonging to this agent are deleted from disk across all repositories. This cannot be undone.
@@ -865,6 +869,10 @@ The server sends `borg delete` commands to connected agents for each repository 
 
 - At least one agent with access to each relevant repository must be connected.
 - If no agent is available for a repository, those archives are skipped and reported as errors.
+- A repository that is busy with a backup or other work is skipped and reported too. Try again once it has finished.
+- An [append-only](append-only.md) repository is skipped, since the agents cannot delete from it. Delete the archives on the repository's **Archives** tab instead.
+
+If anything was skipped, the agent record stays, so you can run the deletion again for what is left.
 
 <!--
 SPDX-License-Identifier: Apache-2.0

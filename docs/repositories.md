@@ -352,7 +352,7 @@ A user who is not an admin sees only the repositories they, or a group they belo
 | Permission | Effect |
 |------------|--------|
 | `can_view` | User can see the repository and its archives |
-| `can_backup` | User can trigger manual backups |
+| `can_backup` | User can start a schedule's backup with **Run now** |
 | `can_modify_schedules` | User can create, edit, and delete backup schedules for this repository |
 | `can_extract` | User can browse and extract files from archives |
 | `can_delete` | User can delete archives |

@@ -69,6 +69,30 @@ describe('TokenAccessField', () => {
     expect(wrapper.text()).toContain('Pick at least one permission.')
   })
 
+  it('does not offer a role permission that does nothing, even to its holder', async () => {
+    mockApiGet.mockImplementation((url: string) =>
+      Promise.resolve({
+        data:
+          url === '/repos'
+            ? []
+            : {
+                can_create_repo: true,
+                can_delete_own_repo: true,
+                can_manage_tunnels: true,
+                can_manage_tags: true,
+              },
+      }),
+    )
+    const wrapper = render('restricted')
+    await flushPromises()
+
+    const offered = wrapper
+      .find('[data-testid="profile-token-role-permissions"]')
+      .findAll('label')
+      .map((label) => label.text())
+    expect(offered).toEqual(['Manage tags'])
+  })
+
   it('says so when the permissions cannot be loaded', async () => {
     mockApiGet.mockRejectedValue(new Error('network error'))
     const wrapper = render('restricted')

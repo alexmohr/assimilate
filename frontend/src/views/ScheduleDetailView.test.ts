@@ -1460,6 +1460,43 @@ describe('ScheduleDetailView - edit mode', () => {
     )
   })
 
+  /** The list the page loads leaves out a repository the caller may not read,
+      so sending it back would ask the server to drop that one. */
+  it('sends the repositories only when they were changed', async () => {
+    const wrapper = await createEditWrapper()
+    const vm = wrapper.vm as unknown as {
+      save: () => Promise<void>
+      saveError: string | null
+      repoTargets: { repo_id: number; required: boolean }[]
+    }
+    const lastSave = () => mockApiClient.put.mock.lastCall![1] as Record<string, unknown>
+
+    await vm.save()
+    await flushPromises()
+    expect(lastSave()).not.toHaveProperty('repo_targets')
+    expect(lastSave()).not.toHaveProperty('repo_id')
+
+    const both = [
+      { repo_id: 20, required: false },
+      { repo_id: 21, required: true },
+    ]
+    vm.repoTargets = both
+    await vm.save()
+    await flushPromises()
+    expect(lastSave()).toMatchObject({ repo_id: 21, repo_targets: both })
+
+    // Saved once, it is what the server has.
+    await vm.save()
+    await flushPromises()
+    expect(lastSave()).not.toHaveProperty('repo_targets')
+
+    // Whether a copy is required is part of the list too.
+    vm.repoTargets[0].required = true
+    await vm.save()
+    await flushPromises()
+    expect(lastSave()).toMatchObject({ repo_id: 20 })
+  })
+
   it('propagates the per-host-paths toggle and a per-host textarea into the save payload', async () => {
     const wrapper = await renderSettings({ '/schedules/1/targets': reply(TWO_TARGETS) })
     // The paths and their per-host switch moved from Targets to Sources, and

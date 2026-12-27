@@ -313,7 +313,7 @@ pub struct ScheduleRepoRow {
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn list_schedule_repos(
-    pool: &PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     schedule_id: i64,
 ) -> Result<Vec<ScheduleRepoRow>, ApiError> {
     sqlx::query_as!(
@@ -322,7 +322,7 @@ pub async fn list_schedule_repos(
          WHERE schedule_id = $1 ORDER BY execution_order, repo_id",
         schedule_id,
     )
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await
     .map_err(ApiError::Database)
 }
@@ -697,7 +697,7 @@ pub async fn insert_schedule_in(
 /// - [`ApiError::NotFound`]: the requested resource does not exist
 /// - [`ApiError::Database`]: the database query fails
 pub async fn update_schedule(
-    pool: &PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     id: i64,
     params: &ScheduleParams<'_>,
 ) -> Result<ScheduleRow, ApiError> {
@@ -731,7 +731,7 @@ pub async fn update_schedule(
         [id, params.name,],
         [],
     )
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await
     .map_err(|e| match e {
         sqlx::Error::RowNotFound => ApiError::NotFound(format!("schedule {id} not found")),
@@ -753,12 +753,26 @@ pub async fn update_schedule(
 /// - [`ApiError::NotFound`]: the requested resource does not exist
 /// - [`ApiError::Database`]: the database query fails
 pub async fn update_schedule_repo(pool: &PgPool, id: i64, repo_id: i64) -> Result<(), ApiError> {
+    let mut conn = pool.acquire().await.map_err(ApiError::Database)?;
+    update_schedule_repo_in(&mut conn, id, repo_id).await
+}
+
+/// [`update_schedule_repo`] on `conn`: inside the transaction `conn` is in, if any.
+///
+/// # Errors
+///
+/// As [`update_schedule_repo`].
+pub async fn update_schedule_repo_in(
+    conn: &mut sqlx::PgConnection,
+    id: i64,
+    repo_id: i64,
+) -> Result<(), ApiError> {
     sqlx::query_scalar!("SELECT id FROM schedules WHERE id = $1", id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *conn)
         .await
         .map_err(ApiError::Database)?
         .ok_or_else(|| ApiError::NotFound(format!("schedule {id} not found")))?;
-    replace_schedule_repos(pool, id, &[(repo_id, true)]).await
+    replace_schedule_repos_in(conn, id, &[(repo_id, true)]).await
 }
 
 /// # Errors
@@ -1241,12 +1255,54 @@ pub async fn reenable_specific_schedules(
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn set_next_run_at(
-    pool: &PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     schedule_id: i64,
     next_run_at: Timestamp,
 ) -> Result<(), ApiError> {
     sqlx::query!(
         "UPDATE schedules SET next_run_at = $2 WHERE id = $1",
+        schedule_id,
+        next_run_at,
+    )
+    .execute(executor)
+    .await
+    .map_err(ApiError::Database)?;
+    Ok(())
+}
+
+/// The enabled schedules without a next run, which the scheduler never looks
+/// at, each with its cron expression.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn list_enabled_schedules_without_next_run(
+    pool: &PgPool,
+) -> Result<Vec<(i64, String)>, ApiError> {
+    Ok(sqlx::query!(
+        "SELECT id, cron_expression FROM schedules WHERE enabled AND next_run_at IS NULL ORDER BY \
+         id",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::Database)?
+    .into_iter()
+    .map(|row| (row.id, row.cron_expression))
+    .collect())
+}
+
+/// Gives a schedule a next run if it is still enabled and still has none.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn set_missing_next_run_at(
+    pool: &PgPool,
+    schedule_id: i64,
+    next_run_at: Timestamp,
+) -> Result<(), ApiError> {
+    sqlx::query!(
+        "UPDATE schedules SET next_run_at = $2 WHERE id = $1 AND enabled AND next_run_at IS NULL",
         schedule_id,
         next_run_at,
     )
@@ -1312,7 +1368,7 @@ pub async fn set_schedule_enabled(
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn reset_schedule_failure_tracking_if_target_dropped(
-    pool: &PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     schedule_id: i64,
     old_agent_ids: &[i64],
     new_agent_ids: &[i64],
@@ -1326,7 +1382,7 @@ pub async fn reset_schedule_failure_tracking_if_target_dropped(
         new_agent_ids,
         old_agent_ids,
     )
-    .execute(pool)
+    .execute(executor)
     .await
     .map_err(ApiError::Database)?;
     Ok(())
@@ -1367,9 +1423,12 @@ pub async fn list_schedule_ids_for_ssh_host(
 /// Returns an error if:
 /// - [`ApiError::NotFound`]: the requested resource does not exist
 /// - [`ApiError::Database`]: the database query fails
-pub async fn get_schedule_by_id(pool: &PgPool, id: i64) -> Result<ScheduleRow, ApiError> {
+pub async fn get_schedule_by_id(
+    executor: impl sqlx::PgExecutor<'_>,
+    id: i64,
+) -> Result<ScheduleRow, ApiError> {
     query_schedule_rows!("SELECT ", " FROM schedules WHERE id = $1", id,)
-        .fetch_one(pool)
+        .fetch_one(executor)
         .await
         .map_err(|e| match e {
             sqlx::Error::RowNotFound => ApiError::NotFound(format!("schedule {id} not found")),
@@ -1561,12 +1620,15 @@ pub async fn insert_schedule_targets_in(
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
-pub async fn delete_schedule_targets(pool: &PgPool, schedule_id: i64) -> Result<(), ApiError> {
+pub async fn delete_schedule_targets(
+    executor: impl sqlx::PgExecutor<'_>,
+    schedule_id: i64,
+) -> Result<(), ApiError> {
     sqlx::query!(
         "DELETE FROM schedule_targets WHERE schedule_id = $1",
         schedule_id
     )
-    .execute(pool)
+    .execute(executor)
     .await
     .map_err(ApiError::Database)?;
     Ok(())
@@ -1576,7 +1638,7 @@ pub async fn delete_schedule_targets(pool: &PgPool, schedule_id: i64) -> Result<
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn list_schedule_targets(
-    pool: &PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     schedule_id: i64,
 ) -> Result<Vec<ScheduleTargetRow>, ApiError> {
     sqlx::query_as!(
@@ -1585,7 +1647,7 @@ pub async fn list_schedule_targets(
          schedule_id = $1 ORDER BY execution_order",
         schedule_id,
     )
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await
     .map_err(ApiError::Database)
 }

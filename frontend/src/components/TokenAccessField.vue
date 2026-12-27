@@ -11,6 +11,7 @@ import { listRepos } from '../api/repos'
 import { useAuthStore } from '../stores/auth'
 import { extractError } from '../utils/error'
 import {
+  ADMIN_ONLY_ROLE_PERMISSIONS,
   REPO_PERMISSIONS,
   ROLE_PERMISSIONS,
   draftProblem,
@@ -78,7 +79,11 @@ watch(
   { immediate: true },
 )
 
-const roleOptions = computed(() => ROLE_PERMISSIONS.filter((p) => held.value.includes(p.value)))
+const roleOptions = computed(() =>
+  ROLE_PERMISSIONS.filter(
+    (p) => held.value.includes(p.value) && !ADMIN_ONLY_ROLE_PERMISSIONS.includes(p.value),
+  ),
+)
 
 function blocked(permission: RolePermission): boolean {
   return draft.value.limitRepos && isSpanning(permission)

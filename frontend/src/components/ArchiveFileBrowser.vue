@@ -47,10 +47,12 @@ import ArchiveTreeSearch from './ArchiveTreeSearch.vue'
 import { comparableArchives, entryKind } from '../utils/fileDiff'
 import { linkFolder, linksToFolder, linkTitle } from '../utils/archiveLink'
 import { extractError } from '../utils/error'
+import { isListingCut } from '../utils/archiveListing'
 import {
   directChildren,
   isDirectoryEntry,
   parentOf,
+  tick,
   tickAll,
   tickState,
   toggle,
@@ -90,12 +92,11 @@ import type { ArchiveMount, RestoreRun } from '../types/generated'
 const CURRENT_DIR_MARKER = '.'
 const PARENT_DIR_MARKER = '..'
 
-/**
- * How many entries the browser's directory listing holds at most. A listing
- * that long may have been cut short, so it is not taken as the folder's full
- * contents.
- */
-const BROWSER_LISTING_LIMIT = 100
+/** The archive root's path in the selection, where it stands for the whole archive. */
+const ROOT_DIR = ''
+
+/** Most paths one restore or download may name. */
+const MAX_REQUEST_PATHS = 1000
 
 /**
  * Entries asked for when a folder's full listing is needed: unticking one
@@ -237,6 +238,8 @@ const browser = useArchiveBrowser(repoIdRef)
 
 const breadcrumbs = browser.breadcrumbs
 const contents = browser.contents
+const contentsTruncated = browser.contentsTruncated
+const loadingMore = browser.loadingMore
 const contentsLoading = browser.contentsLoading
 const contentsError = browser.contentsError
 const indexing = browser.indexing
@@ -413,7 +416,7 @@ watch(contents, (entries) => {
     }
   }
   if (changed) picked.value = known
-  if (entries.length > 0 && entries.length < BROWSER_LISTING_LIMIT) {
+  if (entries.length > 0 && !contentsTruncated.value) {
     recordListing(currentDir.value, entries)
   }
 })
@@ -449,7 +452,7 @@ async function loadListing(repoId: number, archiveName: string, dir: string): Pr
     limit: SPLIT_LISTING_LIMIT,
   })
   rememberEntries(response.entries)
-  if (response.entries.length < SPLIT_LISTING_LIMIT) recordListing(dir, response.entries)
+  if (!isListingCut(response, SPLIT_LISTING_LIMIT)) recordListing(dir, response.entries)
 }
 
 /**
@@ -501,14 +504,28 @@ const rows = computed(() => browserEntries.value.filter(isPickable))
 
 /** The folder's own tick state, shown by the path bar's checkbox. */
 const hereState = computed<TickState>(() => {
-  const states = rows.value.map(tickStateOf)
-  if (states.length > 0 && states.every((state) => state === 'checked')) return 'checked'
-  return states.some((state) => state !== 'unchecked') ? 'partial' : 'unchecked'
+  if (rows.value.length === 0) return 'unchecked'
+  // Ticking every row shown is not ticking the folder while it holds more.
+  if (!contentsTruncated.value && rows.value.every((entry) => tickStateOf(entry) === 'checked')) {
+    return 'checked'
+  }
+  return tickState(pickedPaths.value, currentDir.value)
 })
 
+/**
+ * Ticks everything in the folder, shown or not, by ticking the folder itself.
+ * The root is ticked entry by entry, unless the listing leaves some out or
+ * holds more of them than a restore can name: then it is the whole archive.
+ */
 function toggleAllHere(): void {
   if (hereState.value === 'checked') {
     void changeSelection(() => untick(pickedPaths.value, currentDir.value, childrenOf))
+  } else if (
+    currentDir.value !== ROOT_DIR ||
+    contentsTruncated.value ||
+    rows.value.length > MAX_REQUEST_PATHS
+  ) {
+    applySelection(tick(pickedPaths.value, currentDir.value, childrenOf))
   } else {
     applySelection(
       tickAll(
@@ -519,6 +536,18 @@ function toggleAllHere(): void {
     )
   }
 }
+
+/** Adds the next entries of a folder too long to list at once. */
+async function showMore(): Promise<void> {
+  try {
+    await browser.loadMore()
+  } catch (e: unknown) {
+    toastError(extractError(e))
+  }
+}
+
+/** Whether the selection is the whole archive rather than paths in it. */
+const pickedWholeArchive = computed(() => picked.value.has(ROOT_DIR))
 
 function clearPicked(): void {
   picked.value = new Map()
@@ -542,6 +571,8 @@ watch(
   },
 )
 watch(picked, (entries) => {
+  // The index adds up paths in the archive; the archive's own size is known.
+  if (entries.has(ROOT_DIR)) return
   void treeTotals.ensure([...entries.values()].filter(isDirectoryEntry).map((entry) => entry.path))
 })
 
@@ -579,6 +610,8 @@ function changeMark(entry: DisplayEntry): ChangeMark | null {
   return { ...mark, title: `${mark.label} since ${changes.previous.value?.name ?? ''}` }
 }
 
+const entriesLabel = computed(() => `${rows.value.length.toLocaleString()} entries`)
+
 /** A file's own size; a folder's, what the index says is under it, once it has said. */
 function sizeLabel(entry: DisplayEntry): string | null {
   if (entry.link !== null) return null
@@ -592,6 +625,9 @@ function sizeLabel(entry: DisplayEntry): string | null {
  * index has added up every ticked folder, just its count until then.
  */
 const pickedSummary = computed(() => {
+  if (pickedWholeArchive.value) {
+    return `Whole archive selected · ${formatBytes(props.archive?.original_size ?? 0)}`
+  }
   const entries = [...picked.value.values()]
   const count = `${entries.length} selected`
   const sizes = entries.map((entry) =>
@@ -647,7 +683,7 @@ const downloading = computed(() => downloadController.value !== null)
 async function downloadPicked(): Promise<void> {
   const archive = props.archive
   if (archive === null || props.repoId === null) return
-  const only = onlyFile.value
+  const only = pickedWholeArchive.value ? ROOT_ENTRY : onlyFile.value
   if (only !== null) {
     downloadEntry(only)
     return
@@ -712,7 +748,7 @@ async function copyName(): Promise<void> {
  * reuses exactly the paths the rows use. An empty path is what the endpoint
  * reads as "everything".
  */
-const ROOT_ENTRY: ContentEntry = { type: 'd', path: '', size: 0, mtime: '', mode: '' }
+const ROOT_ENTRY: ContentEntry = { type: 'd', path: ROOT_DIR, size: 0, mtime: '', mode: '' }
 
 const archiveHost = computed(() =>
   props.archive === null ? null : resolveArchiveHost(props.archive),
@@ -984,6 +1020,14 @@ function rowFacts(entry: DisplayEntry): string | null {
             This folder is empty.
           </div>
           <template v-else>
+            <p
+              v-if="contentsTruncated"
+              class="state-msg state-msg--inline archive-rows-msg"
+              data-testid="listing-cut"
+            >
+              Showing {{ entriesLabel }}; this folder holds more. Show more at the end of the list,
+              or search for a name.
+            </p>
             <BrowserRow
               v-for="entry in rows"
               :key="entry.path"
@@ -1097,6 +1141,16 @@ function rowFacts(entry: DisplayEntry): string | null {
                 >
               </template>
             </BrowserRow>
+            <button
+              v-if="contentsTruncated"
+              type="button"
+              class="list-more"
+              :disabled="loadingMore"
+              data-testid="show-more"
+              @click="showMore"
+            >
+              {{ loadingMore ? 'Loading...' : 'Show more' }}
+            </button>
           </template>
         </div>
 
@@ -1181,7 +1235,7 @@ function rowFacts(entry: DisplayEntry): string | null {
               class="btn btn-sm btn-primary"
               type="button"
               data-testid="restore-picked"
-              @click="openRestore(pickedPaths)"
+              @click="openRestore(pickedWholeArchive ? [] : pickedPaths)"
             >
               <RotateCcw :size="14" />
               Restore...

@@ -21,7 +21,9 @@ pub use self::{
         MaxLen, validate_each_command_max_len, validate_each_max_len, validate_max_len,
         validate_opt_max_len,
     },
-    query_bounds::{Bounded, Days, ListingLimit, MAX_DAYS, OutOfRange, PageLimit, ResultOffset},
+    query_bounds::{
+        Bounded, Days, ListingLimit, ListingOffset, MAX_DAYS, OutOfRange, PageLimit, ResultOffset,
+    },
 };
 use crate::{error::ApiError, ssh, ssh::host_keys::HostKey};
 

@@ -108,6 +108,22 @@ describe('useArchiveChanges', () => {
     expect(changes.changeOf(file('etc/motd', 1))).toBeNull()
   })
 
+  it('compares with a folder that just fits one request', async () => {
+    vi.mocked(getArchiveContents).mockResolvedValue({
+      ...served(Array.from({ length: PREVIOUS_LISTING_LIMIT }, (_, i) => file(`etc/f${i}`, 1))),
+      truncated: false,
+    })
+    const changes = useArchiveChanges(
+      () => 5,
+      () => TUESDAY,
+      () => [MONDAY, TUESDAY],
+    )
+
+    await changes.load('etc')
+
+    expect(changes.changeOf(file('etc/motd', 1))).toBe('new')
+  })
+
   it('asks again after a failed read', async () => {
     vi.mocked(getArchiveContents).mockRejectedValueOnce(new Error('offline'))
     const changes = useArchiveChanges(

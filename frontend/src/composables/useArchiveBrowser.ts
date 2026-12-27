@@ -11,11 +11,12 @@ import {
 } from '../api/archives'
 import { extractError } from '../utils/error'
 import { formatBytes, formatDate } from '../utils/format'
-import { normalizeIndexStatus } from '../utils/archiveIndexStatus'
+import { normalizeIndexStatus, type ArchiveIndexStatus } from '../utils/archiveIndexStatus'
 import { isDirectoryEntry, parentOf } from '../utils/archiveSelection'
 import type {
   ArchiveEntryResponse as ArchiveEntry,
   ContentEntryResponse as ContentEntry,
+  ContentsResponse,
   SymlinkTarget,
   DeleteArchiveResponse,
 } from '../types/generated'
@@ -60,6 +61,9 @@ interface UseArchiveBrowserReturn {
   selectedArchive: Ref<ArchiveEntry | null>
   currentPath: Ref<string>
   contents: Ref<ContentEntry[]>
+  /** Whether the open directory holds more entries than `contents`. */
+  contentsTruncated: Ref<boolean>
+  loadingMore: Ref<boolean>
   contentsLoading: Ref<boolean>
   contentsError: Ref<string | null>
   indexing: Ref<boolean>
@@ -69,6 +73,8 @@ interface UseArchiveBrowserReturn {
   loadArchives: (silent?: boolean) => Promise<void>
   selectArchive: (archive: ArchiveEntry, path?: string) => Promise<void>
   loadContents: (path: string) => Promise<void>
+  /** Adds the next page of a directory cut short; rejects when it cannot be read. */
+  loadMore: () => Promise<void>
   navigateTo: (path: string) => void
   entryName: (entry: ContentEntry) => string
   downloadEntry: (entry: ContentEntry) => void
@@ -120,6 +126,8 @@ export function useArchiveBrowser(repoId: Ref<number>): UseArchiveBrowserReturn 
 
   const currentPath = ref('/')
   const contents = ref<ContentEntry[]>([])
+  const contentsTruncated = ref(false)
+  const loadingMore = ref(false)
   const contentsLoading = ref(false)
   const contentsError = ref<string | null>(null)
   const indexing = ref(false)
@@ -316,6 +324,7 @@ export function useArchiveBrowser(repoId: Ref<number>): UseArchiveBrowserReturn 
     selectedArchive.value = archive
     currentPath.value = ROOT_PATH
     contents.value = []
+    contentsTruncated.value = false
     contentsError.value = null
     await loadContents(path)
   }
@@ -324,39 +333,74 @@ export function useArchiveBrowser(repoId: Ref<number>): UseArchiveBrowserReturn 
   // the answers can arrive out of order. Only the latest call may write its
   // listing, or the table would show a directory the breadcrumb has left.
   let loadContentsSeq = 0
+  // What the pages read so far were answered with, and how many entries they
+  // held: the next one starts after those.
+  let listedStatus: ArchiveIndexStatus | null = null
+  let listedCount = 0
+
+  function listOpenDirectory(offset?: number): Promise<ContentsResponse> {
+    const path = currentPath.value.replace(/^\//, '')
+    return getArchiveContents(repoId.value, selectedArchive.value?.name ?? '', {
+      ...(path && { path }),
+      ...(offset !== undefined && { offset }),
+    })
+  }
+
+  function withoutDotEntries(entries: ContentEntry[]): ContentEntry[] {
+    return entries.filter((e) => e.path !== CURRENT_DIR_MARKER && e.path !== PARENT_DIR_MARKER)
+  }
 
   async function loadContents(path: string): Promise<void> {
     if (!selectedArchive.value) return
     const seq = ++loadContentsSeq
     contentsLoading.value = true
+    loadingMore.value = false
     contentsError.value = null
     const normalizedPath = path === ROOT_PATH ? ROOT_PATH : `/${path.replace(/^\//, '')}`
     currentPath.value = normalizedPath
     try {
-      const apiPath = normalizedPath === ROOT_PATH ? undefined : normalizedPath.replace(/^\//, '')
-      const res = await getArchiveContents(
-        repoId.value,
-        selectedArchive.value.name,
-        apiPath ? { path: apiPath } : {},
-      )
+      const res = await listOpenDirectory()
       if (seq !== loadContentsSeq) return
       const { index_status, entries } = res
       const status = normalizeIndexStatus(index_status)
       if (status === 'done' || status === 'failed') {
         indexing.value = false
-        contents.value = entries.filter(
-          (e) => e.path !== CURRENT_DIR_MARKER && e.path !== PARENT_DIR_MARKER,
-        )
+        contents.value = withoutDotEntries(entries)
+        contentsTruncated.value = res.truncated ?? false
+        listedStatus = status
+        listedCount = entries.length
       } else {
         // pending or indexing - show spinner and poll
         indexing.value = true
         contents.value = []
+        contentsTruncated.value = false
         startPolling(selectedArchive.value.name, path)
       }
     } catch (e: unknown) {
       if (seq === loadContentsSeq) contentsError.value = extractError(e)
     } finally {
       if (seq === loadContentsSeq) contentsLoading.value = false
+    }
+  }
+
+  async function loadMore(): Promise<void> {
+    if (!contentsTruncated.value || loadingMore.value) return
+    const seq = loadContentsSeq
+    loadingMore.value = true
+    try {
+      const res = await listOpenDirectory(listedCount)
+      if (seq !== loadContentsSeq) return
+      // The index lists a directory in another order than borg does, so once
+      // the archive's index status changed the pages no longer fit together.
+      if (normalizeIndexStatus(res.index_status) !== listedStatus) {
+        await loadContents(currentPath.value)
+        return
+      }
+      contents.value = [...contents.value, ...withoutDotEntries(res.entries)]
+      contentsTruncated.value = res.truncated ?? false
+      listedCount += res.entries.length
+    } finally {
+      if (seq === loadContentsSeq) loadingMore.value = false
     }
   }
 
@@ -422,6 +466,8 @@ export function useArchiveBrowser(repoId: Ref<number>): UseArchiveBrowserReturn 
     selectedArchive,
     currentPath,
     contents,
+    contentsTruncated,
+    loadingMore,
     contentsLoading,
     contentsError,
     indexing,
@@ -432,6 +478,7 @@ export function useArchiveBrowser(repoId: Ref<number>): UseArchiveBrowserReturn 
     loadArchives,
     selectArchive,
     loadContents,
+    loadMore,
     navigateTo,
     entryName,
     downloadEntry,

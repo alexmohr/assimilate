@@ -114,6 +114,8 @@ Each archive and directory you open is also a step in your browser's history. Th
 
 The **Archives** page keeps the selected repository in the URL as well (`repo`), with that repository's archive and directory under the same per-repository parameters, so **Back** after switching repositories returns to the repository and archive open before.
 
+A folder with more than 1,000 entries opens with the first 1,000 of them and says that it holds more. **Show more** at the end of the list adds the next 1,000, and [searching](#searching-the-open-archive) finds one by name without listing them all.
+
 A folder's row shows what is inside it, everything below it included: how many files it holds, and their size. Both are read from the archive's content index, so they appear once the archive has been indexed and never touch the repository.
 
 A file that differs from the previous archive of the same machine and schedule is marked in its facts line with a dot: **new** (green) when that archive did not hold it in the same folder, **changed** (amber) when its size or modification time is different. Hovering the mark names the archive it is compared with. The comparison reads that archive's content index one folder at a time as you open folders; while its index is still being built, files stay unmarked until you open the folder again. When two schedules back up different folders of one machine into the same repository, each schedule's archives are compared only with its own: the server records which schedule created each archive. Archives it has no schedule for, such as ones created outside Assimilate, are matched by name instead, the archive name without its trailing start time. The oldest archive of a series has nothing to compare with, so nothing in it is marked.
@@ -152,6 +154,8 @@ Type at least two characters into the archive list's search box, and its first r
 Tick the checkbox on any row to pick that file or directory; the checkbox in the column header picks everything in the folder you are looking at. Picks are kept while you move between folders, so one restore can bring back things that sit in different places.
 
 A picked folder covers everything inside it: open it and every entry is ticked. Unticking one of them keeps the rest of the folder picked, so you can take a whole folder except a few things. A folder with only some of its contents picked shows a partly filled checkbox, in the folder above it and in the column header. When every entry of a folder is ticked, the folder itself takes their place, so a restore names as few paths as it can.
+
+Picking everything in a folder always covers the whole folder, including entries of a [large folder](#browsing-archive-contents) that are not listed yet. At the archive root, with more than 1,000 entries, it picks the whole archive. A restore or download names at most 1,000 paths, so taking a few things out of a folder that holds more than that is refused when it starts: restore the whole folder instead. A folder with more than 10,000 entries cannot have single entries unticked at all until **Show more** has listed all of it.
 
 A bar at the bottom of the browser counts what is picked, with how much it is and how many files once the content index has added up every picked folder. For administrators it says where a restore goes by default (*Restores to host, at the original paths or elsewhere*). It offers:
 

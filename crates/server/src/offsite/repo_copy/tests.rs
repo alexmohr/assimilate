@@ -200,6 +200,25 @@ async fn an_export_that_breaks_off_leaves_no_archive() {
 }
 
 #[tokio::test]
+async fn only_interrupted_copies_are_deleted() {
+    let repos = Repos::create().await;
+    repos.create_archive("b", "web", MORNING).await;
+    repos
+        .create_archive("b", "incomplete:copy:web", EVENING)
+        .await;
+    let target = repos.end("b");
+
+    let kept = target
+        .drop_leftovers(target.list().await.unwrap())
+        .await
+        .unwrap();
+
+    let kept: Vec<String> = kept.into_iter().map(|a| a.name).collect();
+    assert_eq!(kept, ["web"]);
+    assert_eq!(repos.names("b").await, ["web"]);
+}
+
+#[tokio::test]
 async fn an_import_that_fails_is_what_is_reported() {
     let repos = Repos::create().await;
     repos.write("large", &vec![7; 4 << 20]).await;

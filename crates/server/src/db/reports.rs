@@ -1699,6 +1699,76 @@ pub async fn list_complete_archive_spans(
     .map_err(ApiError::Database)
 }
 
+/// A successful run's record of an archive, as [`list_archive_records`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveRecord {
+    /// The report's id.
+    pub id: i64,
+    /// The archive's name.
+    pub archive_name: String,
+    /// When the run started.
+    pub started_at: Timestamp,
+    /// When the run finished.
+    pub finished_at: Timestamp,
+    /// Whether a sync wrote it from what borg lists, and not an agent.
+    pub imported: bool,
+}
+
+/// The records of the repository's archives, oldest first.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn list_archive_records(
+    pool: &PgPool,
+    repo_id: i64,
+) -> Result<Vec<ArchiveRecord>, ApiError> {
+    sqlx::query_as!(
+        ArchiveRecord,
+        "SELECT id, archive_name AS \"archive_name!\", started_at, finished_at, (run_id IS NULL \
+         AND schedule_id IS NULL AND borg_command IS NULL AND borg_version IS NULL) AS \
+         \"imported!\" FROM backup_reports WHERE repo_id = $1 AND archive_name IS NOT NULL AND \
+         status IN ('success', 'warning') ORDER BY id",
+        repo_id,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::Database)
+}
+
+/// Moves the reports in `moved` by as many seconds as each says, and deletes
+/// those in `deleted`.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn correct_archive_records(
+    pool: &PgPool,
+    moved: &[(i64, i64)],
+    deleted: &[i64],
+) -> Result<(), ApiError> {
+    let (ids, seconds): (Vec<i64>, Vec<i64>) = moved.iter().copied().unzip();
+    let mut tx = pool.begin().await.map_err(ApiError::Database)?;
+    sqlx::query!(
+        "DELETE FROM backup_reports WHERE id = ANY($1)",
+        deleted as &[i64],
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
+    sqlx::query!(
+        "UPDATE backup_reports br SET started_at = br.started_at + make_interval(secs => \
+         m.seconds), finished_at = br.finished_at + make_interval(secs => m.seconds) FROM \
+         UNNEST($1::bigint[], $2::bigint[]) AS m(id, seconds) WHERE br.id = m.id",
+        &ids,
+        &seconds,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
+    tx.commit().await.map_err(ApiError::Database)
+}
+
 /// Archive names that need a `borg info` run.
 ///
 /// Covers two cases:

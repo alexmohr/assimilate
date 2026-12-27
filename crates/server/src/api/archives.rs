@@ -70,23 +70,21 @@ pub fn validate_path(path: &str) -> Result<(), ApiError> {
             "absolute paths not allowed".to_string(),
         ));
     }
-    if path.contains("..") {
-        return Err(ApiError::BadRequest(
-            "path traversal not allowed".to_string(),
-        ));
-    }
     if path.contains('\0') {
         return Err(ApiError::BadRequest(
             "null bytes not allowed in path".to_string(),
         ));
     }
-    let has_invalid_component = std::path::Path::new(path).components().any(|c| {
-        matches!(
-            c,
-            std::path::Component::ParentDir | std::path::Component::RootDir
-        )
-    });
-    if has_invalid_component {
+    // Borg on Windows may take a backslash for a separator too.
+    let leaves_the_archive = std::path::Path::new(&path.replace('\\', "/"))
+        .components()
+        .any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir | std::path::Component::RootDir
+            )
+        });
+    if leaves_the_archive {
         return Err(ApiError::BadRequest(
             "path traversal not allowed".to_string(),
         ));
@@ -2738,6 +2736,41 @@ mod tests {
     fn validate_path_rejects_traversal() {
         let err = validate_path("foo/../bar").unwrap_err();
         assert!(err.to_string().contains("path traversal not allowed"));
+    }
+
+    #[test]
+    fn validate_path_rejects_a_parent_directory_in_any_spelling() {
+        for path in [
+            "..",
+            "../etc",
+            "home/..",
+            "home/../",
+            "home//..//etc",
+            "./..",
+            "..\\etc",
+            "home\\..\\etc",
+            "home/..\\etc",
+            "home\\..",
+        ] {
+            let err = validate_path(path).unwrap_err();
+            assert!(
+                err.to_string().contains("path traversal not allowed"),
+                "{path}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_path_accepts_two_dots_inside_a_name() {
+        for path in [
+            "docs/notes..txt",
+            "a..b/c",
+            "..hidden",
+            "trailing../x",
+            "...",
+        ] {
+            assert!(validate_path(path).is_ok(), "{path}");
+        }
     }
 
     #[test]

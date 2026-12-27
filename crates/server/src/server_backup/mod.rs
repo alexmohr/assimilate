@@ -311,7 +311,8 @@ async fn prune(
     let Some(prune) = crate::maintenance::prune_args(retention, &glob, url) else {
         return Ok(());
     };
-    run_borg(borg, "borg prune failed", &prune, env, None).await?;
+    let local_time = crate::api::helpers::in_local_time(env);
+    run_borg(borg, "borg prune failed", &prune, &local_time, None).await?;
     let compact = args(&["compact", "--lock-wait", LOCK_WAIT_SECS, url]);
     run_borg(borg, "borg compact failed", &compact, env, None).await?;
     Ok(())

@@ -14,6 +14,7 @@ use shared::provider::{RemoteBorg, remote_executable};
 use ssh_key::PublicKey;
 
 use super::{shell_escape, ssh2_keys};
+use crate::repo_dir::RepoDir;
 
 /// The comment on the maintenance key's line, which marks it as Assimilate's.
 pub const MAINTENANCE_COMMENT: &str = "assimilate-maintenance";
@@ -43,17 +44,12 @@ pub enum Restriction {
 }
 
 /// The path borg sees for a repository: the URL Assimilate builds drops any
-/// leading slash and borg reads the rest as absolute, except that `./` stands
-/// for the directory `borg serve` starts in, the login's home. The restriction
+/// leading slash and borg reads the rest as absolute, except that `./` and `~/`
+/// stand for the directory `borg serve` starts in, the login's home. The restriction
 /// names such a path the same way, so that borg resolves both alike.
 #[must_use]
 pub fn borg_repo_path(repo_path: &str) -> String {
-    let path = repo_path.trim_start_matches('/');
-    if path.starts_with("./") {
-        path.to_owned()
-    } else {
-        format!("/{path}")
-    }
+    RepoDir::from(repo_path).restriction()
 }
 
 /// The forced command that makes a connection append-only and limits it to

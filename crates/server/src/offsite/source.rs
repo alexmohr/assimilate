@@ -19,7 +19,10 @@ use super::{
     CopyError,
     layout::{CONFIG, DATA, FileStamp, Listing, RepoFile},
 };
-use crate::ssh::{self, SshClientHandler, SshError};
+use crate::{
+    repo_dir::RepoDir,
+    ssh::{self, SshClientHandler, SshError},
+};
 
 /// How often the SSH connection is kept alive: it is closed after 30 seconds
 /// without traffic, and uploading what was read can take longer than that.
@@ -42,14 +45,9 @@ pub(super) struct Source {
     _login: JoinSet<()>,
 }
 
-/// The repository path as SFTP takes it. Borg reads `/./x` and `/~/x` as
-/// relative to the login's home directory, which is where SFTP starts, and
-/// every other path as absolute.
+/// The repository path as SFTP takes it.
 fn sftp_path(repo_path: &str) -> String {
-    let path = repo_path.trim_matches('/');
-    path.strip_prefix("./")
-        .or_else(|| path.strip_prefix("~/"))
-        .map_or_else(|| format!("/{path}"), ToOwned::to_owned)
+    RepoDir::from(repo_path).sftp()
 }
 
 fn sftp_failed(what: &str, error: impl std::fmt::Display) -> CopyError {

@@ -314,6 +314,20 @@ impl<'a> Repo<'a> {
         unless_failed(what, self.run(args).await?)
     }
 
+    /// Runs a `borg prune`, whose days and weeks are those of the server's own
+    /// time zone.
+    async fn run_prune(&self, args: &[String]) -> Result<std::process::Output, ApiError> {
+        let env = crate::api::helpers::in_local_time(&self.env);
+        Repo {
+            state: self.state,
+            url: self.url.clone(),
+            env,
+            unread: OnceLock::new(),
+        }
+        .run(args)
+        .await
+    }
+
     async fn list(&self) -> Result<Listing, ApiError> {
         let options = ["--json", "--lock-wait", LOCK_WAIT_SECS];
         let output = self
@@ -982,7 +996,7 @@ impl Writes<'_> {
         if let Some(stopped) = self.verify().await? {
             return Ok(Some(stopped));
         }
-        let output = match self.repo.run(args).await {
+        let output = match self.repo.run_prune(args).await {
             Ok(output) => output,
             Err(e) => {
                 self.problems.push(format!("{hostname}: {e}"));
@@ -1013,7 +1027,7 @@ impl Writes<'_> {
     async fn archive_not_pruned(&self, args: &[String], stderr: &str) -> Option<String> {
         let output = self
             .repo
-            .run(&item_metadata::dry_run_args(args))
+            .run_prune(&item_metadata::dry_run_args(args))
             .await
             .inspect_err(|e| {
                 tracing::warn!(
@@ -1255,6 +1269,28 @@ mod tests {
                 "{unit}"
             );
         }
+    }
+
+    /// Which archive is the last of its day depends on when the day ends.
+    #[tokio::test]
+    async fn a_prune_goes_by_local_days_and_everything_else_by_utc() {
+        let _gate = crate::borg::acquire_test_binary_gate().await;
+        let (_dir, _guard) =
+            crate::test_support::install_fake_borg("#!/bin/sh\necho \"$TZ\"\n").await;
+        let _local = crate::test_support::set_time_zone("Europe/Berlin");
+        let pool = sqlx::PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+        let repo = Repo {
+            state: &crate::test_support::build_test_state(pool, b"prune-time-zone"),
+            url: "ssh://borg@host/repo".to_owned(),
+            env: crate::api::helpers::borg_base_env("pw"),
+            unread: OnceLock::new(),
+        };
+
+        let listed = repo.run(&["list".to_owned()]).await.unwrap();
+        let pruned = repo.run_prune(&["prune".to_owned()]).await.unwrap();
+
+        assert_eq!(listed.stdout, b"UTC\n");
+        assert_eq!(pruned.stdout, b"Europe/Berlin\n");
     }
 
     #[test]

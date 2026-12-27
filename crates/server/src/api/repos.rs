@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use axum::{
     Json,
@@ -39,6 +39,9 @@ mod borg_ops;
 mod edit;
 mod indexing;
 mod listed_metadata;
+#[cfg(test)]
+mod on_disk_tests;
+mod shifted_imports;
 mod sync;
 #[cfg(test)]
 mod sync_info_calls_tests;
@@ -76,6 +79,7 @@ use crate::{
     borg_failure, config_assembler,
     db::{self, InsertRepoParams, RepoRow, RepoWithStatsRow},
     error::{ApiError, ApiJson},
+    repo_dir::{Found, RepoDir, RepoHost},
     repo_op_tracker::RepoOpGuard,
     ssh::shell_escape,
     ws::ui_broadcast::UiBroadcast,
@@ -922,17 +926,22 @@ pub async fn delete_repo(
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Not found"),
+        (status = 409, description = "There is no borg repository at its path on the host, so \
+            nothing was deleted; `DELETE /api/repos/{repo_id}` removes only the record"),
         (status = 500, description = "Failed to delete from disk"),
     )
 )]
 /// Destroy a repository from disk and remove from database (admin only).
 ///
 /// DANGEROUS: Permanently deletes the repository data from the remote filesystem via SSH (rm -rf)
-/// and then removes the database record. This action is irreversible.
+/// and then removes the database record. This action is irreversible. Nothing is deleted, on disk
+/// or from the database, unless the directory borg uses for the repository is there and is one.
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::Internal`] if an internal error occurs.
+/// Returns an error if:
+/// - [`ApiError::Conflict`]: there is no repository at its path
+/// - [`ApiError::AdminActionFailed`]: the host cannot be reached or refuses
 pub async fn destroy_repo(
     State(state): State<AppState>,
     RequireAdmin(admin): RequireAdmin,
@@ -944,12 +953,13 @@ pub async fn destroy_repo(
     // Removing the directory under a running maintenance run would corrupt it.
     let _maintenance = super::append_only::lock_if_append_only(&state, repo_id).await?;
 
-    let command = format!("rm -rf '{}'", repo.repo_path.replace('\'', "'\\''"));
+    let path = locate_repository_on_disk(&conn, &repo).await?;
+    let command = format!("rm -rf {}", shell_escape(&path));
     info!(
         repo_id,
         repo_name = %repo.name,
         ssh_host = %conn.ssh_host,
-        path = %repo.repo_path,
+        path = %path,
         "destroying repository from disk"
     );
     // Recorded before anything is deleted, so a destroy that fails part way
@@ -976,7 +986,7 @@ pub async fn destroy_repo(
     .await
     .map_err(|e| {
         error!(repo_id, error = %e, "failed to destroy repository on disk");
-        ApiError::AdminActionFailed(format!("failed to delete repository from disk: {e}"))
+        ApiError::AdminActionFailed(format!("{DESTROY_FAILED}: {e}"))
     })?;
 
     db::delete_repo(&state.pool, repo_id).await?;
@@ -986,6 +996,56 @@ pub async fn destroy_repo(
     info!(repo_id, "repository destroyed successfully");
     Ok(StatusCode::NO_CONTENT)
 }
+
+/// The directory of `repo` for a command that deletes it, once the host has
+/// shown that it is a borg repository: `rm -rf` says nothing about a directory
+/// that is not there, and would delete any other.
+async fn locate_repository_on_disk(
+    conn: &db::RepoConnectionRow,
+    repo: &db::RepoWithStatsRow,
+) -> Result<String, ApiError> {
+    let refused = |what: String| {
+        ApiError::Conflict(format!(
+            "{what}. Nothing was deleted. To remove only its entry here, use \"Remove \
+             repository\"."
+        ))
+    };
+    let path = RepoDir::from(repo.repo_path.as_str())
+        .location()
+        .map_err(|e| refused(format!("The repository cannot be deleted from disk: {e}")))?;
+    let found = async {
+        let port = u16::try_from(conn.ssh_port).map_err(|e| format!("invalid SSH port: {e}"))?;
+        RepoHost::connect(
+            &conn.ssh_host,
+            &conn.ssh_user,
+            port,
+            repo.ssh_host_key.clone(),
+        )
+        .await
+        .map_err(|e| e.to_string())?
+        .look_at(&path)
+        .await
+        .map_err(|e| e.to_string())
+    }
+    .await
+    .map_err(|e| ApiError::AdminActionFailed(format!("{DESTROY_FAILED}: {e}")))?;
+    let host = &conn.ssh_host;
+    match found {
+        Found::Repository => Ok(path),
+        Found::Nothing => Err(refused(format!(
+            "There is no repository at {path} on {host} any more"
+        ))),
+        Found::SymbolicLink => Err(refused(format!(
+            "{path} on {host} is a symbolic link, and deleting it would leave the repository"
+        ))),
+        Found::SomethingElse => Err(refused(format!(
+            "{path} on {host} is not a borg repository"
+        ))),
+    }
+}
+
+/// What a destroy that did not go through starts its error with.
+const DESTROY_FAILED: &str = "failed to delete repository from disk";
 
 #[utoipa::path(
     get,
@@ -1343,22 +1403,28 @@ pub async fn list_schedules_for_repo(
     Ok(Json(visible))
 }
 
-/// Repository `repo_id` as borg is run against it from the server: the
-/// repository, its decrypted passphrase and its URL.
+/// Repository `repo_id` as an admin has borg run against it from the server:
+/// the repository, the environment borg gets and the repository's URL.
 async fn repo_for_borg(
     state: &AppState,
     repo_id: i64,
-) -> Result<(db::RepoWithPassphraseRow, String, String), ApiError> {
+) -> Result<(db::RepoWithPassphraseRow, HashMap<String, String>, String), ApiError> {
     let repo = db::get_repo_with_passphrase(&state.pool, repo_id).await?;
     let passphrase =
         shared::crypto::decrypt_passphrase(&repo.passphrase_encrypted, &state.encryption_key)?;
-    let repo_url = build_repo_url(
-        &repo.ssh_user,
+    let ssh_port = u16::try_from(repo.ssh_port).unwrap_or(22);
+    let env = helpers::borg_env_for_repo(
+        &passphrase,
+        repo_id,
         &repo.ssh_host,
-        u16::try_from(repo.ssh_port).unwrap_or(22),
-        &repo.repo_path,
-    );
-    Ok((repo, passphrase, repo_url))
+        ssh_port,
+        repo.ssh_host_key.as_deref(),
+        repo.provider,
+    )
+    .await
+    .map_err(ApiError::shown_to_admin)?;
+    let repo_url = build_repo_url(&repo.ssh_user, &repo.ssh_host, ssh_port, &repo.repo_path);
+    Ok((repo, env, repo_url))
 }
 
 #[utoipa::path(
@@ -1388,17 +1454,7 @@ pub async fn break_lock(
     ip: ClientIp,
     Path(repo_id): Path<i64>,
 ) -> Result<Json<BreakLockResponse>, ApiError> {
-    let (repo, passphrase, repo_url) = repo_for_borg(&state, repo_id).await?;
-    let env = helpers::borg_env_for_repo(
-        &passphrase,
-        repo_id,
-        &repo.ssh_host,
-        u16::try_from(repo.ssh_port).unwrap_or(22),
-        repo.ssh_host_key.as_deref(),
-        repo.provider,
-    )
-    .await
-    .map_err(ApiError::shown_to_admin)?;
+    let (repo, env, repo_url) = repo_for_borg(&state, repo_id).await?;
 
     state
         .repo_op_tracker
@@ -1508,18 +1564,9 @@ pub async fn exec_borg(
         ConsoleCommand::parse(&req.args).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let subcommand = command.subcommand();
 
-    let (repo, passphrase, repo_url) = repo_for_borg(&state, repo_id).await?;
-
-    let mut env = helpers::borg_env_for_repo(
-        &passphrase,
-        repo_id,
-        &repo.ssh_host,
-        u16::try_from(repo.ssh_port).unwrap_or(22),
-        repo.ssh_host_key.as_deref(),
-        repo.provider,
-    )
-    .await
-    .map_err(ApiError::shown_to_admin)?;
+    let (repo, env, repo_url) = repo_for_borg(&state, repo_id).await?;
+    // A person reads the times it prints, and nothing else does.
+    let mut env = helpers::in_local_time(&env);
     env.insert(BORG_REPO_ENV_KEY.to_owned(), repo_url);
 
     // Recorded before borg runs, so a command that hangs or is cut short is
@@ -1590,7 +1637,8 @@ pub struct MigrateEncryptionRequest {
 /// Migrate repository to a different encryption mode.
 ///
 /// Renames the existing repository and creates a new one at the original path with the target
-/// encryption. Old repo preserved at .migrated-<date> path.
+/// encryption. Old repo preserved at .migrated-<date> path, numbered (`-2`) if there already is
+/// one.
 ///
 /// # Errors
 ///
@@ -1687,10 +1735,10 @@ fn migrated_repo_path(repo_path: &str, now: Timestamp) -> String {
     format!("{repo_path}.migrated-{}", now.strftime("%Y-%m-%d"))
 }
 
-/// Renames the repository's on-disk directory to a `.migrated-<date>` path
-/// and runs `borg init` at the original path with the target encryption,
-/// rolling the rename back if `borg init` fails. Returns the migrated path
-/// on success.
+/// Renames the repository's on-disk directory to a `.migrated-<date>` path that
+/// is not taken yet - `mv` would put it inside an existing directory - and runs
+/// `borg init` at the original path with the target encryption, rolling the
+/// rename back if `borg init` fails. Returns the migrated path on success.
 async fn rename_and_reinit_repo(params: RenameAndReinitParams<'_>) -> Result<String, ApiError> {
     let RenameAndReinitParams {
         state,
@@ -1713,44 +1761,79 @@ async fn rename_and_reinit_repo(params: RenameAndReinitParams<'_>) -> Result<Str
     )
     .await?;
 
-    let migrated_path = migrated_repo_path(&repo.repo_path, Timestamp::now());
-
-    run_ssh_command(
-        &repo.ssh_user,
-        &repo.ssh_host,
-        repo.ssh_port,
-        &format!(
-            "mv {} {}",
-            shell_escape(&repo.repo_path),
-            shell_escape(&migrated_path)
-        ),
-        repo.ssh_host_key.clone(),
-    )
-    .await
-    .map_err(|e| ApiError::BadGateway(format!("failed to rename old repository: {e}")))?;
+    let path = RepoDir::from(repo.repo_path.as_str())
+        .location()
+        .map_err(|e| ApiError::BadRequest(format!("the repository cannot be migrated: {e}")))?;
+    let now = Timestamp::now();
+    let migrated_path = move_to_free_path(repo, &path, &migrated_repo_path(&path, now))
+        .await
+        .map_err(|e| ApiError::BadGateway(format!("failed to rename old repository: {e}")))?;
 
     info!(repo_id, %migrated_path, "renamed old repo for migration");
 
     if let Err(e) = run_borg_init(repo_url, &env, target_encryption, &state.task_registry).await {
         warn!(repo_id, %e, "borg init failed during migration, rolling back");
-        let _ = run_ssh_command(
-            &repo.ssh_user,
-            &repo.ssh_host,
-            repo.ssh_port,
-            &format!(
-                "mv {} {}",
-                shell_escape(&migrated_path),
-                shell_escape(&repo.repo_path)
-            ),
-            repo.ssh_host_key.clone(),
-        )
-        .await;
+        let outcome = match roll_back_migration(repo, &path, &migrated_path, now).await {
+            Ok(()) => "rolled back".to_owned(),
+            Err(rollback) => {
+                error!(repo_id, %migrated_path, %rollback, "could not roll back the migration");
+                format!("not rolled back, the repository is still at {migrated_path}: {rollback}")
+            }
+        };
         return Err(ApiError::BadGateway(format!(
-            "borg init failed during migration (rolled back): {e}"
+            "borg init failed during migration ({outcome}): {e}"
         )));
     }
 
     Ok(migrated_path)
+}
+
+/// Moves the old repository from `migrated_path` back to `path`. What a failed
+/// `borg init` left there is moved out of the way first, not deleted.
+async fn roll_back_migration(
+    repo: &db::RepoWithPassphraseRow,
+    path: &str,
+    migrated_path: &str,
+    now: Timestamp,
+) -> Result<(), String> {
+    let host = connect_to_repo_host(repo).await?;
+    if host.exists(path).await.map_err(|e| e.to_string())? {
+        let failed_path = format!("{path}.failed-{}", now.strftime("%Y-%m-%d"));
+        move_to_free_path(repo, path, &failed_path).await?;
+    }
+    run_mv(repo, migrated_path, path).await
+}
+
+/// Moves the directory `from` to `wanted`, or, if that is taken, to a numbered
+/// variant of it. Returns where it went.
+async fn move_to_free_path(
+    repo: &db::RepoWithPassphraseRow,
+    from: &str,
+    wanted: &str,
+) -> Result<String, String> {
+    let host = connect_to_repo_host(repo).await?;
+    let to = host.free_path(wanted).await.map_err(|e| e.to_string())?;
+    run_mv(repo, from, &to).await?;
+    Ok(to)
+}
+
+async fn connect_to_repo_host(repo: &db::RepoWithPassphraseRow) -> Result<RepoHost, String> {
+    let port = u16::try_from(repo.ssh_port).map_err(|e| format!("invalid SSH port: {e}"))?;
+    let host_key = repo.ssh_host_key.clone();
+    RepoHost::connect(&repo.ssh_host, &repo.ssh_user, port, host_key)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+async fn run_mv(repo: &db::RepoWithPassphraseRow, from: &str, to: &str) -> Result<(), String> {
+    run_ssh_command(
+        &repo.ssh_user,
+        &repo.ssh_host,
+        repo.ssh_port,
+        &format!("mv {} {}", shell_escape(from), shell_escape(to)),
+        repo.ssh_host_key.clone(),
+    )
+    .await
 }
 
 async fn run_ssh_command(
@@ -2325,6 +2408,8 @@ pub async fn reset_and_sync_repo(
 
 #[cfg(test)]
 mod tests {
+    mod real_borg;
+
     #[test]
     fn the_migrated_directory_is_named_for_the_day_of_the_migration() {
         let now = shared::time::Timestamp::utc(2026, 3, 4, 23, 59, 59).unwrap();

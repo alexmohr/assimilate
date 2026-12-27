@@ -78,6 +78,10 @@ pub(crate) struct Faults {
     /// The same, for the one write to `authorized_keys` with this index (the
     /// first is 0): later writes are kept again.
     pub(crate) drop_keys_write: Option<usize>,
+    /// The host has no SFTP, only commands.
+    pub(crate) without_sftp: bool,
+    /// A path that is a symbolic link.
+    pub(crate) symlink: Option<String>,
     /// A file whose reads fail.
     pub(crate) fail_reads_of: Option<String>,
     /// A file whose opening has another file appear with it, as if someone
@@ -96,6 +100,12 @@ impl HostState {
             .get(AUTHORIZED_KEYS)
             .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
             .unwrap_or_default()
+    }
+
+    /// Whether no files were [`Fixture::put`] on the host. It then answers
+    /// for any directory as if that were there and a borg repository.
+    fn unspecified(&self) -> bool {
+        self.mtimes.is_empty()
     }
 
     /// The files and directories right under `dir`.
@@ -222,15 +232,16 @@ impl Handler for Connection {
         _name: &str,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        let granted = self.full_access;
-        {
+        let granted = {
             let mut state = self.state.lock().expect("state");
+            let granted = self.full_access && !state.faults.without_sftp;
             if granted {
                 state.sftp_granted = state.sftp_granted.saturating_add(1);
             } else {
                 state.sftp_refused = state.sftp_refused.saturating_add(1);
             }
-        }
+            granted
+        };
         if !granted {
             // sshd runs the forced command instead; there is no SFTP.
             return session.channel_failure(channel);
@@ -325,6 +336,11 @@ impl russh_sftp::server::Handler for Files {
             .take_if(|(opened, _)| *opened == filename)
         {
             state.files.insert(other, b"new".to_vec());
+        }
+        if state.unspecified() && filename.ends_with("/config") {
+            state
+                .files
+                .insert(filename.clone(), b"[repository]\n".to_vec());
         }
         let exists = state.files.contains_key(&filename);
         let result = if !exists && !flags.contains(OpenFlags::CREATE) {
@@ -441,8 +457,15 @@ impl russh_sftp::server::Handler for Files {
             return std::future::ready(Err(StatusCode::PermissionDenied));
         }
         let exists = state.files.contains_key(&path);
+        let is_dir =
+            !state.entries_of(&path).is_empty() || (state.unspecified() && path.ends_with("/data"));
         drop(state);
-        std::future::ready(if exists {
+        std::future::ready(if is_dir {
+            Ok(Attrs {
+                id,
+                attrs: FileAttributes::dummy(),
+            })
+        } else if exists {
             Ok(Attrs {
                 id,
                 attrs: FileAttributes::default(),
@@ -450,6 +473,25 @@ impl russh_sftp::server::Handler for Files {
         } else {
             Err(StatusCode::NoSuchFile)
         })
+    }
+
+    fn lstat(
+        &mut self,
+        id: u32,
+        path: String,
+    ) -> impl Future<Output = Result<Attrs, Self::Error>> + Send {
+        let is_link = self.state.lock().expect("state").faults.symlink.as_ref() == Some(&path);
+        let stat = self.stat(id, path);
+        async move {
+            if is_link {
+                let attrs = FileAttributes {
+                    permissions: Some(0o120_777),
+                    ..FileAttributes::default()
+                };
+                return Ok(Attrs { id, attrs });
+            }
+            stat.await
+        }
     }
 
     fn opendir(
@@ -460,7 +502,7 @@ impl russh_sftp::server::Handler for Files {
         let state = self.state.lock().expect("state");
         let denied = state.faults.deny_listing.as_deref() == Some(path.as_str());
         self.listed.remove(&path);
-        let gone = !state.mtimes.is_empty() && state.entries_of(&path).is_empty();
+        let gone = !state.unspecified() && state.entries_of(&path).is_empty();
         drop(state);
         std::future::ready(if denied {
             Err(StatusCode::PermissionDenied)

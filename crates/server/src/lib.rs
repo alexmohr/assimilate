@@ -82,6 +82,8 @@ pub mod rate_limit;
 mod redaction_tests;
 /// Catching up a run that failed because the repository host was away.
 pub mod repo_catch_up;
+/// Where a repository's directory is on its host, and what is there.
+pub mod repo_dir;
 /// Per-repository mutex that serialises borg operations on the same repo.
 pub mod repo_lock;
 /// Tracks active/queued repository operations for the UI.

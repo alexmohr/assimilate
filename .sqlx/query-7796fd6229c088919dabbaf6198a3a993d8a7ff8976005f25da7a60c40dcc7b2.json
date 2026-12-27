@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE backup_reports br SET started_at = br.started_at + make_interval(secs => m.seconds), finished_at = br.finished_at + make_interval(secs => m.seconds) FROM UNNEST($1::bigint[], $2::bigint[]) AS m(id, seconds) WHERE br.id = m.id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7796fd6229c088919dabbaf6198a3a993d8a7ff8976005f25da7a60c40dcc7b2"
+}

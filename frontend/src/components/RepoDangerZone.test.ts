@@ -325,6 +325,14 @@ describe('RepoDangerZone', () => {
       expect(routerPush).toHaveBeenCalledWith('/repos')
     })
 
+    it('closes the dialog when the destroy fails, so that the reason can be read', async () => {
+      vi.mocked(apiClient.post).mockRejectedValueOnce(new Error('There is no repository'))
+      const wrapper = mount()
+      await confirmVia(wrapper, 'Delete repository', 'Destroy Forever')
+
+      expect(document.body.textContent).not.toContain('Destroy Forever')
+    })
+
     it('stays put and reports the error when the destroy fails', async () => {
       vi.mocked(apiClient.post).mockRejectedValueOnce(new Error('ssh down'))
       const wrapper = mount()

@@ -11,7 +11,14 @@ import { formatBytes } from '../utils/format'
 import { extractError } from '../utils/error'
 import { logger } from '../utils/logger'
 import { useWebSocket } from '../composables/useWebSocket'
-import { actionLabel, bytesToGbOrZero, gbToBytes, quotaCeiling, quotaHealth } from '../utils/quota'
+import {
+  actionLabel,
+  limitToInput,
+  limitsToBytes,
+  quotaCeiling,
+  quotaHealth,
+  type LimitInput,
+} from '../utils/quota'
 import type { QuotaAction } from '../types/generated'
 import type { QuotaData } from '../api/repos'
 import PaneRow from './PaneRow.vue'
@@ -55,8 +62,8 @@ const editLoading = ref(false)
 const editError = ref<string | null>(null)
 
 const editForm = reactive({
-  warn_gb: 0,
-  critical_gb: 0,
+  warn_gb: '' as LimitInput,
+  critical_gb: '' as LimitInput,
   warn_action: 'notify_only' as QuotaAction,
   critical_action: 'notify_only' as QuotaAction,
   enabled: true,
@@ -95,6 +102,10 @@ const progressBarClass = computed((): string => {
   return 'bar-ok'
 })
 
+function limitText(bytes: number | null): string {
+  return bytes === null ? 'Not set' : formatBytes(bytes)
+}
+
 /** A host has a row whether or not a quota is set on it; `configured` tells which. */
 async function fetchQuota(): Promise<QuotaSettings | null> {
   if (props.sshHost === undefined) return getRepoQuota(props.repoId ?? 0)
@@ -129,8 +140,8 @@ async function loadQuota(): Promise<void> {
 
 function startEdit(): void {
   if (!quota.value) return
-  editForm.warn_gb = bytesToGbOrZero(quota.value.warn_bytes)
-  editForm.critical_gb = bytesToGbOrZero(quota.value.critical_bytes)
+  editForm.warn_gb = limitToInput(quota.value.warn_bytes)
+  editForm.critical_gb = limitToInput(quota.value.critical_bytes)
   editForm.warn_action = quota.value.warn_action
   editForm.critical_action = quota.value.critical_action
   editForm.enabled = quota.value.enabled
@@ -139,8 +150,8 @@ function startEdit(): void {
 }
 
 function startNewQuota(): void {
-  editForm.warn_gb = 0
-  editForm.critical_gb = 0
+  editForm.warn_gb = ''
+  editForm.critical_gb = ''
   editForm.warn_action = 'notify_only'
   editForm.critical_action = 'notify_only'
   editForm.enabled = true
@@ -158,8 +169,7 @@ async function saveQuota(): Promise<void> {
   editError.value = null
   try {
     const request = {
-      warn_bytes: gbToBytes(editForm.warn_gb),
-      critical_bytes: gbToBytes(editForm.critical_gb),
+      ...limitsToBytes(editForm.warn_gb, editForm.critical_gb, quota.value),
       warn_action: editForm.warn_action,
       critical_action: editForm.critical_action,
       enabled: editForm.enabled,
@@ -293,8 +303,11 @@ if (props.sshHost !== undefined) {
         <div class="quota-usage">
           <div class="usage-labels">
             <span class="usage-current">{{ formatBytes(usageBytes) }} used</span>
-            <span class="usage-limit">
-              {{ formatBytes(quota.critical_bytes ?? quota.warn_bytes) }} limit
+            <span
+              v-if="quotaCeiling(quota) !== null"
+              class="usage-limit"
+            >
+              {{ formatBytes(quotaCeiling(quota)) }} limit
             </span>
           </div>
           <div class="progress-bar-track">
@@ -307,11 +320,11 @@ if (props.sshHost !== undefined) {
         </div>
         <dl class="quota-details">
           <dt>Warning threshold</dt>
-          <dd>{{ formatBytes(quota.warn_bytes) }}</dd>
+          <dd>{{ limitText(quota.warn_bytes) }}</dd>
           <dt>Warning action</dt>
           <dd>{{ actionLabel(quota.warn_action) }}</dd>
           <dt>Critical threshold</dt>
-          <dd>{{ formatBytes(quota.critical_bytes) }}</dd>
+          <dd>{{ limitText(quota.critical_bytes) }}</dd>
           <dt>Critical action</dt>
           <dd>{{ actionLabel(quota.critical_action) }}</dd>
         </dl>
@@ -327,7 +340,10 @@ if (props.sshHost !== undefined) {
               label="Enabled"
             />
           </PaneRow>
-          <PaneRow title="Warning (GB)">
+          <PaneRow
+            title="Warning (GB)"
+            hint="Leave empty or at 0 to set only a critical limit."
+          >
             <input
               v-model.number="editForm.warn_gb"
               class="input field-narrow"
@@ -348,7 +364,10 @@ if (props.sshHost !== undefined) {
               <option value="disable_schedule">Disable schedule</option>
             </select>
           </PaneRow>
-          <PaneRow title="Critical (GB)">
+          <PaneRow
+            title="Critical (GB)"
+            hint="Leave empty or at 0 to set only a warning limit."
+          >
             <input
               v-model.number="editForm.critical_gb"
               class="input field-narrow"

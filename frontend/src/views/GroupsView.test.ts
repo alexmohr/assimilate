@@ -291,4 +291,64 @@ describe('GroupsView', () => {
     expect(openModals(wrapper)).toHaveLength(0)
     expect(apiClient.put).not.toHaveBeenCalled()
   })
+
+  describe('members of a group that load late or not at all', () => {
+    const members = (w: ReturnType<typeof renderWithPlugins>, group: number) =>
+      w.findAll('button').filter((b) => b.text() === 'Members')[group]
+    const save = (w: ReturnType<typeof renderWithPlugins>) =>
+      w.findAll('button').find((b) => b.text() === 'Save Members')
+    const ticked = (w: ReturnType<typeof renderWithPlugins>): boolean[] =>
+      w
+        .findAll<HTMLInputElement>('.members-list input[type="checkbox"]')
+        .map((box) => box.element.checked)
+
+    it('cannot be saved before they are loaded, and can be loaded again', async () => {
+      const wrapper = renderWithPlugins(GroupsView)
+      await flushPromises()
+
+      mockApiGet.mockRejectedValueOnce(new Error('down'))
+      await members(wrapper, 0).trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.error-banner').text()).toContain('down')
+      expect(wrapper.find('.members-list').exists()).toBe(false)
+      expect(save(wrapper)?.attributes('disabled')).toBeDefined()
+
+      await clickButtonWithText(wrapper, 'Try again')
+      await flushPromises()
+      expect(ticked(wrapper)).toEqual([true, true, false])
+      expect(save(wrapper)?.attributes('disabled')).toBeUndefined()
+    })
+
+    it("never shows one group's members in the dialog of another", async () => {
+      const wrapper = renderWithPlugins(GroupsView)
+      await flushPromises()
+
+      let answerFirst: (value: unknown) => void = () => undefined
+      mockApiGet.mockReturnValueOnce(new Promise((resolve) => (answerFirst = resolve)))
+      await members(wrapper, 0).trigger('click')
+      await dismissModal(wrapper)
+      await members(wrapper, 1).trigger('click')
+      await flushPromises()
+      answerFirst({ data: { user_ids: [1, 2] } })
+      await flushPromises()
+
+      expect(ticked(wrapper)).toEqual([false, false, true])
+    })
+
+    it('leaves the dialog of another group open when a save finishes', async () => {
+      const wrapper = renderWithPlugins(GroupsView)
+      await flushPromises()
+      let finishSave: (value: unknown) => void = () => undefined
+      vi.mocked(apiClient.put).mockReturnValue(new Promise((resolve) => (finishSave = resolve)))
+      await members(wrapper, 0).trigger('click')
+      await flushPromises()
+      await save(wrapper)?.trigger('click')
+      await dismissModal(wrapper)
+      await members(wrapper, 1).trigger('click')
+      finishSave({ data: {} })
+      await flushPromises()
+
+      expect(openModals(wrapper)).toHaveLength(1)
+    })
+  })
 })

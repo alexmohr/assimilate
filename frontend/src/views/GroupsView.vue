@@ -25,6 +25,7 @@ import ModalFormActions from '../components/ModalFormActions.vue'
 import ConfirmDeleteDialog from '../components/ConfirmDeleteDialog.vue'
 import BaseModal from '../components/BaseModal.vue'
 import EmptyState from '../components/EmptyState.vue'
+import LoadError from '../components/LoadError.vue'
 import GroupRepoPermissionsDialog from '../components/GroupRepoPermissionsDialog.vue'
 
 const groups = ref<Group[]>([])
@@ -59,8 +60,13 @@ const {
 
 const showMembersModal = ref(false)
 const membersTarget = ref<Group | null>(null)
-const membersLoading = ref(false)
-const memberUserIds = ref<number[]>([])
+const {
+  loading: membersLoading,
+  error: membersLoadError,
+  runLatest: runMembersLoad,
+} = useAsyncAction('Failed to load members')
+/** The members as they will be saved; `null` until the saved ones are loaded. */
+const memberUserIds = ref<number[] | null>(null)
 const membersSubmitting = ref(false)
 const membersError = ref<string | null>(null)
 
@@ -170,37 +176,33 @@ async function confirmDelete(): Promise<void> {
 
 async function openMembers(group: Group): Promise<void> {
   membersTarget.value = group
-  membersLoading.value = true
   membersError.value = null
-  memberUserIds.value = []
+  memberUserIds.value = null
   showMembersModal.value = true
-  try {
-    memberUserIds.value = await listGroupMembers(group.id)
-  } catch (e: unknown) {
-    membersError.value = extractError(e, 'Failed to load members')
-  } finally {
-    membersLoading.value = false
-  }
+  await runMembersLoad(async (isCurrent) => {
+    const members = await listGroupMembers(group.id)
+    // A slow answer for a group whose dialog was closed is not this one's.
+    if (isCurrent()) memberUserIds.value = members
+  })
 }
 
-function toggleMember(userId: number): void {
-  const idx = memberUserIds.value.indexOf(userId)
-  if (idx === -1) {
-    memberUserIds.value = [...memberUserIds.value, userId]
-  } else {
-    memberUserIds.value = memberUserIds.value.filter((id) => id !== userId)
-  }
+function toggleMember(members: number[], userId: number): void {
+  memberUserIds.value = members.includes(userId)
+    ? members.filter((id) => id !== userId)
+    : [...members, userId]
 }
 
 async function saveMembers(): Promise<void> {
-  if (!membersTarget.value) return
+  const target = membersTarget.value
+  if (!target || memberUserIds.value === null) return
   membersSubmitting.value = true
   membersError.value = null
   try {
-    await updateGroupMembers(membersTarget.value.id, {
+    await updateGroupMembers(target.id, {
       user_ids: memberUserIds.value,
     })
-    showMembersModal.value = false
+    // Not the dialog of another group opened in the meantime.
+    if (membersTarget.value === target) showMembersModal.value = false
     await fetchGroups()
   } catch (e: unknown) {
     membersError.value = extractError(e, 'Failed to save members')
@@ -462,6 +464,11 @@ onMounted(async () => {
         v-if="membersLoading"
         size="sm"
       />
+      <LoadError
+        v-else-if="membersLoadError"
+        :message="membersLoadError"
+        @retry="membersTarget && openMembers(membersTarget)"
+      />
       <div
         v-else-if="allUsers.length === 0"
         class="state-msg"
@@ -469,7 +476,7 @@ onMounted(async () => {
         No users found.
       </div>
       <div
-        v-else
+        v-else-if="memberUserIds"
         class="members-list"
       >
         <label
@@ -480,7 +487,7 @@ onMounted(async () => {
           <input
             type="checkbox"
             :checked="memberUserIds.includes(user.id)"
-            @change="toggleMember(user.id)"
+            @change="toggleMember(memberUserIds, user.id)"
           />
           <span class="member-name">{{ user.username }}</span>
           <span class="member-role">{{ user.role }}</span>
@@ -491,6 +498,7 @@ onMounted(async () => {
         <ModalFormActions
           type="button"
           :submitting="membersSubmitting"
+          :disabled="memberUserIds === null"
           :error="membersError"
           submit-label="Save Members"
           submitting-label="Saving..."

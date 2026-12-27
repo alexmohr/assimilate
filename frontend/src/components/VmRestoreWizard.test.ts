@@ -81,6 +81,14 @@ function button(wrapper: Awaited<ReturnType<typeof mount>>, label: string) {
   return wrapper.findAll('button').find((b) => b.text() === label)
 }
 
+/** Picks the first archive, walks to the last step and starts the restore. */
+async function startRestore(wrapper: Awaited<ReturnType<typeof mount>>): Promise<void> {
+  await wrapper.find('input[name="vm-restore-archive"]').trigger('change')
+  await button(wrapper, 'Next')?.trigger('click')
+  await button(wrapper, 'Next')?.trigger('click')
+  await button(wrapper, 'Restore')?.trigger('click')
+}
+
 describe('VmRestoreWizard', () => {
   beforeEach(() => {
     vi.mocked(apiClient.get).mockReset()
@@ -361,6 +369,161 @@ describe('VmRestoreWizard', () => {
 
     await button(wrapper, 'Done')?.trigger('click')
     expect(wrapper.emitted('close')).toBeTruthy()
+  })
+
+  it('names the host by its domain too, for a hostname two hosts share', async () => {
+    const wrapper = renderWithPlugins(VmRestoreWizard, {
+      props: {
+        open: true,
+        agent: { ...AGENT, domain: 'lab.example' },
+        domainName: 'web01',
+        stagingDir: '/srv/vm-staging',
+      },
+    })
+    await flushPromises()
+    await startRestore(wrapper)
+    await flushPromises()
+
+    expect(apiClient.post).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining('/restore'),
+      expect.objectContaining({ hostname: 'virt-host-01', domain: 'lab.example' }),
+    )
+  })
+
+  describe('older archives', () => {
+    const runs = Array.from({ length: 60 }, (_, i) => ({
+      ...REPORTS[0],
+      id: 100 - i,
+      archive_name: `archive-${i}`,
+    }))
+
+    function answerInPages(all: { archive_name: string | null }[]): void {
+      vi.mocked(apiClient.get).mockImplementation(((
+        _url: string,
+        config: { params: { limit: number; offset: number } },
+      ) => {
+        const { limit, offset } = config.params
+        return Promise.resolve({
+          data: { reports: all.slice(offset, offset + limit), total: all.length },
+        })
+      }) as never)
+    }
+
+    it('can be loaded and chosen past the first page', async () => {
+      answerInPages(runs)
+      const wrapper = await mount()
+      expect(wrapper.findAll('input[name="vm-restore-archive"]')).toHaveLength(50)
+
+      await button(wrapper, 'Load 10 more runs')?.trigger('click')
+      await flushPromises()
+
+      const archives = wrapper.findAll('input[name="vm-restore-archive"]')
+      expect(archives).toHaveLength(60)
+      await archives[59].trigger('change')
+      expect(button(wrapper, 'Next')?.attributes('disabled')).toBeUndefined()
+      expect(button(wrapper, 'Load 10 more runs')).toBeUndefined()
+    })
+
+    it('are offered when none of the latest runs has one', async () => {
+      answerInPages(runs.map((run, i) => (i < 50 ? { ...run, archive_name: null } : run)))
+      const wrapper = await mount()
+      expect(wrapper.text()).toContain("None of this host's 50 most recent runs has an archive.")
+
+      await button(wrapper, 'Load 10 more runs')?.trigger('click')
+      await flushPromises()
+      expect(wrapper.findAll('input[name="vm-restore-archive"]')).toHaveLength(10)
+    })
+  })
+
+  describe('leaving while it runs', () => {
+    const QUESTION = 'Leave the restore?'
+
+    beforeEach(() => {
+      restoreOutcome = restoreRun({ status: 'running' })
+    })
+
+    async function running(): Promise<Awaited<ReturnType<typeof mount>>> {
+      const wrapper = await mount()
+      await startRestore(wrapper)
+      await flushPromises()
+      return wrapper
+    }
+
+    it('asks before the dialog closes, saying the machine will not be built', async () => {
+      const wrapper = await running()
+      await wrapper.find('.modal-close').trigger('click')
+
+      expect(wrapper.text()).toContain(QUESTION)
+      expect(wrapper.text()).toContain('The virtual machine will not be built')
+      expect(wrapper.emitted('close')).toBeFalsy()
+
+      await button(wrapper, 'Cancel')?.trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).not.toContain(QUESTION)
+      expect(wrapper.emitted('close')).toBeFalsy()
+
+      wrapper.findComponent(BaseModal).vm.$emit('close')
+      await flushPromises()
+      await button(wrapper, 'Leave')?.trigger('click')
+      await flushPromises()
+      expect(wrapper.emitted('close')).toHaveLength(1)
+    })
+
+    it('says the build goes on once the files are in place', async () => {
+      restoreOutcome = restoreRun({ status: 'success' })
+      let build: (value: unknown) => void = () => undefined
+      vi.mocked(apiClient.post).mockImplementation(((url: string) =>
+        url.endsWith('/build')
+          ? new Promise((resolve) => (build = resolve))
+          : Promise.resolve({ data: restoreRun() })) as never)
+      const wrapper = await running()
+      wrapper.findComponent(BaseModal).vm.$emit('close')
+      await flushPromises()
+      expect(wrapper.text()).toContain('virt-host-01 goes on building the virtual machine')
+
+      // The build ends while the question is open: the outcome is what is left to read.
+      build({ data: OUTCOME })
+      await flushPromises()
+      expect(wrapper.text()).not.toContain(QUESTION)
+      expect(wrapper.text()).toContain('Defined, shut off')
+      expect(wrapper.emitted('close')).toBeFalsy()
+    })
+
+    it('holds a navigation until it is answered', async () => {
+      const wrapper = await running()
+      const router = wrapper.vm.$router
+      const here = router.currentRoute.value.fullPath
+
+      const stayed = router.push('/schedules')
+      await flushPromises()
+      expect(wrapper.text()).toContain(QUESTION)
+      await button(wrapper, 'Cancel')?.trigger('click')
+      await stayed
+      expect(router.currentRoute.value.fullPath).toBe(here)
+
+      const left = router.push('/schedules')
+      await flushPromises()
+      await button(wrapper, 'Leave')?.trigger('click')
+      await left
+      expect(router.currentRoute.value.fullPath).toBe('/schedules')
+    })
+
+    it('has the browser ask before the tab closes, only while it runs', async () => {
+      const closeTab = (): boolean => {
+        const event = new Event('beforeunload', { cancelable: true })
+        window.dispatchEvent(event)
+        return event.defaultPrevented
+      }
+      const idle = await mount()
+      expect(closeTab()).toBe(false)
+      idle.unmount()
+
+      const wrapper = await running()
+      expect(closeTab()).toBe(true)
+      wrapper.unmount()
+      expect(closeTab()).toBe(false)
+    })
   })
 
   it('closes when the dialog itself is dismissed', async () => {

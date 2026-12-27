@@ -691,6 +691,26 @@ describe('SystemView', () => {
     expect(wrapper.findAll('.accordion-head').map((h) => h.text())).not.toContain('Deployment')
   })
 
+  it('offers no form on defaults when the settings fail to load, but a retry', async () => {
+    setupSuccessMocks()
+    const settingsGet = mockGet.getMockImplementation()
+    mockGet.mockImplementation(async (url: string) => {
+      if (url === '/system/settings') throw new Error('boom')
+      return settingsGet?.(url)
+    })
+    const wrapper = await mountAll()
+    expect(wrapper.find('#settings-timezone').exists()).toBe(false)
+
+    setupSuccessMocks()
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text() === 'Try again')
+      ?.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('#settings-timezone').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('Failed to load settings')
+  })
+
   it('bounds each retention input to what the server accepts', async () => {
     setupSuccessMocks()
     const wrapper = await mountAll()

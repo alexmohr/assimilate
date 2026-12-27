@@ -17,7 +17,7 @@ Only an admin may create or change a quota, because its action can stop a reposi
 
 1. Navigate to **Repos** and select the repository.
 2. Open its **Settings** tab and the **Storage quota** section (admins only), then click **Configure quota** (or **Edit** if one already exists).
-3. Enter the **Warning** and **Critical** thresholds in GB.
+3. Enter the **Warning** and **Critical** thresholds in GB. To set only one of them, leave the other empty or at 0.
 4. Choose the **action** for each threshold (see [Actions](#actions)).
 5. Toggle **Enabled** and click **Save**.
 

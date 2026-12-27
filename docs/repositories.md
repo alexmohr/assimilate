@@ -218,7 +218,7 @@ Compression is applied per-archive at backup time. It can be changed on an exist
 | `zlib` (level 1–9) | Slower than lz4, similar ratio; legacy option |
 | `none` | No compression — useful when data is already compressed (e.g., media files) |
 
-The new and import dialogs offer `lz4`, `zstd` and `none`; the **Repository** section of its **Settings** tab also offers `zlib` when you edit an existing repository. For general-purpose backups, `lz4` is the default and works well. Use `zstd,3` when storage space is a priority and CPU overhead is acceptable.
+The new and import dialogs offer `lz4`, `zstd` and `none`; the **Repository** section of its **Settings** tab also offers `zlib` when you edit an existing repository. It keeps the compression level the repository has, such as 19 in `zstd,19`, unless you pick another algorithm, which then uses its default level (3 for `zstd`, 6 for `zlib`). For general-purpose backups, `lz4` is the default and works well. Use `zstd,3` when storage space is a priority and CPU overhead is acceptable.
 
 ## Repository Tags
 

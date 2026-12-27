@@ -14,9 +14,11 @@ import { listGroupPermissions, setGroupPermission } from '../api/groups'
 import type { Group } from '../api/groups'
 import { listRepos } from '../api/repos'
 import type { RepoPermission } from '../types/generated'
+import { useAsyncAction } from '../composables/useAsyncAction'
 import { extractError } from '../utils/error'
 import BaseModal from './BaseModal.vue'
 import BaseSpinner from './BaseSpinner.vue'
+import LoadError from './LoadError.vue'
 import ModalFormActions from './ModalFormActions.vue'
 
 const props = defineProps<{
@@ -44,25 +46,26 @@ interface Row {
 }
 
 const rows = ref<Row[]>([])
-const loading = ref(false)
+const {
+  loading,
+  error: loadError,
+  runLatest,
+} = useAsyncAction('Failed to load the group permissions')
 const saving = ref(false)
 const error = ref<string | null>(null)
 
 async function load(group: Group): Promise<void> {
-  loading.value = true
   error.value = null
   rows.value = []
-  try {
+  await runLatest(async (isCurrent) => {
     const [repos, grants] = await Promise.all([listRepos(), listGroupPermissions(group.id)])
+    // A slow answer for a group whose dialog was closed is not this one's.
+    if (!isCurrent()) return
     rows.value = repos.map((repo) => {
       const saved = grants.find((grant) => grant.repo_id === repo.id)?.permissions ?? []
       return { repoId: repo.id, repoName: repo.name, saved, draft: [...saved] }
     })
-  } catch (e: unknown) {
-    error.value = extractError(e, 'Failed to load the group permissions')
-  } finally {
-    loading.value = false
-  }
+  })
 }
 
 watch(
@@ -120,6 +123,11 @@ async function save(): Promise<void> {
       v-if="loading"
       size="sm"
     />
+    <LoadError
+      v-else-if="loadError"
+      :message="loadError"
+      @retry="group && load(group)"
+    />
     <p
       v-else-if="rows.length === 0"
       class="field-hint"
@@ -170,6 +178,7 @@ async function save(): Promise<void> {
       <ModalFormActions
         type="button"
         :submitting="saving"
+        :disabled="loading || loadError !== null"
         :error="error"
         submit-label="Save permissions"
         submitting-label="Saving..."

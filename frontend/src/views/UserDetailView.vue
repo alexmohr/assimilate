@@ -130,6 +130,11 @@ watch(
   () => props.id,
   async () => {
     user.value = null
+    // An open form holds the previous user's roles or permissions.
+    roleEditing.value = false
+    accessEditing.value = false
+    permsEditing.value = false
+    pwEditing.value = false
     await load()
   },
 )

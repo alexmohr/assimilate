@@ -519,6 +519,7 @@ async function loadAgent(): Promise<void> {
   // reportsPager.load() inside fetchAgent resolves.
   reports.value = []
   reportsPager.total.value = 0
+  activeBackups.value = []
   await runLatest(fetchAgent)
 }
 
@@ -550,9 +551,14 @@ async function refreshAgent(): Promise<void> {
   }
 }
 
+let tabLoads = 0
+
 async function loadTabData(isCurrent: IsCurrent): Promise<void> {
   if (!agent.value) return
   const hostname = agent.value.hostname
+  const mine = ++tabLoads
+  const loadedBefore = reports.value
+  const eventsBefore = backupEvents
   // Fetched independently of the Promise.all below: it backs a menu badge,
   // not the page itself, so a failure here (e.g. a not-yet-registered host)
   // must not take down the rest of the tab data with it.
@@ -572,31 +578,48 @@ async function loadTabData(isCurrent: IsCurrent): Promise<void> {
     repos.value = repoRows
     schedules.value = scheduleRows
     scheduleHealth.value = healthRows.filter((h) => h.hostname === hostname)
-    const runningReports = reports.value.filter((r) => {
-      const status = normalizeBackupStatus(r.status)
-      return status === 'pending' || status === 'started'
-    })
-    runningReports.forEach((r) => {
-      if (!r.repo_name || activeBackups.value.some((b) => b.targetName === r.repo_name)) return
-      const startedAt = new Date(r.started_at).getTime()
-      activeBackups.value = [
-        ...activeBackups.value,
-        {
-          targetName: r.repo_name,
-          repoId: r.repo_id,
-          archiveName: r.archive_name,
-          startedAt,
-          progress: null,
-          hookOutput: cachedHookOutput(
-            (o) => o.agentId === agent.value?.id && o.repoId === r.repo_id,
-          ),
-          dump: null,
-        },
-      ]
-    })
+    // The pager keeps the reports it had when its load failed, and a newer
+    // load brings a newer list: neither says what runs now.
+    if (mine === tabLoads && reports.value !== loadedBefore) rebuildActiveBackups(eventsBefore)
   } catch (e: unknown) {
     logger.error('loadTabData failed', e)
   }
+}
+
+/**
+ * Makes the running backups match the reports just loaded, so one that ended
+ * while the connection was down goes away. A backup that started or ended
+ * after `since`, when those reports were asked for, stays as the event left
+ * it, and so does one that started before the oldest report on this page.
+ */
+function rebuildActiveBackups(since: number): void {
+  const running = new Map<string, ReportRow>()
+  for (const r of reports.value) {
+    const status = normalizeBackupStatus(r.status)
+    if (r.repo_name && (status === 'pending' || status === 'started') && !running.has(r.repo_name))
+      running.set(r.repo_name, r)
+  }
+  const isNewer = (targetName: string): boolean => (lastBackupEvent.get(targetName) ?? 0) > since
+  const oldest = reports.value.at(-1)
+  const listedFrom =
+    oldest !== undefined && reports.value.length < reportsPager.total.value
+      ? Date.parse(oldest.started_at)
+      : 0
+  const kept = activeBackups.value.filter(
+    (b) => running.has(b.targetName) || isNewer(b.targetName) || b.startedAt < listedFrom,
+  )
+  const added = [...running]
+    .filter(([name]) => !isNewer(name) && !kept.some((b) => b.targetName === name))
+    .map(([targetName, r]) => ({
+      targetName,
+      repoId: r.repo_id,
+      archiveName: r.archive_name,
+      startedAt: Date.parse(r.started_at),
+      progress: null,
+      hookOutput: cachedHookOutput((o) => o.agentId === agent.value?.id && o.repoId === r.repo_id),
+      dump: null,
+    }))
+  activeBackups.value = [...kept, ...added]
 }
 
 function repoNameForSchedule(s: ScheduleRow): string {
@@ -772,6 +795,9 @@ interface ActiveBackup {
 }
 
 const activeBackups = ref<ActiveBackup[]>([])
+/** Counts the live backup events, and per repository which one was its last. */
+let backupEvents = 0
+const lastBackupEvent = new Map<string, number>()
 const hasActiveBackups = computed(() => activeBackups.value.length > 0)
 const { now } = useElapsedClock(hasActiveBackups)
 
@@ -790,6 +816,7 @@ const liveBackups = computed<LiveBackup[]>(() =>
 
 onMessage('BackupStarted', (payload) => {
   if (!isThisAgent(payload.agent_id)) return
+  lastBackupEvent.set(payload.target_name, ++backupEvents)
   const running = activeBackups.value.find((b) => b.targetName === payload.target_name)
   if (running) {
     // A reconnect replays the run's output from the start of what the server kept.
@@ -823,6 +850,7 @@ onMessage('BackupStopped', (payload) => {
 
 function dropActiveBackup(agentId: number, targetName: string): void {
   if (!isThisAgent(agentId)) return
+  lastBackupEvent.set(targetName, ++backupEvents)
   activeBackups.value = activeBackups.value.filter((b) => b.targetName !== targetName)
 }
 

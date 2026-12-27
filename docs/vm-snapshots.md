@@ -184,8 +184,8 @@ Restoring happens in two stages, in the order they actually occur: borg puts the
 
 ![The restore wizard, picking the archive to restore a domain from](assets/screenshots/vm-restore.png)
 
-1. **Which point in time.** Every archive holds the whole chain as it stood that night, so an archive is a point in time and restoring one never needs a second archive. Turn off **Restore the files from an archive** to build from files that are already on disk.
-2. **Where the files land.** This is the ordinary [agent-side restore](restore.md#agent-side-restore): `borg extract` runs on the host and no data passes through the server. The files land under the staging path they were archived with, and the wizard shows the exact directory. The wizard waits for the restore to finish before it builds; if the host is offline, the restore waits for its agent to connect. Stage two reads that directory and leaves it alone, so a failed build can be retried without fetching from borg again.
+1. **Which point in time.** Every archive holds the whole chain as it stood that night, so an archive is a point in time and restoring one never needs a second archive. The list starts with the latest runs, and **Load more runs** goes further back. Turn off **Restore the files from an archive** to build from files that are already on disk.
+2. **Where the files land.** This is the ordinary [agent-side restore](restore.md#agent-side-restore): `borg extract` runs on the host and no data passes through the server. The files land under the staging path they were archived with, and the wizard shows the exact directory. The wizard waits for the restore to finish before it builds; if the host is offline, the restore waits for its agent to connect. The wizard's page starts the build, so leave it open: closing the wizard or leaving the page while the files are restored asks first, because the domain is then not built. Stage two reads that directory and leaves it alone, so a failed build can be retried without fetching from borg again.
 3. **What to build.** A name for the restored domain (defaulted to `<domain>-restored`, so it can be defined beside the one it came from), the image directory, and what to do once the images are in place: leave the images only, define the domain shut off, or define and start it.
 
 The build merges each disk's chain in the order `chain.txt` records, moves the merged image into the image directory as `<name>-<target>.<format>`, and defines the domain from the restored definition with its disk paths rewritten. A disk that was a block device, such as an LVM volume, is restored as an image file and defined as one. The definition keeps everything else the machine had, including its MAC address, and loses its UUID so libvirt issues a fresh one.
@@ -195,7 +195,7 @@ The build merges each disk's chain in the order `chain.txt` records, moves the m
 
 ### Build from files restored earlier
 
-The second stage stands on its own: it reads any directory holding a staged domain (`chain.txt`, the images and `domain.xml`), however those files got there. Restore them with the [file restore](restore.md) or from a copy you already have, then run the wizard with **Restore the files from an archive** switched off and point it at the directory.
+The second stage stands on its own, for example after a wizard was closed before it got there: it reads any directory holding a staged domain (`chain.txt`, the images and `domain.xml`), however those files got there. Restore them with the [file restore](restore.md) or from a copy you already have, then run the wizard with **Restore the files from an archive** switched off and point it at the directory.
 
 ### By hand
 

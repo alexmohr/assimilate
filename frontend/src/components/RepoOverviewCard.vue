@@ -104,6 +104,17 @@ function normalizeCompression(raw: string): CompressionType {
   return VALID_COMPRESSION_BASES.includes(base) ? base : 'lz4'
 }
 
+/** The repository's compression when editing started, level included ("zstd,19"). */
+const storedCompression = ref('')
+const compressionChanged = computed(
+  () => editForm.compression !== normalizeCompression(storedCompression.value),
+)
+/** Says that the level, which the dropdown leaves out, stays as it is. */
+const compressionHint = computed<string | undefined>(() => {
+  const level = storedCompression.value.split(',')[1]
+  return level === undefined || compressionChanged.value ? undefined : `Keeps level ${level}.`
+})
+
 const props = defineProps<{
   repo: RepoWithStats
   isAdmin: boolean
@@ -198,7 +209,8 @@ function startEdit(): void {
   editForm.ssh_user = props.repo.ssh_user
   editForm.ssh_host = props.repo.ssh_host
   editForm.ssh_port = props.repo.ssh_port
-  editForm.compression = normalizeCompression(props.repo.compression)
+  storedCompression.value = props.repo.compression
+  editForm.compression = normalizeCompression(storedCompression.value)
   editForm.encryption = props.repo.encryption as EncryptionType
   editForm.enabled = props.repo.enabled
   editForm.sync_schedule = props.repo.sync_schedule ?? null
@@ -230,7 +242,7 @@ async function saveEdit(): Promise<void> {
       ssh_user: editForm.ssh_user.trim(),
       ssh_host: editForm.ssh_host.trim(),
       ssh_port: editForm.ssh_port,
-      compression: editForm.compression,
+      compression: compressionChanged.value ? editForm.compression : storedCompression.value,
       encryption: editForm.encryption,
       enabled: editForm.enabled,
       sync_schedule: editForm.sync_schedule,
@@ -448,7 +460,10 @@ onMounted(checkHostKey)
               class="input mono"
             />
           </PaneRow>
-          <PaneRow title="Compression">
+          <PaneRow
+            title="Compression"
+            :hint="compressionHint"
+          >
             <select
               v-model="editForm.compression"
               class="input"

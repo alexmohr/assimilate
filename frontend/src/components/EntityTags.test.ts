@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { renderWithPlugins } from '../test-utils'
 import { apiClient } from '../api/client'
+import { useToast } from '../composables/useToast'
 import EntityTags from './EntityTags.vue'
 import type { TagRow } from '../types/tag'
 
@@ -316,5 +317,80 @@ describe('EntityTags', () => {
     await flushPromises()
 
     expect(apiClient.get).toHaveBeenCalledWith('/repos/12/tags', { params: undefined })
+  })
+
+  describe('tags that could not be loaded', () => {
+    function failOwnTags(): void {
+      vi.mocked(apiClient.get).mockImplementation((url: string) =>
+        url === '/tags' ? Promise.resolve({ data: ALL_TAGS }) : Promise.reject(new Error('down')),
+      )
+    }
+
+    async function pick(wrapper: ReturnType<typeof mount>, id: string): Promise<void> {
+      await wrapper.find('select').setValue(id)
+      await flushPromises()
+    }
+
+    it('are loaded again before one is added, so none is lost', async () => {
+      failOwnTags()
+      const wrapper = mount()
+      await flushPromises()
+      mockLoad()
+      await pick(wrapper, '2')
+
+      expect(apiClient.put).toHaveBeenCalledWith(
+        '/repos/12/tags',
+        { tag_ids: [1, 2] },
+        { params: undefined },
+      )
+      expect(wrapper.findAll('.tag-pill').map((p) => p.text())).toEqual(['production', 'offsite'])
+    })
+
+    it('block a change while they still cannot be loaded, and say so', async () => {
+      failOwnTags()
+      const wrapper = mount()
+      await flushPromises()
+      await pick(wrapper, '2')
+
+      expect(apiClient.put).not.toHaveBeenCalled()
+      expect(useToast().toasts.value.at(-1)?.message).toContain('Nothing was changed')
+    })
+  })
+
+  it('shows the tags of the agent it switched to, not a late answer for the one before', async () => {
+    let answerFirst: (value: unknown) => void = () => undefined
+    vi.mocked(apiClient.get).mockImplementation(((
+      url: string,
+      config?: { params?: { domain?: string } },
+    ) => {
+      if (url === '/tags') return Promise.resolve({ data: ALL_TAGS })
+      return config?.params?.domain === 'a.example'
+        ? new Promise((resolve) => (answerFirst = resolve))
+        : Promise.resolve({ data: [ALL_TAGS[2]] })
+    }) as never)
+    const wrapper = mount({ entityPath: '/agents/web', entityParams: { domain: 'a.example' } })
+    // Same hostname, other domain: another agent.
+    await wrapper.setProps({ entityParams: { domain: 'b.example' } })
+    await flushPromises()
+    answerFirst({ data: [ALL_TAGS[0]] })
+    await flushPromises()
+
+    expect(wrapper.findAll('.tag-pill').map((p) => p.text())).toEqual(['archive'])
+  })
+
+  it('does not put a finished save on the entity shown since', async () => {
+    let finishSave: (value: unknown) => void = () => undefined
+    vi.mocked(apiClient.put).mockReturnValue(
+      new Promise((resolve) => (finishSave = resolve)) as never,
+    )
+    const wrapper = mount()
+    await flushPromises()
+    await wrapper.find('.tag-remove').trigger('click')
+    await wrapper.setProps({ entityPath: '/repos/13' })
+    await flushPromises()
+    finishSave({})
+    await flushPromises()
+
+    expect(wrapper.findAll('.tag-pill').map((p) => p.text())).toEqual(['production'])
   })
 })

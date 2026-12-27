@@ -775,6 +775,123 @@ describe('AgentDetailView — backup progress', () => {
     expect(wrapper.find('.live-log-card').exists()).toBe(true)
   })
 
+  describe('after a reload of the runs', () => {
+    const run = (overrides: object): (typeof mockReports)[number] => ({
+      ...mockReports[0],
+      id: 99,
+      status: 'started',
+      ...overrides,
+    })
+    const REPOS = [{ id: 10, name: 'server-daily' }]
+    const started = { agent_id: 1, target_name: 'server-daily', archive_name: null }
+    const card = (w: VueWrapper<ComponentPublicInstance>): boolean =>
+      w.find('.live-log-card').exists()
+
+    it('drops a backup that ended while the connection was down', async () => {
+      setupApi([run({})], REPOS)
+      const wrapper = await mountAsAdmin()
+      expect(card(wrapper)).toBe(true)
+
+      wsStatus.value = 'disconnected'
+      await nextTick()
+      setupApi([run({ status: 'success' })], REPOS)
+      wsStatus.value = 'connected'
+      await flushPromises()
+
+      expect(card(wrapper)).toBe(false)
+    })
+
+    it('keeps the progress of a backup that still runs', async () => {
+      setupApi([run({})], REPOS)
+      const wrapper = await mountAsAdmin()
+      wsHandlers['BackupLog']?.({
+        agent_id: 1,
+        repo_id: 10,
+        line: JSON.stringify({
+          type: 'archive_progress',
+          nfiles: 1234,
+          original_size: 1,
+          path: '/etc',
+        }),
+      })
+      wsHandlers['DataChanged']?.({})
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('1,234')
+    })
+
+    /** Starts a reload whose runs arrive only when the returned function is called. */
+    function holdReports(reports: typeof mockReports, total = reports.length): () => Promise<void> {
+      setupApi(reports, REPOS)
+      const answer = vi.mocked(apiClient.get).getMockImplementation()
+      let release: () => void = () => undefined
+      vi.mocked(apiClient.get).mockImplementation((url: string) =>
+        url === '/agents/test-host/reports'
+          ? new Promise((resolve) => (release = () => resolve({ data: { reports, total } })))
+          : answer!(url),
+      )
+      wsHandlers['DataChanged']?.({})
+      return async () => {
+        release()
+        await flushPromises()
+      }
+    }
+
+    it('leaves a backup alone that started since the runs were asked for', async () => {
+      setupApi([], REPOS)
+      const wrapper = await mountAsAdmin()
+      const release = holdReports([])
+      await flushPromises()
+      wsHandlers['BackupStarted']?.({ ...started, started_at: new Date().toISOString() })
+      await release()
+
+      expect(card(wrapper)).toBe(true)
+    })
+
+    it('does not bring back a backup that ended since the runs were asked for', async () => {
+      setupApi([run({})], REPOS)
+      const wrapper = await mountAsAdmin()
+      const release = holdReports([run({})])
+      await flushPromises()
+      wsHandlers['BackupStopped']?.(started)
+      await release()
+
+      expect(card(wrapper)).toBe(false)
+    })
+
+    it('keeps a backup older than the runs on the first page', async () => {
+      setupApi([], REPOS)
+      const wrapper = await mountAsAdmin()
+      wsHandlers['BackupStarted']?.({ ...started, started_at: '2026-05-01T00:00:00Z' })
+      await holdAndRelease([run({ repo_name: 'other', status: 'success' })], 60)
+      expect(card(wrapper)).toBe(true)
+
+      // With every run loaded there is no older page it could be on.
+      await holdAndRelease([run({ repo_name: 'other', status: 'success' })], 1)
+      expect(card(wrapper)).toBe(false)
+    })
+
+    async function holdAndRelease(reports: typeof mockReports, total: number): Promise<void> {
+      const release = holdReports(reports, total)
+      await flushPromises()
+      await release()
+    }
+
+    it('changes nothing when the runs could not be loaded', async () => {
+      setupApi([], REPOS)
+      const wrapper = await mountAsAdmin()
+      wsHandlers['BackupStarted']?.({ ...started, started_at: new Date().toISOString() })
+      const answer = vi.mocked(apiClient.get).getMockImplementation()
+      vi.mocked(apiClient.get).mockImplementation((url: string) =>
+        url === '/agents/test-host/reports' ? Promise.reject(new Error('down')) : answer!(url),
+      )
+      wsHandlers['DataChanged']?.({})
+      await flushPromises()
+
+      expect(card(wrapper)).toBe(true)
+    })
+  })
+
   it('shows earlier script output, and replaces it when a reconnect replays it', async () => {
     const running = { ...mockReports[0], id: 99, status: 'started', repo_id: 10 }
     const entry = {

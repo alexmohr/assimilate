@@ -39,7 +39,7 @@ use tokio_util::io::{ReaderStream, SyncIoBridge};
 use super::{
     audit_trail::{self, Actor, AuditTarget, ClientIp},
     auth::{AuthUser, require_admin},
-    helpers::ListingLimit,
+    helpers::{ListingLimit, ListingOffset},
     permissions::{administers_every_repo, check_repo_permission},
 };
 use crate::{
@@ -695,6 +695,9 @@ pub struct ContentsResponse {
     pub index_status: IndexStatus,
     /// Immediate child entries at the requested path.
     pub entries: Vec<ContentEntry>,
+    /// Whether the directory holds more entries after these: ask again with
+    /// `offset` moved on by the number received to read them.
+    pub truncated: bool,
 }
 
 /// Status of the content index for an archive.
@@ -713,9 +716,14 @@ pub struct ArchiveIndexStatus {
 pub struct ContentsQuery {
     /// Directory path to list (default: root).
     pub path: Option<String>,
-    /// Max entries to return (default: 100).
+    /// Max entries to return (default: 1000).
     pub limit: Option<ListingLimit>,
+    /// Entries of the directory to skip (default: 0).
+    pub offset: Option<ListingOffset>,
 }
+
+/// How many entries of a directory a listing returns unless asked otherwise.
+const DEFAULT_LISTING_LIMIT: usize = 1000;
 
 /// Query parameters for extracting a file from an archive.
 #[derive(Debug, Deserialize)]
@@ -1563,11 +1571,13 @@ impl<'a> ImmediateChildren<'a> {
         ("archive_name" = String, Path, description = "Archive name"),
         ("path" = Option<String>, Query, description = "Directory path to list (default: /)"),
         ("limit" = Option<i64>, Query,
-            description = "Max entries to return, 1 to 10000 (default: 100)"),
+            description = "Max entries to return, 1 to 10000 (default: 1000)"),
+        ("offset" = Option<i64>, Query,
+            description = "Entries of the directory to skip, 0 to 10000000 (default: 0)"),
     ),
     responses(
         (status = 200, description = "Directory contents", body = ContentsResponse),
-        (status = 400, description = "Invalid path or limit"),
+        (status = 400, description = "Invalid path, limit or offset"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Archive not known in the repository"),
@@ -1576,6 +1586,9 @@ impl<'a> ImmediateChildren<'a> {
     )
 )]
 /// List files in an archive at a given path.
+///
+/// Entries come in the same order on every read, so a directory with more of
+/// them than one answer holds is read in pages by `offset`.
 ///
 /// # Errors
 ///
@@ -1592,7 +1605,10 @@ pub async fn list_contents(
 
     check_repo_permission(&state.pool, &auth, repo_id, |p| p.can_view).await?;
     let path = query.path.as_deref();
-    let limit = query.limit.map_or(100, ListingLimit::get);
+    let limit = query
+        .limit
+        .map_or(DEFAULT_LISTING_LIMIT, ListingLimit::count);
+    let offset = query.offset.map_or(0, ListingOffset::count);
 
     if let Some(p) = path {
         validate_path(p)?;
@@ -1604,12 +1620,19 @@ pub async fn list_contents(
     match status {
         Some(IndexStatus::Done) => {
             let parent_path = path.map_or("", |p| p.trim_end_matches('/')).to_string();
-            let entries =
-                archive_index::query_dir(&state.pool, repo_id, &archive_name, &parent_path, limit)
-                    .await?;
+            let page = archive_index::query_dir_page(
+                &state.pool,
+                repo_id,
+                &archive_name,
+                &parent_path,
+                offset,
+                limit,
+            )
+            .await?;
             return Ok(Json(ContentsResponse {
                 index_status: IndexStatus::Done,
-                entries,
+                entries: page.entries,
+                truncated: page.truncated,
             }));
         }
         Some(IndexStatus::Failed) => {
@@ -1619,6 +1642,7 @@ pub async fn list_contents(
             return Ok(Json(ContentsResponse {
                 index_status: status,
                 entries: vec![],
+                truncated: false,
             }));
         }
         None => {
@@ -1638,13 +1662,13 @@ pub async fn list_contents(
             return Ok(Json(ContentsResponse {
                 index_status: triggered,
                 entries: vec![],
+                truncated: false,
             }));
         }
     }
 
     // Fallback: borg-based listing (used when index is in 'failed' state).
     let read = state.archive_reads.admit(auth.user_id, repo_id)?;
-    let limit = usize::try_from(limit).unwrap_or(100);
     let (borg_repo, env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
     let patterns = list_patterns(path);
     let listing = BorgListing {
@@ -1656,15 +1680,24 @@ pub async fn list_contents(
     };
     // borg lists the whole subtree; only the children to return are kept.
     let mut children = ImmediateChildren::of(path.map_or("", |p| p.trim_end_matches('/')));
+    // borg lists an archive in the order it is stored, so the entries skipped
+    // here are the ones the pages before this one returned.
+    let mut to_skip = offset;
     let listed = read
         .scope(listing.read_up_to(limit, |line| {
-            children.next(content_entry_from_borg_line(line)?)
+            let child = children.next(content_entry_from_borg_line(line)?)?;
+            if to_skip > 0 {
+                to_skip = to_skip.saturating_sub(1);
+                return None;
+            }
+            Some(child)
         }))
         .await?;
 
     Ok(Json(ContentsResponse {
         index_status: IndexStatus::Failed,
         entries: listed.entries,
+        truncated: listed.truncated,
     }))
 }
 
@@ -3045,6 +3078,7 @@ mod tests {
             Query(ContentsQuery {
                 path: None,
                 limit: None,
+                offset: None,
             }),
         )
         .await

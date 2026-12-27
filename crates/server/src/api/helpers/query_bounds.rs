@@ -83,9 +83,12 @@ pub type Days = Bounded<1, MAX_DAYS>;
 /// [`MAX_PAGE_LIMIT`] rows.
 pub type PageLimit = Bounded<1, MAX_PAGE_LIMIT>;
 
-/// A `limit` on how many entries of one directory a listing returns. The UI
-/// asks for this many at once and takes a full answer as cut short.
+/// A `limit` on how many entries of one directory a listing returns.
 pub type ListingLimit = Bounded<1, 10_000>;
+
+/// How many entries of one directory a listing may skip. The index is read
+/// up to the page's end, so this only has to be past any real directory.
+pub type ListingOffset = Bounded<0, 10_000_000>;
 
 /// How many borg-listed results a page may skip. The server holds every
 /// result up to the page's end in memory, so a page cannot start further in.

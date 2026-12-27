@@ -95,6 +95,72 @@ describe('useArchiveBrowser', () => {
     expect(browser.contentsError.value).toBeNull()
   })
 
+  describe('a directory listed in pages', () => {
+    const file = (path: string): ContentEntry => ({ type: '-', path, size: 1, mtime: '', mode: '' })
+
+    function answer(paths: string[], truncated: boolean, status = 'done') {
+      return { data: { index_status: status, entries: paths.map(file), truncated } } as never
+    }
+
+    /** `/etc` open with its first page, the current-directory entry included. */
+    async function openCutShort() {
+      vi.mocked(apiClient.get).mockResolvedValueOnce(answer(['.', 'etc/a'], true))
+      const browser = useArchiveBrowser(ref(5))
+      browser.selectedArchive.value = ARCHIVE
+      await browser.loadContents('/etc')
+      return browser
+    }
+
+    const paths = (browser: ReturnType<typeof useArchiveBrowser>) =>
+      browser.contents.value.map((entry) => entry.path)
+
+    it('asks for the entries after those it got until there are no more', async () => {
+      const browser = await openCutShort()
+      vi.mocked(apiClient.get).mockResolvedValueOnce(answer(['etc/b'], false))
+
+      await Promise.all([browser.loadMore(), browser.loadMore()])
+      await browser.loadMore()
+
+      expect(paths(browser)).toEqual(['etc/a', 'etc/b'])
+      expect(browser.contentsTruncated.value).toBe(false)
+      expect(apiClient.get).toHaveBeenCalledTimes(2)
+      expect(apiClient.get).toHaveBeenLastCalledWith(expect.stringContaining('/contents'), {
+        params: { path: 'etc', offset: 2 },
+      })
+    })
+
+    it('drops a page that answers after another directory opened', async () => {
+      const browser = await openCutShort()
+      let release: () => void = () => {}
+      vi.mocked(apiClient.get).mockReturnValueOnce(
+        new Promise((resolve) => {
+          release = () => resolve(answer(['etc/b'], false))
+        }),
+      )
+      const more = browser.loadMore()
+      vi.mocked(apiClient.get).mockResolvedValueOnce(answer(['var/log'], true))
+      await browser.loadContents('/var')
+      release()
+      await more
+
+      expect(paths(browser)).toEqual(['var/log'])
+      expect(browser.contentsTruncated.value).toBe(true)
+      expect(browser.loadingMore.value).toBe(false)
+    })
+
+    it('starts over when the listing now comes from elsewhere, in another order', async () => {
+      const browser = await openCutShort()
+      vi.mocked(apiClient.get)
+        .mockResolvedValueOnce(answer(['etc/z'], false, 'failed'))
+        .mockResolvedValueOnce(answer(['etc/b', 'etc/a'], false, 'failed'))
+
+      await browser.loadMore()
+
+      expect(paths(browser)).toEqual(['etc/b', 'etc/a'])
+      expect(browser.loadingMore.value).toBe(false)
+    })
+  })
+
   describe('index-status polling', () => {
     // An archive that has never been browsed is indexed on demand, and the
     // browser shows "Indexing archive contents" while it polls. None of that

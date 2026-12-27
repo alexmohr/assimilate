@@ -2049,6 +2049,198 @@ describe('ArchiveFileBrowser', () => {
       createElementSpy.mockRestore()
     })
 
+    /** `count` files of folder `dir`, as the server lists them. */
+    function files(dir: string, count: number, from = 0) {
+      return Array.from({ length: count }, (_, i) => ({
+        type: '-',
+        path: `${dir === '' ? '' : `${dir}/`}f${String(from + i).padStart(4, '0')}`,
+        size: 1,
+        mtime: '2026-06-01T12:00:00Z',
+        mode: '644',
+      }))
+    }
+
+    /** Serves `total` files of `dir` in pages, by the request's limit and offset. */
+    function servePages(dir: string, total: number, page = 150): void {
+      vi.mocked(apiClient.post).mockResolvedValue({
+        data: { index_status: 'done', totals: [{ path: dir, files: total, bytes: total }] },
+      })
+      vi.mocked(apiClient.get).mockImplementation((url: string, options?: unknown) => {
+        if (url === '/agents') return Promise.resolve({ data: AGENTS })
+        const { limit = page, offset = 0 } =
+          (options as { params?: { limit?: number; offset?: number } } | undefined)?.params ?? {}
+        const count = Math.max(0, Math.min(limit, total - offset))
+        return Promise.resolve({
+          data: {
+            index_status: 'done',
+            entries: files(dir, count, offset),
+            truncated: offset + count < total,
+          },
+        })
+      })
+    }
+
+    async function mountLarge(dir: string, total: number, page?: number) {
+      servePages(dir, total, page)
+      const router = makeRouter()
+      await router.push(`/?path=${encodeURIComponent(`/${dir}`)}`)
+      const wrapper = mount(ArchiveFileBrowser, {
+        props: { repoId: 5, archive: makeArchive('test-archive'), isAdmin: true },
+        global: { ...GLOBAL, plugins: [router] },
+      })
+      await settle()
+      return wrapper
+    }
+
+    function pickAll(wrapper: ReturnType<typeof mount>) {
+      return wrapper.get<HTMLInputElement>('[data-testid="pick-all"]')
+    }
+
+    async function togglePickAll(wrapper: ReturnType<typeof mount>): Promise<void> {
+      await pickAll(wrapper).trigger('change')
+      await settle()
+    }
+
+    async function restorePicked(wrapper: ReturnType<typeof mount>): Promise<void> {
+      vi.mocked(apiClient.post).mockResolvedValue({ data: makeRestoreRun() })
+      await wrapper.get('[data-testid="restore-picked"]').trigger('click')
+      await submitRestoreDialog(wrapper)
+    }
+
+    it('selects the folder itself when it holds more than is listed', async () => {
+      const wrapper = await mountLarge('big', 400)
+      expect(entryRows(wrapper)).toHaveLength(150)
+
+      await togglePickAll(wrapper)
+
+      expect(summary(wrapper)).toBe('1 selected · 400.0 B · 400 files')
+      expect(pickAll(wrapper).element.checked).toBe(true)
+      expect(pick(wrapper, 'f0000').element.checked).toBe(true)
+
+      await restorePicked(wrapper)
+      expect(apiClient.post).toHaveBeenCalledWith(
+        expect.stringContaining('/restore'),
+        expect.objectContaining({ paths: ['big'] }),
+      )
+    })
+
+    it('unticks one entry of a selected large folder, keeping those not listed', async () => {
+      const wrapper = await mountLarge('big', 400)
+      await togglePickAll(wrapper)
+
+      await toggle(wrapper, 'f0007')
+
+      expect(summary(wrapper)).toBe('399 selected · 399.0 B · 399 files')
+      expect(pick(wrapper, 'f0007').element.checked).toBe(false)
+      expect(pickAll(wrapper).element.indeterminate).toBe(true)
+
+      // Ticking it again completes the folder, and unticking the folder clears it.
+      await toggle(wrapper, 'f0007')
+      expect(summary(wrapper)).toBe('1 selected · 400.0 B · 400 files')
+      await togglePickAll(wrapper)
+      expect(wrapper.find('[data-testid="browser-selection"]').exists()).toBe(false)
+    })
+
+    it('does not call a large folder ticked when only the rows shown are', async () => {
+      const wrapper = await mountLarge('big', 4, 2)
+
+      await toggle(wrapper, 'f0000')
+      await toggle(wrapper, 'f0001')
+
+      expect(summary(wrapper)).toBe('2 selected · 2.0 B · 2 files')
+      expect(pickAll(wrapper).element.checked).toBe(false)
+      expect(pickAll(wrapper).element.indeterminate).toBe(true)
+      await togglePickAll(wrapper)
+      expect(summary(wrapper)).toBe('1 selected · 4.0 B · 4 files')
+    })
+
+    it('selects the whole archive at a root that holds more than is listed', async () => {
+      const wrapper = await mountLarge('', 400)
+
+      await togglePickAll(wrapper)
+
+      expect(summary(wrapper)).toBe('Whole archive selected · 2.0 KB')
+      expect(pickAll(wrapper).element.checked).toBe(true)
+      // The index is never asked to add up the root.
+      expect(apiClient.post).not.toHaveBeenCalled()
+
+      const hrefs: string[] = []
+      const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+        this: HTMLAnchorElement,
+      ) {
+        hrefs.push(this.getAttribute('href') ?? '')
+      })
+      const actions = wrapper.findAll('[data-testid="browser-selection"] button')
+      await actions.find((b) => b.text() === 'Download')!.trigger('click')
+      expect(hrefs).toEqual(['/api/repos/5/archives/test-archive/export'])
+      click.mockRestore()
+
+      await restorePicked(wrapper)
+      expect(apiClient.post).toHaveBeenCalledWith(
+        expect.stringContaining('/restore'),
+        expect.objectContaining({ paths: [] }),
+      )
+    })
+
+    it('unticks one top-level entry of a whole archive, and clears the root again', async () => {
+      const wrapper = await mountLarge('', 400)
+      await togglePickAll(wrapper)
+
+      await toggle(wrapper, 'f0007')
+      expect(summary(wrapper)).toBe('399 selected · 399.0 B · 399 files')
+
+      await togglePickAll(wrapper)
+      expect(summary(wrapper)).toContain('Whole archive selected')
+      await togglePickAll(wrapper)
+      expect(wrapper.find('[data-testid="browser-selection"]').exists()).toBe(false)
+    })
+
+    it('selects the whole archive at a root with more entries than a restore can name', async () => {
+      const wrapper = await mountLarge('', 1001, 1001)
+      expect(wrapper.find('[data-testid="listing-cut"]').exists()).toBe(false)
+
+      await togglePickAll(wrapper)
+
+      expect(summary(wrapper)).toContain('Whole archive selected')
+    })
+
+    it('says when a folder is cut short, and shows the rest page by page', async () => {
+      const wrapper = await mountLarge('big', 400)
+      expect(wrapper.get('[data-testid="listing-cut"]').text()).toContain('Showing 150 entries')
+
+      await wrapper.get('[data-testid="show-more"]').trigger('click')
+      await settle()
+      expect(entryRows(wrapper)).toHaveLength(300)
+      expect(wrapper.get('[data-testid="listing-cut"]').text()).toContain('Showing 300 entries')
+
+      await wrapper.get('[data-testid="show-more"]').trigger('click')
+      await settle()
+      expect(rowNames(wrapper)).toEqual(files('', 400).map((file) => file.path))
+      expect(wrapper.find('[data-testid="listing-cut"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="show-more"]').exists()).toBe(false)
+    })
+
+    it('keeps the entries listed when the next page cannot be read', async () => {
+      const wrapper = await mountLarge('big', 400)
+      let fail: (error: Error) => void = () => {}
+      vi.mocked(apiClient.get).mockReturnValue(
+        new Promise((_, reject) => {
+          fail = reject
+        }),
+      )
+
+      const more = wrapper.get<HTMLButtonElement>('[data-testid="show-more"]')
+      await more.trigger('click')
+      expect(more.text()).toBe('Loading...')
+      expect(more.element.disabled).toBe(true)
+      fail(new Error('network down'))
+      await settle()
+
+      expect(toastError).toHaveBeenCalledWith('network down')
+      expect(entryRows(wrapper)).toHaveLength(150)
+      expect(more.text()).toBe('Show more')
+    })
+
     it('searches the archive in place of the folder, and picks a match as what it is', async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true })
       try {

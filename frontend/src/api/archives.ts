@@ -60,8 +60,10 @@ export async function getArchiveIndexStatus(
 
 export interface GetArchiveContentsOptions {
   path?: string
-  /** Most entries to return; the server's default is 100. */
+  /** Most entries to return; the server's default is 1000. */
   limit?: number
+  /** Entries of the directory to skip, to read the ones after them. */
+  offset?: number
 }
 
 export async function getArchiveContents(
@@ -72,6 +74,7 @@ export async function getArchiveContents(
   const params: Record<string, string | number> = {}
   if (options.path) params.path = options.path
   if (options.limit !== undefined) params.limit = options.limit
+  if (options.offset !== undefined) params.offset = options.offset
   const response = await apiClient.get<ContentsResponse>(
     `/repos/${repoId}/archives/${encodeURIComponent(archiveName)}/contents`,
     { params },

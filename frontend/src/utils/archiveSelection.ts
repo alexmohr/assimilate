@@ -75,8 +75,9 @@ export function tickState(selection: readonly string[], path: string): TickState
  * the top stays a list of the top-level entries a restore can name.
  */
 export function collapse(selection: readonly string[], childrenOf: ChildrenOf): string[] {
-  let current = [...new Set(selection)].filter(
-    (path, _, all) => !all.some((other) => isStrictlyUnder(path, other)),
+  const listed = new Set(selection)
+  let current = [...listed].filter(
+    (path) => path === '' || !['', ...ancestorsOf(path)].some((dir) => listed.has(dir)),
   )
   for (;;) {
     const ticked = new Set(current)

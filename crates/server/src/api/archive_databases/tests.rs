@@ -773,6 +773,7 @@ async fn an_archive_whose_index_failed_is_browsed_with_borg_list(pool: PgPool) {
         axum::extract::Query(crate::api::archives::ContentsQuery {
             path: Some("etc".to_owned()),
             limit: None,
+            offset: None,
         }),
     )
     .await

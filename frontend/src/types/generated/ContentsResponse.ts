@@ -13,4 +13,9 @@ export type ContentsResponse = {
    * List of entries.
    */
   entries: Array<ContentEntryResponse>;
+  /**
+   * Whether the directory holds more entries after these. Absent from a
+   * server that does not say.
+   */
+  truncated?: boolean;
 };

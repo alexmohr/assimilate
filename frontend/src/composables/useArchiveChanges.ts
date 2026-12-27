@@ -10,10 +10,11 @@ import {
   type ChangeKind,
   type ComparedEntry,
 } from '../utils/archiveChanges'
+import { isListingCut } from '../utils/archiveListing'
 import { directChildren, parentOf } from '../utils/archiveSelection'
 import type { ArchiveEntryResponse, ContentEntryResponse as ContentEntry } from '../types/generated'
 
-/** Entries asked for from the previous archive's folder: a shorter answer is all of it. */
+/** Entries asked for from the previous archive's folder; one that holds more is not compared. */
 export const PREVIOUS_LISTING_LIMIT = 10_000
 
 interface UseArchiveChangesReturn {
@@ -68,7 +69,7 @@ export function useArchiveChanges(
       if (started !== generation) return
       if (
         normalizeIndexStatus(response.index_status) !== 'done' ||
-        response.entries.length >= PREVIOUS_LISTING_LIMIT
+        isListingCut(response, PREVIOUS_LISTING_LIMIT)
       ) {
         asked.delete(dir)
         return

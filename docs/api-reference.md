@@ -255,7 +255,7 @@ An agent's host, a repository host and the dependencies on it share one [machine
 | `GET` | `/api/repos/{repo_id}/archives/diff` | Diff two archives. `limit` is 1 to 1000 (default 100) and `offset` at most 10000; `total_changes` counts every change |
 | `GET` | `/api/repos/{repo_id}/archives/{archive_name}` | Get details for a specific archive |
 | `DELETE` | `/api/repos/{repo_id}/archives/{archive_name}` | Delete an archive. `?force=true` deletes one whose metadata borg cannot read (admin only) |
-| `GET` | `/api/repos/{repo_id}/archives/{archive_name}/contents` | Browse the archive file tree. `limit` is 1 to 10000 (default 100). `404` for an archive the server has no record of |
+| `GET` | `/api/repos/{repo_id}/archives/{archive_name}/contents` | Browse the archive file tree, one folder at a time. `limit` is 1 to 10000 (default 1000) and `offset` skips that many entries of the folder (at most 10000000). `truncated` says when the folder holds more entries after these; they come in the same order every time, so moving `offset` on by the number received reads the rest. `404` for an archive the server has no record of |
 | `GET` | `/api/repos/{repo_id}/archives/{archive_name}/index-status` | Check the file-index build status |
 | `GET` | `/api/repos/{repo_id}/archives/{archive_name}/extract` | Stream a single file from the archive |
 | `GET` | `/api/repos/{repo_id}/archives/{archive_name}/file-diff` | Compare one text file with the same path in another archive (`path`, `against`, optional `against_repo_id` and `whole_file`); a file that is not text or is over 1 MB is reported as `binary` or `too_large` |

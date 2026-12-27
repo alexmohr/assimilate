@@ -312,6 +312,12 @@ MANIFEST
             ln -s photos "$ARCHIVE_DIR/mnt/media/latest"
             ln -s "img_$i.jpg" "$ARCHIVE_DIR/mnt/media/photos/cover.jpg"
             ln -s /srv/nas/media "$ARCHIVE_DIR/mnt/media/nas"
+            # The oldest archive also holds a folder with more entries than the
+            # archive browser lists at once (archive-large-folder.spec.ts).
+            if [ "$i" -eq 6 ]; then
+                mkdir "$ARCHIVE_DIR/mnt/media/videos/frames"
+                (cd "$ARCHIVE_DIR/mnt/media/videos/frames" && seq -f 'frame_%04g.jpg' 1200 | xargs touch)
+            fi
             borg create --lock-wait 60 --timestamp "$ARCHIVE_DATE" \
                 "ssh://borg@$REPO_HOST:22/backup/repos/media-weekly::media-store-01-backup-$ARCHIVE_DATE" \
                 "$ARCHIVE_DIR"

@@ -20,8 +20,8 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use crate::{
     RepoLock,
     api::archives::{
-        ContentEntry, LOCK_WAIT_SECS, classify_borg_error, content_entry_from_borg_json,
-        get_repo_env, read_stderr_tail,
+        CappedListing, ContentEntry, LOCK_WAIT_SECS, classify_borg_error,
+        content_entry_from_borg_json, get_repo_env, read_stderr_tail,
     },
     archive_index::codec::DirEntry,
     background_tasks::BackgroundTaskTracker,
@@ -875,6 +875,8 @@ async fn fetch_dir_entries(
     Ok(entries)
 }
 
+/// The first `limit` entries of the directory `parent_path`.
+///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the database query fails, or
@@ -886,8 +888,35 @@ pub async fn query_dir(
     parent_path: &str,
     limit: i64,
 ) -> Result<Vec<ContentEntry>, ApiError> {
+    let limit = usize::try_from(limit).unwrap_or(0);
+    query_dir_page(pool, repo_id, archive_name, parent_path, 0, limit)
+        .await
+        .map(|page| page.entries)
+}
+
+/// The entries of the directory `parent_path` after its first `offset`, at
+/// most `limit` of them, and whether it holds more after those. The index
+/// stores a directory in listing order, so pages neither overlap nor skip an
+/// entry.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails, or
+/// [`ApiError::Internal`] if a stored directory blob cannot be decoded.
+pub(crate) async fn query_dir_page(
+    pool: &PgPool,
+    repo_id: i64,
+    archive_name: &str,
+    parent_path: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<CappedListing<ContentEntry>, ApiError> {
+    let nothing = || CappedListing {
+        entries: Vec::new(),
+        truncated: false,
+    };
     let Some(archive_id) = archive_id(pool, repo_id, archive_name).await? else {
-        return Ok(Vec::new());
+        return Ok(nothing());
     };
 
     let dir_path_id = sqlx::query_scalar!(
@@ -900,14 +929,19 @@ pub async fn query_dir(
     .map_err(ApiError::Database)?;
 
     let Some(dir_path_id) = dir_path_id else {
-        return Ok(Vec::new());
+        return Ok(nothing());
     };
 
-    let limit = usize::try_from(limit).unwrap_or(0);
-    let entries = fetch_dir_entries(pool, archive_id, dir_path_id, limit).await?;
+    let page_end = offset.saturating_add(limit);
+    // One past the page's end says whether there is anything after it.
+    let entries =
+        fetch_dir_entries(pool, archive_id, dir_path_id, page_end.saturating_add(1)).await?;
+    let truncated = entries.len() > page_end;
 
     let mut entries: Vec<ContentEntry> = entries
         .into_iter()
+        .skip(offset)
+        .take(limit)
         .map(|entry| ContentEntry {
             link: links::link_of(&entry.entry_type, entry.link_target),
             path: if parent_path.is_empty() {
@@ -922,7 +956,7 @@ pub async fn query_dir(
         })
         .collect();
     links::resolve_links(pool, repo_id, archive_id, &mut entries).await?;
-    Ok(entries)
+    Ok(CappedListing { entries, truncated })
 }
 
 /// The entry named `name` in the directory `parent_path`, in each of

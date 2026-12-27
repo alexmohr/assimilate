@@ -20,7 +20,9 @@ use crate::{
     api::{
         archive_databases::list_archive_databases,
         archive_growth::{get_archive_growth, recompute_archive_growth},
-        archives::{ContentsQuery, ExtractQuery, archive_info, extract_file, list_contents},
+        archives::{
+            ContentEntry, ContentsQuery, ExtractQuery, archive_info, extract_file, list_contents,
+        },
         auth::AuthUser,
         diff::{DiffQuery, diff_archives},
         export::{ExportQuery, export_archive},
@@ -28,7 +30,8 @@ use crate::{
         restore::{DownloadFilesRequest, download_files},
         search::{CrossSearchQuery, SearchQuery, cross_archive_search, search_archive},
     },
-    archive_index, db,
+    archive_index::{self, tree::tests::store_index},
+    db,
     test_support::{
         TEST_CLIENT_IP, audit_events, build_test_state, insert_extractor, install_fake_borg,
     },
@@ -137,6 +140,20 @@ impl Fixture {
         )
         .await
         .map(|Json(contents)| contents.entries.into_iter().map(|e| e.path).collect())
+    }
+
+    /// One page of `nightly`'s folder `srv`, and whether the folder holds more.
+    async fn page(&self, query: &str) -> (Vec<String>, bool) {
+        let Json(contents) = list_contents(
+            self.state(),
+            self.user.clone(),
+            self.archive("nightly"),
+            parse(&format!("path=srv{query}")),
+        )
+        .await
+        .unwrap();
+        let paths = contents.entries.into_iter().map(|e| e.path).collect();
+        (paths, contents.truncated)
     }
 
     /// Marks the index of `nightly` as failed, so its listing asks borg.
@@ -441,6 +458,77 @@ async fn a_listing_from_borg_stops_at_its_limit(pool: PgPool) {
     .unwrap();
 
     assert_eq!(listed, ["etc/d1", "etc/d2", "etc/d3"]);
+}
+
+/// The paths of the files `names` numbers in the folder `srv`.
+fn numbered(names: std::ops::Range<u32>) -> Vec<String> {
+    names.map(|n| format!("srv/f{n:04}")).collect()
+}
+
+/// A folder with more entries than one answer holds is read in pages, which
+/// between them give every entry once.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_large_indexed_folder_is_read_in_pages(pool: PgPool) {
+    let fx = fixture(pool).await;
+    // More than one chunk of the index, so a page also crosses into the next.
+    let stored = numbered(0..2300)
+        .into_iter()
+        .map(|path| ContentEntry {
+            entry_type: "-".to_owned(),
+            path,
+            size: 1,
+            mtime: String::new(),
+            mode: String::new(),
+            link: None,
+        })
+        .collect();
+    let archive_id = archive_index::get_or_create_archive_id(&fx.state.pool, fx.repo_id, "nightly")
+        .await
+        .unwrap();
+    store_index(&fx.state.pool, fx.repo_id, archive_id, stored).await;
+    archive_index::ensure_index_job(&fx.state.pool, fx.repo_id, "nightly")
+        .await
+        .unwrap();
+    sqlx::query!(
+        "UPDATE archive_index_jobs SET status = 'done' WHERE archive_id = $1",
+        archive_id
+    )
+    .execute(&fx.state.pool)
+    .await
+    .unwrap();
+
+    assert_eq!(fx.page("").await, (numbered(0..1000), true));
+    assert_eq!(fx.page("&offset=1000").await, (numbered(1000..2000), true));
+    assert_eq!(fx.page("&offset=2000").await, (numbered(2000..2300), false));
+    assert_eq!(fx.page("&limit=2300").await, (numbered(0..2300), false));
+    assert_eq!(fx.page("&limit=2299").await, (numbered(0..2299), true));
+    assert_eq!(fx.page("&offset=2300").await, (Vec::new(), false));
+}
+
+/// The same pages come from borg when the archive has no usable index.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_large_folder_listed_by_borg_is_read_in_pages(pool: PgPool) {
+    let fx = fixture(pool).await;
+    fx.fail_index().await;
+    let _gate = crate::borg::acquire_test_binary_gate().await;
+    let (_borg_dir, _guard) = install_fake_borg(
+        "#!/bin/sh\nprintf '{\"type\":\"d\",\"path\":\"srv\"}\\n'\nfor i in 0 1 2 3 4; do\n  \
+         printf '{\"type\":\"-\",\"path\":\"srv/f000%s\"}\\n' $i\ndone\n",
+    )
+    .await;
+
+    assert_eq!(fx.page("&limit=2").await, (numbered(0..2), true));
+    assert_eq!(fx.page("&limit=2&offset=2").await, (numbered(2..4), true));
+    assert_eq!(fx.page("&limit=2&offset=4").await, (numbered(4..5), false));
+}
+
+#[test]
+fn a_listing_offset_out_of_range_is_refused() {
+    assert!(!is_refused::<ContentsQuery>("offset=10000000"));
+    assert!(is_refused::<ContentsQuery>("offset=10000001"));
+    assert!(is_refused::<ContentsQuery>("offset=-1"));
 }
 
 #[test]

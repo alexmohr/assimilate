@@ -1459,6 +1459,11 @@ pub struct ContentsResponse {
     pub index_status: IndexStatus,
     /// List of entries.
     pub entries: Vec<ContentEntryResponse>,
+    /// Whether the directory holds more entries after these. Absent from a
+    /// server that does not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub truncated: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, utoipa::ToSchema)]

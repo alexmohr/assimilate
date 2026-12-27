@@ -27,6 +27,7 @@ describe('job queue labels', () => {
       mount: 'Mounted archive',
       offsite_copy: 'Offsite copy',
       server_backup: 'Server backup',
+      restore_test: 'Restore test',
     }
     const kinds = Object.keys(labels) as RepoOpKind[]
     expect(Object.fromEntries(kinds.map((kind) => [kind, jobKindLabel(kind)]))).toEqual(labels)

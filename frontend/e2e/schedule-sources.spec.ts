@@ -96,6 +96,47 @@ test.describe('Schedule sources', () => {
     }
   })
 
+  // Borg never visits a path outside the backup paths, so an include pattern
+  // there keeps nothing until it is a backup path itself.
+  test('an include pattern outside every backup path can be made one', async ({ page }) => {
+    await loginAsAdmin(page)
+    const id = await pausedSchedule(page, `e2e include outside ${Date.now()}`)
+    try {
+      await page.goto(`/schedules/${id}?tab=settings&section=sources`)
+      const sources = await openSettingsSection(page, 'Sources')
+      await sources
+        .getByRole('radiogroup', { name: 'Files' })
+        .getByRole('radio', { name: 'Own files' })
+        .click()
+      const own = sources.locator('.own-files')
+      await own.getByRole('button', { name: 'Edit' }).click()
+      await own.locator('#file-sources-paths').fill('/home')
+      await own.getByRole('button', { name: 'Include patterns' }).click()
+      await own.locator('#file-sources-includes').fill('/home/keep\n/srv/outside')
+
+      const warning = own.getByTestId('include-outside-paths')
+      await expect(warning).toContainText('/srv/outside is not inside any backup path')
+      await warning.getByRole('button', { name: 'Move to backup paths' }).click()
+      await expect(warning).toHaveCount(0)
+
+      const [saved] = await Promise.all([
+        page.waitForResponse(
+          (resp) =>
+            resp.url().endsWith(`/api/schedules/${id}`) && resp.request().method() === 'PUT',
+        ),
+        own.getByRole('button', { name: 'Save' }).click(),
+      ])
+      expect(saved.ok()).toBe(true)
+      expect(saved.request().postDataJSON()).toMatchObject({
+        backup_sources: ['/home', '/srv/outside'],
+        include_patterns_raw: '/home/keep',
+      })
+      await expect(own.locator('.disclosure-preview').first()).toHaveText('/home, /srv/outside')
+    } finally {
+      expect((await page.request.delete(`/api/schedules/${id}`)).ok()).toBe(true)
+    }
+  })
+
   test('a databases-only schedule reads no files', async ({ page }) => {
     await loginAsAdmin(page)
     const id = await pausedSchedule(page, `e2e files off ${Date.now()}`)

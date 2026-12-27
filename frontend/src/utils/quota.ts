@@ -19,15 +19,40 @@ export function bytesToGb(bytes: number): number {
   return Math.round((bytes / BYTES_PER_GB) * 100) / 100
 }
 
-/** Entering 0 (or a negative value) persists a 0-byte threshold, it does not clear it. */
 export function gbToBytes(gb: number): number {
   return Math.round(gb * BYTES_PER_GB)
 }
 
-/** `null` thresholds mean no quota is configured yet, so they populate an edit form as 0. */
-export function bytesToGbOrZero(bytes: number | null): number {
-  return bytes === null ? 0 : bytesToGb(bytes)
+/** What a limit field of the quota form holds: `''` is what `v-model.number` gives for an empty one. */
+export type LimitInput = number | ''
+
+/** A limit that is not set is an empty field. */
+export function limitToInput(bytes: number | null): LimitInput {
+  return bytes === null ? '' : bytesToGb(bytes)
 }
+
+/**
+ * The limits a quota form saves, `null` for one that is not set: an empty
+ * field or 0. 0 bytes would be a limit every repository is over at once.
+ * One the form still shows as it is in `current` stays that exact number of
+ * bytes, since the field holds it rounded, a very small one even as 0.
+ */
+export function limitsToBytes(
+  warnGb: LimitInput,
+  criticalGb: LimitInput,
+  current: QuotaLimits | null,
+): QuotaLimits {
+  const limit = (gb: LimitInput, bytes: number | null): number | null => {
+    if (bytes && gb === limitToInput(bytes)) return bytes
+    return gb === '' || gb === 0 ? null : gbToBytes(gb)
+  }
+  return {
+    warn_bytes: limit(warnGb, current?.warn_bytes ?? null),
+    critical_bytes: limit(criticalGb, current?.critical_bytes ?? null),
+  }
+}
+
+type QuotaLimits = Pick<QuotaThresholds, 'warn_bytes' | 'critical_bytes'>
 
 /** Minimal shape shared by repo- and server-level quota thresholds. */
 export interface QuotaThresholds {

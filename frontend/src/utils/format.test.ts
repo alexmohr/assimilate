@@ -26,6 +26,12 @@ describe('formatBytes', () => {
     expect(formatBytes(1073741824)).toBe('1.0 GB')
   })
 
+  it('goes past terabytes, and never past its last unit', () => {
+    expect(formatBytes(1.4 * 1024 ** 5)).toBe('1.4 PB')
+    expect(formatBytes(2 * 1024 ** 6)).toBe('2.0 EB')
+    expect(formatBytes(1024 ** 7)).toBe('1024.0 EB')
+  })
+
   it('formats fractional sizes', () => {
     expect(formatBytes(1536)).toBe('1.5 KB')
   })

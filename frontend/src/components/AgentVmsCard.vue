@@ -238,13 +238,18 @@ function stateBadge(state: VmState): string {
   return badgeClass(STATE_TONES[state])
 }
 
-function applyResponse(response: AgentVmSnapshotResponse): void {
-  data.value = response
+function fillForm(response: AgentVmSnapshotResponse): void {
   selection.value = response.settings.selection
   stagingDir.value = response.settings.staging_dir
   fullInterval.value = response.settings.full_interval
   timeoutSeconds.value = response.settings.timeout_seconds
   defaultLimitGib.value = toGib(response.settings.default_limit_bytes)
+}
+
+/** Every response carries the saved settings, so an open form keeps its edits. */
+function applyResponse(response: AgentVmSnapshotResponse): void {
+  data.value = response
+  if (!editing.value) fillForm(response)
 }
 
 async function load(): Promise<void> {
@@ -260,7 +265,7 @@ async function load(): Promise<void> {
 }
 
 function startEdit(): void {
-  if (data.value) applyResponse(data.value)
+  if (data.value) fillForm(data.value)
   saveError.value = null
   editing.value = true
 }
@@ -271,7 +276,7 @@ function startEdit(): void {
  * screen as though it had been saved.
  */
 function cancelEdit(): void {
-  if (data.value) applyResponse(data.value)
+  if (data.value) fillForm(data.value)
   saveError.value = null
   editing.value = false
 }
@@ -285,20 +290,19 @@ async function save(): Promise<void> {
   saving.value = true
   saveError.value = null
   try {
-    applyResponse(
-      await updateAgentVmSnapshot(
-        props.agent.hostname,
-        {
-          selection: selection.value,
-          staging_dir: stagingDir.value.trim(),
-          full_interval: fullInterval.value,
-          timeout_seconds: timeoutSeconds.value,
-          default_limit_bytes: defaultLimit,
-        },
-        props.agent.domain,
-      ),
+    const response = await updateAgentVmSnapshot(
+      props.agent.hostname,
+      {
+        selection: selection.value,
+        staging_dir: stagingDir.value.trim(),
+        full_interval: fullInterval.value,
+        timeout_seconds: timeoutSeconds.value,
+        default_limit_bytes: defaultLimit,
+      },
+      props.agent.domain,
     )
     editing.value = false
+    applyResponse(response)
   } catch (e: unknown) {
     saveError.value = extractError(e)
   } finally {

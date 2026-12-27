@@ -8,6 +8,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { X } from '@lucide/vue'
 import { createTag, listEntityTags, listTags, setEntityTags } from '../api/tags'
 import type { TagScope } from '../api/tags'
+import { useToast } from '../composables/useToast'
 import { logger } from '../utils/logger'
 import type { TagRow } from '../types/tag'
 
@@ -34,12 +35,18 @@ const props = defineProps<{
   compact?: boolean
 }>()
 
+const toast = useToast()
 const adding = ref(false)
 
 const DEFAULT_TAG_COLOR = '#6b7280'
 
 const allTags = ref<TagRow[]>([])
 const assignedIds = ref<number[]>([])
+/**
+ * Whether `assignedIds` is what this entity holds. Saving replaces the whole
+ * set, so nothing is saved on top of tags that could not be loaded.
+ */
+let assignedKnown = false
 const newTagName = ref('')
 const newTagColor = ref(DEFAULT_TAG_COLOR)
 const createTagLoading = ref(false)
@@ -52,7 +59,10 @@ const available = computed<TagRow[]>(() =>
   allTags.value.filter((t) => !assignedIds.value.includes(t.id)),
 )
 
+let loads = 0
+
 async function load(): Promise<void> {
+  const mine = ++loads
   try {
     const [tags, ownTags] = await Promise.all([
       listTags(props.scope),
@@ -60,24 +70,42 @@ async function load(): Promise<void> {
       // with nothing assigned rather than blanking the whole panel.
       listEntityTags(props.entityPath, props.entityParams).catch((e: unknown) => {
         logger.error('load tags failed', e)
-        return [] as TagRow[]
+        return null
       }),
     ])
+    if (mine !== loads) return
     allTags.value = tags
-    assignedIds.value = ownTags.map((t) => t.id)
+    assignedKnown = ownTags !== null
+    assignedIds.value = (ownTags ?? []).map((t) => t.id)
   } catch (e: unknown) {
     logger.error('loadTags failed', e)
   }
 }
 
-async function save(updated: number[]): Promise<void> {
-  await setEntityTags(props.entityPath, updated, props.entityParams)
+/** Saves what `change` makes of the entity's tags, loading them first if that failed before. */
+async function save(change: (ids: number[]) => number[]): Promise<void> {
+  const mine = loads
+  const path = props.entityPath
+  const params = props.entityParams
+  let current = assignedIds.value
+  if (!assignedKnown) {
+    try {
+      current = (await listEntityTags(path, params)).map((t) => t.id)
+    } catch (e: unknown) {
+      toast.error('Nothing was changed: the tags already assigned could not be loaded.')
+      throw e
+    }
+  }
+  const updated = change(current)
+  await setEntityTags(path, updated, params)
+  if (mine !== loads) return
+  assignedKnown = true
   assignedIds.value = updated
 }
 
 async function addTag(tagId: number): Promise<void> {
   try {
-    await save([...assignedIds.value, tagId])
+    await save((ids) => [...ids.filter((id) => id !== tagId), tagId])
   } catch (e: unknown) {
     logger.error('addTag failed', e)
   }
@@ -85,7 +113,7 @@ async function addTag(tagId: number): Promise<void> {
 
 async function removeTag(tagId: number): Promise<void> {
   try {
-    await save(assignedIds.value.filter((id) => id !== tagId))
+    await save((ids) => ids.filter((id) => id !== tagId))
   } catch (e: unknown) {
     logger.error('removeTag failed', e)
   }
@@ -114,7 +142,12 @@ function onSelectExisting(e: Event): void {
   select.value = ''
 }
 
-watch(() => props.entityPath, load)
+// Two agents can share a hostname, so the params name the entity as much as the path.
+watch([() => props.entityPath, () => JSON.stringify(props.entityParams)], () => {
+  assignedKnown = false
+  assignedIds.value = []
+  void load()
+})
 onMounted(load)
 
 defineExpose({ reload: load })

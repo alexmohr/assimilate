@@ -31,6 +31,7 @@ import BaseSpinner from '../components/BaseSpinner.vue'
 import BorgbaseAccountPanel from '../components/BorgbaseAccountPanel.vue'
 import DurationSetting from '../components/DurationSetting.vue'
 import JobLimitSetting from '../components/JobLimitSetting.vue'
+import LoadError from '../components/LoadError.vue'
 import MetricsSettingsPanel from '../components/MetricsSettingsPanel.vue'
 import SettingsRail, { type SettingsSections } from '../components/SettingsRail.vue'
 import SshHostKeyScanPanel from '../components/SshHostKeyScanPanel.vue'
@@ -64,6 +65,7 @@ const showAdminRegenConfirm = ref(false)
 const adminRegenError = ref('')
 
 const settingsLoading = ref(true)
+const settingsLoadError = ref('')
 const settingsError = ref('')
 const settingsSaving = ref(false)
 const settingsSaved = ref(false)
@@ -339,15 +341,7 @@ onMounted(async () => {
     loading.value = false
   }
 
-  try {
-    const res = await getSystemSettings()
-    fillSettingsForm(res)
-    settingsForm.timezone = res.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone
-  } catch (e: unknown) {
-    settingsError.value = extractError(e, 'Failed to load settings')
-  } finally {
-    settingsLoading.value = false
-  }
+  await loadSettings()
 
   try {
     versionInfo.value = await getSystemVersion()
@@ -357,6 +351,20 @@ onMounted(async () => {
     versionLoading.value = false
   }
 })
+
+async function loadSettings(): Promise<void> {
+  settingsLoading.value = true
+  settingsLoadError.value = ''
+  try {
+    const res = await getSystemSettings()
+    fillSettingsForm(res)
+    settingsForm.timezone = res.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone
+  } catch (e: unknown) {
+    settingsLoadError.value = extractError(e, 'Failed to load settings')
+  } finally {
+    settingsLoading.value = false
+  }
+}
 
 async function regenerateKey(): Promise<void> {
   regenerating.value = true
@@ -737,6 +745,11 @@ const section = ref<SystemSection>('version')
         <BaseSpinner
           v-if="settingsLoading"
           size="lg"
+        />
+        <LoadError
+          v-else-if="settingsLoadError"
+          :message="settingsLoadError"
+          @retry="loadSettings"
         />
         <template v-else>
           <div

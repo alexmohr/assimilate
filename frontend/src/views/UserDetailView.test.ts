@@ -510,6 +510,21 @@ describe('UserDetailView', () => {
     expect(wrapper.text()).not.toContain('operator1')
   })
 
+  it('closes an open form when the page moves to another user', async () => {
+    mockGet.mockImplementation((url: string) => {
+      if (url === '/users')
+        return Promise.resolve({ data: [...USERS, { ...USERS[1], id: 3, username: 'operator2' }] })
+      return Promise.resolve({ data: url === '/roles' ? ROLES : [] })
+    })
+    const wrapper = await render(2, 'access')
+    await editSection(wrapper, 'access')
+    await wrapper.setProps({ id: '3' })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('operator2')
+    expect(wrapper.find('label.user-choice').exists()).toBe(false)
+  })
+
   // You cannot demote or delete yourself, and change your own password on
   // your profile.
   it('shows your own account read-only', async () => {

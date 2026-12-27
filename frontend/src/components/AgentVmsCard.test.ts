@@ -686,4 +686,37 @@ describe('AgentVmsCard', () => {
     await flushPromises()
     expect(wrapper.findComponent(VmRestoreWizard).exists()).toBe(false)
   })
+
+  // Every answer carries the saved settings, which must not replace what is
+  // being typed.
+  it.each([
+    ['switching a domain', '[aria-label="Back up web01"]', 'put'],
+    ['a scan', 'Rescan host', 'post'],
+    ['a snapshot', 'Snapshot', 'post'],
+  ] as const)('keeps an open edit of the settings through %s', async (_what, target, method) => {
+    const wrapper = await mount()
+    await startEditingSection(wrapper)
+    await wrapper.find('#vm-staging-dir').setValue('/data/vm-staging')
+    vi.mocked(apiClient[method]).mockResolvedValue({
+      data: response([vm({ name: 'after-the-answer' })]),
+    } as never)
+
+    const control = target.startsWith('[')
+      ? wrapper.find(target)
+      : wrapper.findAll('button').find((b) => b.text() === target)
+    await control?.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('after-the-answer')
+    expect(wrapper.find<HTMLInputElement>('#vm-staging-dir').element.value).toBe('/data/vm-staging')
+
+    vi.mocked(apiClient.put).mockClear()
+    await clickSectionButton(wrapper, 'Save')
+    await flushPromises()
+    expect(apiClient.put).toHaveBeenCalledWith(
+      '/agents/virt-host-01/vm-snapshot',
+      expect.objectContaining({ staging_dir: '/data/vm-staging' }),
+      { params: {} },
+    )
+  })
 })

@@ -41,7 +41,7 @@ describe('QuotaPanel', () => {
   })
 
   /** Seeds a quota, mounts as an admin and opens the edit form. */
-  async function openEditForm(): Promise<{
+  async function openEditForm(limits: object = {}): Promise<{
     wrapper: ReturnType<typeof renderWithPlugins>
     mockPut: ReturnType<typeof vi.mocked<typeof apiClient.put>>
   }> {
@@ -52,6 +52,7 @@ describe('QuotaPanel', () => {
         warn_action: 'notify_only',
         critical_action: 'notify_only',
         enabled: true,
+        ...limits,
       },
     })
     const mockPut = vi.mocked(apiClient.put)
@@ -279,8 +280,8 @@ describe('QuotaPanel', () => {
     await flushPromises()
 
     expect(mockPut).toHaveBeenCalledWith('/repos/1/quota', {
-      warn_bytes: 0,
-      critical_bytes: 0,
+      warn_bytes: null,
+      critical_bytes: null,
       warn_action: 'notify_only',
       critical_action: 'notify_only',
       enabled: true,
@@ -339,5 +340,57 @@ describe('QuotaPanel', () => {
     expect(wrapper.find('.pane-lede').text()).toBe(
       'How much space this repository may use, and what Assimilate does as it fills up.',
     )
+  })
+
+  it.each([
+    ['', '4', null, 4 * 1024 ** 3],
+    ['0', '4', null, 4 * 1024 ** 3],
+    ['3', '', 3 * 1024 ** 3, null],
+    ['3', '0', 3 * 1024 ** 3, null],
+    ['0', '0', null, null],
+  ])('saves only the limit that is set for %j and %j', async (warn, critical, warnB, criticalB) => {
+    const { wrapper, mockPut } = await openEditForm()
+    await wrapper.find('input[aria-label="Warning (GB)"]').setValue(warn)
+    await wrapper.find('input[aria-label="Critical (GB)"]').setValue(critical)
+    await wrapper.find('button.btn-primary').trigger('click')
+    await flushPromises()
+
+    expect(mockPut).toHaveBeenCalledWith(
+      '/repos/1/quota',
+      expect.objectContaining({ warn_bytes: warnB, critical_bytes: criticalB }),
+    )
+  })
+
+  it('keeps the exact bytes of a limit that is not edited', async () => {
+    const limits = { warn_bytes: 8000, critical_bytes: 1_500_000_001 }
+    const { wrapper, mockPut } = await openEditForm(limits)
+    await wrapper.find('button.btn-primary').trigger('click')
+    await flushPromises()
+
+    expect(mockPut).toHaveBeenCalledWith('/repos/1/quota', expect.objectContaining(limits))
+  })
+
+  it('shows a limit that is not set as such, and as an empty field', async () => {
+    mockGet.mockResolvedValue({
+      data: {
+        warn_bytes: null,
+        critical_bytes: 2_147_483_648,
+        warn_action: 'notify_only',
+        critical_action: 'block_backups',
+        enabled: true,
+      },
+    })
+    const wrapper = renderWithPlugins(QuotaPanel, {
+      props: { repoId: 1, isAdmin: true, currentUsageBytes: 0 },
+    })
+    await flushPromises()
+    expect(wrapper.findAll('.quota-details dd').map((dd) => dd.text())[0]).toBe('Not set')
+
+    await wrapper.find('button.btn-ghost').trigger('click')
+    const value = (label: string): string =>
+      wrapper.find<HTMLInputElement>(`input[aria-label="${label}"]`).element.value
+    expect(value('Warning (GB)')).toBe('')
+    expect(value('Critical (GB)')).toBe('2')
+    expect(wrapper.text()).toContain('Leave empty or at 0 to set only a critical limit.')
   })
 })

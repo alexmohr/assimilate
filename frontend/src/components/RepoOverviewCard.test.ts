@@ -154,6 +154,31 @@ describe('RepoOverviewCard', () => {
       ).toBe('lz4')
     })
 
+    it.each([
+      ['keeps the level when something else is edited', [], 'zstd,19'],
+      ['keeps the level when the choice is taken back', ['zlib', 'zstd'], 'zstd,19'],
+      ['drops the level with the algorithm it belongs to', ['zlib'], 'zlib'],
+    ])('%s', async (_what, picks, sent) => {
+      const wrapper = mount({ repo: repo({ compression: 'zstd,19' }) })
+      await flushPromises()
+      await findButton(wrapper, /^Edit$/).trigger('click')
+      expect(wrapper.text()).toContain('Keeps level 19.')
+      const select = wrapper.find('select[aria-label="Compression"]')
+      for (const pick of picks) await select.setValue(pick)
+      expect(wrapper.text().includes('Keeps level 19.')).toBe(sent === 'zstd,19')
+
+      vi.mocked(apiClient.post).mockResolvedValueOnce({
+        data: { ssh_ok: true, borg_installed: true },
+      } as never)
+      await findButton(wrapper, /^Save/).trigger('click')
+      await flushPromises()
+
+      expect(apiClient.put).toHaveBeenCalledWith(
+        '/repos/12',
+        expect.objectContaining({ compression: sent }),
+      )
+    })
+
     it('leaves edit mode without saving on cancel', async () => {
       const wrapper = await startEditing()
       await findButton(wrapper, /^Cancel$/).trigger('click')

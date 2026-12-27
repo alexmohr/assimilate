@@ -20,7 +20,7 @@ Once a host quota exists, admins can also see it visualized on the [Repositories
 1. Open the host: on **Repositories**, open a repository, then its **Settings** tab, and click the host's address (or click a repository's **Host quota** tile).
 2. Open its **Storage quota** section. It shows the combined deduplicated size of every repository on the host.
 3. Click **Configure quota** (or **Edit** if one is already set).
-4. Enter the **Warning** and **Critical** thresholds in GB.
+4. Enter the **Warning** and **Critical** thresholds in GB. To set only one of them, leave the other empty or at 0.
 5. Choose the **action** for each threshold — the same three actions available for repository quotas.
 6. Toggle **Enabled** and click **Save**.
 

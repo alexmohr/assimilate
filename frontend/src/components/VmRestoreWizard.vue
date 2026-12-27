@@ -9,11 +9,15 @@ import { Check } from '@lucide/vue'
 import { restoreArchiveFiles } from '../api/archives'
 import { listAgentReports } from '../api/agents'
 import { buildAgentVm } from '../api/vms'
+import { useLeaveConfirm } from '../composables/useLeaveConfirm'
+import { useReportsPager } from '../composables/useReportsPager'
 import { useRestoreRun } from '../composables/useRestoreRun'
 import { extractError } from '../utils/error'
 import { formatDate } from '../utils/format'
 import BaseModal from './BaseModal.vue'
 import BaseSpinner from './BaseSpinner.vue'
+import ConfirmDeleteDialog from './ConfirmDeleteDialog.vue'
+import PagerLoadMore from './PagerLoadMore.vue'
 import ToggleSwitch from './ToggleSwitch.vue'
 import type { AgentRow } from '../types/agent'
 import type { ReportRow } from '../types/report'
@@ -41,8 +45,17 @@ const emit = defineEmits<{ close: []; restored: [outcome: VmBuildOutcome] }>()
 const TOTAL_STEPS = 3
 
 const step = ref(1)
-const reports = ref<ReportRow[]>([])
-const loadingReports = ref(false)
+const {
+  reports,
+  total: totalReports,
+  loading: loadingReports,
+  loadingMore,
+  error: reportsError,
+  load: loadReports,
+  loadMore,
+} = useReportsPager((limit, offset) =>
+  listAgentReports(props.agent.hostname, { limit, offset }, props.agent.domain),
+)
 /**
  * The archive stage one restores from, with the repository holding it. One
  * ref rather than two: an archive name is only ever meaningful together with
@@ -119,20 +132,6 @@ const canProceed = computed<boolean>(() => {
   return restoreAs.value.trim().length > 0 && imageDir.value.trim().startsWith('/')
 })
 
-async function loadReports(): Promise<void> {
-  loadingReports.value = true
-  error.value = null
-  try {
-    reports.value = (
-      await listAgentReports(props.agent.hostname, undefined, props.agent.domain)
-    ).reports
-  } catch (e: unknown) {
-    error.value = extractError(e)
-  } finally {
-    loadingReports.value = false
-  }
-}
-
 function reset(): void {
   step.value = 1
   selected.value = null
@@ -197,6 +196,7 @@ async function run(): Promise<void> {
           paths: [stagedPath.value],
           target_path: workingDir.value.trim(),
           hostname: props.agent.hostname,
+          domain: props.agent.domain ?? undefined,
         }),
       )
       if (restored.status !== 'success') {
@@ -224,6 +224,12 @@ async function run(): Promise<void> {
     running.value = false
   }
 }
+
+const { asking: askingToLeave, mayLeave, answer: answerLeave } = useLeaveConfirm(running)
+
+async function requestClose(): Promise<void> {
+  if (await mayLeave()) emit('close')
+}
 </script>
 
 <template>
@@ -231,7 +237,7 @@ async function run(): Promise<void> {
     :open="open"
     title="Restore virtual machine"
     size="lg"
-    @close="emit('close')"
+    @close="requestClose"
   >
     <div
       v-if="!running && !outcome"
@@ -344,7 +350,11 @@ async function run(): Promise<void> {
         v-else-if="restoreFiles && restorable.length === 0"
         class="state-msg"
       >
-        This host has no archives to restore from.
+        {{
+          reports.length < totalReports
+            ? `None of this host's ${reports.length} most recent runs has an archive.`
+            : 'This host has no archives to restore from.'
+        }}
       </p>
       <div
         v-else-if="restoreFiles"
@@ -371,6 +381,16 @@ async function run(): Promise<void> {
           </span>
         </label>
       </div>
+      <PagerLoadMore
+        v-if="restoreFiles && !loadingReports && reports.length < totalReports"
+        :loaded="reports.length"
+        :total="totalReports"
+        :loading-more="loadingMore"
+        load-label="more runs"
+        @load-more="loadMore"
+      >
+        Showing archives from the {{ reports.length }} most recent of {{ totalReports }} runs.
+      </PagerLoadMore>
     </div>
 
     <!-- Step 2: stage one, where the files land. -->
@@ -496,10 +516,10 @@ async function run(): Promise<void> {
 
     <template #footer>
       <p
-        v-if="error"
+        v-if="error || reportsError"
         class="form-error"
       >
-        {{ error }}
+        {{ error ?? reportsError }}
       </p>
       <div class="modal-actions">
         <button
@@ -541,6 +561,26 @@ async function run(): Promise<void> {
       </div>
     </template>
   </BaseModal>
+
+  <ConfirmDeleteDialog
+    :show="askingToLeave"
+    title="Leave the restore?"
+    confirm-label="Leave"
+    :submitting="false"
+    @cancel="answerLeave(false)"
+    @confirm="answerLeave(true)"
+  >
+    <template v-if="stageOneDone">
+      {{ agent.hostname }} goes on building the virtual machine, but you will not see here whether
+      it worked.
+    </template>
+    <template v-else>
+      The virtual machine will not be built: this page starts the build once the files are restored.
+      {{ agent.hostname }} goes on restoring the files to
+      <span class="mono">{{ restoredPath }}</span>, and you can build from there later by turning
+      off "Restore the files from an archive".
+    </template>
+  </ConfirmDeleteDialog>
 </template>
 
 <style scoped>

@@ -135,4 +135,42 @@ describe('GroupRepoPermissionsDialog', () => {
     expect(mockPut).not.toHaveBeenCalled()
     wrapper.unmount()
   })
+
+  it('cannot save a failed load, and loads again on request', async () => {
+    mockGet.mockRejectedValueOnce(new Error('network down'))
+    const wrapper = await render()
+    const button = (label: string): HTMLButtonElement | undefined =>
+      [...document.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent?.trim() === label,
+      )
+    expect(document.body.textContent).not.toContain('No repositories configured yet.')
+    expect(button('Save permissions')?.disabled).toBe(true)
+
+    button('Try again')?.click()
+    await flushPromises()
+    expect(checkbox('View on database-hourly').checked).toBe(true)
+    expect(button('Save permissions')?.disabled).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('drops a late answer for the group it showed before', async () => {
+    let answerFirst: (value: unknown) => void = () => undefined
+    const answers = mockGet.getMockImplementation()
+    mockGet.mockImplementation((url: string) => {
+      if (url === '/groups/7/permissions')
+        return new Promise((resolve) => {
+          answerFirst = resolve
+        })
+      if (url === '/groups/8/permissions') return Promise.resolve({ data: [] })
+      return answers?.(url)
+    })
+    const wrapper = await render()
+    await wrapper.setProps({ group: { ...group, id: 8, name: 'web-team' } })
+    await flushPromises()
+    answerFirst({ data: [{ group_id: 7, repo_id: 2, permissions: ['delete'] }] })
+    await flushPromises()
+
+    expect(checkbox('Delete on database-hourly').checked).toBe(false)
+    wrapper.unmount()
+  })
 })

@@ -1856,6 +1856,10 @@ mod canary;
 #[cfg(unix)]
 mod cancelled;
 
+// A real borg is set up for the tests on Linux only.
+#[cfg(unix)]
+pub(crate) mod include_descent;
+
 // FIFOs and the mock borg's shell script need Unix.
 #[cfg(unix)]
 mod special_files;

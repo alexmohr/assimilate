@@ -28,6 +28,7 @@ mod checkpoint;
 mod create;
 mod hook;
 mod hook_run;
+pub(crate) mod include_descent;
 mod maintenance;
 mod parse;
 mod relay_retry;
@@ -41,6 +42,7 @@ pub use shared::prune::Retention;
 
 use self::{
     hook_run::HookRun,
+    include_descent::{Rules, Selection},
     relay_retry::{BorgStep, Next},
     user_excludes::UserExcludes,
 };
@@ -345,23 +347,37 @@ impl BackupEngine {
             .await
     }
 
-    /// The `--patterns-from` file for `target`, and the scan of its sources
-    /// for the special files it leaves out. A run streaming dumps from
-    /// `dump_dir` reads special files, so every FIFO and device in its
-    /// sources is excluded; any other run excludes nothing.
-    async fn patterns_file_keeping_special_files_out(
+    /// The files telling borg what to leave out of the archive of `target`,
+    /// and the scan of its sources for the special files they leave out. A
+    /// run streaming dumps from `dump_dir` reads special files, so every FIFO
+    /// and device in its sources is excluded; any other run excludes none.
+    async fn write_pattern_files(
         target: &BackupTarget,
-        dump_dir: Option<&std::path::Path>,
-    ) -> Result<(Option<tempfile::NamedTempFile>, special_files::Scan), BackupError> {
+        dump_dir: Option<&Path>,
+    ) -> Result<PatternFiles, BackupError> {
         let scan = match dump_dir {
             Some(dir) => special_files::find(&target.backup_sources, &[dir.to_path_buf()]).await,
             None => special_files::Scan::default(),
         };
-        Self::write_patterns_file(
-            &special_files::exclusions(&scan.special),
-            &matching_snapshots(target, target.include_patterns.clone()),
-        )
-        .map(|file| (file, scan))
+        let includes = matching_snapshots(target, target.include_patterns.clone());
+        let kept_out = target.kept_out.iter().cloned();
+        let kept_out = kept_out.chain(dumping_guards(dump_dir.is_some())).collect();
+        let sources = target.backup_sources.iter().cloned();
+        let sources = sources.chain(dump_dir.map(|dir| dir.to_string_lossy().into_owned()));
+        let rules = Rules::new(Selection {
+            includes: &includes,
+            excludes: exclude_patterns(target, dump_dir.is_some()),
+            kept_out: &matching_snapshots(target, kept_out),
+            sources: &matching_snapshots(target, sources.collect()),
+        });
+        let include =
+            Self::write_patterns_file(&special_files::exclusions(&scan.special), &includes)?;
+        rules.append_to(include.as_ref())?;
+        Ok(PatternFiles {
+            exclude: Self::write_exclude_file(&rules.excludes)?,
+            include,
+            scan,
+        })
     }
 
     /// Like [`Self::run_backup`], streaming `dumps` into the archive while
@@ -391,10 +407,7 @@ impl BackupEngine {
             self.run_hook_command(&hook, log_tx.as_ref()).await?;
         }
 
-        let exclude_file = Self::write_exclude_file(&exclude_patterns(target, dumps.is_some()))?;
-        let (include_file, scan) =
-            Self::patterns_file_keeping_special_files_out(target, dumps.map(PreparedDumps::dir))
-                .await?;
+        let patterns = Self::write_pattern_files(target, dumps.map(PreparedDumps::dir)).await?;
 
         // After the pre-backup commands, which may have quiesced an
         // application, and right before borg reads.
@@ -404,8 +417,8 @@ impl BackupEngine {
         let created = self
             .create_retrying_relay_losses(
                 target,
-                exclude_file.path(),
-                include_file.as_ref().map(tempfile::NamedTempFile::path),
+                patterns.exclude.path(),
+                patterns.include.as_ref().map(tempfile::NamedTempFile::path),
                 log_tx.clone(),
                 create::ReadFrom {
                     dumps,
@@ -426,7 +439,7 @@ impl BackupEngine {
         self.set_aside_if_incomplete(target, &mut create_result)
             .await;
         create_result.note_warnings(snapshot_warnings);
-        create_result.note_warnings(scan.warnings(&UserExcludes::new(
+        create_result.note_warnings(patterns.scan.warnings(&UserExcludes::new(
             &target.exclude_patterns,
             &target.include_patterns,
         )));
@@ -824,18 +837,22 @@ async fn take_snapshots(
 /// The exclude patterns of `target`'s run. A run that streams database dumps
 /// reads special files, so it also leaves out the directories full of them.
 fn exclude_patterns(target: &BackupTarget, dumps_databases: bool) -> Vec<String> {
-    let guards = dumps_databases
-        .then_some(EXCLUDED_WHILE_DUMPING.iter())
-        .into_iter()
-        .flatten()
-        .map(|dir| format!("pp:{dir}"));
     let patterns = target
         .exclude_patterns
         .iter()
         .cloned()
-        .chain(guards)
+        .chain(dumping_guards(dumps_databases))
         .collect();
     matching_snapshots(target, patterns)
+}
+
+/// The exclude patterns for the directories full of special files, when the
+/// run streams database dumps.
+fn dumping_guards(dumps_databases: bool) -> impl Iterator<Item = String> {
+    EXCLUDED_WHILE_DUMPING
+        .iter()
+        .filter(move |_| dumps_databases)
+        .map(|dir| format!("pp:{dir}"))
 }
 
 /// `patterns` of `target`'s run, so that they match what it reads from a
@@ -881,6 +898,16 @@ pub struct CanaryToken {
     pub nonce: String,
     pub canary_path: PathBuf,
     pub expected_content: String,
+}
+
+/// What tells borg which paths to leave out of an archive.
+struct PatternFiles {
+    /// For `--exclude-from`.
+    exclude: tempfile::NamedTempFile,
+    /// For `--patterns-from`, if the run needs one.
+    include: Option<tempfile::NamedTempFile>,
+    /// The special files in the sources, which these leave out.
+    scan: special_files::Scan,
 }
 
 struct CreateResult {

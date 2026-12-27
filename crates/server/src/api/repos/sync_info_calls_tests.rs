@@ -332,6 +332,47 @@ async fn a_sync_reads_archive_by_archive_what_the_listing_does_not_tell(pool: Pg
     );
 }
 
+/// Two borgs that both create a repository's cache can break each other and
+/// leave the cache locked, so the first one to open it has to be alone.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_sync_reads_sizes_only_once_the_repository_is_measured(pool: PgPool) {
+    let _gate = crate::borg::acquire_test_binary_gate().await;
+    let fx = Fixture::new(pool).await;
+    let measuring = "  info*) sleep 1; echo measured >> \"$0.calls\"; out=repo-info ;;";
+    let slow = FAKE_BORG.replace("  info*) out=repo-info ;;", measuring);
+    assert!(slow.contains(measuring));
+    tokio::fs::write(fx.borg.path().join("borg"), slow)
+        .await
+        .unwrap();
+    let archives = [
+        listed("a-1", "01", "2026-06-01T10:00:00.000000"),
+        listed("a-2", "02", "2026-06-02T10:00:00.000000"),
+    ];
+    fx.serve_archives("list", &archives).await;
+    let metadata = archives
+        .each_ref()
+        .map(|entry| with_metadata(entry, "2026-06-03T10:05:00.000000"));
+    fx.serve_archives("metadata", &metadata).await;
+    // Without sizes from the first sync, the second one asks for them again.
+    let sizes = fx.borg.path().join("borg.archive-info");
+    tokio::fs::remove_file(sizes).await.unwrap();
+
+    for expected in [2, 0] {
+        let (imported, calls) = fx.sync().await;
+
+        assert_eq!(imported, expected);
+        let (before, after) = calls.split_at(
+            calls
+                .iter()
+                .position(|c| c == "measured")
+                .expect("measured"),
+        );
+        assert_eq!(archive_infos(before), 0, "{calls:?}");
+        assert_eq!(archive_infos(after), 2, "{calls:?}");
+    }
+}
+
 #[ignore = "requires DATABASE_URL"]
 #[sqlx::test(migrations = "./migrations")]
 async fn a_refresh_after_a_deletion_reads_no_archive(pool: PgPool) {

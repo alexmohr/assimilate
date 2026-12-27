@@ -103,6 +103,9 @@ pub fn spawn(state: &AppState, actor: String, handle: RunHandle) {
     state.background_task_tracker.spawn_tracked(async move {
         // Boxed: the run's future is large, and most of the tracker's are not.
         Box::pin(run(&runner, &actor, &handle)).await;
+        // Only now is it over for whoever asks again because of the message.
+        drop(handle);
+        runner.ui_broadcast.send(ServerToUi::DataChanged);
     });
 }
 
@@ -157,7 +160,6 @@ async fn run(state: &AppState, actor: &str, handle: &RunHandle) {
         };
         finish(state, &run, &result, actor).await;
     }
-    state.ui_broadcast.send(ServerToUi::DataChanged);
 }
 
 /// Writes the files of the backup into a new staging directory.

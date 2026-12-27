@@ -27,8 +27,9 @@ env:
 # Builds the desktop installers for every platform the app supports, checks
 # that the server, agent and PostgreSQL inside each one start the whole stack
 # (and, on Windows, that the bundled borg stops cleanly on cancel), repeats
-# that on Fedora and Arch Linux, and uploads each target's installers, and the
-# PKGBUILD for Arch Linux, as a desktop-<target> artifact.
+# that on Fedora and Arch Linux, as a Flatpak and in the app's container, and
+# uploads each target's installers, and what those three need besides the .deb,
+# as a desktop-<target> artifact.
 jobs:
   build:
     name: Desktop installer (${{ matrix.target }})
@@ -297,6 +298,29 @@ jobs:
         timeout-minutes: 20
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: scripts/test-desktop-package.sh dist "$RUNNER_TEMP/tests" archlinux:base-devel
+      # The Flatpak and the container hold the files of the .deb, so testing
+      # them on one architecture is enough.
+      - name: Install the tools of the Flatpak and container tests
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: sudo apt-get install -y flatpak xvfb gnome-keyring dbus-daemon
+      - name: Build the Flatpak
+        timeout-minutes: 15
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: scripts/build-flatpak.sh dist/*.deb "dist/assimilate-desktop-${VERSION}-${TARGET}.flatpak"
+      - name: Test the Flatpak
+        timeout-minutes: 20
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: scripts/test-desktop-sandbox.sh flatpak dist/*.flatpak "$RUNNER_TEMP/tests"
+      # Released as the recipe and the script that starts it, for a user to
+      # build with the .deb. The image itself is not published.
+      - name: Test the container
+        timeout-minutes: 20
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          docker build -t assimilate-desktop -f Dockerfile.desktop dist
+          scripts/test-desktop-sandbox.sh docker assimilate-desktop "$RUNNER_TEMP/tests"
+          cp Dockerfile.desktop "dist/assimilate-desktop-${VERSION}.Dockerfile"
+          cp packaging/docker/run-desktop.sh "dist/assimilate-desktop-${VERSION}-run-docker.sh"
       - name: Upload the installers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

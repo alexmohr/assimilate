@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+#
+# Starts the app inside the Flatpak sandbox.
+#
+# borg removes a repository lock whose process is gone, and it looks for that
+# process by id on the computer the lock names. Process ids inside the sandbox
+# are not the computer's, so borg in here must not pass for borg out there: it
+# would take a running backup's lock for a stale one. The id is a digest
+# because it ends up in the repository.
+set -eu
+
+BORG_HOST_ID="assimilate-flatpak-$(sha256sum </etc/machine-id | cut -c -32)"
+export BORG_HOST_ID
+exec assimilate-desktop "$@"

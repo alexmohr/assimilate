@@ -5,6 +5,8 @@
 //! window toolkit, so each can be tested on its own: where the app keeps its
 //! files, how it keeps its secrets, and the `PostgreSQL` instance it runs.
 
+/// One copy of the app per data folder.
+pub mod instance;
 /// Where the desktop app keeps its data on each platform.
 pub mod paths;
 /// Loopback TCP ports: a free one for the database, and the one the local

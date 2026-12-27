@@ -50,6 +50,19 @@ test("the packages for other distributions are tested with the installers", () =
   assert.deepEqual(selectJobs(["packaging/linux/assimilate-agent/agent.env"]), NONE);
 });
 
+test("the Flatpak and the container are tested with the installers", () => {
+  for (const file of [
+    "Dockerfile.desktop",
+    "packaging/docker/run-desktop.sh",
+    "packaging/flatpak/tray-libraries.txt",
+    "scripts/build-flatpak.sh",
+    "scripts/test-desktop-sandbox.sh",
+  ]) {
+    assert.deepEqual(selectJobs([file]), { ...NONE, desktop: true }, file);
+  }
+  assert.deepEqual(selectJobs(["Dockerfile.agent"]), NONE);
+});
+
 test("the bundled borg is in the agent packages and the installers", () => {
   const expected = { agent: true, windows: false, desktop: true };
   assert.deepEqual(selectJobs(["desktop/bundle.toml"]), expected);

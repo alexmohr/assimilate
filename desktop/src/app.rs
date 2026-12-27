@@ -85,6 +85,8 @@ pub fn run(paths: Result<DesktopPaths, PathsError>) -> Result<(), AppError> {
         .setup(move |app| {
             let tray = Tray::build(app.handle(), on_tray_menu)?;
             app.manage(tray);
+            #[cfg(unix)]
+            tauri::async_runtime::spawn(quit_on_sigterm(app.handle().clone()));
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move { start(handle, paths).await });
             Ok(())
@@ -127,6 +129,21 @@ fn quit(handle: &AppHandle) -> QuitDecision {
         tauri::async_runtime::spawn(async move { shutdown_and_exit(handle).await });
     }
     decision
+}
+
+/// Quits in order when asked to stop from outside, as `docker stop` and the
+/// end of a desktop session do, so that borg gets to release its locks.
+#[cfg(unix)]
+async fn quit_on_sigterm(app: AppHandle) {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    match signal(SignalKind::terminate()) {
+        Ok(mut sigterm) => {
+            sigterm.recv().await;
+            quit(&app);
+        }
+        Err(e) => tracing::warn!(error = %e, "SIGTERM won't stop the app in order"),
+    }
 }
 
 /// Does what the tray menu entry called `id` stands for.

@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+
+# The desktop app in a container, for a Linux desktop no package fits. Built
+# by its user from a release's .deb, the only file the build takes from the
+# folder it runs in; see "Docker" in docs/desktop.md. Not published as an image.
+#
+#   docker build -t assimilate-desktop -f Dockerfile.desktop <folder with the .deb>
+#
+# packaging/docker/run-desktop.sh starts it.
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+
+# Without a symlink at /etc/localtime the app reads the time zone's name from
+# /etc/timezone, where run-desktop.sh puts the host's.
+RUN --mount=type=bind,target=/package \
+    apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        fonts-dejavu-core \
+        libreadline8t64 \
+        openssh-client \
+        tzdata \
+        /package/assimilate-desktop-*.deb \
+    && rm -rf /var/lib/apt/lists/* /etc/localtime
+
+# The container has no graphics device.
+ENV WEBKIT_DISABLE_DMABUF_RENDERER=1
+
+ENTRYPOINT ["assimilate-desktop"]

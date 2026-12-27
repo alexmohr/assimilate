@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+#
+# The tray icon's libraries, which the .deb takes from the distribution and
+# the Flatpak runtime doesn't have: Debian 13's packages, each as its SHA-256
+# and its address in Debian's archive of every package it ever released.
+bfe87d971606ebaf980999490d6ccc49d02d31e9df3013df82b45a74103df304 https://snapshot.debian.org/archive/debian/20261201T000000Z/pool/main/liba/libayatana-appindicator/libayatana-appindicator3-1_0.5.94-1_amd64.deb
+c0c2fd5501ad7d24647c79d18d37210b0109a83ee12a1adc713e7ee488aa182f https://snapshot.debian.org/archive/debian/20261201T000000Z/pool/main/a/ayatana-ido/libayatana-ido3-0.4-0_0.10.4-1_amd64.deb
+fddbdad474290ba668d6c0637dab1bab3224582782833e833e42420fed160b7f https://snapshot.debian.org/archive/debian/20261201T000000Z/pool/main/liba/libayatana-indicator/libayatana-indicator3-7_0.9.4-1%2Bb1_amd64.deb
+497128ea59ad99d26379bf1cff5a0897f6f0520e9cc0b5a44707676c6cf3f589 https://snapshot.debian.org/archive/debian/20261201T000000Z/pool/main/libd/libdbusmenu/libdbusmenu-glib4_18.10.20180917%7Ebzr492%2Brepack1-4_amd64.deb
+04b73c2590bd8a99e9ee5ae51bf6b66229edf896278bcb0b450f88e32fb51c73 https://snapshot.debian.org/archive/debian/20261201T000000Z/pool/main/libd/libdbusmenu/libdbusmenu-gtk3-4_18.10.20180917%7Ebzr492%2Brepack1-4_amd64.deb

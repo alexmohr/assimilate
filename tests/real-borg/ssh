@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+#
+# Stands in for ssh in tests with a real borg: runs the remote command on this
+# host. As on a repository host, it sees nothing of the client's environment,
+# such as the passphrase. REMOTE_REAL_BORG names another borg for the "host"
+# than the client's.
+# Every option of OpenSSH's client; those that take a value have a colon.
+options=":46AaCfGgKkMNnqsTtVvXxYyb:c:D:E:e:F:I:i:J:L:l:m:O:o:P:p:Q:R:S:W:w:"
+while getopts "$options" option; do
+  if [ "$option" = "?" ] || [ "$option" = ":" ]; then
+    echo "The stand-in for ssh does not know -$OPTARG, or it lacks its value." >&2
+    exit 255
+  fi
+done
+shift "$((OPTIND - 1))"
+# The host.
+shift
+exec env -i PATH="$PATH" HOME="$BORG_BASE_DIR/remote" \
+  REAL_BORG="${REMOTE_REAL_BORG:-$REAL_BORG}" sh -c "$*"

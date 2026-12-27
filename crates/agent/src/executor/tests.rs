@@ -13,6 +13,9 @@ use super::{
 };
 use crate::backup::Pruning;
 
+#[cfg(unix)]
+mod real_borg;
+
 #[test]
 fn restore_args_select_the_whole_archive_when_paths_are_empty() {
     assert_eq!(

@@ -14,7 +14,7 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use futures_util::{StreamExt as _, stream::BoxStream};
+use futures_util::{StreamExt as _, TryStreamExt as _, stream::BoxStream};
 use lz4_flex::frame::FrameEncoder;
 use serde::{Deserialize, Serialize};
 use shared::{
@@ -267,7 +267,11 @@ impl BorgDownload {
             held_back.extend_from_slice(&chunk?);
         }
         let held_back = futures_util::stream::once(std::future::ready(Ok(Bytes::from(held_back))));
-        Ok(Body::from_stream(held_back.chain(self.chunks)))
+        // The response has started, so the log is the only place left to say why it broke off.
+        let rest = self
+            .chunks
+            .inspect_err(|e| tracing::warn!(error = %e, "download broke off"));
+        Ok(Body::from_stream(held_back.chain(rest)))
     }
 
     /// Reads the whole output into memory, unless it grows past `limit`
@@ -499,18 +503,9 @@ pub(crate) fn stream_extract(
     let (done_tx, done_rx) = oneshot::channel::<()>();
     let outcome_rx = spawn_extract_cleanup(child, done_rx, task_registry);
 
-    // Only a failure adds an item after the output. A cleanup task that ended without
-    // reporting, or a borg that doesn't exit after closing its stdout, counts as one too.
-    let outcome =
-        futures_util::stream::once(tokio::time::timeout(EXTRACT_OUTCOME_WAIT, outcome_rx))
-            .filter_map(|outcome| {
-                let outcome = match outcome {
-                    Ok(Ok(outcome)) => outcome,
-                    Ok(Err(e)) => Err(export_error("extract task ended", e)),
-                    Err(e) => Err(export_error("waiting for borg extract to exit failed", e)),
-                };
-                std::future::ready(outcome.err().map(Err))
-            });
+    // Only a failure adds an item after the output.
+    let outcome = futures_util::stream::once(extract_outcome(outcome_rx))
+        .filter_map(|outcome| std::future::ready(outcome.err().map(Err)));
 
     // `done_tx` lives as long as the stream, so dropping the stream (download finished or
     // client disconnected) signals `spawn_extract_cleanup` to drop the child.
@@ -523,6 +518,21 @@ pub(crate) fn stream_extract(
         .boxed();
 
     Ok(BorgDownload { chunks })
+}
+
+/// Waits up to [`EXTRACT_OUTCOME_WAIT`] for borg's outcome. A cleanup task that ended without
+/// reporting, or a borg that doesn't exit after closing its stdout, counts as a failure.
+///
+/// `tokio::time::timeout` counts from its creation, so it has to be created in here: this
+/// runs only once the output has ended, however long the download took.
+async fn extract_outcome(
+    outcome_rx: oneshot::Receiver<Result<(), ApiError>>,
+) -> Result<(), ApiError> {
+    match tokio::time::timeout(EXTRACT_OUTCOME_WAIT, outcome_rx).await {
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(e)) => Err(export_error("extract task ended", e)),
+        Err(e) => Err(export_error("waiting for borg extract to exit failed", e)),
+    }
 }
 
 /// Spawns the task that holds `child` alive until `done_rx` fires (the download
@@ -2600,6 +2610,62 @@ mod tests {
             result.is_err(),
             "a borg failure after streaming began must break the transfer, not end it cleanly"
         );
+    }
+
+    /// The fake borg exits a moment after it closed its stdout, so its outcome is not there
+    /// yet when the output ends.
+    #[tokio::test]
+    async fn an_extract_that_outlasts_the_outcome_wait_ends_cleanly() {
+        let body =
+            extract_with_fake_borg("#!/bin/sh\nhead -c 1000000 /dev/zero\nexec >&-\nsleep 1\n")
+                .await
+                .unwrap();
+
+        // Only the jump is paused: borg is a real process, and a paused clock would run
+        // ahead of it.
+        tokio::time::pause();
+        tokio::time::advance(EXTRACT_OUTCOME_WAIT.saturating_mul(2)).await;
+        tokio::time::resume();
+        let contents = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+
+        assert_eq!(contents.len(), 1_000_000);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_borg_that_never_reports_its_outcome_fails_the_extract() {
+        let (_outcome_tx, outcome_rx) = oneshot::channel();
+        let started = tokio::time::Instant::now();
+
+        let outcome = extract_outcome(outcome_rx).await;
+
+        assert!(
+            matches!(outcome, Err(ApiError::Internal(ref msg)) if msg.contains("to exit failed"))
+        );
+        assert!(started.elapsed() >= EXTRACT_OUTCOME_WAIT);
+    }
+
+    #[tokio::test]
+    async fn a_cleanup_task_that_ends_without_an_outcome_fails_the_extract() {
+        let (outcome_tx, outcome_rx) = oneshot::channel();
+        drop(outcome_tx);
+
+        let outcome = extract_outcome(outcome_rx).await;
+
+        assert!(matches!(outcome, Err(ApiError::Internal(ref msg)) if msg.contains("task ended")));
+    }
+
+    #[tokio::test]
+    async fn the_error_that_breaks_off_a_download_is_logged() {
+        let body = extract_with_fake_borg("#!/bin/sh\nhead -c 1000000 /dev/zero\nexit 2\n")
+            .await
+            .unwrap();
+
+        let logs = crate::test_support::warnings_while(async {
+            assert!(axum::body::to_bytes(body, usize::MAX).await.is_err());
+        })
+        .await;
+
+        assert!(crate::test_support::logged(&logs, "download broke off"));
     }
 
     #[tokio::test]

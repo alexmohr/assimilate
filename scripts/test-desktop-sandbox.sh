@@ -91,6 +91,9 @@ app_is_gone() { ! app_runs; }
 cleanup() {
     if app_runs; then kill_app && wait_for 30 app_is_gone; fi || true
     [ -z "${KEYRING_BUS:-}" ] || kill "$KEYRING_BUS"
+    # The app can make the bus start the document portal, which mounts this. It
+    # goes with the bus, but maybe not before the folder is deleted.
+    fusermount3 -uzq "$XDG_RUNTIME_DIR/doc" || true
     rm -rf "$WORK"
 }
 trap cleanup EXIT

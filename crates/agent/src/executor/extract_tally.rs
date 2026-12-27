@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-//! Counting the files a `borg extract --list --log-json` restores.
+//! Counting the files a `borg extract --list --log-json` restores, and
+//! noting what a user has to know it did not restore.
 
 use shared::borg::{
     Keep,
     log_json::{BorgLogLine, BorgLogger},
 };
+
+use crate::backup::{is_damage, name_some};
 
 /// The files a `borg extract` restored so far, told from its stderr.
 ///
@@ -22,6 +25,13 @@ pub(super) struct ExtractTally {
     /// Whether borg writes the items without the first folder of their path.
     /// It then names them without it, but still warns about the whole path.
     first_folder_left_out: bool,
+    /// The archived paths the restore was asked for; none for all of it.
+    requested: Vec<String>,
+    /// The files whose data borg could not read. It writes them all the same,
+    /// with zeros in place of what is lost.
+    damaged: Vec<String>,
+    /// The requested paths that were not restored at all, and why.
+    missing: Vec<String>,
 }
 
 impl ExtractTally {
@@ -30,6 +40,15 @@ impl ExtractTally {
         Self {
             first_folder_left_out: true,
             ..Self::default()
+        }
+    }
+
+    /// The same, for a restore of the archived paths `requested`, or of all
+    /// if there are none.
+    pub(super) fn asked_for(self, requested: &[String]) -> Self {
+        Self {
+            requested: requested.to_vec(),
+            ..self
         }
     }
 
@@ -61,8 +80,36 @@ impl ExtractTally {
         } else {
             &message
         };
-        self.current.take_if(|path| not_restored(path, about));
+        if let Some(pattern) = never_matched(&message) {
+            self.missing.push(format!("{pattern} (not in the archive)"));
+        } else if let Some(path) = self.current.take_if(|path| not_restored(path, about)) {
+            let left_out = message.strip_suffix(about).unwrap_or_default();
+            let archived = format!("{left_out}{path}");
+            if about.strip_prefix(path.as_str()).is_some_and(is_damage) {
+                self.damaged.push(archived);
+            } else if self.requested.contains(&archived) {
+                self.missing.push(message);
+            }
+        }
         Keep::Yes
+    }
+
+    /// Why the restore is not complete, nothing if it is: files whose data is
+    /// lost, and requested paths that were not restored at all. A file in a
+    /// requested folder that borg could not write is only left out of the
+    /// count, and one it could not give its attributes is restored.
+    pub(super) fn problems(&self) -> Vec<String> {
+        let damaged = (!self.damaged.is_empty()).then(|| {
+            format!(
+                "borg could not read {} of the files, they are damaged in the archive and their \
+                 restored copies lack data: {}",
+                self.damaged.len(),
+                name_some(&self.damaged)
+            )
+        });
+        let missing = (!self.missing.is_empty())
+            .then(|| format!("not restored at all: {}", name_some(&self.missing)));
+        damaged.into_iter().chain(missing).collect()
     }
 
     /// How many files were restored, once borg is done.
@@ -76,6 +123,18 @@ impl ExtractTally {
             .files
             .saturating_add(u64::from(self.current.take().is_some()));
     }
+}
+
+/// What a user is told about a restore with `problems`, if there are any.
+pub(super) fn incomplete_because(problems: &[String]) -> Option<String> {
+    (!problems.is_empty()).then(|| format!("the restore is incomplete: {}", problems.join("\n")))
+}
+
+/// The requested path borg's `message` says the archive does not hold.
+fn never_matched(message: &str) -> Option<&str> {
+    message
+        .strip_prefix("Include pattern '")?
+        .strip_suffix("' never matched.")
 }
 
 /// Whether borg's `message` says it could not restore `path`. One about its
@@ -152,6 +211,100 @@ mod tests {
             tally.observe(&line);
         }
         assert_eq!(tally.files(), 1, "b, but not a");
+    }
+
+    /// The same for what is wrong: it is named by its whole path.
+    #[test]
+    fn a_problem_is_named_with_the_first_folder_borg_left_out() {
+        let requested = ["C/a", "C/b", "C/d", "C/gone"].map(str::to_owned);
+        let mut tally = ExtractTally::without_first_folder().asked_for(&requested);
+        for line in [
+            item("a"),
+            warning("C/a: open: [Errno 13] Permission denied: 'C:\\a'"),
+            item("b"),
+            warning("C/b: backup error"),
+            item("d"),
+            item("d/e"),
+            warning("C/d/e: open: [Errno 13] Permission denied: 'C:\\d\\e'"),
+            warning("Include pattern 'C/gone' never matched."),
+        ] {
+            tally.observe(&line);
+        }
+        assert_eq!(
+            tally.problems(),
+            [
+                "borg could not read 1 of the files, they are damaged in the archive and their \
+                 restored copies lack data: C/b",
+                "not restored at all: C/a: open: [Errno 13] Permission denied: 'C:\\a'; C/gone \
+                 (not in the archive)"
+            ]
+        );
+    }
+
+    fn incomplete(requested: &[&str], lines: &[String]) -> Option<String> {
+        let requested: Vec<String> = requested.iter().map(|&path| path.to_owned()).collect();
+        let mut tally = ExtractTally::default().asked_for(&requested);
+        for line in lines {
+            tally.observe(line);
+        }
+        incomplete_because(&tally.problems())
+    }
+
+    /// The words of borg 1.4, and the two of borg 1.2.
+    #[test]
+    fn a_damaged_file_makes_a_restore_incomplete() {
+        let lines = [
+            item("d"),
+            item("d/a"),
+            warning("d/a: backup error"),
+            item("d/b"),
+            warning("d/b: File has damaged (all-zero) chunks. Try running borg check --repair."),
+            item("d/c"),
+            warning("d/c: Size inconsistency detected: size 2, chunks size 1"),
+            item("d/e: backup error"),
+        ];
+        assert_eq!(files(&lines), 1, "only the last is whole");
+        assert_eq!(
+            incomplete(&["d"], &lines).as_deref(),
+            Some(
+                "the restore is incomplete: borg could not read 3 of the files, they are damaged \
+                 in the archive and their restored copies lack data: d/a; d/b; d/c"
+            )
+        );
+    }
+
+    #[test]
+    fn a_requested_path_that_was_not_restored_makes_a_restore_incomplete() {
+        let lines = [
+            item("a"),
+            warning("a: open: [Errno 13] Permission denied: '/srv/a'"),
+            item("b"),
+            warning("Include pattern 'gone' never matched."),
+        ];
+        assert_eq!(
+            incomplete(&["a", "b", "gone"], &lines).as_deref(),
+            Some(
+                "the restore is incomplete: not restored at all: a: open: [Errno 13] Permission \
+                 denied: '/srv/a'; gone (not in the archive)"
+            )
+        );
+    }
+
+    /// What borg 1.4.5 says when it runs without privileges, and about a file
+    /// in a folder that something stands in the way of.
+    #[test]
+    fn what_is_no_fault_of_the_archive_leaves_a_restore_complete() {
+        let lines = [
+            item("d"),
+            item("d/a"),
+            warning("when setting extended attribute trusted.t: [Errno 1] Operation not permitted"),
+            item("d/null"),
+            warning("d/null: attrs: [Errno 1] Operation not permitted"),
+            item("d/b"),
+            warning("d/b: link: [Errno 17] File exists: '/srv/d/a' -> '/srv/d/b'"),
+        ];
+        assert_eq!(incomplete(&["d"], &lines), None);
+        assert_eq!(incomplete(&[], &lines), None);
     }
 
     #[test]

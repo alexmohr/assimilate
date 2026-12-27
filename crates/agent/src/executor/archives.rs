@@ -14,7 +14,7 @@ use tracing::{error, info, warn};
 
 use super::{
     FreeTaskContext, RestoreTaskParams,
-    extract_tally::ExtractTally,
+    extract_tally::{ExtractTally, incomplete_because},
     original_places::{Drives, Extract},
     send_operation_failed, send_outbound,
     transport::setup_ssh_forward,
@@ -61,16 +61,20 @@ enum RestoreFailure {
 
 impl RestoreFailure {
     /// This failure of the `failed`-th of `extracts`, with what became of the
-    /// other drives: those before it are restored, and that is not undone.
-    fn among(self, extracts: &[Extract], failed: usize) -> Self {
+    /// other drives: those before it are restored, but for the `problems`, and
+    /// that is not undone.
+    fn among(self, extracts: &[Extract], failed: usize, problems: &[String]) -> Self {
         let (done, rest) = extracts.split_at(failed);
         let (this, left) = rest.split_at(rest.len().min(1));
         if done.is_empty() && left.is_empty() {
             return self;
         }
+        let but =
+            incomplete_because(problems).map_or_else(String::new, |why| format!(", but {why}"));
         let describe = |error: String| {
             format!(
-                "drive {} was not fully restored: {}\nrestored before that: {}\nnot restored: {}",
+                "drive {} was not fully restored: {}\nrestored before that: {}{but}\nnot \
+                 restored: {}",
                 drives_of(this),
                 error.trim_end(),
                 drives_of(done),
@@ -173,32 +177,25 @@ pub(super) async fn restore_files(
             }]
         };
         let mut files_restored: u64 = 0;
+        let mut problems = Vec::new();
         for (index, extract) in extracts.iter().enumerate() {
-            let files = run_extract(repo_id, &archive_name, extract, borg, &env_vars, deadline)
+            let extracted = run_extract(repo_id, &archive_name, extract, borg, &env_vars, deadline)
                 .await
-                .map_err(|failure| failure.among(&extracts, index))?;
-            files_restored = files_restored.saturating_add(files);
+                .map_err(|failure| failure.among(&extracts, index, &problems))?;
+            problems.extend(extracted.problems());
+            files_restored = files_restored.saturating_add(extracted.files());
         }
-        Ok::<u64, RestoreFailure>(files_restored)
+        Ok::<_, RestoreFailure>((files_restored, problems))
     };
 
     let msg = match restoring.await {
-        Ok(files_restored) => {
-            info!(repo_id = ?repo_id, files_restored, "borg extract completed");
-            AgentToServer::RestoreCompleted {
-                request_id,
-                success: true,
-                files_restored,
-                error_message: None,
-            }
-        }
+        Ok((files, problems)) => restore_ended(repo_id, request_id, files, &problems),
         Err(failure) => failure.message(request_id),
     };
     send_outbound(outbound_tx, msg).await;
 }
 
-/// Runs one `borg extract` of a restore, and returns how many files it
-/// restored.
+/// Runs one `borg extract` of a restore, and returns what it restored.
 async fn run_extract(
     repo_id: RepoId,
     archive_name: &str,
@@ -206,7 +203,7 @@ async fn run_extract(
     borg: &Borg,
     env_vars: &[(String, String)],
     deadline: Instant,
-) -> Result<u64, RestoreFailure> {
+) -> Result<ExtractTally, RestoreFailure> {
     let mut args = restore_args(archive_name, &extract.paths);
     // Makes borg name each item it extracts, for the restore's count.
     args.insert(1, "--list".to_owned());
@@ -215,6 +212,7 @@ async fn run_extract(
         args.insert(2, "--strip-components=1".to_owned());
         extracted = ExtractTally::without_first_folder();
     }
+    let mut extracted = extracted.asked_for(&extract.paths);
 
     let path_count = extract.paths.len();
     let destination = extract.dir.display();
@@ -247,7 +245,30 @@ async fn run_extract(
         let warning = crate::backup::warning_status_log("extract", exit_code, &stderr);
         warn!(repo_id = ?repo_id, "{warning}");
     }
-    Ok(extracted.files())
+    Ok(extracted)
+}
+
+/// The answer to a restore whose borg finished: failed if there were
+/// `problems`, though the rest is restored then.
+fn restore_ended(
+    repo_id: RepoId,
+    request_id: String,
+    files_restored: u64,
+    problems: &[String],
+) -> AgentToServer {
+    let incomplete = incomplete_because(problems);
+    if let Some(problem) = &incomplete {
+        error!(repo_id = ?repo_id, files_restored, "{problem}");
+    } else {
+        info!(repo_id = ?repo_id, files_restored, "borg extract completed");
+    }
+    AgentToServer::RestoreCompleted {
+        request_id,
+        success: incomplete.is_none(),
+        files_restored,
+        error_message: incomplete
+            .map(|problem| format!("{problem}\nFiles restored whole: {files_restored}")),
+    }
 }
 
 pub(super) fn restore_args(archive_name: &str, paths: &[String]) -> Vec<String> {

@@ -344,6 +344,63 @@ mod restores {
         );
     }
 
+    /// A stand-in that finds the file `a` damaged on the drive C, and on D
+    /// goes on with `on_d`.
+    fn damaged_on_c(on_d: &str) -> String {
+        format!(
+            r#"
+            record() {{
+                printf '{{"type": "log_message", "name": "%s", "message": "%s"}}\n' "$1" "$2" >&2
+            }}
+            record borg.output.list a
+            if [ "${{PWD##*/}}" = D ]; then {on_d}; fi
+            record borg.archiver "C/a: backup error"
+            record borg.output.list b
+            exit 1"#
+        )
+    }
+
+    /// What is wrong on one drive does not keep the others from being
+    /// restored.
+    #[tokio::test]
+    async fn an_incomplete_drive_makes_the_restore_incomplete_but_not_end() {
+        let gone = r#"record borg.archiver "Include pattern 'D/x' never matched."; exit 1"#;
+        let host = Host::with_script(&damaged_on_c(gone)).await;
+
+        let answer = host.restore(&["C/a", "C/b", "D/a", "D/x"], "/").await;
+
+        let AgentToServer::RestoreCompleted {
+            success,
+            files_restored,
+            error_message,
+            ..
+        } = answer
+        else {
+            panic!("{answer:?}");
+        };
+        assert!(!success);
+        assert_eq!(files_restored, 2, "b on C and a on D");
+        assert_eq!(
+            error_message.unwrap(),
+            "the restore is incomplete: borg could not read 1 of the files, they are damaged in \
+             the archive and their restored copies lack data: C/a\nnot restored at all: D/x (not \
+             in the archive)\nFiles restored whole: 2"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failure_says_what_is_incomplete_on_the_drives_before_it() {
+        let host = Host::with_script(&damaged_on_c("exit 2")).await;
+        let error = failed(host.restore(&["C/a", "D/a"], "/").await);
+        assert_eq!(
+            error,
+            "drive D: was not fully restored: borg extract failed (exit 2):\nrestored before \
+             that: C:, but the restore is incomplete: borg could not read 1 of the files, they \
+             are damaged in the archive and their restored copies lack data: C/a\nnot restored: \
+             no drive"
+        );
+    }
+
     /// The time limit is one for the whole restore, not one for each drive.
     #[tokio::test]
     async fn all_drives_share_the_time_limit() {

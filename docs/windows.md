@@ -94,7 +94,7 @@ The agent refuses a restore to **Original paths**, and writes nothing, when:
 - A path has no drive letter. It is from a network share (`\\nas\share\docs` is archived as `nas/share/docs`) or from a Linux or macOS host. Restore it into a folder and copy the files from there.
 - A drive the paths belong to no longer exists. Restore those paths into a folder.
 
-The agent restores one drive after the other. If borg fails on one, the restore ends as **Failed**, and its error names the drives that were restored and those that were not.
+The agent restores one drive after the other. If borg fails on one, the restore ends as **Failed**, and its error names the drives that were restored and those that were not. A file that is damaged in the archive does not keep the other drives from being restored: the restore ends as [incomplete](restore.md#incomplete-restores) and names the file.
 
 borg cannot replace a file that a program holds open, or one that is marked read-only. It leaves the file as it is, warns in the agent's log, and does not count it. Stop the programs that use the files first.
 

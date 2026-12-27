@@ -526,14 +526,6 @@ every deterministic gate the pipeline computes *and* carries a genuine,
 provenance-checked approval, so it is squash-merged without waiting for a
 human to click the button.
 
-**Through the merge queue, once it is on.** While the `MERGE_QUEUE_TOKEN`
-secret exists, the sync does not merge. It adds the `merge queue` label under
-the same conditions (`queueIfApproved`), and `merge-queue.js` tests the PR on
-top of the current `main` before it squash-merges it. Everything below about
-what auto-merge refuses then applies to queueing: a PR that changes the rails
-waits for a person with write access to add the label. Agents never add or
-remove it. See "Merge queue" in `docs/contributing/development.md`.
-
 **The approval must cover the commit being merged.** A native `APPROVED`
 review is provenance-safe — GitHub guarantees a real, distinct reviewer and
 rejects self-approval — but it says nothing about *what* was approved. GitHub

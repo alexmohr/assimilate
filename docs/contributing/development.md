@@ -295,13 +295,13 @@ things keep that capacity for runs that matter:
 - a pull request starts the macOS, Windows and desktop installer jobs only when
   it changes a file they depend on. The `Select platform jobs` job decides that
   from the lists in `.github/scripts/select-platform-jobs.js`; a new input of
-  one of those jobs belongs there. Runs on `main` and in the merge queue start
-  all of them, so a problem on one of these systems that a pull request did not
-  look affected by shows up there;
+  one of those jobs belongs there. Runs on `main` start all of them, so a
+  problem on one of these systems that a pull request did not look affected by
+  shows up there;
 - one macOS job, `Build Agent (macOS)`, lints and tests the agent and builds both
   macOS packages; only the two desktop installers need further macOS runners;
 - a push to a pull request cancels the CI run of its previous commit. Runs on
-  `main` and in the merge queue are never cancelled this way;
+  `main` are never cancelled this way;
 - a push to `main` cancels the unfinished CI runs of older `main` commits
   (`cancel-superseded-main-runs.yml`). A run that is publishing is left alone,
   and so is one whose coverage an open pull request still needs to compare
@@ -320,102 +320,7 @@ one publishes the images of its own commit (`sha-<commit>`), but moves the
 `nightly` image tags and the Nightly release only if no newer run has done so
 already (`.github/scripts/nightly-order.js`).
 
-## Merge queue
-
-`main` merges through a merge queue of our own (`merge-queue.yml` and
-`.github/scripts/merge-queue.js`). GitHub's is only available to repositories an
-organization owns. Before `main` moves, the queue tests each pull request once
-more on top of the current `main`. A pull request whose CI passed against an
-older `main` can still break `main` in combination with one that merged in the
-meantime, for example when one changes a function's signature and the other adds
-a caller of the old one. The queue catches that before the merge.
-
-The queue is off until the `MERGE_QUEUE_TOKEN` secret exists (see
-[Turning the queue on](#turning-the-queue-on)). Without it, the auto-merge merges
-a pull request that is ready right away, without the second test.
-
-### What the queue does
-
-A pull request is in the queue while it carries the `merge queue` label. The
-queue handles one pull request at a time, the one that has waited longest first:
-
-1. It creates a temporary branch `merge-queue/pr-<number>-<head>-<base>` from
-   `main` and merges the pull request into it. The pull request's own branch does
-   not change, so its approval and checks stay valid.
-2. It starts `ci.yml` and `pre-commit.yaml` on that branch. A full CI run takes
-   about 50 minutes, and it includes the macOS, Windows and installer jobs.
-3. If both pass, it squash-merges the pull request, deletes its branch and starts
-   with the next one.
-
-If `main` moves during the test, the test starts over. The commit with recaptured
-screenshots that follows a merge does not count, because no test depends on it.
-
-### Queueing a pull request
-
-- A pull request that reaches `ready to merge` is queued automatically, unless
-  auto-merge leaves it to a person: it changes a file that defines a check (see
-  "Auto-merge" in `skills/review/SKILL.md`), or `AUTO_MERGE_ENABLED` is off.
-- Someone with write access can queue those by adding the `merge queue` label. It
-  counts for the commit that was the newest at that time; a push removes it.
-  Added earlier, the label waits until the pull request is `ready to merge`.
-- Removing the label takes the pull request out and stops its test. It is not
-  queued again until someone adds the label back.
-
-The queue merges only a commit that `PR Merge Gate` passed and that has an
-approval of its own. It checks both again right before the merge.
-
-### When a test fails
-
-The queue removes the label, comments with a link to the failed run, and adds a
-failed `Merge Queue` check to the commit. Push a fix, or add the label again to
-retry the same commit. If `main` itself is broken, every pull request fails until
-the fix is merged by hand.
-
-Jobs that never got a runner are started again as in any other CI run. A test
-that takes longer than six hours counts as failed. The queue also runs every 30
-minutes, in case an event was missed; to start it at once, run the "Merge Queue"
-workflow from the Actions tab.
-
-A merge by hand is still possible. It skips the queue and makes a running test
-start over.
-
-### Turning the queue on
-
-1. As the owner of the repository, create a fine-grained personal access token
-   (Settings → Developer settings → Personal access tokens → Fine-grained tokens)
-   with access to this repository only and these permissions, each **Read and
-   write**: Actions, Contents, Pull requests, Workflows.
-2. Add it as the repository secret `MERGE_QUEUE_TOKEN` (Settings → Secrets and
-   variables → Actions).
-3. In the `main` ruleset, leave the list of required status checks empty or turn
-   "Require branches to be up to date before merging" off. The queue tests a
-   branch of its own, so GitHub would refuse to merge a pull request that is
-   behind `main`.
-
-The workflow's own token cannot do this: GitHub starts no workflows on `main` for
-a merge made with it, so there would be no nightly build and no new screenshots,
-and it may not change workflow files. Merges appear under the name of the token's
-owner. When the token expires, the "Merge Queue" workflow fails and nothing
-merges until the secret is replaced. Delete the secret to turn the queue off.
-
-### Security
-
-A test runs the pull request's code on a branch of this repository, with the
-token permissions that CI has there. That is why the queue only starts a test for
-an approved commit. `MERGE_QUEUE_TOKEN` is only given to `merge-queue.yml`, which
-runs scripts from `main` and never code from a pull request.
-
-### Moving to GitHub's merge queue
-
-`ci.yml`, `pre-commit.yaml` and `no-ai-check.yml` also run on the `merge_group`
-event of GitHub's own queue. It never fires while a user account owns the
-repository. If the repository moves to an organization, turn on "Require merge
-queue" in the `main` ruleset, require the checks of those three workflows, and
-delete the `MERGE_QUEUE_TOKEN` secret. `PR Merge Gate`, `Coverage Diff Check`,
-`Duplicate Code Check` and `Review PR` must not be required then: they never
-report on a queue commit, and would hold the queue until it times out.
-
-### Which approval counts
+## Which approval counts
 
 `PR Merge Gate` and the auto-merge both need an approval on top of green
 checks. For a pull request from a branch of this repository, opened by its

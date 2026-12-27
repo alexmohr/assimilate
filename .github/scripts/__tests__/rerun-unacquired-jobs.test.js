@@ -196,9 +196,9 @@ test("main re-runs an older run of main only while a pull request needs its cove
   assert.equal(await reruns({ pullStart: "2026-12-23T12:30:00Z", uploaded: false }), false);
 });
 
-test("main re-runs a merge queue run without looking for a newer one", async () => {
+test("main re-runs a run started by any other event without looking for a newer one", async () => {
   const h = pullRequestHarness([{ id: 43, head_repository: { id: 1 } }]);
-  Object.assign(h.context.payload.workflow_run, { event: "merge_group" });
+  Object.assign(h.context.payload.workflow_run, { event: "workflow_dispatch" });
   await main(h);
   assert.deepEqual(h.calls, [["list", "latest"], ["rerun", 42]]);
 });

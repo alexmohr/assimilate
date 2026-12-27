@@ -4,7 +4,7 @@
 // Decides which of ci.yml's macOS, Windows and desktop installer jobs a pull
 // request needs. GitHub runs few of those jobs at a time, so a pull request
 // starts them only when it changes a file they depend on. Every push to
-// `main` and every merge queue run starts all of them.
+// `main` starts all of them.
 
 const PULL_REQUEST_EVENT = "pull_request";
 

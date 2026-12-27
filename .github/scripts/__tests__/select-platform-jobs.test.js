@@ -119,12 +119,10 @@ test("main counts a moved file at its old place", async () => {
   assert.equal(set.agent, true);
 });
 
-test("main runs everything on main and in the merge queue without asking for files", async () => {
-  for (const eventName of ["push", "merge_group"]) {
-    const { set, requested } = await outputs(eventName, []);
-    assert.deepEqual(set, ALL);
-    assert.equal(requested, null);
-  }
+test("main runs everything on main without asking for files", async () => {
+  const { set, requested } = await outputs("push", []);
+  assert.deepEqual(set, ALL);
+  assert.equal(requested, null);
 });
 
 test("main runs everything when the file list is cut off", async () => {

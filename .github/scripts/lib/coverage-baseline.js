@@ -72,26 +72,7 @@ async function hasCoverageArtifact(github, owner, repo, runId) {
 const RunEvent = Object.freeze({
   // `main`'s own run after the commit landed.
   PUSH: "push",
-  // GitHub's merge queue: it tests the very commit it then moves `main` to,
-  // on a temporary gh-readonly-queue/<branch>/... branch, and usually
-  // finishes before the push run of that commit does.
-  MERGE_GROUP: "merge_group",
 });
-
-async function runWithCoverage(github, owner, repo, baseSha, filters, belongs) {
-  const { data } = await github.rest.actions.listWorkflowRuns({
-    owner,
-    repo,
-    workflow_id: CI_WORKFLOW,
-    head_sha: baseSha,
-    ...filters,
-  });
-  const candidates = newestFirst(data.workflow_runs).filter((run) => run.head_sha === baseSha && belongs(run));
-  for (const run of candidates) {
-    if (await hasCoverageArtifact(github, owner, repo, run.id)) return run;
-  }
-  return null;
-}
 
 // A run for the exact base commit is usable once it has produced the coverage
 // artifact - whether or not some other job in it failed or is still waiting
@@ -100,30 +81,20 @@ async function runWithCoverage(github, owner, repo, baseSha, filters, belongs) {
 // (coveralls-finish needs both), so its presence is the real criterion;
 // requiring a green run overall would throw away a valid measurement over,
 // say, a clippy failure.
-//
-// `main`'s push run is asked first. Failing that, the merge queue's run for
-// the same commit is just as exact: the queue moves `main` to the commit it
-// tested. Only a run whose event and branch say so counts - a PR's run never
-// does, whatever its head.
 async function exactBaseRun(github, owner, repo, defaultBranch, baseSha) {
-  const pushed = await runWithCoverage(
-    github,
+  const { data } = await github.rest.actions.listWorkflowRuns({
     owner,
     repo,
-    baseSha,
-    { branch: defaultBranch, event: RunEvent.PUSH },
-    () => true,
-  );
-  if (pushed) return pushed;
-  const queuePrefix = `gh-readonly-queue/${defaultBranch}/`;
-  return runWithCoverage(
-    github,
-    owner,
-    repo,
-    baseSha,
-    { event: RunEvent.MERGE_GROUP },
-    (run) => run.event === RunEvent.MERGE_GROUP && (run.head_branch || "").startsWith(queuePrefix),
-  );
+    workflow_id: CI_WORKFLOW,
+    head_sha: baseSha,
+    branch: defaultBranch,
+    event: RunEvent.PUSH,
+  });
+  const candidates = newestFirst(data.workflow_runs).filter((run) => run.head_sha === baseSha);
+  for (const run of candidates) {
+    if (await hasCoverageArtifact(github, owner, repo, run.id)) return run;
+  }
+  return null;
 }
 
 // The parent of a `[skip ci]` commit, or null for any other commit: only a

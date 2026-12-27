@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use std::io::Write;
+use std::{io::Write, path::Path};
 
 use shared::{
     database::DatabaseBackupConfig,
@@ -20,7 +20,20 @@ use crate::{
 
 pub struct RepoTransport {
     _ssh_forward: Option<SshForwardSocket>,
-    _known_hosts: Option<tempfile::NamedTempFile>,
+    _known_hosts: Option<KnownHostsFile>,
+}
+
+/// The `known_hosts` file that pins a repository host, deleted on drop.
+///
+/// Nothing keeps it open: on Windows, `ssh` opens it in a way that fails
+/// while another process has it open for writing, and then refuses the host
+/// as an unknown one.
+pub(super) struct KnownHostsFile(tempfile::TempPath);
+
+impl KnownHostsFile {
+    pub(super) fn path(&self) -> &Path {
+        &self.0
+    }
 }
 
 pub(crate) async fn setup_ssh_forward(
@@ -65,7 +78,7 @@ pub(crate) async fn setup_ssh_forward(
 
 pub(super) fn write_known_hosts(
     target: &mut BackupTarget,
-) -> Result<Option<tempfile::NamedTempFile>, std::io::Error> {
+) -> Result<Option<KnownHostsFile>, std::io::Error> {
     if target.ssh_host_key.is_empty() {
         return Ok(None);
     }
@@ -78,6 +91,7 @@ pub(super) fn write_known_hosts(
         target.ssh_host_key
     )?;
     file.flush()?;
+    let file = KnownHostsFile(file.into_temp_path());
     target.known_hosts_path = Some(file.path().to_path_buf());
     Ok(Some(file))
 }

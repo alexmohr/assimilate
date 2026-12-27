@@ -511,6 +511,46 @@ fn write_known_hosts_pins_the_repository_endpoint() {
     assert_eq!(contents, "[backup.example.com]:2222 ssh-ed25519 AAAATEST\n");
 }
 
+/// Windows' `ssh` cannot read the file while the agent has it open for
+/// writing, and then refuses the pinned host as an unknown one.
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn a_pinned_known_hosts_file_is_not_kept_open() {
+    let mut target = backup_target_from_repo(
+        &make_repo(vec![make_schedule(10, vec!["/var"])]),
+        "hostname",
+        None,
+        &VmSnapshotConfig::default(),
+        &DatabaseBackupConfig::default(),
+    );
+
+    let known_hosts = write_known_hosts(&mut target).unwrap().unwrap();
+
+    #[cfg(target_os = "linux")]
+    {
+        let open: Vec<_> = std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(|fd| std::fs::read_link(fd.unwrap().path()).ok())
+            .collect();
+        assert_ne!(open, Vec::<std::path::PathBuf>::new());
+        assert!(!open.iter().any(|file| file == known_hosts.path()));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        /// `FILE_SHARE_READ`: how `ssh` opens it.
+        const SHARE_READ: u32 = 1;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(SHARE_READ)
+            .open(known_hosts.path())
+            .unwrap();
+    }
+    let path = known_hosts.path().to_path_buf();
+    drop(known_hosts);
+    assert!(!path.exists());
+}
+
 #[test]
 fn repo_operation_key_is_based_on_physical_repo_location() {
     let repo = make_repo(vec![make_schedule(10, vec!["/var"])]);

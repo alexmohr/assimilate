@@ -233,16 +233,74 @@ impl RepositoryHost {
     }
 }
 
+/// The words of `command`, split like borg splits `BORG_RSH`: at spaces
+/// outside single quotes, with a backslash between quotes taking the next
+/// character as it is.
+fn words(command: &str) -> Vec<String> {
+    let mut words = vec![String::new()];
+    let (mut quoted, mut chars) = (false, command.chars());
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => quoted = !quoted,
+            ' ' if !quoted => words.push(String::new()),
+            '\\' if !quoted => words.last_mut().unwrap().extend(chars.next()),
+            _ => words.last_mut().unwrap().push(c),
+        }
+    }
+    words
+}
+
+/// What `ssh` itself says about logging in to `target`'s repository host the
+/// way borg does. borg for Windows seldom passes on why `ssh` gave up. None
+/// of it is secret: the key and the passphrase are not known to `ssh`.
+async fn ssh_verdict(target: &BackupTarget) -> String {
+    let env = borg_env(target);
+    let (_, rsh) = env.iter().find(|(name, _)| name == "BORG_RSH").unwrap();
+    let rsh_words = words(rsh);
+    let (program, options) = rsh_words.split_first().unwrap();
+    let ssh = tokio::process::Command::new(program)
+        .args(options)
+        .args(["-v", "-p", &SSH_PORT.to_string()])
+        .arg(format!("{SSH_USER}@{}", target.ssh_host))
+        .args(["borg", "serve"])
+        .envs(
+            target
+                .ssh_auth_sock
+                .iter()
+                .map(|pipe| ("SSH_AUTH_SOCK", pipe)),
+        )
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let said = match tokio::time::timeout(Duration::from_secs(30), ssh).await {
+        Ok(Ok(output)) => format!(
+            "{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ),
+        Ok(Err(e)) => format!("it did not start: {e}"),
+        Err(_) => "it hangs".to_owned(),
+    };
+    format!("BORG_RSH is {rsh}\nssh -v ended with {said}")
+}
+
+/// Fails the test at `what`, with what `ssh` says about it.
+async fn fail(what: &str, reason: &str, target: &BackupTarget) -> ! {
+    let verdict = ssh_verdict(target).await;
+    panic!("{what} failed: {reason}\n{verdict}")
+}
+
 /// Runs `step`, which must not hang: borg for Windows warns that some
 /// versions of Windows' `ssh.exe` never pass on what borg writes to them.
-async fn within_limit<T>(what: &str, step: impl Future<Output = T>) -> T {
-    tokio::time::timeout(STEP_LIMIT, step)
-        .await
-        .unwrap_or_else(|_| panic!("{what} hangs; BORG_RSH is {}", shared::ssh::borg_rsh()))
+async fn within_limit<T>(what: &str, target: &BackupTarget, step: impl Future<Output = T>) -> T {
+    match tokio::time::timeout(STEP_LIMIT, step).await {
+        Ok(value) => value,
+        Err(_) => fail(what, "it hangs", target).await,
+    }
 }
 
 /// Nothing else on this machine opens the repository host: once the pipe is
-/// gone, borg is refused.
+/// gone, borg is refused, and it is the login that `ssh` gives as the reason.
 async fn refused_without_the_relay(host: &RepositoryHost, mut target: BackupTarget, borg: &Borg) {
     let known_hosts = host.dir.join("known hosts");
     tokio::fs::write(
@@ -254,13 +312,17 @@ async fn refused_without_the_relay(host: &RepositoryHost, mut target: BackupTarg
     target.known_hosts_path = Some(known_hosts);
     let refused = within_limit(
         "borg list without the relay",
+        &target,
         borg.run(&["list", "--short"], &borg_env(&target)),
     )
     .await
     .unwrap();
     assert!(!refused.status.success());
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(stderr.contains("Permission denied"), "{stderr}");
+    let verdict = ssh_verdict(&target).await;
+    assert!(
+        verdict.contains("Permission denied (publickey)"),
+        "{verdict}"
+    );
 }
 
 /// Creates a repository, backs up to it, and restores from it, with nothing
@@ -288,6 +350,7 @@ async fn a_windows_agent_backs_up_to_a_linux_host_with_the_relayed_key() {
         .unwrap();
     let repo_path = format!("/home/borg/{}", uuid::Uuid::new_v4());
     let mut target = host.target(&source, &repo_path);
+    let transport = setup_ssh_forward(&mut target, HOSTNAME, &server).await;
 
     let repo_url = build_repo_url(SSH_USER, &host.address, SSH_PORT, &repo_path);
     let init = run_init_repo_task(
@@ -303,27 +366,29 @@ async fn a_windows_agent_backs_up_to_a_linux_host_with_the_relayed_key() {
             key: host.key.clone(),
         }),
     );
-    within_limit("borg init", init).await.unwrap();
+    if let Err(e) = within_limit("borg init", &target, init).await {
+        fail("borg init", &e, &target).await;
+    }
     let logins = holder.signatures.load(Ordering::SeqCst);
     assert!(logins > 0, "borg init logged in without the relay");
 
-    let transport = setup_ssh_forward(&mut target, HOSTNAME, &server).await;
     let engine = BackupEngine::new(TaskRegistry::default());
-    let result = within_limit(
-        "the backup",
-        Box::pin(engine.run_backup(&target, None, None)),
-    )
-    .await
-    .unwrap_or_else(|e| panic!("the backup failed: {e}"));
+    let backup = Box::pin(engine.run_backup(&target, None, None));
+    let result = match within_limit("the backup", &target, backup).await {
+        Ok(result) => result,
+        Err(e) => fail("the backup", &e.to_string(), &target).await,
+    };
     assert_eq!(result.warnings, Vec::<String>::new());
     assert!(holder.signatures.load(Ordering::SeqCst) > logins);
 
     let borg = Borg::new(TaskRegistry::default());
     let env = borg_env(&target);
-    let listed = within_limit("borg list", borg.run(&["list", "--short"], &env))
+    let listed = within_limit("borg list", &target, borg.run(&["list", "--short"], &env))
         .await
         .unwrap();
-    assert!(listed.status.success(), "{listed:?}");
+    if !listed.status.success() {
+        fail("borg list", &format!("{listed:?}"), &target).await;
+    }
     let archive_name = String::from_utf8(listed.stdout).unwrap().trim().to_owned();
 
     let restored = dir.path().join("restored");
@@ -346,7 +411,7 @@ async fn a_windows_agent_backs_up_to_a_linux_host_with_the_relayed_key() {
         },
         &borg,
     );
-    within_limit("borg extract", restore).await;
+    within_limit("borg extract", &target, restore).await;
     let report = outbound_rx.recv().await.unwrap();
     assert!(
         matches!(

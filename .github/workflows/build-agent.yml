@@ -216,6 +216,11 @@ jobs:
       - name: Cancel a backup with the packaged borg
         run: >
           cargo "+${RUST_STABLE_TOOLCHAIN}" test --release --locked -p agent --test windows_borg_cancel -- --ignored --test-threads=1
+      # A restore to the original paths: borg runs in the root of each drive,
+      # and leaves the drive letter out of the archived paths.
+      - name: Restore files to their original drives
+        run: >
+          cargo "+${RUST_STABLE_TOOLCHAIN}" test --release --locked -p agent --bins -- original_places::windows_tests --ignored --test-threads=1
       # A file another program holds open is only readable from a volume shadow
       # copy, which needs an administrator: the runner is one. The same tests
       # check the canary file of a backup made with the packaged borg.

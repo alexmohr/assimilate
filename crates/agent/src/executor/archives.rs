@@ -3,20 +3,28 @@
 
 use std::time::Duration;
 
-use shared::{borg::item_metadata, protocol::AgentToServer, restore::RestoreDestination};
-use tokio::sync::mpsc;
+use shared::{
+    borg::item_metadata, protocol::AgentToServer, restore::RestoreDestination, types::RepoId,
+};
+use tokio::{
+    sync::mpsc,
+    time::{Instant, timeout_at},
+};
 use tracing::{error, info, warn};
 
 use super::{
-    FreeTaskContext, RestoreTaskParams, extract_tally::ExtractTally, send_operation_failed,
-    send_outbound, transport::setup_ssh_forward,
+    FreeTaskContext, RestoreTaskParams,
+    extract_tally::ExtractTally,
+    original_places::{Drives, Extract},
+    send_operation_failed, send_outbound,
+    transport::setup_ssh_forward,
 };
 use crate::{ServerEndpoint, backup::BackupTarget, borg::Borg};
 
-/// Longest one restore may run before borg is stopped. A machine's whole
-/// archive can take days over a slow line, so this only ends a borg that hangs
-/// for good: a repository connection that dies ends the restore by itself,
-/// through ssh's keepalive.
+/// Longest one restore may run, all its borg runs together, before borg is
+/// stopped. A machine's whole archive can take days over a slow line, so this
+/// only ends a borg that hangs for good: a repository connection that dies
+/// ends the restore by itself, through ssh's keepalive.
 const RESTORE_TIME_LIMIT: Duration = Duration::from_hours(7 * 24);
 
 /// The restore's destination, checked again on the agent before anything is
@@ -43,10 +51,77 @@ async fn checked_destination(
     None
 }
 
+/// Why a restore did not finish.
+enum RestoreFailure {
+    /// borg did not run to an end: it was not started, or was stopped.
+    NotRun(String),
+    /// `borg extract` ended with an error.
+    Extract(String),
+}
+
+impl RestoreFailure {
+    /// This failure of the `failed`-th of `extracts`, with what became of the
+    /// other drives: those before it are restored, and that is not undone.
+    fn among(self, extracts: &[Extract], failed: usize) -> Self {
+        let (done, rest) = extracts.split_at(failed);
+        let (this, left) = rest.split_at(rest.len().min(1));
+        if done.is_empty() && left.is_empty() {
+            return self;
+        }
+        let describe = |error: String| {
+            format!(
+                "drive {} was not fully restored: {}\nrestored before that: {}\nnot restored: {}",
+                drives_of(this),
+                error.trim_end(),
+                drives_of(done),
+                drives_of(left)
+            )
+        };
+        match self {
+            Self::NotRun(error) => Self::NotRun(describe(error)),
+            Self::Extract(error) => Self::Extract(describe(error)),
+        }
+    }
+
+    fn message(self, request_id: String) -> AgentToServer {
+        match self {
+            Self::NotRun(error) => AgentToServer::OperationFailed { request_id, error },
+            Self::Extract(error) => AgentToServer::RestoreCompleted {
+                request_id,
+                success: false,
+                files_restored: 0,
+                error_message: Some(error),
+            },
+        }
+    }
+}
+
+/// The drives `extracts` restore to, in words: `C:, D:`.
+fn drives_of(extracts: &[Extract]) -> String {
+    let drives = extracts.iter().filter_map(|extract| extract.drive);
+    let drives: Vec<String> = drives.map(|letter| format!("{letter}:")).collect();
+    if drives.is_empty() {
+        return "no drive".to_owned();
+    }
+    drives.join(", ")
+}
+
 pub(super) async fn run_restore_task(
     params: RestoreTaskParams,
     ctx: FreeTaskContext<'_>,
     borg: &Borg,
+) {
+    let restoring = restore_files(params, ctx, borg, Drives::of_this_host());
+    // Boxed, as every message the agent handles would hold its size.
+    Box::pin(restoring).await;
+}
+
+/// Runs a restore on a host with `drives`, if it has drive letters.
+pub(super) async fn restore_files(
+    params: RestoreTaskParams,
+    ctx: FreeTaskContext<'_>,
+    borg: &Borg,
+    drives: Option<Drives>,
 ) {
     let RestoreTaskParams {
         rules,
@@ -69,7 +144,7 @@ pub(super) async fn run_restore_task(
         return;
     };
 
-    let target_path = match rules.prepare(&destination).await {
+    let dir = match rules.prepare(&destination).await {
         Ok(path) => path,
         Err(e) => {
             warn!(repo_id = ?repo_id, "refusing a restore: {e}");
@@ -81,12 +156,68 @@ pub(super) async fn run_restore_task(
     let _ssh_forward = setup_ssh_forward(&mut target, hostname, server).await;
     let env_vars = crate::backup::borg_env(&target);
 
-    let mut args = restore_args(&archive_name, &paths);
+    let start = Instant::now();
+    let deadline = start.checked_add(RESTORE_TIME_LIMIT).unwrap_or(start);
+    let restoring = async {
+        let extracts = if let Some(drives) = drives.filter(|_| destination.is_original()) {
+            let planning = drives.extracts(&rules, &archive_name, paths, borg, &env_vars);
+            timeout_at(deadline, planning)
+                .await
+                .unwrap_or_else(|_| Err("borg list timed out".to_owned()))
+                .map_err(RestoreFailure::NotRun)?
+        } else {
+            vec![Extract {
+                dir,
+                paths,
+                drive: None,
+            }]
+        };
+        let mut files_restored: u64 = 0;
+        for (index, extract) in extracts.iter().enumerate() {
+            let files = run_extract(repo_id, &archive_name, extract, borg, &env_vars, deadline)
+                .await
+                .map_err(|failure| failure.among(&extracts, index))?;
+            files_restored = files_restored.saturating_add(files);
+        }
+        Ok::<u64, RestoreFailure>(files_restored)
+    };
+
+    let msg = match restoring.await {
+        Ok(files_restored) => {
+            info!(repo_id = ?repo_id, files_restored, "borg extract completed");
+            AgentToServer::RestoreCompleted {
+                request_id,
+                success: true,
+                files_restored,
+                error_message: None,
+            }
+        }
+        Err(failure) => failure.message(request_id),
+    };
+    send_outbound(outbound_tx, msg).await;
+}
+
+/// Runs one `borg extract` of a restore, and returns how many files it
+/// restored.
+async fn run_extract(
+    repo_id: RepoId,
+    archive_name: &str,
+    extract: &Extract,
+    borg: &Borg,
+    env_vars: &[(String, String)],
+    deadline: Instant,
+) -> Result<u64, RestoreFailure> {
+    let mut args = restore_args(archive_name, &extract.paths);
     // Makes borg name each item it extracts, for the restore's count.
     args.insert(1, "--list".to_owned());
     let mut extracted = ExtractTally::default();
+    if extract.drive.is_some() {
+        args.insert(2, "--strip-components=1".to_owned());
+        extracted = ExtractTally::without_first_folder();
+    }
 
-    let path_count = paths.len();
+    let path_count = extract.paths.len();
+    let destination = extract.dir.display();
     info!(
         repo_id = ?repo_id,
         archive = %archive_name,
@@ -95,65 +226,28 @@ pub(super) async fn run_restore_task(
         "running borg extract"
     );
 
-    let output = match tokio::time::timeout(
-        RESTORE_TIME_LIMIT,
-        borg.run_in_dir_watched(&args, &env_vars, &target_path, |line| {
-            extracted.observe(line)
-        }),
-    )
-    .await
-    {
-        Ok(Ok(out)) => out,
-        Ok(Err(e)) => {
-            send_operation_failed(
-                outbound_tx,
-                request_id,
-                format!("failed to execute borg: {e}"),
-            )
-            .await;
-            return;
-        }
-        Err(_) => {
-            send_operation_failed(outbound_tx, request_id, "borg extract timed out".to_owned())
-                .await;
-            return;
-        }
-    };
+    let running = borg.run_in_dir_watched(&args, env_vars, &extract.dir, |line| {
+        extracted.observe(line)
+    });
+    let output = timeout_at(deadline, running)
+        .await
+        .map_err(|_| RestoreFailure::NotRun("borg extract timed out".to_owned()))?
+        .map_err(|e| RestoreFailure::NotRun(format!("failed to execute borg: {e}")))?;
 
     let exit_code = output.status.code().unwrap_or(-1);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     if exit_code != 0 && exit_code != 1 {
-        let stderr = String::from_utf8_lossy(&output.stderr);
         error!(repo_id = ?repo_id, exit_code, stderr = %stderr, "borg extract failed");
-        let msg = AgentToServer::RestoreCompleted {
-            request_id,
-            success: false,
-            files_restored: 0,
-            error_message: Some(format!("borg extract failed (exit {exit_code}): {stderr}")),
-        };
-        send_outbound(outbound_tx, msg).await;
-        return;
+        return Err(RestoreFailure::Extract(format!(
+            "borg extract failed (exit {exit_code}): {stderr}"
+        )));
     }
 
     if exit_code == 1 {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        warn!(
-            repo_id = ?repo_id,
-            "{}",
-            crate::backup::warning_status_log("extract", exit_code, &stderr)
-        );
+        let warning = crate::backup::warning_status_log("extract", exit_code, &stderr);
+        warn!(repo_id = ?repo_id, "{warning}");
     }
-
-    let files_restored = extracted.files();
-
-    info!(repo_id = ?repo_id, files_restored, "borg extract completed");
-
-    let msg = AgentToServer::RestoreCompleted {
-        request_id,
-        success: true,
-        files_restored,
-        error_message: None,
-    };
-    send_outbound(outbound_tx, msg).await;
+    Ok(extracted.files())
 }
 
 pub(super) fn restore_args(archive_name: &str, paths: &[String]) -> Vec<String> {

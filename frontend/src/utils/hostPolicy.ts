@@ -56,6 +56,11 @@ export function isLockedDown(report: HostPolicyReport | null): boolean {
   return report ? isRestrictedPolicy(report.policy) : false
 }
 
+/** Whether the agent runs on Windows, the one system without host policies. */
+export function isWindowsHost(report: HostPolicyReport | null): boolean {
+  return report?.source === 'unsupported'
+}
+
 export const UPDATE_POLICY_LABELS: Record<UpdatePolicy, string> = {
   signed: 'Signed',
   off: 'Off',

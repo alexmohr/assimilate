@@ -35,6 +35,7 @@ mod extract_tally;
 mod live_files;
 mod maintenance;
 mod mounts;
+mod original_places;
 mod queue;
 mod repo_handlers;
 mod restore_test;

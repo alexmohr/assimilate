@@ -5,8 +5,9 @@
 //!
 //! `borg extract` recreates every selected archive path, with its full
 //! directory structure, underneath the directory it runs in. A restore to the
-//! original locations therefore runs in `/`, and a restore to any other
-//! destination runs in that directory. The destination is the one input of a
+//! original locations therefore runs in `/`, or on Windows in the root of
+//! each drive, and a restore to any other destination runs in that
+//! directory. The destination is the one input of a
 //! restore that names a place on the host's own filesystem, so the server
 //! checks it before recording the restore and the agent checks it again
 //! before running borg there.
@@ -65,7 +66,8 @@ impl RestoreDestination {
         self.0.len() == 1
     }
 
-    /// The directory `borg extract` runs in.
+    /// The directory `borg extract` runs in, except for a restore to the
+    /// original locations on Windows.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0

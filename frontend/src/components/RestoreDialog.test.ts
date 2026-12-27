@@ -225,10 +225,13 @@ describe('RestoreDialog and the host policy', () => {
     wrapper = null
   })
 
-  async function openWith(agents: AgentResponse[]): Promise<VueWrapper> {
+  async function openWith(
+    agents: AgentResponse[],
+    paths: string[] = ['etc/nginx/nginx.conf'],
+  ): Promise<VueWrapper> {
     vi.mocked(apiClient.get).mockResolvedValue({ data: agents })
     wrapper = mount(RestoreDialog, {
-      props: { open: true, repoId: 5, archive: ARCHIVE, paths: ['etc/nginx/nginx.conf'] },
+      props: { open: true, repoId: 5, archive: ARCHIVE, paths },
       global: { stubs: { teleport: true } },
     })
     await flushPromises()
@@ -282,5 +285,50 @@ describe('RestoreDialog and the host policy', () => {
     expect((w.get('[data-testid="restore-submit"]').element as HTMLButtonElement).disabled).toBe(
       true,
     )
+  })
+
+  const WINDOWS = agent(1, 'web-server-01', {
+    host_policy: policyReport({ source: 'unsupported' }),
+  })
+
+  it('says which drive of a Windows host each path goes back to', async () => {
+    const w = await openWith([WINDOWS], ['C/Users/alex/f.txt', 'D/shares'])
+
+    const lines = w.findAll('.restore-dialog-paths li').map((line) => line.text())
+    expect(lines).toEqual(['C:\\Users\\alex\\f.txt', 'D:\\shares'])
+  })
+
+  it('restores into a folder on a drive of a Windows host', async () => {
+    vi.mocked(apiClient.post).mockResolvedValue({ data: { id: 'run-5' } })
+    const w = await openWith([WINDOWS], [])
+    await w.get('input[name="restore-location"][value="folder"]').setValue(true)
+    const folder = w.get('#restore-folder')
+    expect(folder.attributes('placeholder')).toBe('C:\\restore')
+
+    await folder.setValue('/srv/restore')
+    expect(w.text()).toContain('starting with a drive')
+    await folder.setValue('D:\\restore\\')
+    expect(w.get('[data-testid="restore-preview"]').text()).toContain(
+      'everything under D:\\restore\\',
+    )
+    await submit(w)
+
+    expect(apiClient.post).toHaveBeenCalledWith(
+      RESTORE_URL,
+      expect.objectContaining({ target_path: 'D:\\restore' }),
+    )
+  })
+
+  it('offers a Windows host only a folder for a path that was on no drive', async () => {
+    const w = await openWith([WINDOWS], ['C/Users', 'nas/share/x'])
+
+    expect(w.text()).toContain('nas/share/x was not backed up from a drive')
+    expect(w.find('[data-testid="restore-preview"]').exists()).toBe(false)
+    await submit(w)
+    expect(apiClient.post).not.toHaveBeenCalled()
+
+    await w.get('input[name="restore-location"][value="folder"]').setValue(true)
+    await w.get('#restore-folder').setValue('C:\\restore')
+    expect(w.get('[data-testid="restore-preview"]').text()).toContain('C:\\restore\\nas\\share\\x')
   })
 })

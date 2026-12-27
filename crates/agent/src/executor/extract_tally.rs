@@ -19,9 +19,20 @@ pub(super) struct ExtractTally {
     files: u64,
     /// The item named last, not counted yet.
     current: Option<String>,
+    /// Whether borg writes the items without the first folder of their path.
+    /// It then names them without it, but still warns about the whole path.
+    first_folder_left_out: bool,
 }
 
 impl ExtractTally {
+    /// For a borg that runs with `--strip-components 1`.
+    pub(super) fn without_first_folder() -> Self {
+        Self {
+            first_folder_left_out: true,
+            ..Self::default()
+        }
+    }
+
     /// Takes in one stderr line. The items borg names are not kept: a large
     /// archive has millions, and none says anything about how the run went.
     pub(super) fn observe(&mut self, line: &str) -> Keep {
@@ -45,7 +56,12 @@ impl ExtractTally {
             self.current = Some(message);
             return Keep::No;
         }
-        self.current.take_if(|path| not_restored(path, &message));
+        let about = if self.first_folder_left_out {
+            message.split_once('/').map_or("", |(_, rest)| rest)
+        } else {
+            &message
+        };
+        self.current.take_if(|path| not_restored(path, about));
         Keep::Yes
     }
 
@@ -119,6 +135,23 @@ mod tests {
             warning("when setting extended attribute user.x: too big for this filesystem"),
         ];
         assert_eq!(files(&lines), 2, "b and c, but not a");
+    }
+
+    /// What borg 1.4.4 prints when it leaves out the drive letter.
+    #[test]
+    fn a_warning_names_the_first_folder_borg_left_out() {
+        let mut tally = ExtractTally::without_first_folder();
+        for line in [
+            item("Users"),
+            item("Users/a"),
+            warning("C/Users/a: open: [Errno 13] Permission denied: 'C:\\Users\\a'"),
+            item("Users/b"),
+            warning("C/Users/b: attrs: [Errno 13] Permission denied: 'C:\\Users\\b'"),
+            warning("terminating with warning status, rc 1"),
+        ] {
+            tally.observe(&line);
+        }
+        assert_eq!(tally.files(), 1, "b, but not a");
     }
 
     #[test]

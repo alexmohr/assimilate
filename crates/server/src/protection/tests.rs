@@ -360,16 +360,17 @@ fn append_only_counts_where_the_repository_host_enforces_it() {
         case(vec![copy]).rule(ProtectionRule::AppendOnlyCopy)
     };
     let fix = Some(ProtectionFix::RepositoryAppendOnly { repo_id: 1 });
-    assert_eq!(of(HostProvider::Generic, true, Some(true)), (Met, None));
-    assert_eq!(of(HostProvider::Generic, true, None), (Met, None));
-    assert_eq!(of(HostProvider::Generic, true, Some(false)), (Missing, fix));
-    assert_eq!(of(HostProvider::Generic, false, None), (Missing, fix));
+    for provider in [HostProvider::Generic, HostProvider::Hetzner] {
+        assert_eq!(of(provider, true, Some(true)), (Met, None));
+        assert_eq!(of(provider, true, None), (Met, None));
+        assert_eq!(of(provider, true, Some(false)), (Missing, fix));
+        assert_eq!(of(provider, false, None), (Missing, fix));
+    }
     let copy_elsewhere = Some(ProtectionFix::ScheduleTargets { schedule_id: 1 });
     assert_eq!(
-        of(HostProvider::Hetzner, false, None),
+        of(HostProvider::RsyncNet, false, None),
         (Missing, copy_elsewhere)
     );
-    assert_eq!(of(HostProvider::Hetzner, true, None), (Unknown, None));
     assert_eq!(of(HostProvider::RsyncNet, true, None), (Unknown, None));
     assert_eq!(of(HostProvider::Borgbase, false, None), (Unknown, None));
 }

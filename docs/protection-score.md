@@ -70,9 +70,9 @@ A copy in S3-compatible storage does not count as a **Second copy**. It follows 
 
 ### What counts as append-only
 
-The append-only setting counts for repositories on your own hosts. If the latest look at the host found that the restriction is gone, the rule is **Missing**.
+The append-only setting counts for repositories on your own hosts and on Hetzner Storage Boxes. If the latest look at the host found that the restriction is gone, the rule is **Missing**.
 
-At Hetzner and rsync.net the restriction [may not be enforced](append-only.md#limitations), so the setting there makes the rule **Unknown**, and a repository without it is not a protected copy. BorgBase has its own append-only setting, which the server does not see, so a repository there is **Unknown**.
+At rsync.net the restriction [may not be enforced](append-only.md#limitations), so the setting there makes the rule **Unknown**, and a repository without it is not a protected copy. BorgBase has its own append-only setting, which the server does not see, so a repository there is **Unknown**.
 
 ### What counts as a check
 

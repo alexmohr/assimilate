@@ -162,6 +162,7 @@ async fn run(state: AppState, finished: FinishedRun) {
         host_hold.release_now().await;
     }
     drop(repo_guard);
+    crate::offsite::repo_copy::after_backup(&state, repo_id).await;
 }
 
 /// A [`RepoHostHold`] together with what its teardown records against.
@@ -230,7 +231,7 @@ impl Drop for HostHoldGuard {
 
 /// Marks the repository as importing, syncs it, and clears importing/error
 /// state regardless of outcome.
-async fn sync(state: &AppState, repo_id: i64, just_written: Option<&str>) {
+pub(crate) async fn sync(state: &AppState, repo_id: i64, just_written: Option<&str>) {
     let pool = &state.pool;
     let ui_broadcast = &state.ui_broadcast;
     // Held for the rest of this function so a panic inside sync_new_archives

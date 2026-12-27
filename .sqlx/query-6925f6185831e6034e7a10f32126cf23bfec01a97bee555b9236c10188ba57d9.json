@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH agent AS (INSERT INTO agents (hostname, agent_token_hash) VALUES ($1, 'hash') RETURNING id)\n             INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, original_size, archive_name)\n             SELECT id, $2, $3::text::timestamptz, $3::text::timestamptz + interval '5 minutes', 'success', 77, $4 FROM agent",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6925f6185831e6034e7a10f32126cf23bfec01a97bee555b9236c10188ba57d9"
+}

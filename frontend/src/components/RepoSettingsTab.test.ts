@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { renderWithPlugins } from '../test-utils'
 import { repoFixture } from '../test-utils/repoFixtures'
+import type * as ReposApi from '../api/repos'
 import RepoSettingsTab from './RepoSettingsTab.vue'
 
 vi.mock('../api/client', () => ({
@@ -25,6 +26,12 @@ vi.mock('../api/appendOnly', async () => {
   const { appendOnlyStatusFixture } = await import('../test-utils/appendOnlyFixtures')
   return { getAppendOnlyStatus: vi.fn().mockResolvedValue(appendOnlyStatusFixture()) }
 })
+
+vi.mock('../api/repoCopy', () => ({ getRepoCopy: vi.fn().mockResolvedValue(null) }))
+vi.mock('../api/repos', async (original) => ({
+  ...(await original<typeof ReposApi>()),
+  listRepos: vi.fn().mockResolvedValue([]),
+}))
 
 const REPO = repoFixture({
   power: {
@@ -78,6 +85,13 @@ describe('RepoSettingsTab', () => {
     await flushPromises()
 
     expect(wrapper.findComponent({ name: 'RepoOffsitePane' }).exists()).toBe(true)
+  })
+
+  it('renders the repository copy pane for its section', async () => {
+    const wrapper = mount({ section: 'repository-copy' })
+    await flushPromises()
+
+    expect(wrapper.findComponent({ name: 'RepoCopyPane' }).exists()).toBe(true)
   })
 
   it('reports a change made in the append-only pane', async () => {

@@ -7,6 +7,8 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 An offsite copy keeps a second copy of a borg repository in S3-compatible storage, such as Amazon S3, Cloudflare R2, Backblaze B2 or a MinIO server. The Assimilate server copies the repository's directory on a schedule and uploads only what changed. Use it to survive the loss of the repository host. A copy is a complete borg repository: to restore, download it and point borg at it.
 
+To keep a second copy in a borg repository on another host, see [Copies in another repository](#copies-in-another-repository).
+
 ![Offsite copy section of a repository's settings](assets/screenshots/repo-offsite.png)
 
 ## Prerequisites
@@ -139,6 +141,65 @@ Practise this before you need it.
 - The certificate of an `https://` endpoint has to come from a public authority or from [one you added](configuration.md#certificates-from-a-private-authority).
 - The bucket is addressed in the path (`https://endpoint/bucket`), not in the host name.
 - An upload that was interrupted can leave unfinished parts that the provider bills. Add a lifecycle rule to the bucket that deletes incomplete multipart uploads after a few days.
+
+## Copies in another repository
+
+The server can copy the archives of one repository to another one, for example on a second site. The client backs up once, and the server does the rest. The target is a repository of its own, with its own passphrase, encryption, compression and retention, and may be [append-only](append-only.md).
+
+!!! warning "Not every file attribute is copied"
+    borg 1.x has no command that copies an archive. The server therefore writes each archive to a tar stream (`borg export-tar`) and imports that into the target (`borg import-tar`), which loses some metadata. See [what is lost](#what-a-copied-archive-loses). If you need extended attributes or ACLs, let the [schedule](scheduling.md) write to both repositories instead.
+
+![Repository copy section of a repository's settings](assets/screenshots/repo-copy.png)
+
+### Setting it up
+
+You need admin access, and two repositories that the server can open. Create the target like any other [repository](repositories.md).
+
+1. Open the repository to copy from and go to **Settings > Repository copy**.
+2. Choose the repository in **Copy to**, and when to copy.
+3. Click **Save**.
+4. Click **Copy now** for the first copy, which copies every archive.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| **Copy to** | — | The target. Several repositories can be copied to the same one. A repository cannot be copied in a circle. Another target starts over with every archive |
+| **Copy by itself** | On | Off, archives are copied only when you click **Copy now**, and no alert is sent when the copy gets old |
+| **Copy after each backup** | On | Copies as soon as a backup to the repository is done |
+| **Copy** | Daily at 05:00 | When to copy as well, in the server's timezone |
+| **Alert when behind** | 48 hours | Sends **Offsite Copy Behind** if the target has not had every archive for this long. Leave it empty for no alert |
+
+The settings are not part of a [configuration export](configuration.md). **Remove** stops copying and leaves the archives in the target.
+
+### What is copied and what is not
+
+- The newest archive goes first. An archive keeps its name, start time and comment, and the host it belongs to in Assimilate.
+- An archive is copied once. One that was already in the target under the same name and start time counts as copied.
+- An archive that is deleted or pruned in the source stays in the target. One that is deleted in the target is not copied again.
+- **The target keeps to its own retention.** Copying never prunes. Unless a schedule that writes to the target prunes it, or its [maintenance](append-only.md#maintenance) does, archives pile up there.
+- A renamed archive is a new one to borg and is copied again.
+- If an archive cannot be copied, the others still are. The page then shows how many are left out and why, **Offsite Copy Failed** is sent, and the next copy tries again. This also happens if the target holds a different archive of the same name.
+
+While an archive is being copied it is called `incomplete:copy:<name>` in the target. It gets its real name once borg has read all of it. If the server stops in between, the next copy deletes the leftover and starts that archive again.
+
+### What a copied archive loses
+
+| Kept | Lost |
+|------|------|
+| Content, names, permissions, owner and group | Extended attributes, which include file capabilities and SELinux labels |
+| Symbolic links, hard links, device nodes and FIFOs | POSIX ACLs |
+| Modification time in whole seconds | Fractions of a second, access and change times |
+| Archive name, comment and start time | BSD file flags |
+| | The archive's id, the command line and duration of the backup, as far as borg records them |
+
+Sparse files keep their content. As with any archive, extract with `borg extract --sparse` to get the holes back. borg records the original host and user in the copy from version 1.4.5 on the server; before that, `borg info` names the server. Assimilate shows the right host, and the sizes the original archive had, either way.
+
+### Load and limits
+
+- The server reads each new archive **in full** from the source and sends it to the target, where borg stores only the data it does not have yet. So a copy takes as long as reading the whole archive, even if little changed.
+- The data is decrypted and encrypted again on the server. It passes through memory only, but the server needs disk space for borg's cache of both repositories.
+- Both repositories are in use while an archive is copied, so other work on them waits. In between two archives it gets its turn.
+- Both repository hosts have to be on. A copy does not wake them, and one that starts after a backup can find a host that was [shut down](power-management.md) again.
+- Do not copy a repository's directory to the other host instead and then write to both. Two repositories with the same id and key confuse borg's cache and weaken the encryption.
 
 ## Related pages
 

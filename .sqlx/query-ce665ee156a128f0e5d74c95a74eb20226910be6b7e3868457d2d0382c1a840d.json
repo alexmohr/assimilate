@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE repo_copies SET last_run_at = NOW(), last_outcome = $2, last_error = NULL, last_synced_at = $3, behind_notified_at = NULL WHERE repo_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ce665ee156a128f0e5d74c95a74eb20226910be6b7e3868457d2d0382c1a840d"
+}

@@ -8,11 +8,12 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { AlertTriangle } from '@lucide/vue'
 import { deleteOffsiteCopy, getOffsiteCopy, runOffsiteCopy } from '../api/offsite'
 import { extractError } from '../utils/error'
-import { filesLabel, formatBytes, formatDate, relativeTime } from '../utils/format'
+import { filesLabel, formatBytes } from '../utils/format'
 import { logger } from '../utils/logger'
 import { useToast } from '../composables/useToast'
 import { useWebSocket } from '../composables/useWebSocket'
 import ConfirmDeleteDialog from './ConfirmDeleteDialog.vue'
+import CopyAgeRows from './CopyAgeRows.vue'
 import PaneRow from './PaneRow.vue'
 import RepoOffsiteForm from './RepoOffsiteForm.vue'
 import type { ActiveRepoOp, RepoWithStats } from '../types/repo'
@@ -164,48 +165,24 @@ onMessage('DataChanged', () => {
         </div>
 
         <div class="pane-rows">
-          <PaneRow title="Last synced">
-            <span
-              v-if="copy.last_synced_at"
-              :title="formatDate(copy.last_synced_at)"
-            >
-              {{ relativeTime(copy.last_synced_at) }}
-            </span>
-            <span
-              v-else
-              class="muted"
-            >
-              Never
-            </span>
-            {{ ' ' }}
-            <span
-              v-if="copy.behind"
-              class="badge badge--warning"
-            >
-              Behind
-            </span>
-          </PaneRow>
-          <PaneRow
-            v-if="copy.synced_bytes !== null"
-            title="Size in the bucket"
+          <CopyAgeRows
+            :last-synced-at="copy.last_synced_at"
+            :behind="copy.behind"
+            :next-run-at="copy.next_run_at"
           >
-            {{ formatBytes(copy.synced_bytes) }} in {{ filesLabel(copy.synced_files ?? 0) }}
-          </PaneRow>
-          <PaneRow
-            v-if="copy.uploaded_bytes !== null"
-            title="Uploaded last time"
-          >
-            {{ formatBytes(copy.uploaded_bytes) }}
-          </PaneRow>
-          <PaneRow title="Next copy">
-            <span v-if="copy.next_run_at">{{ formatDate(copy.next_run_at) }}</span>
-            <span
-              v-else
-              class="muted"
+            <PaneRow
+              v-if="copy.synced_bytes !== null"
+              title="Size in the bucket"
             >
-              Not scheduled
-            </span>
-          </PaneRow>
+              {{ formatBytes(copy.synced_bytes) }} in {{ filesLabel(copy.synced_files ?? 0) }}
+            </PaneRow>
+            <PaneRow
+              v-if="copy.uploaded_bytes !== null"
+              title="Uploaded last time"
+            >
+              {{ formatBytes(copy.uploaded_bytes) }}
+            </PaneRow>
+          </CopyAgeRows>
         </div>
         <div class="group-label">Settings</div>
       </template>

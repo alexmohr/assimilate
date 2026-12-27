@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt,
     sync::{
         Arc, PoisonError,
@@ -138,6 +138,25 @@ pub struct RepoLock {
     /// Kept with the lock because every job goes through both: its turn here
     /// first, then its repository's lock.
     jobs: JobQueue,
+    copies: RunningCopies,
+}
+
+/// The repositories whose archives are being copied to another one.
+type RunningCopies = Arc<std::sync::Mutex<HashSet<i64>>>;
+
+/// Keeps a second copy of the same repository from starting until dropped.
+pub struct CopyClaim {
+    copies: RunningCopies,
+    repo_id: i64,
+}
+
+impl Drop for CopyClaim {
+    fn drop(&mut self) {
+        self.copies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.repo_id);
+    }
 }
 
 impl RepoLock {
@@ -161,6 +180,50 @@ impl RepoLock {
         let guard = Arc::clone(&entry.mutex).try_lock_owned().ok()?;
         entry.mark_held();
         Some(guard)
+    }
+
+    /// Locks two repositories, for work that reads one and writes the other.
+    ///
+    /// Neither is ever kept while waiting for the other: if the second one is
+    /// in use, the first is let go until the second is free. Two callers that
+    /// want the same pair therefore cannot block each other, and a long
+    /// backup to one repository does not hold up the backups to the other.
+    pub async fn acquire_both(
+        &self,
+        first: i64,
+        second: i64,
+    ) -> (OwnedMutexGuard<()>, OwnedMutexGuard<()>) {
+        loop {
+            let first_guard = self.acquire(first).await;
+            if let Some(second_guard) = self.try_acquire(second).await {
+                return (first_guard, second_guard);
+            }
+            drop(first_guard);
+            drop(self.acquire(second).await);
+        }
+    }
+
+    /// Claims the copying of `repo_id`'s archives, or returns `None` while a
+    /// copy of it runs.
+    #[must_use]
+    pub fn claim_copy(&self, repo_id: i64) -> Option<CopyClaim> {
+        self.copies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(repo_id)
+            .then(|| CopyClaim {
+                copies: Arc::clone(&self.copies),
+                repo_id,
+            })
+    }
+
+    /// Whether `repo_id`'s archives are being copied.
+    #[must_use]
+    pub fn is_copying(&self, repo_id: i64) -> bool {
+        self.copies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&repo_id)
     }
 
     async fn acquire_reporting(
@@ -209,10 +272,15 @@ impl RepoLock {
     /// unlocked mutexes. Stuck tasks that hold an `OwnedMutexGuard` from before
     /// this call continue to own their (now orphaned) guard; they cannot block
     /// any new operations because new callers will receive a different `Arc`.
-    /// The job queue is emptied with them, so no turn stays taken either.
+    /// The job queue is emptied with them, so no turn stays taken either, and
+    /// a repository whose copy is stuck can be copied again.
     pub async fn force_reset(&self) {
         self.locks.lock().await.clear();
         self.jobs.reset();
+        self.copies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 }
 
@@ -382,6 +450,63 @@ mod tests {
         lock.force_reset().await;
         let fresh = tokio::time::timeout(Duration::from_secs(1), lock.acquire(1)).await;
         assert!(fresh.is_ok());
+    }
+
+    #[tokio::test]
+    async fn two_repositories_are_locked_without_keeping_one_while_waiting() {
+        let lock = fast_lock();
+        let busy = lock.acquire(2).await;
+        let pair = tokio::spawn({
+            let lock = lock.clone();
+            async move { lock.acquire_both(1, 2).await }
+        });
+        while lock.queued(2).await == 0 {
+            tokio::task::yield_now().await;
+        }
+        let first = lock.try_acquire(1).await;
+        assert!(first.is_some(), "not kept while the second is in use");
+
+        drop(first);
+        drop(busy);
+        let pair = pair.await.unwrap();
+        assert!(lock.try_acquire(1).await.is_none());
+        assert!(lock.try_acquire(2).await.is_none());
+        drop(pair);
+        assert!(lock.try_acquire(1).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn opposite_pairs_do_not_block_each_other() {
+        let lock = fast_lock();
+        let take = |first, second| {
+            let lock = lock.clone();
+            tokio::spawn(async move {
+                for _ in 0..200 {
+                    let _pair = lock.acquire_both(first, second).await;
+                    tokio::task::yield_now().await;
+                }
+            })
+        };
+        let both = async { tokio::try_join!(take(1, 2), take(2, 1)) };
+        tokio::time::timeout(Duration::from_secs(30), both)
+            .await
+            .expect("no deadlock")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_repository_is_copied_once_at_a_time() {
+        let lock = fast_lock();
+        let claim = lock.claim_copy(1).expect("nothing copies it");
+        assert!(lock.claim_copy(1).is_none());
+        assert!(lock.claim_copy(2).is_some());
+        assert!(lock.is_copying(1) && !lock.is_copying(2));
+
+        drop(claim);
+        let stuck = lock.claim_copy(1);
+        assert!(stuck.is_some());
+        lock.force_reset().await;
+        assert!(!lock.is_copying(1));
     }
 
     #[test]

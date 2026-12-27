@@ -12,6 +12,7 @@ export const REPO_SETTINGS_SECTIONS = [
   'power',
   'append-only',
   'offsite',
+  'repository-copy',
   'quota',
   'tags',
   'console',

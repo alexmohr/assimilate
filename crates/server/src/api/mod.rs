@@ -85,6 +85,8 @@ pub mod quota;
 pub mod rbac;
 /// Which repositories and agents a user may read.
 pub mod read_scope;
+/// Copies of a repository's archives in another repository.
+pub mod repo_copies;
 /// Repository hosts: the machines borg writes to, with their address, SSH
 /// host key and power settings.
 pub mod repo_hosts;

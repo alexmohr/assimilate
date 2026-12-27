@@ -63,7 +63,7 @@ Volumes are read while the containers run. [Label the containers](database-dumps
 
 ## Backup targets
 
-A schedule writes into one or more repositories. Several targets means several independent copies from one schedule — one cron expression, one retention policy, one set of exclude patterns and hooks — typically a local repository that restores fast and an offsite one that survives losing the building.
+A schedule writes into one or more repositories. Several targets means several independent copies from one schedule — one cron expression, one retention policy, one set of exclude patterns and hooks — typically a local repository that restores fast and an offsite one that survives losing the building. If the client should back up only once, the server can [copy the archives to another repository](offsite-copies.md#copies-in-another-repository) instead, with less of their metadata.
 
 Each host runs its targets in the order shown, one after another. Every target is its own borg run over the source, so a second target roughly doubles how long the schedule takes; targets are never written in parallel. Per target you choose how a failure is treated:
 

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, original_size, compressed_size, deduplicated_size, files_processed, duration_secs, warnings, borg_version, matched, archive_name, incomplete) SELECT agent_id, $2, started_at, finished_at, status, original_size, compressed_size, deduplicated_size, files_processed, duration_secs, warnings, borg_version, matched, archive_name, incomplete FROM backup_reports WHERE repo_id = $1 AND archive_name = $3 ORDER BY started_at DESC LIMIT 1 ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "18882486b588d034be6e267486635a2851b65f1ef0eab40da1ef0eb80055b4bf"
+}

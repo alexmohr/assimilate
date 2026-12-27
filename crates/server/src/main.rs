@@ -1384,6 +1384,16 @@ fn offsite_routes() -> Router<AppState> {
             "/api/repos/{repo_id}/offsite-copy/run",
             post(api::offsite::run_offsite_copy),
         )
+        .route(
+            "/api/repos/{repo_id}/repository-copy",
+            get(api::repo_copies::get_repo_copy)
+                .put(api::repo_copies::update_repo_copy)
+                .delete(api::repo_copies::delete_repo_copy),
+        )
+        .route(
+            "/api/repos/{repo_id}/repository-copy/run",
+            post(api::repo_copies::run_repo_copy),
+        )
 }
 
 fn archive_routes() -> Router<AppState> {

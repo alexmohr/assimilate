@@ -43,12 +43,12 @@ Assimilate can notify you when backups succeed, fail, or produce warnings. Email
 | Archives Vanished                   | Something was deleted from an [append-only repository](append-only.md#when-archives-vanish) that Assimilate did not delete. Sent once for each finding, as soon as it is noticed |
 | Canary Failed                       | The [canary check](scheduling.md#canary-check) of the archive a backup just wrote failed, so the archive may not restore. The run itself ends as a warning |
 | Restore Test Failed                 | A [restore test](restore-tests.md) could not get every sampled file back from an archive as it was backed up |
-| Offsite Copy Failed                 | An [offsite copy](offsite-copies.md) of a repository failed, or stopped because the repository lost data |
-| Offsite Copy Behind                 | An [offsite copy](offsite-copies.md) got older than its **Alert when behind** setting. Sent once until a copy succeeds |
+| Offsite Copy Failed                 | An [offsite copy](offsite-copies.md) of a repository failed, or stopped because the repository lost data. Also a [copy to another repository](offsite-copies.md#copies-in-another-repository) that left archives out |
+| Offsite Copy Behind                 | An [offsite copy](offsite-copies.md) got older than its **Alert when behind** setting. Sent once until a copy succeeds. The same goes for a copy to another repository |
 
 A verify goes out as **Check Success** or **Check Failed**, so a channel that follows checks needs no change to hear of it. The message is titled **Verify succeeded** or **Verify failed**, and a failure names the host whose newest archive was verified, the repository and borg's error. A webhook tells it from a check by the `event_label` field in its payload, which checks do not have.
 
-**Offsite Copy Failed** and **Offsite Copy Behind** are only sent for repositories that have an offsite copy. When you upgrade, every channel with a **Backup Failed** rule gets matching rules for both.
+**Offsite Copy Failed** and **Offsite Copy Behind** are only sent for repositories that have an offsite copy or are copied to another repository. When you upgrade, every channel with a **Backup Failed** rule gets matching rules for both.
 
 **Canary Failed** is as urgent as a failed backup: when you upgrade, every channel with a **Backup Failed** rule gets a matching **Canary Failed** rule. A run whose only problem is its canary sends **Canary Failed** alone; one that also warned about something else sends its warning event too. A host whose agent is older than the server still reports the backup itself as a **Backup Success** first.
 

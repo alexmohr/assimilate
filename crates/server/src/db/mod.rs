@@ -49,6 +49,8 @@ pub mod push_subscriptions;
 /// Quota database queries.
 pub mod quota;
 pub mod repo_checks;
+/// Copies of a repository's archives in another repository.
+pub mod repo_copies;
 /// Repository hosts: the machines borg writes to, and their address, key,
 /// power and availability settings.
 pub mod repo_hosts;

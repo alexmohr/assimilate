@@ -83,7 +83,7 @@ The **Channels** tab lists every channel as one row in a single panel. Each row 
 | Column            | Shows                                                                                                                                |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | **Channel**       | A dot for the last delivery's outcome, the channel's name, its type, and where it delivers: the first recipient of an email channel, only the host name of a webhook URL, the server and topic of ntfy, the server of Gotify, or the chat ID of Telegram |
-| **Events**        | How many event types the channel is subscribed to, e.g. `9 of 19 events`                                                             |
+| **Events**        | How many event types the channel is subscribed to, e.g. `9 of 20 events`                                                             |
 | **Scope**         | `All`, or what the channel is narrowed to, e.g. `2 repos, 1 host` — see [Channel Scope](#channel-scope)                              |
 | **Last delivery** | The newest delivery in the loaded history: `Sent 1d ago`, `Failed 2h ago` with a short error in red, or `Nothing sent yet`           |
 | **State**         | **Paused** for a channel that sends nothing until it is resumed; empty for a channel that is on                                      |

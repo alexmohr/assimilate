@@ -57,7 +57,7 @@ export function channelTypeLabel(ct: ChannelType): string {
   return 'Web push'
 }
 
-/** "9 of 19 events", or "No events" for a channel nothing is routed to. */
+/** "9 of 20 events", or "No events" for a channel nothing is routed to. */
 export function channelEventsLabel(
   rules: readonly NotificationRuleResponse[],
   channelId: number,

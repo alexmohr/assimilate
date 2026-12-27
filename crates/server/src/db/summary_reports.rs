@@ -329,7 +329,8 @@ pub async fn insert_check_result(pool: &PgPool, result: CheckResult) -> Result<(
     .map_err(ApiError::Database)
 }
 
-/// Deletes check and verification results from before `before`.
+/// Deletes check and verification results from before `before`, except the
+/// latest of each kind on each repository, which the protection score reads.
 ///
 /// # Errors
 ///
@@ -338,10 +339,15 @@ pub async fn delete_check_results_before(
     pool: &PgPool,
     before: Timestamp,
 ) -> Result<u64, ApiError> {
-    let deleted = sqlx::query!("DELETE FROM check_results WHERE finished_at < $1", before)
-        .execute(pool)
-        .await
-        .map_err(ApiError::Database)?;
+    let deleted = sqlx::query!(
+        "DELETE FROM check_results c WHERE c.finished_at < $1 AND EXISTS (SELECT 1 FROM \
+         check_results newer WHERE newer.repo_id = c.repo_id AND newer.kind = c.kind AND \
+         (newer.finished_at, newer.id) > (c.finished_at, c.id))",
+        before
+    )
+    .execute(pool)
+    .await
+    .map_err(ApiError::Database)?;
     Ok(deleted.rows_affected())
 }
 
@@ -377,10 +383,10 @@ pub async fn check_results(
 ) -> Result<Vec<CheckResultRow>, ApiError> {
     sqlx::query_as!(
         CheckResultRow,
-        "SELECT c.schedule_id, c.agent_id, a.hostname, c.repo_id, r.name AS repo_name, c.kind = \
-         'verify' AS \"is_verify!\", c.success FROM check_results c JOIN agents a ON a.id = \
-         c.agent_id JOIN repos r ON r.id = c.repo_id WHERE c.finished_at > $1 AND c.finished_at \
-         <= $2 AND NOT a.is_hidden ORDER BY c.finished_at DESC, c.id DESC",
+        "SELECT c.schedule_id, a.id AS agent_id, a.hostname, c.repo_id, r.name AS repo_name, \
+         c.kind = 'verify' AS \"is_verify!\", c.success FROM check_results c JOIN agents a ON \
+         a.id = c.agent_id JOIN repos r ON r.id = c.repo_id WHERE c.finished_at > $1 AND \
+         c.finished_at <= $2 AND NOT a.is_hidden ORDER BY c.finished_at DESC, c.id DESC",
         from,
         to,
     )
@@ -496,6 +502,46 @@ mod tests {
             left.iter().map(|row| row.success).collect::<Vec<_>>(),
             [false]
         );
+    }
+
+    /// The latest result of each kind stays however old it is, and one of no
+    /// agent, or of an agent that is gone, still tells how the repository is.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_latest_check_results_stay(pool: PgPool) {
+        let state = build_test_state(pool.clone(), b"check-result-test-key");
+        let repo_id = insert_test_repo(&state, "offsite").await;
+        let agent = crate::db::insert_agent(&pool, "web-01", None, "hash", None, None)
+            .await
+            .unwrap();
+        crate::db::repo_checks::remember_server_check(&pool, repo_id, true).await;
+        for (kind, success) in [(ScheduleType::Check, true), (ScheduleType::Verify, false)] {
+            let result = CheckResult {
+                agent_id: agent.id,
+                repo_id,
+                kind,
+                success,
+            };
+            insert_check_result(&pool, result).await.unwrap();
+        }
+        sqlx::query!("DELETE FROM agents WHERE id = $1", agent.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let long_ago = Timestamp::now().saturating_sub(days(100));
+        sqlx::query!("UPDATE check_results SET finished_at = $1", long_ago)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let deleted = delete_check_results_before(&pool, Timestamp::now()).await;
+        assert_eq!(deleted.unwrap(), 1);
+        let checks = crate::db::repo_checks::list(&pool).await.unwrap();
+        let checks = checks.first().unwrap();
+        assert!(checks.failed, "the verification did not pass");
+        assert!(checks.last_passed_at.is_some(), "the check did");
+        let reported = check_results(&pool, Timestamp::UNIX_EPOCH, Timestamp::MAX).await;
+        assert!(reported.unwrap().is_empty(), "no agent to name");
     }
 
     #[ignore = "requires DATABASE_URL"]

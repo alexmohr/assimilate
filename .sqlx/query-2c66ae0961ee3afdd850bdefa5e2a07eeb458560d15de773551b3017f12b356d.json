@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT c.schedule_id, c.agent_id, a.hostname, c.repo_id, r.name AS repo_name, c.kind = 'verify' AS \"is_verify!\", c.success FROM check_results c JOIN agents a ON a.id = c.agent_id JOIN repos r ON r.id = c.repo_id WHERE c.finished_at > $1 AND c.finished_at <= $2 AND NOT a.is_hidden ORDER BY c.finished_at DESC, c.id DESC",
+  "query": "SELECT c.schedule_id, a.id AS agent_id, a.hostname, c.repo_id, r.name AS repo_name, c.kind = 'verify' AS \"is_verify!\", c.success FROM check_results c JOIN agents a ON a.id = c.agent_id JOIN repos r ON r.id = c.repo_id WHERE c.finished_at > $1 AND c.finished_at <= $2 AND NOT a.is_hidden ORDER BY c.finished_at DESC, c.id DESC",
   "describe": {
     "columns": [
       {
@@ -20,8 +20,8 @@
         "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "check_results",
-            "name": "agent_id"
+            "table": "agents",
+            "name": "id"
           }
         }
       },
@@ -92,5 +92,5 @@
       false
     ]
   },
-  "hash": "af8ca333defeb362ef3ea0aaa828a7c2aa01950b44baea33cc106d4fc25f250d"
+  "hash": "2c66ae0961ee3afdd850bdefa5e2a07eeb458560d15de773551b3017f12b356d"
 }

@@ -9,6 +9,7 @@ use sqlx::PgPool;
 
 use super::*;
 use crate::{
+    db::summary_reports::{CheckResult, insert_check_result},
     restore_tests::tests::Fixture,
     test_support::{grant_repo_view, insert_auth_user, insert_test_repo, make_admin},
 };
@@ -30,6 +31,19 @@ async fn admin(pool: &PgPool) -> AuthUser {
     let admin = insert_auth_user(pool, "admin").await;
     make_admin(pool, admin.user_id).await;
     admin
+}
+
+/// Has the fixture's agent finish a check of `kind` of its repository.
+async fn checked(fixture: &Fixture, kind: ScheduleType, success: bool) {
+    let result = CheckResult {
+        agent_id: fixture.agent_id,
+        repo_id: fixture.repo_id,
+        kind,
+        success,
+    };
+    insert_check_result(&fixture.state.pool, result)
+        .await
+        .unwrap();
 }
 
 fn rule(host: &HostProtection, rule: ProtectionRule) -> RuleResult {
@@ -144,9 +158,7 @@ async fn the_rules_read_the_facts_of_the_host(pool: PgPool) {
     .await
     .unwrap();
     for (kind, passed) in [(ScheduleType::Check, true), (ScheduleType::Verify, true)] {
-        crate::db::repo_checks::record(pool, fixture.repo_id, kind, passed)
-            .await
-            .unwrap();
+        checked(&fixture, kind, passed).await;
     }
     let full = only(state, &admin).await;
     for (of, expected) in [
@@ -160,7 +172,7 @@ async fn the_rules_read_the_facts_of_the_host(pool: PgPool) {
     }
 
     // One of the two failing is enough, whichever was last.
-    crate::db::repo_checks::remember(pool, fixture.repo_id, ScheduleType::Verify, false).await;
+    checked(&fixture, ScheduleType::Verify, false).await;
     let failed = only(state, &admin).await;
     assert_eq!(outcome(&failed, RepositoryCheck), Missing);
 }
@@ -257,20 +269,20 @@ async fn a_failing_query_gives_no_score(pool: PgPool) {
         .unwrap();
     assert!(matches!(read().await, Err(ApiError::Database(_))));
 
-    sqlx::query!("DROP TABLE repo_checks")
+    sqlx::query!("DROP TABLE check_results")
         .execute(&state.pool)
         .await
         .unwrap();
     assert!(matches!(read().await, Err(ApiError::Database(_))));
 }
 
-/// A result that cannot be stored, such as one of no check at all, is only
-/// logged.
+/// A result that cannot be stored, such as one of a repository that is gone, is
+/// only logged.
 #[ignore = "requires DATABASE_URL"]
 #[sqlx::test(migrations = "./migrations")]
 async fn a_check_that_cannot_be_recorded_is_logged(pool: PgPool) {
     let ((), logs) = crate::test_support::formatted_logs_while(Box::pin(
-        crate::db::repo_checks::remember(&pool, 1, ScheduleType::Backup, true),
+        crate::db::repo_checks::remember_server_check(&pool, 1, true),
     ))
     .await;
     assert!(

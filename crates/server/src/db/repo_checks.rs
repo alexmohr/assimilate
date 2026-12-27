@@ -1,44 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-//! How the latest checks of a repository ended (the `repo_checks` table).
+//! How the latest checks of a repository ended (the `check_results` table).
 
 use shared::{time::Timestamp, types::ScheduleType};
 use sqlx::PgPool;
 
 use crate::error::ApiError;
 
-/// Records that a check of `kind` of a repository ended just now.
-///
-/// # Errors
-///
-/// Returns [`ApiError::Database`] if the database query fails, such as for a
-/// `kind` that is no check.
-pub async fn record(
-    pool: &PgPool,
-    repo_id: i64,
-    kind: ScheduleType,
-    passed: bool,
-) -> Result<(), ApiError> {
-    sqlx::query!(
-        "INSERT INTO repo_checks (repo_id, kind, passed, last_passed_at) VALUES ($1, $2, $3, CASE \
-         WHEN $3 THEN NOW() END) ON CONFLICT (repo_id, kind) DO UPDATE SET passed = \
-         EXCLUDED.passed, finished_at = NOW(), last_passed_at = COALESCE(EXCLUDED.last_passed_at, \
-         repo_checks.last_passed_at)",
+/// Records how a check that the server itself ran on a repository ended. That
+/// it could not be recorded is only logged: the result itself counts, whether
+/// or not it can be remembered.
+pub async fn remember_server_check(pool: &PgPool, repo_id: i64, passed: bool) {
+    let recorded = sqlx::query!(
+        "INSERT INTO check_results (repo_id, kind, success) VALUES ($1, $2, $3)",
         repo_id,
-        kind.to_string(),
+        ScheduleType::Check.to_string(),
         passed,
     )
     .execute(pool)
-    .await
-    .map(drop)
-    .map_err(ApiError::Database)
-}
-
-/// Records it as [`record`] does, and only logs when that fails: the result
-/// itself counts, whether or not it can be remembered.
-pub async fn remember(pool: &PgPool, repo_id: i64, kind: ScheduleType, passed: bool) {
-    if let Err(e) = record(pool, repo_id, kind, passed).await {
+    .await;
+    if let Err(e) = recorded {
         tracing::error!(repo_id, error = %e, "failed to record how a check ended");
     }
 }
@@ -77,11 +59,16 @@ pub async fn list(pool: &PgPool) -> Result<Vec<RepoChecks>, ApiError> {
                      ON l.repo_host_id = r.repo_host_id AND l.ssh_user = r.ssh_user
                    WHERE m.repo_id = r.id AND m.check_before_prune
                )) AS "planned!",
-               COALESCE(BOOL_OR(NOT c.passed), FALSE) AS "failed!",
-               MAX(c.last_passed_at) AS "last_passed_at: Timestamp"
+               COALESCE((
+                   SELECT BOOL_OR(NOT latest.success) FROM (
+                       SELECT DISTINCT ON (c.kind) c.success FROM check_results c
+                       WHERE c.repo_id = r.id
+                       ORDER BY c.kind, c.finished_at DESC, c.id DESC
+                   ) latest
+               ), FALSE) AS "failed!",
+               (SELECT MAX(c.finished_at) FROM check_results c
+                WHERE c.repo_id = r.id AND c.success) AS "last_passed_at: Timestamp"
         FROM repos r
-        LEFT JOIN repo_checks c ON c.repo_id = r.id
-        GROUP BY r.id
         "#
     )
     .fetch_all(pool)

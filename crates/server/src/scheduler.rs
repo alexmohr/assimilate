@@ -700,8 +700,8 @@ async fn handle_scheduled_sync_success(success: ScheduledSyncSuccess<'_>) {
 /// rather than a report/event retention policy a user would want to tune.
 const LOGIN_ATTEMPT_RETENTION_DAYS: i64 = 90;
 
-/// Not user-configurable either: only the summary reports read check results,
-/// and none looks back further than the last one sent.
+/// Not user-configurable either: no summary report looks back further than the
+/// last one sent, and the protection score reads the latest results, which stay.
 const CHECK_RESULT_RETENTION_DAYS: i64 = 90;
 
 /// Reads a `*_retention_days` setting, falling back to `legacy` (the old

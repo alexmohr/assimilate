@@ -567,7 +567,7 @@ impl BreakLockEnv {
     /// `borg break-lock` for `repo`.
     fn command(&self, binary: &Path, repo: &str) -> std::process::Command {
         let mut cmd = std::process::Command::new(binary);
-        cmd.arg("break-lock").arg(repo);
+        cmd.arg("break-lock").arg(repo).stdin(Stdio::null());
         self.parent.apply(&mut cmd, &self.vars);
         cmd
     }
@@ -733,6 +733,9 @@ pub fn subcommand_of<A: AsRef<OsStr>>(args: &[A]) -> String {
 
 /// The command that runs `binary` with `args`/`env` (optionally in `dir`), its output
 /// piped, ready to be guarded by a [`GracefulChild`] once spawned.
+///
+/// It reads nothing: borg asks on stdin whether to go on, for a repository that moved, say,
+/// and nobody would answer on a terminal or socket the parent happens to have there.
 pub fn command<A: AsRef<OsStr>>(
     binary: &Path,
     args: &[A],
@@ -742,6 +745,7 @@ pub fn command<A: AsRef<OsStr>>(
     let mut cmd = Command::new(binary);
     cmd.args(args)
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(d) = dir {
@@ -1205,6 +1209,37 @@ mod tests {
         );
     }
 
+    /// Like every other borg, break-lock gets no answer from what this process
+    /// has on its stdin.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn break_lock_has_nothing_to_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let borg = dir.path().join("borg");
+        tokio::fs::write(&borg, "#!/bin/sh\nexec cat\n")
+            .await
+            .unwrap();
+        tokio::fs::set_permissions(&borg, std::fs::Permissions::from_mode(0o755))
+            .await
+            .unwrap();
+        let command = BreakLockEnv::default().command(&borg, "ssh://h/./r");
+
+        let output = tokio::time::timeout(
+            Duration::from_secs(30),
+            tokio::process::Command::from(command)
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .expect("cat waits for input")
+        .unwrap();
+
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"");
+    }
+
     /// A break-lock that cannot even start is logged, not propagated: the
     /// forced termination it follows has already happened.
     #[cfg(unix)]
@@ -1594,6 +1629,22 @@ mod tests {
         .unwrap();
         assert!(output.status.success());
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hi");
+    }
+
+    /// Whatever this process has on its stdin, a borg that asks something gets
+    /// no answer at once, rather than waiting for one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_command_gives_borg_nothing_to_read() {
+        let registry = TaskRegistry::default();
+        let args: &[&str] = &[];
+        let reading = run_command(Path::new("cat"), args, &[], None, &registry);
+        let output = tokio::time::timeout(Duration::from_secs(30), reading)
+            .await
+            .expect("cat waits for input")
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"");
     }
 
     #[tokio::test]

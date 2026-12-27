@@ -266,6 +266,10 @@ async fn ask_version(
 }
 
 #[cfg(test)]
+#[cfg(unix)]
+mod real_borg;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

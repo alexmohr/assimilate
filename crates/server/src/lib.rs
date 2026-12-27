@@ -83,6 +83,9 @@ pub mod quota_enforcement;
 /// IP-based rate limiter middleware.
 pub mod rate_limit;
 #[cfg(test)]
+#[cfg(unix)]
+mod real_borg_tests;
+#[cfg(test)]
 mod redaction_tests;
 /// Catching up a run that failed because the repository host was away.
 pub mod repo_catch_up;

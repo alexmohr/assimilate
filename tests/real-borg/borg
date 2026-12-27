@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+#
+# Runs the real borg REAL_BORG names, with the arguments it is given, and has
+# the `ssh` next to this script stand in for the real one.
+PATH="$(dirname "$0"):$PATH"
+export PATH
+exec "$REAL_BORG" "$@"

@@ -139,6 +139,43 @@ DATABASE_URL=postgres://borg:borg_dev@localhost:5432/borg \
   cargo +nightly test -p server --test server_backup -- --ignored
 ```
 
+## Tests with a real borg
+
+Most tests put a script in place of borg, and such a script takes any command line. So that a command line borg refuses is noticed, some tests run the agent's and the server's own code against a real borg. They are ignored by default, and `scripts/test-real-borg.sh` runs them all:
+
+```bash
+ASSIMILATE_TEST_BORG=/path/to/borg-1.4 \
+ASSIMILATE_TEST_BORG2=/path/to/borg-2 \
+DATABASE_URL=postgres://borg:borg_dev@localhost:5432/borg \
+  scripts/test-real-borg.sh
+```
+
+| Tests | What they run |
+|-------|---------------|
+| `crates/agent/src/executor/tests/real_borg.rs` | The agent's backup, check, verify, prune, compact, dry run, restore and delete, with borg 1.4 |
+| `crates/server/src/real_borg_tests.rs` | The server's API for creating, reading, checking and pruning a repository, and for its key, its lock and incomplete archives, with borg 1.4 |
+| `crates/shared/src/borg/version/real_borg.rs` | That borg 2 is refused, and the facts about it listed in [Borg 2 Readiness](borg-2.md) |
+
+No SSH server is needed: `tests/real-borg/` holds a stand-in for `ssh` that runs the remote command locally. When you add or change a borg command line, add it to one of these tests.
+
+Two older tests with a real borg are not ignored, so they run with the other tests and not through the script:
+
+- `crates/server/src/api/repos/tests/real_borg.rs` checks how the server reads the times and the diff that borg prints. It does nothing without `ASSIMILATE_TEST_BORG`.
+- `crates/agent/src/executor/mounts/tests/real_borg.rs` mounts an archive. On a host without borg or FUSE it checks instead that the agent says what is missing.
+
+Borg 1.4 is the package of your distribution, or `borgbackup==1.4.5` from PyPI in a virtual environment. Borg 2 has no binary release on PyPI, so it is built from source. `.github/actions/setup-test-borg2/action.yml` lists the Ubuntu packages and the commands. It needs OpenSSL 3.2 or later.
+
+CI runs the script in the `Rust (fmt + clippy + test)` job. The script fails when one of the borgs is not named or when the tests of one file did not run.
+
+To move to a newer borg 2, regenerate the pinned requirements, run the tests, and correct [Borg 2 Readiness](borg-2.md) where one fails:
+
+```bash
+echo borgbackup==2.0.0b25 | uv pip compile - --universal \
+  --python-version 3.13 --generate-hashes
+```
+
+The output goes into `.github/actions/setup-test-borg2/borg.txt`, below the license header. `build.txt` next to it holds what borg is built with, made the same way from `Cython`, `pkgconfig`, `setuptools`, `setuptools-scm` and `wheel`.
+
 ## E2E tests
 
 Playwright tests live in `frontend/e2e/` and run against the demo environment.
@@ -277,6 +314,8 @@ pins. It leaves these to be changed by hand:
   two months. The libraries in `packaging/flatpak/tray-libraries.txt` are pinned by
   SHA-256.
 - The cargo-deny version in `.github/workflows/advisories.yml`.
+- The borg 2 beta in `.github/actions/setup-test-borg2/`, see
+  [Tests with a real borg](#tests-with-a-real-borg).
 - Every action in `.github/workflows/duplicate-code-check.yml`: its checkout of
   the pull request has to stay on v6. Copy the other pins from another workflow.
 

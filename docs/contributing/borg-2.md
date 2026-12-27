@@ -11,7 +11,7 @@ Assimilate supports borg 1.x only. An agent or a server that finds borg 2 refuse
 
 Borg 1.4.5 and borg 2.0.0b25, both installed from PyPI in separate virtual environments on Linux x86_64 with Python 3.13. Each command line below was run against local repositories of its own version. SSH access was tried with a stand-in for `ssh` that runs the remote command locally.
 
-Borg 2.0.0b25 is a beta, so anything here can change before the release. Points that were not tried are listed under [Not verified](#not-verified).
+Borg 2.0.0b25 is a beta, so anything here can change before the release. CI runs that version, and [tests](development.md#tests-with-a-real-borg) check the points Assimilate relies on, so one that no longer holds is noticed when the version is moved. Points that were not tried are listed under [Not verified](#not-verified).
 
 ## Why borg 2 is refused
 
@@ -19,6 +19,7 @@ Some 1.x command lines do not fail on borg 2. They do something else:
 
 - `borg create ::web-01 PATH` with `BORG_REPO` set succeeds and creates an archive whose name is literally `::web-01`. `list`, `extract` and `delete` accept `::web-01` too, as that literal name.
 - `borg prune -a 'web-*'` and `borg repo-list -a 'web-*'` succeed and match nothing, because a pattern without a prefix is not a glob in borg 2.
+- `borg prune` applies its rules to the archives of each name separately. The names Assimilate gives never repeat, so each archive is the newest of its name, and `--keep-daily 1` keeps all of them.
 - `borg create` accepts an archive name that exists already. Borg 1.4 refuses it with exit code 2.
 - `borg compact --verbose` succeeds, but no longer prints the line the freed space is read from.
 
@@ -59,7 +60,7 @@ Commands that keep their name in borg 2 still write their 1.x arguments where th
 | `info`, `list` on an archive | Same name, archive as its own argument |
 | `create` | Same name. `--upload-ratelimit` is gone, see [Flags](#flags) |
 | `rename` | Same name |
-| `prune` | Same name. `--keep-hourly` to `--keep-yearly` are unchanged |
+| `prune` | Same name. `--keep-hourly` to `--keep-yearly` are accepted, but count the archives of each name separately |
 | `delete` on an archive | Same name. `--force` is gone. Without an archive it is refused with exit code 4, instead of aiming at the repository |
 | `check`, `check --repository-only` | Same name |
 | `compact` | Same name. The output differs, see [Text output](#text-output) |

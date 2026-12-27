@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+name: Set up borg 2 for the tests that need a real one
+description: >-
+  Builds the borg 2 beta that borg.txt pins from its source on PyPI, which has no binary of it, in a virtual environment outside the PATH, and names it in ASSIMILATE_TEST_BORG2. Assimilate refuses borg 2; the tests check that, and what docs/contributing/borg-2.md says about it. See "Tests with a real borg" in docs/contributing/development.md for how to move the pin.
+runs:
+  using: composite
+  steps:
+    - name: Install borg 2
+      shell: bash
+      env:
+        VENV: /opt/assimilate-test/borg2
+        PINS: ${{ github.action_path }}
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y python3-dev python3-venv pkg-config libacl1-dev liblz4-dev libssl-dev libxxhash-dev libzstd-dev
+        sudo install -d -o "$(id -u)" "$VENV"
+        python3 -m venv "$VENV"
+        "$VENV/bin/pip" install --require-hashes --only-binary :all: -r "$PINS/build.txt"
+        "$VENV/bin/pip" install --require-hashes --no-build-isolation -r "$PINS/borg.txt"
+        "$VENV/bin/borg" --version
+        echo "ASSIMILATE_TEST_BORG2=$VENV/bin/borg" >> "$GITHUB_ENV"

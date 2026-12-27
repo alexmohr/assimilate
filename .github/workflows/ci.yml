@@ -115,8 +115,14 @@ jobs:
       - name: Install sqlite3 and Redis
         run: sudo apt-get update && sudo apt-get install -y sqlite3 redis-server
       - uses: ./.github/actions/setup-test-borg
+      - uses: ./.github/actions/setup-test-borg2
       - name: Tests
         run: cargo test --workspace --lib --bins
+      # Runs the test binaries of the step before, so nothing is built again.
+      - name: Tests against a real borg 1.4 and borg 2
+        run: scripts/test-real-borg.sh
+        env:
+          DATABASE_URL: postgres://borg:borg_secret@localhost:5432/borg
       - name: Check sqlx offline cache is fresh
         run: cargo sqlx prepare --check --workspace
         env:
@@ -727,6 +733,7 @@ jobs:
           sudo apt-get install -y sqlite3 redis-server openssh-server
           sudo mkdir -p /run/sshd
       - uses: ./.github/actions/setup-test-borg
+      - uses: ./.github/actions/setup-test-borg2
       - uses: ./.github/actions/setup-server-backup-test-env
       - name: Generate Rust coverage
         env:

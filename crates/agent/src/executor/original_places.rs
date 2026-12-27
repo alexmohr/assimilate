@@ -80,9 +80,17 @@ impl Drives {
         for (letter, paths) in by_drive(paths)? {
             let root = RestoreDestination::try_from((self.root)(letter).as_str());
             let root = root.map_err(|e| e.to_string())?;
-            let dir = rules.prepare(&root).await.map_err(|e| {
+            let gone = |e: String| {
                 format!("nothing was restored: drive {letter}: is not available on this host: {e}")
-            })?;
+            };
+            let dir = rules
+                .prepare(&root)
+                .await
+                .map_err(|e| gone(e.to_string()))?;
+            // To Rust, the root of a drive never has to be created, so the
+            // above also succeeds for a drive that does not exist.
+            let found = tokio::fs::metadata(&dir).await;
+            found.map_err(|e| gone(e.to_string()))?;
             extracts.push(Extract {
                 dir,
                 paths,

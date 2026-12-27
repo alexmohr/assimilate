@@ -188,6 +188,7 @@ onMounted(() => {
       :class="{ 'mobile-open': uiStore.sidebarMobileOpen }"
     >
       <div class="brand">
+        <span class="brand-text">Assimilate</span>
         <button
           class="collapse-toggle"
           :aria-label="uiStore.sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'"
@@ -367,7 +368,7 @@ onMounted(() => {
 
 .sidebar {
   width: 210px;
-  padding: var(--space-7);
+  padding: var(--space-7) var(--space-4);
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border);
   display: flex;
@@ -383,20 +384,32 @@ onMounted(() => {
 
 .collapsed .sidebar {
   width: 72px;
-  padding: var(--space-7) var(--space-4);
 }
 
 .brand {
   display: flex;
-  flex-direction: column;
   align-items: center;
+  justify-content: space-between;
   gap: var(--space-4);
-  margin-bottom: var(--space-8);
-  padding: 0 var(--space-4);
+  margin-bottom: var(--space-6);
+  /* Lines the label up with the icons of the links below it. */
+  padding: 0 var(--space-4) 0 var(--space-5);
+}
+
+.brand-text {
+  font-size: var(--fs-lg);
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
 }
 
 .collapsed .brand {
+  justify-content: center;
   padding: 0;
+}
+
+.collapsed .brand-text {
+  display: none;
 }
 
 .collapse-toggle {
@@ -587,7 +600,7 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: var(--space-4);
-  padding: 0 var(--space-2);
+  padding: 0 var(--space-5);
   overflow: hidden;
 }
 
@@ -622,9 +635,15 @@ onMounted(() => {
 
 .sidebar-actions {
   display: flex;
+  padding: 0 var(--space-4);
   align-items: center;
   gap: var(--space-4);
   flex-wrap: wrap;
+}
+
+.collapsed .sidebar-actions {
+  justify-content: center;
+  padding: 0;
 }
 
 .signout-btn {
@@ -754,9 +773,14 @@ onMounted(() => {
   /* Override desktop collapsed behavior on mobile */
   .collapsed .sidebar {
     width: 250px;
-    padding: var(--space-7);
   }
 
+  .collapsed .brand {
+    justify-content: space-between;
+    padding: 0 var(--space-4) 0 var(--space-5);
+  }
+
+  .collapsed .brand-text,
   .collapsed .nav-label,
   .collapsed .nav-group-chevron {
     display: inline;
@@ -772,11 +796,17 @@ onMounted(() => {
   .collapsed .nav-link,
   .collapsed .nav-group-toggle {
     justify-content: flex-start;
+    gap: var(--space-4);
     padding: var(--space-4) var(--space-5);
   }
 
   .collapsed .nav-link-nested {
     padding-left: var(--space-9);
+  }
+
+  .collapsed .sidebar-actions {
+    justify-content: flex-start;
+    padding: 0 var(--space-4);
   }
 
   .collapsed .signout-btn {

@@ -226,6 +226,17 @@ test.describe('Dashboard widgets', () => {
 })
 
 test.describe('Navigation sidebar', () => {
+  test('shows the Assimilate label unless the sidebar is collapsed', async ({ page }) => {
+    await loginAsAdmin(page)
+    await page.goto('/')
+    const label = page.getByRole('complementary').getByText('Assimilate', { exact: true })
+    await expect(label).toBeVisible()
+    await page.getByRole('button', { name: 'Collapse sidebar' }).click()
+    await expect(label).toBeHidden()
+    await page.getByRole('button', { name: 'Expand sidebar' }).click()
+    await expect(label).toBeVisible()
+  })
+
   test('Agents link navigates to /agents', async ({ page }) => {
     await loginAsAdmin(page)
     await page.goto('/')

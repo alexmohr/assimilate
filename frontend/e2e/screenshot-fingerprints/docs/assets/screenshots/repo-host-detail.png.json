@@ -1,5 +1,5 @@
 {
   "test": "repositories",
   "pages": ["frontend/src/views/RepoHostDetailView.vue"],
-  "fingerprint": "206320fbd732282e0af7a36f8d2ef71c00163c14034992c5b357677938b71298"
+  "fingerprint": "9ef938aa5458b777f563c64de73a60da541b607a8070a275ab55a8bda50ddcba"
 }

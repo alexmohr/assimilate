@@ -15,6 +15,10 @@ describe('unreachedIncludes', () => {
     ])
   })
 
+  it('names a pattern typed twice once', () => {
+    expect(unreached('/etc\n/srv\n /etc ')).toEqual(['/etc', '/srv'])
+  })
+
   it('compares whole folder names', () => {
     expect(unreached('/homes/keep')).toEqual(['/homes/keep'])
   })
@@ -56,5 +60,11 @@ describe('moveIncludeToPaths', () => {
         '/home\n',
       ),
     ).toEqual({ includes: '# keep\n/home/keep', paths: '/home\n/etc' })
+  })
+
+  it('leaves no copy of the line behind', () => {
+    expect(
+      moveIncludeToPaths({ pattern: '/etc', path: '/etc' }, '/etc\n/home/keep\n /etc ', '/home'),
+    ).toEqual({ includes: '/home/keep', paths: '/home\n/etc' })
   })
 })

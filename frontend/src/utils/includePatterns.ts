@@ -31,7 +31,8 @@ function fixedFolders(path: string): string {
 export function unreachedIncludes(includes: string, paths: string): UnreachedInclude[] {
   const folders = parseLines(paths).map(fixedFolders)
   if (folders.length === 0 || folders.some((folder) => !folder.startsWith('/'))) return []
-  return parsePatternLines(includes).flatMap((pattern) => {
+  // A pattern typed twice is one problem, with one way out of it.
+  return [...new Set(parsePatternLines(includes))].flatMap((pattern) => {
     const path = pattern.replace(PLAIN_PATH_STYLE, '')
     if (!path.startsWith('/')) return []
     const fixed = fixedFolders(path)
@@ -40,7 +41,11 @@ export function unreachedIncludes(includes: string, paths: string): UnreachedInc
   })
 }
 
-/** Turns an include pattern into a backup path: out of the one text, onto the end of the other. */
+/**
+ * Turns an include pattern into a backup path: out of the one text, onto the
+ * end of the other. Every copy of the line goes, since inside a backup path
+ * none of them has anything left to keep.
+ */
 export function moveIncludeToPaths(
   include: { pattern: string; path: string },
   includes: string,

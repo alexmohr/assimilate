@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use std::path::Path;
+use std::{path::Path, sync::OnceLock};
 
 use futures_util::{Stream, StreamExt as _};
 use serde::Serialize;
@@ -161,13 +161,95 @@ where
     }
 }
 
+/// The `ssh` that [`locate_ssh`] found, for borg to run.
+static SSH_PROGRAM: OnceLock<String> = OnceLock::new();
+
+/// Looks for the OpenSSH that borg must use on Windows, once, at startup.
+/// `ssh` on `PATH` may be the one of Git for Windows, which cannot open the
+/// named pipe that lends the agent the server's key. Without either, borg
+/// runs the one on `PATH`.
+#[cfg(windows)]
+pub async fn locate_ssh() {
+    if let Some(ssh) = first_present(&windows_openssh(
+        std::env::var_os("ProgramFiles"),
+        std::env::var_os("SystemRoot"),
+    ))
+    .await
+    {
+        tracing::info!(path = %ssh.display(), "using Windows' OpenSSH for borg");
+        let _ = SSH_PROGRAM.set(ssh.to_string_lossy().into_owned());
+    }
+}
+
+/// Where Microsoft's OpenSSH is installed: a release an administrator added,
+/// which is newer, then the client that is a part of Windows.
+#[cfg(any(windows, test))]
+fn windows_openssh(
+    program_files: Option<std::ffi::OsString>,
+    system_root: Option<std::ffi::OsString>,
+) -> Vec<std::path::PathBuf> {
+    [
+        program_files.map(|dir| Path::new(&dir).join("OpenSSH")),
+        system_root.map(|dir| Path::new(&dir).join("System32").join("OpenSSH")),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|dir| dir.join("ssh.exe"))
+    .collect()
+}
+
+/// The first of `files` that exists.
+#[cfg(any(windows, test))]
+async fn first_present(files: &[std::path::PathBuf]) -> Option<&Path> {
+    for file in files {
+        if tokio::fs::try_exists(file).await.unwrap_or(false) {
+            return Some(file);
+        }
+    }
+    None
+}
+
+/// The program borg runs as `ssh`, as a word of its `--rsh` command line.
+fn ssh_program() -> String {
+    SSH_PROGRAM
+        .get()
+        .map_or_else(|| "ssh".to_owned(), |path| rsh_word(path))
+}
+
+/// `word` as one word of a `--rsh` command line, which borg splits like a
+/// shell: quoted if it holds anything a shell gives a meaning, such as the
+/// backslashes of a Windows path.
+fn rsh_word(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-:=@+,".contains(c);
+    if word.chars().all(plain) {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
+/// The option that makes `ssh` read the `known_hosts` file at `path`. `ssh`
+/// splits its value at spaces outside double quotes and gives a backslash a
+/// meaning, so Windows' separator is written as `/`, which it takes too.
+fn known_hosts_option(path: &Path) -> String {
+    let path = path
+        .to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    let option = if path.contains(' ') {
+        format!("UserKnownHostsFile=\"{path}\"")
+    } else {
+        format!("UserKnownHostsFile={path}")
+    };
+    rsh_word(&option)
+}
+
 /// Builds the `--rsh` command line passed to `borg` for SSH transport,
 /// using batch mode and auto-accepting unknown host keys on first
 /// connection. Suitable when no pinned `known_hosts` file is available.
 #[must_use]
 pub fn borg_rsh() -> String {
     [
-        "ssh",
+        ssh_program().as_str(),
         "-o BatchMode=yes",
         "-o StrictHostKeyChecking=accept-new",
         "-o ServerAliveInterval=15",
@@ -183,13 +265,13 @@ pub fn borg_rsh() -> String {
 #[must_use]
 pub fn borg_rsh_with_known_hosts(path: &Path) -> String {
     [
-        "ssh",
+        ssh_program().as_str(),
         "-o BatchMode=yes",
         "-o StrictHostKeyChecking=yes",
         "-o ServerAliveInterval=15",
         "-o ServerAliveCountMax=3",
         "-o ConnectTimeout=30",
-        &format!("-o UserKnownHostsFile={}", path.display()),
+        &format!("-o {}", known_hosts_option(path)),
     ]
     .join(" ")
 }
@@ -412,6 +494,58 @@ mod tests {
         assert!(ssh.contains("StrictHostKeyChecking=yes"));
         assert!(ssh.contains("ServerAliveInterval=15"));
         assert!(ssh.contains("UserKnownHostsFile=/tmp/known-hosts"));
+    }
+
+    #[test]
+    fn a_pinned_known_hosts_file_with_a_space_stays_one_option() {
+        let ssh = borg_rsh_with_known_hosts(Path::new("/home/jo's pc/known hosts"));
+
+        assert!(
+            ssh.ends_with(r#" -o 'UserKnownHostsFile="/home/jo'\''s pc/known hosts"'"#),
+            "{ssh}"
+        );
+    }
+
+    /// borg would drop a bare backslash, and look for another file.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_known_hosts_file_keeps_its_separators() {
+        let ssh = borg_rsh_with_known_hosts(Path::new(r"C:\Windows\SystemTemp\.tmpA1b2"));
+
+        assert!(
+            ssh.ends_with(" -o UserKnownHostsFile=C:/Windows/SystemTemp/.tmpA1b2"),
+            "{ssh}"
+        );
+    }
+
+    #[test]
+    fn a_word_with_a_backslash_or_a_space_is_quoted() {
+        assert_eq!(rsh_word("ssh"), "ssh");
+        assert_eq!(
+            rsh_word(r"C:\Program Files\OpenSSH\ssh.exe"),
+            r"'C:\Program Files\OpenSSH\ssh.exe'"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_added_openssh_wins_over_the_one_in_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = ["added", "windows"].map(|root| Some(dir.path().join(root).into_os_string()));
+        let [added, windows] = roots;
+        let candidates = windows_openssh(added, windows);
+        assert_eq!(first_present(&candidates).await, None);
+
+        for ssh in candidates.iter().rev() {
+            tokio::fs::create_dir_all(ssh.parent().unwrap())
+                .await
+                .unwrap();
+            tokio::fs::write(ssh, "").await.unwrap();
+            assert_eq!(first_present(&candidates).await, Some(ssh.as_path()));
+        }
+        assert_eq!(
+            windows_openssh(None, None),
+            Vec::<std::path::PathBuf>::new()
+        );
     }
 
     #[test]

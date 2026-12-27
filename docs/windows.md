@@ -10,7 +10,26 @@ An agent on Windows backs up a PC or server with the same schedules, repositorie
 ## Prerequisites
 
 - 64-bit Windows 10 or 11, or Windows Server 2016 or later.
+- The OpenSSH client, version 8.9 or later, for repositories on an SSH host. See [OpenSSH](#openssh).
 - An administrator to install the service. See [Agent Management](agents.md#windows) for the download, the service and its files.
+
+## OpenSSH
+
+borg reaches a repository host through Microsoft's OpenSSH client, and [borrows the server's key](ssh-agent-forwarding.md) for the login. No private key is stored on the Windows host.
+
+The agent looks for the client once, when it starts, and uses the first of these:
+
+1. `C:\Program Files\OpenSSH\ssh.exe`, where a [Win32-OpenSSH release](https://github.com/PowerShell/Win32-OpenSSH/releases) installs itself.
+2. `C:\Windows\System32\OpenSSH\ssh.exe`, the **OpenSSH Client** optional feature of Windows.
+3. The `ssh` on `PATH`.
+
+The `ssh` of Git for Windows cannot borrow the server's key. If neither of the first two is installed, add the optional feature from an administrator PowerShell and restart the agent:
+
+```powershell
+Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0
+```
+
+Check the version with `& "C:\Windows\System32\OpenSSH\ssh.exe" -V`. The server [refuses to sign a login](ssh-agent-forwarding.md#relay-refuses-to-sign-a-login) for a client older than 8.9. Install a Win32-OpenSSH release if Windows has an older one, or no such feature, as on Windows Server 2016.
 
 ## Backup sources
 

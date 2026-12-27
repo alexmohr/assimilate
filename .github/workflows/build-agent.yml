@@ -222,6 +222,53 @@ jobs:
       - name: Back up a locked file from a volume shadow copy
         run: >
           cargo "+${RUST_STABLE_TOOLCHAIN}" test --release --locked -p agent --bins -- vss::windows_tests --ignored --test-threads=1
+      # The whole way of a backup over SSH: the packaged borg, Windows' own
+      # ssh.exe, the agent's named pipe and the relay, which has the only key.
+      # The repository host runs in WSL, as borg for Windows cannot serve a
+      # repository. Its root filesystem is pinned, and apt checks the packages
+      # with the keys in it. Git's ssh.exe is first on this shell's PATH, so
+      # this also shows that the agent does not pick that one.
+      - name: Back up to a Linux repository host with the relayed SSH key
+        env:
+          ROOTFS_URL: https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-amd64.tar.gz
+          ROOTFS_SHA256: e77b6f10c2590cef872b33ee9f635a0e3fd1f57fb074c0e52b5c7f56147a0c86
+          # Leaves the Linux paths below as they are.
+          MSYS_NO_PATHCONV: "1"
+          WSL_UTF8: "1"
+        run: |
+          temp=$(cygpath -m "$RUNNER_TEMP")
+          shared="$temp/borg-host-shared"
+          mkdir "$shared"
+          curl -fsSL --retry 5 -o "$temp/rootfs.tar.gz" "$ROOTFS_URL"
+          echo "$ROOTFS_SHA256  $temp/rootfs.tar.gz" | sha256sum -c -
+          wsl.exe --import borg-host "$(cygpath -w "$temp/borg-host")" "$(cygpath -w "$temp/rootfs.tar.gz")" --version 2
+          # The checkout may have Windows line endings.
+          tr -d '\r' < scripts/wsl-borg-host.sh > "$shared/borg-host.sh"
+          drive=${shared%%:*}
+          linux_shared="/mnt/${drive,,}${shared#*:}"
+          log="$temp/borg-host.log"
+          wsl.exe -d borg-host -u root --cd / -- bash "$linux_shared/borg-host.sh" "$linux_shared" > "$log" 2>&1 &
+          trap 'cat "$log"; wsl.exe --terminate borg-host || true' EXIT
+          # WSL forwards localhost to it, or it is reached at its own address.
+          host=
+          for _ in $(seq 100); do
+            if [ -s "$shared/host_key.pub" ]; then
+              for address in 127.0.0.1 $(tr -d '\r' < "$shared/addresses"); do
+                if ssh-keyscan -T 5 -t ed25519 -p 2222 "$address" 2>/dev/null | grep ssh-ed25519 > /dev/null; then
+                  host=$address
+                  break 2
+                fi
+              done
+            fi
+            sleep 3
+          done
+          if [ -z "$host" ]; then
+            echo "::error::the repository host in WSL never answered"
+            exit 1
+          fi
+          export ASSIMILATE_TEST_BORG_HOST="$host"
+          export ASSIMILATE_TEST_BORG_HOST_DIR="$shared"
+          cargo "+${RUST_STABLE_TOOLCHAIN}" test --release --locked -p agent --bins -- windows_relay_tests --ignored --test-threads=1
       - name: Upload the agent package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

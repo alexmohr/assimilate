@@ -856,7 +856,7 @@ jobs:
           # container unconditionally, so a Playwright failure otherwise
           # leaves no record of what the demo/agent containers were doing at
           # the time - e.g. whether an agent's SSH server was ever reachable.
-          for svc in demo web-server-01 db-server-01 media-store-01 old-webserver legacy-db-prod; do
+          for svc in demo web-server-01 db-server-01 media-store-01 old-webserver legacy-db-prod win-files-01; do
             echo "=== docker compose logs $svc ==="
             docker compose $COMPOSE_FILES logs "$svc" --no-color --timestamps 2>&1 || echo "(no logs for $svc)"
           done
@@ -887,7 +887,7 @@ jobs:
           # shuts down cleanly without waiting for open connections.
           docker compose $COMPOSE_FILES stop --timeout 30 \
             web-server-01 db-server-01 media-store-01 \
-            old-webserver legacy-db-prod \
+            old-webserver legacy-db-prod win-files-01 \
             2>/dev/null || true
           sleep 2
           # Stop the demo container with SIGTERM and up to 30s for graceful shutdown.

@@ -26,7 +26,7 @@ if [ -f /seeds/demo-seeded ] && [ -f "/seeds/done-$PLACEHOLDER_HOST" ]; then
     exit 0
 fi
 
-UNMATCHED_DATE=$(date -u -d "5 days ago" +%Y-%m-%dT04:00:00 2>/dev/null || date -u -v-5d +%Y-%m-%dT04:00:00)
+ARCHIVE_DATE=$(date -u -d "5 days ago" +%Y-%m-%dT04:00:00 2>/dev/null || date -u -v-5d +%Y-%m-%dT04:00:00)
 
 case "$PLACEHOLDER_HOST" in
     old-webserver)
@@ -35,19 +35,32 @@ case "$PLACEHOLDER_HOST" in
     legacy-db-prod)
         REPO="database-hourly"
         ;;
+    # Registered in seed-demo.sh, unlike the other two, but without an agent.
+    win-files-01)
+        REPO="server-daily"
+        ;;
     *)
         echo "ERROR: Unknown placeholder hostname: $PLACEHOLDER_HOST" >&2
         exit 1
         ;;
 esac
 
-echo "==> [$PLACEHOLDER_HOST] Creating unmatched archive in $REPO..."
+echo "==> [$PLACEHOLDER_HOST] Creating an archive in $REPO..."
 ARCHIVE_DIR=$(mktemp -d)
-mkdir -p "$ARCHIVE_DIR/tmp"
-echo "old backup data" > "$ARCHIVE_DIR/tmp/data.txt"
-borg create --lock-wait 60 --timestamp "$UNMATCHED_DATE" \
-    "ssh://borg@$REPO_HOST/backup/repos/$REPO::${PLACEHOLDER_HOST}-backup-$UNMATCHED_DATE" \
-    "$ARCHIVE_DIR"
+ARCHIVE="ssh://borg@$REPO_HOST/backup/repos/$REPO::${PLACEHOLDER_HOST}-backup-$ARCHIVE_DATE"
+if [ "$PLACEHOLDER_HOST" = win-files-01 ]; then
+    # The paths borg for Windows gives C:\Users and D:\shares, the sources of
+    # this host's schedule: the drive letter is the first folder
+    # (docs/windows.md#backup-sources).
+    mkdir -p "$ARCHIVE_DIR/C/Users/alex/Documents" "$ARCHIVE_DIR/D/shares/accounting"
+    echo "Quarterly report" > "$ARCHIVE_DIR/C/Users/alex/Documents/report.txt"
+    echo "date,amount" > "$ARCHIVE_DIR/D/shares/accounting/ledger.csv"
+    (cd "$ARCHIVE_DIR" && borg create --lock-wait 60 --timestamp "$ARCHIVE_DATE" "$ARCHIVE" C/Users D/shares)
+else
+    mkdir -p "$ARCHIVE_DIR/tmp"
+    echo "old backup data" > "$ARCHIVE_DIR/tmp/data.txt"
+    borg create --lock-wait 60 --timestamp "$ARCHIVE_DATE" "$ARCHIVE" "$ARCHIVE_DIR"
+fi
 rm -rf "$ARCHIVE_DIR"
 
 echo "==> [$PLACEHOLDER_HOST] Done. Signaling..."

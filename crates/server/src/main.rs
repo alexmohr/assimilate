@@ -276,6 +276,8 @@ async fn main() -> Result<(), StartupError> {
     }
 
     let log_buffer = init_logging();
+    #[cfg(windows)]
+    shared::ssh::locate_ssh().await;
 
     let database_url = std::env::var("DATABASE_URL")?;
     let secret_key = server::secret_key::SecretKey::from_env()?;

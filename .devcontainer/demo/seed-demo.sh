@@ -166,7 +166,8 @@ echo "==> Registering the agent a desktop install creates for its own computer..
 api POST "/api/agents" '{"hostname":"laptop-01","display_name":"This computer"}' > /dev/null
 
 # A Windows host (docs/windows.md). The demo's containers run Linux, so this
-# one never connects either; its schedule is created further down.
+# one never connects either; its schedule is created further down, and
+# start-placeholder.sh writes its one archive.
 echo "==> Registering a Windows host..."
 api POST "/api/agents" '{"hostname":"win-files-01","display_name":"Windows File Server"}' > /dev/null
 
@@ -340,7 +341,7 @@ echo "==> Signaling agent containers to start creating archives..."
 touch /seeds/repos-ready
 
 echo "==> Waiting for all agent/placeholder containers to finish creating archives..."
-for HOST in web-server-01 db-server-01 media-store-01 old-webserver legacy-db-prod; do
+for HOST in web-server-01 db-server-01 media-store-01 old-webserver legacy-db-prod win-files-01; do
     while [ ! -f "/seeds/done-$HOST" ]; do
         sleep 2
     done

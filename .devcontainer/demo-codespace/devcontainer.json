@@ -22,6 +22,7 @@
     "build-runner-01",
     "old-webserver",
     "legacy-db-prod",
+    "win-files-01",
     "postgres"
   ],
   "workspaceFolder": "/workspaces/assimilate",

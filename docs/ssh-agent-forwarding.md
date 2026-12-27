@@ -103,7 +103,7 @@ Before the admin key existed, **Deploy SSH key** installed the repository key on
 
 On a macOS agent the temporary socket is a unix socket as on Linux.
 
-On a Windows agent the temporary socket is a named pipe instead, `\\.\pipe\assimilate-ssh-agent-<random>`, which only the agent's own user, Administrators and LocalSystem can open. It is closed when the backup finishes.
+On a Windows agent the temporary socket is a named pipe instead, `\\.\pipe\assimilate-ssh-agent-<random>`, which only the agent's own user, Administrators and LocalSystem can open. It is closed when the backup finishes. Only Microsoft's OpenSSH client can use the pipe, not the `ssh` of Git for Windows; see [OpenSSH](windows.md#openssh) for how the agent finds it.
 
 ## Server Setup
 

@@ -62,6 +62,11 @@ test("the notices of the binaries' crates are in the agent packages and the inst
   assert.deepEqual(selectJobs(["scripts/rust-license-texts.toml"]), expected);
 });
 
+test("the Windows agent's repository host is only used by the agent packages", () => {
+  const expected = { ...NONE, agent: true };
+  assert.deepEqual(selectJobs(["scripts/wsl-borg-host.sh"]), expected);
+});
+
 test("dependencies and the workflows need every job", () => {
   for (const file of [
     "Cargo.toml",

@@ -25,6 +25,7 @@ services:
   build-runner-01: *demo-image
   old-webserver: *demo-image
   legacy-db-prod: *demo-image
+  win-files-01: *demo-image
 
   # The container the editor attaches to. It shares the demo server's network
   # namespace, so localhost:8080 inside it is the demo UI and Codespaces

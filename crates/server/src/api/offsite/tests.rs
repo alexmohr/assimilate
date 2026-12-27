@@ -10,7 +10,7 @@ use crate::{
     test_support::{build_test_state, insert_test_repo},
 };
 
-fn admin() -> RequireAdmin {
+pub(in crate::api) fn admin() -> RequireAdmin {
     RequireAdmin(AuthUser {
         user_id: 1,
         username: "admin".to_owned(),

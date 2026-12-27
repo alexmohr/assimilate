@@ -573,6 +573,10 @@ test.describe('signed in', () => {
     await visit(page, `/repos/${vault}?tab=settings&section=offsite`)
     await expect(page.getByText('Size in the bucket')).toBeVisible()
     await shot(page, 'repo-offsite', { fullPage: true })
+    const hourly = await seededIdByName(page, '/api/repos', 'database-hourly')
+    await visit(page, `/repos/${hourly}?tab=settings&section=repository-copy`)
+    await expect(page.getByText('24 archives to')).toBeVisible()
+    await shot(page, 'repo-copy', { fullPage: true })
 
     // An archive of vault-media was deleted through the agents' key; the
     // dialog only looks at the repository, and is never confirmed.

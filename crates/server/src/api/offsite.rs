@@ -32,13 +32,13 @@ use crate::{
 };
 
 /// The longest a copy may be behind before an alert: a year.
-const MAX_LAG_HOURS: i32 = 8760;
+pub(super) const MAX_LAG_HOURS: i32 = 8760;
 
 fn no_offsite_copy() -> ApiError {
     ApiError::NotFound("this repository has no offsite copy".to_owned())
 }
 
-async fn ensure_repo(state: &AppState, repo_id: i64) -> Result<(), ApiError> {
+pub(super) async fn ensure_repo(state: &AppState, repo_id: i64) -> Result<(), ApiError> {
     if db::repo_exists(&state.pool, repo_id).await? {
         Ok(())
     } else {
@@ -83,7 +83,7 @@ async fn load(state: &AppState, repo_id: i64) -> Result<Option<OffsiteCopyRespon
 }
 
 /// Fails with `message` unless `valid`.
-fn require(valid: bool, message: &str) -> Result<(), ApiError> {
+pub(super) fn require(valid: bool, message: &str) -> Result<(), ApiError> {
     valid
         .then_some(())
         .ok_or_else(|| ApiError::BadRequest(message.to_owned()))
@@ -245,7 +245,7 @@ pub async fn update_offsite_copy(
     Ok(Json(load(&state, repo_id).await?))
 }
 
-fn changed(state: &AppState) {
+pub(super) fn changed(state: &AppState) {
     state
         .ui_broadcast
         .send(shared::protocol::ServerToUi::DataChanged);
@@ -330,4 +330,4 @@ pub async fn run_offsite_copy(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

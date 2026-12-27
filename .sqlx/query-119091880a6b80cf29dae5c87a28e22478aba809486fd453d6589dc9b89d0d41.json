@@ -1,0 +1,179 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.target_repo_id, r.name AS target_repo_name, c.enabled, c.after_backup,\n             c.cron_expression, c.max_lag_hours, c.next_run_at, c.last_run_at,\n             c.last_outcome AS \"last_outcome: OffsiteCopyOutcome\", c.last_error, c.last_synced_at,\n             c.created_at,\n             (SELECT COUNT(*) FROM repo_copy_archives a WHERE a.repo_id = c.repo_id)\n               AS \"copied_archives!\",\n             s.deduplicated_size AS \"target_bytes?\"\n           FROM repo_copies c\n           JOIN repos r ON r.id = c.target_repo_id\n           LEFT JOIN repo_stats s ON s.repo_id = c.target_repo_id\n           WHERE c.repo_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "target_repo_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "repo_copies",
+            "name": "target_repo_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "target_repo_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repos",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "enabled",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "repo_copies",
+            "name": "enabled"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "after_backup",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "repo_copies",
+            "name": "after_backup"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "cron_expression",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repo_copies",
+            "name": "cron_expression"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "max_lag_hours",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "repo_copies",
+            "name": "max_lag_hours"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "next_run_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "repo_copies",
+            "name": "next_run_at"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "last_run_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "repo_copies",
+            "name": "last_run_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "last_outcome: OffsiteCopyOutcome",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repo_copies",
+            "name": "last_outcome"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "last_error",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repo_copies",
+            "name": "last_error"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "last_synced_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "repo_copies",
+            "name": "last_synced_at"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "repo_copies",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "copied_archives!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 13,
+        "name": "target_bytes?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "repo_stats",
+            "name": "deduplicated_size"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      null,
+      true
+    ]
+  },
+  "hash": "119091880a6b80cf29dae5c87a28e22478aba809486fd453d6589dc9b89d0d41"
+}

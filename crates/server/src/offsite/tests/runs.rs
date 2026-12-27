@@ -68,7 +68,7 @@ async fn stored(state: &AppState, repo_id: i64) -> OffsiteCopyRow {
 }
 
 /// Routes `event_type` to a channel whose deliveries fail but are recorded.
-async fn subscribe(pool: &PgPool, event_type: EventType) {
+pub(in crate::offsite) async fn subscribe(pool: &PgPool, event_type: EventType) {
     sqlx::query!(
         "WITH channel AS (
              INSERT INTO notification_channels (name, channel_type, config, \
@@ -85,7 +85,7 @@ async fn subscribe(pool: &PgPool, event_type: EventType) {
 }
 
 /// The payloads sent to the channel, once those under way are through.
-async fn reported(state: &AppState) -> Vec<serde_json::Value> {
+pub(in crate::offsite) async fn reported(state: &AppState) -> Vec<serde_json::Value> {
     state.task_registry.shutdown(Duration::from_secs(5)).await;
     sqlx::query_scalar!("SELECT payload FROM notification_deliveries ORDER BY id")
         .fetch_all(&state.pool)
@@ -93,7 +93,7 @@ async fn reported(state: &AppState) -> Vec<serde_json::Value> {
         .unwrap()
 }
 
-fn text<'a>(payload: &'a serde_json::Value, field: &str) -> &'a str {
+pub(in crate::offsite) fn text<'a>(payload: &'a serde_json::Value, field: &str) -> &'a str {
     payload.get(field).unwrap().as_str().unwrap()
 }
 

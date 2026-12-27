@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM repo_copy_archives WHERE repo_id = $1 AND archive_id <> ALL($2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0a0c9a93aaade7ad97987464130fc30390cb9319866f00e4e1fc8a57bc2ae286"
+}

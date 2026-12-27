@@ -95,6 +95,12 @@ pub fn host_glob(hostname: &str) -> ArchiveGlob {
     ArchiveGlob(format!("{}-*", escaped(hostname)))
 }
 
+/// Matches the archive named `name` and no other.
+#[must_use]
+pub fn exact_glob(name: &str) -> ArchiveGlob {
+    ArchiveGlob(escaped(name))
+}
+
 /// Starts the name of an archive that was set aside: its run lost a backup
 /// source, so it lacks files a complete archive holds. No hostname holds a
 /// `:`, so none of the patterns above matches a set-aside archive. A prune

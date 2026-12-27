@@ -2965,4 +2965,20 @@ rm -rf "$INTRUDER_DIR"
 sync_repo "$VAULT_MEDIA_ID"
 vault_media_count repo_vanished_archives 1
 
+echo "==> Setting up a copy of database-hourly's archives in vault-offsite..."
+# docs/offsite-copies.md#copies-in-another-repository. Written as finished, with
+# made-up archive ids. The next copy is days away and none follows a backup, so
+# the vault keeps the archives its other pages show. Copy now does copy.
+PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -v ON_ERROR_STOP=1 > /dev/null <<SQL
+INSERT INTO repo_copies
+    (repo_id, target_repo_id, enabled, after_backup, cron_expression, max_lag_hours, next_run_at,
+     last_run_at, last_outcome, last_synced_at)
+SELECT id, $VAULT_ID, true, false, '0 5 * * *', 48, NOW() + interval '6 days',
+       NOW() - interval '7 hours', 'ok', NOW() - interval '7 hours'
+FROM repos WHERE name = 'database-hourly';
+INSERT INTO repo_copy_archives (repo_id, archive_id)
+SELECT c.repo_id, md5(n::text) || md5('demo' || n)
+FROM repo_copies c, generate_series(1, 24) AS n;
+SQL
+
 echo "==> Demo data seeded successfully."

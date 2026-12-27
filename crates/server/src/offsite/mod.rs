@@ -11,10 +11,14 @@
 //!
 //! A copy holds the repository's lock in Assimilate, and does not count if
 //! borg wrote to the repository from elsewhere meanwhile; see [`copy`].
+//!
+//! The archives can be copied to another borg repository instead, or as well;
+//! see [`repo_copy`].
 
 mod bucket;
 mod copy;
 mod layout;
+pub mod repo_copy;
 mod source;
 #[cfg(test)]
 mod tests;
@@ -41,7 +45,7 @@ use crate::{
     api::append_only::ssh_port,
     db::{
         self,
-        offsite::{OffsiteCopyRow, SyncedCopy},
+        offsite::{BehindCopy, OffsiteCopyRow, SyncedCopy},
     },
     error::ApiError,
     maintenance,
@@ -262,6 +266,12 @@ pub async fn run_due(state: &AppState) {
     if let Err(e) = report_behind(state).await {
         tracing::error!(error = %e, "failed to look for offsite copies that are behind");
     }
+    if let Err(e) = repo_copy::start_due(state).await {
+        tracing::error!(error = %e, "failed to start the repository copies that are due");
+    }
+    if let Err(e) = repo_copy::report_behind(state).await {
+        tracing::error!(error = %e, "failed to look for repository copies that are behind");
+    }
 }
 
 async fn start_due(state: &AppState) -> Result<(), ApiError> {
@@ -276,18 +286,23 @@ async fn start_due(state: &AppState) -> Result<(), ApiError> {
 }
 
 async fn report_behind(state: &AppState) -> Result<(), ApiError> {
-    for copy in db::offsite::claim_behind(&state.pool, Timestamp::now()).await? {
+    let behind = db::offsite::claim_behind(&state.pool, Timestamp::now()).await?;
+    notify_behind(state, behind, "the offsite copy").await;
+    Ok(())
+}
+
+async fn notify_behind(state: &AppState, behind: Vec<BehindCopy>, what: &str) {
+    for copy in behind {
         let last = copy.last_synced_at.map_or_else(
             || "it was never copied".to_owned(),
             |at| format!("the last copy is from {at}"),
         );
         let message = format!(
-            "the offsite copy is more than {} hours behind: {last}",
+            "{what} is more than {} hours behind: {last}",
             copy.max_lag_hours
         );
         notify(state, copy.repo_id, EventType::OffsiteCopyBehind, &message).await;
     }
-    Ok(())
 }
 
 async fn notify(state: &AppState, repo_id: i64, event_type: EventType, message: &str) {

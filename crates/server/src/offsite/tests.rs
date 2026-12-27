@@ -4,7 +4,7 @@
 //! Copies from a stand-in repository host to an S3 server in memory.
 
 mod fake_s3;
-mod runs;
+pub(super) mod runs;
 
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT archive_id FROM repo_copy_archives WHERE repo_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "archive_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repo_copy_archives",
+            "name": "archive_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5ef03f43eae5a2a5f11a40214a8955b6dcb4bdd80f2e6c9d067cf3b5328a9fc2"
+}

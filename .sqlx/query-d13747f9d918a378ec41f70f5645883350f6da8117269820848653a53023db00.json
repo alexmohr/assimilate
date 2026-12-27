@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH RECURSIVE reached(id) AS (\n             SELECT target_repo_id FROM repo_copies WHERE repo_id = $2\n             UNION\n             SELECT c.target_repo_id FROM repo_copies c JOIN reached ON c.repo_id = reached.id\n           )\n           SELECT EXISTS (SELECT 1 FROM reached WHERE id = $1) AS \"found!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "found!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d13747f9d918a378ec41f70f5645883350f6da8117269820848653a53023db00"
+}

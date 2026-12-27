@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.archive_name AS \"archive_name!\", a.hostname, r.original_size\n               FROM backup_reports r JOIN agents a ON a.id = r.agent_id\n               WHERE r.repo_id = $1 ORDER BY r.archive_name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "archive_name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "backup_reports",
+            "name": "archive_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "hostname",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "hostname"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "original_size",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "backup_reports",
+            "name": "original_size"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "ed87949a28c922c098ab5ac4a14aaa2ff08ab3ac76d4e60240527cb0320b370f"
+}

@@ -77,6 +77,8 @@ pub mod prune;
 pub mod redact;
 /// The checked SSH user, host and path that locate a borg repository.
 pub mod repo_address;
+/// Copies of a repository's archives in another repository.
+pub mod repo_copy;
 /// API response DTOs returned by the server's REST endpoints.
 pub mod responses;
 /// Where on a host a restore writes its files.

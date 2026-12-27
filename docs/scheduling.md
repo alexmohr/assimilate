@@ -272,6 +272,9 @@ A host lists everything it backs up on its [Sources tab](agents.md#sources): its
 
 Global excludes apply in every mode unless **Advanced → Ignore global excludes** is on. A new schedule is refused when it could never back anything up: own files with no path, each host's files when any of its hosts lists none, or no files and neither virtual machines nor databases. An edit is held to the same rule; switching a schedule to each host's files checks every host it targets, while moving a schedule that already takes each host's files to another host does not, so you can set up that host's paths afterwards. Until you do, the schedule's page and its **Sources** settings warn **No files will be backed up on N hosts**, naming each host with no paths and linking to its **Sources** tab, the same way they warn about hosts with no virtual machines or database sources.
 
+!!! warning "Paths with `/./` lose what comes before it"
+    borg stores `/srv/./data` as `data`, not as `srv/data`. A restore to **Original paths** therefore writes to `/data`: restore into the folder `/srv` instead. Comparing such a file with the one on the host now finds it in no source.
+
 With **Own files** on a multi-host schedule, turn on **Different paths per host** to give each host its own paths; the excludes, patterns and commands stay shared.
 
 !!! note "Schedules from before files modes"
@@ -280,6 +283,8 @@ With **Own files** on a multi-host schedule, turn on **Different paths per host*
 ### Canary check
 
 With **Canary verification** on, each run writes a small canary file into the first source directory, and extracts it again from the archive right after `borg create`. The extract reads the archive's whole list of files, so it also catches an archive whose metadata was written corrupt, on the day it is written rather than when a later prune or restore trips over it.
+
+The file is written after the pre-backup commands and before any filesystem snapshot, and removed before the post-backup commands, so those commands may mount and unmount the source. It is also removed when the run fails or is cancelled. A file that an agent killed during a run left behind goes with a later run that writes its canary into the same directory, once the file is a day old.
 
 A failed check ends the run as a **Warning**: its report names the archive and borg's error, its entry in the [Activity Log](activity.md) shows **Canary check: Failed**, and a [**Canary Failed**](notifications.md#supported-events) notification goes out. The run is not marked failed, because the archive exists and may hold everything but the damaged part, and a repeat of the backup is not what it needs. Check the repository, and run the backup again once it is sound.
 
@@ -599,10 +604,10 @@ curl -X POST https://your-server/api/repos/<repo id>/dry-run \
   -d '{"schedule_id": <schedule id>}'
 ```
 
-The server sends a `DryRun` message to the agent, which runs `borg create --dry-run` and reports back the files that would be included, each with its size, and their total size.
+The server sends a `DryRun` message to the agent, which runs `borg create --dry-run` and reports back the files that would be included, each with its size, and their total size. Excluded files are not listed. borg reports no sizes in a dry run, so the agent reads them from the disk: they are the sizes before compression and deduplication, and folders and links count as 0.
 
 !!! note
-    Dry-run uses the same backup sources and exclude and include patterns as the real backup. No hook commands run, no archive is created and no data is written to the repository.
+    Dry-run uses the same backup sources and exclude and include patterns as the real backup, and leaves out the same cache folders and folders holding a `.nobackup` file. No hook commands run, no archive is created and no data is written to the repository.
 
 ## Browsing Archives from a Schedule
 

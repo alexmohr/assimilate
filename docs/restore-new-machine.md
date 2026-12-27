@@ -115,7 +115,7 @@ The restore runs on the agent, and a browser is not needed for it. The **Restore
 !!! warning "Restored does not mean without warnings"
     A restore during which borg only warned, for example about a file it could not write, also ends as **Restored**. The files it warned about are not counted, but the page does not name them. Read the agent's log, for example with `journalctl -u assimilate-agent`, and look for `borg extract warnings`.
 
-With **Canary verification** on, the first source folder also holds a small `.assimilate-canary-...` file from the backup. Delete it.
+With **Canary verification** on, the first source folder also holds a small `.assimilate-canary-...` file from the backup. Delete it, or leave it to the next backup from that folder that writes a canary.
 
 ## 6. Restore databases and virtual machines
 

@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use futures_util::StreamExt as _;
 use shared::{protocol::AgentToServer, time::Timestamp, types::DryRunFile};
 use tokio::sync::mpsc;
 use tracing::{error, info};
@@ -12,9 +13,59 @@ use super::{
     transport::setup_ssh_forward,
 };
 use crate::{
-    backup::include_descent::{Rules, Selection},
+    backup::{
+        SKIP_MARKED_FOLDERS,
+        include_descent::{Rules, Selection},
+    },
     borg::Borg,
 };
+
+/// How many files are measured at once.
+const MEASURED_AT_ONCE: usize = 32;
+
+/// What `borg create --list` says it does with an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ItemStatus {
+    BackedUp,
+    /// An exclude pattern or a marked folder leaves it out.
+    Excluded,
+    /// borg could not read it.
+    Unreadable,
+}
+
+impl From<&str> for ItemStatus {
+    fn from(status: &str) -> Self {
+        match status {
+            "x" => Self::Excluded,
+            "E" => Self::Unreadable,
+            _ => Self::BackedUp,
+        }
+    }
+}
+
+/// `files` with the size each has now, and their total. Only regular files
+/// hold data: folders, links and whatever is already gone count as empty.
+async fn measured(files: Vec<DryRunFile>) -> (Vec<DryRunFile>, i64) {
+    let files: Vec<DryRunFile> = futures_util::stream::iter(files)
+        .map(|file| async move {
+            let size = tokio::fs::symlink_metadata(&file.path)
+                .await
+                .ok()
+                .filter(std::fs::Metadata::is_file)
+                .map_or(0, |metadata| metadata.len());
+            DryRunFile {
+                size: i64::try_from(size).unwrap_or(i64::MAX),
+                ..file
+            }
+        })
+        .buffered(MEASURED_AT_ONCE)
+        .collect()
+        .await;
+    let total = files
+        .iter()
+        .fold(0i64, |total, file| total.saturating_add(file.size));
+    (files, total)
+}
 
 /// What was `written`, or `None` once an `OperationFailed` said why `what`
 /// could not be.
@@ -131,11 +182,12 @@ pub(super) async fn run_dry_run_task(
         .map(|f| f.path().to_string_lossy().into_owned());
     let exclude_file_path = exclude_file.path().to_string_lossy().into_owned();
 
-    let flags = dry_run_create_args(
+    let mut flags = dry_run_create_args(
         &archive_spec,
         include_file_path.as_deref(),
         &exclude_file_path,
     );
+    flags.splice(1..1, SKIP_MARKED_FOLDERS);
     let args = Borg::args_with_positional(&flags, &backup_sources);
 
     info!(repo_id = ?repo_id, "running borg create --dry-run");
@@ -175,7 +227,9 @@ pub(super) async fn run_dry_run_task(
     }
 
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let (files, total_size) = parse_dry_run_output(&stderr);
+    // borg counts no bytes in a dry run.
+    let (files, _) = parse_dry_run_output(&stderr);
+    let (files, total_size) = measured(files).await;
 
     info!(repo_id = ?repo_id, file_count = files.len(), total_size, "borg dry-run completed");
 
@@ -204,6 +258,11 @@ pub(super) fn parse_dry_run_output(stderr: &str) -> (Vec<DryRunFile>, i64) {
                 let Some(path) = value.get("path").and_then(serde_json::Value::as_str) else {
                     continue;
                 };
+                let status = value.get("status").and_then(serde_json::Value::as_str);
+                match status.map_or(ItemStatus::BackedUp, ItemStatus::from) {
+                    ItemStatus::BackedUp => {}
+                    ItemStatus::Excluded | ItemStatus::Unreadable => continue,
+                }
                 files.push(DryRunFile {
                     path: path.to_owned(),
                     size: 0,

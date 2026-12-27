@@ -393,6 +393,15 @@ impl VmSnapshotConfig {
             .and_then(|candidate| candidate.included)
             .unwrap_or_else(|| self.selection.includes_untouched())
     }
+
+    /// The domains somebody turned on by name, as opposed to those only
+    /// [`VmSnapshotConfig::selection`] includes.
+    pub fn selected(&self) -> impl Iterator<Item = &str> {
+        self.domains
+            .iter()
+            .filter(|domain| domain.included == Some(true))
+            .map(|domain| domain.name.as_str())
+    }
 }
 
 #[cfg(test)]

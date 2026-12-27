@@ -1000,6 +1000,16 @@ impl VmStager {
             .collect())
     }
 
+    /// The domains selected by name that this host does not have.
+    pub async fn missing_domains(&self) -> Result<Vec<String>, VmError> {
+        let mut missing: Vec<String> = self.config.selected().map(ToOwned::to_owned).collect();
+        if !missing.is_empty() {
+            let listed = self.list_domains().await?;
+            missing.retain(|domain| !listed.contains(domain));
+        }
+        Ok(missing)
+    }
+
     /// The run state of one domain.
     async fn domain_state(&self, domain: &str) -> VmState {
         self.virsh(&["domstate", domain])

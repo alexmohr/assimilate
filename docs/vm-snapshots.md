@@ -139,6 +139,8 @@ The host decides which domains are backed up; each schedule decides whether it t
 
 Staging runs before `borg create`. A domain that cannot be staged fails the run and the reason is reported against the schedule, because an archive that quietly holds last night's image is worse than a run you are told about.
 
+A domain you turned on yourself that libvirt no longer lists, because it was undefined or renamed, has nothing to stage. The rest of the host is still backed up, and the run ends with a **warning** that names the domain. Images an earlier run staged for it stay in the staging directory, and so in the archive. Turn the domain off to end the warning. A domain that **All except excluded** only includes by default can go without one.
+
 ## Storage limits
 
 A limit caps what one domain may occupy below the staging directory, counted as allocated blocks rather than apparent size. The host's **default limit per domain** applies unless the domain carries its own. Zero means no limit.

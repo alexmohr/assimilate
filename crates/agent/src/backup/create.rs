@@ -25,6 +25,11 @@ use crate::{
     database::{CommandExec, PreparedDumps},
 };
 
+/// Leaves out every folder marked as a cache or as not to be backed up. A dry
+/// run gives borg the same.
+pub(crate) const SKIP_MARKED_FOLDERS: [&str; 3] =
+    ["--exclude-caches", "--exclude-if-present", ".nobackup"];
+
 /// What `borg create` reads besides the live backup sources.
 pub(super) struct ReadFrom<'a, E: CommandExec> {
     /// The database dumps it streams into the archive.
@@ -476,10 +481,8 @@ impl BackupEngine {
             "--progress".to_owned(),
             "--compression".to_owned(),
             Self::compression_arg(&target.compression),
-            "--exclude-caches".to_owned(),
-            "--exclude-if-present".to_owned(),
-            ".nobackup".to_owned(),
         ];
+        flags.extend(SKIP_MARKED_FOLDERS.map(str::to_owned));
 
         // Listed before --exclude-from: borg tests patterns in the order they
         // are given on the command line, first match wins, so an include here

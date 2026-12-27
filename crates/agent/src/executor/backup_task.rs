@@ -7,14 +7,17 @@ use shared::{
     types::{BackupStatus, BackupWarningKind, RepoConfig, RepoId, canary_failure_warning},
 };
 use tokio::sync::mpsc;
-use tracing::{error, warn};
+use tracing::error;
 
 use super::{
-    BackupTaskContext, databases::prepare_dumps, send_outbound, transport::setup_ssh_forward,
-    vms::stage_configured_machines,
+    BackupTaskContext,
+    databases::prepare_dumps,
+    send_outbound,
+    transport::setup_ssh_forward,
+    vms::{missing_machines_warning, stage_configured_machines},
 };
 use crate::{
-    backup::{BackupEngine, BackupError, BackupResult, BackupTarget, CanaryResult, CanaryToken},
+    backup::{BackupEngine, BackupError, BackupResult, BackupTarget, CanaryResult, RunCanary},
     database::{DumpMonitor, PreparedDumps, ReportDump, RuntimeClients, dump_limit},
 };
 
@@ -101,7 +104,10 @@ pub(super) async fn run_backup_task(
         repo_id,
     });
 
-    let dumps = match prepare_run(&target, schedule_id, outbound_tx, engine).await {
+    let mut warnings = Vec::new();
+    let prepared = prepare_run(&target, schedule_id, outbound_tx, engine, &mut warnings).await;
+    target.setup_warnings.extend(warnings);
+    let dumps = match prepared {
         Ok(dumps) => {
             dumps.map(|dumps| dumps.monitored(dump_monitor(repo_id, &target, outbound_tx)))
         }
@@ -126,11 +132,15 @@ pub(super) async fn run_backup_task(
     let transport = setup_ssh_forward(&mut target, &hostname, &server).await;
     target.transport = Some(std::sync::Arc::new(transport));
 
-    let canary = write_canary_if_enabled(repo_id, &target).await;
+    // Dropped with this run however it ends, a cancel included, and its file
+    // with it.
+    let mut canary = target
+        .canary_enabled
+        .then(|| RunCanary::new(engine.task_registry().clone()));
 
     let (log_tx, log_forwarder) = spawn_log_forwarder(repo_id, schedule_id, outbound_tx.clone());
     let completed: CompletedBackup = match engine
-        .run_backup_with_dumps(&target, canary.as_ref(), Some(log_tx), dumps.as_ref())
+        .run_backup_with_dumps(&target, canary.as_mut(), Some(log_tx), dumps.as_ref())
         .await
     {
         Ok(result) => build_backup_report(
@@ -142,27 +152,14 @@ pub(super) async fn run_backup_task(
         ),
         Err(e) => {
             let failed_command_source = e.failed_command_source();
-            let (reason, command) = match e {
-                BackupError::Skipped(reason) => {
-                    error!(repo_id = ?repo_id, reason = %reason, "backup skipped, treating as failure");
-                    (reason, Some(borg_command))
-                }
-                e => {
-                    error!(repo_id = ?repo_id, error = %e, "backup failed");
-                    let command = e
-                        .borg_command()
-                        .map(ToOwned::to_owned)
-                        .or(Some(borg_command));
-                    (e.to_string(), command)
-                }
-            };
+            let (reason, command) = failure_of(repo_id, e, borg_command);
             let mut report = make_failed_report(
                 repo_id,
                 schedule_id,
                 started_at,
                 reason,
                 run_id.clone(),
-                command,
+                Some(command),
             );
             report.failed_command_source = failed_command_source;
             failed_with_setup_warnings(report, &target.setup_warnings).into()
@@ -172,6 +169,10 @@ pub(super) async fn run_backup_task(
     if let Some(dumps) = dumps {
         dumps.remove().await;
     }
+    // Still there if the run failed before borg was started.
+    if let Some(canary) = &mut canary {
+        canary.remove().await;
+    }
 
     if let Err(e) = log_forwarder.await {
         tracing::debug!(error = %e, "log forwarder task panicked");
@@ -180,11 +181,22 @@ pub(super) async fn run_backup_task(
     let (msg, canary_result) = completed.into_message();
     send_outbound(outbound_tx, msg).await;
 
-    if let Some(canary) = &canary {
-        let nonce = canary.nonce.clone();
+    if let Some(token) = canary.as_ref().and_then(RunCanary::token) {
+        let nonce = token.nonce.clone();
         send_canary_result(repo_id, nonce, run_id, canary_result, outbound_tx).await;
-        BackupEngine::cleanup_canary(canary).await;
     }
+}
+
+/// Why the backup into `repo_id` that ended with `error` failed, and the borg
+/// command to show for it: `planned`, unless another one failed.
+fn failure_of(repo_id: RepoId, error: BackupError, planned: String) -> (String, String) {
+    if let BackupError::Skipped(reason) = error {
+        error!(?repo_id, %reason, "backup skipped, treating as failure");
+        return (reason, planned);
+    }
+    error!(?repo_id, %error, "backup failed");
+    let command = error.borg_command().map_or(planned, ToOwned::to_owned);
+    (error.to_string(), command)
 }
 
 /// What watches the dumps of `target`'s backup into `repo_id`.
@@ -228,12 +240,15 @@ pub(super) fn dump_reports(
 /// Virtual machines are staged first, so the archive holds the images this run
 /// produced. A domain that could not be staged, or a database that cannot be
 /// dumped, fails the backup: an archive that quietly holds last night's image
-/// or lacks a database is worse than a run the operator is told about.
+/// or lacks a database is worse than a run the operator is told about. What is
+/// selected but not on the host now is named in `warnings` instead: nothing is
+/// there to back up, and the rest of the host still needs its backup.
 async fn prepare_run(
     target: &BackupTarget,
     schedule_id: Option<i64>,
     outbound_tx: &mpsc::Sender<AgentToServer>,
     engine: &BackupEngine,
+    warnings: &mut Vec<String>,
 ) -> Result<Option<PreparedDumps<RuntimeClients>>, String> {
     // Before anything runs: a backup the host refuses changes nothing.
     engine
@@ -242,7 +257,8 @@ async fn prepare_run(
         .await
         .map_err(|refusal| refusal.to_string())?;
     stage_configured_machines(target, schedule_id, outbound_tx, engine).await?;
-    prepare_dumps(target).await
+    warnings.extend(missing_machines_warning(target, engine).await?);
+    prepare_dumps(target, warnings).await
 }
 
 /// Reports a backup that failed before borg was even reached, so the run shows
@@ -368,21 +384,6 @@ impl From<shared::types::BackupReport> for CompletedBackup {
             report,
             warning_kind: BackupWarningKind::General,
             canary_result: None,
-        }
-    }
-}
-
-/// Writes the canary file a canary-enabled target checks after the backup;
-/// a failure to write it is logged and the backup goes on without one.
-async fn write_canary_if_enabled(repo_id: RepoId, target: &BackupTarget) -> Option<CanaryToken> {
-    if !target.canary_enabled {
-        return None;
-    }
-    match BackupEngine::write_canary(&target.backup_sources).await {
-        Ok(c) => Some(c),
-        Err(e) => {
-            warn!(repo_id = ?repo_id, error = %e, "canary write failed, proceeding without");
-            None
         }
     }
 }

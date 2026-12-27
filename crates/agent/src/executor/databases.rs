@@ -9,7 +9,8 @@ use super::{Executor, command::ScanDatabasesRequest, send_outbound};
 use crate::{
     backup::BackupTarget,
     database::{
-        PreparedDumps, RuntimeClients, describe_sources, find_all, plan_dumps, schedule_dir,
+        PreparedDumps, RuntimeClients, SourceCandidate, describe_sources, find_all, plan_dumps,
+        schedule_dir,
     },
 };
 
@@ -17,8 +18,12 @@ use crate::{
 /// databases. `Ok(None)` is a backup without dumps; an error is the reason the
 /// backup must not run, since an archive missing a database the operator
 /// selected is worse than a failed run they are told about.
+///
+/// A source selected by name that is not there now, such as a stopped
+/// container, does not stop the backup: `warnings` says it was left out.
 pub(super) async fn prepare_dumps(
     target: &BackupTarget,
+    warnings: &mut Vec<String>,
 ) -> Result<Option<PreparedDumps<RuntimeClients>>, String> {
     let Some(config) = &target.database_backup else {
         return Ok(None);
@@ -34,6 +39,7 @@ pub(super) async fn prepare_dumps(
     if let Some(failure) = found.failure() {
         return Err(format!("{failure}; cannot dump databases"));
     }
+    warnings.extend(missing_sources_warning(config, &found.sources));
     let jobs = plan_dumps(&found.clients, config, &found.sources)
         .await
         .map_err(|e| format!("could not list the databases to dump: {e}"))?;
@@ -51,6 +57,27 @@ pub(super) async fn prepare_dumps(
         .await
         .map(Some)
         .map_err(|e| format!("could not create the dump pipes in {}: {e}", dir.display()))
+}
+
+/// The run's warning about the sources `config` selects by name that are not
+/// among those `found`, if any is not.
+fn missing_sources_warning(
+    config: &DatabaseBackupConfig,
+    found: &[SourceCandidate],
+) -> Option<String> {
+    let missing: Vec<String> = config
+        .selected()
+        .filter(|&id| found.iter().all(|source| &source.id != id))
+        .map(ToString::to_string)
+        .collect();
+    (!missing.is_empty()).then(|| {
+        format!(
+            "These databases are selected on this host, but were not found, so the archive does \
+             not hold them: {}. Start them again, or turn them off in the host's database \
+             settings if they are gone for good.",
+            missing.join(", ")
+        )
+    })
 }
 
 impl Executor {
@@ -122,6 +149,122 @@ mod tests {
     };
 
     use super::*;
+
+    /// Prepares the dumps of `target`, whatever it warns about.
+    async fn prepare_dumps(
+        target: &BackupTarget,
+    ) -> Result<Option<PreparedDumps<RuntimeClients>>, String> {
+        super::prepare_dumps(target, &mut Vec::new()).await
+    }
+
+    #[cfg(unix)]
+    fn docker_source(name: &str, included: Option<bool>) -> DatabaseSourceConfig {
+        DatabaseSourceConfig {
+            id: DatabaseSourceId {
+                runtime: DatabaseRuntime::Docker,
+                namespace: "shop".to_owned(),
+                name: name.to_owned(),
+            },
+            included,
+        }
+    }
+
+    /// The warnings of a run of a host whose engine runs no container and
+    /// whose own SQLite files are dumped when `host` is set, with whether it
+    /// dumps anything.
+    #[cfg(unix)]
+    async fn prepared_without_containers(
+        selection: DatabaseSelectionMode,
+        mut sources: Vec<DatabaseSourceConfig>,
+        host: bool,
+    ) -> (bool, Vec<String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = crate::tests::fake_docker::FakeDocker::start(Vec::new());
+        let mut runtimes = DatabaseRuntimes {
+            docker: true,
+            docker_socket: Some(engine.socket()),
+            ..DatabaseRuntimes::default()
+        };
+        if host {
+            runtimes.host_sqlite.enabled = true;
+            runtimes.host_sqlite.files = vec!["/srv/app.db".to_owned()];
+            sources.extend(
+                crate::database::host_sources(&runtimes)
+                    .into_iter()
+                    .map(|source| DatabaseSourceConfig {
+                        id: source.id,
+                        included: Some(true),
+                    }),
+            );
+        }
+        let target = BackupTarget {
+            schedule_id: Some(4),
+            database_backup: Some(DatabaseBackupConfig {
+                enabled: true,
+                selection,
+                sources,
+                runtimes,
+                dump_dir: dir.path().join("dumps").to_string_lossy().into_owned(),
+            }),
+            ..BackupTarget::default()
+        };
+        let mut warnings = Vec::new();
+        let dumps = super::prepare_dumps(&target, &mut warnings).await.unwrap();
+        (dumps.is_some(), warnings)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_selected_source_that_is_not_there_is_named_and_the_others_are_dumped() {
+        let sources = vec![
+            docker_source("orders", Some(true)),
+            docker_source("users", Some(true)),
+            docker_source("excluded", Some(false)),
+            docker_source("untouched", None),
+        ];
+        for selection in [DatabaseSelectionMode::Selected, DatabaseSelectionMode::All] {
+            let (dumped, warnings) =
+                prepared_without_containers(selection, sources.clone(), true).await;
+            assert!(dumped, "the source that is there is dumped");
+            let [warning] = warnings.as_slice() else {
+                panic!("one warning: {warnings:?}");
+            };
+            assert!(
+                warning.contains("hold them: docker:shop/orders, docker:shop/users."),
+                "{warning}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_run_none_of_whose_selected_sources_is_there_warns_too() {
+        let (dumped, warnings) = prepared_without_containers(
+            DatabaseSelectionMode::Selected,
+            vec![docker_source("orders", Some(true))],
+            false,
+        )
+        .await;
+        assert!(!dumped);
+        assert!(
+            warnings.iter().any(|w| w.contains("docker:shop/orders")),
+            "{warnings:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_source_nobody_selected_by_name_may_be_gone() {
+        let sources = vec![
+            docker_source("excluded", Some(false)),
+            docker_source("untouched", None),
+        ];
+        for selection in [DatabaseSelectionMode::Selected, DatabaseSelectionMode::All] {
+            let ran = prepared_without_containers(selection, sources.clone(), false).await;
+            assert_eq!(ran, (false, Vec::new()));
+        }
+    }
+
     use crate::tests::{
         fake_kube::{FakeKube, Reply},
         messages::database_scan_result,

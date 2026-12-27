@@ -6,7 +6,7 @@
 //! there, and two runs sharing a directory must not see each other's file.
 
 use super::*;
-use crate::backup::canary::{CANARY_FILE_PREFIX, create_canary_file};
+use crate::backup::canary::{CANARY_FILE_PREFIX, create_canary_file, remove_leftovers};
 
 #[tokio::test]
 async fn write_canary_names_the_file_after_the_run() {
@@ -194,4 +194,202 @@ async fn cleanup_canary_survives_a_file_it_cannot_remove() {
     BackupEngine::cleanup_canary(&token).await;
 
     assert!(path.exists());
+}
+
+/// The canary files in `dir`.
+async fn canaries_in(dir: &Path) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut entries = tokio::fs::read_dir(dir).await.unwrap();
+    while let Some(entry) = entries.next_entry().await.unwrap() {
+        names.push(entry.file_name().to_string_lossy().into_owned());
+    }
+    names.retain(|name| name.starts_with(CANARY_FILE_PREFIX));
+    names.sort();
+    names
+}
+
+/// A repository of the real borg, which `BORG_BINARY` picks, and the folder
+/// `srv/data` to back up into it.
+#[cfg(unix)]
+struct RealRepo {
+    dir: tempfile::TempDir,
+    engine: BackupEngine,
+}
+
+#[cfg(unix)]
+impl RealRepo {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        tokio::fs::create_dir_all(dir.path().join("srv/data"))
+            .await
+            .unwrap();
+        let env = ["repo", "base"].map(|name| dir.path().join(name).display().to_string());
+        let env = ["BORG_REPO", "BORG_BASE_DIR"]
+            .map(str::to_owned)
+            .into_iter()
+            .zip(env)
+            .collect();
+        let engine = BackupEngine::with_config(crate::borg::test_binary(), env);
+        let init = ["init", "--encryption", "repokey"];
+        let target = test_target();
+        let output = engine
+            .run_borg_command(&target, &init, &borg_env(&target))
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Self { dir, engine }
+    }
+
+    /// The canary check of a backup of `target`.
+    async fn checked(&self, target: &BackupTarget) -> CanaryResult {
+        let mut canary = RunCanary::new(TaskRegistry::default());
+        self.engine
+            .run_backup_with_dumps::<crate::database::RuntimeClients>(
+                target,
+                Some(&mut canary),
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+            .canary_result
+            .expect("the canary is checked")
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_canary_is_found_however_its_source_is_written() {
+    let repo = RealRepo::new().await;
+    let root = repo.dir.path().display();
+    let sources = [
+        format!("{root}/srv/data"),
+        format!("{root}/srv/data/."),
+        format!("{root}//srv//data/"),
+        format!("{root}/srv/../srv/data"),
+        // borg archives what follows the first `/./`.
+        format!("{root}/srv/./data"),
+        format!("{root}/srv/data/./"),
+        format!("{root}/srv/data/./."),
+        format!("{root}/./srv/./data"),
+        format!("{root}/srv/data/../.././srv/data"),
+    ];
+    for (number, source) in sources.into_iter().enumerate() {
+        let target = BackupTarget {
+            hostname: format!("host{number}"),
+            backup_sources: vec![source.clone()],
+            ..test_target()
+        };
+        let checked = repo.checked(&target).await;
+        assert!(checked.success, "{source}: {:?}", checked.error_message);
+    }
+}
+
+/// The hidden file under a mount point, and the check that failed because the
+/// file was not on what was mounted.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_canary_is_in_the_source_only_between_the_backup_commands() {
+    let repo = RealRepo::new().await;
+    let source = repo.dir.path().join("srv/data/mounted");
+    let left = repo.dir.path().join("left");
+    let (shown, listing) = (source.display(), left.display());
+    let mut target = BackupTarget {
+        backup_sources: vec![source.display().to_string()],
+        ..test_target()
+    };
+    target.pre_backup_commands = vec![HookCommand::new(format!("mkdir '{shown}'"))];
+    target.post_backup_commands = vec![HookCommand::new(format!(
+        "ls -A '{shown}' > '{listing}' && rmdir '{shown}'"
+    ))];
+
+    let checked = repo.checked(&target).await;
+
+    assert!(checked.success, "{:?}", checked.error_message);
+    assert_eq!(tokio::fs::read_to_string(&left).await.unwrap(), "");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_canary_that_cannot_be_written_leaves_the_backup_without_one() {
+    let mut canary = RunCanary::new(TaskRegistry::default());
+    // procfs has directories no file can be created in, even by root.
+    let ((), logs) = crate::tests::logs::logs_while(canary.write(&["/proc/self".to_owned()])).await;
+
+    assert!(canary.token().is_none());
+    assert!(logs.contains("proceeding without"), "{logs}");
+    // Nothing to remove, and nothing reported about it.
+    let ((), logs) = crate::tests::logs::logs_while(canary.remove()).await;
+    assert_eq!(logs, "");
+}
+
+/// Creates the file `name` in `dir`, last changed `hours` ago.
+fn aged(dir: &Path, name: &str, hours: u64) {
+    let file = std::fs::File::options()
+        .write(true)
+        .create_new(true)
+        .open(dir.join(name))
+        .unwrap();
+    let then = std::time::SystemTime::now()
+        .checked_sub(Duration::from_hours(hours))
+        .unwrap();
+    file.set_modified(then).unwrap();
+}
+
+#[tokio::test]
+async fn only_old_canary_files_of_no_running_backup_are_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let sources = [dir.path().to_string_lossy().into_owned()];
+    let mut parallel = RunCanary::new(TaskRegistry::default());
+    parallel.write(&sources).await;
+    let parallel_name = format!(
+        "{CANARY_FILE_PREFIX}{}",
+        parallel.token().expect("it was written").nonce
+    );
+    // A run that takes days is still a run.
+    tokio::fs::remove_file(dir.path().join(&parallel_name))
+        .await
+        .unwrap();
+    aged(dir.path(), &parallel_name, 72);
+    let named = |nonce: &str| format!("{CANARY_FILE_PREFIX}{nonce}");
+    let left_behind = named("0b7e0f6c-3a52-4b8e-9a53-0d6a2a7c1f10");
+    let kept = [
+        // Written by another host backing up the same share just now.
+        (named("1b7e0f6c-3a52-4b8e-9a53-0d6a2a7c1f10"), 1),
+        // Not names a run gives its canary.
+        (named("notes"), 72),
+        (named("2B7E0F6C-3A52-4B8E-9A53-0D6A2A7C1F10"), 72),
+        (named("0b7e0f6c3a524b8e9a530d6a2a7c1f10"), 72),
+        (format!("{left_behind}.bak"), 72),
+    ];
+    aged(dir.path(), &left_behind, 72);
+    for (name, hours) in &kept {
+        aged(dir.path(), name, *hours);
+    }
+
+    let mut canary = RunCanary::new(TaskRegistry::default());
+    canary.write(&sources).await;
+    canary.remove().await;
+
+    let mut expected: Vec<String> = kept.into_iter().map(|(name, _)| name).collect();
+    expected.push(parallel_name);
+    expected.sort();
+    assert_eq!(canaries_in(dir.path()).await, expected);
+}
+
+/// Looking for old canary files is a clean-up: a folder that cannot be listed
+/// does not end the run.
+#[tokio::test]
+async fn a_folder_that_cannot_be_listed_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("not-a-folder");
+    tokio::fs::write(&file, "keep").await.unwrap();
+
+    remove_leftovers(&file).await;
+
+    assert_eq!(tokio::fs::read_to_string(&file).await.unwrap(), "keep");
 }

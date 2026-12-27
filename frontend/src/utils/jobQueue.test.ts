@@ -22,6 +22,7 @@ describe('job queue labels', () => {
       server_sync: 'Repository sync',
       break_lock: 'Break lock',
       delete_archive: 'Archive deletion',
+      undo_deletes: 'Undo deletes',
       compact_repo: 'Compaction',
       maintenance: 'Maintenance',
       mount: 'Mounted archive',

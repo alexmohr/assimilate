@@ -24,6 +24,8 @@ export function jobKindLabel(kind: QueuedJobResponse['kind']): string {
       return 'Break lock'
     case 'delete_archive':
       return 'Archive deletion'
+    case 'undo_deletes':
+      return 'Undo deletes'
     case 'compact_repo':
       return 'Compaction'
     case 'maintenance':

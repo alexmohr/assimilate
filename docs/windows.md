@@ -64,6 +64,21 @@ The run's timeline in the [Activity log](activity.md) shows when a shadow copy w
 | another program is taking a snapshot | The agent retries for five minutes. Move the schedule away from the other backup program's time. |
 | the snapshot provider failed | Read the `VSS` and `volsnap` entries in the Windows event log. |
 
+## Restore files
+
+[Restore](restore.md#agent-side-restore) to **Original paths** puts each path back on the drive it was backed up from: `C/Users/alex` goes to `C:\Users\alex` and `D/data` to `D:\data`. An archive or a selection can cover several drives.
+
+Restore into a folder by its Windows path, such as `C:\restore`. The drive letter then becomes a folder: `C/Users/alex` goes to `C:\restore\C\Users\alex`.
+
+The agent refuses a restore to **Original paths**, and writes nothing, when:
+
+- A path has no drive letter. It is from a network share (`\\nas\share\docs` is archived as `nas/share/docs`) or from a Linux or macOS host. Restore it into a folder and copy the files from there.
+- A drive the paths belong to no longer exists. Restore those paths into a folder.
+
+The agent restores one drive after the other. If borg fails on one, the restore ends as **Failed**, and its error names the drives that were restored and those that were not.
+
+borg cannot replace a file that a program holds open, or one that is marked read-only. It leaves the file as it is, warns in the agent's log, and does not count it. Stop the programs that use the files first.
+
 ## Default excludes
 
 A backup of a Windows host always leaves out what Windows keeps in the root of each drive for itself:

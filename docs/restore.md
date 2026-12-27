@@ -47,7 +47,7 @@ Agent-side restore extracts files directly on the agent machine — no data pass
 
 In the archive browser, tick the files and directories to restore and click **Restore...** in the selection bar, or choose **Restore whole archive...** in the archive's **...** menu. The [Where to restore](archives.md#where-to-restore) dialog then asks which agent to restore onto — the machine the archive came from, to begin with — and whether to put everything back at its original paths or under a folder, and shows where each item will land before you start.
 
-Every picked path is restored by one `borg extract` run, at most 1000 paths per restore; a ticked folder counts as one path however much it holds. A folder to restore under must be an absolute path without `.` or `..` components. The server refuses any other folder before the restore is recorded, and the agent checks it again before it writes anything. The restore dialog takes POSIX paths (`/srv/restore`); the [API](api-reference.md#archives) also takes a Windows drive path (`C:\restore`) for a Windows agent, which any other agent refuses.
+Every picked path is restored by one `borg extract` run, or on Windows by one for each drive the [original paths](windows.md#restore-files) lie on. A restore names at most 1000 paths; a ticked folder counts as one path however much it holds. A folder to restore under must be an absolute path without `.` or `..` components. The server refuses any other folder before the restore is recorded, and the agent checks it again before it writes anything. It is a POSIX path (`/srv/restore`), or for a Windows agent a drive path (`C:\restore`), which any other agent refuses.
 
 ### Restore Status
 

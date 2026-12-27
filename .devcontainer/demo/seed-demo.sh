@@ -1407,6 +1407,14 @@ api POST "/api/schedules" "$WEB_TEMPLATE_SCHEDULE" > /dev/null
 # volume shadow copies (docs/windows.md). Disabled, because its host is never
 # connected and would show as due.
 WIN_FILES_ID=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc "SELECT id FROM agents WHERE hostname='win-files-01'")
+# What a Windows agent reports of its host, by which the restore dialog shows
+# Windows paths.
+WIN_FILES_POLICY='{"policy": {"updates": "signed", "hooks": "any", "restore": "anywhere",
+    "database_dumps": true, "vms": true, "ssh_deploy": true, "destinations": null,
+    "sources": null, "destructive": "allow"}, "source": "unsupported", "hook_scripts": [],
+    "runs_as_root": false, "user": null, "self_update": "unsupported", "release_key": null}'
+PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -c \
+    "UPDATE agents SET host_policy = '$WIN_FILES_POLICY' WHERE id = $WIN_FILES_ID" > /dev/null
 api POST "/api/schedules" "{
     \"name\": \"Windows file server\",
     \"agent_ids\": [$WIN_FILES_ID],

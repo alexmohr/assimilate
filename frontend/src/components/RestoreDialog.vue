@@ -15,11 +15,13 @@ import { formatDate } from '../utils/format'
 import {
   destinationOf,
   folderError,
+  pathWithoutDrive,
   stagingFolder,
   targetPath,
+  withoutTrailingSlash,
   type RestoreLocation,
 } from '../utils/restoreDestination'
-import { RESTORE_STAGING_DIR, isInStagingDir } from '../utils/hostPolicy'
+import { RESTORE_STAGING_DIR, isInStagingDir, isWindowsHost } from '../utils/hostPolicy'
 import type { ArchiveEntryResponse, RestorePolicy, RestoreRun } from '../types/generated'
 import type { AgentRow } from '../types/agent'
 
@@ -93,9 +95,20 @@ const restorePolicy = computed<RestorePolicy>(() =>
   agent.value ? restorePolicyOf(agent.value) : 'anywhere',
 )
 
+const windows = computed(() => agent.value !== null && isWindowsHost(agent.value.host_policy))
+
 const folderProblem = computed<string | null>(() =>
-  locationKind.value === 'folder' ? folderError(folder.value) : null,
+  locationKind.value === 'folder' ? folderError(folder.value, windows.value) : null,
 )
+
+/** A path that was on no drive has no original place on a Windows host. */
+const driveProblem = computed<string | null>(() => {
+  const path =
+    windows.value && locationKind.value === 'original' ? pathWithoutDrive(props.paths) : null
+  return path === null
+    ? null
+    : `${path} was not backed up from a drive, so its original path on Windows is unknown. Restore it into a folder.`
+})
 
 /** A staging-only host refuses any folder outside its staging directory. */
 const stagingWarning = computed<string | null>(() =>
@@ -119,14 +132,14 @@ watch(agent, (picked) => {
 
 const location = computed<RestoreLocation>(() =>
   locationKind.value === 'folder'
-    ? { kind: 'folder', path: folder.value.trim().replace(/\/+$/, '') }
+    ? { kind: 'folder', path: withoutTrailingSlash(folder.value.trim(), windows.value) }
     : { kind: 'original' },
 )
 
 const preview = computed<{ from: string; to: string }[]>(() =>
   props.paths.slice(0, PREVIEW_LIMIT).map((path) => ({
     from: `/${path.replace(/^\/+/, '')}`,
-    to: destinationOf(path, location.value),
+    to: destinationOf(path, location.value, windows.value),
   })),
 )
 
@@ -146,6 +159,7 @@ const canSubmit = computed(
     restorePolicy.value !== 'off' &&
     !(restorePolicy.value === 'staging' && locationKind.value === 'original') &&
     folderProblem.value === null &&
+    driveProblem.value === null &&
     !submitting.value,
 )
 
@@ -294,6 +308,12 @@ async function submit(): Promise<void> {
               >
             </span>
           </label>
+          <p
+            v-if="driveProblem"
+            class="form-error"
+          >
+            {{ driveProblem }}
+          </p>
           <label class="restore-choice">
             <input
               v-model="locationKind"
@@ -320,7 +340,7 @@ async function submit(): Promise<void> {
               v-model="folder"
               class="input mono"
               type="text"
-              placeholder="/srv/restore"
+              :placeholder="windows ? 'C:\\restore' : '/srv/restore'"
               spellcheck="false"
               autocomplete="off"
               :aria-invalid="folderProblem !== null && folder !== ''"
@@ -343,7 +363,7 @@ async function submit(): Promise<void> {
       </div>
 
       <div
-        v-if="agent"
+        v-if="agent && !driveProblem"
         class="restore-dialog-preview"
         data-testid="restore-preview"
       >
@@ -355,7 +375,7 @@ async function submit(): Promise<void> {
           {{
             location.kind === 'original'
               ? 'every path back where it was backed up from'
-              : `everything under ${location.path}/`
+              : `everything under ${location.path}${windows ? '\\' : '/'}`
           }}
         </p>
         <ul

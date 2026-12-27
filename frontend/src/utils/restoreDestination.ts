@@ -24,24 +24,53 @@ function segmentKind(segment: string): 'self' | 'parent' | 'name' {
 /**
  * Why `input` is not a usable folder, or null when it is. The agent runs borg
  * in this directory, so it has to be an absolute path that cannot climb out
- * of itself; `/` itself is what "original locations" already means.
+ * of itself; `/` itself is what "original locations" already means. On a
+ * `windows` host it lies on a drive.
  */
-export function folderError(input: string): string | null {
+export function folderError(input: string, windows = false): string | null {
   const path = input.trim()
   if (path === '') return 'Enter the folder to restore into.'
-  if (!path.startsWith('/')) return 'Use an absolute path, starting with /.'
+  if (windows && !/^[a-z]:[\\/]/i.test(path)) {
+    return 'Use an absolute path, starting with a drive such as C:\\.'
+  }
+  if (!windows && !path.startsWith('/')) return 'Use an absolute path, starting with /.'
   const isControl = (ch: string): boolean => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f
   if ([...path].some(isControl)) return 'The path contains a control character.'
-  if (path.split('/').some((segment) => segmentKind(segment) !== 'name')) {
+  if (path.split(windows ? /[\\/]/ : '/').some((segment) => segmentKind(segment) !== 'name')) {
     return 'The path must not contain . or .. segments.'
   }
-  if (path.replace(/\/+$/, '') === '') return 'Choose "Original paths" to restore to /.'
+  const folder = withoutTrailingSlash(path, windows)
+  if (windows && folder.length === 2) return 'Name a folder on the drive, such as C:\\restore.'
+  if (folder === '') return 'Choose "Original paths" to restore to /.'
   return null
 }
 
+/** `folder` as the restore request takes it. */
+export function withoutTrailingSlash(folder: string, windows = false): string {
+  return folder.replace(windows ? /[\\/]+$/ : /\/+$/, '')
+}
+
+/**
+ * The first of `paths` that no drive letter starts, if any. borg for Windows
+ * archives `C:\Users` as `C/Users`; a Windows agent refuses to restore anything
+ * else to its original path, as it cannot tell where that was.
+ */
+export function pathWithoutDrive(paths: readonly string[]): string | null {
+  return paths.find((path) => !/^\/*[a-z](\/|$)/i.test(path)) ?? null
+}
+
 /** Where `archivePath` ends up on the agent, for the preview. */
-export function destinationOf(archivePath: string, location: RestoreLocation): string {
+export function destinationOf(
+  archivePath: string,
+  location: RestoreLocation,
+  windows = false,
+): string {
   const relative = archivePath.replace(/^\/+/, '')
+  if (windows) {
+    const names = relative.replaceAll('/', '\\')
+    if (location.kind === 'folder') return `${withoutTrailingSlash(location.path, true)}\\${names}`
+    return `${names.charAt(0).toUpperCase()}:\\${names.slice(2)}`
+  }
   if (location.kind === 'original') return `/${relative}`
   return `${location.path.replace(/\/+$/, '')}/${relative}`
 }

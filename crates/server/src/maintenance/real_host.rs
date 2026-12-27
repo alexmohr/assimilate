@@ -61,6 +61,18 @@ fn path_with_borg() -> String {
     joined.into_string().unwrap()
 }
 
+async fn until_answered(port: u16) {
+    let mut tries = 0u32;
+    while tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .is_err()
+    {
+        tries = tries.saturating_add(1);
+        assert!(tries < 100, "sshd does not answer");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 impl RealHost {
     /// Runs `test` with a repository named `name` that is append-only for
     /// the agents. The tests that do must hold the borg binary gate.
@@ -116,6 +128,7 @@ impl RealHost {
                 "{}\n{}\n",
                 authorized_keys::restricted_line(
                     backup.public_key(),
+                    None,
                     std::slice::from_ref(&repo_path)
                 )
                 .unwrap(),
@@ -158,22 +171,16 @@ impl RealHost {
             .kill_on_drop(true)
             .spawn()
             .expect("the tests with a real repository host need OpenSSH's sshd");
-        let mut tries = 0u32;
-        while tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .is_err()
-        {
-            tries = tries.saturating_add(1);
-            assert!(tries < 100, "sshd does not answer");
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        until_answered(port).await;
 
         // Without an SSH agent the server's borg has no backup key to offer,
         // so it is given the file; the maintenance key it names itself.
+        // Two borgs that open a new repository at once can leave a lock behind,
+        // which borg only breaks where a host keeps its id.
         let server_borg = install_fake_borg(&format!(
             "#!/bin/sh\ncase \"$BORG_RSH\" in\n*IdentityAgent=none*) ;;\n*) BORG_RSH=\"$BORG_RSH \
              -o IdentityAgent=none -o IdentitiesOnly=yes -i {at}/keys/id_ed25519\" \
-             ;;\nesac\nexport BORG_RSH\nPATH='{path}' exec borg \"$@\"\n"
+             ;;\nesac\nexport BORG_RSH\nBORG_HOST_ID=server PATH='{path}' exec borg \"$@\"\n"
         ))
         .await;
 

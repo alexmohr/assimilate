@@ -78,8 +78,9 @@ pub use version::{CommandLine, InstalledBorg};
 
 use crate::{task_registry::TaskRegistry, types::BORG_REPO_ENV_KEY};
 
-/// Logs a completed borg invocation's exit code and elapsed time at `warn` (non-zero exit)
-/// or `info` (success), or the spawn error itself if the process never started.
+/// Logs how a borg invocation ended and its elapsed time: at `info` if it finished, with its
+/// warning status or without, at `warn` if it failed or was killed, or the spawn error itself
+/// if the process never started.
 pub fn log_run_result(
     subcommand: &str,
     elapsed_ms: u128,
@@ -87,12 +88,18 @@ pub fn log_run_result(
 ) {
     match result {
         Ok(out) => {
-            let exit_code = out.status.code().unwrap_or(-1);
-            if exit_code >= 2 {
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                tracing::warn!(subcommand, exit_code, elapsed_ms, %stderr, "borg: non-zero exit");
-            } else {
-                tracing::info!(subcommand, exit_code, elapsed_ms, "borg: done");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            match out.status.code() {
+                Some(exit_code @ (0 | 1)) => {
+                    tracing::info!(subcommand, exit_code, elapsed_ms, "borg: done");
+                }
+                Some(exit_code) => {
+                    tracing::warn!(subcommand, exit_code, elapsed_ms, %stderr, "borg: non-zero exit");
+                }
+                None => {
+                    let status = out.status;
+                    tracing::warn!(subcommand, %status, elapsed_ms, %stderr, "borg: killed");
+                }
             }
         }
         Err(e) => tracing::error!(subcommand, error = %e, "borg: failed to spawn"),

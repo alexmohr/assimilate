@@ -20964,6 +20964,39 @@ esac
         );
     }
 
+    /// Unlike borg's other commands, a check without `--repair` ends with
+    /// exit code 1 because of damage, not of something harmless.
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn maintenance_does_not_prune_when_the_check_finds_damage() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-damage", &["a-1"]).await;
+        let borg = FakeRepo::new(&["a-1"]).await;
+        tokio::fs::write(borg.dir.path().join("check_exit"), "1")
+            .await
+            .unwrap();
+        let (_app, state) = build_test_app_with_state(pool.clone());
+
+        run_maintenance(&state, repo_id).await;
+
+        let (outcome, _, _, detail) = latest_run(&pool, repo_id).await;
+        assert_eq!(outcome, "check_failed", "{detail:?}");
+        assert!(detail.unwrap().contains("fake check failure"));
+        let passed: Vec<bool> =
+            sqlx::query_scalar("SELECT success FROM check_results WHERE repo_id = $1")
+                .bind(repo_id)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(passed, [false], "the damage counts as a failed check");
+        let calls = borg.calls().await;
+        assert!(!FakeRepo::ran(&calls, "prune"), "{calls:?}");
+        assert!(!FakeRepo::ran(&calls, "compact"), "{calls:?}");
+    }
+
     #[tokio::test]
     #[ignore = "requires DATABASE_URL"]
     async fn maintenance_skips_the_check_when_it_is_off() {

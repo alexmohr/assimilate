@@ -1,15 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use std::path::Path;
+use std::{path::Path, process::Output};
 
 use shared::{archive_names, borg::item_metadata, prune::keep_args};
 use tracing::{error, info, warn};
 
 use super::{
     BackupEngine, BackupError, BackupTarget, CanaryResult, CanaryToken, CreateResult, Retention,
-    borg_env, parse::describe_borg_failure, relay_retry::BorgStep, warning_status_log,
+    borg_env,
+    parse::{check_problems, describe_borg_failure, describe_damage, name_some},
+    relay_retry::BorgStep,
+    warning_status_log,
 };
+
+/// The code the borg that ran `step` exited with. A borg that a signal ended,
+/// such as one the kernel killed for lack of memory, has none and did not
+/// finish, so it is an error.
+fn finished_with(step: &str, output: &Output) -> Result<i32, BackupError> {
+    output.status.code().ok_or_else(|| {
+        BackupError::BorgFailed(format!(
+            "borg {step} was killed before it finished ({})",
+            output.status
+        ))
+    })
+}
 
 /// The path borg archives the live file `path` under. It is relative, so
 /// joined to the folder an archive is extracted into it stays in there.
@@ -136,8 +151,8 @@ impl BackupEngine {
 
         let output = self.run_borg_command(target, &args, &env_vars).await?;
 
-        let exit_code = output.status.code().unwrap_or(-1);
-        if exit_code >= 2 {
+        let exit_code = finished_with("prune", &output)?;
+        if !matches!(exit_code, 0 | 1) {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let failure = format!("borg prune exited with code {exit_code}: {stderr}");
             if !item_metadata::crashed_on(&stderr) {
@@ -186,8 +201,8 @@ impl BackupEngine {
             .run_borg_command(target, &compact_args, &env_vars)
             .await?;
 
-        let exit_code = output.status.code().unwrap_or(-1);
-        if exit_code >= 2 {
+        let exit_code = finished_with("compact", &output)?;
+        if !matches!(exit_code, 0 | 1) {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(BackupError::BorgFailed(format!(
                 "borg compact exited with code {exit_code}: {stderr}"
@@ -212,8 +227,8 @@ impl BackupEngine {
             .run_borg_command(target, &check_args, &env_vars)
             .await?;
 
-        let exit_code = output.status.code().unwrap_or(-1);
-        if exit_code >= 2 {
+        let exit_code = finished_with("check", &output)?;
+        if !matches!(exit_code, 0 | 1) {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(BackupError::BorgFailed(format!(
                 "borg check exited with code {exit_code}: {stderr}"
@@ -222,6 +237,13 @@ impl BackupEngine {
 
         if exit_code == 1 {
             let stderr = String::from_utf8_lossy(&output.stderr);
+            let problems = check_problems(&stderr);
+            if !problems.is_empty() {
+                return Err(BackupError::BorgFailed(format!(
+                    "borg check found problems in the repository: {}",
+                    name_some(&problems)
+                )));
+            }
             warn!("{}", warning_status_log("check", exit_code, &stderr));
         }
 
@@ -282,11 +304,21 @@ impl BackupEngine {
             .run_borg_command(target, &extract_args, &env_vars)
             .await?;
 
-        let exit_code = output.status.code().unwrap_or(-1);
-        if exit_code >= 2 {
+        let exit_code = finished_with("extract --dry-run", &output)?;
+        if !matches!(exit_code, 0 | 1) {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(BackupError::BorgFailed(format!(
                 "borg extract --dry-run exited with code {exit_code}: {stderr}"
+            )));
+        }
+
+        // Extracting a whole archive, borg only ends with its warning status
+        // over files it could not read. A note about its cache, its locale or
+        // the repository's location leaves the status at 0.
+        if exit_code == 1 {
+            return Err(BackupError::BorgFailed(describe_damage(
+                archive_name,
+                &String::from_utf8_lossy(&output.stderr),
             )));
         }
 

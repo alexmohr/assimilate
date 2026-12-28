@@ -12955,6 +12955,38 @@ async fn storage_health_and_trend_statistics_cover_only_readable_repositories() 
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
 
+/// The size trend gives each day's share of new data, and 0 for a day whose
+/// backups reported no sizes.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn the_trend_of_a_day_without_sizes_has_no_share_of_new_data() {
+    let (pool, mut app) = authed_test_app().await;
+    let agent_id = insert_test_agent(&pool, "trend-host").await;
+    let measured = insert_test_repo(&pool, "trend-measured").await;
+    let unmeasured = insert_test_repo(&pool, "trend-unmeasured").await;
+    for repo_id in [measured, unmeasured] {
+        insert_finished_report(&pool, agent_id, repo_id, "success").await;
+    }
+    sqlx::query(
+        "UPDATE backup_reports SET original_size = 1000, deduplicated_size = 250 WHERE repo_id = \
+         $1",
+    )
+    .bind(measured)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    for (repo_id, original_size, dedup_ratio) in [(measured, 1000, 25.0), (unmeasured, 0, 0.0)] {
+        let days = get_json(&mut app, &format!("/api/stats/trends?repo_id={repo_id}")).await;
+        assert_eq!(days.as_array().map(Vec::len), Some(1), "{days}");
+        assert_eq!(
+            days.pointer("/0/original_size"),
+            Some(&json!(original_size))
+        );
+        assert_eq!(days.pointer("/0/dedup_ratio"), Some(&json!(dedup_ratio)));
+    }
+}
+
 /// Every `days` window and `limit` on the stats and delivery endpoints is
 /// bounded: an oversized, zero or negative value is a 400 that names the
 /// range, before it can reach `generate_series`/`LIMIT` as a huge query or a

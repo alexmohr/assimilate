@@ -164,7 +164,9 @@ cd frontend
 VITE_COVERAGE=true npm run build
 
 # 2. Start the demo, mounting the instrumented build over the container's static files
+#    (the first command deletes the demo's data, see below)
 cd ..
+docker compose -f .devcontainer/demo/docker-compose.demo.yml down --volumes --remove-orphans
 .devcontainer/demo/sso-certificate.sh
 docker compose \
   -f .devcontainer/demo/docker-compose.demo.yml \
@@ -179,6 +181,8 @@ VITE_COVERAGE=true npm run e2e
 # 4. Generate LCOV report
 npm run e2e:coverage   # writes frontend/coverage-e2e/lcov.info
 ```
+
+The single sign-on test needs a new database volume: PostgreSQL creates the second server's database only when it initializes an empty one. With a volume from an earlier demo, `sso-server` never becomes healthy. `down --volumes` deletes that volume and everything else stored in the demo.
 
 !!! note
     The instrumented build is significantly larger than the production build (Istanbul adds counter code to every statement). Use only for coverage measurement, not deployment.

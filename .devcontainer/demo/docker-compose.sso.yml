@@ -11,7 +11,11 @@
 # the provider's certificate like every other server: it trusts the authority
 # sso-certificate.sh made, the way docs/configuration.md describes.
 #
-# Use it on top of the coverage overlay, with a new database volume:
+# Use it on top of the coverage overlay, with a new database volume, because
+# PostgreSQL runs sso-database.sql only then. The first command deletes the
+# demo's data:
+#   docker compose -f .devcontainer/demo/docker-compose.demo.yml \
+#     down --volumes --remove-orphans
 #   .devcontainer/demo/sso-certificate.sh
 #   docker compose \
 #     -f .devcontainer/demo/docker-compose.demo.yml \

@@ -30,6 +30,8 @@ pub(super) struct ExtractTally {
     /// The files whose data borg could not read. It writes them all the same,
     /// with zeros in place of what is lost.
     damaged: Vec<String>,
+    /// The files the disk did not take, and why. A part of each may be there.
+    unwritten: Vec<String>,
     /// The requested paths that were not restored at all, and why.
     missing: Vec<String>,
 }
@@ -87,6 +89,8 @@ impl ExtractTally {
             let archived = format!("{left_out}{path}");
             if about.strip_prefix(path.as_str()).is_some_and(is_damage) {
                 self.damaged.push(archived);
+            } else if about.strip_prefix(path.as_str()).is_some_and(is_disk_fault) {
+                self.unwritten.push(message);
             } else if self.requested.contains(&archived) {
                 self.missing.push(message);
             }
@@ -95,9 +99,10 @@ impl ExtractTally {
     }
 
     /// Why the restore is not complete, nothing if it is: files whose data is
-    /// lost, and requested paths that were not restored at all. A file in a
-    /// requested folder that borg could not write is only left out of the
-    /// count, and one it could not give its attributes is restored.
+    /// lost, files the disk did not take, and requested paths that were not
+    /// restored at all. A file in a requested folder that borg could not write
+    /// for another reason is only left out of the count, and one it could not
+    /// give its attributes is restored.
     pub(super) fn problems(&self) -> Vec<String> {
         let damaged = (!self.damaged.is_empty()).then(|| {
             format!(
@@ -107,9 +112,21 @@ impl ExtractTally {
                 name_some(&self.damaged)
             )
         });
+        let unwritten = (!self.unwritten.is_empty()).then(|| {
+            format!(
+                "borg could not write {} of the files completely, because the disk is full or has \
+                 errors: {}",
+                self.unwritten.len(),
+                name_some(&self.unwritten)
+            )
+        });
         let missing = (!self.missing.is_empty())
             .then(|| format!("not restored at all: {}", name_some(&self.missing)));
-        damaged.into_iter().chain(missing).collect()
+        damaged
+            .into_iter()
+            .chain(unwritten)
+            .chain(missing)
+            .collect()
     }
 
     /// How many files were restored, once borg is done.
@@ -144,6 +161,18 @@ fn not_restored(path: &str, message: &str) -> bool {
         .strip_prefix(path)
         .and_then(|rest| rest.strip_prefix(": "))
         .is_some_and(|reason| !reason.starts_with("attrs: "))
+}
+
+/// Whether `reason`, what borg's warning says after the path of an item, means
+/// that the disk it writes to is full or has errors. borg goes on after that,
+/// and leaves what it wrote of a file.
+fn is_disk_fault(reason: &str) -> bool {
+    let errno = reason
+        .split_once(": [Errno ")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .and_then(|(errno, _)| errno.parse::<u32>().ok());
+    // EIO, ENOSPC, and EDQUOT, which is 69 on BSD systems and 122 on Linux.
+    matches!(errno, Some(5 | 28 | 69 | 122))
 }
 
 #[cfg(test)]
@@ -271,6 +300,34 @@ mod tests {
                  in the archive and their restored copies lack data: d/a; d/b; d/c"
             )
         );
+    }
+
+    /// What borg 1.4.5 says on a full disk. It goes on, but leaves a part of
+    /// the file.
+    #[test]
+    fn a_file_the_disk_did_not_take_makes_a_restore_incomplete() {
+        let lines = [
+            item("d"),
+            item("d/a"),
+            warning("d/a: write: [Errno 28] No space left on device"),
+            item("d/b"),
+            warning("d/b: truncate_and_attrs: [Errno 5] Input/output error"),
+            item("d/c"),
+            warning("d/c: write: [Errno 122] Disk quota exceeded"),
+            item("d/d"),
+            warning("d/d: open: [Errno 13] Permission denied: '/srv/d/d'"),
+            item("d/e"),
+            warning("d/e: attrs: [Errno 28] No space left on device"),
+        ];
+        assert_eq!(files(&lines), 1, "e, which only lacks attributes");
+        let expected = "the restore is incomplete: borg could not write 3 of the files \
+                        completely, because the disk is full or has errors: d/a: write: [Errno \
+                        28] No space left on device; d/b: truncate_and_attrs: [Errno 5] \
+                        Input/output error; d/c: write: [Errno 122] Disk quota exceeded";
+        // Also of a file that was itself asked for.
+        for requested in ["d", "d/a"] {
+            assert_eq!(incomplete(&[requested], &lines).as_deref(), Some(expected));
+        }
     }
 
     #[test]

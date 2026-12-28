@@ -84,11 +84,12 @@ Every restore is listed on the **Restores** tab of the [Activity Log](activity.m
 A restore ends as **Failed** with *the restore is incomplete* when:
 
 - **Files are damaged in the archive.** After a repository lost data and `borg check --repair` ran, borg fills the lost parts of a file with zeros. The restored copy has the right size but lacks that data. The reason says how many files are damaged and names the first 20.
+- **A file could not be written completely**, because the disk is full, its quota is used up or it has errors. A part of the file may be left at the target path. The reason says how many files this affects and names the first 20. Restore them again once there is enough space.
 - **A requested path was not restored at all**, because the archive does not hold it or borg could not write it.
 
 Everything else is restored, and the number of files that came back whole is recorded. Do not use the damaged copies: restore those files from another archive, or see [Archive Integrity](archives.md#archive-integrity) for how a later backup can heal them.
 
-What the host does not allow is no fault of the archive and does not fail a restore, for example an owner or an extended attribute that borg could not set. Inside a restored folder, a file that borg could not write is left out of the count. The agent's log has borg's warnings.
+What the host does not allow is no fault of the archive and does not fail a restore, for example an owner or an extended attribute that borg could not set. Inside a restored folder, a file that borg could not write for another reason, such as missing permissions, is left out of the count. The agent's log has borg's warnings.
 
 !!! note "Hard links"
     borg does not say that a file is damaged when you restore only a second hard link to it, without the name it was archived under first. Restore the folder that holds both.

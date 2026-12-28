@@ -16,9 +16,15 @@ on:
         type: boolean
         required: false
         default: false
-      packages:
+      windows-package:
         description: >-
-          Also build the standalone Windows and macOS agent packages. A pull request that changes nothing in them turns this off.
+          Also build the standalone Windows agent package. A pull request that changes nothing in it turns this off.
+        type: boolean
+        required: false
+        default: true
+      macos-packages:
+        description: >-
+          Also build the standalone macOS agent packages. A pull request without a macOS change turns this off.
         type: boolean
         required: false
         default: true
@@ -124,7 +130,7 @@ jobs:
   # isn't bundled into the server image, which only deploys to Linux hosts.
   build-windows:
     name: Build Agent (x86_64 Windows)
-    if: inputs.packages
+    if: inputs.windows-package
     runs-on: windows-latest
     defaults:
       run:
@@ -307,7 +313,7 @@ jobs:
   # because GitHub runs few macOS jobs at a time.
   build-macos:
     name: Build Agent (macOS)
-    if: inputs.packages
+    if: inputs.macos-packages
     runs-on: macos-latest
     env:
       TARGETS: aarch64-apple-darwin x86_64-apple-darwin

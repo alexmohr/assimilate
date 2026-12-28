@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-// Decides which of ci.yml's macOS, Windows and desktop installer jobs a pull
-// request needs. GitHub runs few of those jobs at a time, so a pull request
+// Decides which of ci.yml's Windows, agent package and desktop installer jobs a
+// pull request needs; select-macos-jobs.js decides on the macOS ones. GitHub runs few of those jobs at a time, so a pull request
 // starts them only when it changes a file they depend on. Every push to
 // `main` starts all of them.
 
 const PULL_REQUEST_EVENT = "pull_request";
 
-/** GitHub lists at most this many files of a pull request. */
-const MAX_LISTED_FILES = 3000;
+const { changedFiles, fileNames, MAX_LISTED_FILES } = require("./lib/changed-files.js");
 
 // What every build here depends on: the Rust dependencies and the workflows.
 const BUILD_INPUTS = [
@@ -33,7 +32,7 @@ const BUNDLE_INPUTS = [
 
 /** The files each group of jobs depends on, by the name of its job output. */
 const JOB_INPUTS = Object.freeze({
-  // The macOS checks and the macOS and Windows agent packages.
+  // The Windows agent package.
   // The script is the repository host the Windows agent is tested against.
   agent: [
     ...BUILD_INPUTS,
@@ -73,18 +72,8 @@ function allJobs() {
 async function main({ github, context, core }) {
   let selected = allJobs();
   if (context.eventName === PULL_REQUEST_EVENT) {
-    const entries = await github.paginate(github.rest.pulls.listFiles, {
-      ...context.repo,
-      pull_number: context.payload.pull_request.number,
-      per_page: 100,
-    });
-    // A longer list is cut off, so a file that matters could be missing.
-    if (entries.length < MAX_LISTED_FILES) {
-      // A moved file counts at its old place too.
-      selected = selectJobs(
-        entries.flatMap((entry) => [entry.filename, entry.previous_filename].filter(Boolean)),
-      );
-    }
+    const entries = await changedFiles({ github, context });
+    if (entries) selected = selectJobs(entries.flatMap(fileNames));
   }
   for (const [group, wanted] of Object.entries(selected)) {
     core.info(`${group}: ${wanted}`);
@@ -92,4 +81,4 @@ async function main({ github, context, core }) {
   }
 }
 
-module.exports = { selectJobs, main, MAX_LISTED_FILES };
+module.exports = { selectJobs, main, BUNDLE_INPUTS, MAX_LISTED_FILES };

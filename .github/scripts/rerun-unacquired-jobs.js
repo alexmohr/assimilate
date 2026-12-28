@@ -15,6 +15,7 @@ const {
   pullRequestStartTimes,
   stillNeedsCoverage,
 } = require("./lib/coverage-need.js");
+const { latestJobs } = require("./lib/run-jobs.js");
 
 /** The most attempts (the first run included) a run may reach by re-running. */
 const MAX_ATTEMPTS = 3;
@@ -97,13 +98,7 @@ async function isSuperseded({ github, owner, repo, run }) {
 async function main({ github, context, core }) {
   const run = context.payload.workflow_run;
   const { owner, repo } = context.repo;
-  const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
-    owner,
-    repo,
-    run_id: run.id,
-    filter: "latest",
-    per_page: 100,
-  });
+  const jobs = await latestJobs({ github, context });
   if (!shouldRerun(jobs, run.run_attempt)) {
     core.info(`Run ${run.id} (attempt ${run.run_attempt}) is not eligible for an automatic re-run.`);
     return;

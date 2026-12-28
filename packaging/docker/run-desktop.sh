@@ -15,6 +15,7 @@
 set -euo pipefail
 
 IMAGE="${ASSIMILATE_DESKTOP_IMAGE:-assimilate-desktop}"
+NAME="${ASSIMILATE_DESKTOP_CONTAINER:-assimilate-desktop}"
 
 fail() {
     echo "error: $*" >&2
@@ -28,6 +29,11 @@ RUNTIME_DIR="${XDG_RUNTIME_DIR:?is not set: run this in a desktop session}"
 BUS="$RUNTIME_DIR/bus"
 [ -S "$BUS" ] || fail "there is no session bus at $BUS, so the app can't reach the keyring"
 
+# Said here because Docker would only complain about the name.
+if docker container inspect "$NAME" >/dev/null 2>&1; then
+    fail "Assimilate is already running. Open its window from the tray icon, or quit it there first"
+fi
+
 # A data folder of its own: PostgreSQL can't see from in here whether an app
 # installed as a package is using the usual one.
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}/assimilate-docker"
@@ -36,7 +42,11 @@ DATA="${XDG_DATA_HOME:-$HOME/.local/share}/assimilate-docker"
 mkdir -p "$DATA" "$RUNTIME_DIR/tray-icon"
 
 TIME_ZONE="$(realpath /etc/localtime)"
-TIME_ZONE="${TIME_ZONE#*/zoneinfo/}"
+case "$TIME_ZONE" in
+*/zoneinfo/*) TIME_ZONE="${TIME_ZONE#*/zoneinfo/}" ;;
+# A copy of the zone's file doesn't say which zone it is.
+*) TIME_ZONE="$(cat /etc/timezone 2>/dev/null || echo UTC)" ;;
+esac
 printf '%s\n' "$TIME_ZONE" >"$DATA/timezone"
 
 # borg removes a repository lock whose process is gone, and it looks for that
@@ -46,7 +56,7 @@ printf '%s\n' "$TIME_ZONE" >"$DATA/timezone"
 BORG_HOST_ID="assimilate-docker-$(sha256sum </etc/machine-id | cut -c -32)"
 
 args=(
-    --detach --rm --init --name assimilate-desktop
+    --detach --rm --init --name "$NAME"
     # Quitting waits for borg and the database.
     --stop-timeout 60
     --user "$USER_ID:$(id -g)"
@@ -72,6 +82,8 @@ args=(
     --volume /etc/passwd:/etc/passwd:ro
     --volume /etc/group:/etc/group:ro
     --volume "$HOME:$HOME"
+    # XDG_DATA_HOME can be outside the home directory.
+    --volume "$DATA:$DATA"
     --volume "$BUS:$BUS"
     --volume "$RUNTIME_DIR/tray-icon:$RUNTIME_DIR/tray-icon"
 )

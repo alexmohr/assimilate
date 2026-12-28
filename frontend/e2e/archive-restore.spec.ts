@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import type { Locator, Page } from '@playwright/test'
+import type { RestoreRun } from '../src/types/generated'
 import { expect, loginAsAdmin, openSeededWebArchive, test } from './fixtures'
 
 /** Opens a folder of the open archive by clicking its name, and waits for the path to show it. */
@@ -70,6 +71,50 @@ test.describe('Restoring picked files', () => {
 
     await expect(dialog).toContainText('Use an absolute path')
     await expect(dialog.getByTestId('restore-submit')).toBeDisabled()
+  })
+})
+
+test.describe('Restoring onto a Windows host', () => {
+  test('files go into a folder on a drive, and only drive paths to their original place', async ({
+    page,
+  }) => {
+    await openSeededArchive(page)
+    await page.getByRole('checkbox', { name: 'Select restore-example.txt' }).check()
+    await page.getByTestId('restore-picked').click()
+
+    // The archive is from a Linux host, so its paths name no drive.
+    const dialog = page.getByRole('dialog', { name: 'Where to restore' })
+    await dialog.getByRole('radio', { name: /Windows File Server/ }).check()
+    await expect(dialog).toContainText(
+      'tmp/tmp.web-server-01/restore-example.txt was not backed up from a drive',
+    )
+    await expect(dialog.getByTestId('restore-submit')).toBeDisabled()
+
+    await dialog.getByRole('radio', { name: /Into a folder/ }).check()
+    const folder = dialog.getByLabel('Folder', { exact: true })
+    await expect(folder).toHaveAttribute('placeholder', 'C:\\restore')
+    await folder.fill('/srv/restore')
+    await expect(dialog).toContainText('Use an absolute path, starting with a drive')
+    await expect(dialog.getByTestId('restore-submit')).toBeDisabled()
+
+    await folder.fill('C:\\e2e-restore')
+    await expect(dialog.getByTestId('restore-preview')).toContainText(
+      'C:\\e2e-restore\\tmp\\tmp.web-server-01\\restore-example.txt',
+    )
+
+    const started = page.waitForResponse(
+      (response) => response.request().method() === 'POST' && response.url().endsWith('/restore'),
+    )
+    await dialog.getByTestId('restore-submit').click()
+    const response = await started
+    expect(response.ok()).toBe(true)
+    const run = (await response.json()) as RestoreRun
+    expect(run.target_path).toBe('C:\\e2e-restore')
+    await expect(dialog).not.toBeVisible()
+
+    // The host never connects, so the restore would wait for it for good.
+    const cancelled = await page.request.post(`/api/restores/${run.id}/cancel`)
+    expect(cancelled.ok()).toBe(true)
   })
 })
 

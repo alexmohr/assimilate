@@ -22,6 +22,7 @@ use crate::{
     AppState,
     db::restore_runs::{self, ClaimedRestore, ClaimedTarget, RestoreOutcome},
     error::ApiError,
+    repo_jobs,
 };
 
 /// Hands the pending restore `id` to its agent, if the agent is connected.
@@ -62,6 +63,7 @@ async fn hand_over(state: &AppState, id: Uuid, agent_id: i64) -> Result<(), ApiE
             return Ok(());
         };
         let msg = message(id, restore);
+        let job = repo_jobs::record(&state.pool, agent_id, instance_id.as_deref(), &msg).await;
         if state
             .registry
             .send_to_instance(agent_id, instance_id.as_deref(), msg)
@@ -71,6 +73,7 @@ async fn hand_over(state: &AppState, id: Uuid, agent_id: i64) -> Result<(), ApiE
             return Ok(());
         }
         // The agent went away, or is a different process, since the lookup.
+        repo_jobs::forget(&state.pool, agent_id, job).await;
         restore_runs::return_restore_run_to_pending(&state.pool, id).await?;
     }
     Ok(())
@@ -458,6 +461,10 @@ mod tests {
         assert_eq!(target_path, "/restore");
         assert_eq!(fx.status(id).await, RestoreRunStatus::Running);
         assert_eq!(
+            crate::test_support::jobs_on_record(&fx.state.pool, fx.agent_id).await,
+            [crate::repo_jobs::RepoJobKind::Restore]
+        );
+        assert_eq!(
             next_restore_change(&mut ui).status,
             RestoreRunStatus::Running
         );
@@ -557,6 +564,10 @@ mod tests {
         dispatch(&fx.state, id, fx.agent_id).await.unwrap();
 
         assert_eq!(fx.status(id).await, RestoreRunStatus::Pending);
+        assert_eq!(
+            crate::test_support::jobs_on_record(&fx.state.pool, fx.agent_id).await,
+            []
+        );
     }
 
     #[ignore = "requires DATABASE_URL"]

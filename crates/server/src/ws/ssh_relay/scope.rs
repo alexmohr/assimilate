@@ -17,7 +17,7 @@ use super::{
     sign_request::{Login, SignError},
     wire::Reader,
 };
-use crate::db::RelayDestinationRow;
+use crate::{db::RelayDestinationRow, repo_jobs::NoJob};
 
 /// The most binds one connection may hold, OpenSSH's own limit
 /// (`AGENT_MAX_SESSION_IDS`): one per hop of a forwarded agent.
@@ -102,6 +102,48 @@ pub enum Refusal {
     /// bound host uses.
     #[error("sign request logs in as a user no repository of this agent uses on the bound host")]
     UserNotAllowed,
+    /// The login is one the agent may make, but not now.
+    #[error(transparent)]
+    NoJob(#[from] NoJob),
+    /// Which jobs the agent has could not be read, so none is taken for
+    /// granted.
+    #[error("the agent's jobs could not be read")]
+    JobsUnknown,
+}
+
+impl Refusal {
+    /// Whether an agent doing its work never causes this, so an admin should
+    /// hear of it. An old OpenSSH client or a database that is away does
+    /// cause the others, or `ssh` itself never sends them.
+    pub fn is_suspicious(&self) -> bool {
+        match self {
+            Self::HostNotAllowed | Self::UserNotAllowed | Self::NoJob(_) => true,
+            Self::Bind(_)
+            | Self::BindAfterNonForwarding
+            | Self::TooManyBinds
+            | Self::Sign(_)
+            | Self::NotBound
+            | Self::SessionMismatch
+            | Self::HostKeyMismatch
+            | Self::JobsUnknown => false,
+        }
+    }
+}
+
+/// A login the agent's repositories allow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AllowedLogin<'a> {
+    host_key: &'a KeyData,
+    user: &'a [u8],
+}
+
+impl AllowedLogin<'_> {
+    /// Whether this logs in as `user` to the host pinned as `host_key`, in
+    /// OpenSSH format.
+    pub fn is_to(&self, host_key: &str, user: &str) -> bool {
+        self.user == user.as_bytes()
+            && PublicKey::from_openssh(host_key).is_ok_and(|key| key.key_data() == self.host_key)
+    }
 }
 
 /// One relay connection's scope and the binds it has proven.
@@ -144,13 +186,14 @@ impl Session {
     }
 
     /// Checks that the sign request whose body (the bytes after the message
-    /// type) is `body` signs a login the latest bind allows.
+    /// type) is `body` signs a login the latest bind allows, and returns
+    /// that login.
     ///
     /// # Errors
     ///
     /// Refuses a request that is not a login, comes before any bind, or
     /// does not match the latest bind's session, host and allowed users.
-    pub fn authorize_sign(&self, body: &[u8]) -> Result<(), Refusal> {
+    pub fn authorize_sign<'a>(&'a self, body: &'a [u8]) -> Result<AllowedLogin<'a>, Refusal> {
         let login = Login::parse(body)?;
         let bind = self.binds.last().ok_or(Refusal::NotBound)?;
         if login.session_id != bind.session_id.as_slice() {
@@ -165,7 +208,10 @@ impl Session {
         if !self.scope.allows_login(&bind.host_key, login.user) {
             return Err(Refusal::UserNotAllowed);
         }
-        Ok(())
+        Ok(AllowedLogin {
+            host_key: &bind.host_key,
+            user: login.user,
+        })
     }
 }
 
@@ -202,7 +248,7 @@ mod tests {
 
     fn sign(session: &Session, request: LoginRequest) -> Result<(), Refusal> {
         let request = request.encode();
-        session.authorize_sign(request.get(5..).unwrap())
+        session.authorize_sign(request.get(5..).unwrap()).map(drop)
     }
 
     #[test]

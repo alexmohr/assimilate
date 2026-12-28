@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM repo_jobs WHERE id = (SELECT id FROM repo_jobs WHERE agent_id = $1 AND repo_id = $2 AND kind = 'backup' ORDER BY id DESC LIMIT 1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a57fd636387717ec2ec1449fc94546b5ea1d3155b21c28f1e9d44c618b89bca7"
+}

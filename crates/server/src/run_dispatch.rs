@@ -21,7 +21,7 @@ use crate::{
     AppState, config_assembler, db,
     db::job_queue::RunTarget,
     job_queue::{JobAgent, JobRepo, JobSpec, JobTicket, NotAdmitted},
-    power,
+    power, repo_jobs,
     repo_op_tracker::RepoOpTracker,
     ws::{
         completion_bus,
@@ -834,11 +834,19 @@ pub(crate) async fn send_trigger(
         repo_id,
         hostname,
     } = target;
+    let is_check = matches!(
+        msg,
+        ServerToAgent::RunCheckNow { .. } | ServerToAgent::RunVerifyNow { .. }
+    );
+    // Before the lock, which holds a database connection of its own.
+    let trigger = repo_jobs::prepare(pool, registry, agent_id, msg).await;
     let lock = match db::dispatch::lock_report_for_dispatch(pool, run_id, agent_id, repo_id).await {
         Ok(db::dispatch::DispatchLock::Cancelled) => {
+            trigger.discard(pool).await;
             return Ok(TriggerSent::CancelledBeforeDispatch);
         }
         Ok(db::dispatch::DispatchLock::AlreadyStarted) => {
+            trigger.discard(pool).await;
             return Ok(TriggerSent::AlreadyStarted);
         }
         Ok(db::dispatch::DispatchLock::Locked(tx)) => Some(tx),
@@ -852,15 +860,11 @@ pub(crate) async fn send_trigger(
             None
         }
     };
-    let is_check = matches!(
-        msg,
-        ServerToAgent::RunCheckNow { .. } | ServerToAgent::RunVerifyNow { .. }
-    );
     // Before it is sent: the result can be in before the sender goes on.
     if is_check {
         crate::open_checks::set_sent(pool, target, true).await;
     }
-    let sent = registry.send_to(agent_id, msg).await;
+    let sent = trigger.send(pool, registry).await;
     if is_check && sent.is_err() {
         crate::open_checks::set_sent(pool, target, false).await;
     }
@@ -1464,6 +1468,11 @@ mod tests {
             ),
             "{shown:?}"
         );
+        assert_eq!(
+            crate::test_support::jobs_on_record(&pool, agent.id).await,
+            [crate::repo_jobs::RepoJobKind::Check],
+            "the relay signs its logins"
+        );
         assert!(!state.repo_op_tracker.any_active().await);
     }
 
@@ -1829,6 +1838,11 @@ mod tests {
 
         assert_eq!(send().await.unwrap(), TriggerSent::AlreadyStarted);
         assert!(rx.try_recv().is_err(), "it must not run twice");
+        assert_eq!(
+            crate::test_support::jobs_on_record(&pool, agent.id).await,
+            [],
+            "what is not sent leaves no job"
+        );
 
         db::fail_started_backups_for_agent_restart(&pool, agent.id, &agent.hostname)
             .await

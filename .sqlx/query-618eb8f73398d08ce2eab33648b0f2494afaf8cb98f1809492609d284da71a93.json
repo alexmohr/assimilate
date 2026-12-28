@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, archive_name) VALUES ($1, $2, now(), now(), 'success', 'nightly')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "618eb8f73398d08ce2eab33648b0f2494afaf8cb98f1809492609d284da71a93"
+}

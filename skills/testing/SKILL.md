@@ -87,7 +87,9 @@ cd frontend
 VITE_COVERAGE=true npm run build
 
 # 2. Start the demo, mounting the instrumented build over the container's static dir
+#    (the first command deletes the demo's data, see below)
 cd ..
+docker compose -f .devcontainer/demo/docker-compose.demo.yml down --volumes --remove-orphans
 .devcontainer/demo/sso-certificate.sh
 docker compose \
   -f .devcontainer/demo/docker-compose.demo.yml \
@@ -102,6 +104,8 @@ VITE_COVERAGE=true npm run e2e
 # 4. Generate LCOV
 npm run e2e:coverage   # writes frontend/coverage-e2e/lcov.info
 ```
+
+The single sign-on test needs a new database volume: PostgreSQL creates the second server's database only when it initializes an empty one. With a volume from an earlier demo, `sso-server` never becomes healthy. `down --volumes` deletes that volume and everything else stored in the demo.
 
 In CI the e2e job runs these steps automatically and uploads the LCOV to Coveralls as the `e2e` flag, which is merged with the `unit` flag (Rust + Vitest) by the `coveralls-finish` job.
 

@@ -68,9 +68,13 @@ pub(super) enum Doing {
 
 impl Doing {
     fn not_run(self) -> impl FnOnce(std::io::Error) -> StepError {
+        self.failed("failed to execute borg")
+    }
+
+    fn failed(self, what: &'static str) -> impl FnOnce(std::io::Error) -> StepError {
         move |e| StepError::Borg {
             doing: self,
-            error: ApiError::Internal(format!("failed to execute borg: {e}")),
+            error: ApiError::Internal(format!("{what}: {e}")),
         }
     }
 
@@ -336,5 +340,5 @@ pub(super) async fn pipe(
         Doing::Import.check(imported.map_err(Doing::Import.not_run())?, &import_stderr)?;
     }
     Doing::Export.check(exported.map_err(Doing::Export.not_run())?, &export_stderr)?;
-    passed.map_err(Doing::Import.not_run())
+    passed.map_err(Doing::Import.failed("borg stopped taking the archive"))
 }

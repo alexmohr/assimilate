@@ -33,3 +33,22 @@ CREATE TABLE repo_copy_archives (
     archive_id TEXT NOT NULL,
     PRIMARY KEY (repo_id, archive_id)
 );
+
+-- shared::protocol::RepoOpKind gained repo_copy. It is added to whatever the
+-- constraint lists now, as in 20261225071600_offsite_copies.sql.
+DO $$
+DECLARE
+    listed TEXT;
+BEGIN
+    SELECT pg_get_constraintdef(oid) INTO STRICT listed
+    FROM pg_constraint
+    WHERE conname = 'repo_last_op_kind_check'
+        AND conrelid = 'repo_last_op'::regclass;
+    IF position('ARRAY[' IN listed) = 0 THEN
+        RAISE EXCEPTION 'unexpected repo_last_op_kind_check: %', listed;
+    END IF;
+    ALTER TABLE repo_last_op DROP CONSTRAINT repo_last_op_kind_check;
+    EXECUTE 'ALTER TABLE repo_last_op ADD CONSTRAINT repo_last_op_kind_check '
+        || replace(listed, 'ARRAY[', 'ARRAY[''repo_copy''::text, ');
+END
+$$;

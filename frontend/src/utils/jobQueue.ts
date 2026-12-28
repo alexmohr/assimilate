@@ -34,6 +34,8 @@ export function jobKindLabel(kind: QueuedJobResponse['kind']): string {
       return 'Mounted archive'
     case 'offsite_copy':
       return 'Offsite copy'
+    case 'repo_copy':
+      return 'Repository copy'
     case 'server_backup':
       return 'Server backup'
     case 'restore_test':

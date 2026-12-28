@@ -16,4 +16,5 @@ export type RepoOpKind =
   | "restore_test"
   | "server_backup"
   | "offsite_copy"
-  | "undo_deletes";
+  | "undo_deletes"
+  | "repo_copy";

@@ -33,5 +33,7 @@ export function repoOpLabel(op: ActiveRepoOp): string {
       return `Copying offsite (started by ${op.actor})${queued}`
     case 'undo_deletes':
       return `Undoing deletes (started by ${op.actor})${queued}`
+    case 'repo_copy':
+      return `Copying archives between repositories (started by ${op.actor})${queued}`
   }
 }

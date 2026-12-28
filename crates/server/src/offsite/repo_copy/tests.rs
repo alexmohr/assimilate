@@ -537,6 +537,31 @@ async fn a_run_stops_once_the_copy_goes_elsewhere_or_is_turned_off(pool: PgPool)
     assert!(!run.state.repo_lock.is_copying(run.a));
 }
 
+/// Another target is an admin's choice: it is no failure, and the settings
+/// that are there now have no outcome yet.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_target_changed_during_a_run_is_not_a_failure(pool: PgPool) {
+    subscribe(&pool, EventType::OffsiteCopyFailed).await;
+    let run = Run::new(pool).await;
+    let c = insert_test_repo(&run.state, "c").await;
+    let claim = run.state.repo_lock.claim_copy(run.a).unwrap();
+
+    copy_all(&run.state, (run.a, c), "admin", claim).await;
+
+    let row = repo_copies::get(&run.state.pool, run.a)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((row.last_error, row.last_run_at), (None, None));
+    let source = db::get_repo_with_stats(&run.state.pool, run.a)
+        .await
+        .unwrap();
+    assert_eq!(source.last_op_kind, Some(RepoOpKind::RepoCopy));
+    assert!(!run.state.repo_lock.is_copying(run.a));
+    assert_eq!(reported(&run.state).await, Vec::<serde_json::Value>::new());
+}
+
 #[ignore = "requires DATABASE_URL"]
 #[sqlx::test(migrations = "./migrations")]
 async fn copies_start_when_due_and_after_a_backup_if_asked_for(pool: PgPool) {

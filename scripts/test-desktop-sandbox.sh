@@ -51,7 +51,11 @@ flatpak)
     ;;
 docker)
     PREFIX=/usr
-    DATA="$HOME/.local/share/assimilate-docker"
+    # Outside the home directory, which the script has to mount as well.
+    export XDG_DATA_HOME="$WORK/data"
+    mkdir "$XDG_DATA_HOME"
+    DATA="$XDG_DATA_HOME/assimilate-docker"
+    SECOND=second-assimilate
     install_app() { docker image inspect --format '{{.Id}}' "$APP"; }
     in_sandbox() {
         docker run --rm --init --user "$(id -u):$(id -g)" --env HOME=/tmp \
@@ -89,8 +93,9 @@ wait_for() {
 }
 app_is_gone() { ! app_runs; }
 cleanup() {
+    if [ "$KIND" = docker ]; then docker kill "$SECOND" >/dev/null 2>&1 || true; fi
     if app_runs; then kill_app && wait_for 30 app_is_gone; fi || true
-    [ -z "${KEYRING_BUS:-}" ] || kill "$KEYRING_BUS"
+    [ -z "${KEYRING_BUS:-}" ] || kill "$KEYRING_BUS" || true
     # The app can make the bus start the document portal, which mounts this. It
     # goes with the bus, but maybe not before the folder is deleted.
     fusermount3 -uzq "$XDG_RUNTIME_DIR/doc" || true
@@ -162,7 +167,15 @@ flatpak)
     : >"$LOGS/desktop.log"
     ;;
 docker)
-    if start_app; then fail "a second container started"; fi
+    if start_app 2>"$WORK/second.log"; then fail "a second container started"; fi
+    grep -q 'already running' "$WORK/second.log" || fail "the script did not say why"
+    # Under another name it gets as far as the app, which has to notice.
+    ASSIMILATE_DESKTOP_CONTAINER="$SECOND" start_app
+    wait_for 60 grep -q 'already running' "$LOGS/desktop.log" ||
+        fail "the second copy did not notice the first one"
+    docker kill "$SECOND" || true
+    # The next steps look for errors of their own.
+    : >"$LOGS/desktop.log"
     ;;
 esac
 

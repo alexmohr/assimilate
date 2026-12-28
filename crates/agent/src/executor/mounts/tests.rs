@@ -23,7 +23,9 @@ use crate::{
 mod real_borg;
 
 /// A stand-in for borg: `mount` adds the mount to a mount table of its own
-/// and serves it until interrupted, holding the FUSE device open.
+/// and serves it until interrupted, holding the FUSE device open. The mount
+/// may be ended as soon as it shows up, so it shows up only after `INT` and
+/// `TERM` are handled.
 const FAKE_BORG: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 echo "$*" >> "$dir/calls"
@@ -41,10 +43,11 @@ case $FAKE_MODE in
   hang) exec sleep 600 ;;
 esac
 exec 9< "$dir/fuse"
-echo "9 0 0:9 / $last ro - fuse $source ro" > "$dir/mountinfo"
-if [ "$FAKE_MODE" = ended ]; then sleep 1; exit 0; fi
+show() { echo "9 0 0:9 / $last ro - fuse $source ro" > "$dir/mountinfo"; }
+if [ "$FAKE_MODE" = ended ]; then show; sleep 1; exit 0; fi
 sleep 600 9<&- > /dev/null 2>&1 &
 trap 'kill $!; [ -n "$FAKE_MODE" ] || : > "$dir/mountinfo"; exit 0' INT TERM
+show
 wait
 "#;
 

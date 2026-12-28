@@ -173,8 +173,10 @@ async fn top_folders(
         }
         Ok::<Vec<String>, String>(folders.into_iter().collect())
     };
-    let (folders, said) = tokio::join!(reading, read_tail(stderr));
-    let folders = folders?;
+    // The first refused path ends this at once, and dropping the child stops
+    // borg, which may have hours of listing left.
+    let said = async { Ok(read_tail(stderr).await) };
+    let (folders, said) = tokio::try_join!(reading, said)?;
     match child.wait().await.map_err(failed)?.code() {
         Some(0 | 1) => Ok(folders),
         code => {

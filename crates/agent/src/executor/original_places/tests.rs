@@ -388,6 +388,24 @@ mod restores {
         assert_eq!(failed(host.restore(&[], "/").await), "borg list timed out");
     }
 
+    /// Nothing more of the list is needed then, however long borg would take.
+    #[tokio::test]
+    async fn a_path_without_a_drive_ends_the_listing() {
+        let host = Host::with_script(
+            r#"
+            echo '{"path": "C/a"}'
+            echo '{"path": "nas/share/x"}'
+            exec sleep 60"#,
+        )
+        .await;
+        let answer = tokio::time::timeout(Duration::from_secs(20), host.restore(&[], "/")).await;
+        let error = failed(answer.expect("the restore waited for borg"));
+        assert!(
+            error.starts_with("nothing was restored: \"nas/share/x\" has no drive letter"),
+            "{error}"
+        );
+    }
+
     #[tokio::test]
     async fn an_archive_that_cannot_be_listed_is_not_restored() {
         let fails = "echo 'Archive monday does not exist' >&2; exit 2";

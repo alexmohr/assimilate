@@ -167,9 +167,26 @@ jobs:
           RUSTUP_TOOLCHAIN: ${{ env.RUST_STABLE_TOOLCHAIN }}
         run: |
           printf '{"version": "%s"}\n' "$VERSION" > "$RUNNER_TEMP/version.conf.json"
-          npx --yes "@tauri-apps/cli@${TAURI_CLI_VERSION}" build \
-            --verbose --target "$TARGET" --bundles "$BUNDLES" \
-            --config tauri.bundle.conf.json --config "$RUNNER_TEMP/version.conf.json"
+          log="$RUNNER_TEMP/tauri-build.log"
+          build() {
+            npx --yes "@tauri-apps/cli@${TAURI_CLI_VERSION}" build \
+              --verbose --target "$TARGET" --bundles "$BUNDLES" \
+              --config tauri.bundle.conf.json --config "$RUNNER_TEMP/version.conf.json" \
+              2>&1 | tee "$log"
+          }
+          # A macOS runner sometimes can't create the disk image because a
+          # system service holds it. Only that is tried again; what is
+          # compiled stays, so it takes seconds.
+          attempt=1
+          until build; do
+            if [ "$attempt" -eq 3 ] || ! grep -q 'hdiutil: create failed - Resource busy' "$log"; then
+              exit 1
+            fi
+            attempt=$((attempt + 1))
+            echo "::warning::hdiutil was busy; attempt $attempt of 3"
+            rm -rf "target/$TARGET/release/bundle/"{dmg,macos}
+            sleep 15
+          done
       - name: Unpack the installed app for the smoke test
         timeout-minutes: 15
         run: |

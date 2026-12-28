@@ -289,15 +289,22 @@ no issue. npm packages are not covered.
 
 ## CI runs and runner capacity
 
-GitHub runs a limited number of jobs at a time, and few of them on macOS. Six
+GitHub runs a limited number of jobs at a time, and few of them on macOS. Seven
 things keep that capacity for runs that matter:
 
-- a pull request starts the macOS, Windows and desktop installer jobs only when
+- a pull request starts the Windows, agent package and desktop installer jobs only when
   it changes a file they depend on. The `Select platform jobs` job decides that
   from the lists in `.github/scripts/select-platform-jobs.js`; a new input of
   one of those jobs belongs there. Runs on `main` start all of them, so a
   problem on one of these systems that a pull request did not look affected by
   shows up there;
+- a pull request starts the macOS jobs only when it changes the macOS packaging or
+  code that mentions macOS (`.github/scripts/select-macos-jobs.js`). To run them
+  anyway, add the label `macos builds` and re-run the job `Select platform jobs`,
+  which also re-runs the jobs that depend on it, or push again. When a macOS job
+  fails on `main`, `macos-failure-issues.yml` opens an issue labelled
+  `macos failure`, adds later failures to it as comments, and closes it once the job
+  passes on `main`. A job that never got a runner opens no issue;
 - one macOS job, `Build Agent (macOS)`, lints and tests the agent and builds both
   macOS packages; only the two desktop installers need further macOS runners;
 - a push to a pull request cancels the CI run of its previous commit. Runs on

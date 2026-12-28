@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+name: macOS failure issues
+# Most pull requests start no macOS job, so a problem there first shows up on
+# `main`. This opens an issue when such a job fails on `main`, and closes it
+# once the job passes. See .github/scripts/macos-failure-issues.js.
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: ["main"]
+
+permissions:
+  actions: read
+  contents: read
+  issues: write
+
+# No concurrency group: GitHub keeps only one waiting run per group, and a
+# dropped one would be a failure nobody hears of.
+jobs:
+  sync:
+    name: Sync macOS failure issues
+    # A pull request from a fork's `main` has that branch name too.
+    if: github.repository == 'alexmohr/assimilate' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout scripts from default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: |
+            .github/scripts
+      - name: Sync issues
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            await require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/macos-failure-issues.js`).main({
+              github,
+              context,
+              core,
+            });

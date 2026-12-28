@@ -32,8 +32,9 @@ env:
   RUST_COVERAGE_TOOLCHAIN: "1.98"
 jobs:
   # Which macOS, Windows and installer jobs this run needs. A pull request
-  # starts only those whose inputs it changes; `main` starts all of them.
-  # See .github/scripts/select-platform-jobs.js.
+  # starts only those whose inputs it changes, and the macOS ones only for a
+  # macOS change or the label `macos builds`; `main` starts all of them. See
+  # .github/scripts/select-platform-jobs.js and select-macos-jobs.js.
   changes:
     name: Select platform jobs
     runs-on: ubuntu-26.04
@@ -44,6 +45,8 @@ jobs:
       agent: ${{ steps.select.outputs.agent }}
       windows: ${{ steps.select.outputs.windows }}
       desktop: ${{ steps.select.outputs.desktop }}
+      macos-agent: ${{ steps.select-macos.outputs.macos-agent }}
+      macos-desktop: ${{ steps.select-macos.outputs.macos-desktop }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -55,6 +58,16 @@ jobs:
         with:
           script: |
             await require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/select-platform-jobs.js`).main({
+              github,
+              context,
+              core,
+            });
+      - name: Select the macOS jobs
+        id: select-macos
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            await require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/select-macos-jobs.js`).main({
               github,
               context,
               core,
@@ -644,8 +657,10 @@ jobs:
   desktop-installers:
     name: Desktop installers
     needs: [changes]
-    if: needs.changes.outputs.desktop == 'true'
+    if: needs.changes.outputs.desktop == 'true' || needs.changes.outputs.macos-desktop == 'true'
     uses: ./.github/workflows/build-desktop.yml
+    with:
+      macos: ${{ needs.changes.outputs.macos-desktop == 'true' }}
   deps-audit:
     name: Rust Dependency Audit (cargo-deny)
     runs-on: ubuntu-26.04
@@ -994,7 +1009,8 @@ jobs:
     # Only main's builds, which become the nightly images, are signed; a pull
     # request's build must never pass a host's signature check.
     with:
-      packages: ${{ needs.changes.outputs.agent == 'true' }}
+      windows-package: ${{ needs.changes.outputs.agent == 'true' }}
+      macos-packages: ${{ needs.changes.outputs.macos-agent == 'true' }}
       macos-checks: true
       sign: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     secrets:

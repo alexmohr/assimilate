@@ -10,6 +10,12 @@ on:
         type: string
         required: false
         default: ""
+      macos:
+        description: >-
+          Also build the installers for macOS. A pull request without a macOS change turns this off.
+        type: boolean
+        required: false
+        default: true
 env:
   CARGO_TERM_COLOR: always
   # Pinned stable compiler for release builds. Reusable workflows don't
@@ -42,26 +48,20 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             runner: ubuntu-26.04-arm
             bundles: deb,rpm
-          - target: x86_64-apple-darwin
-            runner: macos-15-intel
-            bundles: dmg
-          - target: aarch64-apple-darwin
-            runner: macos-15
-            bundles: dmg
           # Ships the marcpope/borg-windows build of borg, pinned for this
           # target alone (see desktop/bundle.toml).
           - target: x86_64-pc-windows-msvc
             runner: windows-latest
             bundles: nsis
             exe: .exe
-    env:
+    env: &build_env
       TARGET: ${{ matrix.target }}
       EXE: ${{ matrix.exe }}
     # Git Bash on Windows, so every platform runs the same scripts.
-    defaults:
+    defaults: &build_defaults
       run:
         shell: bash
-    steps:
+    steps: &build_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
@@ -303,3 +303,22 @@ jobs:
           name: desktop-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
+  # The same for macOS, in a job of its own so that a pull request can leave it
+  # out: GitHub runs few macOS jobs at a time.
+  build-macos:
+    name: Desktop installer (${{ matrix.target }})
+    if: inputs.macos
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+            bundles: dmg
+          - target: aarch64-apple-darwin
+            runner: macos-15
+            bundles: dmg
+    env: *build_env
+    defaults: *build_defaults
+    steps: *build_steps

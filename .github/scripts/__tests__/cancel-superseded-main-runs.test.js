@@ -137,3 +137,26 @@ test("ci.yml's publishing jobs are the ones recognised", () => {
     assert.equal(isPublishing([{ name: `${name} / Publish`, status: "in_progress" }]), true, name);
   }
 });
+
+test("a run is no longer kept once its pull request has a newer CI run", async () => {
+  const runs = [mainRun(3), mainRun(2), mainRun(1, "in_progress")];
+  const before = await cancelled({ runs, pulls: [1.5] });
+  assert.deepEqual(before.calls, [102]);
+  const after = await cancelled({ runs, pulls: [3.5] });
+  assert.deepEqual(after.calls, [102, 101]);
+});
+
+test("kept runs are looked at again after a coverage upload and a pull request's push", () => {
+  const read = (name) => readFileSync(join(__dirname, "..", "..", "workflows", name), "utf-8");
+  const job = read("ci.yml")
+    .split(/^ {2}(?=[a-z][a-z0-9-]*:$)/m)
+    .find((text) => text.startsWith("cancel-older-main-runs:"));
+  assert.match(job, /needs: \[coveralls-finish\]/);
+  assert.match(job, /if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
+  const action = /uses: \.\/\.github\/actions\/cancel-superseded-main-runs\n/;
+  assert.match(job, action);
+  const workflow = read("cancel-superseded-main-runs.yml");
+  assert.match(workflow, action);
+  // The only trigger: a second one for pushes would share the concurrency group.
+  assert.match(workflow, /^on:\n {2}workflow_run:\n {4}workflows: \["CI"\]\n {4}types: \[requested\]\n\npermissions:/m);
+});

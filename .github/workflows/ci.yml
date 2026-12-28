@@ -791,6 +791,26 @@ jobs:
             final.info
             coverage-base.sha
           retention-days: 14
+  # An older run of `main` is kept only until its coverage is in. That is now, so
+  # this cancels such a run, this one included, instead of letting it go on to
+  # wait for macOS runners. See cancel-superseded-main-runs.yml.
+  cancel-older-main-runs:
+    name: Cancel older main runs
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    needs: [coveralls-finish]
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: |
+            .github/actions
+            .github/scripts
+      - name: Cancel the runs
+        uses: ./.github/actions/cancel-superseded-main-runs
 
   e2e:
     name: Playwright E2E

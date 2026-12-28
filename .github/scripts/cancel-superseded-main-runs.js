@@ -7,7 +7,10 @@
 //
 // ci.yml's concurrency group cannot do this: it would also stop a run that is
 // publishing, and one whose coverage an open pull request is still compared
-// against (see lib/coverage-need.js). Those two are left to finish.
+// against (see lib/coverage-need.js). Those two are left to finish. The second
+// kind is only kept until its coverage is in or no pull request needs it any
+// more, so this also runs after each upload of `main`'s coverage and each new
+// CI run of a pull request.
 
 const { CI_WORKFLOW, COVERAGE_ARTIFACT, RunEvent } = require("./lib/coverage-baseline.js");
 const { pullRequestStartTimes, stillNeedsCoverage } = require("./lib/coverage-need.js");

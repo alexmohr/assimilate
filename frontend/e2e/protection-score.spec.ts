@@ -54,10 +54,11 @@ test.describe('Protection score', () => {
     await expect(row.getByTestId('protection-badge')).toHaveText('0%')
     await page.getByRole('button', { name: /^Filters/ }).click()
     await page.locator('.sort-controls').getByRole('button', { name: 'Protection' }).click()
-    // Rows are sorted within their group.
+    // Rows are sorted within their group. Under "Needs attention" failing hosts
+    // come first whatever the sort, so the check reads the offline group.
     const scores = await page
       .locator('.list-group')
-      .first()
+      .filter({ has: page.getByRole('heading', { name: 'Offline', exact: true }) })
       .getByTestId('protection-badge')
       .allTextContents()
     const known = scores.map((text) => parseInt(text, 10))

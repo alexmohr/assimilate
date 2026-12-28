@@ -27,6 +27,7 @@ describe('job queue labels', () => {
       maintenance: 'Maintenance',
       mount: 'Mounted archive',
       offsite_copy: 'Offsite copy',
+      repo_copy: 'Repository copy',
       server_backup: 'Server backup',
       restore_test: 'Restore test',
     }

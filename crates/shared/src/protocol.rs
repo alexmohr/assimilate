@@ -82,6 +82,8 @@ pub enum RepoOpKind {
     OffsiteCopy,
     /// Rolling an append-only repository back to before archives vanished.
     UndoDeletes,
+    /// Copying archives between two repositories. Both of them report it.
+    RepoCopy,
 }
 
 /// An active operation on a repository, including its queued depth.
@@ -1840,6 +1842,7 @@ mod tests {
             RepoOpKind::ServerBackup,
             RepoOpKind::OffsiteCopy,
             RepoOpKind::UndoDeletes,
+            RepoOpKind::RepoCopy,
         ];
         for variant in variants {
             let name = variant.to_string();

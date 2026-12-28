@@ -79,6 +79,7 @@ describe('RepoOverviewCard', () => {
       ['server_backup', 'Server backup'],
       ['offsite_copy', 'Offsite copy'],
       ['undo_deletes', 'Undo deletes'],
+      ['repo_copy', 'Repository copy'],
     ])('labels a %s last operation', (kind, label) => {
       expect(mount({ repo: repo({ last_op_kind: kind }) }).text()).toContain(label)
     })

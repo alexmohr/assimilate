@@ -31,6 +31,7 @@ describe('repoOpLabel', () => {
     ['server_backup', 'Server backup in progress (started by web-01)'],
     ['offsite_copy', 'Copying offsite (started by web-01)'],
     ['undo_deletes', 'Undoing deletes (started by web-01)'],
+    ['repo_copy', 'Copying archives between repositories (started by web-01)'],
     ['mount', 'Archive mounted on web-01'],
   ] as const)('labels %s', (kind, label) => {
     expect(repoOpLabel(op(kind))).toBe(label)

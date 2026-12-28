@@ -171,7 +171,7 @@ async fn mark(state: &AppState, repo_id: i64, actor: &str) -> RepoOpGuard {
         .repo_op_tracker
         .set_guarded(
             repo_id,
-            RepoOpKind::OffsiteCopy,
+            RepoOpKind::RepoCopy,
             actor.to_owned(),
             state.task_registry.clone(),
         )
@@ -273,6 +273,11 @@ async fn finish(
     };
     let recorded = match ended {
         Ok(synced_at) => repo_copies::record_success(&state.pool, repo_id, synced_at).await,
+        // An admin's doing, and no outcome of the settings that are there now.
+        Err(e @ RunError::Reconfigured) => {
+            tracing::info!(repo_id, target_repo_id, reason = %e, "repository copy stopped");
+            Ok(())
+        }
         Err(e) => {
             tracing::error!(repo_id, target_repo_id, error = %e, "repository copy failed");
             let error = e.to_string();
@@ -283,7 +288,7 @@ async fn finish(
     let last_op = db::update_repo_last_op(
         &state.pool,
         repo_id,
-        RepoOpKind::OffsiteCopy,
+        RepoOpKind::RepoCopy,
         Timestamp::now(),
         actor,
     );

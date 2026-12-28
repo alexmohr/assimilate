@@ -75,37 +75,13 @@ cd frontend
 npm run e2e
 ```
 
-The single sign-on test (`sso-login.spec.ts`) fails against the plain demo. Add the overlay from the next section, `docker-compose.sso.yml`, to run it.
+The single sign-on test (`sso-login.spec.ts`) fails against the plain demo. Start it as described in the next section.
 
 ### Run with coverage
 
 The e2e tests are instrumented with Istanbul when `VITE_COVERAGE=true`. Coverage JSON files accumulate in `frontend/.nyc_output/` during the run; `nyc report` converts them to LCOV.
 
-```bash
-# 1. Build an instrumented frontend
-cd frontend
-VITE_COVERAGE=true npm run build
-
-# 2. Start the demo, mounting the instrumented build over the container's static dir
-#    (the first command deletes the demo's data, see below)
-cd ..
-docker compose -f .devcontainer/demo/docker-compose.demo.yml down --volumes --remove-orphans
-.devcontainer/demo/sso-certificate.sh
-docker compose \
-  -f .devcontainer/demo/docker-compose.demo.yml \
-  -f .devcontainer/demo/docker-compose.coverage-override.yml \
-  -f .devcontainer/demo/docker-compose.sso.yml \
-  up -d
-
-# 3. Run tests (coverage JSON files land in frontend/.nyc_output/)
-cd frontend
-VITE_COVERAGE=true npm run e2e
-
-# 4. Generate LCOV
-npm run e2e:coverage   # writes frontend/coverage-e2e/lcov.info
-```
-
-The single sign-on test needs a new database volume: PostgreSQL creates the second server's database only when it initializes an empty one. With a volume from an earlier demo, `sso-server` never becomes healthy. `down --volumes` deletes that volume and everything else stored in the demo.
+Follow "Run with coverage" in `docs/contributing/development.md`, which has the commands. They delete the demo's data first, because the single sign-on test needs a new database volume.
 
 In CI the e2e job runs these steps automatically and uploads the LCOV to Coveralls as the `e2e` flag, which is merged with the `unit` flag (Rust + Vitest) by the `coveralls-finish` job.
 

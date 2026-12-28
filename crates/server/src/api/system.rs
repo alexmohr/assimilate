@@ -903,21 +903,20 @@ mod tests {
         )));
     }
 
-    /// The reset ends a connected agent's backup, and with it the logins the
-    /// SSH relay signs for it, but for those of the cleanup.
-    #[ignore = "requires DATABASE_URL"]
-    #[sqlx::test(migrations = "./migrations")]
-    async fn reset_ends_the_jobs_of_connected_agents(pool: PgPool) {
-        let admin = insert_auth_user(&pool, "reset-admin").await;
+    /// A connected agent that was handed a backup, and what it was sent.
+    async fn agent_with_a_backup(
+        pool: &PgPool,
+    ) -> (AppState, i64, tokio::sync::mpsc::Receiver<ServerToAgent>) {
         let state = build_test_state(pool.clone(), b"system-reset-test");
-        let agent = db::insert_agent(&pool, "reset-host", None, "hash", None, None)
+        let agent_id = db::insert_agent(pool, "reset-host", None, "hash", None, None)
             .await
-            .unwrap();
+            .unwrap()
+            .id;
         let repo_id = insert_test_repo(&state, "reset-repo").await;
-        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
         state
             .registry
-            .register(agent.id, tx, false, None, None)
+            .register(agent_id, tx, false, None, None)
             .await;
         let backup = ServerToAgent::RunBackupNow {
             repo_id: RepoId(repo_id),
@@ -925,9 +924,19 @@ mod tests {
             request_id: None,
             run_id: None,
         };
-        repo_jobs::send(&pool, &state.registry, agent.id, backup)
+        repo_jobs::send(pool, &state.registry, agent_id, backup)
             .await
             .unwrap();
+        (state, agent_id, rx)
+    }
+
+    /// The reset ends a connected agent's backup, and with it the logins the
+    /// SSH relay signs for it, but for those of the cleanup.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn reset_ends_the_jobs_of_connected_agents(pool: PgPool) {
+        let admin = insert_auth_user(&pool, "reset-admin").await;
+        let (state, agent_id, mut rx) = agent_with_a_backup(&pool).await;
 
         let Json(response) = reset_system(RequireAdmin(admin), State(state))
             .await
@@ -943,7 +952,7 @@ mod tests {
             Some(ServerToAgent::CancelBackup { .. })
         ));
         assert_eq!(
-            jobs_on_record(&pool, agent.id).await,
+            jobs_on_record(&pool, agent_id).await,
             [repo_jobs::RepoJobKind::CancelledBackup]
         );
     }
@@ -955,27 +964,9 @@ mod tests {
     #[sqlx::test(migrations = "./migrations")]
     async fn reset_goes_on_past_an_agent_it_cannot_reach(pool: PgPool) {
         let admin = insert_auth_user(&pool, "reset-admin").await;
-        let state = build_test_state(pool.clone(), b"system-reset-test");
-        let agent = db::insert_agent(&pool, "closing-host", None, "hash", None, None)
-            .await
-            .unwrap();
-        let repo_id = insert_test_repo(&state, "reset-repo").await;
-        let (tx, rx) = tokio::sync::mpsc::channel(8);
-        state
-            .registry
-            .register(agent.id, tx, false, None, None)
-            .await;
-        let backup = ServerToAgent::RunBackupNow {
-            repo_id: RepoId(repo_id),
-            schedule_id: None,
-            request_id: None,
-            run_id: None,
-        };
-        repo_jobs::send(&pool, &state.registry, agent.id, backup)
-            .await
-            .unwrap();
+        let (state, agent_id, rx) = agent_with_a_backup(&pool).await;
         assert_eq!(
-            jobs_on_record(&pool, agent.id).await,
+            jobs_on_record(&pool, agent_id).await,
             [repo_jobs::RepoJobKind::Backup]
         );
         drop(rx);
@@ -983,7 +974,7 @@ mod tests {
         let result = reset_system(RequireAdmin(admin), State(state)).await;
 
         assert!(result.is_ok());
-        assert_eq!(jobs_on_record(&pool, agent.id).await, []);
+        assert_eq!(jobs_on_record(&pool, agent_id).await, []);
     }
 
     /// Any signed-in user can read the key, and it is the one the server's

@@ -6,8 +6,11 @@ use sqlx::PgPool;
 use tokio::sync::mpsc;
 
 use super::*;
-use crate::test_support::{
-    audit_events, build_test_state, insert_agent_schedule, insert_test_repo,
+use crate::{
+    repo_jobs::RepoJobKind,
+    test_support::{
+        audit_events, build_test_state, insert_agent_schedule, insert_test_repo, jobs_on_record,
+    },
 };
 
 /// An agent that backs up into a repository, and what the server sent it.
@@ -147,10 +150,18 @@ async fn a_mount_keeps_the_repository_until_it_ends(pool: PgPool) {
     let op = fixture.state.repo_op_tracker.get(fixture.repo_id).await;
     assert_eq!(op.map(|op| op.kind), Some(RepoOpKind::Mount));
     assert!(!fixture.repo_is_free().await);
+    assert_eq!(
+        jobs_on_record(&fixture.state.pool, fixture.agent_id).await,
+        [RepoJobKind::Mount]
+    );
 
     let idle = UnmountReason::Idle;
     unmounted(&fixture.state, fixture.agent_id, &mount.id, idle).await;
     assert_eq!(fixture.statuses(), Vec::new());
+    assert_eq!(
+        jobs_on_record(&fixture.state.pool, fixture.agent_id).await,
+        []
+    );
     assert!(fixture.repo_is_free().await);
     assert_eq!(audit_events(&fixture.state.pool).await, [ended_by(idle)]);
 }

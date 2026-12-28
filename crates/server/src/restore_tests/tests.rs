@@ -10,7 +10,8 @@ use super::*;
 use crate::{
     archive_index::tree::tests::mark_indexed,
     pending::Claim,
-    test_support::{build_test_state, insert_agent_schedule, insert_test_repo},
+    repo_jobs::RepoJobKind,
+    test_support::{build_test_state, insert_agent_schedule, insert_test_repo, jobs_on_record},
 };
 
 const FILES: &str = "\
@@ -236,6 +237,11 @@ async fn a_due_test_runs_once_the_repository_is_free(pool: PgPool) {
     );
     let op = fixture.state.repo_op_tracker.get(fixture.repo_id).await;
     assert_eq!(op.map(|op| op.kind), Some(RepoOpKind::RestoreTest));
+    assert_eq!(
+        jobs_on_record(&fixture.state.pool, fixture.agent_id).await,
+        [RepoJobKind::RestoreTest],
+        "the relay signs its logins"
+    );
     fixture.answer(&request, Ok(report(None))).await;
 
     let tests = fixture.settled().await;
@@ -347,6 +353,7 @@ async fn a_test_without_its_agent_is_not_run(pool: PgPool) {
     let id = Uuid::new_v4();
     let error = take_turn(&state, id, &target).await.unwrap_err();
     assert_eq!(error, "the agent on web-01 is not connected");
+    assert_eq!(jobs_on_record(&state.pool, target.agent_id).await, []);
 
     state.registry.unregister(target.agent_id).await;
     let error = take_turn(&state, id, &target).await.unwrap_err();

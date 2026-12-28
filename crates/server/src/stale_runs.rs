@@ -29,7 +29,7 @@ use crate::{
     AppState,
     db::{self, StaleRun},
     error::ApiError,
-    notifications,
+    notifications, repo_jobs,
     settings::StartedRunLimit,
     ws::stopped_backup,
 };
@@ -37,10 +37,14 @@ use crate::{
 /// How often [`sweep`] looks for runs past the limit.
 pub const SWEEP_INTERVAL: Duration = Duration::from_mins(5);
 
-/// Stops and fails every run `started` for longer than the configured limit.
+/// Stops and fails every run `started` for longer than the configured limit,
+/// and drops the records of jobs no agent will report the end of.
 pub async fn sweep(state: &AppState) {
     if let Err(e) = fail_runs_past_the_limit(state).await {
         tracing::error!(error = %e, "could not fail the backups past the started-run limit");
+    }
+    if let Err(e) = repo_jobs::drop_expired(&state.pool).await {
+        tracing::error!(error = %e, "could not drop the records of expired jobs");
     }
 }
 
@@ -89,15 +93,9 @@ async fn settle(state: &AppState, runs: Vec<StaleRun>, stop: StopOnAgent) {
             StopOnAgent::Yes => {
                 // Best effort: an agent that is away does not get it, but
                 // its own watchdog stops a borg that makes no progress.
-                if let Err(e) = state
-                    .registry
-                    .send_to(
-                        run.agent_id,
-                        shared::protocol::ServerToAgent::CancelBackup {
-                            repo_id: shared::types::RepoId(run.repo_id),
-                        },
-                    )
-                    .await
+                if let Err(e) =
+                    repo_jobs::send_cancel(&state.pool, &state.registry, run.agent_id, run.repo_id)
+                        .await
                 {
                     tracing::info!(
                         hostname = %run.hostname,

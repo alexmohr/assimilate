@@ -1,0 +1,83 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT j.repo_id, j.kind AS \"kind: RepoJobKind\", j.agent_instance, COALESCE(j.started_at, j.sent_at) AS \"since!: Timestamp\", h.ssh_host_key, r.ssh_user FROM repo_jobs j JOIN repos r ON r.id = j.repo_id JOIN repo_hosts h ON h.id = r.repo_host_id WHERE j.agent_id = $1 ORDER BY j.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "repo_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "repo_jobs",
+            "name": "repo_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "kind: RepoJobKind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repo_jobs",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "agent_instance",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repo_jobs",
+            "name": "agent_instance"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "since!: Timestamp",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "ssh_host_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repo_hosts",
+            "name": "ssh_host_key"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "ssh_user",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repos",
+            "name": "ssh_user"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      null,
+      true,
+      false
+    ]
+  },
+  "hash": "6b45c2c682706ccf4463456f52cbba6946f13873b66174bf1aba48a15870c921"
+}

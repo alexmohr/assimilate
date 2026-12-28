@@ -34,7 +34,7 @@ use crate::{
     AppState, config_assembler,
     db::{self, AgentRow, IMPORTED_TOKEN_HASH, patterns::HostnamePatternRow},
     error::{ApiError, ApiJson},
-    ssh,
+    repo_jobs, ssh,
     ws::stopped_backup,
 };
 
@@ -1220,9 +1220,7 @@ async fn delete_archives_in_repo(
         repo_id,
         archive_names: archive_names.clone(),
     };
-    if state
-        .registry
-        .send_to(connected_agent_id, msg)
+    if repo_jobs::send(&state.pool, &state.registry, connected_agent_id, msg)
         .await
         .is_err()
     {

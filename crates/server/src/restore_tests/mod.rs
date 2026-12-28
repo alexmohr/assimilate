@@ -33,6 +33,7 @@ use crate::{
     },
     error::ApiError,
     notifications::{EventType, NotificationEvent},
+    repo_jobs,
     ws::{handler::spawn_notification_dispatch, registry::AgentRegistry},
 };
 
@@ -237,15 +238,14 @@ async fn ask_agent(
     pending
         .insert(request_id.clone(), target.agent_id, tx)
         .await;
+    let msg = ServerToAgent::RestoreTest(request);
+    let job = repo_jobs::record(&state.pool, target.agent_id, instance.as_deref(), &msg).await;
     let sent = state
         .registry
-        .send_to_instance(
-            target.agent_id,
-            instance.as_deref(),
-            ServerToAgent::RestoreTest(request),
-        )
+        .send_to_instance(target.agent_id, instance.as_deref(), msg)
         .await;
     let answer = if sent.is_err() {
+        repo_jobs::forget(&state.pool, target.agent_id, job).await;
         Err(gone())
     } else {
         answer_from(&state.registry, target, instance.as_deref(), rx).await

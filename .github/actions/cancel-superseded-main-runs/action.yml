@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+name: Cancel superseded main runs
+description: >-
+  Cancels the unfinished CI runs of older main commits that nothing needs any more; see .github/scripts/cancel-superseded-main-runs.js. Run it after checking out .github/actions and .github/scripts, in a job with the permissions actions: write, contents: read and pull-requests: read.
+runs:
+  using: composite
+  steps:
+    - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+      with:
+        script: |
+          await require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/cancel-superseded-main-runs.js`).main({
+            github,
+            context,
+            core,
+          });

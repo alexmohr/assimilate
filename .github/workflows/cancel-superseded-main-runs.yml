@@ -3,10 +3,14 @@
 name: Cancel superseded main runs
 # Every push to `main` starts a full CI run. This cancels the unfinished runs of
 # older commits, except one that is publishing or whose coverage an open pull
-# request still needs. See .github/scripts/cancel-superseded-main-runs.js.
+# request still needs. It starts with every CI run: one on `main` replaces the
+# older ones, and one of a pull request compares its coverage with a newer commit
+# than before. ci.yml's job "Cancel older main runs" does the same once the
+# coverage is in. See .github/scripts/cancel-superseded-main-runs.js.
 on:
-  push:
-    branches: ["main"]
+  workflow_run:
+    workflows: ["CI"]
+    types: [requested]
 
 permissions:
   actions: write
@@ -25,14 +29,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |
+            .github/actions
             .github/scripts
       - name: Cancel the runs
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-        with:
-          script: |
-            await require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/cancel-superseded-main-runs.js`).main({
-              github,
-              context,
-              core,
-            });
+        uses: ./.github/actions/cancel-superseded-main-runs

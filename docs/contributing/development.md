@@ -312,7 +312,8 @@ things keep that capacity for runs that matter:
 - a push to `main` cancels the unfinished CI runs of older `main` commits
   (`cancel-superseded-main-runs.yml`). A run that is publishing is left alone,
   and so is one whose coverage an open pull request still needs to compare
-  with. A cancelled run leaves its commit without `sha-<commit>` images;
+  with. Such a run is cancelled once its coverage is in, or once the pull request
+  has a new commit, whose CI compares with a newer `main`. A cancelled run leaves its commit without `sha-<commit>` images;
 - the workflows that follow a CI run do not pile up: a cancelled run starts no
   coverage check or review, and of the label syncs waiting for the same pull
   request only the newest is kept;

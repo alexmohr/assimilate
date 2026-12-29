@@ -516,13 +516,20 @@ check run named `PR Merge Gate` on the head commit — `success` only when the
 status is `ready to merge`, `failure` otherwise, with a summary explaining
 why. Labels alone are advisory (nothing stops a human from clicking "Merge"
 on a red-labeled PR); `PR Merge Gate` makes the verdict machine-enforceable
-once it is added as a **required status check** in the repo's branch
-protection settings (Settings → Branches → Branch protection rule for
-`main` → Require status checks to pass → add `PR Merge Gate`). That's a
-one-time, repo-owner-only change — agents must not attempt to modify branch
-protection themselves.
+once it is added as a **required status check** in the repo's ruleset
+(Settings → Rules → Rulesets → `main` → Require status checks to pass → add
+`PR Merge Gate`). That's a one-time, repo-owner-only change — agents must not
+attempt to modify the ruleset themselves. What it means for open PRs is
+described under "Keeping pull requests up to date with main" in
+`docs/contributing/development.md`.
 
 ### Auto-merge (deterministic, not agent-driven)
+
+**A PR behind `main` is not merged once `PR Merge Gate` is a required check.**
+Nothing updates it automatically. Bring one approved PR at a time up to date;
+updating them all at once only puts the rest behind again with the first
+merge. See "Keeping pull requests up to date with main" in
+`docs/contributing/development.md`.
 
 **On by default.** A PR that reaches `ready to merge` has already cleared
 every deterministic gate the pipeline computes *and* carries a genuine,

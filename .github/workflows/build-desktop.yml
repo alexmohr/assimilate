@@ -10,9 +10,15 @@ on:
         type: string
         required: false
         default: ""
+      linux-and-windows:
+        description: >-
+          Build the installers for Linux and Windows. ci.yml turns this off where it builds only the macOS ones.
+        type: boolean
+        required: false
+        default: true
       macos:
         description: >-
-          Also build the installers for macOS. A pull request without a macOS change turns this off.
+          Build the installers for macOS. ci.yml turns this off where it builds the others.
         type: boolean
         required: false
         default: true
@@ -33,6 +39,7 @@ env:
 jobs:
   build:
     name: Desktop installer (${{ matrix.target }})
+    if: inputs.linux-and-windows
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false

@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import type { InstallTarget } from '../types/enrollment'
+import { REPOSITORY_URL } from './project'
 
 /** What the install commands and manual steps are written from. */
 export interface InstallParams {
@@ -25,7 +26,7 @@ const LINUX_BIN = '/usr/local/bin/assimilate-agent'
 const VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z.+_-]*$/
 
 /** Where the agent builds of every release, and of the latest build of `main`, are published. */
-export const RELEASES_DOWNLOAD_URL = 'https://github.com/alexmohr/assimilate/releases/download'
+export const RELEASES_DOWNLOAD_URL = `${REPOSITORY_URL}/releases/download`
 const WINDOWS_DIR = 'C:\\Program Files\\Assimilate'
 
 /** The one-line command for `target`. */

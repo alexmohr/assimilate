@@ -13,6 +13,8 @@ import { useSystemModeStore } from '../stores/systemMode'
 import { useTheme } from '../composables/useTheme'
 import { useTimezone } from '../composables/useTimezone'
 import BackendUnreachable from '../components/BackendUnreachable.vue'
+import GithubIcon from '../components/GithubIcon.vue'
+import { REPOSITORY_URL } from '../utils/project'
 import {
   Activity,
   Bell,
@@ -318,6 +320,19 @@ onMounted(() => {
               :size="16"
             />
             <span class="nav-label">API</span>
+          </a>
+          <a
+            :href="REPOSITORY_URL"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="signout-btn docs-btn"
+            title="GitHub"
+          >
+            <GithubIcon
+              class="nav-icon"
+              :size="16"
+            />
+            <span class="nav-label">GitHub</span>
           </a>
           <button
             v-if="authStore.user"

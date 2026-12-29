@@ -248,6 +248,8 @@ struct QueueState {
     limits: JobLimits,
     /// In the order the jobs joined.
     entries: Vec<Entry>,
+    /// The targets a dispatch in progress still gets to, under its plan's id.
+    planned: Vec<(Uuid, RunTarget)>,
     last_turns: LastTurns,
     next_sequence: u64,
 }
@@ -588,7 +590,23 @@ impl JobQueue {
         self.state().withdraw(|_| true);
     }
 
-    /// Every run on `agent_id` that waits or runs, as its run id and repository.
+    /// Announces the targets a dispatch gets to one after the other, each of
+    /// which only joins the queue when it is reached. Until then they count as
+    /// not sent, so that an agent that reconnects is not handed its run early.
+    #[must_use]
+    pub fn plan(&self, targets: impl IntoIterator<Item = RunTarget>) -> RunPlan {
+        let id = Uuid::new_v4();
+        self.state()
+            .planned
+            .extend(targets.into_iter().map(|target| (id, target)));
+        RunPlan {
+            queue: self.clone(),
+            id,
+        }
+    }
+
+    /// Every run on `agent_id` that is planned, waits or runs, as its run id
+    /// and repository.
     #[must_use]
     pub fn runs_of(&self, agent_id: i64) -> Vec<(String, i64)> {
         self.runs_where(agent_id, |_| true)
@@ -602,11 +620,18 @@ impl JobQueue {
     }
 
     fn runs_where(&self, agent_id: i64, wanted: impl Fn(&Entry) -> bool) -> Vec<(String, i64)> {
-        self.state()
+        let state = self.state();
+        let planned = state
+            .planned
+            .iter()
+            .filter(|(_, target)| target.agent_id == agent_id)
+            .map(|(_, target)| (target.run_id.clone(), target.repo_id));
+        state
             .entries
             .iter()
             .filter(|entry| entry.spec.agent_id() == Some(agent_id) && wanted(entry))
             .filter_map(|entry| Some((entry.spec.run_id.clone()?, entry.spec.repo.id)))
+            .chain(planned)
             .collect()
     }
 
@@ -666,6 +691,30 @@ impl JobQueue {
             },
         );
         (by_reason, oldest)
+    }
+}
+
+/// The targets a dispatch has yet to get to. Dropping it forgets the rest.
+pub struct RunPlan {
+    queue: JobQueue,
+    id: Uuid,
+}
+
+impl RunPlan {
+    /// Takes `target` off the plan. To be called before anything is done for
+    /// it: if its agent turns out to be away, the next reconnect has to find
+    /// that nobody else will send the run.
+    pub fn reached(&self, target: &RunTarget) {
+        self.queue
+            .state()
+            .planned
+            .retain(|(id, planned)| *id != self.id || planned != target);
+    }
+}
+
+impl Drop for RunPlan {
+    fn drop(&mut self) {
+        self.queue.state().planned.retain(|(id, _)| *id != self.id);
     }
 }
 

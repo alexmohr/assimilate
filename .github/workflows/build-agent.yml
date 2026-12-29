@@ -110,7 +110,16 @@ jobs:
           fi
           key="$RUNNER_TEMP/agent-signing.key"
           trap 'rm -f "$key"' EXIT
-          (umask 077 && printf '%s\n' "$AGENT_SIGNING_KEY" > "$key")
+          # rsign wants a comment line and then the key. Pasting the file into
+          # the secret can lose the first line or the line break, so only the
+          # key itself, the last word, is taken from it.
+          encoded=$(printf '%s\n' "$AGENT_SIGNING_KEY" | tr -d '\r' | awk 'NF { key = $NF } END { print key }')
+          # A public key starts the same way, but is only 56 characters long.
+          if [[ "$encoded" != RW* ]] || [ "${#encoded}" -lt 100 ]; then
+            echo "::error::AGENT_SIGNING_KEY holds no minisign secret key; set it to the whole content of agent-signing.key, see 'Before the first release' in docs/contributing/releasing.md"
+            exit 1
+          fi
+          (umask 077 && printf 'untrusted comment: agent signing key\n%s\n' "$encoded" > "$key")
           commit=$(git rev-list --count HEAD)
           rsign sign -W -s "$key" \
             -t "assimilate-agent version=$VERSION target=linux-$ARCH commit=$commit" \

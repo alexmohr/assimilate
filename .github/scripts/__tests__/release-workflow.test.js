@@ -75,6 +75,64 @@ test("a release without the signing key stops before it builds", () => {
   }
 });
 
+/** Runs the signing step with a `rsign` that keeps the key file it was given. */
+function signAgent(secret) {
+  const dir = mkdtempSync(join(tmpdir(), "sign-agent-"));
+  try {
+    writeFileSync(
+      join(dir, "rsign"),
+      '#!/bin/sh\nif [ "$1" = sign ]; then cp "$4" "$RUNNER_TEMP/used.key"; fi\n',
+      { mode: 0o755 },
+    );
+    writeFileSync(join(dir, "git"), "#!/bin/sh\necho 7\n", { mode: 0o755 });
+    const run = spawnSync("bash", ["-e", "-c", script("Sign agent binary", read("build-agent.yml"))], {
+      env: {
+        PATH: `${dir}${delimiter}${process.env.PATH}`,
+        RUNNER_TEMP: dir,
+        AGENT_SIGNING_KEY: secret,
+        ASSIMILATE_RELEASE_PUBLIC_KEY: "RWpublic",
+        VERSION: "0.2.0",
+        ARCH: "x86_64",
+      },
+      encoding: "utf-8",
+    });
+    const used = join(dir, "used.key");
+    return {
+      ...run,
+      key: existsSync(used) ? readFileSync(used, "utf-8") : null,
+      left: existsSync(join(dir, "agent-signing.key")),
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("the agent is signed however the key file was pasted into the secret", () => {
+  const encoded = `RWQAAEIy${"A".repeat(204)}`;
+  const comment = "untrusted comment: rsign encrypted secret key";
+  for (const secret of [
+    `${comment}\n${encoded}\n`,
+    `${comment}\r\n${encoded}\r\n`,
+    `${comment} ${encoded}`,
+    encoded,
+  ]) {
+    const signed = signAgent(secret);
+    assert.equal(signed.status, 0, signed.stderr);
+    assert.equal(signed.key, `untrusted comment: agent signing key\n${encoded}\n`);
+    assert.equal(signed.left, false);
+  }
+});
+
+test("a secret without a secret key stops the build and says so, without showing it", () => {
+  for (const secret of ["untrusted comment: rsign encrypted secret key", `RW${"B".repeat(54)}`]) {
+    const refused = signAgent(secret);
+    assert.equal(refused.status, 1);
+    assert.match(refused.stdout, /^::error::AGENT_SIGNING_KEY holds no minisign secret key/);
+    assert.equal(refused.key, null);
+    assert.ok(!(refused.stdout + refused.stderr).includes(secret));
+  }
+});
+
 test("every agent build gets the public key, from the secret", () => {
   const pass = /^ {6}AGENT_SIGNING_PUBLIC_KEY: \$\{\{ secrets\.AGENT_SIGNING_PUBLIC_KEY \}\}$/m;
   assert.match(JOBS.get("build-agent"), pass);

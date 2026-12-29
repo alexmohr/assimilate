@@ -114,17 +114,25 @@ async function skipCiParent(github, owner, repo, sha) {
   return data.parents.length > 0 ? data.parents[0].sha : null;
 }
 
+// The commits whose measurement stands for `baseSha`, nearest first: the commit
+// itself, then those below it for as long as CI was told to skip the one above.
+async function* measuredCommits(github, owner, repo, baseSha) {
+  let sha = baseSha;
+  for (let hops = 0; sha && hops <= MAX_SKIP_CI_HOPS; hops += 1) {
+    yield { sha, hops };
+    sha = await skipCiParent(github, owner, repo, sha);
+  }
+}
+
 // The run that measures the PR's base but has not uploaded its coverage yet, or
 // null when the baseline can be selected now. It is worth waiting for: against
 // an older commit, what `main` changed in between shows up as the PR's.
 async function awaitedBaseRun({ github, owner, repo, defaultBranch, baseSha }) {
-  let sha = baseSha;
-  for (let hops = 0; sha && hops <= MAX_SKIP_CI_HOPS; hops += 1) {
+  for await (const { sha } of measuredCommits(github, owner, repo, baseSha)) {
     const runs = await mainRunsOf(github, owner, repo, defaultBranch, sha);
     if (await firstWithCoverage(github, owner, repo, runs)) return null;
     const unfinished = runs.find((run) => run.status !== "completed");
     if (unfinished) return unfinished;
-    sha = await skipCiParent(github, owner, repo, sha);
   }
   return null;
 }
@@ -153,28 +161,24 @@ async function latestMainRun(github, owner, repo, defaultBranch) {
 // Returns `{ run, kind, note }`; `run` is null only when `main` has neither a
 // run with coverage nor a successful one.
 async function selectBaselineRun({ github, owner, repo, defaultBranch, baseSha }) {
-  if (baseSha) {
-    let sha = baseSha;
-    for (let hops = 0; sha && hops <= MAX_SKIP_CI_HOPS; hops += 1) {
-      const run = await exactBaseRun(github, owner, repo, defaultBranch, sha);
-      if (run && hops === 0) {
-        return {
-          run,
-          kind: BaselineKind.EXACT,
-          note: `Compared against \`${defaultBranch}\` at ${baseSha.slice(0, 7)}, the commit this PR's CI merged onto.`,
-        };
-      }
-      if (run) {
-        return {
-          run,
-          kind: BaselineKind.SKIP_CI_ANCESTOR,
-          note:
-            `Compared against \`${defaultBranch}\` at ${sha.slice(0, 7)}: this PR's CI merged onto ` +
-            `${baseSha.slice(0, 7)}, which CI skipped, so its coverage is that of the nearest ` +
-            `commit below it that CI ran on (${hops} \`[skip ci]\` commit${hops === 1 ? "" : "s"} down).`,
-        };
-      }
-      sha = await skipCiParent(github, owner, repo, sha);
+  for await (const { sha, hops } of measuredCommits(github, owner, repo, baseSha)) {
+    const run = await exactBaseRun(github, owner, repo, defaultBranch, sha);
+    if (run && hops === 0) {
+      return {
+        run,
+        kind: BaselineKind.EXACT,
+        note: `Compared against \`${defaultBranch}\` at ${baseSha.slice(0, 7)}, the commit this PR's CI merged onto.`,
+      };
+    }
+    if (run) {
+      return {
+        run,
+        kind: BaselineKind.SKIP_CI_ANCESTOR,
+        note:
+          `Compared against \`${defaultBranch}\` at ${sha.slice(0, 7)}: this PR's CI merged onto ` +
+          `${baseSha.slice(0, 7)}, which CI skipped, so its coverage is that of the nearest ` +
+          `commit below it that CI ran on (${hops} \`[skip ci]\` commit${hops === 1 ? "" : "s"} down).`,
+      };
     }
   }
 

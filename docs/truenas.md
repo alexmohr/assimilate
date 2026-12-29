@@ -151,6 +151,8 @@ A [repository host](repository-hosts.md) needs an SSH server and `borg`. Do not 
 
 The project ships no such app.
 
+Give the repositories' dataset a periodic snapshot task as well. Nobody who only gets into that app, or into the Assimilate server, can delete its snapshots. See [Storage snapshots](append-only.md#storage-snapshots).
+
 ## Configuration reference
 
 These are the settings of the server's `.env`:

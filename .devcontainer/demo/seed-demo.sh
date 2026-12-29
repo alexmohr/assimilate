@@ -541,6 +541,7 @@ api PUT "/api/machines/$WEB01_MACHINE_ID/power" '{
 # db-server-01 stands in for a virtualization host: staging enabled, a
 # per-domain budget, and the domains a scan would have reported. The rows are
 # written directly because a real scan needs a libvirt host behind the agent.
+# start-agent.sh gives the host a policy with the same folder and domains.
 echo "==> Configuring virtual machine staging..."
 api PUT "/api/agents/db-server-01/vm-snapshot" '{
     "selection": "all",

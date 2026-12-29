@@ -22,6 +22,7 @@ TOKEN=""
 SERVER_KEY=""
 SKIP_SERVICE=0
 FORCE=0
+VM_HELPER_USER=""
 
 LINUX_BIN="/usr/local/bin/assimilate-agent"
 LINUX_ENV="/etc/assimilate-agent.env"
@@ -52,6 +53,8 @@ Usage: install.sh --server URL --token TOKEN --server-key KEY [options]
   --token TOKEN      The single-use enrollment token from the server's Add agent dialog
   --server-key KEY   The server's agent channel key, shown next to the token
   --skip-service     Install and enroll, but do not start the agent at boot
+  --vm-helper USER   Also install the helper that takes virtual machine snapshots
+                     for an agent that runs as USER instead of root (Linux)
   --force            Install again on a host that already has an agent token
 USAGE
 }
@@ -62,6 +65,7 @@ while [ "$#" -gt 0 ]; do
         --token) [ "$#" -ge 2 ] || die "--token needs a value"; TOKEN="$2"; shift 2 ;;
         --server-key) [ "$#" -ge 2 ] || die "--server-key needs a value"; SERVER_KEY="$2"; shift 2 ;;
         --skip-service) SKIP_SERVICE=1; shift ;;
+        --vm-helper) [ "$#" -ge 2 ] || die "--vm-helper needs a value"; VM_HELPER_USER="$2"; shift 2 ;;
         --force) FORCE=1; shift ;;
         -h | --help) usage; exit 0 ;;
         *) usage >&2; die "unknown option: $1" ;;
@@ -98,6 +102,13 @@ if [ "$OS" = linux ]; then
 else
     [ -e /var/db/assimilate-agent/agent.json ] && [ "$FORCE" -eq 0 ] \
         && die "this host already has an agent; use --force to install again"
+fi
+
+if [ -n "$VM_HELPER_USER" ]; then
+    [ "$OS" = linux ] || die "--vm-helper is for Linux only"
+    VM_HELPER_UID="$(id -u -- "$VM_HELPER_USER" 2>/dev/null)" \
+        || die "there is no user $VM_HELPER_USER for --vm-helper; create it first"
+    [ "$VM_HELPER_UID" -ne 0 ] || die "an agent that runs as root needs no --vm-helper"
 fi
 
 WORK="$(mktemp -d)"
@@ -202,10 +213,18 @@ WantedBy=multi-user.target
 UNIT
     install -d -m 0700 -o root -g root "$LINUX_UPDATE_DIR"
     info "Wrote $LINUX_ENV (mode 600), $LINUX_UNIT and the updater units"
+    # The agent writes the helper's units itself, so they always match it.
+    if [ -n "$VM_HELPER_USER" ]; then
+        "$LINUX_BIN" install-vm-helper --user "$VM_HELPER_USER"
+    else
+        "$LINUX_BIN" install-vm-helper --refresh
+    fi
     if [ "$SKIP_SERVICE" -eq 1 ]; then
         info "Skipping the service start; run: systemctl daemon-reload && systemctl enable --now assimilate-agent assimilate-agent-update.path"
+        [ -z "$VM_HELPER_USER" ] || info "and for virtual machines: systemctl enable --now assimilate-agent-vm.socket"
     elif [ -d /run/systemd/system ]; then
         systemctl daemon-reload
+        [ -z "$VM_HELPER_USER" ] || systemctl enable --now assimilate-agent-vm.socket
         systemctl enable --now assimilate-agent
         systemctl enable --now assimilate-agent-update.path
         info "The agent is running and starts at boot"

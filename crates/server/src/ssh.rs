@@ -1743,6 +1743,14 @@ pub async fn deploy_agent(
     }
 
     install_updater(&session, &sftp, &unit, params.password).await?;
+    let refresh = updater::refresh_vm_helper_cmd(&unit.binary_path);
+    let (exit_code, _, stderr) =
+        exec_with_sudo_fallback(&session, &refresh, params.password).await?;
+    if exit_code != 0 {
+        return Err(SshError::Exec(format!(
+            "failed to refresh the virtual machine helper (exit {exit_code}): {stderr}"
+        )));
+    }
 
     on_step(DeployStep::Restart);
     let enable_cmd = format!(

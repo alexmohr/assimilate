@@ -69,7 +69,20 @@ NGINX
 # only to the demo's own repository hosts and only folders it lists, and
 # deletes archives only once an admin on the host approves. The agent reads
 # it at start, so it is written before every exec below.
+#
+# db-server-01, the virtualization host, limits only its virtual machines
+# (docs/host-policy.md#virtual-machines-without-root): where they are staged
+# and which of them. win-ci is left out, as in its settings on the server.
 write_host_policy() {
+    if [ "$AGENT_HOST" = db-server-01 ]; then
+        install -d -m 755 -o root -g root /etc/assimilate
+        cat > /etc/assimilate/policy.toml <<'POLICY'
+vm_staging_dir = "/srv/vm-staging"
+vm_domains = ["web01", "db01", "build01", "mail01"]
+POLICY
+        chown root:root /etc/assimilate/policy.toml
+        chmod 644 /etc/assimilate/policy.toml
+    fi
     [ "$AGENT_HOST" = build-runner-01 ] || return 0
     install -d -m 755 -o root -g root /etc/assimilate /etc/assimilate/hooks.d
     cat > /etc/assimilate/policy.toml <<'POLICY'

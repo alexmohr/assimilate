@@ -10,7 +10,10 @@ use shared::{
     protocol::AgentToServer,
     task_registry::TaskRegistry,
     types::AgentConfig,
-    vm::{VmBuildRequest, VmSnapshotConfig},
+    vm::{
+        DiscoveredVm, VmBuildOutcome, VmBuildRequest, VmRunAction, VmSnapshotConfig,
+        VmSnapshotMode, VmSnapshotOutcome,
+    },
 };
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tracing::{info, warn};
@@ -19,7 +22,73 @@ use super::{Executor, send_outbound};
 use crate::{
     backup::{BackupEngine, BackupTarget},
     vm::{VmError, VmStager},
+    vm_access::VmAccess,
 };
+
+/// Keeps the images of a staging run as they are until borg has read them,
+/// on a host whose helper took them. An agent that stages them itself holds
+/// nothing.
+#[derive(Debug, Default)]
+pub(super) struct MachinesHold {
+    #[cfg(target_os = "linux")]
+    _images: Option<crate::vm_helper::client::StagedImages>,
+}
+
+/// Stages the virtual machines a backup carries, if any, whichever way this
+/// host's agent gets at them, and adds to `warnings` those that are selected
+/// but gone.
+///
+/// # Errors
+///
+/// Returns why the backup must not go ahead.
+pub(super) async fn stage_machines(
+    target: &BackupTarget,
+    schedule_id: Option<i64>,
+    outbound_tx: &mpsc::Sender<AgentToServer>,
+    engine: &BackupEngine,
+    warnings: &mut Vec<String>,
+) -> Result<MachinesHold, String> {
+    match engine.vm_access() {
+        VmAccess::InProcess => {
+            stage_configured_machines(target, schedule_id, outbound_tx, engine).await?;
+            warnings.extend(missing_machines_warning(target, engine).await?);
+            Ok(MachinesHold::default())
+        }
+        #[cfg(target_os = "linux")]
+        VmAccess::Helper(helper) => {
+            let Some(config) = &target.vm_snapshot else {
+                return Ok(MachinesHold::default());
+            };
+            info!("Asking the virtual machine helper to stage this host's virtual machines");
+            let (outcomes, images) = match helper.stage_all(config).await {
+                Ok(staged) => staged,
+                Err(e) => {
+                    report_staging(schedule_id, Vec::new(), outbound_tx).await;
+                    return Err(format!("could not stage the virtual machines: {e}"));
+                }
+            };
+            // The helper says what it did to every domain the host has.
+            let missing: Vec<&str> = config
+                .selected()
+                .filter(|domain| !outcomes.iter().any(|outcome| outcome.name == *domain))
+                .collect();
+            let missing = missing_warning(&missing);
+            check_outcomes(schedule_id, outcomes, outbound_tx).await?;
+            warnings.extend(missing);
+            Ok(MachinesHold {
+                _images: Some(images),
+            })
+        }
+        #[cfg(target_os = "linux")]
+        VmAccess::Unavailable => {
+            if target.vm_snapshot.is_none() {
+                return Ok(MachinesHold::default());
+            }
+            report_staging(schedule_id, Vec::new(), outbound_tx).await;
+            Err(crate::vm_access::NoVmHelper.to_string())
+        }
+    }
+}
 
 /// Stages the domains of a host whose schedule asked for them, if any. A
 /// target without virtual-machine settings is not an error, it is a backup
@@ -52,14 +121,20 @@ pub(super) async fn missing_machines_warning(
         .missing_domains()
         .await
         .map_err(|e| list_failure(&e))?;
-    Ok((!missing.is_empty()).then(|| {
+    let missing: Vec<&str> = missing.iter().map(String::as_str).collect();
+    Ok(missing_warning(&missing))
+}
+
+/// The warning about the selected domains `missing` from the host, if any is.
+fn missing_warning(missing: &[&str]) -> Option<String> {
+    (!missing.is_empty()).then(|| {
         format!(
             "These virtual machines are selected on this host, but it no longer has them, so this \
              run staged no image of them: {}. Turn them off in the host's virtual machine \
              settings if they are gone for good.",
             missing.join(", ")
         )
-    }))
+    })
 }
 
 fn list_failure(error: &VmError) -> String {
@@ -76,18 +151,35 @@ async fn stage_virtual_machines(
     let outcomes = match stager.stage_all().await {
         Ok(outcomes) => outcomes,
         Err(e) => {
-            // Tell the server the phase ran and found nothing, then fail the
-            // backup: an archive that silently holds no virtual machines is
-            // worse than a run the operator is told about.
-            let msg = AgentToServer::VmSnapshotReport {
-                schedule_id,
-                outcomes: Vec::new(),
-            };
-            send_outbound(outbound_tx, msg).await;
+            report_staging(schedule_id, Vec::new(), outbound_tx).await;
             return Err(list_failure(&e));
         }
     };
+    check_outcomes(schedule_id, outcomes, outbound_tx).await
+}
 
+/// Tells the server what staging did to each domain. Told even when the
+/// phase found nothing or failed as a whole: an archive that silently holds
+/// no virtual machines is worse than a run the operator is told about.
+async fn report_staging(
+    schedule_id: Option<i64>,
+    outcomes: Vec<VmSnapshotOutcome>,
+    outbound_tx: &mpsc::Sender<AgentToServer>,
+) {
+    let msg = AgentToServer::VmSnapshotReport {
+        schedule_id,
+        outcomes,
+    };
+    send_outbound(outbound_tx, msg).await;
+}
+
+/// Reports `outcomes` to the server, and returns the reason the backup must
+/// not go ahead when a domain failed.
+async fn check_outcomes(
+    schedule_id: Option<i64>,
+    outcomes: Vec<VmSnapshotOutcome>,
+    outbound_tx: &mpsc::Sender<AgentToServer>,
+) -> Result<(), String> {
     let failures: Vec<String> = outcomes
         .iter()
         .filter_map(|outcome| {
@@ -97,12 +189,7 @@ async fn stage_virtual_machines(
                 .map(|error| format!("{}: {error}", outcome.name))
         })
         .collect();
-
-    let msg = AgentToServer::VmSnapshotReport {
-        schedule_id,
-        outcomes,
-    };
-    send_outbound(outbound_tx, msg).await;
+    report_staging(schedule_id, outcomes, outbound_tx).await;
 
     if failures.is_empty() {
         Ok(())
@@ -185,18 +272,33 @@ impl VmWork {
     /// host with staging switched off still answers: the operator is usually
     /// scanning precisely because they are about to switch it on.
     async fn scan(&self, request_id: Option<String>) -> AgentToServer {
-        let stager = self.engine.vm_stager(self.host_settings().await);
-        let (vms, error) = match stager.scan().await {
+        let (vms, error) = match self.scan_host().await {
             Ok(vms) => (vms, None),
             Err(e) => {
                 warn!("Virtual machine scan failed: {e}");
-                (Vec::new(), Some(e.to_string()))
+                (Vec::new(), Some(e))
             }
         };
         AgentToServer::VmScanResult {
             request_id,
             vms,
             error,
+        }
+    }
+
+    async fn scan_host(&self) -> Result<Vec<DiscoveredVm>, String> {
+        let settings = self.host_settings().await;
+        match self.engine.vm_access() {
+            VmAccess::InProcess => self
+                .engine
+                .vm_stager(settings)
+                .scan()
+                .await
+                .map_err(|e| e.to_string()),
+            #[cfg(target_os = "linux")]
+            VmAccess::Helper(helper) => helper.scan(&settings).await.map_err(|e| e.to_string()),
+            #[cfg(target_os = "linux")]
+            VmAccess::Unavailable => Err(crate::vm_access::NoVmHelper.to_string()),
         }
     }
 
@@ -208,12 +310,11 @@ impl VmWork {
             "Building virtual machine {} from {}",
             request.name, request.source_dir
         );
-        let stager = self.engine.vm_stager(VmSnapshotConfig::default());
-        let (outcome, error) = match stager.build(request).await {
+        let (outcome, error) = match self.build_here(request).await {
             Ok(outcome) => (Some(outcome), None),
             Err(e) => {
                 warn!("Virtual machine build failed: {e}");
-                (None, Some(e.to_string()))
+                (None, Some(e))
             }
         };
         AgentToServer::VmBuildResult {
@@ -223,16 +324,64 @@ impl VmWork {
         }
     }
 
+    async fn build_here(&self, request: &VmBuildRequest) -> Result<VmBuildOutcome, String> {
+        match self.engine.vm_access() {
+            VmAccess::InProcess => self
+                .engine
+                .vm_stager(VmSnapshotConfig::default())
+                .build(request)
+                .await
+                .map_err(|e| e.to_string()),
+            #[cfg(target_os = "linux")]
+            VmAccess::Helper(_) | VmAccess::Unavailable => {
+                Err(crate::vm_access::build_refusal(request))
+            }
+        }
+    }
+
     /// Stages one domain right now, in answer to a manual "snapshot now"
     /// request. Uses the host's own staging settings, the same as a
     /// schedule's backup would, so the domain lands wherever the operator
     /// configured.
     async fn stage(&self, request_id: Option<String>, domain: &str) -> AgentToServer {
-        let stager = self.engine.vm_stager(self.host_settings().await);
+        let outcome = self
+            .stage_on_host(domain)
+            .await
+            .unwrap_or_else(|error| not_staged(domain, error));
         AgentToServer::VmStageResult {
             request_id,
-            outcome: stager.stage_one(domain).await,
+            outcome,
         }
+    }
+
+    async fn stage_on_host(&self, domain: &str) -> Result<VmSnapshotOutcome, String> {
+        let settings = self.host_settings().await;
+        self.engine
+            .host_limits()
+            .check_vm_staging(&settings)
+            .map_err(|refusal| refusal.to_string())?;
+        match self.engine.vm_access() {
+            VmAccess::InProcess => Ok(self.engine.vm_stager(settings).stage_one(domain).await),
+            #[cfg(target_os = "linux")]
+            VmAccess::Helper(helper) => helper
+                .stage_one(&settings, domain)
+                .await
+                .map_err(|e| e.to_string()),
+            #[cfg(target_os = "linux")]
+            VmAccess::Unavailable => Err(crate::vm_access::NoVmHelper.to_string()),
+        }
+    }
+}
+
+/// The outcome of a domain that was not staged because of `error`.
+fn not_staged(domain: &str, error: String) -> VmSnapshotOutcome {
+    VmSnapshotOutcome {
+        name: domain.to_owned(),
+        action: VmRunAction::Skipped,
+        mode: VmSnapshotMode::default(),
+        staged_bytes: 0,
+        chain_length: 0,
+        error: Some(error),
     }
 }
 
@@ -315,14 +464,7 @@ impl Executor {
             match refused {
                 Some(error) => AgentToServer::VmStageResult {
                     request_id,
-                    outcome: shared::vm::VmSnapshotOutcome {
-                        name: domain,
-                        action: shared::vm::VmRunAction::Skipped,
-                        mode: shared::vm::VmSnapshotMode::default(),
-                        staged_bytes: 0,
-                        chain_length: 0,
-                        error: Some(error),
-                    },
+                    outcome: not_staged(&domain, error),
                 },
                 None => work.stage(request_id, &domain).await,
             }

@@ -231,6 +231,8 @@ pub struct BackupEngine {
     /// the `virsh` and `qemu-img` on `PATH`.
     #[cfg(all(test, unix))]
     vm_tools: Option<crate::vm::MockVmTools>,
+    /// How the host's virtual machines are reached.
+    vm_access: crate::vm_access::VmAccess,
     /// Whether the agent is connected to the server, which a step the SSH
     /// relay failed waits for before it is tried again.
     server_link: Option<crate::link::ServerLink>,
@@ -250,6 +252,7 @@ impl BackupEngine {
             limits: std::sync::Arc::default(),
             #[cfg(all(test, unix))]
             vm_tools: None,
+            vm_access: crate::vm_access::VmAccess::default(),
             server_link: None,
             relay_retry: RelayRetry::default(),
         }
@@ -291,14 +294,31 @@ impl BackupEngine {
     }
 
     /// A stager for `config` whose `virsh` and `qemu-img` children register
-    /// with this engine's registry, so shutdown drains them with borg's.
+    /// with this engine's registry, so shutdown drains them with borg's, and
+    /// which touches only the domains the host's policy lists, if it does.
     #[must_use]
     pub fn vm_stager(&self, config: shared::vm::VmSnapshotConfig) -> crate::vm::VmStager {
+        let allowed = self.limits.policy.vm_domains.clone();
         #[cfg(all(test, unix))]
         if let Some(tools) = &self.vm_tools {
-            return tools.stager(config, self.task_registry().clone());
+            return tools
+                .stager(config, self.task_registry().clone())
+                .limited_to(allowed);
         }
-        crate::vm::VmStager::new(config, self.task_registry().clone())
+        crate::vm::VmStager::new(config, self.task_registry().clone()).limited_to(allowed)
+    }
+
+    /// How this engine gets at the host's virtual machines.
+    #[must_use]
+    pub fn vm_access(&self) -> &crate::vm_access::VmAccess {
+        &self.vm_access
+    }
+
+    /// This engine, reaching the host's virtual machines through `access`.
+    #[must_use]
+    pub fn with_vm_access(mut self, access: crate::vm_access::VmAccess) -> Self {
+        self.vm_access = access;
+        self
     }
 
     /// Stages virtual machines with the libvirt doubles in `tools` rather than
@@ -321,6 +341,7 @@ impl BackupEngine {
             limits: std::sync::Arc::default(),
             #[cfg(unix)]
             vm_tools: None,
+            vm_access: crate::vm_access::VmAccess::default(),
             server_link: None,
             relay_retry: RelayRetry::default(),
         }

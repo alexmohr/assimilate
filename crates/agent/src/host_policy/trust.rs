@@ -73,6 +73,13 @@ impl TrustError {
     fn io(path: &Path, error: io::Error) -> Self {
         Self::new(path, io_reason(error))
     }
+
+    /// Whether the file is not trusted only because there is none.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn is_not_found(&self) -> bool {
+        matches!(&self.reason, Untrusted::Io(error) if error.kind() == io::ErrorKind::NotFound)
+    }
 }
 
 /// What a trusted path must be.

@@ -3,6 +3,10 @@
 # SPDX-FileCopyrightText: 2026 Alexander Mohr
 set -euo pipefail
 
+if [[ -f "${MOCK_VIRT_STATE:-}/switches" ]]; then
+  # shellcheck source=/dev/null
+  source "$MOCK_VIRT_STATE/switches"
+fi
 if [[ -n "${MOCK_VIRT_STATE:-}" ]]; then
   printf 'qemu-img %s\n' "$*" >>"$MOCK_VIRT_STATE/calls.log"
 fi

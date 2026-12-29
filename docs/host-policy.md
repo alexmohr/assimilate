@@ -41,6 +41,8 @@ host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9ok
 | `restore` | `anywhere`, `staging`, `off` | `anywhere` | Where [file restores](restore.md) may write. `staging` allows only `/var/lib/assimilate/restore` and folders inside it. [Mounts](mounts.md#safety) follow it too. |
 | `database_dumps` | `true`, `false` | `true` | Whether the agent dumps and restores [databases](database-dumps.md). |
 | `vms` | `true`, `false` | `true` | Whether the agent snapshots and builds [virtual machines](vm-snapshots.md). |
+| `vm_staging_dir` | An absolute folder | Any folder | The only folder virtual machines may be staged in. Needed for the [virtual machine helper](#virtual-machines-without-root). |
+| `vm_domains` | A list of libvirt domain names | Any domain | The only virtual machines that may be staged. An empty list allows none. Needed for the [virtual machine helper](#virtual-machines-without-root). |
 | `ssh_deploy` | `true`, `false` | `true` | Whether the server may deploy the agent over SSH. |
 | `destinations` | A list of repository hosts | Any host | Where backups may go. See [Where backups go](#where-backups-go). An empty list allows none. |
 | `sources` | A list of absolute folders | Any folder | Which folders a schedule may back up. A schedule with a backup path outside all of them is refused. An empty list allows none. |
@@ -51,7 +53,7 @@ The agent refuses to start when the file is unsafe or wrong, rather than run wit
 - The file and `/etc/assimilate` must be owned by root and writable by no one else.
 - The file must not be a symbolic link.
 - An unknown key or value is an error, so a typo never leaves a feature on.
-- A destination whose host is not a host name or address, whose `path` contains `..`, or whose `host_key` is not one public key line is an error, as is a source that is not an absolute folder.
+- A destination whose host is not a host name or address, whose `path` contains `..`, or whose `host_key` is not one public key line is an error, as is a source or `vm_staging_dir` that is not an absolute folder, or a name in `vm_domains` that starts with `-` or contains `/`.
 
 Create the file as root, then restart the agent:
 
@@ -73,6 +75,7 @@ The agent reports its policy each time it connects. The agent's **Settings > Hos
 - The schedule editor lists the host's scripts when `hooks = "local"` and warns that commands make backups fail when `hooks = "off"`.
 - The schedule editor and the host's **Sources > Files** warn about a backup path outside the host's `sources`.
 - The restore dialog offers only the staging folder when `restore = "staging"`, and no restore to the host when `restore = "off"`.
+- **VM snapshots** says who takes them: the agent itself as root, the helper, or nobody because the helper is missing. **Allowed VMs** and **VM staging folder** show `vm_domains` and `vm_staging_dir`.
 - **Upgrade all** shows a host with `updates = "off"` as **Locked by host**.
 - **Deploy agent** is refused for a host with `ssh_deploy = false`.
 
@@ -225,22 +228,87 @@ Pair non-root mode with this policy, since the features it turns off need more t
 ```toml
 restore = "staging"
 database_dumps = false
-vms = false
 ```
+
+Set `vms = false` too, unless the host has the [virtual machine helper](#virtual-machines-without-root).
 
 | Feature | Why it needs root |
 |---|---|
 | Restores to the original paths | Writing files that belong to other users |
 | Database dumps through Docker or Podman | The container socket is root-equivalent |
-| VM snapshots | libvirt and `qemu-img` act as root |
 | Database dumps from host databases | Switching to the database's own system user |
 | Filesystem snapshots | Creating and mounting snapshots |
+
+VM snapshots work without a root agent, through the helper described next.
 
 Hook commands and `hooks.d` scripts run as the agent's user too, so a hook that needs root fails in non-root mode.
 
 Deletions waiting for approval are kept in `/var/lib/assimilate/approvals`, which `ReadWritePaths` already covers. `assimilate-agent approve` runs as root, outside the agent's sandbox.
 
 The **Host policy** section shows which user the agent runs as.
+
+### Virtual machines without root
+
+Whoever may talk to libvirt can define a machine that uses any file or disk of the host, which is as good as being root. So an agent that is not root does not talk to libvirt. It asks a small helper on the same host, which runs as root, only while there is something to do, and has no network. The helper answers the agent's user only, and only these requests:
+
+- list the virtual machines
+- stage all of them that the policy lists
+- stage one of them
+- stop
+
+It reads the policy file itself. It never takes a command, a path or a machine definition from the agent.
+
+1. Create the staging folder. It and every folder above it must belong to root and be writable by no one else. libvirt runs as root and creates the image files for QEMU:
+
+    ```bash
+    install -d -m 755 -o root -g root /srv/vm-staging
+    ```
+
+    A folder used by a root agent until now may belong to QEMU's user. Give it back to root with `chown root:root /srv/vm-staging && chmod 755 /srv/vm-staging`. The chains in it stay usable.
+
+2. Name the folder and the machines in `/etc/assimilate/policy.toml`. The helper does nothing without both keys, or with `vms = false`:
+
+    ```toml
+    vm_staging_dir = "/srv/vm-staging"
+    vm_domains = ["web01", "build01"]
+    ```
+
+3. Install the helper for the agent's user, then restart the agent, which looks for the helper when it starts:
+
+    ```bash
+    assimilate-agent install-vm-helper --user assimilate
+    systemctl daemon-reload
+    systemctl enable --now assimilate-agent-vm.socket
+    systemctl restart assimilate-agent
+    ```
+
+    The [install command](agents.md#install-with-one-command) does the same with `--vm-helper assimilate`.
+
+4. Set the same staging folder in the agent's [virtual machine settings](vm-snapshots.md#configure-a-host), and add it to `sources` if the policy has that key.
+
+The rest works as with a root agent: the same modes, chains, limits and status in the UI. These things differ:
+
+| | Root agent | Helper |
+|---|---|---|
+| Staging folder | Any, unless `vm_staging_dir` is set | Only `vm_staging_dir`. Another one set on the server is refused, naming both. |
+| Machines | Any, unless `vm_domains` is set | Only those in `vm_domains`. One that is turned on by name on the server and not listed fails the backup. |
+| Free space | Not checked where it cannot be measured | Nothing is staged where it cannot be measured |
+| Images while borg reads them | Another schedule may stage meanwhile | Kept as they are until borg is done |
+| [Restoring a machine](vm-snapshots.md#restore-on-a-host-whose-agent-is-not-root) | From the UI | The last step runs on the host |
+
+If the agent stops in the middle of a snapshot, the helper stops too, but first moves the machine off its [temporary snapshot](vm-snapshots.md#the-temporary-snapshot). For the same reason systemd waits up to an hour for the helper to stop. An [update](#how-a-host-updates-itself) that arrives while the helper is taking snapshots, or holds them for borg, fails with a message saying so; start it again later. After an update, a helper of the old version makes way for the new one by itself. **Deploy agent** keeps the units of an installed helper up to date, and never installs one.
+
+`journalctl -u assimilate-agent-vm` shows what the helper did and what it refused.
+
+To remove the helper:
+
+```bash
+systemctl disable --now assimilate-agent-vm.socket
+systemctl stop assimilate-agent-vm.service
+rm /etc/systemd/system/assimilate-agent-vm.socket /etc/systemd/system/assimilate-agent-vm.service
+systemctl daemon-reload
+systemctl restart assimilate-agent
+```
 
 ## Related pages
 

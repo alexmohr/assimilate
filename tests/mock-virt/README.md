@@ -17,6 +17,7 @@ Test doubles for `virsh` and `qemu-img`, used by the agent's tests in `crates/ag
 - `calls.log` — every mock invocation, one line per call.
 - `last-backup-<domain>.xml`, `last-checkpoint-<domain>.xml` — the XML of the most recent `backup-begin`.
 - `space` — `<available> <total>` in bytes, read as the staging filesystem's free space by tests that build their stager with `with_recorded_space`.
+- `switches` — the environment variables below as shell assignments, read by both doubles when it exists. For tests that cannot set the environment, such as those of the virtual machine helper.
 - `last-defined.xml` — the definition the most recent `define` was given, so a test can assert how a restored domain was rewritten.
 
 `qemu-img info` reports `qcow2` for paths ending in `.qcow2` and `raw` for everything else. `qemu-img convert` copies a raw image as it is, and for any other format writes the image and each of its backing files one after another.

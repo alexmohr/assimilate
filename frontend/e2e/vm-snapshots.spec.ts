@@ -224,6 +224,64 @@ test.describe('Virtual machine staging', () => {
     await expect(dialog).toContainText('Define the domain, leave it shut off')
   })
 
+  /**
+   * db-server-01's policy file names its staging folder and domains; see
+   * start-agent.sh. Its agent reports them when it connects.
+   */
+  test('the host policy says which domains may be staged, and where', async ({ page }) => {
+    await loginAsAdmin(page)
+    await page.goto('/agents/db-server-01?tab=settings&section=policy')
+
+    const policy = page.getByTestId('host-policy')
+    await expect(policy).toContainText('web01, db01, build01, mail01')
+    await expect(policy).toContainText('/srv/vm-staging')
+    await expect(policy).toContainText('By the agent itself, as root')
+  })
+
+  /**
+   * The demo's agents run as root, so the answer naming this one is changed
+   * on its way to the page.
+   */
+  test('a host whose agent is not root is built with a command', async ({ page }) => {
+    await loginAsAdmin(page)
+    await page.route(
+      (url) => url.pathname === '/api/agents/db-server-01',
+      async (route) => {
+        const response = await route.fetch()
+        const agent = await response.json()
+        agent.host_policy = {
+          ...agent.host_policy,
+          runs_as_root: false,
+          user: 'assimilate',
+          vm_helper: 'ready',
+        }
+        await route.fulfill({ response, json: agent })
+      },
+    )
+    await page.goto('/agents/db-server-01?tab=sources&section=vms')
+    await page
+      .locator('tbody tr', { hasText: 'web01' })
+      .getByRole('button', { name: 'Restore' })
+      .click()
+
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('switch', { name: 'Restore the files from an archive' }).click()
+    await dialog.getByRole('button', { name: 'Next' }).click()
+    await page
+      .locator('#vm-restore-source')
+      .fill('/var/lib/assimilate/restore/srv/vm-staging/web01')
+    await dialog.getByRole('button', { name: 'Next' }).click()
+    await dialog.getByRole('button', { name: 'Restore', exact: true }).click()
+
+    await expect(page.getByTestId('vm-build-command')).toHaveText(
+      'sudo assimilate-agent build-vm' +
+        ' --source /var/lib/assimilate/restore/srv/vm-staging/web01' +
+        ' --name web01-restored --image-dir /var/lib/libvirt/images',
+    )
+    await dialog.getByRole('button', { name: 'Done' }).click()
+    await expect(dialog).toBeHidden()
+  })
+
   test.describe('on a phone', () => {
     test.use({ viewport: { width: 390, height: 844 } })
 

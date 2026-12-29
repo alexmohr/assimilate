@@ -1279,6 +1279,7 @@ mod tests {
             user: None,
             self_update: SelfUpdateStatus::Ready,
             release_key: None,
+            vm_helper: None,
         };
         registry.set_host_policy(1, report.clone()).await;
         assert_eq!(registry.host_policy(1).await, None);

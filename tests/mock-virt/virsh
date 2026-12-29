@@ -5,6 +5,12 @@ set -euo pipefail
 
 STATE="${MOCK_VIRT_STATE:?MOCK_VIRT_STATE must point at a mock state directory}"
 mkdir -p "$STATE"
+# Read before anything else, so a test can set a switch without the
+# environment of the process that runs this.
+if [[ -f "$STATE/switches" ]]; then
+  # shellcheck source=/dev/null
+  source "$STATE/switches"
+fi
 printf 'virsh %s\n' "$*" >>"$STATE/calls.log"
 
 SUBCOMMAND="${1:-}"

@@ -100,6 +100,34 @@ describe('HostPolicyPane', () => {
     })
   })
 
+  it('says who snapshots the virtual machines, and which of them', () => {
+    const wrapper = render(
+      policyReport(
+        { runs_as_root: false, user: 'assimilate', vm_helper: 'ready' },
+        { vm_domains: ['web01', 'build01'], vm_staging_dir: '/srv/vm-staging' },
+      ),
+    )
+    expect(infoGridRows(wrapper)).toMatchObject({
+      'Virtual machines': 'On',
+      'VM snapshots': 'By the helper on the host, which runs as root',
+      'Allowed VMs': 'web01, build01',
+      'VM staging folder': '/srv/vm-staging',
+    })
+  })
+
+  it.each([
+    ['not_needed', 'By the agent itself, as root'],
+    ['missing', 'Not possible · the agent is not root and the host has no helper'],
+    [null, 'Not reported'],
+  ] as const)('explains the virtual machine helper being %s', (vm_helper, label) => {
+    const wrapper = render(policyReport({ vm_helper }))
+    expect(infoGridRows(wrapper)).toMatchObject({
+      'VM snapshots': label,
+      'Allowed VMs': 'Any',
+      'VM staging folder': 'Any',
+    })
+  })
+
   it('explains an agent that never reported a policy', () => {
     const wrapper = render(null)
     expect(wrapper.text()).toContain("This agent hasn't reported a host policy")

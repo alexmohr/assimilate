@@ -99,6 +99,7 @@ mod tests {
             user: Some("assimilate".to_owned()),
             self_update: SelfUpdateStatus::Ready,
             release_key: Some("RWQ3f9a2".to_owned()),
+            vm_helper: Some(shared::host_policy::VmHelperStatus::Ready),
         }
     }
 

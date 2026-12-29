@@ -6,11 +6,17 @@
 //! them: they are read on the host, enforced on the host, and only reported
 //! to the server so its UI can say what the host refuses.
 
-use std::{future::Future, path::PathBuf};
+use std::{
+    future::Future,
+    path::{Path, PathBuf},
+};
 
-use shared::host_policy::{HostPolicy, HostPolicyReport, POLICY_FILE, PolicySource};
 #[cfg(unix)]
 use shared::{borg::log_json::truncate_chars, hooks::HookPhase};
+use shared::{
+    host_policy::{HostPolicy, HostPolicyReport, POLICY_FILE, PolicySource},
+    vm::VmSnapshotConfig,
+};
 
 use crate::backup::BackupTarget;
 
@@ -73,10 +79,31 @@ impl HostLimits {
         if !self.policy.database_dumps && target.database_backup.is_some() {
             return Err(PolicyRefusal::DatabaseDumpsOff);
         }
-        if !self.policy.vms && target.vm_snapshot.is_some() {
+        target
+            .vm_snapshot
+            .as_ref()
+            .map_or(Ok(()), |config| self.check_vm_staging(config))
+    }
+
+    /// Whether virtual machines may be staged as `config` says: at all, and
+    /// into its folder.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusal, which names both folders when they differ.
+    pub fn check_vm_staging(&self, config: &VmSnapshotConfig) -> Result<(), PolicyRefusal> {
+        if !self.policy.vms {
             return Err(PolicyRefusal::VmsOff);
         }
-        Ok(())
+        match &self.policy.vm_staging_dir {
+            Some(allowed) if Path::new(allowed) != Path::new(&config.staging_dir) => {
+                Err(PolicyRefusal::VmStagingDir {
+                    asked: config.staging_dir.clone(),
+                    allowed: allowed.clone(),
+                })
+            }
+            Some(_) | None => Ok(()),
+        }
     }
 
     /// The hook half of [`Self::check_backup`]. Only a Unix host awaits in
@@ -142,6 +169,7 @@ impl HostLimits {
             user,
             self_update: crate::self_update::status(host, &self.policy, key.as_ref()),
             release_key: key.map(|key| key.fingerprint().to_owned()),
+            vm_helper: Some(crate::vm_access::VmAccess::of_this_host().await.status()),
         }
     }
 
@@ -215,6 +243,12 @@ pub enum PolicyRefusal {
     DatabaseDumpsOff,
     #[error("this host's policy ({POLICY_FILE}) turns virtual machine backups off")]
     VmsOff,
+    #[error(
+        "this host's policy ({POLICY_FILE}) stages virtual machines in {allowed}, but the server \
+         is set to {asked}; set the host's staging directory on the server to {allowed}, or \
+         change vm_staging_dir in the policy"
+    )]
+    VmStagingDir { asked: String, allowed: String },
 }
 
 /// Why the agent will not start: its host has a policy file it cannot use.

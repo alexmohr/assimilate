@@ -160,6 +160,8 @@ The new agent appears in the **Agents** list as soon as it enrolls and connects.
 
 The script refuses to run on a host that already has an agent token. Pass `--force` (`-Force` on Windows) to install again, and `--skip-service` (`-SkipService`) to install and enroll without starting the agent at boot.
 
+On a virtualization host whose agent will run [without root](host-policy.md#non-root-mode), pass `--vm-helper <user>` to also install the [virtual machine helper](host-policy.md#virtual-machines-without-root) for that user, who must exist.
+
 macOS needs **Full Disk Access** for the agent and its borg, as [described below](#full-disk-access).
 
 ### Install manually
@@ -268,7 +270,7 @@ Each release also carries the agent as a `.deb` and a `.rpm`, for `x86_64` and `
 
 **Upgrade** the agent by installing the newer package. Your settings stay, and a running agent restarts, which interrupts a backup in progress. The server does not upgrade a packaged agent: the [host policy](host-policy.md) in `/etc/assimilate/policy.toml` sets `updates = "off"` and `ssh_deploy = false`, and the dashboard shows the host as **Locked by host**. Keep both lines. Do not use the install command or **Deploy agent** on such a host before the agent has connected for the first time: they install a second agent that takes the place of the packaged one.
 
-**Remove** it with `apt remove`, which keeps `/etc/assimilate/agent.env`, or `apt purge`, which deletes it. `dnf remove` keeps an edited file with `.rpmsave` added to its name. That file still holds the token.
+**Remove** it with `apt remove`, which keeps `/etc/assimilate/agent.env`, or `apt purge`, which deletes it. `dnf remove` keeps an edited file with `.rpmsave` added to its name. That file still holds the token. Removing the package also removes the [virtual machine helper](host-policy.md#virtual-machines-without-root), once it has finished a running snapshot.
 
 The desktop app's package contains the same agent program, so the two cannot be installed together.
 

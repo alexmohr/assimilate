@@ -45,6 +45,9 @@ mod tests {
     pub(crate) mod messages;
 }
 mod vm;
+mod vm_access;
+#[cfg(target_os = "linux")]
+mod vm_helper;
 mod ws;
 
 use std::{future::Future, process::ExitCode, time::Duration};
@@ -174,6 +177,50 @@ enum UpdateCommand {
         #[arg(long)]
         yes: bool,
     },
+    /// Take virtual machine snapshots as root for an agent that is not.
+    /// Started by assimilate-agent-vm.socket only.
+    VmHelper {
+        /// The user the agent runs as, the only one that is answered.
+        #[arg(long)]
+        user: String,
+    },
+    /// Install the systemd units of the virtual machine helper, for an agent
+    /// that does not run as root.
+    InstallVmHelper {
+        /// The user the agent runs as.
+        #[arg(long, required_unless_present = "refresh")]
+        user: Option<String>,
+        /// Only rewrite the units of a helper that is already installed.
+        #[arg(long, conflicts_with = "user")]
+        refresh: bool,
+    },
+    /// Build a virtual machine from the files a restore put back, on a host
+    /// whose agent does not run as root. Shows the machine's disks and
+    /// devices, and asks before it changes anything.
+    BuildVm(BuildVmArgs),
+}
+
+#[cfg(target_os = "linux")]
+#[derive(clap::Args)]
+struct BuildVmArgs {
+    /// The folder with the restored files: chain.txt, domain.xml and images.
+    #[arg(long)]
+    source: String,
+    /// The name of the new virtual machine.
+    #[arg(long)]
+    name: String,
+    /// The folder its disk images go to.
+    #[arg(long)]
+    image_dir: String,
+    /// Put the images in place, but define no virtual machine.
+    #[arg(long, conflicts_with = "start")]
+    files_only: bool,
+    /// Start the virtual machine once it is defined.
+    #[arg(long)]
+    start: bool,
+    /// Build without asking.
+    #[arg(long)]
+    yes: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -196,6 +243,15 @@ enum StartupError {
     #[cfg(target_os = "linux")]
     #[error(transparent)]
     Approve(#[from] host_policy::ApproveError),
+    #[cfg(target_os = "linux")]
+    #[error(transparent)]
+    VmHelper(#[from] vm_helper::HelperError),
+    #[cfg(target_os = "linux")]
+    #[error(transparent)]
+    InstallVmHelper(#[from] vm_helper::install::InstallError),
+    #[cfg(target_os = "linux")]
+    #[error(transparent)]
+    BuildVm(#[from] vm::build::BuildError),
 }
 
 fn main() -> Result<ExitCode, StartupError> {
@@ -218,12 +274,13 @@ fn main() -> Result<ExitCode, StartupError> {
         .init();
 
     #[cfg(target_os = "linux")]
-    if let Some(UpdateCommand::ApplyUpdate) = cli.update {
-        return Ok(self_update::updater::Updater::of_this_host().run(&runtime()?));
-    }
-    #[cfg(target_os = "linux")]
-    if let Some(UpdateCommand::Approve { id, yes }) = &cli.update {
-        return approve(id.as_deref(), *yes);
+    if let Some(command) = &cli.update {
+        // An admin at a terminal reads this, not the log.
+        return run_on_host(command).or_else(|error| {
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stderr(), "Error: {error}");
+            Ok(ExitCode::FAILURE)
+        });
     }
 
     if cli.enroll {
@@ -245,6 +302,69 @@ fn main() -> Result<ExitCode, StartupError> {
     });
     // Exit status 1 after a fatal error (one retrying won't fix).
     Ok(ExitCode::from(u8::from(fatal)))
+}
+
+/// Runs one of the commands that work on this host and leave the server alone.
+#[cfg(target_os = "linux")]
+fn run_on_host(command: &UpdateCommand) -> Result<ExitCode, StartupError> {
+    match command {
+        UpdateCommand::ApplyUpdate => {
+            Ok(self_update::updater::Updater::of_this_host().run(&runtime()?))
+        }
+        UpdateCommand::Approve { id, yes } => approve(id.as_deref(), *yes),
+        UpdateCommand::VmHelper { user } => serve_vm_helper(user),
+        UpdateCommand::InstallVmHelper { user, .. } => {
+            let installer = vm_helper::install::Installer::of_this_host()?;
+            let mut out = std::io::stdout().lock();
+            runtime()?.block_on(async {
+                match user {
+                    Some(user) => installer.install(user, &mut out).await,
+                    None => installer.refresh(&mut out).await,
+                }
+            })?;
+            Ok(ExitCode::SUCCESS)
+        }
+        UpdateCommand::BuildVm(args) => build_vm(args),
+    }
+}
+
+/// `assimilate-agent vm-helper`, on the socket systemd started it for.
+#[cfg(target_os = "linux")]
+fn serve_vm_helper(user: &str) -> Result<ExitCode, StartupError> {
+    let host = vm_helper::HelperHost::for_agent(user)?;
+    runtime()?.block_on(async {
+        let listener = vm_helper::listener_from_stdin()?;
+        vm_helper::Helper::new(host, agent_version_string().to_owned())
+            .serve(listener, shutdown_signal())
+            .await;
+        Ok(ExitCode::SUCCESS)
+    })
+}
+
+/// `assimilate-agent build-vm`, on the terminal it was run on.
+#[cfg(target_os = "linux")]
+fn build_vm(args: &BuildVmArgs) -> Result<ExitCode, StartupError> {
+    let request = shared::vm::VmBuildRequest {
+        source_dir: args.source.clone(),
+        name: args.name.clone(),
+        image_dir: args.image_dir.clone(),
+        action: vm::build::action_of(args.files_only, args.start),
+    };
+    let stager = vm::VmStager::new(
+        shared::vm::VmSnapshotConfig::default(),
+        TaskRegistry::default(),
+    );
+    let mut out = std::io::stdout().lock();
+    Ok(runtime()?.block_on(
+        vm::build::LocalBuild {
+            request: &request,
+            stager: &stager,
+            root: nix::unistd::geteuid().is_root(),
+            owner: host_policy::TrustedOwner::ROOT,
+            anchor: std::path::Path::new("/"),
+        }
+        .run_command(args.yes, &mut std::io::stdin().lock(), &mut out),
+    )?)
 }
 
 /// `assimilate-agent approve`, on the terminal it was run on.
@@ -374,7 +494,8 @@ async fn run(
     let (link, server_link) = link::channel();
     let executor = Executor::new(args.clone(), task_registry.clone())
         .with_server_link(server_link)
-        .with_host_limits(std::sync::Arc::clone(&limits));
+        .with_host_limits(std::sync::Arc::clone(&limits))
+        .with_vm_access(vm_access::VmAccess::of_this_host().await);
     let running_backups = executor.running_backups();
 
     let executor_handle = tokio::spawn(async move {

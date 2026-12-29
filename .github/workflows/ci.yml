@@ -801,9 +801,10 @@ jobs:
             final.info
             coverage-base.sha
           retention-days: 14
-  # An older run of `main` is kept only until its coverage is in. That is now, so
-  # this cancels such a run, this one included, instead of letting it go on to
-  # wait for macOS runners. See cancel-superseded-main-runs.yml.
+  # `main`'s coverage is in now. The coverage checks of pull requests that waited
+  # for it are repeated. An older run of `main` is kept only until this point, so
+  # it is cancelled, this one included, instead of going on to wait for macOS
+  # runners. See coverage-diff-check.yml and cancel-superseded-main-runs.yml.
   cancel-older-main-runs:
     name: Cancel older main runs
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -811,6 +812,7 @@ jobs:
     needs: [coveralls-finish]
     permissions:
       actions: write
+      checks: read
       contents: read
       pull-requests: read
     steps:
@@ -819,7 +821,10 @@ jobs:
           sparse-checkout: |
             .github/actions
             .github/scripts
+      - name: Repeat the coverage checks that waited
+        uses: ./.github/actions/rerun-waiting-coverage-checks
       - name: Cancel the runs
+        if: ${{ !cancelled() }}
         uses: ./.github/actions/cancel-superseded-main-runs
 
   e2e:

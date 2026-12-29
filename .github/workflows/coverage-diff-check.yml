@@ -100,6 +100,12 @@ jobs:
             core.setOutput("main_sha", run ? run.head_sha : "");
             core.setOutput("base_sha", baseSha ?? "");
 
+      # rerun-waiting-coverage-checks.js repeats a run in which this step ran, and
+      # only that: a run that failed has published no check either.
+      - name: Wait for the coverage of main
+        if: steps.baseline.outputs.waiting == 'true'
+        run: echo "Nothing to compare against yet; this check is repeated once there is."
+
       - name: Download main coverage baseline
         if: steps.baseline.outputs.main_run_id
         continue-on-error: true
@@ -179,7 +185,6 @@ jobs:
     if: github.event.workflow_run.event == 'push'
     permissions:
       actions: write
-      checks: read
       contents: read
       pull-requests: read
     steps:

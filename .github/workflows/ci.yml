@@ -802,7 +802,6 @@ jobs:
     needs: [coveralls-finish]
     permissions:
       actions: write
-      checks: read
       contents: read
       pull-requests: read
     steps:

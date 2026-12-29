@@ -9,35 +9,40 @@
 
 const { CI_WORKFLOW } = require("./lib/coverage-baseline.js");
 const { PULL_REQUEST_EVENT } = require("./lib/coverage-need.js");
+const { latestJobs } = require("./lib/run-jobs.js");
 
 const COVERAGE_DIFF_WORKFLOW = "coverage-diff-check.yml";
-const CHECK_NAME = "Coverage Diff Check";
+// The step of that workflow that runs only when the check waits.
+const WAITING_STEP = "Wait for the coverage of main";
 
 /** The `run-name` of coverage-diff-check.yml for the CI run `ciRunId`. */
 function runName(ciRunId) {
   return `Coverage diff of CI run ${ciRunId}`;
 }
 
-async function hasCheck({ github, owner, repo, sha }) {
-  const { data } = await github.rest.checks.listForRef({ owner, repo, ref: sha, check_name: CHECK_NAME });
-  return data.total_count > 0;
+/**
+ * Whether the run `runId` of coverage-diff-check.yml waited. One that failed
+ * publishes no check either, but must stay failed instead of being repeated
+ * again and again.
+ */
+async function hasWaited({ github, context, runId }) {
+  const jobs = await latestJobs({ github, context, runId });
+  return jobs.some((job) => job.steps.some((step) => step.name === WAITING_STEP && step.conclusion === "success"));
 }
 
 /** Repeats the check of `pull` if it waited. `finished` are the finished runs, newest first. */
-async function repeatIfWaiting({ github, core, owner, repo, finished, pull }) {
-  const { sha } = pull.head;
+async function repeatIfWaiting({ github, context, core, finished, pull }) {
   const { data } = await github.rest.actions.listWorkflowRuns({
-    owner,
-    repo,
+    ...context.repo,
     workflow_id: CI_WORKFLOW,
     event: PULL_REQUEST_EVENT,
-    head_sha: sha,
+    head_sha: pull.head.sha,
   });
   const names = new Set(data.workflow_runs.map((run) => runName(run.id)));
   const check = finished.find((run) => names.has(run.display_title));
-  if (!check || (await hasCheck({ github, owner, repo, sha }))) return;
+  if (!check || !(await hasWaited({ github, context, runId: check.id }))) return;
   core.info(`Repeating the coverage check of #${pull.number} (run ${check.id}).`);
-  await github.rest.actions.reRunWorkflow({ owner, repo, run_id: check.id });
+  await github.rest.actions.reRunWorkflow({ ...context.repo, run_id: check.id });
 }
 
 async function main({ github, context, core }) {
@@ -63,11 +68,11 @@ async function main({ github, context, core }) {
     // GitHub refuses a re-run that another run of this script just started.
     // The other pull requests must not go on waiting because of one.
     try {
-      await repeatIfWaiting({ github, core, owner, repo, finished, pull });
+      await repeatIfWaiting({ github, context, core, finished, pull });
     } catch (err) {
       core.warning(`The coverage check of #${pull.number} was not repeated: ${err.message}`);
     }
   }
 }
 
-module.exports = { main, runName, CHECK_NAME };
+module.exports = { main, runName, WAITING_STEP };

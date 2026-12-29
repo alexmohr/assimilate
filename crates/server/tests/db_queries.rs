@@ -166,6 +166,7 @@ async fn agent_host_policy_is_stored_and_read_with_the_agent(pool: PgPool) {
         user: Some("assimilate".to_owned()),
         self_update: SelfUpdateStatus::NoUpdater,
         release_key: Some("RWQ3f9a2".to_owned()),
+        vm_helper: Some(shared::host_policy::VmHelperStatus::Ready),
     };
     db::set_agent_host_policy(&pool, agent.id, &report)
         .await
@@ -206,6 +207,7 @@ async fn agent_host_policy_for_a_missing_agent_is_not_found(pool: PgPool) {
         user: None,
         self_update: shared::host_policy::SelfUpdateStatus::Ready,
         release_key: None,
+        vm_helper: Some(shared::host_policy::VmHelperStatus::Ready),
     };
 
     let missing = db::set_agent_host_policy(&pool, i64::MAX, &report).await;

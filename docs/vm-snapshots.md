@@ -11,7 +11,7 @@ The settings belong to the **host**, because the staging directory is shared by 
 
 ## Prerequisites
 
-- An [agent](agents.md) on the Linux virtualization host, running as a user that may talk to `qemu:///system` (normally `root`).
+- An [agent](agents.md) on the Linux virtualization host, running as `root`. An agent that runs as another user needs the [virtual machine helper](host-policy.md#virtual-machines-without-root), which takes the snapshots for it.
 - `libvirt` with the backup API (`virsh backup-begin`, libvirt 7.6 or newer) and `qemu-img` on that host. `qemu-img` copies every disk that is not captured incrementally; without it such a domain is refused before anything is changed. It is in the package `qemu-utils` on Debian and Ubuntu and `qemu-img` on Fedora and RHEL; set [`QEMU_IMG_BINARY`](configuration.md) if it is not on the agent's `PATH`.
 - qcow2 disk images for the domains that should get incremental snapshots. Domains on raw disks still work, but each run copies the whole disk.
 - A staging directory the QEMU process may write to. `virsh backup-begin` writes the image from inside QEMU, not from the agent.
@@ -40,6 +40,8 @@ mkdir -p /srv/vm-staging
 chown qemu:qemu /srv/vm-staging   # libvirt-qemu:kvm on Debian and Ubuntu
 chmod 0700 /srv/vm-staging
 ```
+
+On a host with the [virtual machine helper](host-policy.md#virtual-machines-without-root), leave the directory to root instead (`chown root:root`, `chmod 0755`): the helper refuses a directory that anyone else may write.
 
 !!! warning "Confined hosts"
     SELinux and AppArmor block QEMU from writing outside the paths it knows. On SELinux hosts label the directory with `semanage fcontext -a -t virt_image_t "/srv/vm-staging(/.*)?" && restorecon -R /srv/vm-staging`. On AppArmor hosts add `/srv/vm-staging/** rwk,` to `/etc/apparmor.d/local/abstractions/libvirt-qemu` and reload AppArmor.
@@ -197,6 +199,29 @@ The build merges each disk's chain in the order `chain.txt` records, moves the m
 
 The second stage stands on its own, for example after a wizard was closed before it got there: it reads any directory holding a staged domain (`chain.txt`, the images and `domain.xml`), however those files got there. Restore them with the [file restore](restore.md) or from a copy you already have, then run the wizard with **Restore the files from an archive** switched off and point it at the directory.
 
+### Restore on a host whose agent is not root
+
+An agent that does not run as root puts the files back, but does not build the domain, and neither does the [helper](host-policy.md#virtual-machines-without-root): a definition can give a machine any file or disk of the host, so an admin has to look at it. The wizard restores the files to `/var/lib/assimilate/restore` and then shows the command to run on the host:
+
+```bash
+sudo assimilate-agent build-vm \
+  --source /var/lib/assimilate/restore/srv/vm-staging/web01 \
+  --name web01-restored \
+  --image-dir /var/lib/libvirt/images
+```
+
+The command lists the disks and devices of the definition and asks before it changes anything. A line marked with `!` uses something of the host that did not come from the backup, such as a disk or a USB device. Continue only if you know why the machine needs it.
+
+| Option | Meaning |
+|---|---|
+| `--files-only` | Put the merged images in place and define no domain |
+| `--start` | Start the domain once it is defined |
+| `--yes` | Build without asking |
+
+The files belong to the agent's user, so the command copies them to where only root can write before it uses them. It refuses links, images that are neither raw nor qcow2, and images that read from another file, and never replaces an image that is there. The image directory and every folder above it must belong to root and be writable by no one else. Copying needs room for the whole chain in the image directory.
+
+To see the command for files restored earlier, run the wizard with **Restore the files from an archive** switched off.
+
 ### By hand
 
 The wizard does what an operator would do with `qemu-img`. To do it by hand, restore the domain's directory and then, in the order `chain.txt` lists them for that disk, oldest increment first:
@@ -239,6 +264,7 @@ Cancelling a backup does not release the directory immediately. The agent asks t
 ## Related pages
 
 - [Agent Management](agents.md)
+- [Host Policy](host-policy.md)
 - [Scheduling & Retention](scheduling.md)
 - [Restoring Files](restore.md)
 - [Storage Quotas](quotas.md)

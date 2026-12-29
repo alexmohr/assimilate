@@ -17,7 +17,10 @@ use super::{
     load_release_key,
     signature::BuildIdentity,
 };
-use crate::host_policy::{PolicyLoadError, TrustedOwner, load_from};
+use crate::{
+    host_policy::{PolicyLoadError, TrustedOwner, load_from},
+    vm_helper::{SnapshotLock, VM_LOCK_FILE},
+};
 
 /// Why the updater did not install the staged build.
 #[derive(Debug, thiserror::Error)]
@@ -37,6 +40,13 @@ enum UpdaterError {
     NoKey,
     #[error("cannot tell which binary to replace: {0}")]
     Executable(std::io::Error),
+    #[error(
+        "a virtual machine snapshot is running on this host, or a backup is still reading one; \
+         update again once it has finished"
+    )]
+    SnapshotRunning,
+    #[error("could not tell whether a virtual machine snapshot is running: {0}")]
+    SnapshotLock(std::io::Error),
     #[error(transparent)]
     Apply(#[from] ApplyError),
 }
@@ -47,6 +57,9 @@ pub(crate) struct Updater<'a> {
     update_dir: &'a Path,
     policy_file: &'a Path,
     release_key_file: &'a Path,
+    /// Held locked by the virtual machine helper while it has work: the
+    /// restart that follows an update would interrupt it.
+    vm_lock: &'a Path,
     /// Who must own the policy and the release key.
     owner: TrustedOwner,
     /// Whether the updater runs as root.
@@ -65,6 +78,7 @@ impl Updater<'static> {
             update_dir: Path::new(UPDATE_DIR),
             policy_file: Path::new(POLICY_FILE),
             release_key_file: Path::new(RELEASE_KEY_FILE),
+            vm_lock: Path::new(VM_LOCK_FILE),
             owner: TrustedOwner::ROOT,
             root: nix::unistd::geteuid().is_root(),
             executable: &std::env::current_exe,
@@ -108,6 +122,12 @@ impl Updater<'_> {
             UpdatePolicy::Off => return Err(UpdaterError::UpdatesOff),
         }
         let key = key?.ok_or(UpdaterError::NoKey)?;
+        if runtime
+            .block_on(SnapshotLock::is_held(self.vm_lock))
+            .map_err(UpdaterError::SnapshotLock)?
+        {
+            return Err(UpdaterError::SnapshotRunning);
+        }
         let executable = (self.executable)().map_err(UpdaterError::Executable)?;
         Ok(Installer {
             update_dir: self.update_dir,
@@ -188,15 +208,16 @@ mod tests {
         /// The updater, running as root unless `root` is false, replacing
         /// the binary `executable` names.
         fn updater<'a>(
-            paths: &'a [PathBuf; 3],
+            paths: &'a [PathBuf; 4],
             root: bool,
             executable: &'a dyn Fn() -> std::io::Result<PathBuf>,
         ) -> Updater<'a> {
-            let [update_dir, policy_file, release_key_file] = paths;
+            let [update_dir, policy_file, release_key_file, vm_lock] = paths;
             Updater {
                 update_dir,
                 policy_file,
                 release_key_file,
+                vm_lock,
                 owner: TrustedOwner::current(),
                 root,
                 executable,
@@ -217,11 +238,12 @@ mod tests {
             (updater.run(&self.runtime), checked)
         }
 
-        fn paths(&self) -> [PathBuf; 3] {
+        fn paths(&self) -> [PathBuf; 4] {
             [
                 self.path("update"),
                 self.path("policy.toml"),
                 self.path("release.pub"),
+                self.path("vm.lock"),
             ]
         }
 
@@ -355,5 +377,49 @@ mod tests {
             "{checked:?}"
         );
         assert!(host.last_error().contains("cannot tell which binary"));
+    }
+
+    /// The restart after an update would interrupt the snapshot, or change
+    /// the images under a borg that reads them.
+    #[test]
+    fn a_running_snapshot_puts_the_update_off() {
+        let host = Host::new("");
+        let held = host
+            .runtime
+            .block_on(SnapshotLock::take(&host.path("vm.lock")))
+            .unwrap();
+
+        let (code, checked) = host.update(true, &binary_in(&host));
+
+        assert_eq!(code, ExitCode::FAILURE);
+        assert!(
+            matches!(checked, Err(UpdaterError::SnapshotRunning)),
+            "{checked:?}"
+        );
+        assert!(host.last_error().contains("once it has finished"));
+        assert_eq!(host.binary(), b"old build");
+
+        drop(held);
+        let (_, checked) = host.update(true, &binary_in(&host));
+        assert!(
+            !matches!(checked, Err(UpdaterError::SnapshotRunning)),
+            "{checked:?}"
+        );
+    }
+
+    #[test]
+    fn a_snapshot_lock_that_cannot_be_read_stops_the_update() {
+        let host = Host::new("");
+        host.runtime
+            .block_on(tokio::fs::symlink("nowhere", host.path("vm.lock")))
+            .unwrap();
+
+        let (_, checked) = host.update(true, &binary_in(&host));
+
+        assert!(
+            matches!(checked, Err(UpdaterError::SnapshotLock(_))),
+            "{checked:?}"
+        );
+        assert_eq!(host.binary(), b"old build");
     }
 }

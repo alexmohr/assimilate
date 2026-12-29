@@ -14,14 +14,17 @@ import { useReportsPager } from '../composables/useReportsPager'
 import { useRestoreRun } from '../composables/useRestoreRun'
 import { extractError } from '../utils/error'
 import { formatDate } from '../utils/format'
+import { RESTORE_STAGING_DIR, buildsVmsByHand } from '../utils/hostPolicy'
+import { vmBuildCommand } from '../utils/vmBuildCommand'
 import BaseModal from './BaseModal.vue'
 import BaseSpinner from './BaseSpinner.vue'
+import CommandBlock from './CommandBlock.vue'
 import ConfirmDeleteDialog from './ConfirmDeleteDialog.vue'
 import PagerLoadMore from './PagerLoadMore.vue'
 import ToggleSwitch from './ToggleSwitch.vue'
 import type { AgentRow } from '../types/agent'
 import type { ReportRow } from '../types/report'
-import type { VmBuildAction, VmBuildOutcome } from '../types/generated'
+import type { VmBuildAction, VmBuildOutcome, VmBuildRequest } from '../types/generated'
 
 /**
  * Restoring a staged domain, in the two stages it actually happens in: borg
@@ -30,6 +33,10 @@ import type { VmBuildAction, VmBuildOutcome } from '../types/generated'
  *
  * Stage two reads whatever directory it is pointed at, so an operator who
  * restored the files earlier can skip stage one entirely.
+ *
+ * An agent that is not root cannot do stage two, and nothing else does it for
+ * the server either: a definition can hand a machine any file or device of
+ * the host. There the wizard ends with the command an admin runs on the host.
  */
 const props = defineProps<{
   open: boolean
@@ -76,12 +83,16 @@ const restoreFiles = ref(true)
  * on disk are no longer the ones the operator is asking for.
  */
 const filesRestored = ref(false)
-const workingDir = ref('/var/tmp/assimilate-restore')
+const workingDir = ref('')
 const sourceDirInput = ref('')
 
 const restoreAs = ref('')
 const imageDir = ref('/var/lib/libvirt/images')
 const action = ref<VmBuildAction>('define')
+
+const byHand = computed<boolean>(() => buildsVmsByHand(props.agent.host_policy))
+/** The command an admin runs on the host, once the files are there. */
+const buildCommand = ref<string | null>(null)
 
 const running = ref(false)
 const stageOneDone = ref(false)
@@ -137,7 +148,12 @@ function reset(): void {
   selected.value = null
   restoreFiles.value = true
   filesRestored.value = false
-  workingDir.value = '/var/tmp/assimilate-restore'
+  // The only folder an agent without root, or one held to staging, can
+  // restore to.
+  workingDir.value =
+    byHand.value || props.agent.host_policy?.policy.restore === 'staging'
+      ? RESTORE_STAGING_DIR
+      : '/var/tmp/assimilate-restore'
   sourceDirInput.value = ''
   restoreAs.value = `${props.domainName}-restored`
   imageDir.value = '/var/lib/libvirt/images'
@@ -146,6 +162,7 @@ function reset(): void {
   stageOneDone.value = false
   stageTwoDone.value = false
   outcome.value = null
+  buildCommand.value = null
   error.value = null
 }
 
@@ -206,16 +223,17 @@ async function run(): Promise<void> {
     }
     stageOneDone.value = true
 
-    outcome.value = await buildAgentVm(
-      props.agent.hostname,
-      {
-        source_dir: sourceDir.value,
-        name: restoreAs.value.trim(),
-        image_dir: imageDir.value.trim(),
-        action: action.value,
-      },
-      props.agent.domain,
-    )
+    const build: VmBuildRequest = {
+      source_dir: sourceDir.value,
+      name: restoreAs.value.trim(),
+      image_dir: imageDir.value.trim(),
+      action: action.value,
+    }
+    if (byHand.value) {
+      buildCommand.value = vmBuildCommand(build)
+      return
+    }
+    outcome.value = await buildAgentVm(props.agent.hostname, build, props.agent.domain)
     stageTwoDone.value = true
     emit('restored', outcome.value)
   } catch (e: unknown) {
@@ -224,6 +242,8 @@ async function run(): Promise<void> {
     running.value = false
   }
 }
+
+const finished = computed<boolean>(() => outcome.value !== null || buildCommand.value !== null)
 
 const { asking: askingToLeave, mayLeave, answer: answerLeave } = useLeaveConfirm(running)
 
@@ -240,7 +260,7 @@ async function requestClose(): Promise<void> {
     @close="requestClose"
   >
     <div
-      v-if="!running && !outcome"
+      v-if="!running && !finished"
       class="steps-indicator"
     >
       <div
@@ -254,7 +274,7 @@ async function requestClose(): Promise<void> {
     </div>
 
     <!-- Running, and afterwards: the two stages and what they produced. -->
-    <div v-if="running || outcome">
+    <div v-if="running || finished">
       <ol class="stage-list">
         <li class="stage">
           <BaseSpinner
@@ -277,7 +297,22 @@ async function requestClose(): Promise<void> {
             </span>
           </span>
         </li>
-        <li class="stage">
+        <li
+          v-if="byHand"
+          class="stage"
+        >
+          <span class="stage-pending" />
+          <span>
+            <span class="stage-label">Build the virtual machine on the host</span>
+            <span class="field-hint">
+              The agent on {{ agent.hostname }} does not run as root, so an admin does this step.
+            </span>
+          </span>
+        </li>
+        <li
+          v-else
+          class="stage"
+        >
           <BaseSpinner
             v-if="running && stageOneDone && !stageTwoDone"
             size="sm"
@@ -298,6 +333,16 @@ async function requestClose(): Promise<void> {
         </li>
       </ol>
 
+      <template v-if="buildCommand">
+        <p class="field-hint">
+          Run this on {{ agent.hostname }}. It shows the machine's disks and devices from the
+          backup, and asks before it defines anything.
+        </p>
+        <CommandBlock
+          :text="buildCommand"
+          test-id="vm-build-command"
+        />
+      </template>
       <dl
         v-if="outcome"
         class="info-grid"
@@ -523,7 +568,7 @@ async function requestClose(): Promise<void> {
       </p>
       <div class="modal-actions">
         <button
-          v-if="outcome"
+          v-if="finished"
           type="button"
           class="btn btn-primary"
           @click="emit('close')"
@@ -570,7 +615,12 @@ async function requestClose(): Promise<void> {
     @cancel="answerLeave(false)"
     @confirm="answerLeave(true)"
   >
-    <template v-if="stageOneDone">
+    <template v-if="byHand">
+      {{ agent.hostname }} goes on restoring the files to
+      <span class="mono">{{ restoredPath }}</span>. To see the command that builds the virtual
+      machine from them, open this again later and turn off "Restore the files from an archive".
+    </template>
+    <template v-else-if="stageOneDone">
       {{ agent.hostname }} goes on building the virtual machine, but you will not see here whether
       it worked.
     </template>

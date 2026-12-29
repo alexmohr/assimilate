@@ -14,7 +14,7 @@ use super::{
     databases::prepare_dumps,
     send_outbound,
     transport::setup_ssh_forward,
-    vms::{missing_machines_warning, stage_configured_machines},
+    vms::{MachinesHold, stage_machines},
 };
 use crate::{
     backup::{BackupEngine, BackupError, BackupResult, BackupTarget, CanaryResult, RunCanary},
@@ -107,10 +107,11 @@ pub(super) async fn run_backup_task(
     let mut warnings = Vec::new();
     let prepared = prepare_run(&target, schedule_id, outbound_tx, engine, &mut warnings).await;
     target.setup_warnings.extend(warnings);
-    let dumps = match prepared {
-        Ok(dumps) => {
-            dumps.map(|dumps| dumps.monitored(dump_monitor(repo_id, &target, outbound_tx)))
-        }
+    let (dumps, machines) = match prepared {
+        Ok(Prepared { dumps, machines }) => (
+            dumps.map(|dumps| dumps.monitored(dump_monitor(repo_id, &target, outbound_tx))),
+            machines,
+        ),
         Err(reason) => {
             error!(repo_id = ?repo_id, reason = %reason, "backup could not be prepared");
             let report = failed_with_setup_warnings(
@@ -165,6 +166,8 @@ pub(super) async fn run_backup_task(
             failed_with_setup_warnings(report, &target.setup_warnings).into()
         }
     };
+    // Borg has read the images, so the next run may replace them.
+    drop(machines);
 
     if let Some(dumps) = dumps {
         dumps.remove().await;
@@ -234,8 +237,15 @@ pub(super) fn dump_reports(
     }))
 }
 
-/// Everything that happens before borg runs, returning the database dumps
-/// to stream into the archive.
+/// What was made ready for borg to read.
+struct Prepared {
+    /// The database dumps to stream into the archive.
+    dumps: Option<PreparedDumps<RuntimeClients>>,
+    /// Keeps the staged virtual machines as they are.
+    machines: MachinesHold,
+}
+
+/// Everything that happens before borg runs, returning what borg then reads.
 ///
 /// Virtual machines are staged first, so the archive holds the images this run
 /// produced. A domain that could not be staged, or a database that cannot be
@@ -249,16 +259,16 @@ async fn prepare_run(
     outbound_tx: &mpsc::Sender<AgentToServer>,
     engine: &BackupEngine,
     warnings: &mut Vec<String>,
-) -> Result<Option<PreparedDumps<RuntimeClients>>, String> {
+) -> Result<Prepared, String> {
     // Before anything runs: a backup the host refuses changes nothing.
     engine
         .host_limits()
         .check_backup(target)
         .await
         .map_err(|refusal| refusal.to_string())?;
-    stage_configured_machines(target, schedule_id, outbound_tx, engine).await?;
-    warnings.extend(missing_machines_warning(target, engine).await?);
-    prepare_dumps(target, warnings).await
+    let machines = stage_machines(target, schedule_id, outbound_tx, engine, warnings).await?;
+    let dumps = prepare_dumps(target, warnings).await?;
+    Ok(Prepared { dumps, machines })
 }
 
 /// Reports a backup that failed before borg was even reached, so the run shows

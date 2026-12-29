@@ -21,6 +21,8 @@
 //! previous chain first or is refused, and a job that is filling it is
 //! aborted before the disk is full.
 
+#[cfg(target_os = "linux")]
+pub(crate) mod build;
 mod image;
 mod job;
 mod overlay;
@@ -180,7 +182,7 @@ pub(crate) async fn hold_staging_dir(dir: &Path) -> tokio::sync::OwnedMutexGuard
 /// So a release that was not asked for holds the lock until the escalation
 /// window has passed. A run that finishes normally calls [`Self::release`] and
 /// gives the directory up at once.
-struct StagingHold {
+pub(crate) struct StagingHold {
     guard: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
@@ -193,7 +195,7 @@ impl StagingHold {
     }
 
     /// Gives the directory up now, the run having finished on its own terms.
-    fn release(mut self) {
+    pub(crate) fn release(mut self) {
         drop(self.guard.take());
     }
 }
@@ -290,6 +292,12 @@ pub enum VmError {
     /// The filesystem under the staging directory has no room for the run.
     #[error("{0}")]
     NoSpace(String),
+    /// The host's policy does not list the domain.
+    #[error(
+        "this host's policy ({policy}) does not list the virtual machine {0:?} in vm_domains",
+        policy = shared::host_policy::POLICY_FILE
+    )]
+    NotAllowed(String),
 }
 
 /// One writable disk of a domain.
@@ -765,6 +773,36 @@ impl DomainXml {
             .unwrap_or_else(|| block.to_owned())
     }
 
+    /// Points one disk at the image `placed` a restore put there.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VmError::Job`] when the definition has no such disk. A target
+    /// in `chain.txt` that the staged definition does not describe means the
+    /// two came from different runs. Repathing nothing would leave the
+    /// restored domain pointing at the original host's disk, which is either
+    /// missing there or still in use by the machine it was copied from - and
+    /// `virsh define` would report success either way.
+    fn point_at(&mut self, target: &str, placed: &Path) -> Result<(), VmError> {
+        let Some(old) = self.disk_source(target) else {
+            return Err(VmError::Job(format!(
+                "the staged definition has no disk {target}, so the restored domain would keep \
+                 the original host's path for it"
+            )));
+        };
+        self.remove_backing_store(target);
+        self.repath(&old, &placed.to_string_lossy());
+        self.use_image_file(target);
+        Ok(())
+    }
+
+    /// Names the domain `name` and drops its UUID: libvirt issues a fresh one,
+    /// so the restored domain never collides with the one it came from.
+    fn rename(&mut self, name: &str) {
+        self.replace_element("name", name);
+        self.remove_element("uuid");
+    }
+
     /// Points `<nvram>` at the restored copy of the variables file. Its path is
     /// element text rather than an attribute, so [`Self::repath`], which
     /// matches a quoted value, cannot reach it. Leaving it alone would send the
@@ -786,6 +824,16 @@ impl DomainXml {
     fn into_text(self) -> String {
         self.text
     }
+}
+
+/// Where a restore puts the image of one disk of the domain `name`.
+fn placed_image(image_dir: &Path, name: &str, target: &str, extension: &str) -> PathBuf {
+    image_dir.join(format!("{name}-{target}.{extension}"))
+}
+
+/// Where a restore puts the UEFI variables of the domain `name`.
+fn placed_nvram(image_dir: &Path, name: &str) -> PathBuf {
+    image_dir.join(format!("{name}-nvram.fd"))
 }
 
 /// One disk of a restored domain: which staged files make it up, in the order
@@ -846,6 +894,15 @@ impl MockVmTools {
         stager.task_registry = task_registry;
         stager
     }
+
+    /// `stager` on this double, reading the staging filesystem's space from
+    /// the file `space` in the state directory, and unable to measure it
+    /// without.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn measuring_for(&self, stager: VmStager) -> VmStager {
+        self.stager(stager.config, stager.task_registry)
+            .with_recorded_space(self.state.join("space"), 0)
+    }
 }
 
 /// Stages a host's domains according to the settings the server delivered.
@@ -869,6 +926,12 @@ pub struct VmStager {
     /// registry `main` drains on exit has to see every child this process
     /// started.
     task_registry: TaskRegistry,
+    /// The only domains the host's policy lets this stager touch; any when
+    /// `None`. The operator's own choice is in `config`.
+    allowed: Option<Vec<String>>,
+    /// Whether a run is refused when the free space on the staging
+    /// filesystem cannot be measured.
+    needs_known_space: bool,
 }
 
 impl VmStager {
@@ -886,7 +949,33 @@ impl VmStager {
             min_headroom: MIN_HEADROOM_BYTES,
             extra_env: Vec::new(),
             task_registry,
+            allowed: None,
+            needs_known_space: false,
         }
+    }
+
+    /// This stager, held to the domains the host's policy lists, when it
+    /// lists any.
+    #[must_use]
+    pub fn limited_to(mut self, allowed: Option<Vec<String>>) -> Self {
+        self.allowed = allowed;
+        self
+    }
+
+    /// This stager, refusing to write to a filesystem whose free space it
+    /// cannot measure: whoever asks for the run must not be able to fill it.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn needing_known_space(mut self) -> Self {
+        self.needs_known_space = true;
+        self
+    }
+
+    /// Whether the host's policy lets `domain` be staged.
+    fn is_allowed(&self, domain: &str) -> bool {
+        self.allowed
+            .as_ref()
+            .is_none_or(|allowed| allowed.iter().any(|name| name == domain))
     }
 
     /// Builds a stager against explicit binaries, so a test can drive the
@@ -907,6 +996,8 @@ impl VmStager {
             min_headroom: 0,
             extra_env,
             task_registry: TaskRegistry::default(),
+            allowed: None,
+            needs_known_space: false,
         }
     }
 
@@ -962,7 +1053,7 @@ impl VmStager {
         if !is_file(&nvram).await {
             return Ok(());
         }
-        let placed = image_dir.join(format!("{name}-nvram.fd"));
+        let placed = placed_nvram(image_dir, name);
         tokio::fs::copy(&nvram, &placed)
             .await
             .map_err(|e| VmError::Io {
@@ -1074,7 +1165,7 @@ impl VmStager {
 
     /// How a domain would be captured, given its state and disks.
     async fn mode_for(&self, domain: &str, state: VmState, disks: &[Disk]) -> VmSnapshotMode {
-        if !self.config.includes(domain) {
+        if !self.config.includes(domain) || !self.is_allowed(domain) {
             return VmSnapshotMode::Excluded;
         }
         if !state.is_live() {
@@ -1146,7 +1237,7 @@ impl VmStager {
                 || "img".to_owned(),
                 |ext| ext.to_string_lossy().into_owned(),
             );
-            let placed = image_dir.join(format!("{}-{}.{extension}", request.name, entry.target));
+            let placed = placed_image(&image_dir, &request.name, &entry.target, &extension);
             tokio::fs::copy(&merged, &placed)
                 .await
                 .map_err(|e| VmError::Io {
@@ -1154,31 +1245,13 @@ impl VmStager {
                     source: e,
                 })?;
 
-            // A target in `chain.txt` that the staged definition does not
-            // describe means the two came from different runs. Repathing
-            // nothing here would leave the restored domain pointing at the
-            // original host's disk, which is either missing there or still in
-            // use by the machine it was copied from - and `virsh define`
-            // would report success either way.
-            let Some(old) = xml.disk_source(&entry.target) else {
-                return Err(VmError::Job(format!(
-                    "the staged definition has no disk {}, so the restored domain would keep the \
-                     original host's path for it",
-                    entry.target
-                )));
-            };
-            xml.remove_backing_store(&entry.target);
-            xml.repath(&old, &placed.to_string_lossy());
-            xml.use_image_file(&entry.target);
+            xml.point_at(&entry.target, &placed)?;
             images.push(placed.to_string_lossy().into_owned());
         }
 
         Self::place_nvram(&source, &image_dir, &request.name, &mut xml).await?;
 
-        xml.replace_element("name", &request.name);
-        // Dropped rather than rewritten: libvirt issues a fresh UUID, so the
-        // restored domain never collides with the one it came from.
-        xml.remove_element("uuid");
+        xml.rename(&request.name);
 
         let outcome = VmBuildOutcome {
             name: request.name.clone(),
@@ -1193,27 +1266,11 @@ impl VmStager {
         }
 
         self.ensure_name_is_free(&request.name).await?;
-
-        let definition_path = source.join(format!(".assimilate-{}.xml", request.name));
-        tokio::fs::write(&definition_path, xml.into_text())
-            .await
-            .map_err(|e| VmError::Io {
-                action: format!("write {}", definition_path.display()),
-                source: e,
-            })?;
-
-        let defined = self
-            .virsh(&["define", &definition_path.to_string_lossy()])
-            .await;
-        let _ = tokio::fs::remove_file(&definition_path).await;
-        defined?;
-
-        let started = if request.action.starts() {
+        self.define(&source, &request.name, xml.into_text()).await?;
+        let started = request.action.starts();
+        if started {
             self.virsh(&["start", &request.name]).await?;
-            true
-        } else {
-            false
-        };
+        }
 
         info!(domain = request.name, started, "restored domain defined");
         Ok(VmBuildOutcome {
@@ -1221,6 +1278,21 @@ impl VmStager {
             started,
             ..outcome
         })
+    }
+
+    /// Defines the domain `name` from `definition`, which `virsh` reads from
+    /// a file in `dir` that is gone afterwards.
+    async fn define(&self, dir: &Path, name: &str, definition: String) -> Result<(), VmError> {
+        let path = dir.join(format!(".assimilate-{name}.xml"));
+        tokio::fs::write(&path, definition)
+            .await
+            .map_err(|e| VmError::Io {
+                action: format!("write {}", path.display()),
+                source: e,
+            })?;
+        let defined = self.virsh(&["define", &path.to_string_lossy()]).await;
+        let _ = tokio::fs::remove_file(&path).await;
+        defined.map(drop)
     }
 
     /// Merges one disk's chain into its full image and returns the merged
@@ -1337,6 +1409,17 @@ impl VmStager {
     /// did to each. A domain that fails does not stop the others: the caller
     /// decides whether the backup goes ahead.
     pub async fn stage_all(&self) -> Result<Vec<VmSnapshotOutcome>, VmError> {
+        let (outcomes, staging) = self.stage_all_holding().await?;
+        staging.release();
+        Ok(outcomes)
+    }
+
+    /// Stages like [`Self::stage_all`], but leaves the staging directory held
+    /// by the returned guard, for a caller that lets nothing change there
+    /// until the images have been read.
+    pub async fn stage_all_holding(
+        &self,
+    ) -> Result<(Vec<VmSnapshotOutcome>, StagingHold), VmError> {
         // Two schedules on the same host can both opt in to staging, which is
         // the arrangement the host-level settings exist to support. They reach
         // the agent as independent backups, and `RepoOperationKey` is keyed on
@@ -1347,22 +1430,56 @@ impl VmStager {
         // carefully a single run is ordered.
         let staging =
             StagingHold::acquire(staging_lock(Path::new(&self.config.staging_dir)).await).await;
-        // Every ordinary return, success or failure, gives the directory up at
-        // once; only a cancellation skips this and takes the delayed path.
-        let outcomes = self.stage_listed_domains().await;
-        staging.release();
-        outcomes
+        // Every ordinary return, success or failure, lets the directory be
+        // given up at once; only a cancellation takes the delayed path.
+        match self.stage_listed_domains().await {
+            Ok(outcomes) => Ok((outcomes, staging)),
+            Err(error) => {
+                staging.release();
+                Err(error)
+            }
+        }
     }
 
     /// Stages one domain right now, outside its schedule. Takes the same
     /// staging-directory lock [`Self::stage_all`] uses, so a manual snapshot
     /// cannot race a scheduled run writing into the same directory.
     pub async fn stage_one(&self, domain: &str) -> VmSnapshotOutcome {
+        if let Err(refusal) = self.check_one(domain).await {
+            warn!(domain, %refusal, "not staging the domain");
+            return VmSnapshotOutcome {
+                name: domain.to_owned(),
+                action: VmRunAction::Skipped,
+                mode: VmSnapshotMode::Unknown,
+                staged_bytes: 0,
+                chain_length: 0,
+                error: Some(refusal.to_string()),
+            };
+        }
         let staging =
             StagingHold::acquire(staging_lock(Path::new(&self.config.staging_dir)).await).await;
         let outcome = self.stage_domain(domain).await;
         staging.release();
         outcome
+    }
+
+    /// Whether `domain`, named by whoever asks for the run, may be staged on
+    /// a host whose policy lists its domains: only a listed one libvirt has,
+    /// so that no other text ever reaches `virsh`.
+    async fn check_one(&self, domain: &str) -> Result<(), VmError> {
+        if self.allowed.is_none() {
+            return Ok(());
+        }
+        if !shared::host_policy::is_vm_domain_name(domain) || !self.is_allowed(domain) {
+            return Err(VmError::NotAllowed(domain.to_owned()));
+        }
+        if self.list_domains().await?.iter().any(|name| name == domain) {
+            Ok(())
+        } else {
+            Err(VmError::Job(format!(
+                "this host has no virtual machine named {domain}"
+            )))
+        }
     }
 
     /// Stages every included domain of the host, with the staging directory
@@ -1399,6 +1516,17 @@ impl VmStager {
             info!(domain, "excluded from staging");
             return outcome;
         }
+        if !self.is_allowed(domain) {
+            // One the operator turned on by name has to be backed up, so the
+            // run must not pass without it. One that is merely not turned
+            // off is left out, as the host's admin asked.
+            if self.config.selected().any(|name| name == domain) {
+                outcome.mode = VmSnapshotMode::Unknown;
+                outcome.error = Some(VmError::NotAllowed(domain.to_owned()).to_string());
+            }
+            info!(domain, "not among the domains the host's policy lists");
+            return outcome;
+        }
 
         // Past the include check the placeholder above stops being true, and
         // a failure below would otherwise be reported against a domain the
@@ -1430,6 +1558,12 @@ impl VmStager {
                 action: format!("create {}", dest.display()),
                 source,
             })?;
+        if self.needs_known_space && self.space.measure(dest).await.is_none() {
+            return Err(VmError::NoSpace(format!(
+                "could not measure the free space in {}, so nothing was staged",
+                dest.display()
+            )));
+        }
 
         // Before anything is read off the domain: on a leftover overlay, its
         // definition, its disks and even the mode it is captured in are those
@@ -4960,6 +5094,21 @@ mod tests {
     /// would silently repoint a live machine's disks at the restored images.
     /// The operator would find out at its next boot.
     #[cfg(unix)]
+    #[tokio::test]
+    async fn a_definition_that_cannot_be_written_is_not_defined() {
+        let dir = tempfile::tempdir().unwrap();
+        let stager = MockVmTools {
+            state: dir.path().to_owned(),
+        }
+        .stager(VmSnapshotConfig::default(), TaskRegistry::default());
+
+        let defined = stager
+            .define(&dir.path().join("missing"), "web01", "<domain/>".to_owned())
+            .await;
+
+        assert!(matches!(defined, Err(VmError::Io { .. })), "{defined:?}");
+    }
+
     #[tokio::test]
     async fn building_refuses_a_name_an_existing_domain_already_holds() {
         let host = FakeHost::new().await;

@@ -2,6 +2,7 @@
 import type { HostPolicy } from "./HostPolicy";
 import type { PolicySource } from "./PolicySource";
 import type { SelfUpdateStatus } from "./SelfUpdateStatus";
+import type { VmHelperStatus } from "./VmHelperStatus";
 
 /**
  * What an agent tells the server about its host's policy, right after it
@@ -38,4 +39,9 @@ export type HostPolicyReport = {
    * against, when it has one.
    */
   release_key: string | null;
+  /**
+   * How the agent gets at the host's virtual machines. An older agent
+   * does not say.
+   */
+  vm_helper: VmHelperStatus | null;
 };

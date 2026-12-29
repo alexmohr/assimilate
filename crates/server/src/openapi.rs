@@ -387,6 +387,7 @@ use crate::{
         shared::host_policy::RestorePolicy,
         shared::host_policy::PolicySource,
         shared::host_policy::SelfUpdateStatus,
+        shared::host_policy::VmHelperStatus,
         shared::audit::UpgradeRolloutHost,
         shared::audit::AgentSelfUpdateOutcome,
         CreateScheduleRequest,

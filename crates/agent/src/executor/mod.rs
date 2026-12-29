@@ -44,6 +44,9 @@ mod transport;
 #[cfg(any(target_os = "linux", all(test, unix)))]
 pub(crate) use transport::setup_ssh_forward;
 mod vms;
+#[cfg(target_os = "linux")]
+#[cfg(test)]
+mod vms_helper_tests;
 #[cfg(windows)]
 #[cfg(test)]
 mod windows_relay_tests;
@@ -89,6 +92,8 @@ pub struct Executor {
     vm_queue: vms::VmQueue,
     /// Where restore tests put their files.
     restore_tests: restore_test::TestPlaces,
+    /// How the host's virtual machines are reached.
+    vm_access: crate::vm_access::VmAccess,
     /// The archives mounted on this host.
     #[cfg(target_os = "linux")]
     mounted: mounts::MountState,
@@ -112,6 +117,7 @@ impl Executor {
             borg_dirs: BorgDirs::from_env(|name| std::env::var_os(name)),
             vm_queue: vms::VmQueue::default(),
             restore_tests: restore_test::TestPlaces::default(),
+            vm_access: crate::vm_access::VmAccess::default(),
             #[cfg(target_os = "linux")]
             mounted: mounts::MountState::default(),
         }
@@ -141,11 +147,20 @@ impl Executor {
         self
     }
 
+    /// This executor, reaching the host's virtual machines through `access`.
+    #[must_use]
+    pub fn with_vm_access(mut self, access: crate::vm_access::VmAccess) -> Self {
+        self.vm_access = access;
+        self.rebuild_engine();
+        self
+    }
+
     /// Builds the backup engine anew from everything the executor was given,
     /// so setting one never drops another.
     fn rebuild_engine(&mut self) {
         let mut engine = BackupEngine::new(self.task_registry.clone())
-            .with_host_limits(Arc::clone(&self.limits));
+            .with_host_limits(Arc::clone(&self.limits))
+            .with_vm_access(self.vm_access.clone());
         if let Some(link) = self.server_link.clone() {
             engine = engine.with_server_link(link);
         }

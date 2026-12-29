@@ -64,6 +64,7 @@ fn report(self_update: SelfUpdateStatus, ssh_deploy: bool) -> HostPolicyReport {
         user: None,
         self_update,
         release_key: None,
+        vm_helper: None,
     }
 }
 

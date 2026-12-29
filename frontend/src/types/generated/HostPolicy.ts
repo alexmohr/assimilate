@@ -52,4 +52,14 @@ export type HostPolicy = {
    * Whether the agent deletes archives when the server asks.
    */
   destructive: DestructivePolicy;
+  /**
+   * The folder virtual machines are staged in; any the server says when
+   * not set. The virtual machine helper works only with one set.
+   */
+  vm_staging_dir?: string | null;
+  /**
+   * The virtual machines that may be staged, by their libvirt names; any
+   * when not set. The virtual machine helper works only with a list.
+   */
+  vm_domains?: Array<string> | null;
 };

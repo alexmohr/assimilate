@@ -55,6 +55,19 @@ WantedBy=multi-user.target
     )
 }
 
+/// The virtual machine helper's service, on a host whose admin installed it.
+const VM_HELPER_SERVICE_PATH: &str = "/etc/systemd/system/assimilate-agent-vm.service";
+
+/// The command that has the agent at `binary_path` rewrite the units of the
+/// host's virtual machine helper, if it has one. A deploy never installs the
+/// helper: giving an agent without root one is for the host's admin.
+pub(super) fn refresh_vm_helper_cmd(binary_path: &str) -> String {
+    format!(
+        "test ! -e {VM_HELPER_SERVICE_PATH} || {} install-vm-helper --refresh",
+        super::shell_escape(binary_path)
+    )
+}
+
 /// The account the agent runs as, which must own [`UPDATE_DIR`] to stage
 /// builds in it.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -10,6 +10,7 @@ import BaseModal from './BaseModal.vue'
 import type { AgentRow } from '../types/agent'
 import type { RestoreRun } from '../types/generated'
 import { makeRestoreRun } from '../test-utils/restoreRun'
+import { policyReport } from '../test-utils/hostPolicyFixtures'
 
 vi.mock('../api/client', () => ({
   apiClient: { get: vi.fn(), post: vi.fn() },
@@ -64,11 +65,11 @@ const OUTCOME = {
   started: false,
 }
 
-async function mount() {
+async function mount(agent: AgentRow = AGENT) {
   const wrapper = renderWithPlugins(VmRestoreWizard, {
     props: {
       open: true,
-      agent: AGENT,
+      agent,
       domainName: 'web01',
       stagingDir: '/srv/vm-staging',
     },
@@ -256,6 +257,56 @@ describe('VmRestoreWizard', () => {
     // half is exactly what that promise rules out.
     expect(restoreCalls(), 'the retry must build from the files already on disk').toBe(afterFirst)
     expect(builds, 'but it must build again').toBe(2)
+  })
+
+  describe('on a host whose agent is not root', () => {
+    const agent = {
+      ...AGENT,
+      host_policy: policyReport({ runs_as_root: false, user: 'assimilate', vm_helper: 'ready' }),
+    } as AgentRow
+
+    it('restores the files, then shows the command that builds the machine', async () => {
+      const wrapper = await mount(agent)
+      await startRestore(wrapper)
+      await flushPromises()
+
+      const posts = vi.mocked(apiClient.post).mock.calls
+      expect(posts, 'the files are restored and nothing is built').toHaveLength(1)
+      expect(posts[0]?.[1]).toMatchObject({ target_path: '/var/lib/assimilate/restore' })
+      expect(wrapper.find('[data-testid="vm-build-command"]').text()).toContain(
+        'sudo assimilate-agent build-vm' +
+          ' --source /var/lib/assimilate/restore/srv/vm-staging/web01' +
+          ' --name web01-restored --image-dir /var/lib/libvirt/images',
+      )
+      expect(wrapper.text()).toContain('does not run as root')
+      expect(wrapper.emitted('restored')).toBeFalsy()
+
+      await button(wrapper, 'Done')?.trigger('click')
+      expect(wrapper.emitted('close')).toBeTruthy()
+    })
+
+    it('says what leaving during the restore means', async () => {
+      restoreOutcome = restoreRun({ status: 'running' })
+      const wrapper = await mount(agent)
+      await startRestore(wrapper)
+      await flushPromises()
+
+      wrapper.findComponent(BaseModal).vm.$emit('close')
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('To see the command that builds the virtual machine')
+    })
+  })
+
+  it('restores to the staging folder on a host that allows no other', async () => {
+    const wrapper = await mount({
+      ...AGENT,
+      host_policy: policyReport({}, { restore: 'staging' }),
+    } as AgentRow)
+    await wrapper.find('input[name="vm-restore-archive"]').trigger('change')
+    await button(wrapper, 'Next')?.trigger('click')
+
+    expect(wrapper.text()).toContain('/var/lib/assimilate/restore/srv/vm-staging/web01')
   })
 
   it('will not proceed without an archive to restore from', async () => {

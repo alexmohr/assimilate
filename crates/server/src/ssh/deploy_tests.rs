@@ -836,6 +836,34 @@ async fn a_deploy_never_touches_the_hosts_policy_directory() {
     }
 }
 
+/// A deploy keeps the units of a virtual machine helper the host's admin
+/// installed in step with the agent, and never installs one.
+#[tokio::test]
+async fn a_deploy_refreshes_a_virtual_machine_helper_that_is_there() {
+    let (port, recorded) = stand_in_host_with_unit(
+        None,
+        HostUnit::Present("[Service]\nExecStart=/opt/agent/assimilate-agent\n"),
+    )
+    .await;
+
+    deploy_to(port).await.expect("deploy");
+
+    let recorded = recorded.lock().expect("recorded");
+    let helper: Vec<_> = recorded
+        .commands
+        .iter()
+        .filter(|command| command.contains("install-vm-helper"))
+        .collect();
+    let [helper] = helper.as_slice() else {
+        panic!("{:?}", recorded.commands);
+    };
+    assert!(
+        helper.contains("test ! -e /etc/systemd/system/assimilate-agent-vm.service || "),
+        "{helper}"
+    );
+    assert!(helper.contains("install-vm-helper --refresh"), "{helper}");
+}
+
 /// A host that refuses to install the updater, or to create the directory
 /// the agent stages builds in, fails the deploy saying which, before the
 /// agent is restarted.
@@ -853,6 +881,10 @@ async fn a_refused_updater_fails_the_deploy_with_the_hosts_reason() {
         (
             "install -d -m 0700",
             "failed to create /var/lib/assimilate/update",
+        ),
+        (
+            "install-vm-helper",
+            "failed to refresh the virtual machine helper",
         ),
     ] {
         assert_install_refused(refused, reason, "systemctl restart").await;

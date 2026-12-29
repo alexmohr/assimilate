@@ -10,6 +10,7 @@ import type {
   RestorePolicy,
   SelfUpdateStatus,
   UpdatePolicy,
+  VmHelperStatus,
 } from '../types/generated'
 
 /** Where a host keeps its policy. The server can read it, never write it. */
@@ -46,7 +47,9 @@ export function isRestrictedPolicy(policy: HostPolicy): boolean {
     // Absent rather than null: a report from an agent before these keys has no field at all.
     (policy.destinations ?? null) !== null ||
     (policy.sources ?? null) !== null ||
-    (policy.destructive ?? DEFAULT_HOST_POLICY.destructive) !== DEFAULT_HOST_POLICY.destructive
+    (policy.destructive ?? DEFAULT_HOST_POLICY.destructive) !== DEFAULT_HOST_POLICY.destructive ||
+    (policy.vm_staging_dir ?? null) !== null ||
+    (policy.vm_domains ?? null) !== null
   )
 }
 
@@ -94,6 +97,22 @@ export function hooksLabel(hooks: HookPolicy, scripts: readonly string[]): strin
   }
 }
 
+const VM_HELPER_LABELS: Record<VmHelperStatus, string> = {
+  not_needed: 'By the agent itself, as root',
+  ready: 'By the helper on the host, which runs as root',
+  missing: 'Not possible · the agent is not root and the host has no helper',
+}
+
+/** Who takes the host's virtual machine snapshots; an older agent does not say. */
+export function vmHelperLabel(status: VmHelperStatus | null | undefined): string {
+  return status ? VM_HELPER_LABELS[status] : 'Not reported'
+}
+
+/** Whether a restored virtual machine is built by an admin on the host, as its agent is not root. */
+export function buildsVmsByHand(report: HostPolicyReport | null | undefined): boolean {
+  return report ? !report.runs_as_root : false
+}
+
 export const DESTRUCTIVE_POLICY_LABELS: Record<DestructivePolicy, string> = {
   allow: 'Allowed',
   approve: 'Only once an admin on the host approves each deletion',
@@ -116,11 +135,11 @@ export function destinationsLabel(destinations: readonly Destination[] | null | 
   return destinations.map(destinationLabel).join('; ')
 }
 
-/** Which folders a schedule may back up. */
-export function sourcesLabel(sources: readonly string[] | null | undefined): string {
-  if (!sources) return 'Any'
-  if (sources.length === 0) return 'None'
-  return sources.join(', ')
+/** Which folders a schedule may back up, or which virtual machines the agent may snapshot. */
+export function sourcesLabel(allowed: readonly string[] | null | undefined): string {
+  if (!allowed) return 'Any'
+  if (allowed.length === 0) return 'None'
+  return allowed.join(', ')
 }
 
 /** Path components that stay in the folder they are in. */

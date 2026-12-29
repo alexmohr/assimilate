@@ -45,7 +45,11 @@ pub const APPROVALS_DIR: &str = "/etc/assimilate/approvals.d";
 /// to show.
 pub const PENDING_APPROVALS_DIR: &str = "/var/lib/assimilate/approvals";
 
-/// The most destinations or backup roots a policy may list.
+/// The socket the host's virtual machine helper answers on. systemd listens
+/// there and starts the helper, as root, for an agent that is not.
+pub const VM_HELPER_SOCKET: &str = "/run/assimilate/vm.sock";
+
+/// The most destinations, backup roots or virtual machines a policy may list.
 pub const MAX_POLICY_ENTRIES: usize = 256;
 
 /// Whether the server may update the agent.
@@ -291,6 +295,16 @@ pub struct HostPolicy {
     pub sources: Option<Vec<String>>,
     /// Whether the agent deletes archives when the server asks.
     pub destructive: DestructivePolicy,
+    /// The folder virtual machines are staged in; any the server says when
+    /// not set. The virtual machine helper works only with one set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub vm_staging_dir: Option<String>,
+    /// The virtual machines that may be staged, by their libvirt names; any
+    /// when not set. The virtual machine helper works only with a list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub vm_domains: Option<Vec<String>>,
 }
 
 impl Default for HostPolicy {
@@ -305,8 +319,38 @@ impl Default for HostPolicy {
             destinations: None,
             sources: None,
             destructive: DestructivePolicy::Allow,
+            vm_staging_dir: None,
+            vm_domains: None,
         }
     }
+}
+
+/// Whether `name` can name a virtual machine in the host's policy, or in a
+/// request to the virtual machine helper: nothing `virsh` could take for an
+/// option, and nothing that could lead out of a folder.
+#[must_use]
+pub fn is_vm_domain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_VM_DOMAIN_NAME_BYTES
+        && !name.starts_with('-')
+        && !name.contains(['/', '\\'])
+        && !name.chars().any(char::is_control)
+        && name.trim().len() == name.len()
+        && Path::new(name)
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+}
+
+/// The longest virtual machine name [`is_vm_domain_name`] accepts, in bytes:
+/// one file name's worth, which is what its staging folder needs.
+const MAX_VM_DOMAIN_NAME_BYTES: usize = 255;
+
+/// Whether `path` is an absolute folder other than the root, without `..`.
+fn is_plain_folder(path: &str) -> bool {
+    Path::new(path).is_absolute()
+        && Path::new(path).parent().is_some()
+        && !has_parent_component(path)
+        && !path.chars().any(char::is_control)
 }
 
 /// Why a repository or a schedule is refused by the host's policy.
@@ -366,7 +410,35 @@ impl HostPolicy {
                 "source {source:?} must be an absolute folder without \"..\""
             ));
         }
-        Ok(())
+        self.validate_vms()
+    }
+
+    /// The virtual machine half of [`Self::validate`].
+    fn validate_vms(&self) -> Result<(), String> {
+        if let Some(dir) = self
+            .vm_staging_dir
+            .as_deref()
+            .filter(|dir| !is_plain_folder(dir))
+        {
+            return Err(format!(
+                "vm_staging_dir {dir:?} must be an absolute folder without \"..\""
+            ));
+        }
+        let domains = self.vm_domains.as_deref().unwrap_or_default();
+        if domains.len() > MAX_POLICY_ENTRIES {
+            return Err(format!(
+                "at most {MAX_POLICY_ENTRIES} vm_domains may be listed"
+            ));
+        }
+        domains
+            .iter()
+            .find(|name| !is_vm_domain_name(name))
+            .map_or(Ok(()), |name| {
+                Err(format!(
+                    "vm_domains entry {name:?} is not a usable virtual machine name: it must not \
+                     be empty, start with \"-\" or contain \"/\""
+                ))
+            })
     }
 
     /// The destination entry that allows `repo`: `Ok(None)` when the policy
@@ -496,6 +568,20 @@ pub enum SelfUpdateStatus {
     Unsupported,
 }
 
+/// How a host's agent gets at the host's virtual machines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum VmHelperStatus {
+    /// The agent does it itself, as root.
+    NotNeeded,
+    /// The agent is not root and the host has the helper that does it.
+    Ready,
+    /// The agent is not root and the host has no helper, so its virtual
+    /// machines cannot be backed up.
+    Missing,
+}
+
 /// What an agent tells the server about its host's policy, right after it
 /// has logged in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
@@ -520,6 +606,10 @@ pub struct HostPolicyReport {
     /// against, when it has one.
     #[serde(default)]
     pub release_key: Option<String>,
+    /// How the agent gets at the host's virtual machines. An older agent
+    /// does not say.
+    #[serde(default)]
+    pub vm_helper: Option<VmHelperStatus>,
 }
 
 /// Whether `name` can name a script in [`HOOKS_DIR`]: one path component of
@@ -766,9 +856,58 @@ mod tests {
             user: Some("assimilate".to_owned()),
             self_update: SelfUpdateStatus::Ready,
             release_key: Some("RWQ3f9a2".to_owned()),
+            vm_helper: Some(VmHelperStatus::Ready),
         };
         let json = serde_json::to_string(&report).unwrap();
         let back: HostPolicyReport = serde_json::from_str(&json).unwrap();
         assert_eq!(back, report);
+    }
+
+    #[test]
+    fn virtual_machine_names_a_command_could_misread_are_refused() {
+        for name in ["web01", "build 01", "db.example", "\u{fc}ber"] {
+            assert!(is_vm_domain_name(name), "{name:?}");
+        }
+        let long = "a".repeat(256);
+        for name in [
+            "", "-all", "--name", "a/b", "/etc", "a\\b", ".", "..", "a\nb", " web01", "web01 ",
+            &long,
+        ] {
+            assert!(!is_vm_domain_name(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_policy_lists_the_virtual_machines_and_their_folder() {
+        let policy = pinned(r#"{"vm_staging_dir": "/srv/vm-staging", "vm_domains": ["web01"]}"#);
+        assert!(policy.is_restricted());
+        assert_eq!(policy.vm_staging_dir.as_deref(), Some("/srv/vm-staging"));
+        assert_eq!(
+            policy.vm_domains.as_deref(),
+            Some(&["web01".to_owned()][..])
+        );
+    }
+
+    #[test]
+    fn an_unusable_virtual_machine_entry_is_rejected() {
+        let problem = |text: &str| toml_from(text).validate().unwrap_err();
+        for dir in ["", "/", "srv/vm", "/srv/../etc", "/srv/a\\nb"] {
+            let text = format!(r#"{{"vm_staging_dir": "{dir}"}}"#);
+            assert!(problem(&text).contains("vm_staging_dir"), "{dir:?}");
+        }
+        assert!(problem(r#"{"vm_domains": ["web01", "-x"]}"#).contains("\"-x\""));
+        let many = format!(
+            r#"{{"vm_domains": [{}]}}"#,
+            vec![r#""a""#; MAX_POLICY_ENTRIES + 1].join(",")
+        );
+        assert!(problem(&many).contains("at most"));
+    }
+
+    /// A server that does not know the two keys refuses a policy holding
+    /// them, so one that sets neither must not name them.
+    #[test]
+    fn unset_virtual_machine_limits_are_not_sent() {
+        let json = serde_json::to_string(&HostPolicy::default()).unwrap();
+        assert!(!json.contains("vm_"), "{json}");
     }
 }

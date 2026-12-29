@@ -34,6 +34,8 @@ describe('isLockedDown', () => {
     { destinations: [] },
     { sources: ['/etc'] },
     { destructive: 'approve' as const },
+    { vm_domains: ['web01'] },
+    { vm_staging_dir: '/srv/vm-staging' },
   ])('is true when the host narrows %o', (narrowed) => {
     expect(isLockedDown(policyReport({}, { ...DEFAULT_HOST_POLICY, ...narrowed }))).toBe(true)
   })

@@ -18,6 +18,7 @@ export function policyReport(
     user: 'root',
     self_update: 'ready',
     release_key: 'RWQ3f9a2',
+    vm_helper: 'not_needed',
     ...overrides,
   }
 }

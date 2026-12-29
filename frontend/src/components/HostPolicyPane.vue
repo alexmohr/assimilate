@@ -16,6 +16,7 @@ import {
   onOff,
   runsAsLabel,
   sourcesLabel,
+  vmHelperLabel,
 } from '../utils/hostPolicy'
 import type { HostPolicyReport } from '../types/generated'
 
@@ -72,6 +73,14 @@ const lede = computed<string>(() => {
         <dd>{{ onOff(report.policy.database_dumps) }}</dd>
         <dt>Virtual machines</dt>
         <dd>{{ onOff(report.policy.vms) }}</dd>
+        <template v-if="report.policy.vms">
+          <dt>VM snapshots</dt>
+          <dd>{{ vmHelperLabel(report.vm_helper) }}</dd>
+          <dt>Allowed VMs</dt>
+          <dd class="mono">{{ sourcesLabel(report.policy.vm_domains) }}</dd>
+          <dt>VM staging folder</dt>
+          <dd class="mono">{{ report.policy.vm_staging_dir ?? 'Any' }}</dd>
+        </template>
         <dt>Deploy over SSH</dt>
         <dd>{{ onOff(report.policy.ssh_deploy) }}</dd>
         <dt>Backs up to</dt>

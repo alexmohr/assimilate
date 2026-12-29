@@ -391,4 +391,17 @@ mod tests {
             .any(|line| !line.trim_start().starts_with('#') && line.contains("/etc/assimilate/"));
         assert!(!writes_policy);
     }
+
+    /// The virtual machine helper runs as root, so a host gets it only when
+    /// whoever runs the script asks for it.
+    #[test]
+    fn the_install_script_adds_the_virtual_machine_helper_only_on_request() {
+        let on_request = "if [ -n \"$VM_HELPER_USER\" ]; then\n        \"$LINUX_BIN\" \
+                          install-vm-helper --user \"$VM_HELPER_USER\"\n    else\n        \
+                          \"$LINUX_BIN\" install-vm-helper --refresh\n    fi";
+        assert!(INSTALL_SH.contains(on_request));
+        assert!(INSTALL_SH.contains(
+            "[ -z \"$VM_HELPER_USER\" ] || systemctl enable --now assimilate-agent-vm.socket"
+        ));
+    }
 }

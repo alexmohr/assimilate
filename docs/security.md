@@ -170,6 +170,8 @@ Whoever controls the server, its database or an admin account can tell every age
 
 Agent builds are signed with a release key the server never holds. A host installs a build only when its signature matches the pinned key and it is newer than the build it replaces, so the server can relay updates but cannot forge or downgrade one. An agent can also run as a [non-root user](host-policy.md#non-root-mode) that reads every file and writes only its own folders.
 
+Snapshots of virtual machines need root, because access to libvirt is as good as root. A host with a non-root agent leaves them to a [separate helper](host-policy.md#virtual-machines-without-root) that has no network, answers only the agent's user on a local socket and does three things: list the virtual machines, stage those the host's policy names into the folder it names, and stop. An agent that has been taken over can use it to back up machines the host's admin listed, but not to run a command, write elsewhere or define a machine.
+
 ## Reading Files Live
 
 A [file history](archives.md#file-history) can compare an archived file with the file as it is on its host now. The server asks the host's agent for the file over the encrypted agent channel.

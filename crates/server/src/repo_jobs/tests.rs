@@ -800,6 +800,7 @@ async fn a_dry_run_and_an_archive_deletion_are_put_on_record(pool: PgPool) {
         crate::api::agents::delete_agent_archives(
             State(fx.state.clone()),
             RequireAdmin(admin),
+            crate::api::audit_trail::ClientIp::default(),
             Path("jobs-host".to_owned()),
             Query(crate::api::helpers::DomainQuery { domain: None }),
         ),

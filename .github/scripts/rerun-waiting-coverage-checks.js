@@ -23,6 +23,23 @@ async function hasCheck({ github, owner, repo, sha }) {
   return data.total_count > 0;
 }
 
+/** Repeats the check of `pull` if it waited. `finished` are the finished runs, newest first. */
+async function repeatIfWaiting({ github, core, owner, repo, finished, pull }) {
+  const { sha } = pull.head;
+  const { data } = await github.rest.actions.listWorkflowRuns({
+    owner,
+    repo,
+    workflow_id: CI_WORKFLOW,
+    event: PULL_REQUEST_EVENT,
+    head_sha: sha,
+  });
+  const names = new Set(data.workflow_runs.map((run) => runName(run.id)));
+  const check = finished.find((run) => names.has(run.display_title));
+  if (!check || (await hasCheck({ github, owner, repo, sha }))) return;
+  core.info(`Repeating the coverage check of #${pull.number} (run ${check.id}).`);
+  await github.rest.actions.reRunWorkflow({ owner, repo, run_id: check.id });
+}
+
 async function main({ github, context, core }) {
   const { owner, repo } = context.repo;
   const { data } = await github.rest.actions.listWorkflowRuns({
@@ -32,11 +49,9 @@ async function main({ github, context, core }) {
     per_page: 100,
   });
   // One that has not finished may still find the coverage by itself.
-  const finished = new Map(
-    data.workflow_runs
-      .filter((run) => run.status === "completed")
-      .map((run) => [run.display_title, run]),
-  );
+  const finished = data.workflow_runs
+    .filter((run) => run.status === "completed")
+    .sort((a, b) => b.id - a.id);
   const pulls = await github.paginate(github.rest.pulls.list, {
     owner,
     repo,
@@ -45,18 +60,13 @@ async function main({ github, context, core }) {
     per_page: 100,
   });
   for (const pull of pulls) {
-    const { sha } = pull.head;
-    const ci = await github.rest.actions.listWorkflowRuns({
-      owner,
-      repo,
-      workflow_id: CI_WORKFLOW,
-      event: PULL_REQUEST_EVENT,
-      head_sha: sha,
-    });
-    const check = ci.data.workflow_runs.map((run) => finished.get(runName(run.id))).find(Boolean);
-    if (!check || (await hasCheck({ github, owner, repo, sha }))) continue;
-    core.info(`Repeating the coverage check of #${pull.number} (run ${check.id}).`);
-    await github.rest.actions.reRunWorkflow({ owner, repo, run_id: check.id });
+    // GitHub refuses a re-run that another run of this script just started.
+    // The other pull requests must not go on waiting because of one.
+    try {
+      await repeatIfWaiting({ github, core, owner, repo, finished, pull });
+    } catch (err) {
+      core.warning(`The coverage check of #${pull.number} was not repeated: ${err.message}`);
+    }
   }
 }
 

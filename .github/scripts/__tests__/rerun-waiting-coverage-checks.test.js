@@ -52,6 +52,47 @@ test("one that is still running, or never ran, is left alone", async () => {
   assert.deepEqual(await repeated({ checks: [other] }), []);
 });
 
+test("the newest of several checks of one CI run is repeated", async () => {
+  assert.deepEqual(await repeated({ checks: [waited, { ...waited, id: 71 }] }), [71]);
+});
+
+test("a pull request whose check can't be repeated does not stop the others", async () => {
+  const calls = [];
+  const warnings = [];
+  const runs = (id) => ({ data: { workflow_runs: [{ id }] } });
+  await main({
+    github: {
+      paginate: async () => [1, 2, 3].map((number) => ({ number, head: { sha: `${number}` } })),
+      rest: {
+        pulls: { list: () => {} },
+        checks: { listForRef: async () => ({ data: { total_count: 0 } }) },
+        actions: {
+          listWorkflowRuns: async ({ workflow_id: workflow, head_sha: sha }) =>
+            workflow === "ci.yml"
+              ? runs(Number(sha))
+              : {
+                  data: {
+                    workflow_runs: [1, 2, 3].map((id) => ({
+                      id: id * 10,
+                      display_title: runName(id),
+                      status: "completed",
+                    })),
+                  },
+                },
+          reRunWorkflow: async ({ run_id: id }) => {
+            if (id === 20) throw new Error("already running");
+            calls.push(id);
+          },
+        },
+      },
+    },
+    context: { repo: { owner: "o", repo: "r" }, payload: { repository: { default_branch: "main" } } },
+    core: { info: () => {}, warning: (message) => warnings.push(message) },
+  });
+  assert.deepEqual(calls, [10, 30]);
+  assert.deepEqual(warnings, ["The coverage check of #2 was not repeated: already running"]);
+});
+
 test("the workflow's run has the name it is looked up by", () => {
   const name = read("coverage-diff-check.yml").match(/^run-name: (.*)$/m)[1];
   assert.equal(name, runName("${{ github.event.workflow_run.id }}"));

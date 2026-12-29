@@ -66,6 +66,16 @@ async function enableSso(page: Page, buttonLabel: string): Promise<void> {
   expect(response.status(), await response.text()).toBe(200)
 }
 
+/**
+ * Deletes the session. Leaves the page first: one that is still loading would be
+ * told that it is signed out and go to `/login` by itself, which aborts the
+ * navigation that follows here.
+ */
+async function signOut(page: Page): Promise<void> {
+  await page.goto('about:blank')
+  await page.context().clearCookies()
+}
+
 test('a user signs in through the provider and gets the role of their group there', async ({
   page,
 }) => {
@@ -75,7 +85,7 @@ test('a user signs in through the provider and gets the role of their group ther
   await loginAs(page, 'admin', ADMIN_PASSWORD)
   await setPublicUrl(page)
   await enableSso(page, buttonLabel)
-  await page.context().clearCookies()
+  await signOut(page)
 
   await page.goto('/login?next=/repos')
   await page.getByRole('button', { name: buttonLabel }).click()
@@ -88,7 +98,7 @@ test('a user signs in through the provider and gets the role of their group ther
   const me = await page.request.get('/api/auth/me')
   expect(await me.json()).toMatchObject({ username, role: 'operator,viewer' })
 
-  await page.context().clearCookies()
+  await signOut(page)
   await loginAs(page, 'admin', ADMIN_PASSWORD)
   await page.goto('/audit-log')
   await page.locator('.action-filter').fill('provision_sso_user')

@@ -175,9 +175,7 @@ pub(super) struct End {
 
 impl End {
     pub(super) async fn open(state: &AppState, repo_id: i64) -> Result<Self, ApiError> {
-        let (url, mut env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
-        // borg prints local times and reads UTC.
-        env.insert("TZ".to_owned(), "UTC".to_owned());
+        let (url, env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
         Ok(Self {
             url,
             env,

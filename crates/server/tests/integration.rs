@@ -2940,6 +2940,7 @@ async fn test_audit_log_returns_each_entry_as_its_action_and_details() {
             event: shared::audit::AuditEvent::DeleteArchive {
                 archive: "nightly-2026-01-01".to_owned(),
                 forced: false,
+                unconfirmed: false,
             },
             target_type: Some("archive"),
             target_id: Some(1),
@@ -23774,6 +23775,28 @@ mod access {
         assert_eq!(only_error(&body), format!("repo {}: timed out", web.repo));
         assert_eq!(web.audited().await, [all, all].concat());
         web.assert_kept().await;
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn only_a_deletion_without_an_answer_is_recorded_as_unconfirmed(pool: PgPool) {
+        let mut web = Archives::new(&pool).await;
+
+        web.delete(async |_, claim| reply(claim, (false, 1, None)))
+            .await;
+        web.delete(async |_, claim| drop(claim)).await;
+
+        let recorded = texts(
+            &pool,
+            "SELECT (details->>'archive') || ' ' || COALESCE(details->>'unconfirmed', 'done') \
+             FROM audit_log WHERE action = 'delete_archive' AND target_id = $1 ORDER BY id",
+            web.repo,
+        )
+        .await;
+        assert_eq!(
+            recorded,
+            ["web-old-1 done", "web-old-2 true", "web-older-1 true"]
+        );
     }
 
     #[ignore = "requires DATABASE_URL"]

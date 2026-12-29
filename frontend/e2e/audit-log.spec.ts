@@ -29,4 +29,20 @@ test.describe('Audit log', () => {
     await expect(entry.locator('.audit-ip')).toHaveText(/^[0-9a-f.:]+$/)
     await expect(entry).not.toContainText('demo-passphrase-123')
   })
+
+  test('marks a deletion that the agent never confirmed', async ({ page }) => {
+    await loginAsAdmin(page)
+    await page.goto('/audit-log')
+    await page.locator('.action-filter').fill('delete_archive')
+    await page.getByRole('button', { name: 'Apply' }).click()
+
+    const entry = page
+      .getByTestId('audit-entries')
+      .locator('.log-row')
+      .filter({ hasText: 'Unconfirmed' })
+      .first()
+    await expect(entry.locator('.log-row-subtitle')).toHaveText('Delete archive')
+    await entry.locator('.log-row-summary').click()
+    await expect(entry.locator('.detail-pre')).toContainText('"unconfirmed": true')
+  })
 })

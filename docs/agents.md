@@ -860,7 +860,7 @@ For imported agents whose archive data is no longer needed, you can permanently 
 2. Choose **Delete archives and remove** from the header's **...** menu (admins only).
 3. Confirm in the dialog — this action is irreversible.
 
-The server sends `borg delete` commands to connected agents for each repository containing archives from this agent. Once all archives are deleted, the agent record is removed from the database. Every deleted archive is recorded in the [audit log](audit-log.md#archives).
+The server sends `borg delete` commands to connected agents for each repository containing archives from this agent. Once all archives are deleted, the agent record is removed from the database. Every deleted archive is recorded in the [audit log](audit-log.md#archives). If the connected agent does not answer within five minutes, or its connection drops, its archives are recorded there as **Unconfirmed**, and the imported agent stays.
 
 Besides its own archives, those of other imported agents that match one of its hostname aliases are deleted. The archives of a registered agent never are, even if an alias matches its name.
 

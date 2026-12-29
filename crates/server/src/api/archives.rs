@@ -1326,6 +1326,7 @@ async fn audit_archive_deletion(
         AuditEvent::DeleteArchive {
             archive: deletion.archive_name.clone(),
             forced: deletion.forced,
+            unconfirmed: false,
         },
     )
     .await;

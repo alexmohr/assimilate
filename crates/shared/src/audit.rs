@@ -89,6 +89,11 @@ pub enum AuditEvent {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(optional, as = "Option<bool>")]
         forced: bool,
+        /// Whether the agent asked to delete it never answered, so it may
+        /// still be there. Absent for a deletion that is known to be done.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(optional, as = "Option<bool>")]
+        unconfirmed: bool,
     },
     /// An append-only repository was rolled back to before archives vanished.
     UndoDeletes {
@@ -769,6 +774,7 @@ mod tests {
         let deletion = |forced| AuditEvent::DeleteArchive {
             archive: "a-1".to_owned(),
             forced,
+            unconfirmed: false,
         };
         // An ordinary deletion is stored as before `forced` was, and an entry
         // from then reads back as one.
@@ -783,6 +789,21 @@ mod tests {
                 deletion(forced)
             );
         }
+    }
+
+    #[test]
+    fn an_unconfirmed_archive_deletion_is_stored_as_one() {
+        let deletion = AuditEvent::DeleteArchive {
+            archive: "a-1".to_owned(),
+            forced: false,
+            unconfirmed: true,
+        };
+        let (action, details) = deletion.to_stored().unwrap();
+        assert_eq!(details, json!({ "archive": "a-1", "unconfirmed": true }));
+        assert_eq!(
+            AuditEvent::from_stored(&action, Some(details)).unwrap(),
+            deletion
+        );
     }
 
     #[test]

@@ -6,6 +6,9 @@ import type {
   AppendOnlyStatusResponse,
   ReapplyAppendOnlyRequest,
   SetAppendOnlyRequest,
+  SetMaintenanceSnapshotRequest,
+  SnapshotLogin,
+  SnapshotTakenResponse,
   UndoDeletesRequest,
   UndoPlanResponse,
   UpdateMaintenanceRequest,
@@ -52,6 +55,30 @@ export async function updateMaintenance(
   const response = await apiClient.put<AppendOnlyStatusResponse>(
     `${base(repoId)}/maintenance`,
     data,
+  )
+  return response.data
+}
+
+/** Sets the login maintenance asks for a storage snapshot, or none. */
+export async function setMaintenanceSnapshot(
+  repoId: number,
+  data: SetMaintenanceSnapshotRequest,
+): Promise<AppendOnlyStatusResponse> {
+  const response = await apiClient.put<AppendOnlyStatusResponse>(
+    `${base(repoId)}/maintenance/snapshot`,
+    data,
+  )
+  return response.data
+}
+
+/** Has the storage take a snapshot now, through a login that need not be saved. */
+export async function takeSnapshotNow(
+  repoId: number,
+  login: SnapshotLogin,
+): Promise<SnapshotTakenResponse> {
+  const response = await apiClient.post<SnapshotTakenResponse>(
+    `${base(repoId)}/maintenance/snapshot`,
+    login,
   )
   return response.data
 }

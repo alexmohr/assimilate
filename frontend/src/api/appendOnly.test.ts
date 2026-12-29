@@ -17,6 +17,8 @@ import {
   resumeMaintenance,
   runMaintenance,
   setAppendOnly,
+  setMaintenanceSnapshot,
+  takeSnapshotNow,
   undoDeletes,
   updateMaintenance,
 } from './appendOnly'
@@ -63,6 +65,18 @@ describe('appendOnly api', () => {
       cron_expression: '0 4 * * 0',
       check_before_prune: true,
     })
+  })
+
+  it('sets the login for storage snapshots, and takes one', async () => {
+    const login = { ssh_host: 'nas', ssh_port: 22, ssh_user: 'snap' }
+    vi.mocked(apiClient.put).mockResolvedValue({ data: { enabled: true } })
+    await expect(setMaintenanceSnapshot(4, { login })).resolves.toEqual({ enabled: true })
+    const path = '/repos/4/append-only/maintenance/snapshot'
+    expect(apiClient.put).toHaveBeenCalledWith(path, { login })
+
+    vi.mocked(apiClient.post).mockResolvedValue({ data: { output: 'tank@one' } })
+    await expect(takeSnapshotNow(4, login)).resolves.toEqual({ output: 'tank@one' })
+    expect(apiClient.post).toHaveBeenCalledWith(path, login)
   })
 
   it('starts a maintenance run', async () => {

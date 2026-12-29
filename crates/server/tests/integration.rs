@@ -787,6 +787,10 @@ fn test_app_append_only_routes() -> Router<server::AppState> {
             put(ao::update_maintenance),
         )
         .route(
+            "/api/repos/{repo_id}/append-only/maintenance/snapshot",
+            put(ao::snapshot::set_maintenance_snapshot).post(ao::snapshot::take_snapshot_now),
+        )
+        .route(
             "/api/repos/{repo_id}/append-only/maintenance/run",
             post(ao::run_maintenance),
         )
@@ -21178,6 +21182,16 @@ esac
                 "PUT",
                 format!("{base}/append-only/maintenance"),
                 Some(json!({ "cron_expression": "30 4 * * 0", "check_before_prune": true })),
+            ),
+            (
+                "PUT",
+                format!("{base}/append-only/maintenance/snapshot"),
+                Some(json!({ "login": null })),
+            ),
+            (
+                "POST",
+                format!("{base}/append-only/maintenance/snapshot"),
+                Some(json!({ "ssh_host": "nas", "ssh_port": 22, "ssh_user": "snap" })),
             ),
             ("POST", format!("{base}/append-only/maintenance/run"), None),
             (

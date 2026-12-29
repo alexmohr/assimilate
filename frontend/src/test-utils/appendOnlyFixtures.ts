@@ -37,6 +37,7 @@ const STATUS: AppendOnlyStatusResponse = {
   maintenance: {
     cron_expression: '30 4 * * 0',
     check_before_prune: true,
+    snapshot: null,
     next_run_at: '2026-11-08T04:30:00Z',
     last_run_at: '2026-11-01T04:30:00Z',
     stopped: null,

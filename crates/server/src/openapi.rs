@@ -166,6 +166,8 @@ use crate::{
         crate::api::append_only::check_append_only,
         crate::api::append_only::reapply_append_only,
         crate::api::append_only::update_maintenance,
+        crate::api::append_only::snapshot::set_maintenance_snapshot,
+        crate::api::append_only::snapshot::take_snapshot_now,
         crate::api::append_only::run_maintenance,
         crate::api::append_only::resume_maintenance,
         crate::api::append_only::cancel_archive_deletion,

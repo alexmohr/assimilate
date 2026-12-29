@@ -249,6 +249,7 @@ describe('RepoAppendOnlyPane', () => {
         maintenance: {
           cron_expression: '30 4 * * 0',
           check_before_prune: true,
+          snapshot: null,
           next_run_at: null,
           last_run_at: null,
           stopped: {

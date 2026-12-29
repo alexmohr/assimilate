@@ -2729,6 +2729,28 @@ if [ "$VAULT_ENABLED" != "true" ]; then
     exit 1
 fi
 
+# Maintenance has the storage take a snapshot first
+# (docs/append-only.md#a-snapshot-before-each-maintenance-run). The demo has no
+# ZFS, so the command forced on the login only makes a directory named like the
+# snapshot.
+SNAPSHOT_KEYS=/home/vault-snapshot/.ssh/authorized_keys
+SNAPSHOT_KEY=$(api GET "/api/repos/$VAULT_ID/append-only" | jq -r '.maintenance_key.authorized_keys_line')
+cat > "$SNAPSHOT_KEYS" <<KEYS
+command="S=assimilate-\$(date +%Y-%m-%d_00-00-%6N) && mkdir /backup/snapshots/\$S && echo tank/vault@\$S",restrict $SNAPSHOT_KEY
+KEYS
+chmod 600 "$SNAPSHOT_KEYS"
+chown vault-snapshot:vault-snapshot "$SNAPSHOT_KEYS"
+SNAPSHOT_LOGIN='{"ssh_host": "127.0.0.1", "ssh_port": 22, "ssh_user": "vault-snapshot"}'
+api PUT "/api/repos/$VAULT_ID/append-only/maintenance/snapshot" "{\"login\": $SNAPSHOT_LOGIN}" > /dev/null
+SNAPSHOT_TAKEN=$(api POST "/api/repos/$VAULT_ID/append-only/maintenance/snapshot" "$SNAPSHOT_LOGIN" | jq -r '.output')
+case "$SNAPSHOT_TAKEN" in
+    tank/vault@assimilate-*) ;;
+    *)
+        echo "expected a snapshot of vault-offsite, the server said: $SNAPSHOT_TAKEN" >&2
+        exit 1
+        ;;
+esac
+
 # One deletion waiting for maintenance, and a short history, so the pending
 # deletions and recent runs tables have rows. The oldest archive is the one
 # queued, as a retention-style cleanup would.

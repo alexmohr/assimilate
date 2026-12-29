@@ -26,6 +26,7 @@ pub mod notices;
 #[cfg(test)]
 mod real_host;
 pub mod segments;
+pub mod snapshot;
 pub mod store;
 pub mod undo;
 
@@ -725,6 +726,14 @@ async fn execute(state: &AppState, repo_id: i64) -> Result<Finished, ApiError> {
     } else {
         listed
     };
+
+    // 3. A way back to the state before this run, or no run.
+    if let Err(e) = snapshot::take_if_wanted(state, repo_id).await {
+        return Ok(Finished::of(
+            MaintenanceOutcome::Failed,
+            format!("no storage snapshot was taken, so nothing was written: {e}"),
+        ));
+    }
     let mut run = Writes {
         state,
         repo: &repo,
@@ -735,12 +744,12 @@ async fn execute(state: &AppState, repo_id: i64) -> Result<Finished, ApiError> {
         problems: Vec::new(),
     };
 
-    // 3. The deletions users asked for.
+    // 4. The deletions users asked for.
     if let Some(stopped) = run.delete_queued().await? {
         return Ok(stopped);
     }
 
-    // 4. The retention every schedule writing here asks for. A schedule only
+    // 5. The retention every schedule writing here asks for. A schedule only
     // prunes its own archives, and archives named before schedule ids existed
     // are pruned with the most any of the agent's schedules keeps. Incomplete
     // archives are pruned on their own, and while one could be mistaken for a
@@ -761,7 +770,7 @@ async fn execute(state: &AppState, repo_id: i64) -> Result<Finished, ApiError> {
         }
     }
 
-    // 5. Reclaim the space, which makes every deletion so far permanent: the
+    // 6. Reclaim the space, which makes every deletion so far permanent: the
     // last look comes right before it.
     if let Some(stopped) = run.verify().await? {
         return Ok(stopped);
@@ -781,7 +790,7 @@ async fn execute(state: &AppState, repo_id: i64) -> Result<Finished, ApiError> {
         }
     };
 
-    // 6. The records were forgotten as each step went; what is left is the
+    // 7. The records were forgotten as each step went; what is left is the
     // count of what this run removed.
     let Writes {
         removed, problems, ..

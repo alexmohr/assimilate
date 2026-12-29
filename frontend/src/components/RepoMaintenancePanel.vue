@@ -14,6 +14,7 @@ import { useToast } from '../composables/useToast'
 import CronBuilder from './CronBuilder.vue'
 import PaneRow from './PaneRow.vue'
 import RepoMaintenanceRuns from './RepoMaintenanceRuns.vue'
+import RepoMaintenanceSnapshot from './RepoMaintenanceSnapshot.vue'
 import RepoMaintenanceStopped from './RepoMaintenanceStopped.vue'
 import RepoUndoStatus from './RepoUndoStatus.vue'
 import ToggleSwitch from './ToggleSwitch.vue'
@@ -209,6 +210,13 @@ function keep(archiveName: string): Promise<void> {
         {{ saving ? 'Saving...' : 'Save schedule' }}
       </button>
     </div>
+
+    <RepoMaintenanceSnapshot
+      :repo-id="repoId"
+      :status="status"
+      :snapshot="maintenance.snapshot"
+      @status="emit('status', $event)"
+    />
 
     <RepoMaintenanceRuns
       :pending="status.pending_deletions"

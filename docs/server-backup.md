@@ -80,6 +80,8 @@ The page says when the kit is out of date. Export a new one after you:
 - a chosen repository holds no recent backup of the server
 - the server is backed up, but no recovery kit was exported, or the last one is out of date
 
+The same things cost every host whose repositories have a passphrase the points for **Key escrow** in its [protection score](protection-score.md#what-counts-as-key-escrow).
+
 ## Recover the server
 
 You need the recovery kit, its passphrase and access to the repository host. The recovery fills an empty database only, so it cannot overwrite a server that is in use. Use the same server version as the lost one, or a newer one.

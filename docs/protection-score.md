@@ -46,6 +46,7 @@ Only enabled backup schedules and enabled repositories count. Where a host has s
 | **Append-only copy** | 10 | One of those copies is in an [append-only repository](append-only.md). |
 | **Repository check** | 10 | Every repository passed a check or verify in the last 35 days, and neither the latest check nor the latest verify failed. |
 | **Restore test** | 10 | [Restore tests](restore-tests.md) are on for every schedule and the latest ones passed. |
+| **Key escrow** | 10 | What opens the repositories survives the loss of the server: the [server is backed up](server-backup.md) and the [recovery kit](server-backup.md#export-the-recovery-kit) is up to date. Needed if a repository is protected by a passphrase. |
 | **Virtual machines** | 10 | A schedule takes the host's [virtual machines](vm-snapshots.md). Needed if the host has any that are to be backed up. |
 | **Databases** | 10 | A schedule takes the host's [database dumps](database-dumps.md). Needed if the host has any databases that are to be backed up. |
 | **Consistent files** | 5 | Files are read from [filesystem snapshots](filesystem-snapshots.md). Needed once the latest backup warned that a file changed while it was read. |
@@ -78,9 +79,20 @@ At rsync.net the restriction [may not be enforced](append-only.md#limitations), 
 
 Check and verify [schedules](scheduling.md), and the check before pruning in an append-only repository's maintenance. The server records results from the version that introduced the score, so after an upgrade a repository with a check schedule is **Unknown** until the next check has finished.
 
+### What counts as key escrow
+
+The server stores the passphrase of every repository. If it is lost and nobody else has them, the archives can no longer be opened. The rule is **OK** when every repository chosen for the [server backup](server-backup.md) holds a recent backup and the last exported recovery kit still fits.
+
+- The server cannot tell whether you also keep a passphrase somewhere else, such as in a password manager, so the rule is **Missing** without a server backup.
+- The server backup does not hold borg's key files. A repository with `keyfile` encryption stays **Unknown** even with a server backup and a kit. Keep a copy of its key yourself.
+- A repository without encryption (`none`) has no passphrase to lose, so the rule is **Not needed**.
+- The [desktop app](desktop.md) has no server backup, so the rule is **Unknown** there.
+
+A passphrase you change or add is in the server backup only after its next run.
+
 ## What you see without full access
 
-A user who may not see every repository gets a score that speaks only for the repositories they see, and the breakdown says so. A copy, a check or a schedule that is not among them is **Unknown** rather than **Missing**, whether or not it exists, so the score does not give away anything about other repositories. Which databases a host has is only known to administrators, so **Databases** is **Unknown** for everyone else.
+A user who may not see every repository gets a score that speaks only for the repositories they see, and the breakdown says so. A copy, a check or a schedule that is not among them is **Unknown** rather than **Missing**, whether or not it exists, so the score does not give away anything about other repositories. Which databases a host has is only known to administrators, so **Databases** is **Unknown** for everyone else. The same goes for how the server is backed up, and so for **Key escrow**.
 
 ## Related pages
 
@@ -89,3 +101,4 @@ A user who may not see every repository gets a score that speaks only for the re
 - [Append-only Repositories](append-only.md)
 - [Offsite Copies](offsite-copies.md)
 - [Restore Tests](restore-tests.md)
+- [Server Backup](server-backup.md)

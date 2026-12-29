@@ -135,6 +135,25 @@ fn dated(id: &str, at: Option<Timestamp>) -> String {
     at.map_or_else(|| id.to_owned(), |at| format!("{id}:{}", at.strftime("%s")))
 }
 
+/// Whether the server's backups and the kit that opens them can be relied on,
+/// or `None` for the desktop app, which has no page to set them up on.
+///
+/// # Errors
+///
+/// Returns an [`ApiError`] if the settings or a repository cannot be read.
+pub async fn reliability(
+    state: &AppState,
+) -> Result<Option<(ServerBackupHealth, RecoveryKitState)>, ApiError> {
+    match state.deployment_mode {
+        DeploymentMode::Server => {}
+        DeploymentMode::Desktop => return Ok(None),
+    }
+    let settings = db::server_backup::get_settings(&state.pool).await?;
+    let destinations = db::server_backup::list_destinations(&state.pool).await?;
+    let assessment = assess_rows(state, &settings, &destinations).await?;
+    Ok(Some((assessment.health, assessment.kit)))
+}
+
 /// What the dashboard asks an admin to look at: a server without a recent
 /// backup, and backups nobody could open. The desktop app has neither: it has
 /// no page to set them up on.

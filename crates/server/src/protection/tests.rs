@@ -7,7 +7,9 @@
 use shared::{
     protection::RuleOutcome::{self, Met, Missing, NotApplicable, Unknown},
     provider::HostProvider,
+    server_backup::{RecoveryKitState as Kit, ServerBackupHealth as Health},
     time::hours,
+    types::BorgEncryption,
 };
 
 use super::*;
@@ -54,6 +56,7 @@ fn backup(repo_id: i64) -> TargetRow {
         fs_snapshot: FsSnapshotMode::Off,
         repo_id,
         repo_name: format!("repo-{repo_id}"),
+        encryption: BorgEncryption::Repokey,
         provider: HostProvider::Generic,
         repo_machine_id: 11,
         host_machine_id: 10,
@@ -104,6 +107,7 @@ struct Case {
     targets: Vec<TargetRow>,
     tests: Vec<TargetTests>,
     checks: Vec<RepoChecks>,
+    escrow: Escrow,
     viewer: Viewer,
 }
 
@@ -121,6 +125,7 @@ fn case(targets: Vec<TargetRow>) -> Case {
             })
             .collect(),
         targets,
+        escrow: Escrow::ServerBackup(Health::Current, Kit::Current),
         viewer: ADMIN,
     }
 }
@@ -133,6 +138,7 @@ impl Case {
                 targets: &self.targets,
                 tests: &self.tests,
                 checks: &self.checks,
+                escrow: self.escrow,
                 viewer: self.viewer,
                 now: now(),
                 timezone: &jiff::tz::TimeZone::UTC,
@@ -169,7 +175,7 @@ fn a_host_with_nothing_missing_scores_100() {
     assert_eq!(protection.rules.len(), ProtectionRule::iter().count());
     assert!(protection.rules.iter().all(|r| r.fix.is_none()));
 
-    // 10 of 100 points: the check.
+    // 10 of 110 points: the check.
     case.checks.clear();
     assert_eq!(case.assess().score, Some(90));
 }
@@ -426,6 +432,53 @@ fn every_schedule_needs_a_restore_test_that_passed() {
             Some(ProtectionFix::ScheduleAdvanced { schedule_id: 1 })
         )
     );
+}
+
+#[test]
+fn passphrases_need_a_server_backup_and_the_kit_that_opens_it() {
+    let of = |encryption, escrow| {
+        let target = TargetRow {
+            encryption,
+            ..backup(1)
+        };
+        let mut case = case(vec![target]);
+        case.escrow = escrow;
+        case.rule(ProtectionRule::KeyEscrow)
+    };
+    let kept = Escrow::ServerBackup(Health::Current, Kit::Current);
+    let missing = (Missing, Some(ProtectionFix::ServerBackup));
+    for encryption in [
+        BorgEncryption::Repokey,
+        BorgEncryption::RepokeyBlake2,
+        BorgEncryption::Authenticated,
+        BorgEncryption::AuthenticatedBlake2,
+    ] {
+        assert_eq!(of(encryption, kept), (Met, None), "{encryption}");
+    }
+    // The server backup leaves borg's key files out, so a passphrase that is
+    // kept does not settle it there, and one that is lost does.
+    for encryption in [BorgEncryption::Keyfile, BorgEncryption::KeyfileBlake2] {
+        assert_eq!(of(encryption, kept), (Unknown, None), "{encryption}");
+        let no_kit = Escrow::ServerBackup(Health::Current, Kit::Missing);
+        assert_eq!(of(encryption, no_kit), missing, "{encryption}");
+    }
+    for (health, kit) in [
+        (Health::NeverBackedUp, Kit::Current),
+        (Health::Stale, Kit::Current),
+        (Health::Current, Kit::Missing),
+        (Health::Current, Kit::Outdated),
+    ] {
+        let escrow = Escrow::ServerBackup(health, kit);
+        assert_eq!(
+            of(BorgEncryption::Repokey, escrow),
+            missing,
+            "{health:?} {kit:?}"
+        );
+        assert_eq!(of(BorgEncryption::None, escrow), (NotApplicable, None));
+    }
+    for escrow in [Escrow::Hidden, Escrow::Unavailable] {
+        assert_eq!(of(BorgEncryption::Repokey, escrow), (Unknown, None));
+    }
 }
 
 #[test]

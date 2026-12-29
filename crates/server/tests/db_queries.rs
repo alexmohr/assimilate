@@ -390,9 +390,32 @@ async fn the_repo_jobs_migration_takes_over_what_is_running(pool: PgPool) {
     .await
     .unwrap();
 
+    let check = db::insert_schedule(
+        &pool,
+        repo.id,
+        &ScheduleParams {
+            schedule_type: shared::types::ScheduleType::Check,
+            ..test_schedule_params("running-check")
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    sqlx::query!(
+        "INSERT INTO open_check_runs (run_id, agent_id, repo_id, schedule_id, automatic, \
+         requested_at, sent_at) VALUES ('sent', $1, $2, $3, true, now(), now()), ('waiting', $1, \
+         $2, $3, false, now(), NULL)",
+        agent.id,
+        repo.id,
+        check.id,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
     for step in [
         "DROP TABLE repo_jobs",
-        include_str!("../migrations/20261226171500_repo_jobs.sql"),
+        include_str!("../migrations/20261229140000_repo_jobs.sql"),
     ] {
         sqlx::raw_sql(step).execute(&pool).await.unwrap();
     }
@@ -415,7 +438,8 @@ async fn the_repo_jobs_migration_takes_over_what_is_running(pool: PgPool) {
         ["queued", "running"]
     );
     let restores = jobs.iter().filter(|job| job.kind == "restore").count();
-    assert_eq!((restores, jobs.len()), (1, 3));
+    let checks = jobs.iter().filter(|job| job.kind == "check").count();
+    assert_eq!((restores, checks, jobs.len()), (1, 1, 4));
 }
 
 #[sqlx::test(migrations = "./migrations")]

@@ -34,3 +34,10 @@ INSERT INTO repo_jobs (agent_id, repo_id, kind, request_id, agent_instance, sent
 SELECT agent_id, repo_id, 'restore', id::TEXT, agent_instance, NOW()
 FROM restore_runs
 WHERE status = 'running';
+
+INSERT INTO repo_jobs (agent_id, repo_id, kind, request_id, sent_at)
+SELECT o.agent_id, o.repo_id, s.schedule_type, NULL, o.sent_at
+FROM open_check_runs o
+JOIN schedules s ON s.id = o.schedule_id
+WHERE o.sent_at IS NOT NULL
+  AND s.schedule_type IN ('check', 'verify');

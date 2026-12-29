@@ -245,17 +245,24 @@ test.describe('Virtual machine staging', () => {
   test('a host whose agent is not root is built with a command', async ({ page }) => {
     await loginAsAdmin(page)
     await page.route(
-      (url) => url.pathname === '/api/agents/db-server-01',
+      (url) => url.pathname === '/api/agents',
       async (route) => {
         const response = await route.fetch()
-        const agent = await response.json()
-        agent.host_policy = {
-          ...agent.host_policy,
-          runs_as_root: false,
-          user: 'assimilate',
-          vm_helper: 'ready',
-        }
-        await route.fulfill({ response, json: agent })
+        const agents: { hostname: string; host_policy: object | null }[] = await response.json()
+        const json = agents.map((agent) =>
+          agent.hostname === 'db-server-01'
+            ? {
+                ...agent,
+                host_policy: {
+                  ...agent.host_policy,
+                  runs_as_root: false,
+                  user: 'assimilate',
+                  vm_helper: 'ready',
+                },
+              }
+            : agent,
+        )
+        await route.fulfill({ response, json })
       },
     )
     await page.goto('/agents/db-server-01?tab=sources&section=vms')

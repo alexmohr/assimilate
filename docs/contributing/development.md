@@ -379,6 +379,28 @@ one publishes the images of its own commit (`sha-<commit>`), but moves the
 `nightly` image tags and the Nightly release only if no newer run has done so
 already (`.github/scripts/nightly-order.js`).
 
+## Keeping pull requests up to date with main
+
+A pull request whose CI passed against an older `main` can break `main`
+together with one that merged in the meantime. The `main` ruleset prevents that
+with **Require branches to be up to date before merging**, which only has an
+effect while the ruleset also requires a status check. The repository owner
+sets it under **Settings → Rules → Rulesets → main → Require status checks to
+pass**: add `PR Merge Gate`, and keep the option on.
+
+With that in place:
+
+- Nobody merges without green checks and an approval, by hand included.
+- Every merge puts the other open pull requests behind, and so does the
+  screenshot commit that can follow it.
+- Updating a pull request runs CI again and clears the automated approval, so
+  the review runs again too.
+
+Pull requests are brought up to date by hand. Select **Update branch** on one
+approved pull request, let it merge, and go on with the next. Updating several
+at once wastes their CI runs, since the first merge puts the others behind
+again.
+
 ## Which approval counts
 
 `PR Merge Gate` and the auto-merge both need an approval on top of green

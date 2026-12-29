@@ -181,6 +181,10 @@ The server now prunes and compacts on the repository's [maintenance schedule](ap
 !!! tip "One user per backup machine"
     The restriction covers every repository of the SSH user, so machines that share a user can still read and add to each other's repositories. Create a user and a directory for each machine that must not reach the others, for example `borg-web` with `/srv/borg-web`.
 
+### Take snapshots
+
+Append-only does not help against somebody who gets into this machine or into the Assimilate server. If the directory is on ZFS or btrfs, let the machine take [snapshots](append-only.md#storage-snapshots) of it on a schedule as well.
+
 Do not restrict the key by hand before turning append-only on. Assimilate could then no longer edit `authorized_keys` with it and would ask for a password this user does not have. If you do not want append-only, restrict the key with `--restrict-to-path` as described in [Borg Repository Authorization](ssh-agent-forwarding.md#borg-repository-authorization).
 
 ### Verify

@@ -60,6 +60,10 @@ The server [signs a login only for the SSH users of the agent's own repositories
 
 As a stopgap, use snapshots that the provider or the host's filesystem takes and that the SSH login cannot delete, such as [Storage Box snapshots](provider-guides.md#snapshots-on-a-storage-box). They bring the storage back to the time they were taken. They are not append-only: what was written since the last one is lost, and a deletion nobody notices before the oldest snapshot expires is permanent.
 
+### What append-only cannot protect against
+
+Append-only stops a backup machine from erasing archives. It does not stop somebody who gets into the repository host as the borg user, or who takes over the Assimilate server, which holds the key that may delete. Snapshots that the storage takes by itself, and that neither of them can delete, cover both. See [Storage snapshots](#storage-snapshots).
+
 ### Check that a host enforces the restriction
 
 After turning append-only on, run a plain command with the agents' key. With the Docker image, on the server:
@@ -233,6 +237,58 @@ The later files stay on the host for 30 days and take up space there. Under **Un
 If the server is restarted during an undo, the undo shows as **Failed**, and the repository may be locked and between two states. **Put back** gets out of that. The files of a failed undo are not removed automatically.
 
 The [audit log](audit-log.md) records who undid deletes, with the archives that came back and those that were lost, and who put an undo back or removed its files.
+
+## Storage snapshots
+
+A read-only snapshot of the filesystem that holds the repositories keeps deleted data out of reach of the borg user and of the Assimilate server. The storage takes and expires the snapshots on its own schedule, so Assimilate needs no login for it.
+
+On TrueNAS, open **Data Protection > Periodic Snapshot Tasks** and select **Add**:
+
+| Field | Setting |
+|-------|---------|
+| **Dataset** | The dataset that holds the repositories |
+| **Recursive** | On, if repositories are in datasets below it |
+| **Snapshot Lifetime** | For example 2 weeks |
+| **Schedule** | For example daily |
+
+A task for each other ZFS or btrfs host works the same way, with the snapshot tool of that system. For a Storage Box, see [Snapshots on a Storage Box](provider-guides.md#snapshots-on-a-storage-box).
+
+- **Keep them longer than the time between two maintenance runs.** Maintenance is what makes a deletion final, and it runs weekly by default. Add the time you need to notice a problem.
+- **Keep them by age, not by number.** Where only the last few are kept, somebody who can trigger snapshots can push out all the good ones.
+- **The borg user must not be able to delete them.** Do not give that user `sudo` or, on ZFS, the `destroy` permission through `zfs allow`.
+- **Space is freed late.** A snapshot holds on to the data of deleted archives until it expires, whatever maintenance compacts.
+
+### Getting a repository back from a snapshot
+
+Copy the repository out of the snapshot instead of rolling the dataset back. A rollback also takes back every other repository in the dataset, and it deletes the snapshots that are newer.
+
+1. Turn off the schedules that write to the repository, and its maintenance.
+2. On TrueNAS, open the dataset's snapshots, expand the one to go back to and select **Clone to New Dataset**. On another ZFS host, the files are below `.zfs/snapshot/<name>` in the dataset.
+3. Check the copy before you use it, as the borg user:
+
+    ```bash
+    borg check /path/to/the/copy
+    ```
+
+4. Move the damaged repository aside, and put the copy at its path with the same owner. Keep the damaged one until everything works again.
+5. Make borg forget the newer repository, as described below.
+6. Select **Sync now** on the repository. Archives written after the snapshot are missing from it, so expect **Archives vanished** and [decide about them](#what-to-do-about-a-stopped-repository).
+7. Turn the schedules and the maintenance on again.
+
+borg remembers the newest state of each repository it has used. It refuses the older copy with `Cache, or information obtained from the security directory is newer than repository`, since an attacker could have put it there. Do this on the Assimilate server and on every backup machine that uses the repository, as the user borg runs as there, and only because you put the copy there yourself:
+
+1. Read the repository's id, the line `id = ...`, from the file `config` in its directory.
+2. Remove what borg remembers of it. Replace `<id>`, and use the directories in `BORG_CACHE_DIR` and `BORG_SECURITY_DIR` if you have set them:
+
+    ```bash
+    rm -r ~/.cache/borg/<id> ~/.config/borg/security/<id>
+    ```
+
+The next backup builds the cache afresh and takes longer than usual.
+
+### What snapshots do not cover
+
+Whoever administers the storage can delete the snapshots, and a broken pool takes them along. Against that, keep [a copy on a second system](offsite-copies.md).
 
 ## Deleting archives
 

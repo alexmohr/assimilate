@@ -1,5 +1,5 @@
 {
   "test": "archive growth",
   "pages": ["frontend/src/views/RepoDetailView.vue"],
-  "fingerprint": "e84c55e68a5d3df1e520564d6fb2d8624819a6dd228173b8bd7e5aad06b1602d"
+  "fingerprint": "e0a5217fed59e60775b39ec9a1a29d4d3e237293b1b996dccf452dcd364ceb3b"
 }

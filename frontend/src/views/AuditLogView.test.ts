@@ -162,6 +162,23 @@ describe('AuditLogView', () => {
   })
 
   describe('entries table', () => {
+    it('marks only a deletion that the agent never confirmed', async () => {
+      const [deletion, other] = AUDIT_ENTRIES
+      const items = [
+        { ...deletion, id: 1, details: { archive: 'a-1', unconfirmed: true } },
+        { ...deletion, id: 2, details: { archive: 'a-2' } },
+        { ...other, id: 3 },
+      ]
+      mockGet.mockResolvedValue({ data: { items, total: 3, page: 1, per_page: 25 } })
+
+      const wrapper = mountView('admin')
+      await flushPromises()
+
+      const badges = wrapper.findAll('.log-row').map((row) => row.findAll('.log-row-badges'))
+      expect(badges.map((found) => found.length)).toEqual([1, 0, 0])
+      expect(badges[0]![0]!.text()).toBe('Unconfirmed')
+    })
+
     it('renders one log row per entry when entries are present', async () => {
       mockGet.mockResolvedValue({
         data: { items: AUDIT_ENTRIES, total: AUDIT_ENTRIES.length, page: 1, per_page: 25 },

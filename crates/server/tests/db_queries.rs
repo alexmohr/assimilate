@@ -917,6 +917,7 @@ async fn test_audit_insert_and_list(pool: PgPool) {
             event: AuditEvent::DeleteArchive {
                 archive: "archive-1".to_owned(),
                 forced: false,
+                unconfirmed: false,
             },
             target_type: Some("repo"),
             target_id: Some(42),
@@ -949,6 +950,7 @@ async fn test_audit_insert_and_list(pool: PgPool) {
         AuditEvent::DeleteArchive {
             archive: "archive-1".to_owned(),
             forced: false,
+            unconfirmed: false,
         }
     );
     assert_eq!(items.first().unwrap().target_type.as_deref(), Some("repo"));
@@ -965,6 +967,7 @@ async fn test_audit_list_pagination(pool: PgPool) {
                 event: AuditEvent::DeleteArchive {
                     archive: format!("archive-{i}"),
                     forced: false,
+                    unconfirmed: false,
                 },
                 target_type: Some("repo"),
                 target_id: Some(i),
@@ -997,6 +1000,7 @@ async fn test_audit_list_pagination(pool: PgPool) {
         AuditEvent::DeleteArchive {
             archive: "archive-2".to_owned(),
             forced: false,
+            unconfirmed: false,
         }
     );
     assert_eq!(
@@ -1004,6 +1008,7 @@ async fn test_audit_list_pagination(pool: PgPool) {
         AuditEvent::DeleteArchive {
             archive: "archive-1".to_owned(),
             forced: false,
+            unconfirmed: false,
         }
     );
 }

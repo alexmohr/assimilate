@@ -1258,7 +1258,7 @@ const ARCHIVE_DELETION_TIMEOUT: Duration = Duration::from_mins(5);
 /// those it `confirmed` as gone. The agent deletes them in the order they
 /// were sent and stops at the first that fails, so `confirmed` names how many
 /// of the first ones are gone. Without an answer it may still be deleting
-/// them, so all of them are recorded.
+/// them, so all of them are recorded, as unconfirmed.
 async fn record_deleted_archives(
     state: &AppState,
     repo_id: i64,
@@ -1270,8 +1270,8 @@ async fn record_deleted_archives(
         usize::try_from(deleted).map_or(archive_names.len(), |n| n.min(archive_names.len()))
     });
     let (gone, left) = archive_names.split_at(gone);
-    let unanswered = if confirmed.is_none() { left } else { &[] };
-    for archive in gone.iter().chain(unanswered) {
+    let unconfirmed = confirmed.is_none();
+    for archive in if unconfirmed { left } else { gone } {
         audit_trail::record(
             &state.pool,
             actor,
@@ -1279,6 +1279,7 @@ async fn record_deleted_archives(
             AuditEvent::DeleteArchive {
                 archive: archive.clone(),
                 forced: false,
+                unconfirmed,
             },
         )
         .await;

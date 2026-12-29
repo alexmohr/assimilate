@@ -10,3 +10,8 @@ import type { AuditEvent } from '../types/generated'
 export function hasAuditDetails(event: Pick<AuditEvent, 'details'>): boolean {
   return event.details != null && Object.keys(event.details).length > 0
 }
+
+/** Whether an audit entry stands for a deletion that the agent never confirmed. */
+export function isUnconfirmedDeletion(event: AuditEvent): boolean {
+  return event.action === 'delete_archive' && event.details.unconfirmed === true
+}

@@ -16,7 +16,7 @@ import { useAuthStore } from '../stores/auth'
 import { useAsyncAction } from '../composables/useAsyncAction'
 import type { AuditEntryResponse } from '../types/generated'
 import { auditActionTone, badgeClass } from '../utils/badge'
-import { hasAuditDetails } from '../utils/auditDetails'
+import { hasAuditDetails, isUnconfirmedDeletion } from '../utils/auditDetails'
 
 type AuditEntry = AuditEntryResponse
 
@@ -211,6 +211,16 @@ onMounted(fetchAuditLog)
           :expanded="expandedId === entry.id"
           @toggle="toggle(entry)"
         >
+          <template
+            v-if="isUnconfirmedDeletion(entry)"
+            #badges
+          >
+            <span
+              class="badge badge--warning"
+              title="The agent never answered, so the archive may still be there"
+              >Unconfirmed</span
+            >
+          </template>
           <template #detail>
             <dl class="info-grid">
               <dt>Time</dt>

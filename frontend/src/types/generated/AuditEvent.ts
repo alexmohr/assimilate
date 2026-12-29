@@ -32,6 +32,11 @@ export type AuditEvent =
        * cannot read. Absent for an ordinary one.
        */
       forced?: boolean;
+      /**
+       * Whether the agent asked to delete it never answered, so it may
+       * still be there. Absent for a deletion that is known to be done.
+       */
+      unconfirmed?: boolean;
     };
   }
   | {

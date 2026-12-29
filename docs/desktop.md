@@ -26,7 +26,7 @@ Download the installer for your computer from the assets of a [GitHub release](h
 
 Each release also lists a `SHA256SUMS` file and carries GitHub build provenance for every installer, which `gh attestation verify <file> --repo alexmohr/assimilate` checks.
 
-The latest build of `main` is the [Nightly](https://github.com/alexmohr/assimilate/releases/tag/nightly) prerelease, with the same files. It's replaced on every push to `main`, like the `nightly` container images, so use a version release for anything you depend on.
+The latest build of `main` is the [Nightly](https://github.com/alexmohr/assimilate/releases/tag/nightly) prerelease, with the same files. It's replaced on every push to `main`, like the `nightly` container images, so use a version release for anything you depend on. A nightly can lack the macOS files if their build did not finish. They are added later, or come with the next nightly.
 
 ### Linux
 

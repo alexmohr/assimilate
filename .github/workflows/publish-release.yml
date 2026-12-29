@@ -62,6 +62,7 @@ jobs:
       - name: Name the agent binaries
         env:
           AGENT_VERSION: ${{ inputs.agent-version }}
+          NIGHTLY: ${{ inputs.nightly }}
         run: |
           for arch in x86_64 aarch64; do
             install -m 755 "agents/agent-$arch/agent" "dist/assimilate-agent-$AGENT_VERSION-linux-$arch"
@@ -72,8 +73,17 @@ jobs:
           # The Windows agent is already a named zip, with borg inside.
           cp agents/agent-windows-x86_64/assimilate-agent-*.zip dist/
           # So are the macOS agents, as tarballs that keep borg's links and
-          # executable bits.
-          cp agents/agent-macos-*/assimilate-agent-*.tar.gz dist/
+          # executable bits. Only a nightly may lack them.
+          for package in agents/agent-macos-*/assimilate-agent-*.tar.gz; do
+            if [ -e "$package" ]; then
+              cp "$package" dist/
+            elif [ "$NIGHTLY" = true ]; then
+              echo "::warning::This nightly has no macOS agent packages"
+            else
+              echo "::error::The macOS agent packages are missing"
+              exit 1
+            fi
+          done
       - name: Write checksums
         working-directory: dist
         run: sha256sum -- * > SHA256SUMS
@@ -92,6 +102,12 @@ jobs:
             if [ "$NIGHTLY" = true ]; then
               echo "The latest build of \`main\`, at ${GITHUB_SHA}. It's replaced on every push to \`main\`; use a version release for anything you depend on."
               echo
+              # An agent package and an installer for each of the two
+              # architectures.
+              if [ "$(find dist -name '*-apple-darwin.*' | wc -l)" -lt 4 ]; then
+                echo "Files for macOS are missing: their build did not finish. They are added if it is run again, or come with a later nightly."
+                echo
+              fi
             else
               # The same text as in CHANGELOG.md, which the sparse checkout
               # holds like every file at the root.

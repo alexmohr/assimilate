@@ -668,10 +668,19 @@ jobs:
   desktop-installers:
     name: Desktop installers
     needs: [changes]
-    if: needs.changes.outputs.desktop == 'true' || needs.changes.outputs.macos-desktop == 'true'
+    if: needs.changes.outputs.desktop == 'true'
     uses: ./.github/workflows/build-desktop.yml
     with:
-      macos: ${{ needs.changes.outputs.macos-desktop == 'true' }}
+      macos: false
+  # The macOS builds are jobs of their own, here and for the agent below, so
+  # that the nightly can do without them: GitHub often has no macOS runner.
+  desktop-installers-macos:
+    name: macOS installers
+    needs: [changes]
+    if: needs.changes.outputs.macos-desktop == 'true'
+    uses: ./.github/workflows/build-desktop.yml
+    with:
+      linux-and-windows: false
   deps-audit:
     name: Rust Dependency Audit (cargo-deny)
     runs-on: ubuntu-26.04
@@ -1053,12 +1062,20 @@ jobs:
     # request's build must never pass a host's signature check.
     with:
       windows-package: ${{ needs.changes.outputs.agent == 'true' }}
-      macos-packages: ${{ needs.changes.outputs.macos-agent == 'true' }}
-      macos-checks: true
+      macos-packages: false
       sign: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     secrets:
       AGENT_SIGNING_KEY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.AGENT_SIGNING_KEY || '' }}
       AGENT_SIGNING_PUBLIC_KEY: ${{ secrets.AGENT_SIGNING_PUBLIC_KEY }}
+  build-agent-macos:
+    name: macOS agent
+    needs: [changes]
+    if: needs.changes.outputs.macos-agent == 'true'
+    uses: ./.github/workflows/build-agent.yml
+    with:
+      linux-binaries: false
+      windows-package: false
+      macos-checks: true
   docker:
     name: Docker Compose (build + start)
     runs-on: ubuntu-26.04
@@ -1161,7 +1178,7 @@ jobs:
   platform-jobs:
     name: Platform jobs
     runs-on: ubuntu-26.04
-    needs: [changes, windows, desktop-installers, build-agent]
+    needs: [changes, windows, desktop-installers, desktop-installers-macos, build-agent, build-agent-macos]
     # Not always(): that would keep a cancelled run waiting for a runner.
     if: ${{ !cancelled() }}
     steps:
@@ -1223,11 +1240,14 @@ jobs:
   # The public "Nightly" prerelease: the desktop installers and agent binaries
   # of the same commit as the nightly images, published once those are.
   # Queued rather than cancelled, so the newest push to main always ends up
-  # published.
+  # published. It waits for the macOS builds to end, but not to pass: without a
+  # macOS runner the release has the other files. Re-running a macOS build runs
+  # this again, which adds its files.
   nightly-release:
     name: Nightly Release
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [nightly, nightly-version, build-agent, desktop-installers]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.nightly.result == 'success' && needs.nightly-version.result == 'success' && needs.build-agent.result == 'success' && needs.desktop-installers.result == 'success' }}
+    needs: [nightly, nightly-version, build-agent, desktop-installers, build-agent-macos, desktop-installers-macos]
     concurrency:
       group: nightly-release
       cancel-in-progress: false

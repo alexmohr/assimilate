@@ -9,6 +9,7 @@ const {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -140,6 +141,86 @@ test("a release has the installers and the Linux packages", () => {
   );
 });
 
+/** The job `id` of ci.yml, up to the next job. */
+function ciJob(id) {
+  const job = code(read("ci.yml"))
+    .split(/^ {2}(?=[a-z-]+:$)/m)
+    .find((text) => text.startsWith(`${id}:\n`));
+  assert.ok(job, `ci.yml has no job "${id}"`);
+  return job;
+}
+
+const needs = (id) => ciJob(id).match(/^ {4}needs: \[(.*)\]$/m)[1].split(", ");
+const MACOS_BUILDS = ["build-agent-macos", "desktop-installers-macos"];
+
+test("the nightly images do not wait for a macOS build", () => {
+  const seen = new Set();
+  const visit = (id) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    if (/^ {4}needs: \[/m.test(ciJob(id))) needs(id).forEach(visit);
+  };
+  visit("nightly");
+  assert.ok(seen.has("build-agent"));
+  assert.deepEqual(MACOS_BUILDS.filter((id) => seen.has(id)), []);
+  assert.match(ciJob("build-agent"), /^ {6}macos-packages: false$/m);
+  assert.match(ciJob("desktop-installers"), /^ {6}macos: false$/m);
+});
+
+test("the nightly release needs every build to pass but those for macOS", () => {
+  const job = ciJob("nightly-release");
+  assert.match(job, /\$\{\{ !cancelled\(\) && github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' &&/);
+  const passed = [...job.matchAll(/needs\.([a-z-]+)\.result == 'success'/g)].map((m) => m[1]);
+  assert.deepEqual([...passed, ...MACOS_BUILDS].sort(), needs("nightly-release").sort());
+});
+
+test("a macOS build that did not pass still turns the run red", () => {
+  for (const id of MACOS_BUILDS) assert.ok(needs("platform-jobs").includes(id), id);
+});
+
+/** Runs the step that names the agent files; `macos` tells whether those were built. */
+function nameAgents(t, { nightly, macos }) {
+  const dir = mkdtempSync(join(tmpdir(), "name-agents-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = (...path) => {
+    mkdirSync(join(dir, ...path.slice(0, -1)), { recursive: true });
+    writeFileSync(join(dir, ...path), "");
+  };
+  mkdirSync(join(dir, "dist"));
+  for (const arch of ["x86_64", "aarch64"]) {
+    file("agents", `agent-${arch}`, "agent");
+    file("agents", `agent-${arch}`, "agent.minisig");
+    if (macos) {
+      file("agents", `agent-macos-${arch}`, `assimilate-agent-0.2.0-${arch}-apple-darwin.tar.gz`);
+    }
+  }
+  file("agents", "agent-windows-x86_64", "assimilate-agent-0.2.0-x86_64-pc-windows-msvc.zip");
+  const run = spawnSync("bash", ["-e", "-c", script("Name the agent binaries")], {
+    cwd: dir,
+    encoding: "utf-8",
+    env: { PATH: process.env.PATH, AGENT_VERSION: "0.2.0", NIGHTLY: String(nightly) },
+  });
+  return { ...run, files: readdirSync(join(dir, "dist")) };
+}
+
+test("only a nightly is published without the macOS agents", (t) => {
+  const isMacos = (name) => name.endsWith("-apple-darwin.tar.gz");
+  for (const nightly of [true, false]) {
+    const { status, files } = nameAgents(t, { nightly, macos: true });
+    assert.equal(status, 0);
+    assert.equal(files.filter(isMacos).length, 2);
+    assert.equal(files.length, 7);
+  }
+  const without = nameAgents(t, { nightly: true, macos: false });
+  assert.equal(without.status, 0, without.stderr);
+  assert.match(without.stdout, /^::warning::/m);
+  assert.equal(without.files.length, 5);
+  assert.deepEqual(without.files.filter(isMacos), []);
+  const release = nameAgents(t, { nightly: false, macos: false });
+  assert.equal(release.status, 1);
+  assert.match(release.stdout, /^::error::/m);
+});
+
 test("a release leaves the nightly's images alone", () => {
   assert.doesNotMatch(RELEASE, /nightly|rolling-tag|type=/);
   for (const id of ["publish", "publish-demo"]) {
@@ -148,13 +229,13 @@ test("a release leaves the nightly's images alone", () => {
 });
 
 /** Runs the notes and release steps, and returns the notes and `gh` calls. */
-function publish(t, { nightly, exists, latest = "true", changelog }) {
+function publish(t, { nightly, exists, latest = "true", changelog, files = [] }) {
   const dir = mkdtempSync(join(tmpdir(), "publish-release-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   cpSync(join(GITHUB, "scripts"), join(dir, ".github", "scripts"), { recursive: true });
   writeFileSync(join(dir, "CHANGELOG.md"), changelog ?? "");
   mkdirSync(join(dir, "dist"));
-  writeFileSync(join(dir, "dist", "SHA256SUMS"), "");
+  for (const name of ["SHA256SUMS", ...files]) writeFileSync(join(dir, "dist", name), "");
   mkdirSync(join(dir, "bin"));
   // `gh release view` tells whether the release exists.
   writeFileSync(
@@ -222,6 +303,17 @@ test("a version without notes is not released", (t) => {
   const { written } = publish(t, { nightly: false, exists: false, changelog: "# Changelog\n" });
   assert.notEqual(written.status, 0);
   assert.match(written.stderr, /says nothing about 0\.2\.0/);
+});
+
+test("the notes of a nightly say when files for macOS are missing", (t) => {
+  const files = ["x86_64", "aarch64"].flatMap((arch) => [
+    `assimilate-agent-0.2.0-${arch}-apple-darwin.tar.gz`,
+    `assimilate-desktop-0.2.0-${arch}-apple-darwin.dmg`,
+  ]);
+  const notes = (given) => publish(t, { nightly: true, exists: true, files: given }).notes;
+  assert.doesNotMatch(notes(files), /macOS/);
+  assert.match(notes(files.slice(1)), /^Files for macOS are missing: /m);
+  assert.match(notes([]), /^Files for macOS are missing: /m);
 });
 
 test("the nightly needs no changelog and stays a prerelease", (t) => {

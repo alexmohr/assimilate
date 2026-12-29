@@ -16,6 +16,12 @@ on:
         type: boolean
         required: false
         default: false
+      linux-binaries:
+        description: >-
+          Build the Linux agent binaries. ci.yml turns this off where it builds only the macOS packages.
+        type: boolean
+        required: false
+        default: true
       windows-package:
         description: >-
           Also build the standalone Windows agent package. A pull request that changes nothing in it turns this off.
@@ -55,6 +61,7 @@ env:
 jobs:
   build:
     name: Build Agent (${{ matrix.arch }})
+    if: inputs.linux-binaries
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:

@@ -340,7 +340,7 @@ no issue. npm packages are not covered.
 
 ## CI runs and runner capacity
 
-GitHub runs a limited number of jobs at a time, and few of them on macOS. Seven
+GitHub runs a limited number of jobs at a time, and few of them on macOS. Eight
 things keep that capacity for runs that matter:
 
 - a pull request starts the Windows, agent package and desktop installer jobs only when
@@ -356,6 +356,10 @@ things keep that capacity for runs that matter:
   fails on `main`, `macos-failure-issues.yml` opens an issue labelled
   `macos failure`, adds later failures to it as comments, and closes it once the job
   passes on `main`. A job that never got a runner opens no issue;
+- the nightly does without the macOS builds. The images don't wait for them. The
+  Nightly release waits until they have ended, and is published without the files
+  of one that failed or never got a runner. The run is still red, and
+  re-running the macOS job publishes the release again with its files;
 - one macOS job, `Build Agent (macOS)`, lints and tests the agent and builds both
   macOS packages; only the two desktop installers need further macOS runners;
 - a push to a pull request cancels the CI run of its previous commit. Runs on

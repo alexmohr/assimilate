@@ -86,8 +86,6 @@ const mainNav: NavItem[] = [
   { to: '/activity', label: 'Activity', icon: 'activity' },
 ]
 
-const adminNav: NavItem[] = []
-
 interface NavItem {
   to: string
   label: string
@@ -217,23 +215,6 @@ onMounted(() => {
           />
           <span class="nav-label">{{ item.label }}</span>
         </RouterLink>
-
-        <template v-if="isAdmin">
-          <RouterLink
-            v-for="item in adminNav"
-            :key="item.to"
-            :to="item.to"
-            class="nav-link"
-            :title="uiStore.sidebarCollapsed ? item.label : undefined"
-          >
-            <component
-              :is="iconMap[item.icon]"
-              class="nav-icon"
-              :size="16"
-            />
-            <span class="nav-label">{{ item.label }}</span>
-          </RouterLink>
-        </template>
 
         <div class="nav-group">
           <button

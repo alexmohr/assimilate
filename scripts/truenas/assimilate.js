@@ -111,11 +111,34 @@ class Assimilate {
     return archives.map((archive) => archive.name).sort();
   }
 
+  /** Has deletions carried out at once, instead of after some days. */
+  async deleteWithoutWaiting(repoId, password) {
+    const path = `/repos/${repoId}/append-only`;
+    const { maintenance } = await this.call("GET", path);
+    await this.call("PUT", `${path}/maintenance`, {
+      cron_expression: maintenance.cron_expression,
+      check_before_prune: maintenance.check_before_prune,
+      deletion_delay_days: 0,
+      current_password: password,
+    });
+  }
+
   /** Runs maintenance and returns how it went. */
   async maintain(repoId, seconds) {
+    return this.#nextRun(repoId, seconds, "POST", `/repos/${repoId}/append-only/maintenance/run`);
+  }
+
+  /** Deletes an archive and returns how the run went that this starts. */
+  async deleteArchive(repoId, name, seconds) {
+    const path = `/repos/${repoId}/archives/${encodeURIComponent(name)}`;
+    return this.#nextRun(repoId, seconds, "DELETE", path);
+  }
+
+  /** Sends a request that starts a run, and returns that run once it is over. */
+  async #nextRun(repoId, seconds, method, start) {
     const path = `/repos/${repoId}/append-only`;
     const known = new Set((await this.call("GET", path)).recent_runs.map((run) => run.id));
-    await this.call("POST", `${path}/maintenance/run`);
+    await this.call(method, start);
     return until("maintenance finishes", seconds, async () =>
       (await this.call("GET", path)).recent_runs.find(
         (run) => !known.has(run.id) && run.finished_at !== null,

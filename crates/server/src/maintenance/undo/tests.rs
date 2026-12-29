@@ -970,6 +970,7 @@ async fn data_deleted_during_maintenance_ends_it_before_the_next_write(pool: PgP
             state: &host.state,
             repo: &repo,
             repo_id: host.repo_id,
+            kind: shared::append_only::MaintenanceRunKind::Full,
             expected: repo.list().await.unwrap(),
             explained: HashSet::new(),
             removed: HashSet::new(),

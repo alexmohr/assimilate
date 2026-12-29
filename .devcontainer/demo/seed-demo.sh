@@ -69,12 +69,11 @@ for REPO_NAME in server-daily database-hourly media-weekly stale-report-repo off
 done
 
 # The append-only repository logs in as its own user, so that its login is the
-# only one append-only is turned on for. It starts empty: its archives are
-# reports (see the append-only section below), as stale-report-repo's are.
+# only one append-only is turned on for. Its archives follow in the
+# append-only section below.
 VAULT_DIR=/backup/vault/vault-offsite
-if [ ! -d "$VAULT_DIR" ]; then
-    su -c "BORG_PASSPHRASE=demo-passphrase-123 borg init --encryption=repokey-blake2 $VAULT_DIR" borg-ao
-fi
+rm -rf "$VAULT_DIR"
+su -c "BORG_PASSPHRASE=demo-passphrase-123 borg init --encryption=repokey-blake2 $VAULT_DIR" borg-ao
 
 # A second one with real archives, which media-store-01 writes. One of them
 # vanishes at the end of this script.
@@ -1857,7 +1856,7 @@ PGPASSWORD=borg_demo psql -h postgres -U borg -d borg <<SQL
 INSERT INTO notification_rules (channel_id, event_type, enabled)
 SELECT c.id, e.event_type, true
 FROM notification_channels c,
-     (VALUES ('backup_failed'), ('backup_warning'), ('agent_disconnected'), ('schedule_auto_disabled'), ('backup_skipped_agent_offline'), ('backup_skipped_repo_offline'), ('backup_waiting_for_host'), ('backup_file_changed'), ('backup_catch_up_abandoned'), ('canary_failed'), ('backup_incomplete'), ('offsite_copy_failed'), ('offsite_copy_behind'), ('restore_test_failed'), ('archives_vanished'))
+     (VALUES ('backup_failed'), ('backup_warning'), ('agent_disconnected'), ('schedule_auto_disabled'), ('backup_skipped_agent_offline'), ('backup_skipped_repo_offline'), ('backup_waiting_for_host'), ('backup_file_changed'), ('backup_catch_up_abandoned'), ('canary_failed'), ('backup_incomplete'), ('offsite_copy_failed'), ('offsite_copy_behind'), ('restore_test_failed'), ('archives_vanished'), ('archive_deletion_requested'))
          AS e(event_type)
 WHERE c.name = 'Ops Webhook';
 
@@ -2710,14 +2709,13 @@ echo "==> Turning on append-only for the vault-offsite repository..."
 # container's own sshd, under a host entry of its own - so the repositories of
 # `localhost` that other scenarios count keep the repositories they have.
 # It is registered like any repository,
-# then its archives are written as reports and the server edits the login's
-# authorized_keys over SFTP exactly as an admin's click would.
+# then its archives are written with their reports and the server edits the
+# login's authorized_keys over SFTP exactly as an admin's click would.
 #
-# Its archives are reports, not real borg archives, and it is never synced: a
-# sync of an append-only repository keeps the records of archives borg no
-# longer lists, but this repository was never given any. Maintenance is moved
-# well into the future so it cannot run, and find an empty repository, while
-# the demo is in use.
+# The archives are real, so deleting one in the UI really removes it. They are
+# created after the import, whose records would belong to no agent, and
+# replaced on a re-run, which may find some deleted. Maintenance is moved well
+# into the future so it does not run while the demo is in use.
 VAULT_ID=$(api POST "/api/repos" "{
     \"name\": \"vault-offsite\",
     \"repo_path\": \"$VAULT_DIR\",
@@ -2737,19 +2735,22 @@ api PUT "/api/repos/$VAULT_ID" "{
 }" > /dev/null
 wait_for_imports
 
-PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -v ON_ERROR_STOP=1 > /dev/null <<SQL
+for DAYS_AGO in 1 2 3 4; do
+    VAULT_DATE=$(date -u -d "$DAYS_AGO days ago" +%Y-%m-%dT02:00:00)
+    VAULT_ARCHIVE="web-server-01-vault-$VAULT_DATE"
+    su -c "BORG_PASSPHRASE=demo-passphrase-123 borg create --timestamp '$VAULT_DATE' '$VAULT_DIR::$VAULT_ARCHIVE' /etc/ssh/ssh_config" borg-ao
+    PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -v ON_ERROR_STOP=1 > /dev/null <<SQL
 INSERT INTO backup_reports
     (agent_id, repo_id, started_at, finished_at, status, original_size, compressed_size,
      deduplicated_size, files_processed, duration_secs, archive_name, matched)
 SELECT a.id, $VAULT_ID,
-       NOW() - n * interval '1 day' - interval '9 minutes',
-       NOW() - n * interval '1 day',
-       'success', 8589934592, 4294967296, 536870912, 41230, 540,
-       'web-server-01-vault-' || to_char(NOW() - n * interval '1 day', 'YYYY-MM-DD"T"02:00:00'),
-       true
-FROM agents a, generate_series(1, 4) AS n
+       NOW() - $DAYS_AGO * interval '1 day' - interval '9 minutes',
+       NOW() - $DAYS_AGO * interval '1 day',
+       'success', 8589934592, 4294967296, 536870912, 41230, 540, '$VAULT_ARCHIVE', true
+FROM agents a
 WHERE a.hostname = 'web-server-01';
 SQL
+done
 
 api PUT "/api/repos/$VAULT_ID/append-only" '{"enabled": true}' > /dev/null
 VAULT_ENABLED=$(api GET "/api/repos/$VAULT_ID/append-only" | jq -r '.enabled')
@@ -2788,30 +2789,42 @@ if [ "$(jq -r '.setup_failure == null and .certificate_authority != null' <<< "$
     exit 1
 fi
 
-# One deletion waiting for maintenance, and a short history, so the pending
-# deletions and recent runs tables have rows. The oldest archive is the one
-# queued, as a retention-style cleanup would.
-VAULT_OLDEST=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc \
-    "SELECT archive_name FROM backup_reports WHERE repo_id = $VAULT_ID ORDER BY started_at LIMIT 1")
-api DELETE "/api/repos/$VAULT_ID/archives/$VAULT_OLDEST" > /dev/null
+# Two deletions, and a short history, so the pending deletions and recent runs
+# tables have rows. The oldest archive's could not be carried out and waits for
+# the next run; the second oldest's is still in its waiting time. They are
+# written to the queue directly, since the API cannot make one fail.
 PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -v ON_ERROR_STOP=1 > /dev/null <<SQL
 UPDATE repo_maintenance SET next_run_at = NOW() + interval '6 days', last_run_at = NOW() - interval '1 day'
 WHERE repo_id = $VAULT_ID;
+INSERT INTO repo_pending_deletions
+    (repo_id, archive_name, requested_by, requested_at, due_at, started_at, waiting_reason)
+SELECT $VAULT_ID, archive_name, 'admin', NOW() - interval '7 days 2 hours',
+       NOW() - interval '2 hours', NOW() - interval '2 hours',
+       'borg list failed: Connection closed by remote host. Is borg working on the server?'
+FROM backup_reports WHERE repo_id = $VAULT_ID ORDER BY started_at LIMIT 1;
+INSERT INTO repo_pending_deletions (repo_id, archive_name, requested_by, requested_at, due_at)
+SELECT $VAULT_ID, archive_name, 'admin', NOW() - interval '1 day', NOW() + interval '6 days'
+FROM backup_reports WHERE repo_id = $VAULT_ID ORDER BY started_at OFFSET 1 LIMIT 1;
 INSERT INTO repo_maintenance_runs
-    (repo_id, started_at, finished_at, outcome, archives_removed, bytes_freed, detail)
+    (repo_id, kind, started_at, finished_at, outcome, archives_removed, bytes_freed, detail)
 VALUES
-    ($VAULT_ID, NOW() - interval '1 day' - interval '14 minutes', NOW() - interval '1 day',
-     'ok', 21, 38200000000, NULL),
-    ($VAULT_ID, NOW() - interval '8 days' - interval '3 minutes', NOW() - interval '8 days',
-     'check_failed', 0, 0,
+    ($VAULT_ID, 'deletion', NOW() - interval '2 hours', NOW() - interval '119 minutes',
+     'failed', 0, 0,
+     'borg list failed: Connection closed by remote host. Is borg working on the server?'),
+    ($VAULT_ID, 'full', NOW() - interval '1 day' - interval '14 minutes',
+     NOW() - interval '1 day', 'ok', 21, 38200000000, NULL),
+    ($VAULT_ID, 'deletion', NOW() - interval '3 days' - interval '40 seconds',
+     NOW() - interval '3 days', 'ok', 1, 536870912, NULL),
+    ($VAULT_ID, 'full', NOW() - interval '8 days' - interval '3 minutes',
+     NOW() - interval '8 days', 'check_failed', 0, 0,
      'borg check failed, so nothing was pruned: Segment 4 of the repository is corrupt'),
-    ($VAULT_ID, NOW() - interval '15 days' - interval '12 minutes', NOW() - interval '15 days',
-     'ok', 19, 35000000000, NULL);
+    ($VAULT_ID, 'full', NOW() - interval '15 days' - interval '12 minutes',
+     NOW() - interval '15 days', 'ok', 19, 35000000000, NULL);
 SQL
 PENDING_DELETIONS=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc \
     "SELECT COUNT(*) FROM repo_pending_deletions WHERE repo_id = $VAULT_ID")
-if [ "$PENDING_DELETIONS" != "1" ]; then
-    echo "expected one queued deletion for vault-offsite, found: $PENDING_DELETIONS" >&2
+if [ "$PENDING_DELETIONS" != "2" ]; then
+    echo "expected two queued deletions for vault-offsite, found: $PENDING_DELETIONS" >&2
     exit 1
 fi
 

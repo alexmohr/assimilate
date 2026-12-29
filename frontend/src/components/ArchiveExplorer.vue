@@ -13,6 +13,7 @@ import BaseModal from './BaseModal.vue'
 import FileSearch from './FileSearch.vue'
 import { isDirectoryEntry } from '../utils/archiveSelection'
 import type { CrossSearchEntryResponse } from '../types/generated'
+import DeleteArchiveNowDialog from './DeleteArchiveNowDialog.vue'
 import { requestArchiveDelete, requestArchiveForceDelete } from '../composables/useArchiveBrowser'
 import { useArchiveDeletion } from '../composables/useArchiveDeletion'
 import { useQueuedDeletions } from '../composables/useQueuedDeletions'
@@ -282,9 +283,10 @@ const {
   onDeleted: (archive) => {
     if (sameArchive(selected.value, archive)) selected.value = null
   },
-  // An append-only repository only queues the deletion: the archive stays,
-  // marked, until maintenance removes it.
-  willBeQueued: (archive) => queuedDeletions.isAppendOnly(archive.repo_id),
+  // An append-only repository keeps a deleted archive for a while, and longer
+  // while its maintenance is stopped: the archive stays, marked, until then.
+  willBeQueued: (archive) =>
+    queuedDeletions.isStopped(archive.repo_id) || queuedDeletions.delayDays(archive.repo_id) > 0,
   onQueued: queuedDeletions.markQueued,
 })
 
@@ -296,16 +298,51 @@ const confirmLabel = computed(() => {
   return forced.value ? 'Force delete' : 'Delete archive'
 })
 
-/** Whether the delete being confirmed is only queued for maintenance. */
+/** Whether the delete being confirmed waits until maintenance is resumed. */
 const pendingIsQueued = computed(
-  () => pending.value !== null && queuedDeletions.isAppendOnly(pending.value.repo_id),
+  () => pending.value !== null && queuedDeletions.isStopped(pending.value.repo_id),
 )
 
-// `isDeleting` is a function over a private ref, so the selector - which needs
-// the whole set to render its rows - gets the copies it covers instead.
-const deletingList = computed(() => props.archives.filter(isDeleting).map(archiveKey))
+/** How many days the archive being confirmed is kept before it is deleted. */
+const pendingDelayDays = computed(() =>
+  pending.value === null ? 0 : queuedDeletions.delayDays(pending.value.repo_id),
+)
 
-const selectedDeleting = computed(() => selected.value !== null && isDeleting(selected.value))
+/** Whether it is not known (yet) if the archive being confirmed is kept at first. */
+const pendingIsUnknown = computed(
+  () => pending.value !== null && !queuedDeletions.isKnown(pending.value.repo_id),
+)
+
+/** What the confirmation says is done to the archive. */
+const pendingVerb = computed(() => {
+  if (pendingIsQueued.value) return 'Queue'
+  return pendingIsUnknown.value || pendingDelayDays.value > 0 ? 'Delete' : 'Permanently delete'
+})
+
+/** The queued archive an admin wants deleted without waiting any longer. */
+const deletingNow = ref<RepoArchive | null>(null)
+
+/**
+ * Whether a delete of `archive` is in flight: one asked for here, or one an
+ * append-only repository has on its queue, which outlives a page reload.
+ */
+function beingDeleted(archive: RepoArchive): boolean {
+  return isDeleting(archive) || queuedDeletions.isDeleting(archive)
+}
+
+// `beingDeleted` is a function over private refs, so the selector - which needs
+// the whole set to render its rows - gets the copies it covers instead.
+const deletingList = computed(() => props.archives.filter(beingDeleted).map(archiveKey))
+
+const selectedDeleting = computed(() => selected.value !== null && beingDeleted(selected.value))
+
+const selectedWaitingReason = computed(() =>
+  selected.value === null ? null : queuedDeletions.waitingReason(selected.value),
+)
+
+const selectedDueAt = computed(() =>
+  selected.value === null ? null : queuedDeletions.dueAt(selected.value),
+)
 
 const selectedQueued = computed(
   () => selected.value !== null && queuedDeletions.isQueued(selected.value),
@@ -359,6 +396,7 @@ defineExpose({
         :error="error"
         :deleting-keys="deletingList"
         :queued-keys="queuedDeletions.queuedKeys.value"
+        :due-dates="queuedDeletions.dueDates.value"
         :hide-controls="hideControls"
         :file-search="!hideControls"
         refreshable
@@ -413,11 +451,14 @@ defineExpose({
             :is-admin="isAdmin"
             :deleting="selectedDeleting"
             :queued="selectedQueued"
+            :due-at="selectedDueAt"
+            :waiting-reason="selectedWaitingReason"
             :keeping="queuedDeletions.keeping.value"
             :path-query-key="pathQueryKey"
             :route-archive-name="routeArchiveName"
             :reveal="reveal"
             @delete-archive="selected !== null && request(selected)"
+            @delete-now="deletingNow = selected"
             @keep-archive="selected !== null && queuedDeletions.keep(selected)"
             @revealed="reveal = null"
           />
@@ -438,7 +479,7 @@ defineExpose({
       </div>
       <div>
         <p>
-          {{ pendingIsQueued ? 'Queue' : 'Permanently delete' }}
+          {{ pendingVerb }}
           <strong>{{ pending?.name }}</strong>
           <template v-if="pending?.repo_name">
             {{ pendingIsQueued ? 'for deletion from' : 'from' }}
@@ -450,8 +491,23 @@ defineExpose({
           v-if="pendingIsQueued"
           class="muted"
         >
-          This repository is append-only, so nothing is removed now. The archive is deleted at the
-          next maintenance run, and until then you can keep it.
+          Maintenance of this append-only repository is stopped, so nothing is removed now. Once
+          maintenance is resumed, its next run deletes the archive, and until then you can keep it.
+        </p>
+        <p
+          v-else-if="pendingDelayDays > 0"
+          class="muted"
+        >
+          This append-only repository keeps the archive for
+          {{ pendingDelayDays === 1 ? '1 more day' : `${pendingDelayDays} more days` }}, in which
+          you can change your mind. After that it is deleted and cannot be recovered.
+        </p>
+        <p
+          v-else-if="pendingIsUnknown"
+          class="muted"
+        >
+          If this repository keeps deleted archives for some days, you can change your mind until
+          then. If it does not, the archive cannot be recovered.
         </p>
         <p
           v-else
@@ -490,6 +546,13 @@ defineExpose({
       </button>
     </template>
   </BaseModal>
+
+  <DeleteArchiveNowDialog
+    :repo-id="deletingNow?.repo_id ?? null"
+    :archive-name="deletingNow?.name ?? null"
+    @close="deletingNow = null"
+    @started="queuedDeletions.reload()"
+  />
 </template>
 
 <style scoped>

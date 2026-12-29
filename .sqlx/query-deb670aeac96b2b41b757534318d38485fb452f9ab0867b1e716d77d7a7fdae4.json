@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE repo_pending_deletions SET started_at = NULL\n         WHERE started_at IS NOT NULL AND waiting_reason IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "deb670aeac96b2b41b757534318d38485fb452f9ab0867b1e716d77d7a7fdae4"
+}

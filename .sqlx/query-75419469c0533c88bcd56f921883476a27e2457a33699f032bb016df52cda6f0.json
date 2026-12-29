@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE repo_pending_deletions SET waiting_reason = $3\n         WHERE repo_id = $1 AND waiting_reason IS NULL AND due_at <= COALESCE($2, NOW())",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Timestamptz",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "75419469c0533c88bcd56f921883476a27e2457a33699f032bb016df52cda6f0"
+}

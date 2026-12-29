@@ -16,14 +16,17 @@ use axum::{
 use shared::{
     append_only::{
         AppendOnlyCheckResponse, AppendOnlyKeyResponse, AppendOnlyLoginResponse,
-        AppendOnlySetupFailure, AppendOnlyStatusResponse, DeletedDataResponse,
-        MaintenanceRunResponse, MaintenanceSettingsResponse, MaintenanceStoppedResponse,
-        PendingDeletionResponse, ReapplyAppendOnlyRequest, SetAppendOnlyRequest, SnapshotLogin,
-        UpdateMaintenanceRequest,
+        AppendOnlySetupFailure, AppendOnlyStatusResponse, DeleteArchiveNowRequest,
+        DeletedDataResponse, MAX_DELETION_DELAY_DAYS, MaintenanceRunResponse,
+        MaintenanceSettingsResponse, MaintenanceStoppedResponse, PendingDeletionResponse,
+        ReapplyAppendOnlyRequest, SetAppendOnlyRequest, SnapshotLogin, UpdateMaintenanceRequest,
     },
+    audit::AuditEvent,
     borg::Borg1Feature,
     provider::RemoteBorg,
     responses::RepoRef,
+    time::Timestamp,
+    types::DeploymentMode,
 };
 
 /// A certificate for each job instead of the restricted key.
@@ -33,7 +36,11 @@ pub mod snapshot;
 /// Undoing deletes.
 pub mod undo;
 
-use super::{auth::RequireAdmin, helpers};
+use super::{
+    audit_trail::{self, Actor, AuditTarget, ClientIp},
+    auth::{AuthUser, RequireAdmin},
+    helpers, totp,
+};
 use crate::{
     AppState, borg_2,
     db::{
@@ -41,6 +48,7 @@ use crate::{
         append_only::{DEFAULT_MAINTENANCE_CRON, LoginRepoRow, RecordLoginError},
     },
     error::{ApiError, ApiJson},
+    maintenance::deletion,
     ssh::{
         self,
         append_only::{Access, CheckResult, KeysEdit, Login, SetupError},
@@ -50,7 +58,7 @@ use crate::{
     },
 };
 
-/// How many maintenance runs the status lists.
+/// How many maintenance runs of each kind the status lists.
 const RECENT_RUNS: i64 = 10;
 
 /// A stored SSH port as a port number. The database keeps it in range, so a
@@ -187,7 +195,6 @@ async fn status(
     } else {
         None
     };
-    let pending = db::append_only::list_pending_deletions(&state.pool, ctx.repo_id).await?;
     let runs = db::append_only::list_recent_runs(&state.pool, ctx.repo_id, RECENT_RUNS).await?;
 
     Ok(AppendOnlyStatusResponse {
@@ -212,20 +219,12 @@ async fn status(
         backup_key: key_response(&backup, backup_line),
         maintenance_key: maintenance,
         maintenance: maintenance_settings,
-        pending_deletions: pending
-            .into_iter()
-            .map(|row| PendingDeletionResponse {
-                archive_name: row.archive_name,
-                reason: shared::append_only::DeletionReason::Manual,
-                requested_by: row.requested_by,
-                requested_at: row.requested_at,
-                forced: row.forced,
-            })
-            .collect(),
+        pending_deletions: pending_deletions(state, ctx.repo_id).await?,
         recent_runs: runs
             .into_iter()
             .map(|row| MaintenanceRunResponse {
                 id: row.id,
+                kind: row.kind,
                 started_at: row.started_at,
                 finished_at: row.finished_at,
                 outcome: row.outcome,
@@ -236,6 +235,27 @@ async fn status(
             .collect(),
         setup_failure,
     })
+}
+
+async fn pending_deletions(
+    state: &AppState,
+    repo_id: i64,
+) -> Result<Vec<PendingDeletionResponse>, ApiError> {
+    let pending = db::append_only::list_pending_deletions(&state.pool, repo_id).await?;
+    let now = Timestamp::now();
+    Ok(pending
+        .into_iter()
+        .map(|row| PendingDeletionResponse {
+            state: row.state(now),
+            archive_name: row.archive_name,
+            reason: shared::append_only::DeletionReason::Manual,
+            requested_by: row.requested_by,
+            requested_at: row.requested_at,
+            forced: row.forced,
+            due_at: row.due_at,
+            waiting_reason: row.waiting_reason,
+        })
+        .collect())
 }
 
 async fn maintenance_response(
@@ -265,6 +285,7 @@ async fn maintenance_response(
             .await?
             .map(SnapshotLogin::try_from)
             .transpose()?,
+        deletion_delay_days: row.deletion_delay_days,
         next_run_at: row.next_run_at,
         last_run_at: row.last_run_at,
         stopped,
@@ -540,8 +561,8 @@ async fn disable(
             .is_empty()
         {
             return Err(ApiError::Conflict(format!(
-                "repository {} has archive deletions queued; run maintenance or cancel them \
-                 first, because nothing would carry them out once append-only is off",
+                "repository {} has archive deletions queued; keep those archives or delete them \
+                 now first, because nothing would carry the deletions out once append-only is off",
                 repo.name
             )));
         }
@@ -645,6 +666,14 @@ pub async fn reapply_append_only(
 
 fn validate_maintenance(req: &UpdateMaintenanceRequest) -> Result<(), ApiError> {
     helpers::validate_non_empty(&req.cron_expression, "cron_expression")?;
+    if req
+        .deletion_delay_days
+        .is_some_and(|days| !(0..=MAX_DELETION_DELAY_DAYS).contains(&days))
+    {
+        return Err(ApiError::BadRequest(format!(
+            "deletion_delay_days must be from 0 to {MAX_DELETION_DELAY_DAYS}"
+        )));
+    }
     shared::schedule::validate_cron(&req.cron_expression).map_err(ApiError::BadRequest)
 }
 
@@ -657,22 +686,27 @@ fn validate_maintenance(req: &UpdateMaintenanceRequest) -> Result<(), ApiError> 
     request_body = UpdateMaintenanceRequest,
     responses(
         (status = 200, description = "Append-only status", body = AppendOnlyStatusResponse),
-        (status = 400, description = "Invalid cron expression"),
+        (status = 400, description = "Invalid schedule or days, or a missing or wrong password"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden -- admin only"),
         (status = 404, description = "Repository not found"),
         (status = 409, description = "Append-only is not on for this repository"),
+        (status = 429, description = "Too many wrong passwords"),
     )
 )]
-/// Change when maintenance runs (admin only).
+/// Change when maintenance runs, and how long an archive somebody deletes is
+/// kept before it is really deleted (admin only). Deletions already requested
+/// keep the time they were given. Shortening it takes the admin's password.
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::BadRequest`] for an invalid cron expression and
+/// Returns [`ApiError::BadRequest`] for an invalid cron expression or number of days, or a
+/// missing or wrong password, [`ApiError::TooManyRequests`] after too many wrong ones, and
 /// [`ApiError::Conflict`] if append-only is off.
 pub async fn update_maintenance(
     State(state): State<AppState>,
-    RequireAdmin(_admin): RequireAdmin,
+    RequireAdmin(admin): RequireAdmin,
+    ip: ClientIp,
     Path(repo_id): Path<i64>,
     ApiJson(req): ApiJson<UpdateMaintenanceRequest>,
 ) -> Result<Json<AppendOnlyStatusResponse>, ApiError> {
@@ -683,6 +717,10 @@ pub async fn update_maintenance(
         .ok_or_else(|| {
             ApiError::Conflict("append-only is not turned on for this repository".to_owned())
         })?;
+    let before = existing.deletion_delay_days;
+    if req.deletion_delay_days.is_some_and(|after| after < before) {
+        confirm_password(&state, &admin, ip, req.current_password).await?;
+    }
     // A stopped repository stays stopped until an admin resumes it.
     let next = if existing.stopped_at.is_some() {
         None
@@ -697,6 +735,16 @@ pub async fn update_maintenance(
         next,
     )
     .await?;
+    if let Some(after) = req.deletion_delay_days.filter(|after| *after != before) {
+        db::append_only::set_deletion_delay(&state.pool, repo_id, after).await?;
+        audit_trail::record(
+            &state.pool,
+            Actor::new(&admin, ip),
+            Some(AuditTarget::Repo(repo_id)),
+            AuditEvent::SetDeletionDelay { before, after },
+        )
+        .await;
+    }
     state
         .ui_broadcast
         .send(shared::protocol::ServerToUi::DataChanged);
@@ -830,7 +878,7 @@ pub async fn resume_maintenance(
         (status = 404, description = "The archive has no queued deletion"),
     )
 )]
-/// Take an archive off the queue of deletions waiting for maintenance.
+/// Keep an archive whose deletion was requested but not carried out yet.
 ///
 /// # Errors
 ///
@@ -842,9 +890,17 @@ pub async fn cancel_archive_deletion(
 ) -> Result<StatusCode, ApiError> {
     super::permissions::check_repo_permission(&state.pool, &auth, repo_id, |p| p.can_delete)
         .await?;
-    // A maintenance run reads the queue once and then deletes from it for as
-    // long as it takes; taking an archive off the queue meanwhile would say
-    // it is kept when the run is about to delete it.
+    // While its waiting time is not over no run touches the archive, so there is
+    // nothing to wait for, however long a backup keeps the repository busy.
+    if db::append_only::cancel_scheduled_deletion(&state.pool, repo_id, &archive_name).await? {
+        state
+            .ui_broadcast
+            .send(shared::protocol::ServerToUi::DataChanged);
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    // A run deletes what is due for as long as it takes; taking an archive off
+    // the queue meanwhile would say it is kept when the run is about to delete
+    // it.
     let _not_during_maintenance = lock_unless_busy(&state, repo_id).await?;
     if !db::append_only::cancel_deletion(&state.pool, repo_id, &archive_name).await? {
         return Err(ApiError::NotFound(format!(
@@ -855,6 +911,101 @@ pub async fn cancel_archive_deletion(
         .ui_broadcast
         .send(shared::protocol::ServerToUi::DataChanged);
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Has the signed-in admin prove who they are before a deletion loses its
+/// waiting time. The desktop app signs in with a password it made up, so there
+/// is nobody to ask there.
+async fn confirm_password(
+    state: &AppState,
+    admin: &AuthUser,
+    ip: ClientIp,
+    password: Option<String>,
+) -> Result<(), ApiError> {
+    match state.deployment_mode {
+        DeploymentMode::Desktop => return Ok(()),
+        DeploymentMode::Server => {}
+    }
+    if !db::oidc::has_password(&state.pool, admin.user_id).await? {
+        return Err(ApiError::Conflict(
+            "your account has no password to confirm this with, so an admin who has one must do it"
+                .to_owned(),
+        ));
+    }
+    let Some(password) = password else {
+        return Err(ApiError::BadRequest("your password is required".to_owned()));
+    };
+    totp::verify_current_password_from(state, admin, ip, password).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/repos/{repo_id}/archives/{archive_name}/deletion/now",
+    tag = "Append-only",
+    operation_id = "deleteArchiveNow",
+    params(
+        ("repo_id" = i64, Path, description = "Repository ID"),
+        ("archive_name" = String, Path, description = "Archive name"),
+    ),
+    request_body = DeleteArchiveNowRequest,
+    responses(
+        (status = 202, description = "The archive is being deleted"),
+        (status = 400, description = "Missing or wrong password"),
+        (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Forbidden -- admin only"),
+        (status = 404, description = "The archive has no queued deletion"),
+        (status = 409, description = "Maintenance is stopped, or the account has no password"),
+        (status = 429, description = "Too many wrong passwords"),
+    )
+)]
+/// End the waiting time of an archive's deletion and carry it out now (admin
+/// only). One that was left waiting is tried again. It takes the admin's
+/// password, so that a stolen session alone cannot delete an archive for good.
+///
+/// # Errors
+///
+/// Returns [`ApiError::BadRequest`] for a missing or wrong password,
+/// [`ApiError::TooManyRequests`] after too many wrong ones,
+/// [`ApiError::Conflict`] if the account has none or maintenance is stopped, or
+/// [`ApiError::NotFound`] if the archive is not queued.
+pub async fn delete_archive_now(
+    State(state): State<AppState>,
+    RequireAdmin(admin): RequireAdmin,
+    ip: ClientIp,
+    Path((repo_id, archive_name)): Path<(i64, String)>,
+    ApiJson(req): ApiJson<DeleteArchiveNowRequest>,
+) -> Result<StatusCode, ApiError> {
+    confirm_password(&state, &admin, ip, req.current_password).await?;
+    let stopped = db::append_only::get_maintenance(&state.pool, repo_id)
+        .await?
+        .is_some_and(|maintenance| maintenance.stopped_at.is_some());
+    if stopped {
+        return Err(ApiError::Conflict(
+            "maintenance of this repository is stopped, so nothing may be deleted until an admin \
+             has looked into it and resumed it"
+                .to_owned(),
+        ));
+    }
+    if !db::append_only::end_deletion_delay(&state.pool, repo_id, &archive_name).await? {
+        return Err(ApiError::NotFound(format!(
+            "archive {archive_name} has no deletion queued"
+        )));
+    }
+    audit_trail::record(
+        &state.pool,
+        Actor::new(&admin, ip),
+        Some(AuditTarget::Repo(repo_id)),
+        AuditEvent::DeleteArchiveNow {
+            archive: archive_name.clone(),
+        },
+    )
+    .await;
+    deletion::carry_out(&state, repo_id, &admin.username).await;
+    deletion::report_requested(&state, repo_id, &archive_name, &admin.username, None).await;
+    state
+        .ui_broadcast
+        .send(shared::protocol::ServerToUi::DataChanged);
+    Ok(StatusCode::ACCEPTED)
 }
 
 /// Lets a repository that is about to be added through an append-only login's
@@ -1081,8 +1232,9 @@ pub(super) async fn check_repository_move(
         .is_empty()
     {
         return Err(ApiError::Conflict(
-            "archive deletions are queued for this repository; run maintenance or cancel them \
-             first, because nothing would carry them out once it leaves an append-only login"
+            "archive deletions are queued for this repository; keep those archives or delete them \
+             now first, because nothing would carry the deletions out once it leaves an \
+             append-only login"
                 .to_owned(),
         ));
     }
@@ -1670,10 +1822,13 @@ mod tests {
             .scoped(update_maintenance(
                 State(state.clone()),
                 admin(),
+                ClientIp::default(),
                 Path(repo.id),
                 ApiJson(UpdateMaintenanceRequest {
                     cron_expression: "0 3 * * *".to_owned(),
                     check_before_prune: false,
+                    deletion_delay_days: None,
+                    current_password: None,
                 }),
             ))
             .await

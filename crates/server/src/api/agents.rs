@@ -1174,7 +1174,7 @@ impl RepoDeletion {
 /// Skips a repository something else is using rather than waiting for it, as
 /// a backup can take hours, and an append-only one, where the agents' key
 /// cannot delete: an archive there is deleted on the repository's page and
-/// goes with the next maintenance run.
+/// goes once its waiting time is over.
 async fn delete_archives_in_repo(
     state: &AppState,
     repo_id: RepoId,

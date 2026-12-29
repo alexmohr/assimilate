@@ -28,7 +28,7 @@ use shared::{
 };
 
 use self::transfer::{Archive, End, StepError};
-use super::{broadcast_op, notify};
+use super::broadcast_op;
 use crate::{
     AppState, archive_index,
     db::{
@@ -289,7 +289,8 @@ async fn finish(
         Err(e) => {
             tracing::error!(repo_id, target_repo_id, error = %e, "repository copy failed");
             let error = e.to_string();
-            notify(state, repo_id, EventType::OffsiteCopyFailed, &error).await;
+            maintenance::send_repo_alert(state, repo_id, EventType::OffsiteCopyFailed, &error)
+                .await;
             repo_copies::record_failure(&state.pool, repo_id, &error).await
         }
     };

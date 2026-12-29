@@ -180,6 +180,11 @@ export const DOCS_TARGETS = {
   tunnelDetail: { page: 'ssh-tunnels', heading: 'Tunnel Page', anchor: 'tunnel-page' },
   tunnels: { page: 'ssh-tunnels', heading: 'SSH Tunnel Management' },
   undoDeletes: { page: 'append-only', heading: 'Undoing deletes', anchor: 'undoing-deletes' },
+  deleteArchive: {
+    page: 'append-only',
+    heading: 'Deleting archives',
+    anchor: 'deleting-archives',
+  },
   users: { page: 'access-control', heading: 'Access Control' },
   vmRestore: { page: 'vm-snapshots', heading: 'Restore a domain', anchor: 'restore-a-domain' },
   agentAliases: {

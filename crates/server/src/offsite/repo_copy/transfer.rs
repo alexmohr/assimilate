@@ -224,8 +224,9 @@ impl End {
         doing.check(output.status, &String::from_utf8_lossy(&output.stderr))
     }
 
-    /// Deletes the interrupted copies among `listed`, or queues that for the
-    /// maintenance of an append-only repository, and returns the others.
+    /// Deletes the interrupted copies among `listed`, or queues that on an
+    /// append-only repository, where they go once their waiting time is over, and
+    /// returns the others.
     pub(super) async fn drop_leftovers(
         &self,
         listed: Vec<Archive>,

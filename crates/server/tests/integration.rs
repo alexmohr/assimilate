@@ -833,6 +833,10 @@ fn test_app_append_only_routes() -> Router<server::AppState> {
             "/api/repos/{repo_id}/archives/{archive_name}/deletion",
             delete(ao::cancel_archive_deletion),
         )
+        .route(
+            "/api/repos/{repo_id}/archives/{archive_name}/deletion/now",
+            post(ao::delete_archive_now),
+        )
 }
 
 /// The Prometheus endpoint and its settings, mounted like the binary mounts
@@ -10277,11 +10281,14 @@ async fn importing_a_repository_off_its_append_only_login_keeps_queued_deletions
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO repo_pending_deletions (repo_id, archive_name) VALUES ($1, 'old')")
-        .bind(repo_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO repo_pending_deletions (repo_id, archive_name, due_at) VALUES ($1, 'old', \
+         NOW())",
+    )
+    .bind(repo_id)
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let message = refused_import(
         &mut app,
@@ -19824,6 +19831,17 @@ fi
     echo "$new" >> "$D/archives"
     ;;"#;
 
+    /// How [`FakeRepo`]'s borg compacts: not while `compact_gate` exists.
+    const FAKE_COMPACT: &str = r#"
+  compact)
+    while [ -f "$D/compact_gate" ]; do sleep 0.05; done
+    if [ -f "$D/compact_exit" ]; then
+      echo "fake compact failure" >&2
+      exit "$(cat "$D/compact_exit")"
+    fi
+    echo "compaction freed about 1.00 GB repository space." >&2
+    ;;"#;
+
     /// A fake borg that keeps the repository's archives in a file, so a
     /// `delete` or a `prune` really removes them, and records every call with
     /// the SSH environment it was given.
@@ -19859,6 +19877,10 @@ id_of() {{
 }}
 {CORRUPT_ARCHIVE}case "$1" in
   list)
+    if [ -f "$D/list_exit" ]; then
+      echo "fake list failure" >&2
+      exit "$(cat "$D/list_exit")"
+    fi
     if [ -f "$D/fail_lists_after_delete" ] && grep -q '^delete ' "$D/calls.log"; then
       echo "fake crash after delete" >&2
       exit 2
@@ -19923,14 +19945,7 @@ id_of() {{
     fi
     # Somebody else deletes over the append-only connection meanwhile.
     [ ! -f "$D/prune_also_removes" ] || remove "$(cat "$D/prune_also_removes")"
-    ;;{FAKE_RENAME}
-  compact)
-    if [ -f "$D/compact_exit" ]; then
-      echo "fake compact failure" >&2
-      exit "$(cat "$D/compact_exit")"
-    fi
-    echo "compaction freed about 1.00 GB repository space." >&2
-    ;;
+    ;;{FAKE_RENAME}{FAKE_COMPACT}
   info)
     [ ! -f "$D/info_exit" ] || exit "$(cat "$D/info_exit")"
     # An archive's, or with the repository's name, as borg never would.
@@ -19987,7 +20002,9 @@ esac
         .execute(pool)
         .await
         .unwrap();
-        sqlx::query("INSERT INTO repo_maintenance (repo_id) VALUES ($1)")
+        // Without a waiting time, so that a test sees what a deletion does. The
+        // tests about the waiting time set one.
+        sqlx::query("INSERT INTO repo_maintenance (repo_id, deletion_delay_days) VALUES ($1, 0)")
             .bind(repo_id)
             .execute(pool)
             .await
@@ -20121,13 +20138,7 @@ esac
         let repo_id = append_only_repo(&pool, "ao-vanished", &["a-1", "a-2"]).await;
         // a-2 was deleted over the append-only connection.
         let borg = FakeRepo::new(&["a-1"]).await;
-        sqlx::query(
-            "INSERT INTO repo_pending_deletions (repo_id, archive_name) VALUES ($1, 'a-1')",
-        )
-        .bind(repo_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+        queue_deletion(&pool, repo_id, "a-1").await;
         let (_app, state) = build_test_app_with_state(pool.clone());
 
         run_maintenance(&state, repo_id).await;
@@ -20197,13 +20208,7 @@ esac
         tokio::fs::write(borg.dir.path().join("prune_victims"), "a-1\n")
             .await
             .unwrap();
-        sqlx::query(
-            "INSERT INTO repo_pending_deletions (repo_id, archive_name) VALUES ($1, 'a-2')",
-        )
-        .bind(repo_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+        queue_deletion(&pool, repo_id, "a-2").await;
         let schedule_id = add_schedule(&pool, repo_id, "ao-ok-host").await;
         let (_app, state) = build_test_app_with_state(pool.clone());
 
@@ -20354,13 +20359,7 @@ esac
         tokio::fs::write(borg.dir.path().join("delete_exit"), "2")
             .await
             .unwrap();
-        sqlx::query(
-            "INSERT INTO repo_pending_deletions (repo_id, archive_name) VALUES ($1, 'a-2')",
-        )
-        .bind(repo_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+        queue_deletion(&pool, repo_id, "a-2").await;
         let (_app, state) = build_test_app_with_state(pool.clone());
 
         run_maintenance(&state, repo_id).await;
@@ -20740,13 +20739,7 @@ esac
         let repo_id = append_only_repo(&pool, "ao-mid-delete", &["a-1", "a-2", "a-3"]).await;
         add_schedule(&pool, repo_id, "ao-mid-delete-host").await;
         let borg = FakeRepo::new(&["a-1", "a-2", "a-3"]).await;
-        sqlx::query(
-            "INSERT INTO repo_pending_deletions (repo_id, archive_name) VALUES ($1, 'a-2')",
-        )
-        .bind(repo_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+        queue_deletion(&pool, repo_id, "a-2").await;
         // Somebody deletes a-3 over the append-only connection while the
         // queued deletion runs, after the last look.
         tokio::fs::write(borg.dir.path().join("delete_also_removes"), "a-3")
@@ -20782,8 +20775,8 @@ esac
         let repo_id = append_only_repo(pool, name, &["a-1", "a-2", "a-3"]).await;
         let borg = FakeRepo::new(&["a-1", "a-2", "a-3"]).await;
         sqlx::query(
-            "INSERT INTO repo_pending_deletions (repo_id, archive_name) SELECT $1, \
-             UNNEST($2::text[])",
+            "INSERT INTO repo_pending_deletions (repo_id, archive_name, due_at) SELECT $1, \
+             UNNEST($2::text[]), NOW()",
         )
         .bind(repo_id)
         .bind(queued)
@@ -21038,13 +21031,17 @@ esac
         assert!(next.is_some_and(|t| t > Timestamp::now()));
     }
 
+    /// Queues a deletion whose waiting time is over.
     async fn queue_deletion(pool: &PgPool, repo_id: i64, archive: &str) {
-        sqlx::query("INSERT INTO repo_pending_deletions (repo_id, archive_name) VALUES ($1, $2)")
-            .bind(repo_id)
-            .bind(archive)
-            .execute(pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO repo_pending_deletions (repo_id, archive_name, due_at)
+             VALUES ($1, $2, NOW())",
+        )
+        .bind(repo_id)
+        .bind(archive)
+        .execute(pool)
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
@@ -21231,13 +21228,7 @@ esac
         tokio::fs::write(borg.dir.path().join("check_exit"), "2")
             .await
             .unwrap();
-        sqlx::query(
-            "INSERT INTO repo_pending_deletions (repo_id, archive_name) VALUES ($1, 'a-1')",
-        )
-        .bind(repo_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+        queue_deletion(&pool, repo_id, "a-1").await;
         let (_app, state) = build_test_app_with_state(pool.clone());
 
         run_maintenance(&state, repo_id).await;
@@ -21467,6 +21458,11 @@ esac
                 None,
             ),
             ("DELETE", format!("{base}/archives/a-1/deletion"), None),
+            (
+                "POST",
+                format!("{base}/archives/a-1/deletion/now"),
+                Some(json!({ "current_password": "any" })),
+            ),
         ];
         for (method, uri, body) in calls {
             let request = Request::builder()
@@ -21581,15 +21577,16 @@ esac
 
     #[tokio::test]
     #[ignore = "requires DATABASE_URL"]
-    async fn deleting_an_archive_queues_it_on_an_append_only_repository() {
+    async fn deleting_an_archive_only_queues_it_while_maintenance_is_stopped() {
         let _borg_lock = borg_binary_lock().await;
         let _keys = KeyDir::new().await;
         let pool = setup_pool().await;
         clean_tables(&pool).await;
         create_test_user_and_session(&pool).await;
         let repo_id = append_only_repo(&pool, "ao-delete", &["keep", "drop"]).await;
+        stop_maintenance(&pool, repo_id).await;
         let borg = FakeRepo::new(&["keep", "drop"]).await;
-        let (mut app, _state) = build_test_app_with_state(pool.clone());
+        let (mut app, state) = build_test_app_with_state(pool.clone());
 
         let resp = oneshot(
             &mut app,
@@ -21602,11 +21599,14 @@ esac
         let body = body_json(resp).await;
         assert_eq!(body.get("queued"), Some(&json!(true)), "{body}");
 
+        state.background_task_tracker.assert_idle(IDLE).await;
         assert_eq!(
             borg.calls().await,
             Vec::<String>::new(),
-            "no borg command runs when a deletion is queued"
+            "nothing touches a repository whose maintenance is stopped"
         );
+        let reason = waiting_reason(&pool, repo_id, "drop").await.unwrap();
+        assert!(reason.contains("Maintenance is stopped"), "{reason}");
         assert_eq!(report_names(&pool, repo_id).await, vec!["drop", "keep"]);
         let queued: Vec<(String, Option<String>)> = sqlx::query_as(
             "SELECT archive_name, requested_by FROM repo_pending_deletions WHERE repo_id = $1",
@@ -21642,6 +21642,1100 @@ esac
         )
         .await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    const IDLE: std::time::Duration = std::time::Duration::from_secs(60);
+
+    async fn stop_maintenance(pool: &PgPool, repo_id: i64) {
+        sqlx::query("UPDATE repo_maintenance SET stopped_at = NOW() WHERE repo_id = $1")
+            .bind(repo_id)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    /// Why the queued deletion of `archive` waits; `None` if it is underway.
+    async fn waiting_reason(pool: &PgPool, repo_id: i64, archive: &str) -> Option<String> {
+        sqlx::query_scalar(
+            "SELECT waiting_reason FROM repo_pending_deletions WHERE repo_id = $1 AND \
+             archive_name = $2",
+        )
+        .bind(repo_id)
+        .bind(archive)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn queued_count(pool: &PgPool, repo_id: i64) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM repo_pending_deletions WHERE repo_id = $1")
+            .bind(repo_id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    /// The kind and outcome of every run in the history, oldest first.
+    async fn runs(pool: &PgPool, repo_id: i64) -> Vec<(String, String)> {
+        sqlx::query_as(
+            "SELECT kind, outcome FROM repo_maintenance_runs WHERE repo_id = $1 ORDER BY id",
+        )
+        .bind(repo_id)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+
+    fn deletion_run(outcome: &str) -> (String, String) {
+        ("deletion".to_owned(), outcome.to_owned())
+    }
+
+    /// When maintenance is due next, ran last and was stopped.
+    async fn schedule_state(
+        pool: &PgPool,
+        repo_id: i64,
+    ) -> (Option<Timestamp>, Option<Timestamp>, Option<Timestamp>) {
+        sqlx::query_as(
+            "SELECT next_run_at, last_run_at, stopped_at FROM repo_maintenance WHERE repo_id = $1",
+        )
+        .bind(repo_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    /// The subcommands borg was called with, in order.
+    async fn subcommands(borg: &FakeRepo) -> Vec<String> {
+        borg.calls()
+            .await
+            .iter()
+            .filter_map(|call| call.split_whitespace().next().map(str::to_owned))
+            .collect()
+    }
+
+    async fn times_run(borg: &FakeRepo, subcommand: &str) -> usize {
+        subcommands(borg)
+            .await
+            .iter()
+            .filter(|ran| *ran == subcommand)
+            .count()
+    }
+
+    async fn events(pool: &PgPool, repo_id: i64, event_type: &str) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT message FROM system_events WHERE event_type = $1 AND repo_id = $2 ORDER BY id",
+        )
+        .bind(event_type)
+        .bind(repo_id)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn deleting_an_archive_of_an_append_only_repository_takes_effect_right_away() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        create_test_user_and_session(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-now", &["keep", "drop"]).await;
+        sqlx::query(
+            "UPDATE repo_maintenance SET check_before_prune = true, next_run_at = NOW() + \
+             INTERVAL '3 days', last_run_at = NOW() - INTERVAL '4 days' WHERE repo_id = $1",
+        )
+        .bind(repo_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let scheduled = schedule_state(&pool, repo_id).await;
+        let borg = FakeRepo::new(&["keep", "drop"]).await;
+        let (mut app, state) = build_test_app_with_state(pool.clone());
+        let mut updates = state.ui_broadcast.subscribe();
+
+        let resp = oneshot(
+            &mut app,
+            delete_request(&format!("/api/repos/{repo_id}/archives/drop")),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        let body = body_json(resp).await;
+        assert_eq!(body.get("queued"), Some(&json!(false)), "{body}");
+        state.background_task_tracker.assert_idle(IDLE).await;
+
+        assert_eq!(borg.archives().await, ["keep"]);
+        assert_eq!(report_names(&pool, repo_id).await, ["keep"]);
+        assert_eq!(queued_count(&pool, repo_id).await, 0);
+        let ran = subcommands(&borg).await;
+        let writes = ran
+            .iter()
+            .position(|ran| ran == "delete")
+            .expect("borg deletes");
+        assert!(
+            ran.iter().take(writes).all(|ran| ran == "list") && writes > 0,
+            "it looks before it writes: {ran:?}"
+        );
+        assert_eq!(times_run(&borg, "compact").await, 1);
+        for full_run_only in ["check", "prune"] {
+            assert_eq!(times_run(&borg, full_run_only).await, 0, "{full_run_only}");
+        }
+
+        assert_eq!(runs(&pool, repo_id).await, [deletion_run("ok")]);
+        let (_, removed, freed, _) = latest_run(&pool, repo_id).await;
+        assert_eq!((removed, freed), (1, 1_000_000_000));
+        assert_eq!(schedule_state(&pool, repo_id).await, scheduled);
+        assert_eq!(last_op(&pool, repo_id).await, None);
+
+        let mut ops = Vec::new();
+        let mut deleted = Vec::new();
+        while let Ok(update) = updates.try_recv() {
+            match update {
+                shared::protocol::ServerToUi::RepoOpChanged { op, .. } => {
+                    ops.push(op.map(|op| op.kind));
+                }
+                shared::protocol::ServerToUi::ArchiveDeleted { archive_name, .. } => {
+                    deleted.push(archive_name);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            ops,
+            [
+                Some(shared::protocol::RepoOpKind::DeleteArchive),
+                Some(shared::protocol::RepoOpKind::CompactRepo),
+                None
+            ]
+        );
+        assert_eq!(deleted, ["drop"]);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn deletions_waiting_for_the_repository_are_carried_out_together() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        create_test_user_and_session(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-many", &["a", "b", "c", "keep"]).await;
+        let borg = FakeRepo::new(&["a", "b", "c", "keep"]).await;
+        let (mut app, state) = build_test_app_with_state(pool.clone());
+
+        // A backup, a check or anything else has the repository.
+        let guard = state.repo_lock.acquire(repo_id).await;
+        for archive in ["a", "b", "c"] {
+            request_archive_delete(&mut app, repo_id, archive).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(borg.calls().await, Vec::<String>::new());
+        assert_eq!(queued_count(&pool, repo_id).await, 3);
+        drop(guard);
+        state.background_task_tracker.assert_idle(IDLE).await;
+
+        assert_eq!(borg.archives().await, ["keep"]);
+        assert_eq!(times_run(&borg, "delete").await, 3);
+        assert_eq!(times_run(&borg, "compact").await, 1);
+        assert_eq!(
+            runs(&pool, repo_id).await,
+            [deletion_run("ok")],
+            "the runs that found nothing left are not recorded"
+        );
+        assert!(state.repo_op_tracker.get(repo_id).await.is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_deletion_asked_for_while_a_run_compacts_is_not_forgotten() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        create_test_user_and_session(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-late", &["first", "late", "keep"]).await;
+        let borg = FakeRepo::new(&["first", "late", "keep"]).await;
+        let gate = borg.dir.path().join("compact_gate");
+        tokio::fs::write(&gate, "").await.unwrap();
+        let (mut app, state) = build_test_app_with_state(pool.clone());
+
+        request_archive_delete(&mut app, repo_id, "first").await;
+        for _ in 0..600 {
+            if times_run(&borg, "compact").await == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(times_run(&borg, "compact").await, 1);
+        request_archive_delete(&mut app, repo_id, "late").await;
+        assert_eq!(borg.archives().await, ["late", "keep"]);
+        assert_eq!(waiting_reason(&pool, repo_id, "late").await, None);
+        tokio::fs::remove_file(&gate).await.unwrap();
+        state.background_task_tracker.assert_idle(IDLE).await;
+
+        assert_eq!(borg.archives().await, ["keep"]);
+        assert_eq!(queued_count(&pool, repo_id).await, 0);
+        assert_eq!(
+            runs(&pool, repo_id).await,
+            [deletion_run("ok"), deletion_run("ok")]
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_deletion_run_stops_before_it_writes_when_an_archive_vanished() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        create_test_user_and_session(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-gone-now", &["drop", "gone", "keep"]).await;
+        sqlx::query("UPDATE repo_maintenance SET next_run_at = NOW() + INTERVAL '3 days'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let borg = FakeRepo::new(&["drop", "keep"]).await;
+        let (mut app, state) = build_test_app_with_state(pool.clone());
+
+        request_archive_delete(&mut app, repo_id, "drop").await;
+        state.background_task_tracker.assert_idle(IDLE).await;
+
+        assert_eq!(subcommands(&borg).await, ["list"], "only the look ran");
+        assert_eq!(runs(&pool, repo_id).await, [deletion_run("stopped")]);
+        let (next, last, stopped) = schedule_state(&pool, repo_id).await;
+        assert_eq!((next, last), (None, None));
+        assert!(stopped.is_some(), "an admin has to look into it");
+        let reason = waiting_reason(&pool, repo_id, "drop").await.unwrap();
+        assert!(reason.contains("gone"), "{reason}");
+
+        // Whatever is deleted now waits as well, without touching the
+        // repository, until maintenance is resumed.
+        request_archive_delete(&mut app, repo_id, "keep").await;
+        state.background_task_tracker.assert_idle(IDLE).await;
+        assert_eq!(subcommands(&borg).await, ["list"]);
+        assert_eq!(queued_count(&pool, repo_id).await, 2);
+
+        let resumed = oneshot(
+            &mut app,
+            post_request_without_body(&format!(
+                "/api/repos/{repo_id}/append-only/maintenance/resume"
+            )),
+        )
+        .await;
+        assert!(resumed.status().is_success(), "{}", resumed.status());
+        run_maintenance(&state, repo_id).await;
+        assert_eq!(borg.archives().await, Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_deletion_run_that_waited_while_maintenance_was_stopped_writes_nothing() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        create_test_user_and_session(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-stopped-meanwhile", &["drop"]).await;
+        let borg = FakeRepo::new(&["drop"]).await;
+        let (mut app, state) = build_test_app_with_state(pool.clone());
+
+        let guard = state.repo_lock.acquire(repo_id).await;
+        request_archive_delete(&mut app, repo_id, "drop").await;
+        stop_maintenance(&pool, repo_id).await;
+        drop(guard);
+        state.background_task_tracker.assert_idle(IDLE).await;
+
+        assert_eq!(borg.calls().await, Vec::<String>::new());
+        assert_eq!(runs(&pool, repo_id).await, []);
+        let reason = waiting_reason(&pool, repo_id, "drop").await.unwrap();
+        assert!(reason.contains("Maintenance is stopped"), "{reason}");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_deletion_borg_refuses_says_why_and_is_tried_again() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        create_test_user_and_session(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-refuses", &["one", "two", "keep"]).await;
+        let borg = FakeRepo::new(&["one", "two", "keep"]).await;
+        let refuses = borg.dir.path().join("delete_exit");
+        tokio::fs::write(&refuses, "2").await.unwrap();
+        let (mut app, state) = build_test_app_with_state(pool.clone());
+
+        request_archive_delete(&mut app, repo_id, "one").await;
+        state.background_task_tracker.assert_idle(IDLE).await;
+
+        assert_eq!(times_run(&borg, "compact").await, 0, "nothing to reclaim");
+        assert_eq!(runs(&pool, repo_id).await, [deletion_run("failed")]);
+        let status = body_json(
+            oneshot(
+                &mut app,
+                get_request(&format!("/api/repos/{repo_id}/append-only")),
+            )
+            .await,
+        )
+        .await;
+        let reason = at(&status, "/pending_deletions/0/waiting_reason");
+        assert!(
+            reason.as_str().unwrap().contains("fake delete failure"),
+            "{status}"
+        );
+        assert_eq!(at(&status, "/recent_runs/0/kind"), "deletion");
+        let failures = events(&pool, repo_id, "archive_delete_failed").await;
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(failures.concat().contains("one: "), "{failures:?}");
+
+        // The next deletion takes the one left waiting along.
+        tokio::fs::remove_file(&refuses).await.unwrap();
+        request_archive_delete(&mut app, repo_id, "two").await;
+        state.background_task_tracker.assert_idle(IDLE).await;
+        assert_eq!(borg.archives().await, ["keep"]);
+        assert_eq!(queued_count(&pool, repo_id).await, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_deletion_waits_when_the_repository_cannot_be_reached() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        create_test_user_and_session(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-unreachable", &["drop", "keep"]).await;
+        let borg = FakeRepo::new(&["drop", "keep"]).await;
+        let unreachable = borg.dir.path().join("list_exit");
+        tokio::fs::write(&unreachable, "2").await.unwrap();
+        let (mut app, state) = build_test_app_with_state(pool.clone());
+
+        request_archive_delete(&mut app, repo_id, "drop").await;
+        state.background_task_tracker.assert_idle(IDLE).await;
+        let reason = waiting_reason(&pool, repo_id, "drop").await.unwrap();
+        assert!(reason.contains("fake list failure"), "{reason}");
+        assert_eq!(
+            events(&pool, repo_id, "archive_delete_failed").await.len(),
+            1
+        );
+
+        // The scheduled run retries it.
+        tokio::fs::remove_file(&unreachable).await.unwrap();
+        run_maintenance(&state, repo_id).await;
+        assert_eq!(borg.archives().await, ["keep"]);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_failed_compact_or_refresh_after_a_deletion_does_not_bring_it_back() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        create_test_user_and_session(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-no-compact", &["drop", "keep"]).await;
+        let borg = FakeRepo::new(&["drop", "keep"]).await;
+        for file in ["compact_exit", "refresh_exit"] {
+            tokio::fs::write(borg.dir.path().join(file), "2")
+                .await
+                .unwrap();
+        }
+        let (mut app, state) = build_test_app_with_state(pool.clone());
+
+        request_archive_delete(&mut app, repo_id, "drop").await;
+        state.background_task_tracker.assert_idle(IDLE).await;
+
+        assert_eq!(report_names(&pool, repo_id).await, ["keep"]);
+        assert_eq!(queued_count(&pool, repo_id).await, 0);
+        assert_eq!(runs(&pool, repo_id).await, [deletion_run("failed")]);
+        let failures = events(&pool, repo_id, "archive_compact_failed").await;
+        assert_eq!(failures.len(), 1, "{failures:?}");
+    }
+
+    /// Has deletions on the repository wait for `days` from now on.
+    async fn wait_before_deleting(app: &mut axum::Router, repo_id: i64, days: i32) {
+        let resp = oneshot(app, set_deletion_delay(repo_id, days)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let status = body_json(resp).await;
+        assert_eq!(at(&status, "/maintenance/deletion_delay_days"), days);
+    }
+
+    fn set_deletion_delay(repo_id: i64, days: i32) -> Request<Body> {
+        json_request(
+            "PUT",
+            &format!("/api/repos/{repo_id}/append-only/maintenance"),
+            Some(json!({
+                "cron_expression": "30 4 * * 0",
+                "check_before_prune": true,
+                "deletion_delay_days": days,
+            })),
+        )
+    }
+
+    /// A channel told about every event in `event_types`.
+    async fn subscribe(pool: &PgPool, event_types: &[&str]) -> i64 {
+        let channel_id: i64 = sqlx::query_scalar(
+            "INSERT INTO notification_channels (name, channel_type, config) VALUES ('hook', \
+             'webhook', $1) RETURNING id",
+        )
+        .bind(json!({ "url": "https://hooks.example.com/notify" }))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        for event_type in event_types {
+            sqlx::query("INSERT INTO notification_rules (channel_id, event_type) VALUES ($1, $2)")
+                .bind(channel_id)
+                .bind(*event_type)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        channel_id
+    }
+
+    /// The type and message of what was sent to the channel, oldest first, once
+    /// `count` were. Whether the webhook answers does not matter: an attempt is
+    /// recorded either way.
+    async fn sent(pool: &PgPool, channel_id: i64, count: usize) -> Vec<(String, String)> {
+        for _ in 0..300 {
+            let sent: Vec<(String, String)> = sqlx::query_as(
+                "SELECT event_type, payload->>'error_message' FROM notification_deliveries WHERE \
+                 channel_id = $1 ORDER BY id",
+            )
+            .bind(channel_id)
+            .fetch_all(pool)
+            .await
+            .unwrap();
+            if sent.len() >= count {
+                return sent;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("fewer than {count} notifications were sent");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_requested_deletion_is_told_to_the_channels() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        create_test_user_and_session(&pool).await;
+        set_admin_password(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-told", &["drop", "keep"]).await;
+        let _borg = FakeRepo::new(&["drop", "keep"]).await;
+        let (mut app, state) = build_test_app_with_state(pool.clone());
+        wait_before_deleting(&mut app, repo_id, 7).await;
+        let channel_id = subscribe(&pool, &["archive_deletion_requested", "check_failed"]).await;
+
+        request_archive_delete(&mut app, repo_id, "drop").await;
+        let first = sent(&pool, channel_id, 1).await;
+        let resp = oneshot(&mut app, delete_now(repo_id, "drop", Some(PASSWORD))).await;
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        state.background_task_tracker.assert_idle(IDLE).await;
+        let both = sent(&pool, channel_id, 2).await;
+
+        let [(kind, message)] = first.as_slice() else {
+            panic!("one notification: {first:?}");
+        };
+        assert_eq!(kind, "archive_deletion_requested");
+        assert!(
+            message.starts_with("integration-admin asked to delete drop; it can be kept until 2"),
+            "{message}"
+        );
+        assert_eq!(both.len(), 2, "{both:?}");
+        assert_eq!(
+            both.last().unwrap().1,
+            "integration-admin asked to delete drop without waiting"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_repository_somebody_emptied_is_reported_once() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-hacked", &["a-1", "a-2"]).await;
+        // Everything is gone, as after somebody emptied the repository.
+        let _borg = FakeRepo::new(&[]).await;
+        let (_app, state) = build_test_app_with_state(pool.clone());
+        let channel_id = subscribe(&pool, &["archives_vanished", "check_failed"]).await;
+
+        server::api::repos::sync_new_archives(&state, repo_id, None)
+            .await
+            .unwrap();
+        assert_eq!(report_names(&pool, repo_id).await, ["a-1", "a-2"]);
+        let first = sent(&pool, channel_id, 1).await;
+        let [(kind, message)] = first.as_slice() else {
+            panic!("one notification: {first:?}");
+        };
+        assert_eq!(kind, "archives_vanished");
+        assert!(message.starts_with("2 archives are gone"), "{message}");
+        assert!(message.contains("a-1, a-2"), "{message}");
+
+        server::api::repos::sync_new_archives(&state, repo_id, None)
+            .await
+            .unwrap();
+        server::maintenance::notices::sweep(&state).await;
+        assert_eq!(sent(&pool, channel_id, 1).await, first);
+    }
+
+    /// The run that stops for vanished archives says so as what it is, not as a
+    /// failed check, and they are not reported a second time.
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_run_that_stops_reports_the_vanished_archives_itself() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-stops", &["a-1", "a-2"]).await;
+        let _borg = FakeRepo::new(&["a-1"]).await;
+        let (_app, state) = build_test_app_with_state(pool.clone());
+        let channel_id = subscribe(&pool, &["archives_vanished", "check_failed"]).await;
+
+        run_maintenance(&state, repo_id).await;
+
+        let sent = sent(&pool, channel_id, 1).await;
+        let [(kind, message)] = sent.as_slice() else {
+            panic!("one notification: {sent:?}");
+        };
+        assert_eq!(kind, "archives_vanished");
+        assert!(message.starts_with("1 archive is gone"), "{message}");
+        assert!(message.contains("a-2"), "{message}");
+    }
+
+    /// Lets the waiting time of every queued deletion end.
+    async fn let_the_wait_end(pool: &PgPool) {
+        sqlx::query("UPDATE repo_pending_deletions SET due_at = NOW()")
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_deleted_archive_is_kept_until_its_waiting_time_is_over() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        create_test_user_and_session(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-wait", &["drop", "keep"]).await;
+        let borg = FakeRepo::new(&["drop", "keep"]).await;
+        let (mut app, state) = build_test_app_with_state(pool.clone());
+        wait_before_deleting(&mut app, repo_id, 7).await;
+
+        let resp = oneshot(
+            &mut app,
+            delete_request(&format!("/api/repos/{repo_id}/archives/drop")),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        let body = body_json(resp).await;
+        assert_eq!(at(&body, "/queued"), true);
+        let due: Timestamp = at(&body, "/due_at").as_str().unwrap().parse().unwrap();
+        let days_left = (due - Timestamp::now()).as_secs_f64() / 86_400.0;
+        assert!((6.9..=7.0).contains(&days_left), "{days_left}");
+
+        // Neither the passing of time nor maintenance touches it before then.
+        server::maintenance::run_due(&state).await;
+        state.background_task_tracker.assert_idle(IDLE).await;
+        assert_eq!(borg.calls().await, Vec::<String>::new());
+        run_maintenance(&state, repo_id).await;
+        assert_eq!(borg.archives().await, ["drop", "keep"]);
+        let status = body_json(
+            oneshot(
+                &mut app,
+                get_request(&format!("/api/repos/{repo_id}/append-only")),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(at(&status, "/pending_deletions/0/state"), "scheduled");
+        assert_eq!(
+            at(&status, "/pending_deletions/0/due_at"),
+            at(&body, "/due_at")
+        );
+
+        let_the_wait_end(&pool).await;
+        server::maintenance::run_due(&state).await;
+        state.background_task_tracker.assert_idle(IDLE).await;
+        assert_eq!(borg.archives().await, ["keep"]);
+        assert_eq!(queued_count(&pool, repo_id).await, 0);
+        assert_eq!(runs(&pool, repo_id).await.last(), Some(&deletion_run("ok")));
+    }
+
+    /// Whoever holds the agents' key must not get an archive deleted early, and
+    /// unnoticed, because somebody asked for its deletion: until the waiting
+    /// time is over it can still be kept.
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn an_archive_that_vanishes_during_its_waiting_time_stops_maintenance() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        create_test_user_and_session(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-early", &["wanted-later", "keep"]).await;
+        let borg = FakeRepo::new(&["keep"]).await;
+        let (mut app, state) = build_test_app_with_state(pool.clone());
+        wait_before_deleting(&mut app, repo_id, 7).await;
+        request_archive_delete(&mut app, repo_id, "wanted-later").await;
+
+        run_maintenance(&state, repo_id).await;
+
+        assert_eq!(subcommands(&borg).await, ["list"], "nothing was written");
+        let (outcome, _, _, detail) = latest_run(&pool, repo_id).await;
+        assert_eq!(outcome, "stopped");
+        assert!(detail.unwrap().contains("wanted-later"));
+        assert_eq!(report_names(&pool, repo_id).await, ["keep", "wanted-later"]);
+        assert_eq!(
+            waiting_reason(&pool, repo_id, "wanted-later").await,
+            None,
+            "it was not due, so the run did not leave it waiting"
+        );
+    }
+
+    const PASSWORD: &str = "the-admins-own-password";
+
+    async fn set_admin_password(pool: &PgPool) {
+        let hash = server::api::helpers::hash_password(PASSWORD.to_owned())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE users SET password_hash = $1 WHERE username = 'integration-admin'")
+            .bind(hash)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    fn delete_now(repo_id: i64, archive: &str, password: Option<&str>) -> Request<Body> {
+        json_request(
+            "POST",
+            &format!("/api/repos/{repo_id}/archives/{archive}/deletion/now"),
+            Some(json!({ "current_password": password })),
+        )
+    }
+
+    /// A stolen session is not enough to delete an archive for good, neither
+    /// directly nor by shortening the waiting time first.
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn ending_or_shortening_the_waiting_time_takes_the_password() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        create_test_user_and_session(&pool).await;
+        set_admin_password(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-password", &["drop", "keep"]).await;
+        let borg = FakeRepo::new(&["drop", "keep"]).await;
+        let (mut app, state) = build_test_app_with_state(pool.clone());
+        wait_before_deleting(&mut app, repo_id, 7).await;
+        request_archive_delete(&mut app, repo_id, "drop").await;
+        let shorten = |password: Option<&str>| {
+            json_request(
+                "PUT",
+                &format!("/api/repos/{repo_id}/append-only/maintenance"),
+                Some(json!({
+                    "cron_expression": "30 4 * * 0",
+                    "check_before_prune": true,
+                    "deletion_delay_days": 1,
+                    "current_password": password,
+                })),
+            )
+        };
+
+        for password in [None, Some("a-guess")] {
+            for request in [delete_now(repo_id, "drop", password), shorten(password)] {
+                let resp = oneshot(&mut app, request).await;
+                assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{password:?}");
+            }
+        }
+        state.background_task_tracker.assert_idle(IDLE).await;
+        assert_eq!(borg.calls().await, Vec::<String>::new());
+        let maintenance = server::db::append_only::get_maintenance(&pool, repo_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(maintenance.deletion_delay_days, 7);
+
+        let resp = oneshot(&mut app, shorten(Some(PASSWORD))).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let status = body_json(resp).await;
+        assert_eq!(at(&status, "/maintenance/deletion_delay_days"), 1);
+
+        // Whoever only ever signed in through a provider has none to give.
+        sqlx::query("UPDATE users SET has_password = false WHERE username = 'integration-admin'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let to_none = json_request(
+            "PUT",
+            &format!("/api/repos/{repo_id}/append-only/maintenance"),
+            Some(json!({
+                "cron_expression": "30 4 * * 0",
+                "check_before_prune": true,
+                "deletion_delay_days": 0,
+                "current_password": PASSWORD,
+            })),
+        );
+        for request in [delete_now(repo_id, "drop", Some(PASSWORD)), to_none] {
+            let resp = oneshot(&mut app, request).await;
+            assert_eq!(resp.status(), StatusCode::CONFLICT);
+        }
+        let maintenance = server::db::append_only::get_maintenance(&pool, repo_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(maintenance.deletion_delay_days, 1);
+    }
+
+    /// The desktop app signs in with a password nobody knows.
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn the_desktop_app_deletes_now_without_a_password() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        create_test_user_and_session(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-desktop", &["drop", "keep"]).await;
+        let borg = FakeRepo::new(&["drop", "keep"]).await;
+        let (_app, state) = build_test_app_with_state(pool.clone());
+        let state = server::AppState {
+            deployment_mode: shared::types::DeploymentMode::Desktop,
+            ..state
+        };
+        let mut app = test_app_append_only_routes().with_state(state.clone());
+        server::db::append_only::queue_deletion(&pool, repo_id, "drop", "admin", false)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE repo_pending_deletions SET due_at = NOW() + INTERVAL '7 days'")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let resp = oneshot(&mut app, delete_now(repo_id, "drop", None)).await;
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        state.background_task_tracker.assert_idle(IDLE).await;
+        assert_eq!(borg.archives().await, ["keep"]);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn an_admin_can_end_the_waiting_time() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        create_test_user_and_session(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-now", &["drop", "later", "keep"]).await;
+        let borg = FakeRepo::new(&["drop", "later", "keep"]).await;
+        let (mut app, state) = build_test_app_with_state(pool.clone());
+        wait_before_deleting(&mut app, repo_id, 7).await;
+        for archive in ["drop", "later"] {
+            request_archive_delete(&mut app, repo_id, archive).await;
+        }
+        set_admin_password(&pool).await;
+
+        let resp = oneshot(&mut app, delete_now(repo_id, "keep", Some(PASSWORD))).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        let resp = oneshot(&mut app, delete_now(repo_id, "drop", Some(PASSWORD))).await;
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        state.background_task_tracker.assert_idle(IDLE).await;
+
+        assert_eq!(borg.archives().await, ["later", "keep"]);
+        assert_eq!(queued_count(&pool, repo_id).await, 1);
+        let audited: Vec<(String, Value)> = sqlx::query_as(
+            "SELECT action, details FROM audit_log WHERE target_id = $1 AND action IN \
+             ('delete_archive_now', 'set_deletion_delay') ORDER BY id",
+        )
+        .bind(repo_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            audited,
+            [
+                (
+                    "set_deletion_delay".to_owned(),
+                    json!({ "before": 0, "after": 7 })
+                ),
+                (
+                    "delete_archive_now".to_owned(),
+                    json!({ "archive": "drop" })
+                ),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn an_archive_can_be_kept_while_a_backup_holds_the_repository() {
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        create_test_user_and_session(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-keep-busy", &["waits", "due"]).await;
+        let (mut app, state) = build_test_app_with_state(pool.clone());
+        wait_before_deleting(&mut app, repo_id, 7).await;
+        request_archive_delete(&mut app, repo_id, "waits").await;
+        queue_deletion(&pool, repo_id, "due").await;
+        let _backup = state.repo_lock.acquire(repo_id).await;
+        let keep = |archive: &str| {
+            delete_request(&format!("/api/repos/{repo_id}/archives/{archive}/deletion"))
+        };
+
+        let resp = oneshot(&mut app, keep("waits")).await;
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+        // One that is due may be being deleted right now.
+        let resp = oneshot(&mut app, keep("due")).await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        assert_eq!(queued_count(&pool, repo_id).await, 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn the_waiting_time_is_checked_and_left_alone_when_not_given() {
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        create_test_user_and_session(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-delay", &["a-1"]).await;
+        let (mut app, _state) = build_test_app_with_state(pool.clone());
+        wait_before_deleting(&mut app, repo_id, 90).await;
+
+        for days in [-1, 91] {
+            let resp = oneshot(&mut app, set_deletion_delay(repo_id, days)).await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{days}");
+        }
+        let resp = oneshot(
+            &mut app,
+            json_request(
+                "PUT",
+                &format!("/api/repos/{repo_id}/append-only/maintenance"),
+                Some(json!({ "cron_expression": "0 3 * * 1", "check_before_prune": false })),
+            ),
+        )
+        .await;
+        let status = body_json(resp).await;
+        assert_eq!(at(&status, "/maintenance/cron_expression"), "0 3 * * 1");
+        assert_eq!(at(&status, "/maintenance/deletion_delay_days"), 90);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_deletion_that_comes_due_while_maintenance_is_stopped_waits() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-due-stopped", &["drop"]).await;
+        let borg = FakeRepo::new(&["drop"]).await;
+        let (_app, state) = build_test_app_with_state(pool.clone());
+        queue_deletion(&pool, repo_id, "drop").await;
+        stop_maintenance(&pool, repo_id).await;
+
+        server::maintenance::run_due(&state).await;
+        state.background_task_tracker.assert_idle(IDLE).await;
+
+        assert_eq!(borg.calls().await, Vec::<String>::new());
+        let reason = waiting_reason(&pool, repo_id, "drop").await.unwrap();
+        assert!(reason.contains("Maintenance is stopped"), "{reason}");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn nothing_is_deleted_now_while_maintenance_is_stopped() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        create_test_user_and_session(&pool).await;
+        set_admin_password(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-now-stopped", &["drop"]).await;
+        let borg = FakeRepo::new(&["drop"]).await;
+        let (mut app, state) = build_test_app_with_state(pool.clone());
+        wait_before_deleting(&mut app, repo_id, 7).await;
+        request_archive_delete(&mut app, repo_id, "drop").await;
+        stop_maintenance(&pool, repo_id).await;
+
+        let resp = oneshot(&mut app, delete_now(repo_id, "drop", Some(PASSWORD))).await;
+
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        state.background_task_tracker.assert_idle(IDLE).await;
+        assert_eq!(borg.calls().await, Vec::<String>::new());
+        assert_eq!(queued_count(&pool, repo_id).await, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires DATABASE_URL"]
+    async fn due_deletions_that_cannot_be_read_start_nothing(pool: PgPool) {
+        let _keys = KeyDir::new().await;
+        let repo_id = append_only_repo(&pool, "ao-unreadable", &["drop"]).await;
+        let (_app, state) = build_test_app_with_state(pool.clone());
+        sqlx::query("DROP TABLE repo_pending_deletions")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        server::maintenance::deletion::run_due(&state).await;
+        server::maintenance::deletion::carry_out(&state, repo_id, "admin").await;
+
+        state.background_task_tracker.assert_idle(IDLE).await;
+        assert!(state.repo_op_tracker.get(repo_id).await.is_none());
+        assert_eq!(runs(&pool, repo_id).await, []);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_deletion_interrupted_by_a_restart_is_started_again() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-restart", &["drop", "keep"]).await;
+        let borg = FakeRepo::new(&["drop", "keep"]).await;
+        let (_app, state) = build_test_app_with_state(pool.clone());
+        queue_deletion(&pool, repo_id, "drop").await;
+        // The run that took it on ended with the server.
+        server::db::append_only::claim_due_deletions(&pool, repo_id)
+            .await
+            .unwrap();
+        server::maintenance::deletion::run_due(&state).await;
+        state.background_task_tracker.assert_idle(IDLE).await;
+        assert_eq!(borg.calls().await, Vec::<String>::new());
+
+        server::maintenance::deletion::release_interrupted(&pool).await;
+        server::maintenance::deletion::run_due(&state).await;
+        state.background_task_tracker.assert_idle(IDLE).await;
+
+        assert_eq!(borg.archives().await, ["keep"]);
+        assert_eq!(queued_count(&pool, repo_id).await, 0);
+        // The next start finds nothing that was interrupted.
+        server::maintenance::deletion::release_interrupted(&pool).await;
+        assert_eq!(queued_count(&pool, repo_id).await, 0);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_deletion_run_that_cannot_read_the_queue_touches_nothing(pool: PgPool) {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        create_test_user_and_session(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-no-queue", &["drop"]).await;
+        let borg = FakeRepo::new(&["drop"]).await;
+        let (_app, state) = build_test_app_with_state(pool.clone());
+        queue_deletion(&pool, repo_id, "drop").await;
+        let guard = state.repo_lock.acquire(repo_id).await;
+        server::maintenance::deletion::carry_out(&state, repo_id, "admin").await;
+        sqlx::query("DROP TABLE repo_pending_deletions")
+            .execute(&pool)
+            .await
+            .unwrap();
+        drop(guard);
+        state.background_task_tracker.assert_idle(IDLE).await;
+
+        assert_eq!(borg.calls().await, Vec::<String>::new());
+        assert!(state.repo_op_tracker.get(repo_id).await.is_none());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_deletion_run_goes_on_when_it_cannot_note_its_progress(pool: PgPool) {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        create_test_user_and_session(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-no-notes", &["drop", "gone", "keep"]).await;
+        let borg = FakeRepo::new(&["drop", "keep"]).await;
+        let (_app, state) = build_test_app_with_state(pool.clone());
+        queue_deletion(&pool, repo_id, "drop").await;
+        let guard = state.repo_lock.acquire(repo_id).await;
+        server::maintenance::deletion::carry_out(&state, repo_id, "admin").await;
+        for statement in [
+            "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE \
+             EXCEPTION 'read only'; END $$",
+            "CREATE TRIGGER refuse BEFORE UPDATE ON repo_pending_deletions FOR EACH ROW EXECUTE \
+             FUNCTION refuse()",
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+        }
+
+        drop(guard);
+        state.background_task_tracker.assert_idle(IDLE).await;
+
+        // It still stops for the vanished archive, before anything is written.
+        assert_eq!(subcommands(&borg).await, ["list"]);
+        assert_eq!(runs(&pool, repo_id).await, [deletion_run("stopped")]);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_deletion_that_waited_while_append_only_was_turned_on_is_carried_out() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_authed_pool().await;
+        let borg = FakeRepo::new(&["delete-me", "keep"]).await;
+        let (mut app, state, repo_id) =
+            app_with_deletable_archive(&pool, "turned-on-host", "ao-turned-on").await;
+        let guard = state.repo_lock.acquire(repo_id).await;
+        request_archive_delete(&mut app, repo_id, "delete-me").await;
+        while state.repo_lock.queued(repo_id).await == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        for statement in [
+            "INSERT INTO append_only_logins (repo_host_id, ssh_user) SELECT repo_host_id, \
+             ssh_user FROM repos WHERE id = $1",
+            "INSERT INTO repo_maintenance (repo_id, deletion_delay_days) VALUES ($1, 0)",
+        ] {
+            sqlx::query(statement)
+                .bind(repo_id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        drop(guard);
+        state.background_task_tracker.assert_idle(IDLE).await;
+
+        assert_eq!(borg.archives().await, ["keep"]);
+        assert_eq!(runs(&pool, repo_id).await, [deletion_run("ok")]);
+        assert_eq!(queued_count(&pool, repo_id).await, 0);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires DATABASE_URL"]
+    async fn a_deletion_is_done_even_when_the_end_of_its_run_cannot_be_recorded(pool: PgPool) {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        create_test_user_and_session(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-no-end", &["drop", "keep"]).await;
+        let borg = FakeRepo::new(&["drop", "keep"]).await;
+        let (_app, state) = build_test_app_with_state(pool.clone());
+        queue_deletion(&pool, repo_id, "drop").await;
+        for statement in [
+            "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE \
+             EXCEPTION 'read only'; END $$",
+            "CREATE TRIGGER refuse BEFORE UPDATE ON repo_maintenance_runs FOR EACH ROW EXECUTE \
+             FUNCTION refuse()",
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+        }
+
+        server::maintenance::deletion::carry_out(&state, repo_id, "admin").await;
+        state.background_task_tracker.assert_idle(IDLE).await;
+
+        assert_eq!(borg.archives().await, ["keep"]);
+        assert_eq!(queued_count(&pool, repo_id).await, 0);
+        assert_eq!(
+            runs(&pool, repo_id).await,
+            [deletion_run("failed")],
+            "a run without an end reads as failed"
+        );
     }
 
     /// Marks `archive` as one whose item metadata borg cannot unpack.
@@ -21776,7 +22870,7 @@ esac
 
     #[tokio::test]
     #[ignore = "requires DATABASE_URL"]
-    async fn forcing_a_queued_deletion_lets_maintenance_carry_it_out() {
+    async fn forcing_a_deletion_left_waiting_carries_it_out() {
         let _borg_lock = borg_binary_lock().await;
         let _keys = KeyDir::new().await;
         let pool = setup_pool().await;
@@ -21788,13 +22882,17 @@ esac
         let (mut app, state) = build_test_app_with_state(pool.clone());
 
         request_archive_delete(&mut app, repo_id, "bad").await;
-        run_maintenance(&state, repo_id).await;
+        state.background_task_tracker.assert_idle(IDLE).await;
         let (outcome, _, _, detail) = latest_run(&pool, repo_id).await;
         assert_eq!(outcome, "failed");
         let detail = detail.unwrap();
         assert!(detail.contains("the archive 'bad'"), "{detail}");
         assert!(detail.contains("'Force delete'"), "{detail}");
+        let reason = waiting_reason(&pool, repo_id, "bad").await.unwrap();
+        assert!(reason.contains("'Force delete'"), "{reason}");
 
+        // Something else holds the repository, so the request is seen waiting.
+        let guard = state.repo_lock.acquire(repo_id).await;
         request_archive_delete(&mut app, repo_id, "bad?force=true").await;
         assert_eq!(
             last_deletion_audited(&pool, repo_id).await,
@@ -21802,7 +22900,7 @@ esac
         );
         assert!(
             !borg.calls().await.iter().any(|c| c.contains("--force")),
-            "the deletion only waits for maintenance"
+            "the deletion waits for the repository"
         );
         let status = body_json(
             oneshot(
@@ -21813,8 +22911,13 @@ esac
         )
         .await;
         assert_eq!(at(&status, "/pending_deletions/0/forced"), json!(true));
+        assert_eq!(
+            at(&status, "/pending_deletions/0/waiting_reason"),
+            json!(null)
+        );
 
-        run_maintenance(&state, repo_id).await;
+        drop(guard);
+        state.background_task_tracker.assert_idle(IDLE).await;
         let (outcome, removed, _, detail) = latest_run(&pool, repo_id).await;
         assert_eq!(outcome, "ok", "{detail:?}");
         assert_eq!(removed, 1);
@@ -21942,7 +23045,8 @@ esac
             .execute(&pool)
             .await
             .unwrap();
-        let (mut app, _state) = build_test_app_with_state(pool.clone());
+        let (mut app, state) = build_test_app_with_state(pool.clone());
+        let _guard = state.repo_lock.acquire(repo_id).await;
 
         let resp = oneshot(
             &mut app,
@@ -21990,13 +23094,7 @@ esac
         clean_tables(&pool).await;
         create_test_user_and_session(&pool).await;
         let repo_id = append_only_repo(&pool, "ao-cancel", &["drop"]).await;
-        sqlx::query(
-            "INSERT INTO repo_pending_deletions (repo_id, archive_name) VALUES ($1, 'drop')",
-        )
-        .bind(repo_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+        queue_deletion(&pool, repo_id, "drop").await;
         let (mut app, _state) = build_test_app_with_state(pool.clone());
 
         let uri = format!("/api/repos/{repo_id}/archives/drop/deletion");
@@ -22078,8 +23176,8 @@ esac
         let repo_id = append_only_repo(&pool, "ao-status", &["drop"]).await;
         let sibling = insert_test_repo(&pool, "ao-status-sibling").await;
         sqlx::query(
-            "INSERT INTO repo_pending_deletions (repo_id, archive_name, requested_by) VALUES ($1, \
-             'drop', 'admin')",
+            "INSERT INTO repo_pending_deletions (repo_id, archive_name, requested_by, due_at) \
+             VALUES ($1, 'drop', 'admin', NOW())",
         )
         .bind(repo_id)
         .execute(&pool)
@@ -22208,13 +23306,7 @@ esac
         clean_tables(&pool).await;
         create_test_user_and_session(&pool).await;
         let repo_id = append_only_repo(&pool, "ao-off", &["drop"]).await;
-        sqlx::query(
-            "INSERT INTO repo_pending_deletions (repo_id, archive_name) VALUES ($1, 'drop')",
-        )
-        .bind(repo_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+        queue_deletion(&pool, repo_id, "drop").await;
         let (mut app, _state) = build_test_app_with_state(pool.clone());
 
         let resp = oneshot(
@@ -22368,11 +23460,14 @@ esac
         clean_tables(&pool).await;
         create_test_user_and_session(&pool).await;
         let repo_id = append_only_repo(&pool, "ao-list", &["a"]).await;
-        sqlx::query("INSERT INTO repo_pending_deletions (repo_id, archive_name) VALUES ($1, 'a')")
-            .bind(repo_id)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO repo_pending_deletions (repo_id, archive_name, due_at) VALUES ($1, 'a', \
+             NOW())",
+        )
+        .bind(repo_id)
+        .execute(&pool)
+        .await
+        .unwrap();
         let (mut app, _state) = build_test_app_with_state(pool.clone());
 
         let resp = oneshot(&mut app, get_request(&format!("/api/repos/{repo_id}"))).await;

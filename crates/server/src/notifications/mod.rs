@@ -765,6 +765,7 @@ pub(crate) fn event_label(event_type_str: &str) -> &'static str {
         EventType::OffsiteCopyFailed => "Offsite copy failed",
         EventType::OffsiteCopyBehind => "Offsite copy behind",
         EventType::ArchivesVanished => "Archives vanished",
+        EventType::ArchiveDeletionRequested => "Archive deletion requested",
         EventType::SummaryReport => "Summary report",
     }
 }
@@ -894,6 +895,7 @@ pub(crate) fn build_push_body(payload: &serde_json::Value) -> String {
                 | EventType::OffsiteCopyFailed
                 | EventType::OffsiteCopyBehind
                 | EventType::ArchivesVanished
+                | EventType::ArchiveDeletionRequested
         )
     });
     let error_message = payload
@@ -2260,6 +2262,11 @@ mod tests {
             (EventType::RestoreTestFailed, "restore_test_failed"),
             (EventType::OffsiteCopyFailed, "offsite_copy_failed"),
             (EventType::OffsiteCopyBehind, "offsite_copy_behind"),
+            (EventType::ArchivesVanished, "archives_vanished"),
+            (
+                EventType::ArchiveDeletionRequested,
+                "archive_deletion_requested",
+            ),
             (EventType::SummaryReport, "summary_report"),
         ] {
             assert_eq!(event_type.to_string(), name);
@@ -2307,6 +2314,25 @@ mod tests {
     fn offsite_copy_events_have_labels_of_their_own() {
         assert_eq!(event_label("offsite_copy_failed"), "Offsite copy failed");
         assert_eq!(event_label("offsite_copy_behind"), "Offsite copy behind");
+    }
+
+    #[test]
+    fn a_deletion_somebody_asked_for_says_which_and_until_when() {
+        let p = payload(serde_json::json!({
+            "event_type": "archive_deletion_requested",
+            "hostname": "",
+            "repo_name": "vault",
+            "error_message": "admin asked to delete a-1; it can be kept until Monday",
+        }));
+        assert_eq!(build_push_title(&p), "Archive deletion requested");
+        assert_eq!(
+            build_push_body(&p),
+            "vault - admin asked to delete a-1; it can be kept until Monday"
+        );
+        assert_eq!(
+            event_label("archive_deletion_requested"),
+            "Archive deletion requested"
+        );
     }
 
     /// An abandoned catch-up never produced a backup report, so there is no

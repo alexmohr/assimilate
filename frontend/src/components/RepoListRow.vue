@@ -140,7 +140,7 @@ const barTone = computed<BadgeTone>(() => {
           >
           <span
             v-if="(repo.append_only?.pending_deletion_count ?? 0) > 0"
-            title="Archives queued for deletion at the next maintenance run"
+            title="Archives whose deletion has not been carried out yet"
             >{{ pendingDeletionsText }}</span
           >
           <span>{{ archivesText }}</span>

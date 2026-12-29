@@ -45,6 +45,9 @@ Assimilate can notify you when backups succeed, fail, or produce warnings. Email
 | Restore Test Failed                 | A [restore test](restore-tests.md) could not get every sampled file back from an archive as it was backed up |
 | Offsite Copy Failed                 | An [offsite copy](offsite-copies.md) of a repository failed, or stopped because the repository lost data. Also a [copy to another repository](offsite-copies.md#copies-in-another-repository) that left archives out |
 | Offsite Copy Behind                 | An [offsite copy](offsite-copies.md) got older than its **Alert when behind** setting. Sent once until a copy succeeds. The same goes for a copy to another repository |
+| Archive Deletion Requested          | Somebody asked to delete an archive of an append-only repository, or to delete it [without waiting](append-only.md#deleting-archives). Says who, and until when it can be kept |
+
+**Archive Deletion Requested** is only sent for append-only repositories. When you upgrade, every channel with a **Backup Failed** or **Check Failed** rule gets a matching rule for it.
 
 A verify goes out as **Check Success** or **Check Failed**, so a channel that follows checks needs no change to hear of it. The message is titled **Verify succeeded** or **Verify failed**, and a failure names the host whose newest archive was verified, the repository and borg's error. A webhook tells it from a check by the `event_label` field in its payload, which checks do not have.
 
@@ -87,7 +90,7 @@ The **Channels** tab lists every channel as one row in a single panel. Each row 
 | Column            | Shows                                                                                                                                |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | **Channel**       | A dot for the last delivery's outcome, the channel's name, its type, and where it delivers: the first recipient of an email channel, only the host name of a webhook URL, the server and topic of ntfy, the server of Gotify, or the chat ID of Telegram |
-| **Events**        | How many event types the channel is subscribed to, e.g. `9 of 20 events`                                                             |
+| **Events**        | How many event types the channel is subscribed to, e.g. `9 of 21 events`                                                             |
 | **Scope**         | `All`, or what the channel is narrowed to, e.g. `2 repos, 1 host` — see [Channel Scope](#channel-scope)                              |
 | **Last delivery** | The newest delivery in the loaded history: `Sent 1d ago`, `Failed 2h ago` with a short error in red, or `Nothing sent yet`           |
 | **State**         | **Paused** for a channel that sends nothing until it is resumed; empty for a channel that is on                                      |

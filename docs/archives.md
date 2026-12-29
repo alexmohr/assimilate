@@ -218,7 +218,7 @@ A queued operation waits for as long as the one ahead of it takes, with no timeo
 
 Deleting an archive only unlinks it from the repository's manifest — the segment data it referenced is not reclaimed until the repository is compacted. Assimilate automatically runs `borg compact` after each successful archive deletion to reclaim that space, shown as a **Compacting repository** indicator. If the compact itself fails, the deletion still stands — the failure is logged as an `archive_compact_failed` system event and the freed space is reclaimed on the next opportunity (for example, a scheduled backup's own compact step).
 
-In an [append-only repository](append-only.md) the agents' key cannot delete, so **Delete** queues the deletion instead. The archive stays in the list, marked **Removed at next maintenance**, until the repository's next maintenance run deletes it with the maintenance key and compacts. **Keep archive**, in the open archive's menu, takes it off the queue.
+In an [append-only repository](append-only.md) the agents' key cannot delete, so the server deletes the archive with its maintenance key. It does so after a waiting time, 7 days by default: until then the archive stays in the list, marked **Will be deleted on** with the date. **Keep archive** in its menu calls the deletion off, and **Delete now...** does not wait. See [Deleting archives](append-only.md#deleting-archives).
 
 To pull in new archives and index their contents, use **Sync now** (admin only), which re-reads the repository from borg and indexes any archives that are not already indexed.
 
@@ -241,7 +241,7 @@ If an archive's own metadata is damaged, borg cannot delete it. Deleting it fail
 
 This runs `borg delete --force`, which skips what it cannot read instead of failing. Once the archive is gone, prunes work again. Data only that archive used may stay in the repository as orphaned chunks. Neither the compact that follows nor a later one frees them, only `borg check --repair`, which you run on the repository host. They take up space but do no other harm.
 
-Only administrators can force a delete, and the [audit log](audit-log.md) records it as `forced`. In an append-only repository a forced deletion waits for maintenance like any other. If an ordinary deletion of the archive is already queued, choose **Keep archive** first, then delete it again with **Force delete** ticked.
+Only administrators can force a delete, and the [audit log](audit-log.md) records it as `forced`. It works the same in an append-only repository, waiting time included. If an ordinary deletion of the archive is already queued there, choose **Keep archive** first, then delete it again with **Force delete** ticked.
 
 ## Archive Naming
 
@@ -403,7 +403,7 @@ The schedule is the one the server recorded for the run. For an archive without 
 | `--ignore-tags` | Do not hold tagged archives. The token then needs no **Manage Tags** |
 | `--yes` | Do not ask before deleting |
 
-The script never deletes an archive with a schedule id in its name, or one whose name the host's agent did not give it. It deletes one archive at a time through the server, which compacts the repository after each, and stops at the first failure. In an [append-only](append-only.md) repository the deletions are queued for the next maintenance run.
+The script never deletes an archive with a schedule id in its name, or one whose name the host's agent did not give it. It deletes one archive at a time through the server, which compacts the repository after each, and stops at the first failure. In an [append-only](append-only.md) repository the archives are only deleted [after the waiting time](append-only.md#deleting-archives).
 
 !!! warning
     Deleted archives cannot be recovered. Check the list from step 2 before you use `--apply`.

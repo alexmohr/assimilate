@@ -5,7 +5,8 @@
 //!
 //! The agents' key cannot delete from an append-only repository, so the server
 //! prunes and compacts it itself, on the repository's maintenance schedule,
-//! with the maintenance key.
+//! with the maintenance key. A deletion a user asks for does not wait for the
+//! schedule: [`deletion`] carries it out right away in a run of its own.
 //!
 //! Borg makes the deletions an append-only connection only pretends to do
 //! permanent the first time something writes with full access. So a run looks
@@ -21,6 +22,7 @@
 //! ([`deleted_data`]).
 
 pub mod deleted_data;
+pub mod deletion;
 pub mod listing;
 pub mod notices;
 #[cfg(test)]
@@ -38,14 +40,14 @@ use std::{
 
 use listing::{Disappeared, Listing};
 use shared::{
-    append_only::MaintenanceOutcome,
+    append_only::{MaintenanceOutcome, MaintenanceRunKind},
     archive_names::{legacy_glob, schedule_glob},
     borg::{CommandLine, item_metadata, log_json::truncate_chars},
     job_queue::JobOrigin,
-    protocol::RepoOpKind,
+    protocol::{RepoOpKind, ServerToUi},
     prune::Retention,
     time::Timestamp,
-    types::IncompleteArchives,
+    types::{IncompleteArchives, SystemEventType},
 };
 use sqlx::PgPool;
 use store::{Store, unreachable_files};
@@ -53,7 +55,8 @@ use store::{Store, unreachable_files};
 use crate::{
     AppState,
     api::archives::{
-        classify_borg_error, delete_archive_args, get_repo_env_privileged, with_metadata_advice,
+        classify_borg_error, delete_archive_args, get_repo_env_privileged, record_archive_failure,
+        with_metadata_advice,
     },
     borg::Borg,
     db::{self, append_only::RetentionRow},
@@ -388,24 +391,8 @@ async fn run_locked(state: &AppState, repo_id: i64, actor: &str) {
     broadcast_op(state, repo_id).await;
 
     let started_at = Timestamp::now();
-    let run_id = match db::append_only::start_run(&state.pool, repo_id).await {
-        Ok(id) => Some(id),
-        Err(e) => {
-            tracing::warn!(repo_id, error = %e, "failed to record the start of maintenance");
-            None
-        }
-    };
-
-    let finished = match execute(state, repo_id).await {
-        Ok(finished) => finished,
-        Err(e) => {
-            tracing::error!(repo_id, error = %e, "repository maintenance failed");
-            Finished::of(MaintenanceOutcome::Failed, e.to_string())
-        }
-    };
-    tracing::info!(repo_id, outcome = %finished.outcome, "repository maintenance finished");
-
-    record(state, repo_id, run_id, started_at, &finished).await;
+    let finished = execute_and_record(state, repo_id, MaintenanceRunKind::Full, actor).await;
+    schedule_next(state, repo_id, started_at, &finished).await;
     if let Err(e) = db::update_repo_last_op(
         &state.pool,
         repo_id,
@@ -429,6 +416,71 @@ async fn run_locked(state: &AppState, repo_id: i64, actor: &str) {
     state
         .ui_broadcast
         .send(shared::protocol::ServerToUi::DataChanged);
+}
+
+/// Executes a run and records it in the repository's history. A deletion that
+/// was due when it started and is still queued when it ends gets why. One that
+/// became due only meanwhile gets a run of its own.
+async fn execute_and_record(
+    state: &AppState,
+    repo_id: i64,
+    kind: MaintenanceRunKind,
+    actor: &str,
+) -> Finished {
+    let run_id = match db::append_only::start_run(&state.pool, repo_id, kind).await {
+        Ok(id) => Some(id),
+        Err(e) => {
+            tracing::warn!(repo_id, error = %e, "failed to record the start of maintenance");
+            None
+        }
+    };
+    let due_by = match db::append_only::start_deletions(&state.pool, repo_id).await {
+        Ok(due_by) => Some(due_by),
+        Err(e) => {
+            tracing::warn!(repo_id, error = %e, "failed to mark the due deletions as started");
+            None
+        }
+    };
+
+    let finished = match execute(state, repo_id, kind, actor).await {
+        Ok(finished) => finished,
+        Err(e) => {
+            tracing::error!(repo_id, %kind, error = %e, "repository maintenance failed");
+            if kind == MaintenanceRunKind::Deletion {
+                let message = format!("failed to delete archives (repo {repo_id}): {e}");
+                record_archive_failure(
+                    state,
+                    SystemEventType::ArchiveDeleteFailed,
+                    repo_id,
+                    &message,
+                )
+                .await;
+            }
+            Finished::of(MaintenanceOutcome::Failed, e.to_string())
+        }
+    };
+    tracing::info!(repo_id, %kind, outcome = %finished.outcome, "repository maintenance finished");
+
+    if let Some(run_id) = run_id
+        && let Err(e) = db::append_only::finish_run(
+            &state.pool,
+            run_id,
+            finished.outcome,
+            finished.archives_removed,
+            finished.bytes_freed,
+            finished.detail.as_deref(),
+        )
+        .await
+    {
+        tracing::warn!(repo_id, error = %e, "failed to record the end of maintenance");
+    }
+    if let Some(reason) = finished.detail.as_deref()
+        && let Err(e) =
+            db::append_only::leave_deletions_waiting(&state.pool, repo_id, due_by, reason).await
+    {
+        tracing::warn!(repo_id, error = %e, "failed to record why deletions are left waiting");
+    }
+    finished
 }
 
 /// Sends the repository's notification channels the same alert a failed
@@ -494,6 +546,36 @@ pub(crate) fn repo_alert(
     }
 }
 
+/// Tells the notification channels about something that concerns a repository
+/// as a whole.
+pub(crate) async fn send_repo_alert(
+    state: &AppState,
+    repo_id: i64,
+    event_type: EventType,
+    message: &str,
+) {
+    let repo_name = db::get_repo_by_id(&state.pool, repo_id)
+        .await
+        .map(|repo| repo.name)
+        .unwrap_or_default();
+    // Without a host: no agent is involved, and with one the notification
+    // would link to that host instead of the repository.
+    let mut event = repo_alert(
+        event_type,
+        (repo_id, repo_name),
+        String::new(),
+        message.to_owned(),
+    );
+    if event_type == EventType::ArchiveDeletionRequested {
+        event.status = shared::types::ReportStatus::Warning.to_string();
+    }
+    if let Err(e) =
+        notifications::dispatch(&state.notification_service, event, &state.task_registry).await
+    {
+        tracing::error!(repo_id, %event_type, error = %e, "failed to send a repository alert");
+    }
+}
+
 async fn broadcast_op(state: &AppState, repo_id: i64) {
     state
         .ui_broadcast
@@ -503,27 +585,9 @@ async fn broadcast_op(state: &AppState, repo_id: i64) {
         });
 }
 
-async fn record(
-    state: &AppState,
-    repo_id: i64,
-    run_id: Option<i64>,
-    ran_at: Timestamp,
-    finished: &Finished,
-) {
-    if let Some(run_id) = run_id
-        && let Err(e) = db::append_only::finish_run(
-            &state.pool,
-            run_id,
-            finished.outcome,
-            finished.archives_removed,
-            finished.bytes_freed,
-            finished.detail.as_deref(),
-        )
-        .await
-    {
-        tracing::warn!(repo_id, error = %e, "failed to record the end of maintenance");
-    }
-
+/// Records that the full run started at `ran_at` is over, and when the next one
+/// is due.
+async fn schedule_next(state: &AppState, repo_id: i64, ran_at: Timestamp, finished: &Finished) {
     let stopped = finished.outcome == MaintenanceOutcome::Stopped;
     let next_run_at = if stopped {
         None
@@ -634,8 +698,8 @@ async fn look(state: &AppState, repo: &Repo<'_>, repo_id: i64) -> Result<Looked,
         )));
     }
     // `reconcile_disappeared` leaves out the archives that are gone while
-    // their deletion is still queued: Assimilate deleted those itself. One
-    // replaced under its name is marked, queued or not.
+    // their deletion is due: Assimilate deleted those itself. One whose
+    // deletion still waits, and one replaced under its name, is marked.
     let disappeared = gone_from(&state.pool, repo_id, &known, &listed).await?;
     reconcile_listing(&state.pool, repo_id, &listed, &disappeared).await?;
     let vanished = db::append_only::list_vanished(&state.pool, repo_id).await?;
@@ -701,15 +765,23 @@ async fn check_then_look(
     look(state, repo, repo_id).await
 }
 
-async fn execute(state: &AppState, repo_id: i64) -> Result<Finished, ApiError> {
+async fn execute(
+    state: &AppState,
+    repo_id: i64,
+    kind: MaintenanceRunKind,
+    actor: &str,
+) -> Result<Finished, ApiError> {
+    let full = kind == MaintenanceRunKind::Full;
     let settings = db::append_only::get_maintenance(&state.pool, repo_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("repo {repo_id} has no maintenance schedule")))?;
     let repo = Repo::open(state, repo_id).await?;
 
     // An archive to set aside is renamed over the append-only connection, so
-    // this makes no one's deletions permanent.
-    crate::incomplete::set_aside_unmarked(state, repo_id).await;
+    // this makes no one's deletions permanent. Only the prunes need it.
+    if full {
+        crate::incomplete::set_aside_unmarked(state, repo_id).await;
+    }
 
     // 1. Look before writing: borg makes deletions made over an append-only
     // connection permanent on the first full-access write.
@@ -719,7 +791,7 @@ async fn execute(state: &AppState, repo_id: i64) -> Result<Finished, ApiError> {
     };
 
     // 2. Check the repository, so tampering is reported instead of pruned.
-    let listed = if settings.check_before_prune {
+    let listed = if full && settings.check_before_prune {
         match check_then_look(state, &repo, repo_id).await? {
             Looked::Stopped(finished) => return Ok(finished),
             Looked::Clear(listed) => listed,
@@ -730,45 +802,33 @@ async fn execute(state: &AppState, repo_id: i64) -> Result<Finished, ApiError> {
 
     // 3. A way back to the state before this run, or no run.
     if let Err(e) = snapshot::take_if_wanted(state, repo_id).await {
-        return Ok(Finished::of(
-            MaintenanceOutcome::Failed,
-            format!("no storage snapshot was taken, so nothing was written: {e}"),
-        ));
+        let problem = format!("no storage snapshot was taken, so nothing was written: {e}");
+        if !full {
+            let message = format!("failed to delete archives (repo {repo_id}): {problem}");
+            let event = SystemEventType::ArchiveDeleteFailed;
+            record_archive_failure(state, event, repo_id, &message).await;
+        }
+        return Ok(Finished::of(MaintenanceOutcome::Failed, problem));
     }
     let mut run = Writes {
         state,
         repo: &repo,
         repo_id,
+        kind,
         expected: listed,
         explained: HashSet::new(),
         removed: HashSet::new(),
         problems: Vec::new(),
     };
 
-    // 4. The deletions users asked for.
+    // 4. The deletions users asked for whose waiting time is over.
     if let Some(stopped) = run.delete_queued().await? {
         return Ok(stopped);
     }
 
-    // 5. The retention every schedule writing here asks for. A schedule only
-    // prunes its own archives, and archives named before schedule ids existed
-    // are pruned with the most any of the agent's schedules keeps. Incomplete
-    // archives are pruned on their own, and while one could be mistaken for a
-    // complete one, nothing is.
-    let retention = db::append_only::list_retention(&state.pool, repo_id).await?;
-    let incomplete = crate::incomplete::archives_of(&state.pool, repo_id).await?;
-    let prunes = prune_commands(&retention, incomplete, &repo.url);
-    if incomplete == IncompleteArchives::Unmarked {
-        run.problems.push(
-            "nothing was pruned: the repository holds an incomplete archive that could not be set \
-             aside yet"
-                .to_owned(),
-        );
-    }
-    for (hostname, args) in prunes {
-        if let Some(stopped) = run.prune(&hostname, &args).await? {
-            return Ok(stopped);
-        }
+    // 5. The retention every schedule writing here asks for.
+    if full && let Some(stopped) = run.prune_by_retention().await? {
+        return Ok(stopped);
     }
 
     // 6. Reclaim the space, which makes every deletion so far permanent: the
@@ -776,19 +836,10 @@ async fn execute(state: &AppState, repo_id: i64) -> Result<Finished, ApiError> {
     if let Some(stopped) = run.verify().await? {
         return Ok(stopped);
     }
-    let compact = [
-        "compact".to_owned(),
-        "--verbose".to_owned(),
-        "--lock-wait".to_owned(),
-        LOCK_WAIT_SECS.to_owned(),
-        repo.url.clone(),
-    ];
-    let bytes_freed = match repo.run_ok("borg compact failed", &compact).await {
-        Ok(output) => parse_compact_freed(&String::from_utf8_lossy(&output.stderr)),
-        Err(e) => {
-            run.problems.push(e.to_string());
-            0
-        }
+    let bytes_freed = if full || !run.removed.is_empty() {
+        run.compact(actor).await
+    } else {
+        0
     };
 
     // 7. The records were forgotten as each step went; what is left is the
@@ -797,21 +848,7 @@ async fn execute(state: &AppState, repo_id: i64) -> Result<Finished, ApiError> {
         removed, problems, ..
     } = run;
 
-    // The records are already right; a refresh that fails is only logged.
-    crate::api::repos::sync_existing_archives(
-        &state.pool,
-        &state.encryption_key,
-        repo_id,
-        &state.ui_broadcast,
-        &state.background_task_tracker,
-        &state.task_registry,
-    )
-    .await
-    .inspect_err(
-        |e| tracing::warn!(repo_id, error = %e, "archive list refresh after maintenance failed"),
-    )
-    .ok();
-    crate::api::repos::clear_import_progress_state(&state.pool, &state.ui_broadcast, repo_id).await;
+    refresh(state, repo_id, kind).await;
 
     Ok(Finished {
         outcome: if problems.is_empty() {
@@ -829,6 +866,38 @@ async fn execute(state: &AppState, repo_id: i64) -> Result<Finished, ApiError> {
 fn joined(problems: impl IntoIterator<Item = String>) -> Option<String> {
     let problems: Vec<String> = problems.into_iter().collect();
     (!problems.is_empty()).then(|| problems.join("; "))
+}
+
+/// Reads the repository again after a run. The records are already right, so a
+/// refresh that fails is only logged. After deletions alone the archives that
+/// are left did not change, and nothing is read about them.
+async fn refresh(state: &AppState, repo_id: i64, kind: MaintenanceRunKind) {
+    let refreshed = match kind {
+        MaintenanceRunKind::Full => crate::api::repos::sync_existing_archives(
+            &state.pool,
+            &state.encryption_key,
+            repo_id,
+            &state.ui_broadcast,
+            &state.background_task_tracker,
+            &state.task_registry,
+        )
+        .await
+        .map(|_| ()),
+        MaintenanceRunKind::Deletion => {
+            crate::api::repos::refresh_after_deletion(
+                &state.pool,
+                &state.encryption_key,
+                repo_id,
+                &state.ui_broadcast,
+                &state.task_registry,
+            )
+            .await
+        }
+    };
+    if let Err(e) = refreshed {
+        tracing::warn!(repo_id, error = %e, "archive list refresh after maintenance failed");
+    }
+    crate::api::repos::clear_import_progress_state(&state.pool, &state.ui_broadcast, repo_id).await;
 }
 
 /// One `borg prune --list` per schedule writing to the repository, and one per
@@ -892,6 +961,7 @@ struct Writes<'a> {
     state: &'a AppState,
     repo: &'a Repo<'a>,
     repo_id: i64,
+    kind: MaintenanceRunKind,
     /// The archives the last listing showed, under their ids.
     expected: Listing,
     /// The archives this run removed since the last listing.
@@ -903,22 +973,32 @@ struct Writes<'a> {
 }
 
 impl Writes<'_> {
+    /// Notes what went wrong without stopping the run. A deletion run also
+    /// records it as the system event a deletion on any other repository
+    /// would; a full run reports with its alert.
+    async fn fail(&mut self, event: SystemEventType, problem: String) {
+        if self.kind == MaintenanceRunKind::Deletion {
+            let message = format!("{problem} (repo {})", self.repo_id);
+            record_archive_failure(self.state, event, self.repo_id, &message).await;
+        }
+        self.problems.push(problem);
+    }
+
     /// Lists the repository right before a write. Archives that are gone for
     /// a reason Assimilate knows - this run removed them, or their deletion is
-    /// queued - have their records forgotten. Anything else that went away,
+    /// due - have their records forgotten. Anything else that went away,
     /// and anything listed under its name with an id other than the expected
     /// or the recorded one, deletion queued or not, keeps its records, is
     /// marked vanished and ends the run: `Some` is how it ended.
     async fn verify(&mut self) -> Result<Option<Finished>, ApiError> {
         let pool = &self.state.pool;
         let now = self.repo.list().await?;
-        let explained: HashSet<String> =
-            db::append_only::list_pending_deletions(pool, self.repo_id)
-                .await?
-                .into_iter()
-                .map(|pending| pending.archive_name)
-                .chain(self.explained.iter().cloned())
-                .collect();
+        let explained: HashSet<String> = db::append_only::list_due_deletions(pool, self.repo_id)
+            .await?
+            .into_iter()
+            .map(|pending| pending.archive_name)
+            .chain(self.explained.iter().cloned())
+            .collect();
         let recorded = db::append_only::list_archive_borg_ids(pool, self.repo_id).await?;
         let missing = now.missing_from(&self.expected);
         let mut unexplained = missing.clone().unexplained_by(&explained);
@@ -958,17 +1038,23 @@ impl Writes<'_> {
         }
     }
 
-    /// Deletes the archives users queued; what could not be deleted is noted
-    /// in `problems`. Each queued deletion, carried out or only forgotten
-    /// because the archive is already gone, comes right after a `verify`,
-    /// which stops the run instead if the archive is listed under an id other
-    /// than the one recorded for it: the delete would hit the archive put in
-    /// its place, and forgetting the record would lose the recorded id that
-    /// shows it was replaced.
+    /// Deletes the archives whose deletion is due, including what became due
+    /// meanwhile; what could not be deleted is noted in `problems` and on the
+    /// queue. Each queued deletion, carried out or only forgotten because the archive is
+    /// already gone, comes right after a `verify`, which stops the run instead
+    /// if the archive is listed under an id other than the one recorded for
+    /// it: the delete would hit the archive put in its place, and forgetting
+    /// the record would lose the recorded id that shows it was replaced.
     async fn delete_queued(&mut self) -> Result<Option<Finished>, ApiError> {
         let pool = &self.state.pool;
-        for pending in db::append_only::list_pending_deletions(pool, self.repo_id).await? {
+        let mut tried: HashSet<String> = HashSet::new();
+        while let Some(pending) = db::append_only::list_due_deletions(pool, self.repo_id)
+            .await?
+            .into_iter()
+            .find(|pending| !tried.contains(&pending.archive_name))
+        {
             let name = &pending.archive_name;
+            tried.insert(name.clone());
             if let Some(stopped) = self.verify().await? {
                 return Ok(Some(stopped));
             }
@@ -978,10 +1064,12 @@ impl Writes<'_> {
                 // Even a delete that failed may have removed the archive.
                 self.explained.insert(name.clone());
                 if let Err(e) = self.repo.run_ok("borg delete failed", &args).await {
-                    self.problems.push(format!(
-                        "{name}: {}",
-                        with_metadata_advice(name, e.to_string())
-                    ));
+                    let reason = with_metadata_advice(name, e.to_string());
+                    db::append_only::leave_deletion_waiting(pool, self.repo_id, name, &reason)
+                        .await?;
+                    let problem = format!("{name}: {reason}");
+                    self.fail(SystemEventType::ArchiveDeleteFailed, problem)
+                        .await;
                     continue;
                 }
                 self.removed.insert(name.clone());
@@ -992,8 +1080,69 @@ impl Writes<'_> {
             db::delete_archive_records_by_names(pool, self.repo_id, std::slice::from_ref(name))
                 .await?;
             db::append_only::cancel_deletion(pool, self.repo_id, name).await?;
+            self.state.ui_broadcast.send(ServerToUi::ArchiveDeleted {
+                repo_id: self.repo_id,
+                archive_name: name.clone(),
+            });
+            self.state.ui_broadcast.send(ServerToUi::DataChanged);
         }
         Ok(None)
+    }
+
+    /// Applies the retention of every schedule writing to the repository. A
+    /// schedule only prunes its own archives, and archives named before
+    /// schedule ids existed are pruned with the most any of the agent's
+    /// schedules keeps. Incomplete archives are pruned on their own, and while
+    /// one could be mistaken for a complete one, nothing is.
+    async fn prune_by_retention(&mut self) -> Result<Option<Finished>, ApiError> {
+        let pool = &self.state.pool;
+        let retention = db::append_only::list_retention(pool, self.repo_id).await?;
+        let incomplete = crate::incomplete::archives_of(pool, self.repo_id).await?;
+        if incomplete == IncompleteArchives::Unmarked {
+            self.problems.push(
+                "nothing was pruned: the repository holds an incomplete archive that could not be \
+                 set aside yet"
+                    .to_owned(),
+            );
+        }
+        for (hostname, args) in prune_commands(&retention, incomplete, &self.repo.url) {
+            if let Some(stopped) = self.prune(&hostname, &args).await? {
+                return Ok(Some(stopped));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Runs `borg compact` and returns how much space it freed; a failure is
+    /// noted in `problems`. Only ever right after a `verify`.
+    async fn compact(&mut self, actor: &str) -> i64 {
+        if self.kind == MaintenanceRunKind::Deletion {
+            self.state
+                .repo_op_tracker
+                .set(
+                    self.repo_id,
+                    RepoOpKind::CompactRepo,
+                    actor.to_owned(),
+                    None,
+                )
+                .await;
+            broadcast_op(self.state, self.repo_id).await;
+        }
+        let args = [
+            "compact".to_owned(),
+            "--verbose".to_owned(),
+            "--lock-wait".to_owned(),
+            LOCK_WAIT_SECS.to_owned(),
+            self.repo.url.clone(),
+        ];
+        match self.repo.run_ok("borg compact failed", &args).await {
+            Ok(output) => parse_compact_freed(&String::from_utf8_lossy(&output.stderr)),
+            Err(e) => {
+                self.fail(SystemEventType::ArchiveCompactFailed, e.to_string())
+                    .await;
+                0
+            }
+        }
     }
 
     /// Runs one `borg prune --list`. The archives it says it pruned are
@@ -1051,8 +1200,10 @@ impl Writes<'_> {
     }
 }
 
-/// Runs maintenance for every repository whose schedule has come due.
+/// Runs maintenance for every repository whose schedule has come due, and
+/// carries out the deletions whose waiting time is over.
 pub async fn run_due(state: &AppState) {
+    deletion::run_due(state).await;
     let due = match db::append_only::list_due_maintenance(&state.pool, Timestamp::now()).await {
         Ok(due) => due,
         Err(e) => {

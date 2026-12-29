@@ -76,6 +76,7 @@ export function systemEventTone(severity: SystemEventSeverity): BadgeTone {
 export function auditActionTone(action: AuditEvent['action']): BadgeTone {
   switch (action) {
     case 'delete_archive':
+    case 'delete_archive_now':
     case 'delete_user':
     case 'delete_group':
     case 'delete_role':
@@ -119,6 +120,7 @@ export function auditActionTone(action: AuditEvent['action']): BadgeTone {
     case 'set_server_backup':
     case 'cancel_server_backup':
     case 'export_recovery_kit':
+    case 'set_deletion_delay':
     case 'set_repo_quota':
     case 'set_server_quota':
     case 'pin_ssh_host_key':

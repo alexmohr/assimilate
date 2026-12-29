@@ -49,6 +49,7 @@ use crate::{
     borg_failure::{self, BorgFailure},
     db,
     error::ApiError,
+    maintenance::deletion,
 };
 
 /// Number of seconds to wait for a lock before timing out.
@@ -1009,28 +1010,7 @@ pub async fn delete_archive(
     // Queue the deletion rather than rejecting concurrent requests: every
     // server-side borg operation for a repository runs sequentially via the
     // per-repo lock, so deleting many archives at once just lines them up.
-    state.repo_op_tracker.enqueue(repo_id).await;
-    // Only broadcast here if something is already active: `enqueue` alone
-    // never sets `active`, so when this is the first operation queued for
-    // the repo, `get()` comes back `None` - indistinguishable from "nothing
-    // happening here" to clients. The frontend treats any non-delete/compact
-    // `op` as "the delete queue has fully drained" and clears its per-archive
-    // in-flight tracking accordingly, so broadcasting that transient `None`
-    // can race with (and clobber) a client's own just-set "deleting" state
-    // for the very deletion this call just queued. The spawned task below
-    // calls `begin()` and broadcasts the real `delete_archive` state moments
-    // later regardless, so skipping this broadcast when nothing was already
-    // active loses nothing - it only avoids the misleading intermediate one.
-    // When something else is already active, this still fires immediately so
-    // its displayed `queued` count reflects the new arrival without waiting.
-    if let Some(op) = state.repo_op_tracker.get(repo_id).await {
-        state
-            .ui_broadcast
-            .send(shared::protocol::ServerToUi::RepoOpChanged {
-                repo_id,
-                op: Some(op),
-            });
-    }
+    enqueue_deletion(&state, repo_id).await;
 
     // Tracked for the same reason the manual schedule run is (see
     // api/schedules.rs): untracked, whether this task ran before a test's
@@ -1050,8 +1030,35 @@ pub async fn delete_archive(
             success: true,
             archive_name,
             queued: false,
+            due_at: None,
         }),
     ))
+}
+
+/// Counts a deletion as waiting for the repository, and says so to the UI.
+pub(crate) async fn enqueue_deletion(state: &AppState, repo_id: i64) {
+    state.repo_op_tracker.enqueue(repo_id).await;
+    // Only broadcast here if something is already active: `enqueue` alone
+    // never sets `active`, so when this is the first operation queued for
+    // the repo, `get()` comes back `None` - indistinguishable from "nothing
+    // happening here" to clients. The frontend treats any non-delete/compact
+    // `op` as "the delete queue has fully drained" and clears its per-archive
+    // in-flight tracking accordingly, so broadcasting that transient `None`
+    // can race with (and clobber) a client's own just-set "deleting" state
+    // for the very deletion this call just queued. The task the caller spawns
+    // calls `begin()` and broadcasts the real `delete_archive` state moments
+    // later regardless, so skipping this broadcast when nothing was already
+    // active loses nothing - it only avoids the misleading intermediate one.
+    // When something else is already active, this still fires immediately so
+    // its displayed `queued` count reflects the new arrival without waiting.
+    if let Some(op) = state.repo_op_tracker.get(repo_id).await {
+        state
+            .ui_broadcast
+            .send(shared::protocol::ServerToUi::RepoOpChanged {
+                repo_id,
+                op: Some(op),
+            });
+    }
 }
 
 /// An archive a user asked to have deleted.
@@ -1123,7 +1130,9 @@ pub(super) async fn ensure_archive_known(
 }
 
 /// On an append-only repository the agents' key cannot delete, so a deletion
-/// waits for the next maintenance run, which has the key that can.
+/// goes on the queue that the runs with the maintenance key work through. It
+/// waits there for as long as the repository says, so that it can be taken back;
+/// without a waiting time, a run is started for it at once.
 async fn queue_archive_deletion(
     state: &AppState,
     actor: Actor<'_>,
@@ -1140,7 +1149,7 @@ async fn queue_archive_deletion(
                 .to_owned(),
         ));
     }
-    db::append_only::queue_deletion(
+    let due_at = db::append_only::queue_deletion(
         &state.pool,
         repo_id,
         &requested.archive_name,
@@ -1150,6 +1159,12 @@ async fn queue_archive_deletion(
     .await?;
 
     audit_archive_deletion(&state.pool, actor, &requested, repo_id).await;
+    deletion::carry_out(state, repo_id, actor.username).await;
+    let waits_until =
+        report_deletion_requested(state, actor, repo_id, &requested.archive_name, due_at).await;
+    let stopped = db::append_only::get_maintenance(&state.pool, repo_id)
+        .await?
+        .is_some_and(|maintenance| maintenance.stopped_at.is_some());
     state
         .ui_broadcast
         .send(shared::protocol::ServerToUi::DataChanged);
@@ -1158,12 +1173,27 @@ async fn queue_archive_deletion(
         Json(SharedDeleteArchiveResponse {
             success: true,
             archive_name: requested.archive_name,
-            queued: true,
+            queued: stopped || waits_until.is_some(),
+            due_at: waits_until,
         }),
     ))
 }
 
-/// Puts the deletion on the maintenance queue when the repository has become
+/// Tells the notification channels about a deletion put on the queue. Returns
+/// when it is due, if that is still to come.
+async fn report_deletion_requested(
+    state: &AppState,
+    actor: Actor<'_>,
+    repo_id: i64,
+    archive_name: &str,
+    due_at: Timestamp,
+) -> Option<Timestamp> {
+    let waits_until = Some(due_at).filter(|due_at| *due_at > Timestamp::now());
+    deletion::report_requested(state, repo_id, archive_name, actor.username, waits_until).await;
+    waits_until
+}
+
+/// Puts the deletion on the queue of deletions when the repository has become
 /// append-only since it was requested, as [`queue_archive_deletion`] does for
 /// one requested afterwards. Returns whether it did.
 async fn queue_if_now_append_only(
@@ -1181,7 +1211,7 @@ async fn queue_if_now_append_only(
     ) {
         return false;
     }
-    if let Err(e) = db::append_only::queue_deletion(
+    let due_at = match db::append_only::queue_deletion(
         &state.pool,
         repo_id,
         &requested.archive_name,
@@ -1190,10 +1220,14 @@ async fn queue_if_now_append_only(
     )
     .await
     {
-        tracing::warn!(repo_id, error = %e, "could not queue a deletion for an append-only repository");
-        return false;
-    }
+        Ok(due_at) => due_at,
+        Err(e) => {
+            tracing::warn!(repo_id, error = %e, "could not queue a deletion for an append-only repository");
+            return false;
+        }
+    };
     audit_archive_deletion(&state.pool, actor, requested, repo_id).await;
+    report_deletion_requested(state, actor, repo_id, &requested.archive_name, due_at).await;
     true
 }
 
@@ -1228,12 +1262,15 @@ async fn run_archive_deletion(
         });
 
     // Append-only may have been turned on while this waited for the lock: the
-    // agents' key can no longer delete, so ask for it at the next maintenance
-    // run instead of failing.
+    // agents' key can no longer delete, so leave it to a run with the
+    // maintenance key instead of failing.
     let rerouted = queue_if_now_append_only(&state, repo_id, &requested, actor).await;
     let deleted =
         !rerouted && execute_borg_delete(&state, repo_id, &borg_repo, &requested, &env).await;
 
+    if rerouted {
+        deletion::carry_out(&state, repo_id, username).await;
+    }
     if !deleted {
         state.repo_op_tracker.clear(repo_id).await;
         state
@@ -1459,7 +1496,7 @@ fn borg_run_failure(result: std::io::Result<std::process::Output>) -> Option<Str
 }
 
 /// Records a failed archive operation as a system event about its repository.
-async fn record_archive_failure(
+pub(crate) async fn record_archive_failure(
     state: &AppState,
     event_type: SystemEventType,
     repo_id: i64,

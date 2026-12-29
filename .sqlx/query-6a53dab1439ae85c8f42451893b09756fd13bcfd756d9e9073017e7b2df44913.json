@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO repo_pending_deletions\n               (repo_id, archive_name, requested_by, forced, due_at)\n           VALUES ($1, $2, $3, $4, NOW() + make_interval(days => COALESCE(\n               (SELECT deletion_delay_days FROM repo_maintenance WHERE repo_id = $1), $5)))\n           ON CONFLICT (repo_id, archive_name) DO UPDATE\n               SET forced = repo_pending_deletions.forced OR EXCLUDED.forced,\n                   requested_by = CASE\n                       WHEN EXCLUDED.forced AND NOT repo_pending_deletions.forced\n                       THEN EXCLUDED.requested_by\n                       ELSE repo_pending_deletions.requested_by END,\n                   started_at = NULL,\n                   waiting_reason = NULL\n           RETURNING due_at AS \"due_at: Timestamp\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "due_at: Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "repo_pending_deletions",
+            "name": "due_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Bool",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6a53dab1439ae85c8f42451893b09756fd13bcfd756d9e9073017e7b2df44913"
+}

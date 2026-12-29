@@ -14,7 +14,7 @@ vi.mock('./useToast', () => ({ useToast: () => ({ success: toastSuccess, error: 
 
 import { getAppendOnlyStatus, keepArchive } from '../api/appendOnly'
 import { listRepoStats } from '../api/repos'
-import { appendOnlyStatusFixture } from '../test-utils/appendOnlyFixtures'
+import { appendOnlyStatusFixture, pendingDeletionFixture } from '../test-utils/appendOnlyFixtures'
 import { appendOnly, repoFixture } from '../test-utils/repoFixtures'
 import { useQueuedDeletions } from './useQueuedDeletions'
 import type { RepoArchive } from '../utils/repoArchive'
@@ -36,14 +36,24 @@ function archive(repoId: number, name: string): RepoArchive {
 
 const queuedStatus = appendOnlyStatusFixture({
   pending_deletions: [
-    {
-      archive_name: 'old',
-      reason: 'manual',
-      requested_by: 'admin',
-      requested_at: '2026-10-25T10:00:00Z',
-      forced: false,
-    },
+    pendingDeletionFixture({ waiting_reason: 'borg could not reach the host' }),
+    pendingDeletionFixture({ archive_name: 'new', state: 'deleting', waiting_reason: null }),
   ],
+})
+
+const DUE = '2026-11-01T10:00:00Z'
+const scheduledStatus = appendOnlyStatusFixture({
+  pending_deletions: [
+    pendingDeletionFixture({ state: 'scheduled', due_at: DUE, waiting_reason: null }),
+  ],
+})
+
+const stoppedStatus = appendOnlyStatusFixture({
+  maintenance: {
+    ...appendOnlyStatusFixture().maintenance!,
+    next_run_at: null,
+    stopped: { since: '2026-10-25T10:00:00Z', vanished_archives: ['gone'] },
+  },
 })
 
 function setup(options: { isAdmin?: boolean; appendOnlyRepoIds?: number[] | undefined } = {}) {
@@ -73,26 +83,57 @@ describe('useQueuedDeletions', () => {
     toastError.mockReset()
   })
 
-  it('finds the append-only repositories itself and marks what is queued there', async () => {
+  it('finds the append-only repositories itself and marks what was left waiting there', async () => {
     const { queued } = setup()
     await flushPromises()
 
     expect(getAppendOnlyStatus).toHaveBeenCalledTimes(1)
     expect(getAppendOnlyStatus).toHaveBeenCalledWith(1)
-    expect(queued.isAppendOnly(1)).toBe(true)
-    expect(queued.isAppendOnly(2)).toBe(false)
     expect(queued.queuedKeys.value).toEqual(['1/old'])
+    expect(queued.waitingReason({ repo_id: 1, name: 'old' })).toBe('borg could not reach the host')
     expect(queued.isQueued({ repo_id: 2, name: 'old' })).toBe(false)
+    expect(queued.waitingReason({ repo_id: 2, name: 'old' })).toBeNull()
+  })
+
+  it('tells a deletion being carried out from one left waiting', async () => {
+    const { queued } = setup()
+    await flushPromises()
+
+    expect(queued.isDeleting({ repo_id: 1, name: 'new' })).toBe(true)
+    expect(queued.isQueued({ repo_id: 1, name: 'new' })).toBe(false)
+    expect(queued.isDeleting({ repo_id: 1, name: 'old' })).toBe(false)
+    expect(queued.isDeleting({ repo_id: 1, name: 'unknown' })).toBe(false)
+    expect(queued.isDeleting({ repo_id: 2, name: 'new' })).toBe(false)
+  })
+
+  it('knows that a deletion can only wait while maintenance is stopped', async () => {
+    const { queued } = setup()
+    await flushPromises()
+    expect(queued.isStopped(1)).toBe(false)
+
+    vi.mocked(getAppendOnlyStatus).mockResolvedValue(stoppedStatus)
+    await queued.reload()
+
+    expect(queued.isStopped(1)).toBe(true)
+    expect(queued.isStopped(2)).toBe(false)
+  })
+
+  it('skips a repository the server has no status of', async () => {
+    vi.mocked(getAppendOnlyStatus).mockResolvedValue(undefined as never)
+    const { queued } = setup()
+    await flushPromises()
+
+    expect(queued.queuedKeys.value).toEqual([])
+    expect(queued.isStopped(1)).toBe(false)
   })
 
   it('uses the repositories the caller already knows', async () => {
-    const { queued } = setup({ appendOnlyRepoIds: [2] })
+    setup({ appendOnlyRepoIds: [2] })
     await flushPromises()
 
     expect(listRepoStats).not.toHaveBeenCalled()
     expect(getAppendOnlyStatus).toHaveBeenCalledWith(2)
-    expect(queued.isAppendOnly(2)).toBe(true)
-    expect(queued.isAppendOnly(1)).toBe(false)
+    expect(getAppendOnlyStatus).toHaveBeenCalledTimes(1)
   })
 
   it('asks nothing of a viewer who may not delete', async () => {
@@ -111,24 +152,91 @@ describe('useQueuedDeletions', () => {
     expect(queued.queuedKeys.value).toEqual([])
   })
 
+  it('does not know what a repository does with deletions before it has answered', async () => {
+    const { queued } = setup()
+    expect(queued.isKnown(1)).toBe(false)
+    expect(queued.isKnown(2)).toBe(false)
+
+    await flushPromises()
+
+    expect(queued.isKnown(1)).toBe(true)
+    expect(queued.isKnown(2)).toBe(true)
+  })
+
+  it('does not take one scheduled deletion as knowing how long the others are kept', () => {
+    const { queued } = setup()
+    queued.markQueued({ repo_id: 1, name: 'old' }, DUE)
+    expect(queued.isKnown(1)).toBe(false)
+
+    queued.markQueued({ repo_id: 1, name: 'new' }, null)
+    expect(queued.isKnown(1)).toBe(true)
+  })
+
+  it('knows at once of a repository the caller says is not append-only', () => {
+    const { queued } = setup({ appendOnlyRepoIds: [2] })
+    expect(queued.isKnown(1)).toBe(true)
+    expect(queued.isKnown(2)).toBe(false)
+  })
+
+  it('remembers which repositories are append-only when their status cannot be read', async () => {
+    vi.mocked(getAppendOnlyStatus).mockRejectedValueOnce(new Error('boom'))
+    const { queued } = setup()
+    await flushPromises()
+    expect(queued.isKnown(1)).toBe(false)
+    expect(queued.isKnown(2)).toBe(true)
+
+    await queued.reload()
+
+    expect(queued.isKnown(1)).toBe(true)
+    expect(queued.delayDays(1)).toBe(7)
+    expect(listRepoStats).toHaveBeenCalledTimes(1)
+  })
+
   it('marks a deletion just queued before the server list catches up', async () => {
     const { queued } = setup()
     await flushPromises()
 
-    queued.markQueued({ repo_id: 1, name: 'new' })
+    queued.markQueued({ repo_id: 1, name: 'new' }, null)
     expect(queued.queuedKeys.value).toEqual(['1/old', '1/new'])
   })
 
-  it('takes a queued deletion as the server saying the repository is append-only', async () => {
-    // The cached list was read before repository 2 turned append-only.
+  it('takes a queued deletion as the server saying maintenance is stopped', async () => {
+    // The status was read before repository 2 turned append-only and stopped.
     const { queued } = setup()
     await flushPromises()
-    expect(queued.isAppendOnly(2)).toBe(false)
+    expect(queued.isStopped(2)).toBe(false)
 
-    queued.markQueued({ repo_id: 2, name: 'late' })
+    queued.markQueued({ repo_id: 2, name: 'late' }, null)
 
-    expect(queued.isAppendOnly(2)).toBe(true)
+    expect(queued.isStopped(2)).toBe(true)
     expect(queued.isQueued({ repo_id: 2, name: 'late' })).toBe(true)
+    expect(queued.waitingReason({ repo_id: 2, name: 'late' })).toContain('stopped')
+  })
+
+  it('says when a scheduled deletion is carried out', async () => {
+    vi.mocked(getAppendOnlyStatus).mockResolvedValue(scheduledStatus)
+    const { queued } = setup()
+    await flushPromises()
+
+    expect(queued.delayDays(1)).toBe(7)
+    expect(queued.delayDays(2)).toBe(0)
+    expect(queued.dueAt({ repo_id: 1, name: 'old' })).toBe(DUE)
+    expect(queued.dueAt({ repo_id: 1, name: 'new' })).toBeNull()
+    expect(queued.waitingReason({ repo_id: 1, name: 'old' })).toBeNull()
+    expect(queued.isDeleting({ repo_id: 1, name: 'old' })).toBe(false)
+    expect(queued.queuedKeys.value).toEqual(['1/old'])
+    expect(queued.dueDates.value).toEqual({ '1/old': DUE })
+  })
+
+  it('marks a deletion just scheduled without taking maintenance as stopped', async () => {
+    const { queued } = setup()
+    await flushPromises()
+
+    queued.markQueued({ repo_id: 1, name: 'new' }, DUE)
+
+    expect(queued.dueAt({ repo_id: 1, name: 'new' })).toBe(DUE)
+    expect(queued.isStopped(1)).toBe(false)
+    expect(queued.delayDays(1)).toBe(7)
   })
 
   it('keeps an archive and refreshes the queue', async () => {
@@ -177,7 +285,7 @@ describe('useQueuedDeletions', () => {
       }),
     )
     const inFlight = queued.reload()
-    queued.markQueued({ repo_id: 1, name: 'new' })
+    queued.markQueued({ repo_id: 1, name: 'new' }, null)
 
     // It was read before the deletion was queued, so it does not know of it.
     answer(appendOnlyStatusFixture())

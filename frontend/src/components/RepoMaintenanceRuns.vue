@@ -6,13 +6,19 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 <script setup lang="ts">
 import { formatBytes, formatDate, formatDuration } from '../utils/format'
 import { badgeClass } from '../utils/badge'
-import { maintenanceOutcomeBadge, maintenanceRunSeconds } from '../utils/appendOnly'
+import {
+  deletionDateText,
+  maintenanceOutcomeBadge,
+  maintenanceRunLabel,
+  maintenanceRunSeconds,
+} from '../utils/appendOnly'
 import type { MaintenanceRunResponse, PendingDeletionResponse } from '../types/generated'
 
 /**
- * The two tables under the maintenance schedule: archives waiting to be
- * removed by hand-requested deletion, and what past runs did. Retention-driven
- * deletions are not listed in advance - they are decided when a run starts.
+ * The two tables under the maintenance schedule: archives whose hand-requested
+ * deletion has not been carried out yet, and what past runs did.
+ * Retention-driven deletions are not listed in advance - they are decided when
+ * a run starts.
  */
 defineProps<{
   pending: PendingDeletionResponse[]
@@ -20,7 +26,18 @@ defineProps<{
   busy: boolean
 }>()
 
-const emit = defineEmits<{ keep: [archiveName: string] }>()
+const emit = defineEmits<{ keep: [archiveName: string]; deleteNow: [archiveName: string] }>()
+
+function statusText(item: PendingDeletionResponse): string {
+  switch (item.state) {
+    case 'scheduled':
+      return deletionDateText(item.due_at)
+    case 'deleting':
+      return 'Deleting'
+    case 'left_waiting':
+      return item.waiting_reason ?? 'Waiting for the next run'
+  }
+}
 </script>
 
 <template>
@@ -30,7 +47,7 @@ const emit = defineEmits<{ keep: [archiveName: string] }>()
       v-if="pending.length === 0"
       class="muted runs-empty"
     >
-      Nothing is waiting. Archives you delete here are queued until the next maintenance run.
+      Nothing is waiting. Archives you delete are listed here until they are really deleted.
     </p>
     <div
       v-else
@@ -42,6 +59,7 @@ const emit = defineEmits<{ keep: [archiveName: string] }>()
             <th>Archive</th>
             <th>Requested by</th>
             <th>Requested at</th>
+            <th>Status</th>
             <th></th>
           </tr>
         </thead>
@@ -62,16 +80,30 @@ const emit = defineEmits<{ keep: [archiveName: string] }>()
             </td>
             <td>{{ item.requested_by ?? 'Unknown' }}</td>
             <td class="cell-date">{{ formatDate(item.requested_at) }}</td>
+            <td :class="{ muted: item.state !== 'deleting' }">{{ statusText(item) }}</td>
             <td>
-              <button
-                type="button"
-                class="btn btn-xs btn-ghost"
-                :disabled="busy"
-                :aria-label="`Keep ${item.archive_name}`"
-                @click="emit('keep', item.archive_name)"
+              <div
+                v-if="item.state !== 'deleting'"
+                class="panel-actions"
               >
-                Keep
-              </button>
+                <button
+                  type="button"
+                  class="btn btn-xs btn-ghost"
+                  :disabled="busy"
+                  :aria-label="`Keep ${item.archive_name}`"
+                  @click="emit('keep', item.archive_name)"
+                >
+                  Keep
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-xs btn-ghost btn-danger-text"
+                  :aria-label="`Delete ${item.archive_name} now`"
+                  @click="emit('deleteNow', item.archive_name)"
+                >
+                  Delete now
+                </button>
+              </div>
             </td>
           </tr>
         </tbody>
@@ -95,6 +127,7 @@ const emit = defineEmits<{ keep: [archiveName: string] }>()
         <thead>
           <tr>
             <th>Started</th>
+            <th>Run</th>
             <th>Result</th>
             <th>Archives removed</th>
             <th>Space freed</th>
@@ -107,6 +140,7 @@ const emit = defineEmits<{ keep: [archiveName: string] }>()
             :key="run.id"
           >
             <td class="cell-date">{{ formatDate(run.started_at) }}</td>
+            <td>{{ maintenanceRunLabel(run.kind) }}</td>
             <td>
               <span
                 class="badge"

@@ -526,20 +526,32 @@ async fn the_images_are_held_until_the_agent_lets_go() {
     assert!(!SnapshotLock::is_held(&host.path("vm.lock")).await.unwrap());
 }
 
-/// An agent that dies while its snapshot is being taken closes the
-/// connection. The domain goes back to its own disk and the next run works.
-#[tokio::test]
-async fn an_agent_that_dies_while_staging_leaves_no_overlay_behind() {
+/// A host whose one listed domain takes long to copy, its helper, and the
+/// domain's disks as they are before a snapshot.
+async fn copying_slowly() -> (Host, Running, String) {
     let host = Host::new().await;
     host.policy(r#""build01""#).await;
     host.state("switches", "MOCK_VIRT_HANG_COPY=30\n").await;
     let helper = host.start();
     let before = host.read_state("disks-build01").await;
+    (host, helper, before)
+}
 
+/// An agent staging the host's domains, once the copy has begun.
+async fn agent_in_mid_copy(host: &Host) -> JoinHandle<Result<(), VmHelperError>> {
     let client = host.client();
     let config = host.config();
     let agent = tokio::spawn(async move { client.stage_all(&config).await.map(drop) });
     host.called("qemu-img convert").await;
+    agent
+}
+
+/// An agent that dies while its snapshot is being taken closes the
+/// connection. The domain goes back to its own disk and the next run works.
+#[tokio::test]
+async fn an_agent_that_dies_while_staging_leaves_no_overlay_behind() {
+    let (host, helper, before) = copying_slowly().await;
+    let agent = agent_in_mid_copy(&host).await;
     assert_ne!(host.read_state("disks-build01").await, before);
     agent.abort();
 
@@ -559,16 +571,8 @@ async fn an_agent_that_dies_while_staging_leaves_no_overlay_behind() {
 /// back on its own disk before it exits.
 #[tokio::test]
 async fn a_stopping_helper_merges_before_it_exits() {
-    let host = Host::new().await;
-    host.policy(r#""build01""#).await;
-    host.state("switches", "MOCK_VIRT_HANG_COPY=30\n").await;
-    let helper = host.start();
-    let before = host.read_state("disks-build01").await;
-
-    let client = host.client();
-    let config = host.config();
-    let agent = tokio::spawn(async move { client.stage_all(&config).await.map(drop) });
-    host.called("qemu-img convert").await;
+    let (host, helper, before) = copying_slowly().await;
+    let agent = agent_in_mid_copy(&host).await;
     helper.stop().await;
 
     assert_eq!(host.read_state("disks-build01").await, before);
@@ -593,11 +597,7 @@ async fn greeted(host: &Host) -> UnixStream {
 
 #[tokio::test]
 async fn a_cancel_stops_the_run_and_closes_the_connection() {
-    let host = Host::new().await;
-    host.policy(r#""build01""#).await;
-    host.state("switches", "MOCK_VIRT_HANG_COPY=30\n").await;
-    let helper = host.start();
-    let before = host.read_state("disks-build01").await;
+    let (host, helper, before) = copying_slowly().await;
 
     let mut connection = greeted(&host).await;
     let request = Request::StageAll {

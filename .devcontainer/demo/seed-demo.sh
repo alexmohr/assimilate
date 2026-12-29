@@ -2976,8 +2976,8 @@ INSERT INTO repo_copies
 SELECT id, $VAULT_ID, true, false, '0 5 * * *', 48, NOW() + interval '6 days',
        NOW() - interval '7 hours', 'ok', NOW() - interval '7 hours'
 FROM repos WHERE name = 'database-hourly';
-INSERT INTO repo_copy_archives (repo_id, archive_id)
-SELECT c.repo_id, md5(n::text) || md5('demo' || n)
+INSERT INTO repo_copy_archives (repo_id, archive_id, archive_name)
+SELECT c.repo_id, md5(n::text) || md5('demo' || n), 'database-hourly-' || n
 FROM repo_copies c, generate_series(1, 24) AS n;
 SQL
 

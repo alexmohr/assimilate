@@ -215,7 +215,7 @@ If a step fails, the repository is put back as it was, and the reason is shown. 
 
 Deletes of single objects are undone the same way.
 
-If the repository has an [offsite copy](offsite-copies.md), the next copy stops and says that the repository went back to an earlier transaction. Select **Copy it anyway** there once you have checked the repository.
+If the repository has an [offsite copy](offsite-copies.md), the next copy stops and says that the repository went back to an earlier transaction. Select **Copy it anyway** there once you have checked the repository. If other repositories are [copied into it](offsite-copies.md#copies-in-another-repository), the next copy brings back the copies that were lost.
 
 ### When deletes cannot be undone
 

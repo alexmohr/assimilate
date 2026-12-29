@@ -22,9 +22,14 @@ use crate::{
         audit_trail::{AuditTarget, ClientIp},
         auth::{AuthUser, RequireAdmin},
     },
+    db::repo_copies::RepoCopySettings,
     error::ApiJson,
-    maintenance::{self, listing::Listing, real_host::RealHost},
-    test_support::{assert_audited, insert_auth_user},
+    maintenance::{
+        self,
+        listing::{BorgArchiveId, Listing},
+        real_host::RealHost,
+    },
+    test_support::{assert_audited, insert_auth_user, insert_test_repo},
 };
 
 const NOBODY_HURRIES: Duration = Duration::from_mins(1);
@@ -274,6 +279,51 @@ async fn an_undo_can_be_undone_while_nothing_was_written_since(pool: PgPool) {
         admin.undo(&plan).await.unwrap();
         assert_eq!(admin.last_undo().await.state, UndoState::Done);
         assert_eq!(host_archives(host).await, "web-1\n");
+    })
+    .await;
+}
+
+/// Another repository's archives are copied into this one. A copy made after
+/// the transaction it goes back to is lost, and has to be made again.
+#[ignore = "requires DATABASE_URL, borg and sshd"]
+#[sqlx::test(migrations = "./migrations")]
+async fn copies_an_undo_loses_are_not_taken_for_copied_any_more(pool: PgPool) {
+    RealHost::run(pool, "undo-copies", async |host| {
+        let pool = &host.state.pool;
+        let admin = Admin::of(host).await;
+        let source = insert_test_repo(&host.state, "source").await;
+        let settings = RepoCopySettings {
+            target_repo_id: host.repo_id,
+            enabled: true,
+            after_backup: false,
+            cron_expression: "0 5 * * *",
+            max_lag_hours: None,
+            next_run_at: None,
+        };
+        db::repo_copies::save(pool, source, &settings)
+            .await
+            .unwrap();
+        for (name, id) in [("web-1", "a1"), ("web-2", "a2"), ("web-3", "a3")] {
+            let id = BorgArchiveId::parse(id).unwrap();
+            db::repo_copies::record_copied(pool, (source, host.repo_id), &id, name)
+                .await
+                .unwrap();
+        }
+        host.backup("web-1", "monday").await.unwrap();
+        host.backup("web-2", "tuesday").await.unwrap();
+        host.sync().await;
+        host.agent_borg(&["delete", "::web-1"]).await.unwrap();
+        host.backup("web-3", "wednesday").await.unwrap();
+        host.sync().await;
+
+        let plan = admin.plan().await.unwrap();
+        assert_eq!(plan.lost_archives, ["web-3"]);
+        admin.undo(&plan).await.unwrap();
+
+        assert_eq!(admin.last_undo().await.state, UndoState::Done);
+        let mut copied = db::repo_copies::copied(pool, source).await.unwrap();
+        copied.sort();
+        assert_eq!(copied, ["a1", "a2"]);
     })
     .await;
 }

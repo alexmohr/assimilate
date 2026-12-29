@@ -8,7 +8,8 @@
 //! complete one and saves the half archive. So the end of the stream is only
 //! passed on once the export succeeded, and the archive gets its name last:
 //! until then it is called [`LEFTOVER_PREFIX`]..., also if the server dies in
-//! the middle, and the next run deletes it.
+//! the middle, and the next run deletes it. In an append-only repository that
+//! is left to maintenance, which takes any other delete for an attack.
 
 use std::{collections::HashMap, time::Duration};
 
@@ -132,9 +133,27 @@ impl Archive {
     }
 }
 
+/// Who asked for the deletion of an interrupted copy.
+const REQUESTED_BY: &str = "repository copy";
+
 /// What the copy of the archive `name` is called until it is complete.
 fn leftover_name(name: &str) -> String {
     archive_names::set_aside_name(&format!("{LEFTOVER_PREFIX}{name}"))
+}
+
+/// The same, or a numbered name while an interrupted copy among `in_target`
+/// still has that one.
+fn free_leftover_name(name: &str, in_target: &[Archive]) -> String {
+    let taken = |candidate: &String| in_target.iter().any(|a| a.name == *candidate);
+    let first = leftover_name(name);
+    if !taken(&first) {
+        return first;
+    }
+    (2..)
+        .take(in_target.len())
+        .map(|n: usize| leftover_name(&format!("{n}:{name}")))
+        .find(|candidate| !taken(candidate))
+        .unwrap_or(first)
 }
 
 #[derive(Deserialize)]
@@ -207,13 +226,22 @@ impl End {
         doing.check(output.status, &String::from_utf8_lossy(&output.stderr))
     }
 
-    /// Deletes the interrupted copies among `listed` and returns the others.
+    /// Deletes the interrupted copies among `listed`, or queues that for the
+    /// maintenance of an append-only repository, and returns the others.
     pub(super) async fn drop_leftovers(
         &self,
         listed: Vec<Archive>,
     ) -> Result<Vec<Archive>, StepError> {
         let (leftovers, complete): (Vec<_>, Vec<_>) =
             listed.into_iter().partition(Archive::is_leftover);
+        if let Some((pool, repo_id)) = &self.records
+            && db::append_only::is_repo_append_only(pool, *repo_id).await?
+        {
+            for Archive { name, .. } in leftovers {
+                db::append_only::queue_deletion(pool, *repo_id, &name, REQUESTED_BY, false).await?;
+            }
+            return Ok(complete);
+        }
         for Archive { name, .. } in leftovers {
             let archive = self.archive(&name);
             let args = ["delete", "--lock-wait", LOCK_WAIT_SECS, &archive];
@@ -226,8 +254,14 @@ impl End {
     }
 }
 
-/// Copies `archive` from `source` to `target`, where no archive has its name.
-pub(super) async fn copy(source: &End, target: &End, archive: &Archive) -> Result<(), StepError> {
+/// Copies `archive` from `source` to `target`, which holds `in_target` and no
+/// archive of its name.
+pub(super) async fn copy(
+    source: &End,
+    target: &End,
+    archive: &Archive,
+    in_target: &[Archive],
+) -> Result<(), StepError> {
     let archive = source
         .list_with(&[
             "--format",
@@ -239,7 +273,7 @@ pub(super) async fn copy(source: &End, target: &End, archive: &Archive) -> Resul
         .into_iter()
         .find(|listed| listed.id == archive.id)
         .ok_or(StepError::Gone)?;
-    let unfinished = target.archive(&leftover_name(&archive.name));
+    let unfinished = target.archive(&free_leftover_name(&archive.name, in_target));
 
     let export = source
         .borg

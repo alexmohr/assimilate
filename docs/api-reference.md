@@ -228,7 +228,7 @@ See [Agent Management](agents.md) for setup and configuration details.
 | `POST` | `/api/repos/{repo_id}/append-only/check` | Try both keys against the host and read its `authorized_keys` (admin only) |
 | `POST` | `/api/repos/{repo_id}/append-only/reapply` | Rewrite the host's `authorized_keys` for the login's repositories (admin only) |
 | `PUT` | `/api/repos/{repo_id}/append-only/certificates` | Turn a [certificate for each job](append-only.md#a-certificate-for-each-job) on or off for the repository's SSH login (admin only) |
-| `PUT` | `/api/repos/{repo_id}/append-only/maintenance` | Set the maintenance schedule (admin only) |
+| `PUT` | `/api/repos/{repo_id}/append-only/maintenance` | Set the maintenance schedule and how long deleted archives are kept (admin only) |
 | `POST` | `/api/repos/{repo_id}/append-only/maintenance/run` | Run maintenance now (admin only) |
 | `POST` | `/api/repos/{repo_id}/append-only/maintenance/resume` | Accept vanished archives and resume a stopped repository (admin only) |
 | `GET` / `PUT` / `DELETE` | `/api/repos/{repo_id}/offsite-copy` | Get, set or remove the repository's [offsite copy](offsite-copies.md). `GET` returns `null` if there is none, and never the secret access key (admin only) |
@@ -239,7 +239,8 @@ See [Agent Management](agents.md) for setup and configuration details.
 | `DELETE` | `/api/repos/{repo_id}/append-only/undo-deletes/files` | Remove the files an undo set aside on the host (admin only) |
 | `GET` / `PUT` / `DELETE` | `/api/repos/{repo_id}/repository-copy` | Get, set or remove the [copy of the archives in another repository](offsite-copies.md#copies-in-another-repository). `GET` returns `null` if there is none (admin only) |
 | `POST` | `/api/repos/{repo_id}/repository-copy/run` | Copy the archives the other repository does not have yet. `409` while they are being copied (admin only) |
-| `DELETE` | `/api/repos/{repo_id}/archives/{archive_name}/deletion` | Take an archive off the deletion queue of an append-only repository |
+| `DELETE` | `/api/repos/{repo_id}/archives/{archive_name}/deletion` | Call off a deletion that was not carried out yet in an append-only repository |
+| `POST` | `/api/repos/{repo_id}/archives/{archive_name}/deletion/now` | Carry that deletion out without waiting. Needs the caller's own `current_password` (admin only) |
 | `GET` | `/api/repos/{repo_id}/permissions` | List per-repo user permissions |
 | `PUT` | `/api/repos/{repo_id}/permissions/{user_id}` | Grant or update a user's repo permission |
 

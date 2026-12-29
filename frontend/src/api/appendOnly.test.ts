@@ -8,6 +8,7 @@ vi.mock('./client')
 
 import {
   checkAppendOnly,
+  deleteArchiveNow,
   getAppendOnlyStatus,
   keepArchive,
   planUndoDeletes,
@@ -60,10 +61,24 @@ describe('appendOnly api', () => {
 
   it('updates the maintenance schedule', async () => {
     vi.mocked(apiClient.put).mockResolvedValue({ data: { enabled: true } })
-    await updateMaintenance(4, { cron_expression: '0 4 * * 0', check_before_prune: true })
+    await updateMaintenance(4, {
+      cron_expression: '0 4 * * 0',
+      check_before_prune: true,
+      deletion_delay_days: 7,
+      current_password: null,
+    })
     expect(apiClient.put).toHaveBeenCalledWith('/repos/4/append-only/maintenance', {
       cron_expression: '0 4 * * 0',
       check_before_prune: true,
+      deletion_delay_days: 7,
+      current_password: null,
+    })
+  })
+
+  it('deletes a waiting archive now', async () => {
+    await deleteArchiveNow(4, 'a/b', { current_password: 'pw' })
+    expect(apiClient.post).toHaveBeenCalledWith('/repos/4/archives/a%2Fb/deletion/now', {
+      current_password: 'pw',
     })
   })
 

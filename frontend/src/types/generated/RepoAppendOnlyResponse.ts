@@ -11,7 +11,7 @@ export type RepoAppendOnlyResponse = {
    */
   maintenance_stopped: boolean;
   /**
-   * Archive deletions waiting for the next maintenance run.
+   * Archive deletions that have not been carried out yet.
    */
   pending_deletion_count: number;
 };

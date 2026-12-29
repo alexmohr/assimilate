@@ -82,6 +82,26 @@ async function backUp() {
   return report.archive_name;
 }
 
+/** Lets the user for the snapshots take them, as the page says, or not. */
+function allowSnapshots(allowed) {
+  nas.shell(
+    allowed
+      ? codeBlock(APPEND_ONLY_PAGE, "zfs allow")
+      : `zfs unallow -u ${SNAPSHOT_USER} ${DATASET}`,
+  );
+}
+
+/**
+ * Deletes an archive while no snapshot can be taken. The run that only deletes
+ * fails, so the deletion is left to the next full one.
+ */
+async function deleteInVain(name) {
+  const run = await server.deleteArchive(known.repository, name, minutes(10));
+  assert.equal(run.kind, "deletion");
+  assert.equal(run.outcome, "failed");
+  assert.match(run.detail, /nothing was written/);
+}
+
 /** The steps in the order of the pages. Each one builds on those before it. */
 const STEPS = {
   "TrueNAS installs and starts": async () => {
@@ -301,8 +321,11 @@ const STEPS = {
   },
 
   "maintenance takes a snapshot before it deletes": async () => {
+    await server.deleteWithoutWaiting(known.repository, PASSWORD);
+    allowSnapshots(false);
+    await deleteInVain(known.first);
+    allowSnapshots(true);
     const before = (await nas.snapshots(DATASET)).map(({ name }) => name);
-    await server.call("DELETE", archive(known.first));
     const run = await server.maintain(known.repository, minutes(10));
     assert.equal(run.outcome, "ok", run.detail);
     assert.equal(run.archives_removed, 1);
@@ -313,10 +336,10 @@ const STEPS = {
   },
 
   "maintenance without its snapshot writes nothing": async () => {
-    nas.shell(`zfs unallow -u ${SNAPSHOT_USER} ${DATASET}`);
+    allowSnapshots(false);
     const third = await backUp();
     known.third = third;
-    await server.call("DELETE", archive(third));
+    await deleteInVain(third);
     const run = await server.maintain(known.repository, minutes(10));
     assert.equal(run.outcome, "failed");
     assert.match(run.detail, /nothing was written/);
@@ -324,7 +347,7 @@ const STEPS = {
     assert.deepEqual(await server.archives(known.repository), [known.second, third].sort());
     // Keep it after all: a queued deletion would explain that it is gone below.
     await server.whenFree("DELETE", `${archive(third)}/deletion`, minutes(5));
-    nas.shell(codeBlock(APPEND_ONLY_PAGE, "zfs allow"));
+    allowSnapshots(true);
   },
 
   "the repository comes back from the snapshot": async () => {

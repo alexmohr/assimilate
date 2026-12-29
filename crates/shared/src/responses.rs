@@ -1563,9 +1563,13 @@ pub struct DeleteArchiveResponse {
     pub success: bool,
     /// Name of the archive.
     pub archive_name: String,
-    /// Whether the deletion is only queued for the repository's next
-    /// maintenance run (an append-only repository), rather than started now.
+    /// Whether the archive is kept for now, rather than being deleted right
+    /// away: the repository is append-only, and either the waiting time of the
+    /// deletion is not over or maintenance is stopped.
     pub queued: bool,
+    /// When the archive is deleted, while the deletion's waiting time is not
+    /// over.
+    pub due_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]

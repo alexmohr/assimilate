@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { ref } from 'vue'
-import { useArchiveDeletion } from './useArchiveDeletion'
+import { useArchiveDeletion, type DeletionOutcome } from './useArchiveDeletion'
 import type { RepoArchive } from '../utils/repoArchive'
 
 const toastSuccess = vi.fn()
@@ -58,6 +58,17 @@ function setup(overrides: Record<string, unknown> = {}) {
   }
 }
 
+/** A confirmed delete whose request is not answered until `release` is called. */
+function deleteInFlight() {
+  let release: () => void = () => {}
+  const gate = new Promise<DeletionOutcome>((resolve) => {
+    release = () => resolve({ queued: false, dueAt: null })
+  })
+  const { deletion } = setup({ deleteArchiveByName: vi.fn().mockReturnValue(gate) })
+  deletion.request(archive('one'))
+  return { deletion, inFlight: deletion.confirm(), release }
+}
+
 describe('useArchiveDeletion', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -82,14 +93,7 @@ describe('useArchiveDeletion', () => {
   })
 
   it('marks the archive as deleting before the request resolves', async () => {
-    let release: () => void = () => {}
-    const gate = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    const { deletion } = setup({ deleteArchiveByName: vi.fn().mockReturnValue(gate) })
-
-    deletion.request(archive('one'))
-    const inFlight = deletion.confirm()
+    const { deletion, inFlight, release } = deleteInFlight()
     // The DELETE only enqueues the borg job, so the row must show its
     // in-flight state from the moment the user confirms.
     expect(deletion.isDeleting(archive('one'))).toBe(true)
@@ -124,14 +128,7 @@ describe('useArchiveDeletion', () => {
   })
 
   it('will not close the dialog while the delete is in flight', async () => {
-    let release: () => void = () => {}
-    const gate = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    const { deletion } = setup({ deleteArchiveByName: vi.fn().mockReturnValue(gate) })
-
-    deletion.request(archive('one'))
-    const inFlight = deletion.confirm()
+    const { deletion, inFlight, release } = deleteInFlight()
     deletion.close()
     expect(deletion.pending.value?.name).toBe('one')
 
@@ -305,7 +302,7 @@ describe('useArchiveDeletion', () => {
       await deletion.confirm()
 
       expect(deletion.isDeleting(archive('one'))).toBe(false)
-      expect(onQueued).toHaveBeenCalledWith(archive('one'))
+      expect(onQueued).toHaveBeenCalledWith(archive('one'), null)
       expect(onDeleted).not.toHaveBeenCalled()
       expect(refreshRepo).toHaveBeenCalled()
       expect(toastSuccess).toHaveBeenCalledWith(expect.stringContaining('Deletion queued'))
@@ -327,7 +324,7 @@ describe('useArchiveDeletion', () => {
       const onQueued = vi.fn()
       const { deletion, onDeleted } = setup({
         willBeQueued: () => false,
-        deleteArchiveByName: vi.fn().mockResolvedValue(true),
+        deleteArchiveByName: vi.fn().mockResolvedValue({ queued: true, dueAt: null }),
         onQueued,
       })
 
@@ -336,7 +333,7 @@ describe('useArchiveDeletion', () => {
 
       // Not left as "deleting", and treated as queued.
       expect(deletion.isDeleting(archive('one'))).toBe(false)
-      expect(onQueued).toHaveBeenCalledWith(archive('one'))
+      expect(onQueued).toHaveBeenCalledWith(archive('one'), null)
       expect(onDeleted).not.toHaveBeenCalled()
       expect(toastSuccess).toHaveBeenCalledWith(expect.stringContaining('Deletion queued'))
     })
@@ -345,7 +342,7 @@ describe('useArchiveDeletion', () => {
       const onQueued = vi.fn()
       const { deletion, onDeleted } = setup({
         willBeQueued: () => true,
-        deleteArchiveByName: vi.fn().mockResolvedValue(false),
+        deleteArchiveByName: vi.fn().mockResolvedValue({ queued: false, dueAt: null }),
         onQueued,
       })
 

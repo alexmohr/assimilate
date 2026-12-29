@@ -59,6 +59,7 @@ impl From<EventType> for Severity {
             | EventType::BackupSkippedDependencyOffline
             | EventType::BackupWaitingForHost
             | EventType::OffsiteCopyBehind
+            | EventType::ArchiveDeletionRequested
             | EventType::AgentDisconnected => Self::Warning,
             EventType::BackupFailed
             | EventType::CheckFailed

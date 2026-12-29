@@ -6,6 +6,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 <script setup lang="ts">
 import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import { filesLabel, formatBytes, formatDate, formatDayYear } from '../utils/format'
+import { queuedDeletionText } from '../utils/appendOnly'
 import { extractBlobError } from '../utils/error'
 import { resolveArchiveHost } from '../utils/archiveHost'
 import { useToast } from '../composables/useToast'
@@ -140,10 +141,15 @@ const props = withDefaults(
     // entry stays clickable for an archive that's already being removed.
     deleting?: boolean
     /**
-     * Whether `archive` is waiting for its append-only repository's next
-     * maintenance run: the menu then offers to keep it instead of deleting it.
+     * Whether the deletion of `archive` is queued on its append-only
+     * repository but not carried out yet: the menu then offers to keep it, or
+     * to delete it without waiting.
      */
     queued?: boolean
+    /** Why it was left waiting. */
+    waitingReason?: string | null
+    /** When its deletion is carried out, while the waiting time is not over. */
+    dueAt?: string | null
     /** A Keep is in flight. */
     keeping?: boolean
     /**
@@ -176,6 +182,8 @@ const props = withDefaults(
     isAdmin: false,
     deleting: false,
     queued: false,
+    waitingReason: null,
+    dueAt: null,
     keeping: false,
     pathQueryKey: DEFAULT_ARCHIVE_PATH_QUERY_KEY,
     archives: () => [],
@@ -186,6 +194,8 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   'delete-archive': [archive: ArchiveEntry]
+  /** Deletes the queued `archive` without waiting any longer. */
+  'delete-now': [archive: ArchiveEntry]
   /** Takes the queued deletion of `archive` back. */
   'keep-archive': [archive: ArchiveEntry]
   /** `reveal` has been shown, so the caller can let go of it. */
@@ -809,8 +819,15 @@ function rowFacts(entry: DisplayEntry): string | null {
             </template>
             <template v-else-if="queued">
               <span aria-hidden="true">&middot;</span>
-              <span class="archive-head-queued">Removed at next maintenance</span>
+              <span class="archive-head-queued">{{ queuedDeletionText(dueAt) }}</span>
             </template>
+          </p>
+          <p
+            v-if="waitingReason"
+            class="archive-head-reason"
+            data-testid="deletion-waiting-reason"
+          >
+            Not deleted yet: {{ waitingReason }}
           </p>
         </div>
         <button
@@ -883,7 +900,17 @@ function rowFacts(entry: DisplayEntry): string | null {
             Keep archive
           </button>
           <button
-            v-else-if="isAdmin"
+            v-if="isAdmin && queued"
+            class="overflow-menu-item overflow-menu-item--danger archive-menu-item"
+            role="menuitem"
+            type="button"
+            @click="run(() => archive !== null && emit('delete-now', archive))"
+          >
+            <Trash2 :size="14" />
+            Delete now...
+          </button>
+          <button
+            v-if="isAdmin && !queued"
             class="overflow-menu-item overflow-menu-item--danger archive-menu-item"
             role="menuitem"
             type="button"
@@ -1341,6 +1368,13 @@ function rowFacts(entry: DisplayEntry): string | null {
   align-items: center;
   gap: var(--space-3);
   color: var(--danger);
+}
+
+.archive-head-reason {
+  margin: var(--space-2) 0 0;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
 }
 
 .archive-head-queued {

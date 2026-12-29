@@ -18,7 +18,10 @@ use shared::{
 };
 use totp_rs::{Algorithm, Builder, Totp};
 
-use super::auth::{AuthUser, SessionOrigin};
+use super::{
+    audit_trail::ClientIp,
+    auth::{AuthUser, SessionOrigin},
+};
 use crate::{
     AppState, db,
     error::{ApiError, ApiJson},
@@ -656,10 +659,23 @@ pub(crate) async fn verify_current_password(
     headers: &HeaderMap,
     password: String,
 ) -> Result<(), ApiError> {
-    let ip = state
-        .client_ip_resolver
-        .resolve(peer.ip(), headers)
-        .to_string();
+    let ip = state.client_ip_resolver.resolve(peer.ip(), headers);
+    verify_current_password_from(state, auth, ClientIp(Some(ip)), password).await
+}
+
+/// [`verify_current_password`] for a caller whose address is already resolved.
+///
+/// # Errors
+///
+/// Like [`verify_current_password`].
+pub(crate) async fn verify_current_password_from(
+    state: &AppState,
+    auth: &AuthUser,
+    ip: ClientIp,
+    password: String,
+) -> Result<(), ApiError> {
+    let ip =
+        ip.0.map_or_else(|| "unknown".to_owned(), |ip| ip.to_string());
     let checked = check_attempt(
         state,
         auth.user_id,

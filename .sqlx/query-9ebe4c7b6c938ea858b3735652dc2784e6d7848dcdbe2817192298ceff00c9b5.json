@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH trying AS (\n               UPDATE repo_pending_deletions SET started_at = NOW(), waiting_reason = NULL\n               WHERE repo_id = $1 AND due_at <= NOW()\n           )\n           SELECT NOW() AS \"now!: Timestamp\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "now!: Timestamp",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "9ebe4c7b6c938ea858b3735652dc2784e6d7848dcdbe2817192298ceff00c9b5"
+}

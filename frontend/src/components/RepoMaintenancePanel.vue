@@ -11,7 +11,10 @@ import { formatDate } from '../utils/format'
 import { cronToHuman } from '../utils/cron'
 import { useKeepArchive } from '../composables/useKeepArchive'
 import { useToast } from '../composables/useToast'
+import { useSystemModeStore } from '../stores/systemMode'
+import { MAX_DELETION_DELAY_DAYS } from '../utils/appendOnly'
 import CronBuilder from './CronBuilder.vue'
+import DeleteArchiveNowDialog from './DeleteArchiveNowDialog.vue'
 import PaneRow from './PaneRow.vue'
 import RepoMaintenanceRuns from './RepoMaintenanceRuns.vue'
 import RepoMaintenanceSnapshot from './RepoMaintenanceSnapshot.vue'
@@ -40,10 +43,16 @@ const { success: toastSuccess, error: toastError } = useToast()
 
 const cron = ref(props.maintenance.cron_expression)
 const checkBeforePrune = ref(props.maintenance.check_before_prune)
+/** Empty while the field is, which a number input reports as ''. */
+const delayDays = ref<number | ''>(props.maintenance.deletion_delay_days)
+const password = ref('')
 const saving = ref(false)
 const saveError = ref<string | null>(null)
 const starting = ref(false)
 const { keeping, keep: keepQueued } = useKeepArchive()
+const systemMode = useSystemModeStore()
+/** The queued archive to delete without waiting any longer. */
+const deletingNow = ref<string | null>(null)
 
 // Undoing deletes and maintenance both work on the whole repository.
 const busy = computed<boolean>(() => props.running || props.status.undo?.state === 'running')
@@ -53,15 +62,37 @@ const busy = computed<boolean>(() => props.running || props.status.undo?.state =
 const dirty = computed<boolean>(
   () =>
     cron.value !== props.maintenance.cron_expression ||
-    checkBeforePrune.value !== props.maintenance.check_before_prune,
+    checkBeforePrune.value !== props.maintenance.check_before_prune ||
+    delayDays.value !== props.maintenance.deletion_delay_days,
+)
+
+const delayValid = computed<boolean>(
+  () =>
+    Number.isInteger(delayDays.value) &&
+    Number(delayDays.value) >= 0 &&
+    Number(delayDays.value) <= MAX_DELETION_DELAY_DAYS,
+)
+
+// Shortening it would let a stolen session delete archives sooner, so the
+// server asks for the password. The desktop app has none anybody knows.
+const needsPassword = computed<boolean>(
+  () =>
+    delayValid.value &&
+    Number(delayDays.value) < props.maintenance.deletion_delay_days &&
+    !systemMode.isDesktop,
 )
 
 watch(
   () => props.maintenance,
   (next, prev) => {
-    if (cron.value === prev.cron_expression && checkBeforePrune.value === prev.check_before_prune) {
+    if (
+      cron.value === prev.cron_expression &&
+      checkBeforePrune.value === prev.check_before_prune &&
+      delayDays.value === prev.deletion_delay_days
+    ) {
       cron.value = next.cron_expression
       checkBeforePrune.value = next.check_before_prune
+      delayDays.value = next.deletion_delay_days
     }
   },
 )
@@ -75,8 +106,11 @@ async function save(): Promise<void> {
       await updateMaintenance(props.repoId, {
         cron_expression: cron.value,
         check_before_prune: checkBeforePrune.value,
+        deletion_delay_days: Number(delayDays.value),
+        current_password: needsPassword.value ? password.value : null,
       }),
     )
+    password.value = ''
     toastSuccess('Maintenance schedule saved.')
   } catch (e: unknown) {
     saveError.value = extractError(e)
@@ -88,6 +122,8 @@ async function save(): Promise<void> {
 function discard(): void {
   cron.value = props.maintenance.cron_expression
   checkBeforePrune.value = props.maintenance.check_before_prune
+  delayDays.value = props.maintenance.deletion_delay_days
+  password.value = ''
   saveError.value = null
 }
 
@@ -150,7 +186,8 @@ function keep(archiveName: string): Promise<void> {
         help="maintenance schedule"
       >
         <template #help>
-          When the server prunes, compacts and applies deletions you queued. Server time.
+          When the server prunes, compacts and checks the repository. Server time. Archives you
+          delete do not wait for this, only for the days below.
         </template>
         <CronBuilder v-model="cron" />
         <p class="field-hint">{{ cronToHuman(cron) || cron }}</p>
@@ -162,6 +199,41 @@ function keep(archiveName: string): Promise<void> {
         <ToggleSwitch
           v-model="checkBeforePrune"
           label="Check before pruning"
+        />
+      </PaneRow>
+      <PaneRow
+        title="Keep deleted archives for"
+        label-for="deletion-delay-days"
+        hint="days"
+        help="keeping deleted archives"
+      >
+        <template #help>
+          An archive somebody deletes is only really deleted after this many days. Until then you
+          can keep it, or delete it now to free its space. 0 deletes right away. A change applies to
+          archives deleted from then on.
+        </template>
+        <input
+          id="deletion-delay-days"
+          v-model.number="delayDays"
+          class="input"
+          type="number"
+          min="0"
+          :max="MAX_DELETION_DELAY_DAYS"
+          step="1"
+        />
+      </PaneRow>
+      <PaneRow
+        v-if="needsPassword"
+        title="Your password"
+        label-for="deletion-delay-password"
+        hint="Needed to keep deleted archives for less time"
+      >
+        <input
+          id="deletion-delay-password"
+          v-model="password"
+          class="input"
+          type="password"
+          autocomplete="current-password"
         />
       </PaneRow>
       <PaneRow title="Next run">
@@ -204,7 +276,7 @@ function keep(archiveName: string): Promise<void> {
       <button
         type="button"
         class="btn btn-primary"
-        :disabled="saving"
+        :disabled="saving || !delayValid || (needsPassword && password === '')"
         @click="save"
       >
         {{ saving ? 'Saving...' : 'Save schedule' }}
@@ -223,6 +295,14 @@ function keep(archiveName: string): Promise<void> {
       :runs="status.recent_runs"
       :busy="keeping"
       @keep="keep"
+      @delete-now="deletingNow = $event"
+    />
+
+    <DeleteArchiveNowDialog
+      :repo-id="repoId"
+      :archive-name="deletingNow"
+      @close="deletingNow = null"
+      @started="emit('changed')"
     />
   </div>
 </template>

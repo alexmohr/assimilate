@@ -1101,9 +1101,18 @@ describe('ArchiveFileBrowser', () => {
 
   it('offers Keep instead of Delete for an archive queued for maintenance', async () => {
     const archive = makeArchive('test-archive')
-    const wrapper = await mountWithEntries({ repoId: 5, archive, isAdmin: true, queued: true })
+    const wrapper = await mountWithEntries({
+      repoId: 5,
+      archive,
+      isAdmin: true,
+      queued: true,
+      waitingReason: 'borg could not reach the host',
+    })
 
     expect(wrapper.get('.archive-head-queued').text()).toBe('Removed at next maintenance')
+    expect(wrapper.get('[data-testid="deletion-waiting-reason"]').text()).toBe(
+      'Not deleted yet: borg could not reach the host',
+    )
     await openActions(wrapper)
     expect(menuItem(wrapper, 'Delete archive...')).toBeUndefined()
     const keepBtn = menuItem(wrapper, 'Keep archive')
@@ -1112,6 +1121,23 @@ describe('ArchiveFileBrowser', () => {
 
     expect(wrapper.emitted('keep-archive')?.[0]).toEqual([archive])
     expect(wrapper.emitted('delete-archive')).toBeFalsy()
+  })
+
+  it('says when a scheduled archive is deleted and offers to delete it now', async () => {
+    const archive = makeArchive('test-archive')
+    const wrapper = await mountWithEntries({
+      repoId: 5,
+      archive,
+      isAdmin: true,
+      queued: true,
+      dueAt: '2026-01-08T00:00:00Z',
+    })
+
+    expect(wrapper.get('.archive-head-queued').text()).toContain('Will be deleted on')
+    await openActions(wrapper)
+    await menuItem(wrapper, 'Delete now...')!.trigger('click')
+
+    expect(wrapper.emitted('delete-now')?.[0]).toEqual([archive])
   })
 
   it('waits while a Keep is in flight', async () => {

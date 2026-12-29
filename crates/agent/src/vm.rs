@@ -5089,10 +5089,6 @@ mod tests {
         );
     }
 
-    /// `virsh define` on an existing name rewrites that domain's persistent
-    /// definition rather than failing, so a restore onto a colliding name
-    /// would silently repoint a live machine's disks at the restored images.
-    /// The operator would find out at its next boot.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_definition_that_cannot_be_written_is_not_defined() {
@@ -5109,6 +5105,11 @@ mod tests {
         assert!(matches!(defined, Err(VmError::Io { .. })), "{defined:?}");
     }
 
+    /// `virsh define` on an existing name rewrites that domain's persistent
+    /// definition rather than failing, so a restore onto a colliding name
+    /// would silently repoint a live machine's disks at the restored images.
+    /// The operator would find out at its next boot.
+    #[cfg(unix)]
     #[tokio::test]
     async fn building_refuses_a_name_an_existing_domain_already_holds() {
         let host = FakeHost::new().await;

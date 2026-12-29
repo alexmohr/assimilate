@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO open_check_runs (run_id, agent_id, repo_id, schedule_id, automatic, requested_at, sent_at) VALUES ('sent', $1, $2, $3, true, now(), now()), ('waiting', $1, $2, $3, false, now(), NULL)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a123281656b973092d7ef6ebcc43e13d4ae0cb432c4d79463d43d8ab3a98fb57"
+}

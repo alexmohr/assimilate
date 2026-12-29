@@ -221,6 +221,25 @@ fn is_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-' | '.'))
 }
 
+/// The character one of the entities XML itself defines stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Entity(char);
+
+impl FromStr for Entity {
+    type Err = DescribeError;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Ok(Self(match name {
+            "amp" => '&',
+            "lt" => '<',
+            "gt" => '>',
+            "quot" => '"',
+            "apos" => '\'',
+            other => return Err(DescribeError::Entity(other.to_owned())),
+        }))
+    }
+}
+
 /// `text` with the entities XML itself defines replaced. libvirt writes no
 /// other; one that spells a character by its number could hide what it says.
 fn unescape(text: &str) -> Result<String, DescribeError> {
@@ -230,14 +249,8 @@ fn unescape(text: &str) -> Result<String, DescribeError> {
         let (entity, tail) = part
             .split_once(';')
             .ok_or(DescribeError::Malformed("an & starts no entity"))?;
-        plain.push(match entity {
-            "amp" => '&',
-            "lt" => '<',
-            "gt" => '>',
-            "quot" => '"',
-            "apos" => '\'',
-            other => return Err(DescribeError::Entity(other.to_owned())),
-        });
+        let Entity(character) = entity.parse()?;
+        plain.push(character);
         plain.push_str(tail);
     }
     Ok(plain)

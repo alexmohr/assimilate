@@ -140,34 +140,37 @@ pub(super) async fn run_backup_task(
         .then(|| RunCanary::new(engine.task_registry().clone()));
 
     let (log_tx, log_forwarder) = spawn_log_forwarder(repo_id, schedule_id, outbound_tx.clone());
-    let completed: CompletedBackup = match engine
-        .run_backup_with_dumps(&target, canary.as_mut(), Some(log_tx), dumps.as_ref())
-        .await
-    {
-        Ok(result) => build_backup_report(
-            repo_id,
-            schedule_id,
-            started_at,
-            run_id.clone(),
-            with_setup_warnings(result, &target.setup_warnings),
-        ),
-        Err(e) => {
-            let failed_command_source = e.failed_command_source();
-            let (reason, command) = failure_of(repo_id, e, borg_command);
-            let mut report = make_failed_report(
+    let completed: CompletedBackup = {
+        // Held until borg has read the images; then the next run may replace
+        // them.
+        let _machines = machines;
+        match engine
+            .run_backup_with_dumps(&target, canary.as_mut(), Some(log_tx), dumps.as_ref())
+            .await
+        {
+            Ok(result) => build_backup_report(
                 repo_id,
                 schedule_id,
                 started_at,
-                reason,
                 run_id.clone(),
-                Some(command),
-            );
-            report.failed_command_source = failed_command_source;
-            failed_with_setup_warnings(report, &target.setup_warnings).into()
+                with_setup_warnings(result, &target.setup_warnings),
+            ),
+            Err(e) => {
+                let failed_command_source = e.failed_command_source();
+                let (reason, command) = failure_of(repo_id, e, borg_command);
+                let mut report = make_failed_report(
+                    repo_id,
+                    schedule_id,
+                    started_at,
+                    reason,
+                    run_id.clone(),
+                    Some(command),
+                );
+                report.failed_command_source = failed_command_source;
+                failed_with_setup_warnings(report, &target.setup_warnings).into()
+            }
         }
     };
-    // Borg has read the images, so the next run may replace them.
-    drop(machines);
 
     if let Some(dumps) = dumps {
         dumps.remove().await;

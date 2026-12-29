@@ -19,6 +19,7 @@ use shared::{
 
 use crate::{
     AppState, config_assembler, db,
+    db::job_queue::RunTarget,
     job_queue::{JobAgent, JobRepo, JobSpec, JobTicket, NotAdmitted},
     power,
     repo_op_tracker::RepoOpTracker,
@@ -95,8 +96,23 @@ pub async fn run_targets_sequential(
 ) -> usize {
     let mut dispatched: usize = 0;
     let mut marked_triggered = false;
+    let run_target_of = |target: &db::ScheduleRunTarget, repo_id: RepoId| RunTarget {
+        run_id: request.run_id.clone(),
+        agent_id: target.agent_id,
+        repo_id: repo_id.0,
+    };
+    let plan = state
+        .repo_lock
+        .jobs()
+        .plan(targets.iter().flat_map(|target| {
+            request
+                .repo_ids
+                .iter()
+                .map(move |repo_id| run_target_of(target, *repo_id))
+        }));
     for target in &targets {
         for repo_id in &request.repo_ids {
+            plan.reached(&run_target_of(target, *repo_id));
             if run_target(&state, target, &request, *repo_id, &mut marked_triggered).await {
                 dispatched = dispatched.saturating_add(1);
             }

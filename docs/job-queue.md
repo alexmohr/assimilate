@@ -60,7 +60,7 @@ Cancelling needs permission to modify schedules on the repository, the same as c
 
 ## Restarting the server
 
-The queue is kept in memory. When the server restarts, a scheduled run that was still waiting is closed: as **skipped** if its schedule is due again and starts anew, otherwise as **failed** with the reason. A **Run now** that was waiting is sent once its agent reconnects. A check or verify that was waiting is dropped without a record unless it was started with **Run now**.
+The queue is kept in memory. When the server restarts, a scheduled run that was still waiting is closed: as **skipped** if its schedule is due again and starts anew, otherwise as **failed** with the reason. A **Run now** that was waiting joins the queue again once its agent reconnects. A check or verify that was waiting is dropped without a record unless it was started with **Run now**.
 
 ## Metrics
 

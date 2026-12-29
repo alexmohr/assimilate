@@ -55,6 +55,44 @@ pub async fn cancel_pending_backup_reports_except(
     .map_err(ApiError::Database)
 }
 
+/// A backup a person asked for that has not been sent to its agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedRun {
+    /// The repository it writes to.
+    pub repo_id: i64,
+    /// The schedule it belongs to.
+    pub schedule_id: i64,
+    /// The run.
+    pub run_id: String,
+}
+
+/// The backups a person asked for that wait for `agent_id`, oldest first. One
+/// without a run id is given one, as nothing could tell whether it was sent.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if a database query fails.
+pub async fn runs_queued_by_hand(pool: &PgPool, agent_id: i64) -> Result<Vec<QueuedRun>, ApiError> {
+    sqlx::query!(
+        "UPDATE backup_reports SET run_id = gen_random_uuid()::text WHERE agent_id = $1 AND \
+         status = 'pending' AND NOT automatic AND schedule_id IS NOT NULL AND run_id IS NULL",
+        agent_id,
+    )
+    .execute(pool)
+    .await
+    .map_err(ApiError::Database)?;
+    sqlx::query_as!(
+        QueuedRun,
+        "SELECT repo_id, schedule_id AS \"schedule_id!\", run_id AS \"run_id!\" FROM \
+         backup_reports WHERE agent_id = $1 AND status = 'pending' AND NOT automatic AND \
+         schedule_id IS NOT NULL AND run_id IS NOT NULL ORDER BY started_at ASC",
+        agent_id,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::Database)
+}
+
 /// What [`lock_report_for_dispatch`] found for one target of a run.
 pub enum DispatchLock {
     /// The run was cancelled before its trigger went out: send nothing.

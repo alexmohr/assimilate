@@ -616,6 +616,8 @@ mod tests {
     mod queued_runs;
     mod shared_repo;
 
+    use queued_runs::{connect, has_backup, is_backup, next_backup, run_to_its_end};
+
     use crate::{
         catch_up,
         notifications::EventType,
@@ -6239,6 +6241,9 @@ exit 0
         .execute(&pool)
         .await
         .expect("insert started and pending runs");
+        crate::db::update_repo_ssh_host_key(&pool, repo.id, "ssh-ed25519 AAAATEST")
+            .await
+            .expect("pin host key");
         let state = build_test_state(pool.clone());
         // The previous process connected and has since gone away.
         state
@@ -6249,13 +6254,26 @@ exit 0
         let mut ui = state.ui_broadcast.subscribe();
 
         let (sink, sent) = recording_sink();
-        Box::pin(serve_agent(
+        let connection = tokio::spawn(serve_agent(
             ClientIp::default(),
             sink,
-            frames(vec![hello_frame("restarted-host", SOCKET_TOKEN)]),
+            frames_then_open(vec![hello_frame("restarted-host", SOCKET_TOKEN)]),
             state,
-        ))
-        .await;
+        ));
+        timeout(Duration::from_secs(10), async {
+            while !sent_messages(&sent).iter().any(|m| {
+                matches!(
+                    m,
+                    ServerToAgent::RunBackupNow { run_id: Some(run_id), .. }
+                        if run_id == "run-queued"
+                )
+            }) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the queued run is sent");
+        connection.abort();
 
         let outcome = outcomes.try_recv().expect("the lost backup is settled");
         assert_eq!((outcome.repo_id, outcome.success), (repo.id, false));
@@ -6281,10 +6299,6 @@ exit 0
             e,
             ServerToUi::BackupStopped { repo_id, schedule_id: Some(s), .. }
                 if *repo_id == repo.id && *s == schedule.id
-        )));
-        assert!(sent_messages(&sent).iter().any(|m| matches!(
-            m,
-            ServerToAgent::RunBackupNow { run_id: Some(run_id), .. } if run_id == "run-queued"
         )));
     }
 
@@ -6665,6 +6679,7 @@ exit 0
             .await
             .expect("pin host key");
         let state = build_test_state(pool);
+        let mut to_agent = connect(&state, agent.id).await;
 
         let (mut sink, sent) = recording_sink();
         let ((), logs) = crate::test_support::formatted_logs_while(Box::pin(
@@ -6683,10 +6698,10 @@ exit 0
             m,
             ServerToAgent::CancelBackup { repo_id } if repo_id.0 == repo.id
         )));
-        assert!(messages.iter().any(|m| matches!(
-            m,
-            ServerToAgent::RunBackupNow { run_id: Some(run_id), .. } if run_id == "run-pending"
-        )));
+        assert_eq!(
+            next_backup(&mut to_agent).await.as_deref(),
+            Some("run-pending")
+        );
     }
 
     /// Only the runs a person queued with Run now are handed to a
@@ -6721,18 +6736,27 @@ exit 0
         )
         .await
         .expect("insert manual run");
-        let state = build_test_state(pool);
+        crate::db::update_repo_ssh_host_key(&pool, repo.id, "ssh-ed25519 AAAATEST")
+            .await
+            .expect("pin host key");
+        let state = build_test_state(pool.clone());
+        let mut to_agent = connect(&state, agent.id).await;
 
         let (mut sink, sent) = recording_sink();
         send_reconnect_catchup(&state, &mut sink, &agent.hostname, agent.id, None).await;
 
-        let messages = sent_messages(&sent);
+        assert_eq!(
+            next_backup(&mut to_agent).await.as_deref(),
+            Some("run-manual")
+        );
+        run_to_its_end(&pool, &state, agent.id, repo.id, "run-manual").await;
+        state
+            .background_task_tracker
+            .assert_idle(Duration::from_secs(10))
+            .await;
         assert!(
-            matches!(
-                messages.as_slice(),
-                [ServerToAgent::RunBackupNow { run_id: Some(run_id), .. }] if run_id == "run-manual"
-            ),
-            "only the manual run may be handed over: {messages:?}"
+            !has_backup(&mut to_agent) && !sent_messages(&sent).iter().any(is_backup),
+            "only the manual run may be handed over"
         );
     }
 
@@ -6828,10 +6852,20 @@ exit 0
             logs.contains("failed to notify agent of cancelled backup on reconnect"),
             "{logs}"
         );
-        assert!(
-            logs.contains("failed to send pending RunBackupNow on reconnect"),
-            "{logs}"
-        );
+        // The run is left for the next reconnect.
+        state
+            .background_task_tracker
+            .assert_idle(Duration::from_secs(10))
+            .await;
+        let pending = sqlx::query_scalar!(
+            "SELECT COUNT(*) AS \"count!\" FROM backup_reports WHERE agent_id = $1 AND status = \
+             'pending'",
+            agent.id
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("count pending runs");
+        assert_eq!(pending, 1);
 
         pool.close().await;
         let (mut sink, sent) = recording_sink();
@@ -6845,6 +6879,10 @@ exit 0
         );
         assert!(
             logs.contains("failed to close queued runs of deleted schedules on reconnect"),
+            "{logs}"
+        );
+        assert!(
+            logs.contains("failed to look up the runs queued for the agent on reconnect"),
             "{logs}"
         );
         assert!(sent_messages(&sent).is_empty());

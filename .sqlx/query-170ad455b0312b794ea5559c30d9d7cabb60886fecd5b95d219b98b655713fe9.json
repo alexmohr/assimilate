@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT repo_id, schedule_id, run_id FROM backup_reports WHERE agent_id = $1 AND status = 'pending' AND NOT automatic AND schedule_id IS NOT NULL ORDER BY started_at ASC",
+  "query": "SELECT repo_id, schedule_id AS \"schedule_id!\", run_id AS \"run_id!\" FROM backup_reports WHERE agent_id = $1 AND status = 'pending' AND NOT automatic AND schedule_id IS NOT NULL AND run_id IS NOT NULL ORDER BY started_at ASC",
   "describe": {
     "columns": [
       {
@@ -16,7 +16,7 @@
       },
       {
         "ordinal": 1,
-        "name": "schedule_id",
+        "name": "schedule_id!",
         "type_info": "Int8",
         "origin": {
           "Table": {
@@ -27,7 +27,7 @@
       },
       {
         "ordinal": 2,
-        "name": "run_id",
+        "name": "run_id!",
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -48,5 +48,5 @@
       true
     ]
   },
-  "hash": "8ea9364acb9d4f8cee436643daa95d530e8aaf4f5bbf3d92e94b1addfb8ec366"
+  "hash": "170ad455b0312b794ea5559c30d9d7cabb60886fecd5b95d219b98b655713fe9"
 }

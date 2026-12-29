@@ -55,18 +55,6 @@ pub(super) const INVALID_BUILD_REASON: &str = "invalid build details";
 /// regenerated or the agent deleted.
 pub(super) const REVOKED_REASON: &str = "agent token revoked";
 
-#[derive(sqlx::FromRow)]
-#[allow(
-    clippy::struct_field_names,
-    reason = "these are distinct foreign-key/identifier columns from the backup_reports table, \
-              not a repeated affix to strip"
-)]
-struct PendingBackupRow {
-    repo_id: i64,
-    schedule_id: Option<i64>,
-    run_id: Option<String>,
-}
-
 /// The agent a presented token belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AuthenticatedAgent {
@@ -714,7 +702,7 @@ pub(super) async fn send_reconnect_catchup<Si>(
     // Runs the server started itself (scheduled runs and catch-ups) are left
     // out: one per missed occurrence would stack up here, and what a missed
     // occurrence runs is the catch-up's to decide - see `crate::catch_up`.
-    hand_over_pending_runs(state, ws_sink, hostname, agent_id).await;
+    hand_over_pending_runs(state, hostname, agent_id).await;
     hand_over_queued_checks(state, hostname, agent_id).await;
 
     // After the config push above: the agent needs the repo's config to run
@@ -722,70 +710,41 @@ pub(super) async fn send_reconnect_catchup<Si>(
     spawn_restore_catchup(state, agent_id, hostname, instance_id);
 }
 
-/// Hands the agent the runs a person queued for it while it was away.
+/// Hands the agent the runs a person queued for it while it was away, through
+/// the job queue, so that they wait for their turn and their repository.
 ///
-/// One that is still in the job queue is left to it, or it would run twice.
-/// While limits are set the others join the queue too; without any, they are
-/// sent at once.
-async fn hand_over_pending_runs<S>(state: &AppState, ws_sink: &mut S, hostname: &str, agent_id: i64)
-where
-    S: Sink<Message> + Unpin,
-{
-    let Ok(rows) = sqlx::query_as!(
-        PendingBackupRow,
-        "SELECT repo_id, schedule_id, run_id FROM backup_reports WHERE agent_id = $1 AND status = \
-         'pending' AND NOT automatic AND schedule_id IS NOT NULL ORDER BY started_at ASC",
-        agent_id,
-    )
-    .fetch_all(&state.pool)
-    .await
-    else {
-        return;
+/// One the queue knows of already is left to it: it still waits there, or the
+/// dispatch it belongs to gets to it once the hosts before it are done.
+async fn hand_over_pending_runs(state: &AppState, hostname: &str, agent_id: i64) {
+    let runs = match db::dispatch::runs_queued_by_hand(&state.pool, agent_id).await {
+        Ok(runs) => runs,
+        Err(e) => {
+            tracing::error!(
+                hostname = %hostname,
+                error = %e,
+                "failed to look up the runs queued for the agent on reconnect"
+            );
+            return;
+        }
     };
-    let jobs = state.repo_lock.jobs();
-    jobs.refresh_limits(&state.pool).await;
-    let limited = !jobs.limits().is_unlimited();
-    let in_queue = jobs.unsent_runs(agent_id);
-    for row in rows {
-        let PendingBackupRow {
+    let in_queue = state.repo_lock.jobs().unsent_runs(agent_id);
+    for run in runs {
+        let db::dispatch::QueuedRun {
             repo_id,
             schedule_id,
             run_id,
-        } = row;
+        } = run;
         if in_queue
             .iter()
-            .any(|(run, repo)| *repo == repo_id && Some(run) == run_id.as_ref())
+            .any(|(queued, repo)| *repo == repo_id && *queued == run_id)
         {
             continue;
         }
-        if limited && let (Some(schedule_id), Some(run_id)) = (schedule_id, &run_id) {
-            let target = db::ScheduleRunTarget {
-                agent_id,
-                hostname: hostname.to_owned(),
-            };
-            queue_pending_run(state, target, repo_id, schedule_id, run_id.clone()).await;
-            continue;
-        }
-        let msg = ServerToAgent::RunBackupNow {
-            repo_id: shared::types::RepoId(repo_id),
-            schedule_id,
-            request_id: None,
-            run_id,
+        let target = db::ScheduleRunTarget {
+            agent_id,
+            hostname: hostname.to_owned(),
         };
-        if send_ws_message(ws_sink, &msg).await {
-            tracing::info!(
-                hostname = %hostname,
-                repo_id,
-                schedule_id,
-                "sent pending RunBackupNow on reconnect"
-            );
-        } else {
-            tracing::warn!(
-                hostname = %hostname,
-                repo_id,
-                "failed to send pending RunBackupNow on reconnect"
-            );
-        }
+        queue_pending_run(state, target, repo_id, schedule_id, run_id).await;
     }
 }
 

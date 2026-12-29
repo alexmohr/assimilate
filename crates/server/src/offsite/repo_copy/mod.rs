@@ -206,8 +206,8 @@ async fn step(
     let source = End::open(state, repo_id).await?;
     let target = End::open(state, target_repo_id).await?;
     let listed = source.list().await?;
-    let there = target.list().await?;
-    let there = target.drop_leftovers(there).await?;
+    let in_target = target.list().await?;
+    let there = target.drop_leftovers(in_target.clone()).await?;
 
     let ids: Vec<String> = listed.iter().map(|a| a.id.as_str().to_owned()).collect();
     repo_copies::forget_gone(pool, repo_id, &ids).await?;
@@ -233,7 +233,7 @@ async fn step(
     let result = if there.iter().any(|b| b.name == archive.name) {
         Err(StepError::NameTaken)
     } else {
-        transfer::copy(&source, &target, archive).await
+        transfer::copy(&source, &target, archive, &in_target).await
     };
     match result {
         Ok(()) => {

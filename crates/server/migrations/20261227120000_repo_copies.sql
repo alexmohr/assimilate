@@ -27,10 +27,11 @@ CREATE INDEX idx_repo_copies_target ON repo_copies (target_repo_id);
 
 -- The archives that made it to the target, by the id borg gave them in the
 -- source. One that the target's own retention deleted since is not copied
--- again because of it.
+-- again because of it. The name finds those an undo took out of the target.
 CREATE TABLE repo_copy_archives (
     repo_id BIGINT NOT NULL REFERENCES repo_copies(repo_id) ON DELETE CASCADE,
     archive_id TEXT NOT NULL,
+    archive_name TEXT NOT NULL,
     PRIMARY KEY (repo_id, archive_id)
 );
 

@@ -352,6 +352,7 @@ async fn settle(state: &AppState, repo_id: i64, undo_id: i64, plan: &Plan) -> Re
         .cloned()
         .collect();
     db::delete_archive_records_by_names(pool, repo_id, &gone).await?;
+    db::repo_copies::forget_undone(pool, repo_id, &plan.lost).await?;
     let known = db::list_archive_names_for_repo(pool, repo_id).await?;
     let disappeared = gone_from(pool, repo_id, &known, &listed).await?;
     reconcile_listing(pool, repo_id, &listed, &disappeared).await?;

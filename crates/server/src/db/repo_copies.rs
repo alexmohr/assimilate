@@ -309,15 +309,38 @@ pub async fn record_copied(
     .execute(&mut *tx)
     .await?;
     sqlx::query!(
-        "INSERT INTO repo_copy_archives (repo_id, archive_id) SELECT repo_id, $3 FROM repo_copies \
-         WHERE repo_id = $1 AND target_repo_id = $2 ON CONFLICT DO NOTHING",
+        "INSERT INTO repo_copy_archives (repo_id, archive_id, archive_name) SELECT repo_id, $3, \
+         $4 FROM repo_copies WHERE repo_id = $1 AND target_repo_id = $2 ON CONFLICT DO NOTHING",
         repo_id,
         target_repo_id,
         id.as_str(),
+        name,
     )
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    Ok(())
+}
+
+/// Forgets the archives of these `names` that were copied to `target_repo_id`,
+/// because an undo took them out of it. The next copy brings them back.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the query fails.
+pub async fn forget_undone(
+    pool: &PgPool,
+    target_repo_id: i64,
+    names: &[String],
+) -> Result<(), ApiError> {
+    sqlx::query!(
+        "DELETE FROM repo_copy_archives a USING repo_copies c WHERE c.repo_id = a.repo_id AND \
+         c.target_repo_id = $1 AND a.archive_name = ANY($2)",
+        target_repo_id,
+        names,
+    )
+    .execute(pool)
+    .await?;
     Ok(())
 }
 

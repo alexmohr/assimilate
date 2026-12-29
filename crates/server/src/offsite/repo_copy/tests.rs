@@ -158,7 +158,7 @@ async fn an_archive_is_copied_with_its_name_start_comment_and_content() {
     let (source, target) = (repos.end("a"), repos.end("b"));
     let archive = only(&source).await;
 
-    copy(&source, &target, &archive).await.unwrap();
+    copy(&source, &target, &archive, &[]).await.unwrap();
 
     let copied = only(&target).await;
     assert!(archive.same_as(&copied), "{archive:?} {copied:?}");
@@ -190,7 +190,7 @@ async fn an_export_that_breaks_off_leaves_no_archive() {
     let archive = only(&source).await;
     tokio::fs::write(repos.path("cut"), "512").await.unwrap();
 
-    let error = copy(&source, &target, &archive).await.unwrap_err();
+    let error = copy(&source, &target, &archive, &[]).await.unwrap_err();
 
     assert!(
         error.to_string().starts_with("reading the archive failed"),
@@ -230,7 +230,7 @@ async fn an_import_that_fails_is_what_is_reported() {
         .env
         .insert("BORG_PASSPHRASE".to_owned(), "wrong".to_owned());
 
-    let error = copy(&source, &target, &archive).await.unwrap_err();
+    let error = copy(&source, &target, &archive, &[]).await.unwrap_err();
 
     assert!(
         error.to_string().starts_with("writing the copy failed"),
@@ -248,7 +248,7 @@ async fn an_archive_that_is_gone_or_a_repository_that_cannot_be_read_is_an_error
         .borg(&["delete", &format!("{}::web", repos.url("a"))])
         .await;
 
-    let error = copy(&source, &target, &archive).await.unwrap_err();
+    let error = copy(&source, &target, &archive, &[]).await.unwrap_err();
     assert!(matches!(error, StepError::Gone), "{error}");
 
     source.url = repos.url("c");
@@ -501,6 +501,79 @@ async fn an_interrupted_run_is_picked_up_in_an_append_only_target(pool: PgPool) 
     assert_eq!(row.copied_archives, 2);
     let names: Vec<String> = run.records().await.into_iter().map(|r| r.0).collect();
     assert_eq!(names, ["web-1", "web-2"]);
+}
+
+/// Anything but maintenance that deletes in an append-only repository looks
+/// like an attack to it.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn an_interrupted_copy_is_left_to_the_maintenance_of_an_append_only_target(pool: PgPool) {
+    let run = Run::new(pool).await;
+    let repos = &run.repos;
+    let host = db::get_repo_by_id(&run.state.pool, run.b).await.unwrap();
+    db::append_only::upsert_login(&run.state.pool, host.repo_host_id, "backup")
+        .await
+        .unwrap();
+    repos.create_archive("a", "web", MORNING).await;
+    for leftover in ["incomplete:copy:web", "incomplete:copy:2:web"] {
+        repos.create_archive("b", leftover, EVENING).await;
+    }
+
+    let row = run.copy().await;
+    run.copy().await;
+
+    assert_eq!(row.last_error, None);
+    assert_eq!(row.copied_archives, 1);
+    let leftovers = ["incomplete:copy:2:web", "incomplete:copy:web"];
+    let mut names = repos.names("b").await;
+    names.sort();
+    assert_eq!(names, [leftovers[0], leftovers[1], "web"]);
+    let queued = db::append_only::list_pending_deletions(&run.state.pool, run.b)
+        .await
+        .unwrap();
+    let mut queued: Vec<String> = queued.into_iter().map(|d| d.archive_name).collect();
+    queued.sort();
+    assert_eq!(queued, leftovers);
+    let calls = tokio::fs::read_to_string(repos.path("calls"))
+        .await
+        .unwrap();
+    assert!(
+        !calls.lines().any(|call| call.starts_with("delete")),
+        "{calls}"
+    );
+}
+
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_copy_an_undo_took_out_of_the_target_is_made_again(pool: PgPool) {
+    let run = Run::new(pool).await;
+    let repos = &run.repos;
+    repos.create_archive("a", "web-1", MORNING).await;
+    repos.create_archive("a", "web-2", EVENING).await;
+    run.copy().await;
+    for name in ["web-1", "web-2"] {
+        let archive = format!("{}::{name}", repos.url("b"));
+        repos.borg(&["delete", &archive]).await;
+    }
+    run.copy().await;
+    assert_eq!(repos.names("b").await, Vec::<String>::new());
+
+    let undone = ["web-2".to_owned()];
+    repo_copies::forget_undone(&run.state.pool, run.a, &undone)
+        .await
+        .unwrap();
+    run.copy().await;
+    assert_eq!(
+        repos.names("b").await,
+        Vec::<String>::new(),
+        "another target"
+    );
+
+    repo_copies::forget_undone(&run.state.pool, run.b, &undone)
+        .await
+        .unwrap();
+    run.copy().await;
+    assert_eq!(repos.names("b").await, ["web-2"]);
 }
 
 #[ignore = "requires DATABASE_URL"]

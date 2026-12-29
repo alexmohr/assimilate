@@ -179,7 +179,9 @@ The settings are not part of a [configuration export](configuration.md). **Remov
 - A renamed archive is a new one to borg and is copied again.
 - If an archive cannot be copied, the others still are. The page then shows how many are left out and why, **Offsite Copy Failed** is sent, and the next copy tries again. This also happens if the target holds a different archive of the same name.
 
-While an archive is being copied it is called `incomplete:copy:<name>` in the target. It gets its real name once borg has read all of it. If the server stops in between, the next copy deletes the leftover and starts that archive again.
+While an archive is being copied it is called `incomplete:copy:<name>` in the target. It gets its real name once borg has read all of it. If the server stops in between, the next copy deletes the leftover and starts that archive again. In an [append-only](append-only.md#deleting-archives) target, the leftover is queued and goes with the next maintenance.
+
+If you [undo deletes](append-only.md#undoing-deletes) in the target, the copies made after the point it goes back to are lost there. The next copy makes them again, as long as the source still has the archives.
 
 ### What a copied archive loses
 

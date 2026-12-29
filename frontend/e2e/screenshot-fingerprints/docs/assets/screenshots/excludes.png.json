@@ -1,5 +1,5 @@
 {
   "test": "settings pages",
   "pages": ["frontend/src/views/ExcludesView.vue"],
-  "fingerprint": "e7c9ed443c8c0ad23c316360a00d00de763cc0f5d8c72659b4c9ae7f69eb6c74"
+  "fingerprint": "9134c158f21b6c475af0898a4348a818fa7359e1ff8c44b766d3cc818e34d2ff"
 }

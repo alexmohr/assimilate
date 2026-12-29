@@ -54,6 +54,9 @@ struct HostState {
     faults: Faults,
 }
 
+/// Marks a command whose exit status the host does not report.
+pub(crate) struct Unreported;
+
 /// Ways the host misbehaves on purpose, set per test.
 #[derive(Default)]
 pub(crate) struct Faults {
@@ -63,6 +66,8 @@ pub(crate) struct Faults {
     pub(crate) deny_listing: Option<String>,
     /// The status every command exits with: 0, success, unless set.
     pub(crate) exit_status: u32,
+    /// Commands end without the host reporting how they went.
+    pub(crate) exit_unreported: Option<Unreported>,
     /// A path whose writes fail once this many have succeeded.
     pub(crate) fail_writes_to: Option<(String, usize)>,
     /// A path whose closes fail after it was opened for writing.
@@ -273,15 +278,20 @@ impl Connection {
         if !self.full_access {
             return session.channel_failure(channel);
         }
-        let exit_status = {
+        let (exit_status, reported) = {
             let mut state = self.state.lock().expect("state");
             state
                 .commands
                 .push(String::from_utf8_lossy(data).into_owned());
-            state.faults.exit_status
+            (
+                state.faults.exit_status,
+                state.faults.exit_unreported.is_none(),
+            )
         };
         session.channel_success(channel)?;
-        session.exit_status_request(channel, exit_status)?;
+        if reported {
+            session.exit_status_request(channel, exit_status)?;
+        }
         session.eof(channel)?;
         session.close(channel)
     }

@@ -18,13 +18,15 @@ use shared::{
         AppendOnlyCheckResponse, AppendOnlyKeyResponse, AppendOnlyLoginResponse,
         AppendOnlySetupFailure, AppendOnlyStatusResponse, DeletedDataResponse,
         MaintenanceRunResponse, MaintenanceSettingsResponse, MaintenanceStoppedResponse,
-        PendingDeletionResponse, ReapplyAppendOnlyRequest, SetAppendOnlyRequest,
+        PendingDeletionResponse, ReapplyAppendOnlyRequest, SetAppendOnlyRequest, SnapshotLogin,
         UpdateMaintenanceRequest,
     },
     provider::RemoteBorg,
     responses::RepoRef,
 };
 
+/// The storage snapshot maintenance takes first.
+pub mod snapshot;
 /// Undoing deletes.
 pub mod undo;
 
@@ -247,6 +249,10 @@ async fn maintenance_response(
     Ok(Some(MaintenanceSettingsResponse {
         cron_expression: row.cron_expression,
         check_before_prune: row.check_before_prune,
+        snapshot: db::append_only::get_snapshot_login(&state.pool, repo_id)
+            .await?
+            .map(SnapshotLogin::try_from)
+            .transpose()?,
         next_run_at: row.next_run_at,
         last_run_at: row.last_run_at,
         stopped,

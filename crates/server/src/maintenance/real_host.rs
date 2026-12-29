@@ -33,12 +33,12 @@ pub(crate) struct RealHost {
     borg_path: String,
 }
 
-async fn free_port() -> u16 {
+pub(super) async fn free_port() -> u16 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     listener.local_addr().unwrap().port()
 }
 
-async fn login() -> String {
+pub(super) async fn login() -> String {
     let output = Command::new("id").arg("-un").output().await.unwrap();
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
@@ -61,7 +61,7 @@ fn path_with_borg() -> String {
     joined.into_string().unwrap()
 }
 
-async fn until_answered(port: u16) {
+pub(super) async fn until_answered(port: u16) {
     let mut tries = 0u32;
     while tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await

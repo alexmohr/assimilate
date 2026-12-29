@@ -153,9 +153,10 @@ A run does these steps in order:
 
 1. **Look.** It lists the repository with the maintenance key and compares the archives with Assimilate's records, by borg's archive id as well as by name. It then goes through the repository's transaction log for [data deleted from archives that are still listed](#when-data-is-deleted-but-the-archives-stay).
 2. **Check.** Unless it is turned off, it runs `borg check --repository-only`. A check that finds damage, or does not finish, ends the run as **Check failed**, with nothing pruned.
-3. **Delete** the archives users queued. Each deletion, each prune and the compact is preceded by another look (see below).
-4. **Prune** with the retention of every enabled backup schedule that writes to the repository, the way the agent would have after each backup: each schedule prunes only the archives it wrote for each agent, and archives named before schedule ids existed are pruned with the most any of that agent's schedules keeps. [Incomplete archives](scheduling.md#when-a-source-goes-away-during-a-backup) are pruned separately; while one could not be renamed yet, this step is skipped and the run ends as **Failed**.
-5. **Compact**, and record how much space it freed.
+3. **Take a snapshot**, if [one is set up](#a-snapshot-before-each-maintenance-run). If the storage does not confirm it, the run ends as **Failed**, with nothing written.
+4. **Delete** the archives users queued. Each deletion, each prune and the compact is preceded by another look (see below).
+5. **Prune** with the retention of every enabled backup schedule that writes to the repository, the way the agent would have after each backup: each schedule prunes only the archives it wrote for each agent, and archives named before schedule ids existed are pruned with the most any of that agent's schedules keeps. [Incomplete archives](scheduling.md#when-a-source-goes-away-during-a-backup) are pruned separately; while one could not be renamed yet, this step is skipped and the run ends as **Failed**.
+6. **Compact**, and record how much space it freed.
 
 A run that ends as **Check failed** or **Failed** sends the **Check failed** [notification event](notifications.md#supported-events), with the outcome and its detail as the message. A run that ends as **Stopped** found something deleted, which has the event **Archives vanished** of its own.
 
@@ -258,6 +259,47 @@ A task for each other ZFS or btrfs host works the same way, with the snapshot to
 - **The borg user must not be able to delete them.** Do not give that user `sudo` or, on ZFS, the `destroy` permission through `zfs allow`.
 - **Space is freed late.** A snapshot holds on to the data of deleted archives until it expires, whatever maintenance compacts.
 
+### A snapshot before each maintenance run
+
+Maintenance can have the storage take a snapshot right before it deletes, prunes or compacts, so there is always a way back to the state before the run. If the snapshot fails, the run writes nothing, ends as **Failed** and sends the **Check failed** [notification event](notifications.md#supported-events).
+
+Assimilate logs in to the storage over SSH, with the maintenance key and as a user that can run one command only. It can neither delete a snapshot nor choose how long one is kept, and nor can somebody who takes over the server.
+
+!!! note "Why not the TrueNAS API"
+    TrueNAS has no permission for creating snapshots alone. The role that creates them (`SNAPSHOT_WRITE`) can also roll a dataset back, which deletes every newer snapshot. A stolen API key could erase what the snapshots are for.
+
+On TrueNAS:
+
+1. Under **Data Protection → Periodic Snapshot Tasks**, add a task for the dataset with the repositories. It takes a snapshot every day, and it also removes the ones Assimilate asks for:
+
+    | Setting | Value |
+    |---------|-------|
+    | **Recursive** | On, if repositories are in datasets below it |
+    | **Snapshot Lifetime** | For example 2 weeks |
+    | **Naming Schema** | `assimilate-%Y-%m-%d_%H-%M-%f` |
+    | **Schedule** | Daily at 00:00 |
+
+2. Add a user for the snapshots, for example `assimilate-snapshot`. Give it a home directory on a pool, the shell `sh` and no `sudo`. It must not be the user the repositories use.
+3. In Assimilate, open the repository's **Settings → Append-only → Maintenance** and turn on **Take a snapshot first**. Enter the storage's host, port and the user, and select **Copy line**.
+4. Paste the line into the user's **Authorized Keys** on TrueNAS, and replace `POOL/DATASET`:
+
+    ```text
+    command="/usr/sbin/zfs snapshot -r tank/borg@assimilate-$(date +%Y-%m-%d_00-00-%6N)",restrict ssh-ed25519 AAAA...
+    ```
+
+5. In a TrueNAS shell, allow the user to create snapshots, and nothing else. ZFS asks for `mount` along with `snapshot`; on Linux it gives the user no way to mount anything.
+
+    ```bash
+    sudo zfs allow -u assimilate-snapshot snapshot,mount tank/borg
+    ```
+
+6. Back in Assimilate, select **Take a snapshot now**, check that the snapshot shows up in TrueNAS, and save.
+
+!!! warning "Keep `00-00` in the name"
+    TrueNAS removes a snapshot only if its name fits the task's naming schema and carries a time the task runs at. `00-00` is the time of the daily task, not the time the snapshot was taken. With another time in the name, or another schedule, the snapshots are never removed and fill the pool.
+
+Another ZFS or btrfs host works the same way: any command that takes a snapshot and exits with 0 will do. Name the snapshots so that the tool that expires snapshots there removes them too.
+
 ### Getting a repository back from a snapshot
 
 Copy the repository out of the snapshot instead of rolling the dataset back. A rollback also takes back every other repository in the dataset, and it deletes the snapshots that are newer.
@@ -300,7 +342,7 @@ Append-only cannot be turned off while deletions are queued, since nothing would
 
 ## Turning it off
 
-Turn off **Append-only**. The server logs in with the maintenance key, makes the server key's line a plain line again, and removes the maintenance key's line. Maintenance stops, its schedule is removed, and the run history is kept. Backups prune and compact after each run again.
+Turn off **Append-only**. The server logs in with the maintenance key, makes the server key's line a plain line again, and removes the maintenance key's line. Maintenance stops, its schedule and its snapshot login are removed, and the run history is kept. Backups prune and compact after each run again.
 
 !!! warning
     If maintenance is stopped because archives vanished, turning append-only off has the same effect as **Accept and resume**: the records of those archives are removed, and the server logs which ones. Look into why they vanished, and undo the deletes if they were not intended, before turning it off.
@@ -311,6 +353,7 @@ Turn off **Append-only**. The server logs in with the maintenance key, makes the
 |---------|---------|-------------|
 | **Maintenance schedule** | `30 4 * * 0` | Cron expression, in the server's timezone |
 | **Check before pruning** | On | Run `borg check --repository-only` before anything is written |
+| **Take a snapshot first** | Off | Have the storage take a snapshot before anything is written, through the SSH login entered with it |
 | `SSH_KEY_DIR` | see [Configuration](configuration.md) | Where the server keeps its keys, the maintenance key included |
 
 ## API Endpoints
@@ -321,6 +364,8 @@ Turn off **Append-only**. The server logs in with the maintenance key, makes the
 | `POST` | `/api/repos/{repo_id}/append-only/check` | Try both keys and read the host's `authorized_keys` |
 | `POST` | `/api/repos/{repo_id}/append-only/reapply` | Rewrite the host's `authorized_keys` for the login's repositories |
 | `PUT` | `/api/repos/{repo_id}/append-only/maintenance` | Set the maintenance schedule |
+| `PUT` | `/api/repos/{repo_id}/append-only/maintenance/snapshot` | Set the login asked for a snapshot before each run; `{"login": null}` turns snapshots off |
+| `POST` | `/api/repos/{repo_id}/append-only/maintenance/snapshot` | Take a snapshot now, with the login in the body |
 | `POST` | `/api/repos/{repo_id}/append-only/maintenance/run` | Run maintenance now |
 | `POST` | `/api/repos/{repo_id}/append-only/maintenance/resume` | Accept the vanished archives and resume a stopped repository |
 | `POST` | `/api/repos/{repo_id}/append-only/undo-deletes/plan` | Say what undoing the deletes would do, without changing anything |

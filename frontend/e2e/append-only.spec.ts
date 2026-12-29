@@ -137,6 +137,29 @@ test.describe('Append-only repositories', () => {
     await queueOldestDeletion(page, vault)
   })
 
+  test('maintenance is set to take a storage snapshot, which can be tried', async ({ page }) => {
+    await loginAsAdmin(page)
+    const vault = await seededIdByName(page, '/api/repos', 'vault-offsite')
+    // As the seed does: turning append-only off, as another test does, forgets it.
+    const saved = await page.request.put(`/api/repos/${vault}/append-only/maintenance/snapshot`, {
+      data: { login: { ssh_host: '127.0.0.1', ssh_port: 22, ssh_user: 'vault-snapshot' } },
+    })
+    expect(saved.status()).toBe(200)
+    await page.goto(`/repos/${vault}?tab=settings&section=append-only`)
+    await page.waitForLoadState('networkidle')
+
+    const panel = page.locator('.panel').filter({ hasText: 'Storage snapshot' })
+    await expect(panel.getByRole('switch', { name: 'Take a snapshot first' })).toBeChecked()
+    await expect(panel.getByLabel('SSH user')).toHaveValue('vault-snapshot')
+    await panel.getByRole('button', { name: 'Take a snapshot now' }).click()
+    await expect(page.getByText(/Snapshot taken: tank\/vault@assimilate-/)).toBeVisible()
+
+    // The repository's own login would run anything, so it is refused.
+    await panel.getByLabel('SSH user').fill('borg-ao')
+    await panel.getByRole('button', { name: 'Take a snapshot now' }).click()
+    await expect(panel.getByRole('alert')).toContainText('login of its own')
+  })
+
   test('the maintenance schedule is validated and saved', async ({ page }) => {
     await loginAsAdmin(page)
     const vault = await seededIdByName(page, '/api/repos', 'vault-offsite')

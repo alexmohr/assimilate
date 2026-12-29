@@ -12,6 +12,8 @@ vi.mock('../api/appendOnly', () => ({
   undoDeletes: vi.fn(),
   resumeMaintenance: vi.fn(),
   runMaintenance: vi.fn(),
+  setMaintenanceSnapshot: vi.fn(),
+  takeSnapshotNow: vi.fn(),
   updateMaintenance: vi.fn(),
 }))
 // The real builder talks to the server's cron preview; the panel only needs
@@ -42,6 +44,7 @@ const STOPPED = appendOnlyStatusFixture({
   maintenance: {
     cron_expression: '30 4 * * 0',
     check_before_prune: true,
+    snapshot: null,
     next_run_at: null,
     last_run_at: '2026-10-19T04:30:00Z',
     stopped: {

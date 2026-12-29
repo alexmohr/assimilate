@@ -1326,6 +1326,11 @@ fn append_only_routes() -> Router<AppState> {
             put(api::append_only::update_maintenance),
         )
         .route(
+            "/api/repos/{repo_id}/append-only/maintenance/snapshot",
+            put(api::append_only::snapshot::set_maintenance_snapshot)
+                .post(api::append_only::snapshot::take_snapshot_now),
+        )
+        .route(
             "/api/repos/{repo_id}/append-only/maintenance/run",
             post(api::append_only::run_maintenance),
         )

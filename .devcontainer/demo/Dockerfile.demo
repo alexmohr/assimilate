@@ -120,7 +120,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && useradd -m -s /bin/bash borg-media \
     && mkdir -p /home/borg-media/.ssh /backup/vault-media \
     && chmod 700 /home/borg-media/.ssh \
-    && chown -R borg-media:borg-media /home/borg-media /backup/vault-media
+    && chown -R borg-media:borg-media /home/borg-media /backup/vault-media \
+    && useradd -m -s /bin/bash vault-snapshot \
+    && mkdir -p /home/vault-snapshot/.ssh /backup/snapshots \
+    && chmod 700 /home/vault-snapshot/.ssh \
+    && chown -R vault-snapshot:vault-snapshot /home/vault-snapshot /backup/snapshots
 
 COPY --from=builder /src/target/release/server /app/server
 COPY --from=builder /src/target/release/agent /app/agent

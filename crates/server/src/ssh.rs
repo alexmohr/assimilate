@@ -722,6 +722,17 @@ async fn exec_command_with_input(
     command: &str,
     input: Option<&[u8]>,
 ) -> Result<(u32, String, String), SshError> {
+    let (exit_status, stdout, stderr) = exec_to_end(session, command, input).await?;
+    Ok((exit_status.unwrap_or(0), stdout, stderr))
+}
+
+/// [`exec_command_with_input`], with `None` as the exit status of a command
+/// whose connection ended before the host reported one.
+async fn exec_to_end(
+    session: &client::Handle<SshClientHandler>,
+    command: &str,
+    input: Option<&[u8]>,
+) -> Result<(Option<u32>, String, String), SshError> {
     let mut channel = session
         .channel_open_session()
         .await
@@ -744,7 +755,7 @@ async fn exec_command_with_input(
 
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
-    let mut exit_status = 0u32;
+    let mut exit_status = None;
 
     loop {
         let Some(msg) = channel.wait().await else {
@@ -755,7 +766,7 @@ async fn exec_command_with_input(
             russh::ChannelMsg::ExtendedData { data, ext: 1 } => {
                 stderr.extend_from_slice(&data);
             }
-            russh::ChannelMsg::ExitStatus { exit_status: code } => exit_status = code,
+            russh::ChannelMsg::ExitStatus { exit_status: code } => exit_status = Some(code),
             _ => {}
         }
     }
@@ -1945,6 +1956,8 @@ pub mod backup_key;
 pub mod host_keys;
 /// The server's maintenance and admin keys.
 pub mod keys;
+/// Asking the storage for a snapshot of a repository.
+pub mod snapshot;
 /// Keys in RFC 4716 format in an `authorized_keys` file.
 mod ssh2_keys;
 /// The assignments on a systemd unit's `Environment=` lines.

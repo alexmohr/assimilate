@@ -440,6 +440,75 @@ pub async fn update_maintenance_settings(
     Ok(())
 }
 
+/// The login a repository's maintenance asks for a storage snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotLoginRow {
+    /// Hostname of the storage.
+    pub ssh_host: String,
+    /// SSH port.
+    pub ssh_port: i32,
+    /// SSH user.
+    pub ssh_user: String,
+}
+
+/// The login a repository's maintenance asks for a storage snapshot, or
+/// `None` if it takes none.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the query fails.
+pub async fn get_snapshot_login(
+    pool: &PgPool,
+    repo_id: i64,
+) -> Result<Option<SnapshotLoginRow>, ApiError> {
+    sqlx::query_as!(
+        SnapshotLoginRow,
+        "SELECT ssh_host, ssh_port, ssh_user FROM repo_snapshot_logins WHERE repo_id = $1",
+        repo_id,
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(ApiError::Database)
+}
+
+/// Sets the login a repository's maintenance asks for a storage snapshot, or
+/// removes it. The repository must have a maintenance schedule.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if a query fails.
+pub async fn set_snapshot_login(
+    pool: &PgPool,
+    repo_id: i64,
+    login: Option<&SnapshotLoginRow>,
+) -> Result<(), ApiError> {
+    let result = match login {
+        Some(login) => {
+            sqlx::query!(
+                "INSERT INTO repo_snapshot_logins (repo_id, ssh_host, ssh_port, ssh_user)
+                 VALUES ($1, $2, $3, $4)
+                 ON CONFLICT (repo_id) DO UPDATE
+                 SET ssh_host = $2, ssh_port = $3, ssh_user = $4",
+                repo_id,
+                login.ssh_host,
+                login.ssh_port,
+                login.ssh_user,
+            )
+            .execute(pool)
+            .await
+        }
+        None => {
+            sqlx::query!(
+                "DELETE FROM repo_snapshot_logins WHERE repo_id = $1",
+                repo_id
+            )
+            .execute(pool)
+            .await
+        }
+    };
+    result.map(drop).map_err(ApiError::Database)
+}
+
 /// Repositories whose maintenance is due: append-only, not stopped, and past
 /// their next run.
 ///

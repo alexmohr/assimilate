@@ -251,6 +251,35 @@ pub struct MaintenanceRunResponse {
     pub detail: Option<String>,
 }
 
+/// The SSH login on the storage that maintenance asks for a snapshot before it
+/// writes anything. The storage's `authorized_keys` decides what it runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+pub struct SnapshotLogin {
+    /// Hostname or IP address of the storage.
+    pub ssh_host: String,
+    /// SSH port.
+    pub ssh_port: u16,
+    /// SSH user, which must not be the repository's own.
+    pub ssh_user: String,
+}
+
+/// Sets or removes the login maintenance asks for a snapshot.
+#[derive(Debug, Clone, Deserialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+pub struct SetMaintenanceSnapshotRequest {
+    /// The login, or `None` to take no snapshots.
+    pub login: Option<SnapshotLogin>,
+}
+
+/// A snapshot was taken.
+#[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+pub struct SnapshotTakenResponse {
+    /// What the storage's command printed, which may be nothing.
+    pub output: String,
+}
+
 /// The repository's maintenance schedule and where it stands.
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
 #[ts(export)]
@@ -259,6 +288,9 @@ pub struct MaintenanceSettingsResponse {
     pub cron_expression: String,
     /// Whether `borg check --repository-only` runs before anything is written.
     pub check_before_prune: bool,
+    /// The login asked for a storage snapshot before anything is written, or
+    /// `None` if none is taken.
+    pub snapshot: Option<SnapshotLogin>,
     /// When maintenance runs next, or `None` while it is stopped.
     pub next_run_at: Option<Timestamp>,
     /// When maintenance last ran.

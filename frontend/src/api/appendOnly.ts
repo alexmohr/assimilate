@@ -79,7 +79,7 @@ export async function undoDeletes(repoId: number, plan: UndoDeletesRequest): Pro
   await apiClient.post(`${base(repoId)}/undo-deletes`, plan)
 }
 
-/** Starts undoing the latest undo in the background (202, no body). */
+/** Starts reversing the latest undo in the background (202, no body). */
 export async function putBackUndoneDeletes(repoId: number): Promise<void> {
   await apiClient.post(`${base(repoId)}/undo-deletes/put-back`)
 }

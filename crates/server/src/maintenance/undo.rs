@@ -473,7 +473,8 @@ async fn put_back(state: &AppState, repo_id: i64, run: &UndoRunRow) -> Ended {
 }
 
 async fn try_put_back(state: &AppState, repo_id: i64, run: &UndoRunRow) -> Result<(), ApiError> {
-    let transaction = u64::try_from(run.target_transaction).unwrap_or(0);
+    let transaction =
+        u64::try_from(run.target_transaction).map_err(|e| ApiError::Internal(e.to_string()))?;
     let rolled_back = run.state == UndoState::Done;
     move_back(state, repo_id, run.id, transaction, rolled_back).await?;
     // What is gone again is recorded as such, but the admin knows: it is what

@@ -342,8 +342,14 @@ impl RealHost {
     /// What the notification channel was sent, oldest first: the type and
     /// the message of each event.
     pub(crate) async fn alerts(&self) -> Vec<(String, String)> {
-        // Deliveries are recorded in the background.
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        // Each delivery is a task of its own, which records it when it is done.
+        self.settled().await;
+        let left = self
+            .state
+            .task_registry
+            .shutdown(Duration::from_mins(2))
+            .await;
+        assert_eq!(left, 0, "deliveries are still running");
         let sent = sqlx::query!(
             "SELECT event_type, payload FROM notification_deliveries WHERE channel_id = $1 ORDER \
              BY id",

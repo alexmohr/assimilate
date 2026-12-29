@@ -221,8 +221,11 @@ why a check run, not a label, is what's waited on.
   parent, which `ci.yml` records as `coverage-base.sha` beside the PR's lcov
   report), so a comparison measures the PR's change and nothing `main` did
   since. That run counts as soon as its coverage artifact exists, even while
-  other jobs in it still wait; only without the artifact does the check fall
-  back to the latest successful `main` run, line the reports up through what
+  other jobs in it still wait. While that run is unfinished and has no coverage
+  yet, the check publishes nothing, so "PR Merge Gate" keeps waiting, and
+  `.github/scripts/rerun-waiting-coverage-checks.js` repeats it once the coverage
+  is in or the run has ended. Only if the run ended without the artifact does the
+  check fall back to the newest `main` run that has one, line the reports up through what
   `main` changed in between as well, and say in its summary which run it used
   (`.github/scripts/lib/coverage-baseline.js`). Both
   reports are read with repository-relative paths (`lib/lcov.js` strips the

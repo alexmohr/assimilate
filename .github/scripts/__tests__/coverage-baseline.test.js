@@ -3,7 +3,7 @@
 
 // Pins which `main` run a PR's coverage is compared against: `main` at the
 // exact commit the PR's CI merged onto whenever that measurement exists, and
-// the old "latest successful `main` run" only as a labelled fallback.
+// the newest `main` run with coverage only as a labelled fallback.
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -14,6 +14,7 @@ const { after, test } = require("node:test");
 const {
   BaselineKind,
   MAX_SKIP_CI_HOPS,
+  awaitedBaseRun,
   readBaseSha,
   selectBaselineRun,
 } = require("../lib/coverage-baseline.js");
@@ -253,6 +254,48 @@ test("the_fallback_picks_the_newest_green_run_without_the_status_filter", async 
     github.calls.every((params) => params.status === undefined),
     "the API's status filter is not trusted",
   );
+});
+
+test("the_fallback_takes_coverage_from_a_run_another_job_failed", async () => {
+  // `main` went days without a green run because one job could not sign.
+  const github = fakeGithub(
+    [
+      run(1, PARENT_SHA, { createdAt: "2026-09-29T08:00:00Z" }),
+      run(2, NEWER_SHA, { createdAt: "2026-09-30T09:00:00Z", conclusion: "failure" }),
+      run(3, BASE_SHA, { createdAt: "2026-09-30T10:00:00Z", conclusion: "cancelled" }),
+    ],
+    { 1: coverage, 2: coverage },
+  );
+
+  const selected = await select(github, BASE_SHA);
+
+  assert.equal(selected.run.id, 2);
+  assert.equal(selected.kind, BaselineKind.LATEST_MAIN);
+});
+
+function awaited(github, baseSha) {
+  return awaitedBaseRun({ github, owner: "o", repo: "r", defaultBranch: "main", baseSha });
+}
+
+const unfinished = { status: "queued", conclusion: null };
+
+test("an_unfinished_base_run_is_waited_for_until_it_has_coverage", async () => {
+  const runs = [run(1, BASE_SHA, unfinished), run(2, NEWER_SHA)];
+
+  assert.equal((await awaited(fakeGithub(runs, { 2: coverage }), BASE_SHA)).id, 1);
+  assert.equal(await awaited(fakeGithub(runs, { 1: coverage, 2: coverage }), BASE_SHA), null);
+});
+
+test("a_base_run_that_ended_without_coverage_is_not_waited_for", async () => {
+  assert.equal(await awaited(fakeGithub([run(1, BASE_SHA, { conclusion: "failure" })]), BASE_SHA), null);
+  assert.equal(await awaited(fakeGithub([]), BASE_SHA), null);
+  assert.equal(await awaited(fakeGithub([run(1, BASE_SHA, unfinished)]), null), null);
+});
+
+test("the_run_below_a_skip_ci_base_is_waited_for", async () => {
+  const github = fakeGithub([run(1, PARENT_SHA, unfinished)], {}, { [BASE_SHA]: recapture(PARENT_SHA) });
+
+  assert.equal((await awaited(github, BASE_SHA)).id, 1);
 });
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "coverage-baseline-"));

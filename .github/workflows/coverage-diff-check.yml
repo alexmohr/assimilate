@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 Alexander Mohr
 name: Coverage Diff Check
+# rerun-waiting-coverage-checks.js finds the run of a pull request by this name.
+run-name: Coverage diff of CI run ${{ github.event.workflow_run.id }}
 on:
   workflow_run:
     workflows: ["CI"]
@@ -73,18 +75,25 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
-            const { readBaseSha, selectBaselineRun } = require(
+            const { awaitedBaseRun, readBaseSha, selectBaselineRun } = require(
               `${process.env.GITHUB_WORKSPACE}/.github/scripts/lib/coverage-baseline.js`,
             );
             const baseSha = readBaseSha(`${process.env.GITHUB_WORKSPACE}/pr-coverage/coverage-base.sha`);
-            const { run, kind, note } = await selectBaselineRun({
+            const target = {
               github,
               owner: context.repo.owner,
               repo: context.repo.repo,
               defaultBranch: context.payload.repository.default_branch,
               baseSha,
-            });
-            if (!run) core.setFailed("No successful CI run found on the default branch.");
+            };
+            const awaited = await awaitedBaseRun(target);
+            core.setOutput("waiting", awaited !== null);
+            if (awaited) {
+              core.notice(`Waiting for the coverage of ${awaited.html_url}; this check is repeated once it is in.`);
+              return;
+            }
+            const { run, kind, note } = await selectBaselineRun(target);
+            if (!run) core.setFailed("No CI run with coverage found on the default branch.");
             core.info(`Coverage baseline (${kind}): ${note}`);
             core.setOutput("main_run_id", run ? run.id : "");
             core.setOutput("note", note);
@@ -106,6 +115,7 @@ jobs:
       # start with this job's own GITHUB_WORKSPACE. analyze-coverage-diff.js
       # fails loudly rather than passing if that ever stops being true.
       - name: Analyze coverage diff and update PR
+        if: steps.baseline.outputs.waiting == 'false'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           BASELINE_NOTE: ${{ steps.baseline.outputs.note }}
@@ -142,7 +152,7 @@ jobs:
       # the refresh; if it died before, an extra sync is harmless - it just
       # recomputes the same pending verdict.
       - name: Notify the merge gate
-        if: always() && steps.runs.outputs.pr_number != ''
+        if: always() && steps.runs.outputs.pr_number != '' && steps.baseline.outputs.waiting != 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
@@ -159,3 +169,25 @@ jobs:
               // succeeded. Worst case the gate needs a manual nudge.
               core.warning(`Failed to dispatch precheck-complete: ${err.message}`);
             }
+
+  # ci.yml repeats the waiting checks as soon as `main`'s coverage is in. This
+  # is for a run of `main` that ended without any: they then fall back to
+  # another run.
+  rerun-waiting:
+    name: Repeat the checks that waited for main
+    runs-on: ubuntu-26.04
+    if: github.event.workflow_run.event == 'push'
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: |
+            .github/actions
+            .github/scripts
+      - name: Repeat the checks
+        uses: ./.github/actions/rerun-waiting-coverage-checks

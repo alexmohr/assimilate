@@ -22,9 +22,10 @@
 // `[skip ci]` commits to the nearest one CI ran on.
 //
 // When the base is missing (an artifact older than that step) or no such run
-// has produced coverage yet, this falls back to the latest successful
-// `main` run - the comparison this gate always made - and says so, so a
-// result against an approximate baseline is never mistaken for an exact one.
+// has produced coverage, this falls back to the newest `main` run that has -
+// and says so, so a result against an approximate baseline is never mistaken
+// for an exact one. A run that is still going is waited for instead: see
+// awaitedBaseRun and ../rerun-waiting-coverage-checks.js.
 
 const fs = require("fs");
 
@@ -82,16 +83,24 @@ const RunEvent = Object.freeze({
 // requiring a green run overall would throw away a valid measurement over,
 // say, a clippy failure.
 async function exactBaseRun(github, owner, repo, defaultBranch, baseSha) {
+  const candidates = await mainRunsOf(github, owner, repo, defaultBranch, baseSha);
+  return firstWithCoverage(github, owner, repo, candidates);
+}
+
+async function mainRunsOf(github, owner, repo, defaultBranch, sha) {
   const { data } = await github.rest.actions.listWorkflowRuns({
     owner,
     repo,
     workflow_id: CI_WORKFLOW,
-    head_sha: baseSha,
+    head_sha: sha,
     branch: defaultBranch,
     event: RunEvent.PUSH,
   });
-  const candidates = newestFirst(data.workflow_runs).filter((run) => run.head_sha === baseSha);
-  for (const run of candidates) {
+  return newestFirst(data.workflow_runs).filter((run) => run.head_sha === sha);
+}
+
+async function firstWithCoverage(github, owner, repo, runs) {
+  for (const run of runs) {
     if (await hasCoverageArtifact(github, owner, repo, run.id)) return run;
   }
   return null;
@@ -105,26 +114,44 @@ async function skipCiParent(github, owner, repo, sha) {
   return data.parents.length > 0 ? data.parents[0].sha : null;
 }
 
+// The run that measures the PR's base but has not uploaded its coverage yet, or
+// null when the baseline can be selected now. It is worth waiting for: against
+// an older commit, what `main` changed in between shows up as the PR's.
+async function awaitedBaseRun({ github, owner, repo, defaultBranch, baseSha }) {
+  let sha = baseSha;
+  for (let hops = 0; sha && hops <= MAX_SKIP_CI_HOPS; hops += 1) {
+    const runs = await mainRunsOf(github, owner, repo, defaultBranch, sha);
+    if (await firstWithCoverage(github, owner, repo, runs)) return null;
+    const unfinished = runs.find((run) => run.status !== "completed");
+    if (unfinished) return unfinished;
+    sha = await skipCiParent(github, owner, repo, sha);
+  }
+  return null;
+}
+
+// Prefers coverage over a green run: `main` can go days without one because of
+// a job that has nothing to do with coverage.
+//
 // Filters on the conclusion here rather than with the API's `status` filter:
 // that filter leaves out a recent run that is completed and green (seen with
 // `main`'s newest run, which a list without it returns first), and then the
 // fallback lands on a run a day or more old.
-async function latestSuccessfulMainRun(github, owner, repo, defaultBranch) {
+async function latestMainRun(github, owner, repo, defaultBranch) {
   const { data } = await github.rest.actions.listWorkflowRuns({
     owner,
     repo,
     workflow_id: CI_WORKFLOW,
     branch: defaultBranch,
     event: RunEvent.PUSH,
+    per_page: 100,
   });
-  const green = data.workflow_runs.filter(
-    (run) => run.status === "completed" && run.conclusion === "success",
-  );
-  return newestFirst(green)[0] || null;
+  const runs = newestFirst(data.workflow_runs);
+  const green = runs.find((run) => run.status === "completed" && run.conclusion === "success");
+  return (await firstWithCoverage(github, owner, repo, runs)) ?? green ?? null;
 }
 
-// Returns `{ run, kind, note }`; `run` is null only when `main` has no
-// successful run at all.
+// Returns `{ run, kind, note }`; `run` is null only when `main` has neither a
+// run with coverage nor a successful one.
 async function selectBaselineRun({ github, owner, repo, defaultBranch, baseSha }) {
   if (baseSha) {
     let sha = baseSha;
@@ -151,7 +178,7 @@ async function selectBaselineRun({ github, owner, repo, defaultBranch, baseSha }
     }
   }
 
-  const run = await latestSuccessfulMainRun(github, owner, repo, defaultBranch);
+  const run = await latestMainRun(github, owner, repo, defaultBranch);
   const why = baseSha
     ? `\`${defaultBranch}\` has no finished CI run with coverage for ${baseSha.slice(0, 7)}, the commit this PR's CI merged onto, yet`
     : "this PR's coverage artifact does not record which commit its CI merged onto";
@@ -159,10 +186,10 @@ async function selectBaselineRun({ github, owner, repo, defaultBranch, baseSha }
     run,
     kind: BaselineKind.LATEST_MAIN,
     note:
-      `${why}, so the baseline is the latest successful \`${defaultBranch}\` run` +
+      `${why}, so the baseline is the newest \`${defaultBranch}\` run with coverage` +
       (run ? ` (${run.head_sha.slice(0, 7)})` : "") +
       ". Coverage changes on `main` between the two commits show up here as this PR's.",
   };
 }
 
-module.exports = { BaselineKind, CI_WORKFLOW, COVERAGE_ARTIFACT, MAX_SKIP_CI_HOPS, RunEvent, hasCoverageArtifact, readBaseSha, selectBaselineRun };
+module.exports = { BaselineKind, CI_WORKFLOW, COVERAGE_ARTIFACT, MAX_SKIP_CI_HOPS, RunEvent, awaitedBaseRun, hasCoverageArtifact, readBaseSha, selectBaselineRun };

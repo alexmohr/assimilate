@@ -30,8 +30,8 @@ use crate::{
 /// nothing.
 #[derive(Debug, Default)]
 pub(super) struct MachinesHold {
-    #[cfg(target_os = "linux")]
-    _images: Option<crate::vm_helper::client::StagedImages>,
+    // Of the same type everywhere, although only Linux has a helper.
+    _images: Option<Box<dyn std::fmt::Debug + Send + Sync>>,
 }
 
 /// Stages the virtual machines a backup carries, if any, whichever way this
@@ -76,7 +76,7 @@ pub(super) async fn stage_machines(
             check_outcomes(schedule_id, outcomes, outbound_tx).await?;
             warnings.extend(missing);
             Ok(MachinesHold {
-                _images: Some(images),
+                _images: Some(Box::new(images)),
             })
         }
         #[cfg(target_os = "linux")]

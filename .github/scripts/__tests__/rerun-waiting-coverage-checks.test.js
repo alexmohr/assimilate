@@ -5,22 +5,27 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
-const { main, runName } = require("../rerun-waiting-coverage-checks");
+const { main, runName, WAITING_STEP } = require("../rerun-waiting-coverage-checks");
 
 const read = (name) => readFileSync(join(__dirname, "..", "..", "workflows", name), "utf-8");
 
+/** Lists `pulls`, or the jobs of a run whose step for waiting ended with `waiting`. */
+function paginated(pulls, waiting) {
+  const jobs = [{ steps: [{ name: "Set up job", conclusion: "success" }, { name: WAITING_STEP, conclusion: waiting }] }];
+  return async (_method, params) => (params.run_id ? jobs : pulls);
+}
+
 /**
  * Runs `main` for one open pull request with the CI run 7. `checks` are the
- * runs of coverage-diff-check.yml, `published` is whether its check exists.
+ * runs of coverage-diff-check.yml, `waiting` is how their step for waiting ended.
  */
-async function repeated({ checks, published = false }) {
+async function repeated({ checks, waiting = "success" }) {
   const calls = [];
   await main({
     github: {
-      paginate: async () => [{ number: 5, head: { sha: "head" } }],
+      paginate: paginated([{ number: 5, head: { sha: "head" } }], waiting),
       rest: {
         pulls: { list: () => {} },
-        checks: { listForRef: async () => ({ data: { total_count: published ? 1 : 0 } }) },
         actions: {
           listWorkflowRuns: async (params) => {
             const ci = params.workflow_id === "ci.yml" && params.head_sha === "head";
@@ -43,8 +48,8 @@ test("a check that waited is repeated", async () => {
   assert.deepEqual(await repeated({ checks: [other, waited] }), [70]);
 });
 
-test("a check that was published is left alone", async () => {
-  assert.deepEqual(await repeated({ checks: [waited], published: true }), []);
+test("a check that did not wait is left alone, whether it was published or failed", async () => {
+  assert.deepEqual(await repeated({ checks: [waited], waiting: "skipped" }), []);
 });
 
 test("one that is still running, or never ran, is left alone", async () => {
@@ -62,10 +67,9 @@ test("a pull request whose check can't be repeated does not stop the others", as
   const runs = (id) => ({ data: { workflow_runs: [{ id }] } });
   await main({
     github: {
-      paginate: async () => [1, 2, 3].map((number) => ({ number, head: { sha: `${number}` } })),
+      paginate: paginated([1, 2, 3].map((number) => ({ number, head: { sha: `${number}` } })), "success"),
       rest: {
         pulls: { list: () => {} },
-        checks: { listForRef: async () => ({ data: { total_count: 0 } }) },
         actions: {
           listWorkflowRuns: async ({ workflow_id: workflow, head_sha: sha }) =>
             workflow === "ci.yml"
@@ -96,6 +100,11 @@ test("a pull request whose check can't be repeated does not stop the others", as
 test("the workflow's run has the name it is looked up by", () => {
   const name = read("coverage-diff-check.yml").match(/^run-name: (.*)$/m)[1];
   assert.equal(name, runName("${{ github.event.workflow_run.id }}"));
+});
+
+test("the step that marks a run as waiting runs only when it waits", () => {
+  const step = read("coverage-diff-check.yml").split(`- name: ${WAITING_STEP}\n`)[1];
+  assert.match(step, /^ +if: steps\.baseline\.outputs\.waiting == 'true'\n/);
 });
 
 test("the checks are repeated before the run that has the coverage is cancelled", () => {

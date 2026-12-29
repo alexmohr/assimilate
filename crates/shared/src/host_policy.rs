@@ -345,9 +345,11 @@ pub fn is_vm_domain_name(name: &str) -> bool {
 /// one file name's worth, which is what its staging folder needs.
 const MAX_VM_DOMAIN_NAME_BYTES: usize = 255;
 
-/// Whether `path` is an absolute folder other than the root, without `..`.
+/// Whether `path` is an absolute folder of a Linux host other than the root,
+/// without `..`. Windows calls such a path rooted but not absolute, and a
+/// server there reads the policies of Linux hosts too.
 fn is_plain_folder(path: &str) -> bool {
-    Path::new(path).is_absolute()
+    Path::new(path).has_root()
         && Path::new(path).parent().is_some()
         && !has_parent_component(path)
         && !path.chars().any(char::is_control)

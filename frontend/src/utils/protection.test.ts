@@ -111,5 +111,6 @@ describe('fixRoute', () => {
     expect(fixRoute({ kind: 'repository_offsite_copy', repo_id: 5 }, 3)).toEqual(
       settings('/repos/5', 'offsite'),
     )
+    expect(fixRoute({ kind: 'server_backup' }, 3)).toEqual({ path: '/server-backup' })
   })
 })

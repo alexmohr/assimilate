@@ -38,6 +38,8 @@ pub enum ProtectionRule {
     RepositoryCheck,
     /// The archives passed a restore test recently.
     RestoreTest,
+    /// What opens the repositories survives the loss of the server.
+    KeyEscrow,
     /// The host's virtual machines are backed up from snapshots.
     VirtualMachines,
     /// The host's databases are backed up from dumps.
@@ -57,6 +59,7 @@ impl ProtectionRule {
             Self::AppendOnlyCopy
             | Self::RepositoryCheck
             | Self::RestoreTest
+            | Self::KeyEscrow
             | Self::VirtualMachines
             | Self::Databases => 10,
             Self::ConsistentFiles => 5,
@@ -128,6 +131,8 @@ pub enum ProtectionFix {
         #[ts(type = "number")]
         repo_id: i64,
     },
+    /// The server's backup of itself and its recovery kit.
+    ServerBackup,
 }
 
 /// One line of a host's breakdown.
@@ -211,6 +216,7 @@ mod tests {
     #[test]
     fn the_rules_every_host_needs_add_up_to_100() {
         let extra = [
+            ProtectionRule::KeyEscrow,
             ProtectionRule::VirtualMachines,
             ProtectionRule::Databases,
             ProtectionRule::ConsistentFiles,
@@ -220,7 +226,7 @@ mod tests {
             .map(ProtectionRule::points)
             .sum();
         assert_eq!(basic, 100);
-        assert_eq!(extra.map(ProtectionRule::points), [10, 10, 5]);
+        assert_eq!(extra.map(ProtectionRule::points), [10, 10, 10, 5]);
     }
 
     #[test]

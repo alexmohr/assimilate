@@ -18,6 +18,7 @@ const RULE_LABELS: Record<ProtectionRule, string> = {
   append_only_copy: 'Append-only copy',
   repository_check: 'Repository check',
   restore_test: 'Restore test',
+  key_escrow: 'Key escrow',
   virtual_machines: 'Virtual machines',
   databases: 'Databases',
   consistent_files: 'Consistent files',
@@ -122,5 +123,7 @@ export function fixRoute(fix: ProtectionFix, agentId: number): RouteLocationRaw 
       return settings(`/repos/${fix.repo_id}`, 'append-only')
     case 'repository_offsite_copy':
       return settings(`/repos/${fix.repo_id}`, 'offsite')
+    case 'server_backup':
+      return { path: '/server-backup' }
   }
 }

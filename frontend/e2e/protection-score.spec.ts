@@ -24,6 +24,7 @@ test.describe('Protection score', () => {
     }
     await expect(rule(page, 'repository_check')).toContainText('10 of 10')
     await expect(rule(page, 'restore_test')).toContainText('10 of 10')
+    await expect(rule(page, 'key_escrow')).toContainText('10 of 10')
     await expect(rule(page, 'databases')).toContainText('Not needed')
     await expect(page.getByRole('link', { name: /^Fix: / })).toHaveCount(0)
   })

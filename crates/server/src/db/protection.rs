@@ -3,7 +3,9 @@
 
 //! The facts behind the protection score, read for every host at once.
 
-use shared::{provider::HostProvider, snapshot::FsSnapshotMode, time::Timestamp};
+use shared::{
+    provider::HostProvider, snapshot::FsSnapshotMode, time::Timestamp, types::BorgEncryption,
+};
 use sqlx::PgPool;
 
 use super::IMPORTED_TOKEN_HASH;
@@ -52,6 +54,8 @@ pub struct TargetRow {
     pub repo_id: i64,
     /// Its name.
     pub repo_name: String,
+    /// Its encryption mode.
+    pub encryption: BorgEncryption,
     /// Who runs the host the repository is on.
     pub provider: HostProvider,
     /// The machine the repository is on.
@@ -134,7 +138,8 @@ pub async fn targets(pool: &PgPool) -> Result<Vec<TargetRow>, ApiError> {
                END AS "paths!",
                s.vm_snapshot_enabled AS takes_vms, s.database_backup_enabled AS takes_databases,
                s.fs_snapshot AS "fs_snapshot: FsSnapshotMode",
-               r.id AS repo_id, r.name AS repo_name, h.provider AS "provider: HostProvider",
+               r.id AS repo_id, r.name AS repo_name,
+               r.encryption AS "encryption: BorgEncryption", h.provider AS "provider: HostProvider",
                h.machine_id AS repo_machine_id, a.machine_id AS host_machine_id,
                l.repo_host_id IS NOT NULL AS "append_only!",
                l.restriction_in_place AS "restriction_in_place?",

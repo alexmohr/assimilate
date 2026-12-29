@@ -32,8 +32,10 @@ use crate::{
 };
 
 mod copies;
+mod escrow;
 mod verdict;
 
+pub use escrow::Escrow;
 use verdict::Verdict;
 
 /// How long a passed check speaks for a repository: a monthly check, and some
@@ -59,6 +61,8 @@ pub struct Facts<'a> {
     pub tests: &'a [TargetTests],
     /// The checks of every repository.
     pub checks: &'a [RepoChecks],
+    /// Whether the passphrases survive the loss of the server.
+    pub escrow: Escrow,
     /// Whom the score is for.
     pub viewer: Viewer,
     /// The current time.
@@ -111,6 +115,9 @@ impl Assessment<'_> {
             }
             ProtectionRule::RepositoryCheck => self.of_each_target(|target| self.checked(target)),
             ProtectionRule::RestoreTest => self.of_each_target(|target| self.restorable(target)),
+            ProtectionRule::KeyEscrow => {
+                self.of_each_target(|target| escrow::escrowed(target, self.facts.escrow))
+            }
             ProtectionRule::VirtualMachines => self.virtual_machines(),
             ProtectionRule::Databases => self.databases(),
             ProtectionRule::ConsistentFiles => self.of_each_target(consistent_files),

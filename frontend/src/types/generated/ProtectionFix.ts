@@ -45,4 +45,4 @@ export type ProtectionFix = { "kind": "new_schedule" } | {
    * The repository.
    */
   repo_id: number;
-};
+} | { "kind": "server_backup" };

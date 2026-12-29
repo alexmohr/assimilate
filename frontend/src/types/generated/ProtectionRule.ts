@@ -10,6 +10,7 @@ export type ProtectionRule =
   | "append_only_copy"
   | "repository_check"
   | "restore_test"
+  | "key_escrow"
   | "virtual_machines"
   | "databases"
   | "consistent_files";

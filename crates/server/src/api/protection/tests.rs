@@ -3,7 +3,7 @@
 
 use shared::{
     protection::{ProtectionRule, RuleResult},
-    types::ScheduleType,
+    types::{DeploymentMode, ScheduleType},
 };
 use sqlx::PgPool;
 
@@ -11,6 +11,7 @@ use super::*;
 use crate::{
     db::summary_reports::{CheckResult, insert_check_result},
     restore_tests::tests::Fixture,
+    server_backup::kit,
     test_support::{grant_repo_view, insert_auth_user, insert_test_repo, make_admin},
 };
 
@@ -250,6 +251,58 @@ async fn a_copy_in_s3_storage_counts_while_it_is_current(pool: PgPool) {
             "{enabled} {ended:?} {taken:?} {set_up} {limit:?}"
         );
     }
+}
+
+/// The passphrases are kept once the server is backed up and a kit was exported.
+/// Only an admin learns whether they are.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn key_escrow_follows_the_server_backup_and_its_kit(pool: PgPool) {
+    use RuleOutcome::{Met, Missing, Unknown};
+
+    let fixture = Fixture::new(pool).await;
+    let (mut state, repo_id) = (fixture.state.clone(), fixture.repo_id);
+    let pool = state.pool.clone();
+    let admin = admin(&pool).await;
+    let reader = insert_auth_user(&pool, "reader").await;
+    grant_repo_view(&pool, reader.user_id, repo_id).await;
+    let before = only(&state, &reader).await;
+    assert_eq!(outcome(&before, ProtectionRule::KeyEscrow), Unknown);
+    let never = rule(&only(&state, &admin).await, ProtectionRule::KeyEscrow);
+    assert_eq!(never.outcome, Missing);
+    assert_eq!(never.fix, Some(ProtectionFix::ServerBackup));
+
+    sqlx::query!(
+        "INSERT INTO server_backup_repos (repo_id) VALUES ($1)",
+        repo_id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "INSERT INTO server_backup_runs (repo_id, finished_at, outcome) VALUES ($1, NOW(), 'ok')",
+        repo_id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let no_kit = only(&state, &admin).await;
+    assert_eq!(outcome(&no_kit, ProtectionRule::KeyEscrow), Missing);
+
+    let contents = kit::contents(&pool, &state.encryption_key, &state.secret_key, &[repo_id])
+        .await
+        .unwrap();
+    let fingerprint = kit::fingerprint(&contents, &state.encryption_key);
+    db::server_backup::record_kit_export(&pool, &fingerprint)
+        .await
+        .unwrap();
+    let kept = only(&state, &admin).await;
+    assert_eq!(outcome(&kept, ProtectionRule::KeyEscrow), Met);
+    assert_eq!(only(&state, &reader).await, before);
+
+    state.deployment_mode = DeploymentMode::Desktop;
+    let desktop = only(&state, &admin).await;
+    assert_eq!(outcome(&desktop, ProtectionRule::KeyEscrow), Unknown);
 }
 
 /// Without what the user may see, or without the facts, there is an error and

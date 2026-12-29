@@ -2869,16 +2869,6 @@ SELECT id, true, 'https://s3.example.com', 'eu-central-1', 'example-backups',
 FROM repos WHERE name = 'stale-report-repo';
 COMMIT;
 SQL
-PROTECTION=$(api GET /api/protection)
-echo "$PROTECTION" | jq -e '
-    (map(select(.hostname == "edge-proxy" and .domain == "dc1.example.com"))[0].score == 100)
-    and (map(select(.hostname == "stale-report-01"))[0].score | . > 0 and . < 50)
-    and (map(select(.hostname == "stale-report-01"))[0].rules
-         | map(select(.rule == "offsite_copy"))[0].outcome == "met")
-    and (map(select(.hostname == "unassigned-01"))[0].score == 0)' > /dev/null || {
-    echo "the protection scores are not what the seed sets up: $PROTECTION" >&2
-    exit 1
-}
 
 echo "==> Backing up the server itself..."
 # docs/server-backup.md. A repository of its own, which no agent backs up into
@@ -2913,6 +2903,19 @@ if [ "$(echo "$SERVER_BACKUP" | jq -r '.health')" != "current" ]; then
     exit 1
 fi
 api POST /api/server-backup/recovery-kit '{"passphrase": "demo-recovery-passphrase"}' > /dev/null
+
+# Only now does edge-proxy miss nothing: its last points are for the server
+# backup and the kit, which keep the passphrases of its repositories.
+PROTECTION=$(api GET /api/protection)
+echo "$PROTECTION" | jq -e '
+    (map(select(.hostname == "edge-proxy" and .domain == "dc1.example.com"))[0].score == 100)
+    and (map(select(.hostname == "stale-report-01"))[0].score | . > 0 and . < 50)
+    and (map(select(.hostname == "stale-report-01"))[0].rules
+         | map(select(.rule == "offsite_copy"))[0].outcome == "met")
+    and (map(select(.hostname == "unassigned-01"))[0].score == 0)' > /dev/null || {
+    echo "the protection scores are not what the seed sets up: $PROTECTION" >&2
+    exit 1
+}
 
 echo "==> Setting up an offsite copy of the vault-offsite repository..."
 # docs/offsite-copies.md. The endpoint is a documentation address nothing

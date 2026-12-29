@@ -22,7 +22,8 @@ use crate::{
     AppState,
     db::{self, restore_tests::TargetTests},
     error::ApiError,
-    protection::{Facts, Viewer, assess},
+    protection::{Escrow, Facts, Viewer, assess},
+    server_backup::status,
 };
 
 /// Below this score a host needs attention.
@@ -49,6 +50,7 @@ pub(super) async fn visible_protection(
         visible_agents(pool, auth.principal()),
         administers_every_repo(pool, auth),
     )?;
+    let escrow = escrow(state, sees_databases).await?;
     let targets: Vec<_> = targets
         .into_iter()
         .filter(|t| repos.allows(t.repo_id))
@@ -57,6 +59,7 @@ pub(super) async fn visible_protection(
         targets: &targets,
         tests,
         checks: &checks,
+        escrow,
         viewer: Viewer {
             sees_every_repo: repos == ReadScope::All,
             sees_databases,
@@ -69,6 +72,18 @@ pub(super) async fn visible_protection(
         .filter(|host| agents.allows(host.agent_id))
         .map(|host| assess(host, &facts))
         .collect())
+}
+
+/// What the user may know about how the server is backed up, which like its page
+/// is for admins only.
+async fn escrow(state: &AppState, admin: bool) -> Result<Escrow, ApiError> {
+    if !admin {
+        return Ok(Escrow::Hidden);
+    }
+    let reliability = status::reliability(state).await?;
+    Ok(reliability.map_or(Escrow::Unavailable, |(health, kit)| {
+        Escrow::ServerBackup(health, kit)
+    }))
 }
 
 #[utoipa::path(

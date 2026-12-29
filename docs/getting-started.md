@@ -300,6 +300,8 @@ After changing the password, the dashboard loads and shows no agents yet.
 
 ![Dashboard](assets/screenshots/dashboard-full.png)
 
+The buttons at the bottom of the sidebar open the documentation (**Docs**), the API reference (**API**) and the project page (**GitHub**), where the source code, releases and issue tracker are. Each opens in a new tab.
+
 ## Adding Your First Agent
 
 An *agent* represents a machine running the Assimilate agent binary.

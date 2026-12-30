@@ -2,14 +2,14 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 //! The agent's half of an update: fetch the build the server offers, check
-//! it, and leave it for the host's updater.
+//! it, and leave it for the host's updater, or on Windows install it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use shared::{host_policy::HostPolicy, protocol::AgentToServer};
 
 use super::{
-    Host, LAST_ERROR, ReleaseKey, STAGED_BUILD, STAGED_SIGNATURE, UPDATE_DIR, UPDATE_REQUEST,
+    Host, LAST_ERROR, Platform, ReleaseKey, STAGED_BUILD, STAGED_SIGNATURE, UPDATE_REQUEST,
     download::{BuildSource, DownloadError, HttpSource, fetch_build},
     signature::{self, BuildIdentity, Refusal},
     status, unavailable_reason,
@@ -26,13 +26,16 @@ pub enum UpdateError {
     Download(#[from] DownloadError),
     #[error("refusing the build: {0}")]
     Refused(#[from] Refusal),
+    #[cfg(any(windows, test))]
+    #[error("could not install the package: {0}")]
+    Package(#[from] super::package::PackageError),
     #[error("could not hand the build to the updater in {dir}: {source}")]
     Stage { dir: String, source: std::io::Error },
 }
 
 /// Answers the server's request to update to `version`: `UpdateStaged` once
-/// the host's updater has a build that passed the checks, else
-/// `OperationFailed` saying why.
+/// the host's updater has a build that passed the checks, or on Windows once
+/// it is installed, else `OperationFailed` saying why.
 pub async fn handle_update_request(
     server_url: &str,
     policy: HostPolicy,
@@ -44,11 +47,26 @@ pub async fn handle_update_request(
         policy,
         key: super::release_key().await,
         running: BuildIdentity::running(),
-        dir: Path::new(UPDATE_DIR),
+        dir: &update_dir(),
     };
     update
         .answer(&HttpSource::new(server_url), request_id, version)
         .await
+}
+
+/// Where a checked build goes: to the host's updater.
+#[cfg(not(windows))]
+fn update_dir() -> PathBuf {
+    PathBuf::from(super::UPDATE_DIR)
+}
+
+/// Where a checked build goes: over the installation the agent runs from.
+#[cfg(windows)]
+fn update_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_owned))
+        .unwrap_or_default()
 }
 
 /// What answering an update request takes from the host.
@@ -57,6 +75,7 @@ struct Update<'a> {
     policy: HostPolicy,
     key: Option<ReleaseKey>,
     running: BuildIdentity,
+    /// Where the build is left for the updater, or on Windows installed.
     dir: &'a Path,
 }
 
@@ -69,14 +88,14 @@ impl Update<'_> {
         version: &str,
     ) -> AgentToServer {
         let status = status(self.host, &self.policy, self.key.as_ref());
-        let staged = match (unavailable_reason(status), self.key) {
-            (None, Some(key)) => stage_update(source, &key, &self.running, version, self.dir).await,
+        let staged = match (unavailable_reason(status), self.key.clone()) {
+            (None, Some(key)) => self.hand_over(source, &key, version).await,
             // A host without a key is never ready, so it always has a reason.
             (reason, _) => Err(reason.map_or(UpdateError::NoKey, UpdateError::Unavailable)),
         };
         match staged {
             Ok(version) => {
-                tracing::info!(version = %version, "handed a new build to the host's updater");
+                tracing::info!(version = %version, "a new build is ready to run");
                 AgentToServer::UpdateStaged {
                     request_id,
                     version,
@@ -91,6 +110,43 @@ impl Update<'_> {
             }
         }
     }
+
+    /// Fetches and checks the build, and gives it to what installs it on
+    /// this platform.
+    async fn hand_over(
+        &self,
+        source: &impl BuildSource,
+        key: &ReleaseKey,
+        version: &str,
+    ) -> Result<String, UpdateError> {
+        match self.host.platform {
+            #[cfg(any(windows, test))]
+            Platform::WindowsService => {
+                let (package, _signature, signed) =
+                    fetch_checked(source, key, &self.running, version).await?;
+                super::package::install(self.dir, package).await?;
+                Ok(signed.version)
+            }
+            Platform::Linux | Platform::Other => {
+                stage_update(source, key, &self.running, version, self.dir).await
+            }
+        }
+    }
+}
+
+/// Fetches the build from `source` with its signature, and checks it: that
+/// `key` signed it, and that it is the `requested` one, for this platform and
+/// newer than `running`.
+async fn fetch_checked(
+    source: &impl BuildSource,
+    key: &ReleaseKey,
+    running: &BuildIdentity,
+    requested: &str,
+) -> Result<(Vec<u8>, Vec<u8>, BuildIdentity), UpdateError> {
+    let (build, signature) = fetch_build(source, std::env::consts::ARCH).await?;
+    let signed = signature::verify(key, &build, &signature)?;
+    signature::accept(&signed, running, Some(requested))?;
+    Ok((build, signature, signed))
 }
 
 /// Fetches the build from `source`, checks it like the updater will, and
@@ -103,9 +159,7 @@ pub async fn stage_update(
     requested: &str,
     dir: &Path,
 ) -> Result<String, UpdateError> {
-    let (build, signature) = fetch_build(source, std::env::consts::ARCH).await?;
-    let signed = signature::verify(key, &build, &signature)?;
-    signature::accept(&signed, running, Some(requested))?;
+    let (build, signature, signed) = fetch_checked(source, key, running, requested).await?;
     let stage_error = |source| UpdateError::Stage {
         dir: dir.display().to_string(),
         source,
@@ -157,7 +211,10 @@ mod tests {
 
     use super::*;
     use crate::{
-        self_update::signature::tests::{BUILD, X86_64, key, older_x86_64},
+        self_update::signature::tests::{
+            BUILD, PACKAGE, PACKAGE_SIGNATURE, X86_64, key, older_windows, older_x86_64,
+            package_key,
+        },
         tests::files::count,
     };
 
@@ -312,7 +369,7 @@ mod tests {
     }
 
     const READY: Host = Host {
-        linux: true,
+        platform: Platform::Linux,
         systemd: true,
         updater: true,
     };
@@ -408,6 +465,73 @@ mod tests {
             "{no_updater:?}"
         );
         assert_eq!(count(dir.path()).await, 0);
+    }
+
+    /// The Windows service installs the package itself, over the agent it
+    /// runs from.
+    #[tokio::test]
+    async fn a_windows_service_installs_the_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = dir.path().join("assimilate-agent.exe");
+        tokio::fs::write(&agent, "old agent").await.unwrap();
+        let service = |running| Update {
+            host: Host {
+                platform: Platform::WindowsService,
+                systemd: false,
+                updater: false,
+            },
+            policy: HostPolicy::default(),
+            key: Some(package_key()),
+            running,
+            dir: dir.path(),
+        };
+        let server = Fixed(HashMap::from([
+            ("/download/agent", PACKAGE.to_vec()),
+            ("/download/agent.minisig", PACKAGE_SIGNATURE.to_vec()),
+        ]));
+
+        let answer = service(older_windows())
+            .answer(&server, "req-6".to_owned(), "0.9.4")
+            .await;
+
+        assert!(
+            matches!(
+                &answer,
+                AgentToServer::UpdateStaged { request_id, version }
+                    if request_id == "req-6" && version == "0.9.4"
+            ),
+            "{answer:?}"
+        );
+        assert_eq!(
+            tokio::fs::read_to_string(&agent).await.unwrap(),
+            "new agent"
+        );
+
+        // The same package again, on a host that cannot take it.
+        tokio::fs::remove_file(&agent).await.unwrap();
+        let answer = service(older_windows())
+            .answer(&server, "req-7".to_owned(), "0.9.4")
+            .await;
+        assert!(
+            matches!(
+                &answer,
+                AgentToServer::OperationFailed { request_id, error }
+                    if request_id == "req-7" && error.starts_with("could not install the package")
+            ),
+            "{answer:?}"
+        );
+        // A Linux agent never takes the Windows package, whoever signed it.
+        let answer = service(older_x86_64())
+            .answer(&server, "req-8".to_owned(), "0.9.4")
+            .await;
+        assert!(
+            matches!(
+                &answer,
+                AgentToServer::OperationFailed { error, .. }
+                    if error.contains("the build is for windows-x86_64")
+            ),
+            "{answer:?}"
+        );
     }
 
     /// Whatever this host is, a policy that turns updates off, or a

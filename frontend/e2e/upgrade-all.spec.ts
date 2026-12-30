@@ -102,6 +102,7 @@ async function mockAgents(page: Page, agents: AgentMock[]): Promise<void> {
           server_commit_count: null,
           agent_version: '0.2.0',
           signed_agent_available: true,
+          signed_windows_agent_available: true,
         }),
       }),
   )
@@ -266,6 +267,51 @@ test('upgrades one agent from its page without an SSH login', async ({ page }) =
   })
   await dialog.getByRole('button', { name: 'Done' }).click()
   await expect(page.getByRole('dialog')).toBeHidden()
+})
+
+// Nothing is installed on Windows over SSH: the agent updates itself, or the
+// host is upgraded by hand.
+test('a Windows host updates itself without an SSH login', async ({ page }) => {
+  const windows = { ...DEFAULT_POLICY, source: 'unsupported', runs_as_root: false, user: null }
+  await loginAsAdmin(page)
+  await mockAgents(page, [
+    makeAgent(1, 'win-01', { host_policy: windows }),
+    makeAgent(2, 'win-old', { host_policy: { ...windows, self_update: 'unsupported' } }),
+  ])
+  let started: unknown = null
+  const hosts = (state: string): string =>
+    JSON.stringify({
+      state: 'running',
+      target_version: '0.2.0',
+      concurrency: 1,
+      hosts: [hostStatus(1, 'win-01', 'self_update', state)],
+      started_at: '2026-12-17T10:00:00Z',
+    })
+  await page.route(
+    (url) => url.pathname === '/api/agent-upgrades',
+    async (route) => {
+      if (route.request().method() === 'POST') started = route.request().postDataJSON()
+      return started === null
+        ? route.fulfill({ status: 404, contentType: 'application/json', body: '{}' })
+        : route.fulfill({ status: 202, contentType: 'application/json', body: hosts('fetching') })
+    },
+  )
+
+  await page.goto('/agents')
+  await page.getByRole('button', { name: 'Upgrade all' }).first().click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.locator('[data-hostname="win-01"]')).toContainText('Self-update')
+  const old = dialog.locator('[data-hostname="win-old"]')
+  await expect(old).toContainText('By hand')
+  await expect(old).toContainText('run the install command on the host again')
+  await expect(old.getByRole('checkbox')).toBeDisabled()
+
+  await dialog.getByRole('button', { name: 'Upgrade 1 agent' }).click()
+  await expect(dialog.locator('[data-hostname="win-01"]')).toContainText('Fetching')
+  expect(started).toEqual({
+    hosts: [{ agent_id: 1, method: 'self_update', ssh: null }],
+    concurrency: 1,
+  })
 })
 
 test("shows a locked-down host's policy on its settings", async ({ page }) => {

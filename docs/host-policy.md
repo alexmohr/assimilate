@@ -175,11 +175,31 @@ mv /usr/local/bin/assimilate-agent.previous /usr/local/bin/assimilate-agent
 systemctl restart assimilate-agent
 ```
 
-Self-update replaces only the agent program. A host that uses the borg bundled with the agent keeps its bundled borg until its next deploy over SSH.
+On Linux, self-update replaces only the agent program. A host that uses the borg bundled with the agent keeps its bundled borg until its next deploy over SSH.
 
 The agent downloads the build over HTTPS and trusts the public certificate authorities built into it, not the host's own. A server whose certificate comes from a private certificate authority cannot hand out updates this way; upgrade its hosts over SSH.
 
-Self-update needs Linux with systemd. macOS, Windows and container agents are upgraded as before. A host installed before signed updates has no updater: its first upgrade runs over SSH and installs the updater, and later upgrades need no credentials.
+Self-update needs Linux with systemd, or the [Windows service](#updates-on-windows). macOS and container agents are upgraded as before. A Linux host installed before signed updates has no updater: its first upgrade runs over SSH and installs the updater, and later upgrades need no credentials.
+
+### Updates on Windows
+
+The Windows service runs as `LocalSystem`, so there is no more privileged updater to hand a build to: the agent checks the package's signature against the release key built into it, with the same three rules, and then installs the package itself.
+
+1. It unpacks the package into `update.new` in its own folder.
+2. It moves the current `borg` and `licenses` folders and `assimilate-agent.exe` to `update.previous` and the new ones into their place. The bundled `borg.exe` is replaced along with the agent.
+3. It tells the server and exits, and Windows starts the service again about 10 seconds later.
+
+If a step fails, for example because a borg still runs, the agent puts back what it had replaced and keeps running, and the rollout shows the reason. To go back to the previous build by hand, from an administrator PowerShell:
+
+```powershell
+Stop-Service assimilate-agent
+cd "C:\Program Files\Assimilate\assimilate-agent"
+Remove-Item -Recurse borg, licenses, assimilate-agent.exe
+Move-Item update.previous\* .
+Start-Service assimilate-agent
+```
+
+A Windows host has no `policy.toml` and no `release.pub`: it always accepts updates signed with the project's release key, and only those. An agent started in a console, not as the service, does not update itself.
 
 ## Non-root mode
 

@@ -42,6 +42,8 @@ const props = withDefaults(
     targetVersion: string
     /** Whether the server holds a signed build agents can update themselves to. */
     signedAgentAvailable: boolean
+    /** Whether it holds the signed package Windows agents update themselves to. */
+    signedWindowsAgentAvailable?: boolean
     /** Whether the user may upgrade over SSH. */
     canSsh: boolean
     /** The ids of agents running a backup now. */
@@ -52,7 +54,7 @@ const props = withDefaults(
     /** Whether to offer the caller's SSH upgrade in place of a self-update (`useSsh`). */
     offerSsh?: boolean
   }>(),
-  { preselect: null, offerSsh: false },
+  { signedWindowsAgentAvailable: false, preselect: null, offerSsh: false },
 )
 
 const emit = defineEmits<{ close: []; useSsh: [] }>()
@@ -63,6 +65,7 @@ const candidates = computed<UpgradeCandidate[]>(() =>
   props.agents.map((agent) => {
     const plan = upgradePlan(agent, {
       signedAgentAvailable: props.signedAgentAvailable,
+      signedWindowsAgentAvailable: props.signedWindowsAgentAvailable,
       canSsh: props.canSsh,
     })
     return {

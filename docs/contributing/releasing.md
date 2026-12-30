@@ -38,7 +38,7 @@ Agents only accept updates signed with the project's [release key](../host-polic
 2. In the repository settings, under **Secrets and variables → Actions**, add the secret `AGENT_SIGNING_KEY` with the whole content of `agent-signing.key`.
 3. Add the secret `AGENT_SIGNING_PUBLIC_KEY` with only the second line of `agent-signing.pub`, the one that starts with `RW`.
 4. Store `agent-signing.key` offline and delete it from the computer. Hosts that know this key accept no other, so a lost key means deploying every agent over SSH again.
-5. After the next push to `main`, check that the Nightly prerelease has `.minisig` files.
+5. After the next push to `main`, check that the Nightly prerelease has `.minisig` files, one for each Linux agent and one for the Windows package.
 
 Also consider a tag ruleset (**Settings → Rules → Rulesets**) that lets only maintainers create, move or delete tags matching `v*`: whoever can push such a tag can publish a release.
 

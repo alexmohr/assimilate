@@ -60,6 +60,8 @@ which = { workspace = true }
 # only the native NtCreateFile offers.
 [target.'cfg(windows)'.dependencies]
 windows-service = { workspace = true }
+# The Windows agent updates itself from its release zip (self_update/package.rs).
+zip = { workspace = true }
 windows-sys = { workspace = true, features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_System_Com", "Win32_System_IO"] }
 
 # tests/windows_borg_cancel.rs gives itself a console, and the live file
@@ -68,6 +70,8 @@ windows-sys = { workspace = true, features = ["Wdk_Foundation", "Wdk_Storage_Fil
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 toml = { workspace = true }
+# Installing the Windows package is tested on every platform.
+zip = { workspace = true }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { workspace = true, features = ["Win32_System_Ioctl", "Win32_System_SystemServices"] }

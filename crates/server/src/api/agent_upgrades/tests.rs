@@ -142,6 +142,39 @@ async fn a_host_that_cannot_update_itself_is_refused(pool: PgPool) {
     }
 }
 
+/// Each agent needs the build for its own system.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_self_update_needs_the_signed_build_for_its_system(pool: PgPool) {
+    let linux =
+        agent_with_policy(&pool, "linux", Some(report(SelfUpdateStatus::Ready, true))).await;
+    let never = agent_with_policy(&pool, "old-agent", None).await;
+    let windows = agent_with_policy(
+        &pool,
+        "windows",
+        Some(HostPolicyReport {
+            source: PolicySource::Unsupported,
+            ..report(SelfUpdateStatus::Ready, true)
+        }),
+    )
+    .await;
+    let only_linux = plan::SignedBuilds {
+        linux: true,
+        windows: false,
+    };
+    let only_windows = plan::SignedBuilds {
+        linux: false,
+        windows: true,
+    };
+
+    for agent in [&linux, &never] {
+        assert!(only_linux.check_for(agent).is_ok());
+        assert!(refusal(only_windows.check_for(agent)).contains("no signature"));
+    }
+    assert!(only_windows.check_for(&windows).is_ok());
+    assert!(refusal(only_linux.check_for(&windows)).contains("no signed Windows agent"));
+}
+
 /// An SSH upgrade goes where the agent was last deployed, as whom it was
 /// deployed, unless told otherwise.
 #[ignore = "requires DATABASE_URL"]

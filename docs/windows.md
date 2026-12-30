@@ -31,6 +31,14 @@ Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0
 
 Check the version with `& "C:\Windows\System32\OpenSSH\ssh.exe" -V`. The server [refuses to sign a login](ssh-agent-forwarding.md#relay-refuses-to-sign-a-login) for a client older than 8.9. Install a Win32-OpenSSH release if Windows has an older one, or no such feature, as on Windows Server 2016.
 
+## Upgrade the agent
+
+A Windows agent that runs as the service updates itself, with its bundled `borg.exe`, when you click **Upgrade all** or **Upgrade agent**. It needs no credentials: see [Upgrading every agent at once](agents.md#upgrading-every-agent-at-once) and [what the agent checks](host-policy.md#updates-on-windows).
+
+An agent from before this feature cannot do that yet. Upgrade it once by running the [install command](agents.md#install-with-one-command) again with `-Force`; later upgrades work from the web interface. The same applies when the server shows no signed Windows agent, as an image you built yourself does.
+
+The agent downloads the package from the server over HTTPS and trusts public certificate authorities only. With a certificate from a private one, upgrade by hand.
+
 ## Backup sources
 
 Enter sources as Windows paths, such as `C:\Users` or `D:\data`. In the archive a path has forward slashes and no colon: `C:\Users\alex` is `C/Users/alex`. Browsing, search and restore use that form.

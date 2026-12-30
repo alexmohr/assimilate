@@ -1100,6 +1100,8 @@ jobs:
           fetch-depth: 0
       - name: Stage agent binaries
         uses: ./.github/actions/stage-agent-binaries
+        with:
+          windows-package: "false"
       - name: Build images
         run: docker compose build
       - name: Build agent image

@@ -9,12 +9,14 @@ import type {
   UpgradeRolloutResponse,
   UpgradeSshCredentials,
 } from '../types/generated'
+import { isWindowsHost } from './hostPolicy'
 
 /**
  * How one host can be brought to the server's agent version:
  *
  * * `self_update` - the agent fetches the signed build and its host's
- *   root-owned updater checks and installs it; no credentials.
+ *   root-owned updater checks and installs it, or on Windows the agent
+ *   itself; no credentials.
  * * `ssh` - the server logs in and installs it, which also installs the
  *   updater, so the next upgrade needs no credentials.
  * * `locked` - neither is allowed, and `reason` says why.
@@ -34,6 +36,8 @@ export interface UpgradeCandidate {
 export interface UpgradeContext {
   /** Whether the server holds a signed build agents can update themselves to. */
   signedAgentAvailable: boolean
+  /** Whether it holds the signed package Windows agents update themselves to. */
+  signedWindowsAgentAvailable?: boolean
   /** Whether the user may upgrade agents over SSH. */
   canSsh: boolean
 }
@@ -45,6 +49,10 @@ export const SSH_DEPLOY_OFF_REASON =
 export const PRE_SIGNED_REASON = 'Installed before signed updates'
 export const NO_UPDATER_REASON = 'No updater yet · this upgrade installs it'
 export const NO_RELEASE_KEY_REASON = 'Needs SSH: the agent has no release key to check a build with'
+export const WINDOWS_BY_HAND_REASON =
+  'Cannot update itself yet · run the install command on the host again'
+export const WINDOWS_NOT_CARRIED_REASON =
+  'This server has no signed Windows agent · run the install command on the host again'
 export const UNSUPPORTED_REASON = 'Needs SSH: only Linux hosts with systemd can update themselves'
 export const UNSIGNED_BUILD_REASON = "Needs SSH: this server's agent build is not signed"
 export const NO_SSH_REASON = 'Needs an upgrade over SSH, which your role does not allow'
@@ -52,11 +60,18 @@ export const NO_SSH_REASON = 'Needs an upgrade over SSH, which your role does no
 /**
  * How `agent` would be upgraded. A host whose policy turns updates off refuses
  * server-pushed updates of any kind, SSH included, so it is locked whatever
- * its SSH setting says.
+ * its SSH setting says. Nothing is installed on Windows over SSH, so a Windows
+ * host that cannot update itself is upgraded by hand.
  */
 export function upgradePlan(agent: AgentRow, context: UpgradeContext): UpgradePlan {
   const report = agent.host_policy
   if (report?.policy.updates === 'off') return { kind: 'locked', reason: UPDATES_OFF_REASON }
+  if (isWindowsHost(report)) {
+    if (report?.self_update !== 'ready') return { kind: 'locked', reason: WINDOWS_BY_HAND_REASON }
+    return context.signedWindowsAgentAvailable
+      ? { kind: 'self_update' }
+      : { kind: 'locked', reason: WINDOWS_NOT_CARRIED_REASON }
+  }
   if (report?.self_update === 'ready' && context.signedAgentAvailable) {
     return { kind: 'self_update' }
   }

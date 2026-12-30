@@ -119,8 +119,6 @@ pub mod secret_rotation;
 pub mod server_backup;
 /// Typed accessors for runtime-tunable `system_settings` values.
 pub mod settings;
-/// The signals that ask the server to stop.
-pub mod shutdown;
 /// The frontend build and the documentation, served beside the API under the
 /// same security headers.
 pub mod site;

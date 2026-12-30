@@ -1,12 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-//! The signals that ask the server to stop.
+//! The signals that ask the server or the agent to stop.
+
+use std::fmt;
 
 #[cfg(unix)]
 use tokio::signal::unix::{Signal, SignalKind, signal};
 #[cfg(windows)]
 use tokio::signal::windows::{CtrlC, ctrl_c};
+
+/// A signal that asks the process to stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShutdownSignal {
+    /// Ctrl+C, or SIGINT.
+    Interrupt,
+    /// SIGTERM, which only Unix has.
+    Terminate,
+}
+
+impl fmt::Display for ShutdownSignal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Interrupt => "Ctrl+C",
+            Self::Terminate => "SIGTERM",
+        })
+    }
+}
 
 /// The handlers for Ctrl+C and, on Unix, SIGTERM.
 ///
@@ -46,17 +66,18 @@ impl ShutdownSignals {
 
     /// Waits for the first signal since [`Self::install`].
     #[cfg(unix)]
-    pub async fn received(mut self) {
+    pub async fn received(mut self) -> ShutdownSignal {
         tokio::select! {
-            _ = self.interrupt.recv() => {}
-            _ = self.terminate.recv() => {}
+            _ = self.interrupt.recv() => ShutdownSignal::Interrupt,
+            _ = self.terminate.recv() => ShutdownSignal::Terminate,
         }
     }
 
     /// Waits for the first signal since [`Self::install`].
     #[cfg(windows)]
-    pub async fn received(mut self) {
+    pub async fn received(mut self) -> ShutdownSignal {
         self.ctrl_c.recv().await;
+        ShutdownSignal::Interrupt
     }
 }
 
@@ -81,12 +102,17 @@ mod tests {
     /// One test for both, because each signal reaches every handler in the process.
     #[tokio::test]
     async fn a_signal_from_before_the_wait_is_not_lost() {
-        for name in ["TERM", "INT"] {
+        for (name, expected, shown) in [
+            ("TERM", ShutdownSignal::Terminate, "SIGTERM"),
+            ("INT", ShutdownSignal::Interrupt, "Ctrl+C"),
+        ] {
             let signals = ShutdownSignals::install().unwrap();
             send_to_self(name).await;
-            tokio::time::timeout(Duration::from_secs(10), signals.received())
+            let signal = tokio::time::timeout(Duration::from_secs(10), signals.received())
                 .await
-                .unwrap_or_else(|_| panic!("SIG{name} was lost"));
+                .unwrap();
+            assert_eq!(signal, expected);
+            assert_eq!(signal.to_string(), shown);
         }
     }
 }

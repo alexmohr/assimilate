@@ -56,7 +56,8 @@ use clap::Parser;
 pub use endpoint::ServerEndpoint;
 use executor::{Executor, ExecutorCommand};
 use shared::{
-    agent_channel::ChannelPublicKey, protocol::AgentToServer, task_registry::TaskRegistry,
+    agent_channel::ChannelPublicKey, protocol::AgentToServer, shutdown::ShutdownSignals,
+    task_registry::TaskRegistry,
 };
 use tokio::sync::mpsc;
 use tracing_subscriber::EnvFilter;
@@ -72,38 +73,18 @@ const SHUTDOWN_GRACE_BUFFER: Duration = Duration::from_secs(10);
 /// ordinary task-scheduling latency, not a full backup.
 const EXECUTOR_JOIN_GRACE: Duration = Duration::from_secs(5);
 
-// Resolves when SIGINT or SIGTERM is received.
-// SIGTERM is critical for coverage builds: docker compose stop sends SIGTERM,
-// and LLVM's atexit handler only runs when the process exits via exit(), not
-// when terminated by an unhandled signal.
-#[cfg(unix)]
-async fn shutdown_signal() {
-    use tokio::signal::unix::{SignalKind, signal as unix_signal};
-    let Ok(mut sigterm) = unix_signal(SignalKind::terminate()) else {
-        tracing::error!("failed to install SIGTERM handler, relying on Ctrl+C only");
-        if let Err(e) = tokio::signal::ctrl_c().await {
-            tracing::error!("Failed to listen for Ctrl+C: {e}");
-        }
-        tracing::info!("Received Ctrl+C, shutting down");
-        return;
-    };
-    tokio::select! {
-        _ = sigterm.recv() => tracing::info!("Received SIGTERM, shutting down"),
-        res = tokio::signal::ctrl_c() => {
-            if let Err(e) = res {
-                tracing::error!("Failed to listen for Ctrl+C: {e}");
-            }
-            tracing::info!("Received Ctrl+C, shutting down");
-        }
-    }
-}
-
-#[cfg(not(unix))]
-async fn shutdown_signal() {
-    if let Err(e) = tokio::signal::ctrl_c().await {
-        tracing::error!("Failed to listen for Ctrl+C: {e}");
-    }
-    tracing::info!("Received Ctrl+C, shutting down");
+/// Starts listening for SIGINT and SIGTERM; the returned future resolves when
+/// one is received. Call it before starting anything a signal must not cut off.
+///
+/// SIGTERM is critical for coverage builds: docker compose stop sends SIGTERM,
+/// and LLVM's atexit handler only runs when the process exits via `exit()`, not
+/// when terminated by an unhandled signal.
+fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
+    let signals = ShutdownSignals::install()?;
+    Ok(async move {
+        let signal = signals.received().await;
+        tracing::info!("Received {signal}, shutting down");
+    })
 }
 
 /// Version string reported to the server and by `--version`: the crate's
@@ -229,6 +210,8 @@ enum StartupError {
     RustlsProvider,
     #[error("failed to start the async runtime: {0}")]
     Runtime(std::io::Error),
+    #[error("failed to listen for signals to stop: {0}")]
+    Signals(std::io::Error),
     #[error("--server-url and --server-key are required, and BORG_AGENT_TOKEN must be set")]
     MissingArgs,
     #[error("--server-url and --server-key are required, and BORG_ENROLLMENT_TOKEN must be set")]
@@ -292,14 +275,10 @@ fn main() -> Result<ExitCode, StartupError> {
         .ok_or(StartupError::MissingArgs)?;
     let fatal = runtime()?.block_on(async {
         let restart_capability = systemd::detect_restart_capability().await;
-        run(
-            args,
-            host_policy::load().await,
-            shutdown_signal(),
-            restart_capability,
-        )
-        .await
-    });
+        let limits = host_policy::load().await;
+        let shutdown = shutdown_signal().map_err(StartupError::Signals)?;
+        Ok::<_, StartupError>(run(args, limits, shutdown, restart_capability).await)
+    })?;
     // Exit status 1 after a fatal error (one retrying won't fix).
     Ok(ExitCode::from(u8::from(fatal)))
 }
@@ -334,8 +313,9 @@ fn serve_vm_helper(user: &str) -> Result<ExitCode, StartupError> {
     let host = vm_helper::HelperHost::for_agent(user)?;
     runtime()?.block_on(async {
         let listener = vm_helper::listener_from_stdin()?;
+        let shutdown = shutdown_signal().map_err(StartupError::Signals)?;
         vm_helper::Helper::new(host, agent_version_string().to_owned())
-            .serve(listener, shutdown_signal())
+            .serve(listener, shutdown)
             .await;
         Ok(ExitCode::SUCCESS)
     })

@@ -9,6 +9,7 @@ import { ArrowRight, ShieldCheck } from '@lucide/vue'
 import BaseSegmented, { type SegmentedOption } from './BaseSegmented.vue'
 import UpgradeSshFields from './UpgradeSshFields.vue'
 import type { UpgradeCandidate, UpgradePace, UpgradeSshForm } from '../utils/agentUpgrade'
+import { isWindowsHost } from '../utils/hostPolicy'
 
 /**
  * The review step of the upgrade dialog: what runs now and what it becomes,
@@ -63,6 +64,10 @@ function needsLogin(candidate: UpgradeCandidate): boolean {
   return candidate.plan.kind === 'ssh' && isSelected(candidate)
 }
 
+function updatesOff(candidate: UpgradeCandidate): boolean {
+  return candidate.agent.host_policy?.policy.updates === 'off'
+}
+
 function methodLabel(candidate: UpgradeCandidate): string {
   switch (candidate.plan.kind) {
     case 'self_update':
@@ -70,7 +75,9 @@ function methodLabel(candidate: UpgradeCandidate): string {
     case 'ssh':
       return `SSH · ${sshForms.value[candidate.agent.id]?.user || 'root'}`
     case 'locked':
-      return 'Locked by host'
+      return isWindowsHost(candidate.agent.host_policy) && !updatesOff(candidate)
+        ? 'By hand'
+        : 'Locked by host'
   }
 }
 
@@ -122,8 +129,9 @@ function hostLabel(candidate: UpgradeCandidate): string {
       <p>
         No credentials needed for {{ selfUpdating }} {{ selfUpdating === 1 ? 'host' : 'hosts' }}.
         Each agent fetches <span class="mono">{{ targetVersion }}</span> from this server; a
-        root-owned updater on the host checks the signature against the release key built into the
-        agent, then swaps the binary. The server relays updates but cannot forge them.
+        root-owned updater on the host, or on Windows the agent's service, checks the signature
+        against the release key built into the agent, then swaps the binary. The server relays
+        updates but cannot forge them.
       </p>
     </div>
 

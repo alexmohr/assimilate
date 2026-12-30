@@ -1441,7 +1441,7 @@ WIN_FILES_ID=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc "SELEC
 WIN_FILES_POLICY='{"policy": {"updates": "signed", "hooks": "any", "restore": "anywhere",
     "database_dumps": true, "vms": true, "ssh_deploy": true, "destinations": null,
     "sources": null, "destructive": "allow"}, "source": "unsupported", "hook_scripts": [],
-    "runs_as_root": false, "user": null, "self_update": "unsupported", "release_key": null}'
+    "runs_as_root": false, "user": null, "self_update": "ready", "release_key": "RWQ3f9a2"}'
 PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -c \
     "UPDATE agents SET host_policy = '$WIN_FILES_POLICY' WHERE id = $WIN_FILES_ID" > /dev/null
 api POST "/api/schedules" "{

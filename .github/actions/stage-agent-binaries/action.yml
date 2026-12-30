@@ -2,7 +2,12 @@
 # SPDX-FileCopyrightText: 2026 Alexander Mohr
 name: Stage agent binaries
 description: >-
-  Downloads the agent-x86_64 and agent-aarch64 artifacts uploaded by build-agent.yml and stages them as agents/agent-<arch>, which Dockerfile.server copies into the server image so it can deploy agents to remote hosts, with each one's agent-<arch>.minisig signature when the build was signed.
+  Downloads the agent-x86_64 and agent-aarch64 artifacts uploaded by build-agent.yml and stages them as agents/agent-<arch>, which Dockerfile.server copies into the server image so it can deploy agents to remote hosts, with each one's agent-<arch>.minisig signature when the build was signed. The Windows package becomes agents/windows-agent-x86_64.zip, which Windows agents update themselves to.
+inputs:
+  windows-package:
+    description: Whether to stage the Windows package. A pull request does not always build it.
+    required: false
+    default: "true"
 runs:
   using: composite
   steps:
@@ -16,6 +21,23 @@ runs:
       with:
         name: agent-aarch64
         path: agents/aarch64/
+    - name: Download the Windows package
+      if: inputs.windows-package == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      with:
+        name: agent-windows-x86_64
+        path: agents/windows/
+    - name: Prepare the Windows package
+      if: inputs.windows-package == 'true'
+      shell: bash
+      run: |
+        mv agents/windows/*.zip agents/windows-agent-x86_64.zip
+        for signature in agents/windows/*.zip.minisig; do
+          if [ -f "$signature" ]; then
+            mv "$signature" agents/windows-agent-x86_64.zip.minisig
+          fi
+        done
+        rm -rf agents/windows
     - name: Prepare agent binaries
       shell: bash
       run: |

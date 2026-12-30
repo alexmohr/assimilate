@@ -81,7 +81,8 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 }
 if ($Version -eq ('@' + 'VERSION@')) { Fail 'this script was not served by an Assimilate server' }
 if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { Fail "unsupported architecture: $env:PROCESSOR_ARCHITECTURE" }
-if ((Get-Service -Name 'assimilate-agent' -ErrorAction SilentlyContinue) -and -not $Force) {
+$service = Get-Service -Name 'assimilate-agent' -ErrorAction SilentlyContinue
+if ($service -and -not $Force) {
     Fail 'this host already has the assimilate-agent service; use -Force to install again'
 }
 
@@ -100,7 +101,17 @@ try {
     if ($actual -ne $expected.ToUpperInvariant()) { Fail "the SHA-256 of $name is $actual, expected $expected" }
     Write-Host '==> SHA-256 verified'
 
-    Expand-Archive (Join-Path $work $name) -DestinationPath $InstallDir -Force
+    # Windows does not let the program of a running service be overwritten.
+    if ($service) {
+        Write-Host '==> Stopping the service to replace the agent'
+        $service | Stop-Service
+    }
+    try {
+        Expand-Archive (Join-Path $work $name) -DestinationPath $InstallDir -Force
+    } catch {
+        if ($service) { $service | Start-Service -ErrorAction SilentlyContinue }
+        throw
+    }
 } finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }
@@ -113,7 +124,11 @@ Write-Host "==> Enrolling this host with $Server"
 $env:BORG_ENROLLMENT_TOKEN = $Token
 try {
     $agentToken = (& $agent --enroll --server-url $Server --server-key $ServerKey | Select-Object -First 1)
-    if ($LASTEXITCODE -ne 0 -or -not $agentToken) { Fail 'enrollment failed; create a new token in the Add agent dialog and try again' }
+    if ($LASTEXITCODE -ne 0 -or -not $agentToken) {
+        # The host goes on with the token it had.
+        if ($service) { $service | Start-Service -ErrorAction SilentlyContinue }
+        Fail 'enrollment failed; create a new token in the Add agent dialog and try again'
+    }
 } finally {
     Remove-Item Env:\BORG_ENROLLMENT_TOKEN -ErrorAction SilentlyContinue
 }

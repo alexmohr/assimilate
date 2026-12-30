@@ -6,6 +6,8 @@ import {
   NO_SSH_REASON,
   SSH_DEPLOY_OFF_REASON,
   UPDATES_OFF_REASON,
+  WINDOWS_BY_HAND_REASON,
+  WINDOWS_NOT_CARRIED_REASON,
   concurrencyFor,
   defaultSshForm,
   hostStateLabel,
@@ -57,6 +59,28 @@ function rollout(
     started_at: '2026-12-17T10:00:00Z',
   }
 }
+
+describe('upgradePlan for a Windows host', () => {
+  const windows = (overrides: Parameters<typeof policyReport>[0] = {}): AgentRow =>
+    upgradeAgent({ host_policy: policyReport({ source: 'unsupported', ...overrides }) })
+
+  it('lets it update itself when the server has the Windows package', () => {
+    const context = { ...SIGNED, signedAgentAvailable: false, signedWindowsAgentAvailable: true }
+    expect(upgradePlan(windows(), context)).toEqual({ kind: 'self_update' })
+  })
+
+  it('never falls back to SSH, which installs on Linux only', () => {
+    expect(upgradePlan(windows(), SIGNED)).toEqual({
+      kind: 'locked',
+      reason: WINDOWS_NOT_CARRIED_REASON,
+    })
+    const old = windows({ self_update: 'unsupported' })
+    expect(upgradePlan(old, { ...SIGNED, signedWindowsAgentAvailable: true })).toEqual({
+      kind: 'locked',
+      reason: WINDOWS_BY_HAND_REASON,
+    })
+  })
+})
 
 describe('upgradePlan', () => {
   it('lets a ready host update itself when the server has a signed build', () => {

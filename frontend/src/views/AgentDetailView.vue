@@ -53,6 +53,7 @@ import { isSettingsSection, type SettingsSection } from '../utils/agentSettings'
 import { isSourcesSection, type SourcesSection } from '../utils/agentSources'
 import { domainParams } from '../utils/agent'
 import { upgradePlan } from '../utils/agentUpgrade'
+import { isWindowsHost } from '../utils/hostPolicy'
 import type { Repo } from '../types/repo'
 import BaseModal from '../components/BaseModal.vue'
 import BaseTabs, { type TabOption } from '../components/BaseTabs.vue'
@@ -233,6 +234,7 @@ const serverCommitCount = ref<number | null>(null)
 const showDeployDialog = ref(false)
 const deployForceRedeploy = ref(false)
 const signedAgentAvailable = ref(false)
+const signedWindowsAgentAvailable = ref(false)
 const showSelfUpdateDialog = ref(false)
 const upgradeRollout = useAgentUpgradeRollout()
 
@@ -277,9 +279,12 @@ async function forgetFinishedRollout(): Promise<void> {
 async function openDeployDialog(target: AgentRow): Promise<void> {
   const context = {
     signedAgentAvailable: signedAgentAvailable.value && availableAgentVersion.value !== null,
+    signedWindowsAgentAvailable: signedWindowsAgentAvailable.value,
     canSsh: authStore.canDeployAgent,
   }
-  if (upgradePlan(target, context).kind !== 'self_update') {
+  // Nothing is installed on Windows over SSH: the dialog says what to do instead.
+  const byHand = isWindowsHost(target.host_policy) && availableAgentVersion.value !== null
+  if (upgradePlan(target, context).kind !== 'self_update' && !byHand) {
     openSshDeploy()
     return
   }
@@ -745,6 +750,7 @@ onMounted(() => {
     .then((res) => {
       availableAgentVersion.value = res.agent_version
       signedAgentAvailable.value = res.signed_agent_available === true
+      signedWindowsAgentAvailable.value = res.signed_windows_agent_available === true
       serverCommitCount.value = res.server_commit_count
     })
     .catch(logger.error)
@@ -1284,10 +1290,13 @@ watch(wsStatus, (newStatus, oldStatus) => {
       :agents="[agent]"
       :target-version="upgradeRollout.status.value?.target_version ?? availableAgentVersion"
       :signed-agent-available="signedAgentAvailable"
+      :signed-windows-agent-available="signedWindowsAgentAvailable"
       :can-ssh="authStore.canDeployAgent"
       :backing-up="new Set(hasActiveBackups ? [agent.id] : [])"
       :rollout="upgradeRollout"
-      :offer-ssh="agent.host_policy?.policy.ssh_deploy !== false"
+      :offer-ssh="
+        agent.host_policy?.policy.ssh_deploy !== false && !isWindowsHost(agent.host_policy)
+      "
       @close="showSelfUpdateDialog = false"
       @use-ssh="openSshDeploy"
     />

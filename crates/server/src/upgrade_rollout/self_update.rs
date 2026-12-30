@@ -4,7 +4,7 @@
 //! Asking one agent to update itself and waiting until it runs the new
 //! version. The agent fetches the signed build, checks it and hands it to its
 //! host's updater, which checks it again, installs it and restarts the agent;
-//! the server only relays the build.
+//! a Windows agent installs it itself. The server only relays the build.
 
 use std::{future::Future, time::Duration};
 
@@ -40,7 +40,8 @@ pub(super) enum SelfUpdateError {
     NotStaged(Duration),
     #[error(
         "the agent did not come back within {} minutes of staging the update; check the \
-         updater's log on the host (journalctl -u assimilate-agent-update)",
+         updater's log on the host (journalctl -u assimilate-agent-update, or on Windows \
+         C:\\ProgramData\\Assimilate\\agent\\agent.log)",
         minutes(*.0)
     )]
     NotReconnected(Duration),

@@ -29,4 +29,9 @@ export type VersionResponse = {
    * offers, which agents need to update themselves.
    */
   signed_agent_available: boolean;
+  /**
+   * Whether the server carries the signed Windows package, which Windows
+   * agents need to update themselves.
+   */
+  signed_windows_agent_available: boolean;
 };

@@ -2142,6 +2142,9 @@ pub struct VersionResponse {
     /// Whether the server carries a signature beside the agent build it
     /// offers, which agents need to update themselves.
     pub signed_agent_available: bool,
+    /// Whether the server carries the signed Windows package, which Windows
+    /// agents need to update themselves.
+    pub signed_windows_agent_available: bool,
 }
 
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]

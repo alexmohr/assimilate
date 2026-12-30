@@ -179,7 +179,7 @@ test("a macOS build that did not pass still turns the run red", () => {
 });
 
 /** Runs the step that names the agent files; `macos` tells whether those were built. */
-function nameAgents(t, { nightly, macos }) {
+function nameAgents(t, { nightly, macos, windowsSigned = false }) {
   const dir = mkdtempSync(join(tmpdir(), "name-agents-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = (...path) => {
@@ -195,6 +195,13 @@ function nameAgents(t, { nightly, macos }) {
     }
   }
   file("agents", "agent-windows-x86_64", "assimilate-agent-0.2.0-x86_64-pc-windows-msvc.zip");
+  if (windowsSigned) {
+    file(
+      "agents",
+      "agent-windows-x86_64",
+      "assimilate-agent-0.2.0-x86_64-pc-windows-msvc.zip.minisig",
+    );
+  }
   const run = spawnSync("bash", ["-e", "-c", script("Name the agent binaries")], {
     cwd: dir,
     encoding: "utf-8",
@@ -202,6 +209,45 @@ function nameAgents(t, { nightly, macos }) {
   });
   return { ...run, files: readdirSync(join(dir, "dist")) };
 }
+
+test("a signed Windows package is released with its signature", (t) => {
+  const { status, files, stderr } = nameAgents(t, {
+    nightly: false,
+    macos: true,
+    windowsSigned: true,
+  });
+  assert.equal(status, 0, stderr);
+  assert.ok(files.includes("assimilate-agent-0.2.0-x86_64-pc-windows-msvc.zip.minisig"));
+});
+
+/** Runs the action's step that names the Windows package for the server image. */
+function stageWindows(t, { signed }) {
+  const dir = mkdtempSync(join(tmpdir(), "stage-windows-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "agents", "windows"), { recursive: true });
+  const name = "assimilate-agent-0.2.0-x86_64-pc-windows-msvc.zip";
+  writeFileSync(join(dir, "agents", "windows", name), "");
+  if (signed) writeFileSync(join(dir, "agents", "windows", `${name}.minisig`), "");
+  const action = readFileSync(
+    join(__dirname, "../../actions/stage-agent-binaries/action.yml"),
+    "utf-8",
+  );
+  const step = action.split("- name: Prepare the Windows package\n")[1].split("    - name:")[0];
+  const run = spawnSync("bash", ["-e", "-c", step.split("run: |\n")[1]], {
+    cwd: dir,
+    encoding: "utf-8",
+  });
+  assert.equal(run.status, 0, run.stderr);
+  return readdirSync(join(dir, "agents")).sort();
+}
+
+test("the server image gets the Windows package, and its signature if there is one", (t) => {
+  assert.deepEqual(stageWindows(t, { signed: false }), ["windows-agent-x86_64.zip"]);
+  assert.deepEqual(stageWindows(t, { signed: true }), [
+    "windows-agent-x86_64.zip",
+    "windows-agent-x86_64.zip.minisig",
+  ]);
+});
 
 test("only a nightly is published without the macOS agents", (t) => {
   const isMacos = (name) => name.endsWith("-apple-darwin.tar.gz");

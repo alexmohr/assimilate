@@ -35,9 +35,19 @@ const VERSION_PLACEHOLDER: &str = "@VERSION@";
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DownloadOs {
-    /// Linux hosts. macOS and Windows agents come from the GitHub release.
+    /// Linux hosts. The macOS agent comes from the GitHub release.
     Linux,
+    /// Windows hosts, for an agent that updates itself. The install script
+    /// takes the package from the GitHub release.
+    Windows,
 }
+
+/// The Windows package the server carries: the agent with its borg, as one
+/// zip. Unlike the Linux binaries it is not named `agent-<arch>`, which is
+/// what a deploy over SSH looks for.
+pub(crate) const WINDOWS_PACKAGE: &str = "windows-agent-x86_64.zip";
+/// The minisign signature CI stages beside it.
+pub(crate) const WINDOWS_PACKAGE_SIGNATURE: &str = "windows-agent-x86_64.zip.minisig";
 
 /// The CPU architectures the server carries an agent for.
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -50,24 +60,6 @@ pub enum DownloadArch {
     Aarch64,
 }
 
-impl DownloadArch {
-    /// The name of the binary in the agent binary directory.
-    const fn file_name(self) -> &'static str {
-        match self {
-            Self::X86_64 => "agent-x86_64",
-            Self::Aarch64 => "agent-aarch64",
-        }
-    }
-
-    /// The name of the binary's minisign signature, which CI stages beside it.
-    const fn signature_name(self) -> &'static str {
-        match self {
-            Self::X86_64 => "agent-x86_64.minisig",
-            Self::Aarch64 => "agent-aarch64.minisig",
-        }
-    }
-}
-
 /// Query parameters of the agent download.
 #[derive(Debug, Deserialize)]
 pub struct DownloadQuery {
@@ -75,6 +67,29 @@ pub struct DownloadQuery {
     pub os: DownloadOs,
     /// The CPU architecture of the host.
     pub arch: DownloadArch,
+}
+
+impl DownloadQuery {
+    /// The name of the build in the agent binary directory, when there is one
+    /// for the host at all.
+    const fn file_name(&self) -> Option<&'static str> {
+        match (self.os, self.arch) {
+            (DownloadOs::Linux, DownloadArch::X86_64) => Some("agent-x86_64"),
+            (DownloadOs::Linux, DownloadArch::Aarch64) => Some("agent-aarch64"),
+            (DownloadOs::Windows, DownloadArch::X86_64) => Some(WINDOWS_PACKAGE),
+            (DownloadOs::Windows, DownloadArch::Aarch64) => None,
+        }
+    }
+
+    /// The name of the build's minisign signature, which CI stages beside it.
+    const fn signature_name(&self) -> Option<&'static str> {
+        match (self.os, self.arch) {
+            (DownloadOs::Linux, DownloadArch::X86_64) => Some("agent-x86_64.minisig"),
+            (DownloadOs::Linux, DownloadArch::Aarch64) => Some("agent-aarch64.minisig"),
+            (DownloadOs::Windows, DownloadArch::X86_64) => Some(WINDOWS_PACKAGE_SIGNATURE),
+            (DownloadOs::Windows, DownloadArch::Aarch64) => None,
+        }
+    }
 }
 
 fn script_response(script: &str, content_type: &'static str) -> Response {
@@ -104,10 +119,9 @@ pub fn install_ps1() -> Response {
 
 /// The agent binary for `query` in `dir`, opened for reading.
 async fn open_agent(dir: &Path, query: &DownloadQuery) -> Result<(tokio::fs::File, u64), ApiError> {
-    let DownloadOs::Linux = query.os;
     let not_found =
         || ApiError::NotFound("this server carries no agent for that architecture".to_owned());
-    let file = tokio::fs::File::open(dir.join(query.arch.file_name()))
+    let file = tokio::fs::File::open(dir.join(query.file_name().ok_or_else(not_found)?))
         .await
         .map_err(|_| not_found())?;
     let length = file.metadata().await.map_err(|_| not_found())?.len();
@@ -178,12 +192,11 @@ pub async fn download_agent_sha256(Query(query): Query<DownloadQuery>) -> Result
 /// server cannot make one: CI signs builds with a key the server never holds,
 /// and agents check the signature against the release key their host pins.
 async fn agent_signature(dir: &Path, query: &DownloadQuery) -> Result<String, ApiError> {
-    let DownloadOs::Linux = query.os;
-    tokio::fs::read_to_string(dir.join(query.arch.signature_name()))
+    let not_found =
+        || ApiError::NotFound("this server carries no signature for that architecture".to_owned());
+    tokio::fs::read_to_string(dir.join(query.signature_name().ok_or_else(not_found)?))
         .await
-        .map_err(|_| {
-            ApiError::NotFound("this server carries no signature for that architecture".to_owned())
-        })
+        .map_err(|_| not_found())
 }
 
 /// The minisign signature of the agent binary this server carries.
@@ -240,8 +253,15 @@ mod tests {
 
     #[test]
     fn an_architecture_maps_to_the_binary_the_deploy_stages() {
-        assert_eq!(DownloadArch::X86_64.file_name(), "agent-x86_64");
-        assert_eq!(DownloadArch::Aarch64.file_name(), "agent-aarch64");
+        let file_name = |arch| {
+            DownloadQuery {
+                os: DownloadOs::Linux,
+                arch,
+            }
+            .file_name()
+        };
+        assert_eq!(file_name(DownloadArch::X86_64), Some("agent-x86_64"));
+        assert_eq!(file_name(DownloadArch::Aarch64), Some("agent-aarch64"));
     }
 
     fn x86_64() -> DownloadQuery {
@@ -323,6 +343,42 @@ mod tests {
             agent_signature(dir.path(), &x86_64()).await.unwrap(),
             signature
         );
+    }
+
+    #[tokio::test]
+    async fn the_windows_package_is_served_with_its_signature() {
+        let dir = tempfile::tempdir().unwrap();
+        tokio::fs::write(dir.path().join(WINDOWS_PACKAGE), b"package")
+            .await
+            .unwrap();
+        tokio::fs::write(dir.path().join(WINDOWS_PACKAGE_SIGNATURE), "signature")
+            .await
+            .unwrap();
+        let windows = |arch| DownloadQuery {
+            os: DownloadOs::Windows,
+            arch,
+        };
+
+        let package = agent_response(dir.path(), &windows(DownloadArch::X86_64))
+            .await
+            .unwrap();
+        assert_eq!(body_of(package).await, "package");
+        assert_eq!(
+            agent_signature(dir.path(), &windows(DownloadArch::X86_64))
+                .await
+                .unwrap(),
+            "signature"
+        );
+        // There is no agent for Windows on ARM.
+        let arm = windows(DownloadArch::Aarch64);
+        assert!(matches!(
+            agent_response(dir.path(), &arm).await,
+            Err(ApiError::NotFound(_))
+        ));
+        assert!(matches!(
+            agent_signature(dir.path(), &arm).await,
+            Err(ApiError::NotFound(_))
+        ));
     }
 
     #[tokio::test]

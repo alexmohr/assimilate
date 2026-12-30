@@ -58,17 +58,10 @@ pub(super) async fn plan(
                     .to_owned(),
             )
         })?;
-    let self_updates = req
-        .hosts
-        .iter()
-        .any(|host| host.method == UpgradeMethod::SelfUpdate);
-    if self_updates && !deploy::signed_agent_available(&binary_dir).await {
-        return Err(ApiError::BadRequest(
-            "this server carries no signature for its agent build, so agents cannot update \
-             themselves; upgrade them over SSH, or install a build that CI signed"
-                .to_owned(),
-        ));
-    }
+    let signed = SignedBuilds {
+        linux: deploy::signed_agent_available(&binary_dir).await,
+        windows: deploy::signed_windows_agent_available(&binary_dir).await,
+    };
     let visible = read_scope::visible_agents(&state.pool, auth.principal()).await?;
     let mut hosts = Vec::with_capacity(req.hosts.len());
     for host in req.hosts {
@@ -78,6 +71,9 @@ pub(super) async fn plan(
                 "agent id '{}' not found",
                 host.agent_id
             )));
+        }
+        if host.method == UpgradeMethod::SelfUpdate {
+            signed.check_for(&agent)?;
         }
         let already_current = deploy::agent_runs(&agent, &target_version);
         let ssh = match (host.method, already_current) {
@@ -106,6 +102,38 @@ pub(super) async fn plan(
         target_version,
         hosts,
     })
+}
+
+/// Which signed builds the server carries for agents that update themselves.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SignedBuilds {
+    pub(super) linux: bool,
+    pub(super) windows: bool,
+}
+
+impl SignedBuilds {
+    /// Refuses to have `agent` update itself to a build the server lacks.
+    pub(super) fn check_for(self, agent: &db::AgentRow) -> Result<(), ApiError> {
+        let windows = agent
+            .host_policy
+            .as_ref()
+            .is_some_and(|report| report.is_windows());
+        let message = match (windows, self) {
+            (true, Self { windows: true, .. }) | (false, Self { linux: true, .. }) => {
+                return Ok(());
+            }
+            (true, _) => {
+                "this server carries no signed Windows agent, so Windows agents cannot update \
+                 themselves; run the install command on the host again, or install a server image \
+                 that CI published"
+            }
+            (false, _) => {
+                "this server carries no signature for its agent build, so agents cannot update \
+                 themselves; upgrade them over SSH, or install a build that CI signed"
+            }
+        };
+        Err(ApiError::BadRequest(message.to_owned()))
+    }
 }
 
 /// Refuses a request with no hosts, too many, one twice, or a concurrency

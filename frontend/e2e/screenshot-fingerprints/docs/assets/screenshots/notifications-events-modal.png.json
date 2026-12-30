@@ -1,5 +1,5 @@
 {
   "test": "notifications",
   "pages": ["frontend/src/views/ChannelDetailView.vue"],
-  "fingerprint": "b1e15be58cdcc80c0f4571d004241edcbfc2ed6bd89fa7a628b8eb664daad26c"
+  "fingerprint": "08ef77314d32271dd6d5fec0799786dacb3aaba796e7a046f39d29b1428cb702"
 }

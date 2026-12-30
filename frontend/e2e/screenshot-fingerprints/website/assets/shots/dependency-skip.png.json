@@ -1,5 +1,5 @@
 {
   "test": "dependency skip",
   "pages": ["frontend/src/views/ScheduleDetailView.vue"],
-  "fingerprint": "39157170b0403683b270d62a343b3e77afbfeb8291349391f6a0fac2b463af53"
+  "fingerprint": "41edc8f41f082705f5b8e38073cf9dedd2dab8c6bf4b306cde7a677ad30cb077"
 }

@@ -71,17 +71,20 @@ pub enum Platform {
 }
 
 impl Platform {
+    /// What this agent was built for, leaving the Windows service aside.
+    const BUILT_FOR: Self = if cfg!(target_os = "linux") {
+        Self::Linux
+    } else {
+        Self::Other
+    };
+
     /// What this agent runs on.
     fn current() -> Self {
         #[cfg(windows)]
         if crate::service::is_running() {
             return Self::WindowsService;
         }
-        if cfg!(target_os = "linux") {
-            Self::Linux
-        } else {
-            Self::Other
-        }
+        Self::BUILT_FOR
     }
 }
 

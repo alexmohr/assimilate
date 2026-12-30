@@ -121,6 +121,18 @@ async fn a_package_that_cannot_be_written_changes_nothing() {
 
 /// The agent's part is missing, so what was replaced before it comes back.
 #[tokio::test]
+async fn leftovers_that_cannot_be_removed_stop_the_update() {
+    let dir = installation().await;
+    // A file where the folder of the build before this one goes.
+    put(dir.path().join(PREVIOUS_DIR), "not a folder").await;
+
+    let error = install(dir.path(), package()).await.unwrap_err();
+
+    assert!(error.to_string().starts_with("removing "), "{error}");
+    assert_untouched(dir.path()).await;
+}
+
+#[tokio::test]
 async fn a_step_that_fails_puts_back_what_was_replaced() {
     let dir = installation().await;
     let staged = dir.path().join(STAGED_DIR);

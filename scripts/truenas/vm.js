@@ -115,7 +115,7 @@ class Vm {
       "-drive",
       `if=none,id=${file},format=qcow2,cache=unsafe,file=${this.#path(`${file}.qcow2`)}`,
       "-device",
-      `ide-hd,drive=${file},bus=ahci.${port},serial=${file}`,
+      `scsi-hd,drive=${file},bus=scsi.0,scsi-id=${port},serial=${file}`,
     ];
     const machine = spawn(
       "qemu-system-x86_64",
@@ -123,7 +123,7 @@ class Vm {
         ...(hasKvm() ? ["-accel", "kvm", "-cpu", "host"] : ["-accel", "tcg", "-cpu", "max"]),
         ...["-machine", "q35", "-smp", "4", "-m", "8G", "-display", "none"],
         ...["-serial", `file:${this.#path(`console-${name}.log`)}`],
-        ...["-device", "ahci,id=ahci", ...disk("boot", 0), ...disk("data", 1)],
+        ...["-device", "virtio-scsi-pci,id=scsi", ...disk("boot", 0), ...disk("data", 1)],
         ...["-nic", `user,model=virtio-net-pci,${forwards.join(",")}`],
         ...extra,
       ],

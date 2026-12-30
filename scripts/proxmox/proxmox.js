@@ -62,10 +62,12 @@ class Proxmox {
       ...["-kernel", this.#path("linux26"), "-initrd", this.#path("initrd.img")],
       ...["-append", "ro ramdisk_size=16777216 rw proxmox-start-auto-installer console=ttyS0"],
     ]);
-    await until("Proxmox VE is installed", 1200 * Proxmox.patience, () => !this.#process);
-    const log = readFileSync(this.#path("console-install.log"), "utf-8");
-    if (!log.includes("Installation finished")) {
-      throw new Error(`Proxmox VE was not installed:\n${log.slice(-3000)}`);
+    const log = () => readFileSync(this.#path("console-install.log"), "utf-8");
+    // After an error the installer waits at a prompt instead of ending.
+    const ended = () => !this.#process || log().includes("Installation aborted");
+    await until("Proxmox VE is installed", 1200 * Proxmox.patience, ended);
+    if (!log().includes("Installation finished")) {
+      throw new Error(`Proxmox VE was not installed:\n${log().slice(-3000)}`);
     }
     renameSync(disk, this.#path("disk.qcow2"));
     for (const file of ["auto.iso", "linux26", "initrd.img"]) rmSync(this.#path(file));

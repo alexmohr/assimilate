@@ -16,6 +16,8 @@ const { join } = require("node:path");
 const INSTALL = join(__dirname, "../../../crates/server/src/api/install/install.ps1");
 
 const FAKES = `
+# The default view wraps an error at the width of the terminal.
+$ErrorView = 'NormalView'
 function Get-Service { if ($env:TEST_SERVICE) { [pscustomobject]@{ Status = $env:TEST_SERVICE } } }
 function Stop-Service { [Console]::WriteLine('did: stop') }
 function Start-Service { [Console]::WriteLine('did: start') }

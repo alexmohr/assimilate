@@ -337,7 +337,7 @@ const STEPS = {
 
   "the repository comes back from the snapshot": async () => {
     // The last backup has started a sync, which must not see the swap below.
-    await server.whenFree("POST", `/repos/${known.repository}/sync`, minutes(5));
+    await server.sync(known.repository, minutes(5));
     await nas.call("pool.snapshot.clone", {
       snapshot: `${DATASET}@${known.snapshot}`,
       dataset_dst: "tank/borg-before",
@@ -367,7 +367,7 @@ const STEPS = {
     asBorgsUser("assimilate", main);
     asBorgsUser("root", agent);
 
-    await server.whenFree("POST", `/repos/${known.repository}/sync`, minutes(5));
+    await server.sync(known.repository, minutes(5));
     // The page: the later archive is missing, and somebody has to accept that.
     const { maintenance } = await server.call("GET", appendOnly());
     assert.deepEqual(maintenance.stopped.vanished_archives, [known.third]);

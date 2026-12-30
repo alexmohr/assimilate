@@ -18,11 +18,13 @@ import {
 import { listRepos } from '../api/repos'
 import { getScheduleHealth } from '../api/schedules'
 import { useWebSocket } from '../composables/useWebSocket'
+import { cachedHookOutput } from '../composables/useHookOutputCache'
 import { useElapsedClock } from '../composables/useElapsedTimer'
 import { formatBytes, formatDuration, relativeTime } from '../utils/format'
 import { logger } from '../utils/logger'
 import { normalizeBackupStatus } from '../utils/backupStatus'
 import { parseArchiveProgress } from '../utils/archiveProgress'
+import { newestHookLine, parseHookOutput } from '../utils/hookOutput'
 import BaseSkeleton from '../components/BaseSkeleton.vue'
 import TrendsChart from '../components/TrendsChart.vue'
 import BackupCalendar from '../components/BackupCalendar.vue'
@@ -90,6 +92,11 @@ interface ActiveBackup {
   schedule_id: number | null
   schedule_name: string | null
   progress: ArchiveProgressData | null
+  /**
+   * The newest line a pre- or post-backup script printed, while that is the
+   * latest news from this run: borg's next progress report replaces it.
+   */
+  script_line: string | null
 }
 
 const activeBackups = ref<ActiveBackup[]>([])
@@ -210,6 +217,20 @@ const DONUT_COLORS = [
 
 const successActivity = ref<ActivityEntry[]>([])
 
+// What the running scripts printed before this page or row was there to hear it.
+function cachedScriptLine(operation: DashboardOperation): string | null {
+  return newestHookLine(
+    cachedHookOutput((o) => o.agentId === operation.agent_id && o.repoId === operation.repo_id),
+  )
+}
+
+// A row added by a live event has no repository id yet, so it misses the lines
+// printed until the refetch. Once borg reported progress, those lines are old.
+function knownScriptLine(backup: ActiveBackup, operation: DashboardOperation): string | null {
+  if (backup.script_line !== null || backup.progress !== null) return backup.script_line
+  return cachedScriptLine(operation)
+}
+
 function mergeActiveBackups(operations: DashboardOperation[]): void {
   const existingByKey = new Map(
     activeBackups.value.map((backup) => [`${backup.agent_id}::${backup.target_name}`, backup]),
@@ -227,6 +248,7 @@ function mergeActiveBackups(operations: DashboardOperation[]): void {
       schedule_id: operation.schedule_id,
       schedule_name: operation.schedule_name,
       progress: existing?.progress ?? null,
+      script_line: existing ? knownScriptLine(existing, operation) : cachedScriptLine(operation),
     }
   })
 }
@@ -298,6 +320,7 @@ onMessage('BackupStarted', (payload) => {
       schedule_id: null,
       schedule_name: null,
       progress: null,
+      script_line: null,
     })
   }
   fetchAll().catch(logger.error)
@@ -314,7 +337,11 @@ onMessage('BackupLog', (payload) => {
       originalSize: progress.original_size,
       currentPath: progress.path ?? '',
     }
+    backup.script_line = null
+    return
   }
+  const hook = parseHookOutput(payload.line)
+  if (hook !== null) backup.script_line = newestHookLine([hook]) ?? backup.script_line
 })
 onMessage('AgentConnected', () => {
   fetchAll().catch(logger.error)
@@ -668,7 +695,18 @@ async function fetchOverview(): Promise<void> {
               />
             </div>
             <div
-              v-if="backup.progress"
+              v-if="backup.script_line !== null"
+              class="active-backup-progress"
+            >
+              <span class="active-backup-progress-stat">Script output</span>
+              <span
+                class="active-backup-progress-script"
+                :title="backup.script_line"
+                >{{ backup.script_line }}</span
+              >
+            </div>
+            <div
+              v-else-if="backup.progress"
               class="active-backup-progress"
             >
               <span class="active-backup-progress-stat active-backup-progress-stat--files">
@@ -1225,6 +1263,14 @@ async function fetchOverview(): Promise<void> {
 
 .active-backup-progress-stat--size {
   min-width: 8ch;
+}
+
+.active-backup-progress-script {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-family: var(--mono);
+  text-overflow: ellipsis;
 }
 
 .active-backup-progress-path {

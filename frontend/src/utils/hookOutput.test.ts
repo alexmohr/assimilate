@@ -6,6 +6,7 @@ import {
   appendHookOutput,
   formatHookOutput,
   MAX_HOOK_OUTPUT_LINES,
+  newestHookLine,
   parseHookOutput,
   type HookOutputEntry,
 } from './hookOutput'
@@ -61,5 +62,16 @@ describe('appendHookOutput', () => {
     const lines = [entry('a')]
     appendHookOutput(lines, entry('b'))
     expect(lines).toHaveLength(1)
+  })
+})
+
+describe('newestHookLine', () => {
+  it('skips blank lines and trims the one it picks', () => {
+    expect(newestHookLine([entry('one'), entry('  two '), entry(''), entry(' ')])).toBe('two')
+  })
+
+  it('has nothing to say without a line that says something', () => {
+    expect(newestHookLine([])).toBeNull()
+    expect(newestHookLine([entry('')])).toBeNull()
   })
 })

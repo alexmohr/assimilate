@@ -1,0 +1,13 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "resources/borg/": null
+    },
+    "macOS": {
+      "files": {
+        "Resources/borg": "resources/borg"
+      }
+    }
+  }
+}

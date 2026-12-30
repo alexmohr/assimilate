@@ -22,7 +22,7 @@ Pushing the tag starts `.github/workflows/release.yml`. It publishes the same fi
 | GitHub release `vX.Y.0` | Desktop installers, the desktop app's `PKGBUILD` for Arch Linux, Flatpak and Dockerfile, `.deb` and `.rpm` packages of the server and the agent, Linux agent binaries, Windows agent zip, macOS agent tarballs, `SHA256SUMS`, build provenance, and the changelog section as release notes |
 | `ghcr.io/alexmohr/assimilate`, `assimilate-agent` and `assimilate-demo` | Tags `X.Y.0`, `X.Y` and `latest`, and from 1.0 on also `X` |
 
-The workflow stops before it builds anything unless the tag has the form above, its commit is on `main`, every version file in the commit carries the same version, `CHANGELOG.md` has a section for it, and the [release key](#before-the-first-release) is configured. The images are published only after every build has passed, and the GitHub release last. Running the workflow of an older release again leaves `latest` where it is. The `nightly` images and the Nightly prerelease are never touched.
+The workflow stops before it builds anything unless the tag has the form above, its commit is on `main`, every version file in the commit carries the same version, `CHANGELOG.md` has a section for it, the [release key](#before-the-first-release) is configured, and the secrets that [sign the macOS builds](#sign-the-macos-builds) are either all set or all missing. The images are published only after every build has passed, and the GitHub release last. Running the workflow of an older release again leaves `latest` where it is. The `nightly` images and the Nightly prerelease are never touched.
 
 ## Before the first release
 
@@ -41,6 +41,57 @@ Agents only accept updates signed with the project's [release key](../host-polic
 5. After the next push to `main`, check that the Nightly prerelease has `.minisig` files.
 
 Also consider a tag ruleset (**Settings → Rules → Rulesets**) that lets only maintainers create, move or delete tags matching `v*`: whoever can push such a tag can publish a release.
+
+## Sign the macOS builds
+
+Without an Apple certificate, the macOS app and agent aren't signed with a Developer ID, and macOS blocks them after a download. That is the state until the five secrets below exist. With all of them, every release and every nightly build of `main` signs the desktop app, its disk image and the agent archives with the Developer ID and has Apple notarize them. Nothing else has to be switched on.
+
+You need a paid membership in the [Apple Developer Program](https://developer.apple.com/programs/), as its Account Holder: Apple lets nobody else create a Developer ID certificate. A Mac is not needed. The commands below use OpenSSL 3 on Linux.
+
+1. Create a private key and a certificate request in an empty directory that only you can read:
+
+    ```bash
+    umask 077
+    openssl req -new -newkey rsa:2048 -nodes -keyout developer-id.key \
+      -out developer-id.csr -subj "/CN=Assimilate Developer ID"
+    ```
+
+2. On [Certificates, Identifiers & Profiles](https://developer.apple.com/account/resources/certificates/add), create a certificate of the type **Developer ID Application**, not *Developer ID Installer* or *Apple Distribution*. Choose the profile type **G2 Sub-CA**, upload `developer-id.csr` and download `developerID_application.cer`.
+3. Pack the certificate, its key and Apple's intermediate certificate into one `.p12` file. OpenSSL asks for a new password; use a long random one:
+
+    ```bash
+    curl -fsSO https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+    openssl x509 -inform DER -in DeveloperIDG2CA.cer -out intermediate.pem
+    openssl x509 -inform DER -in developerID_application.cer -out developer-id.pem
+    openssl pkcs12 -export -legacy -inkey developer-id.key -in developer-id.pem \
+      -certfile intermediate.pem -out developer-id.p12
+    base64 -w0 developer-id.p12 > developer-id.p12.txt
+    ```
+
+4. In [App Store Connect](https://appstoreconnect.apple.com/access/integrations/api), under **Users and Access → Integrations → App Store Connect API → Team Keys**, create a key with the access **Developer**. If the page only offers **Request Access**, do that first. Note the **Issuer ID** above the list and the **Key ID** of the new key, and download `AuthKey_<key id>.p8`, which Apple offers only once. An individual key does not work, because it has no issuer ID.
+5. In the repository settings, under **Secrets and variables → Actions**, add all five secrets:
+
+    | Secret | Value |
+    |---|---|
+    | `APPLE_CERTIFICATE` | The whole content of `developer-id.p12.txt` |
+    | `APPLE_CERTIFICATE_PASSWORD` | The password of the `.p12` file |
+    | `APPLE_API_ISSUER` | The Issuer ID |
+    | `APPLE_API_KEY_ID` | The Key ID |
+    | `APPLE_API_PRIVATE_KEY` | The whole content of `AuthKey_<key id>.p8`, with its `BEGIN` and `END` lines |
+
+6. Store `developer-id.key`, `developer-id.p12` with its password and the `.p8` file offline, and delete them from the computer.
+7. After the next push to `main`, check that the jobs **macOS installers** and **macOS agent** pass, download the `.dmg` of the Nightly prerelease with a browser on a Mac, and open the app. It has to start without the `xattr` command.
+8. Update the pages that call the macOS builds unsigned: [Desktop App](../desktop.md#macos) and [Agent Management](../agents.md#macos).
+
+The build fails, and names the missing secret, when only some of the five are set. It also fails when Apple refuses the notarization or a signed file does not pass the checks a user's Mac makes. It never falls back to an unsigned build. To go back to unsigned builds, delete all five.
+
+Apple can hold the first submissions of a new account for hours, and the job waits for them. If it runs into the time limit of GitHub, re-run it later. Notarization also stops working while an agreement in the Apple Developer account waits to be accepted, which Apple asks for from time to time.
+
+Pull request builds never get the secrets and are not signed. Anyone who may push a branch to this repository could still change a workflow to read them, as with every repository secret, so give write access only to people you trust with the certificate.
+
+A Developer ID certificate is valid for five years. Builds signed before it expires keep working. Before then, repeat steps 1 to 3 and replace the two certificate secrets. If the key leaks, ask Apple to revoke the certificate, which also blocks the builds signed with it.
+
+`scripts/macos-signing.sh` does the signing around Tauri's own. It keeps the certificate in a temporary keychain that the job deletes, whether the build passed or not.
 
 ## Publish a release
 

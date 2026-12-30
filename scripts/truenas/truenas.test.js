@@ -324,7 +324,7 @@ const STEPS = {
     assert.match(run.detail, /permission denied/);
     assert.deepEqual(await server.archives(known.repository), [known.second, third].sort());
     // Keep it after all: a queued deletion would explain that it is gone below.
-    await server.call("DELETE", `${archive(third)}/deletion`);
+    await server.whenFree("DELETE", `${archive(third)}/deletion`, minutes(5));
     nas.shell(codeBlock(APPEND_ONLY_PAGE, "zfs allow"));
   },
 

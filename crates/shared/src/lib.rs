@@ -90,6 +90,8 @@ pub mod schedule;
 pub mod schedule_template;
 /// The server's backup of itself: its API types and archive names.
 pub mod server_backup;
+/// The signals that ask the server or the agent to stop.
+pub mod shutdown;
 /// Filesystem snapshots a backup reads from instead of the live files.
 pub mod snapshot;
 /// Types and helpers for SSH agent forwarding between server and agent.

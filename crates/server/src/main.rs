@@ -27,12 +27,11 @@ use server::{
         IpRateLimitMiddlewareState, IpRateLimiter, UserRateLimiter, auth_tracking_middleware,
         ip_rate_limit_middleware,
     },
-    shutdown::ShutdownSignals,
     site::SiteDirs,
     tunnel::TunnelManager,
     ws,
 };
-use shared::{protocol::ServerToAgent, types::DeploymentMode};
+use shared::{protocol::ServerToAgent, shutdown::ShutdownSignals, types::DeploymentMode};
 use sqlx::PgPool;
 use tracing_subscriber::{EnvFilter, Layer as _, layer::SubscriberExt, util::SubscriberInitExt};
 use utoipa::OpenApi as _;
@@ -1858,9 +1857,9 @@ async fn shutdown_signal(
     registry: ws::registry::AgentRegistry,
     shutdown_token: tokio_util::sync::CancellationToken,
 ) {
-    signals.received().await;
+    let signal = signals.received().await;
 
-    tracing::info!("shutdown signal received, notifying agents");
+    tracing::info!(%signal, "shutdown signal received, notifying agents");
 
     announce_shutdown(&registry, &shutdown_token).await;
 }

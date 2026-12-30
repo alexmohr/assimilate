@@ -25,6 +25,7 @@ import {
   putBackUndoneDeletes,
   resumeMaintenance,
   runMaintenance,
+  setMaintenanceSnapshot,
   updateMaintenance,
 } from '../api/appendOnly'
 import { useToast } from '../composables/useToast'
@@ -107,6 +108,29 @@ describe('RepoMaintenancePanel', () => {
       cron_expression: '0 3 * * *',
       check_before_prune: false,
     })
+    expect(wrapper.emitted('status')).toEqual([[next]])
+  })
+
+  it('hands on the status after the snapshot login is changed', async () => {
+    const next = appendOnlyStatusFixture()
+    vi.mocked(setMaintenanceSnapshot).mockResolvedValue(next)
+    const status = appendOnlyStatusFixture()
+    const wrapper = renderWithPlugins(RepoMaintenancePanel, {
+      props: {
+        repoId: 7,
+        status,
+        maintenance: {
+          ...status.maintenance!,
+          snapshot: { ssh_host: 'nas.lan', ssh_port: 22, ssh_user: 'snap' },
+        },
+        running: false,
+      },
+    })
+    await wrapper.find('[role="switch"][aria-label="Take a snapshot first"]').trigger('click')
+    await findButton(wrapper, /Save snapshot settings/).trigger('click')
+    await flushPromises()
+
+    expect(setMaintenanceSnapshot).toHaveBeenCalledWith(7, { login: null })
     expect(wrapper.emitted('status')).toEqual([[next]])
   })
 

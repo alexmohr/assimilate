@@ -17,6 +17,8 @@ pub mod archive_growth;
 pub mod archive_names;
 /// The actions recorded in the audit log, each with its own details.
 pub mod audit;
+/// The paths a schedule backs up, and which of them no host can.
+pub mod backup_source;
 /// Shared borg process handling: the `Borg` wrappers' common spawn/wait/log
 /// pattern and graceful SIGTERM/SIGKILL child termination, environment and
 /// pattern-file building (`borg::env`), and typed `--log-json` parsing

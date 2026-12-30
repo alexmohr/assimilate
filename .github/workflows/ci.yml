@@ -663,6 +663,13 @@ jobs:
         run: cargo +nightly-2026-08-21 clippy --locked -p server -- -D warnings
       - name: Test
         run: cargo +nightly-2026-08-21 test --locked -p agent -p shared -p desktop-core
+      # In both shells a user may start it from.
+      - name: Test the install script's OpenSSH check (Windows PowerShell)
+        shell: powershell
+        run: ./scripts/test-install-ps1.ps1
+      - name: Test the install script's OpenSSH check (PowerShell 7)
+        shell: pwsh
+        run: ./scripts/test-install-ps1.ps1
   # Builds and smoke-tests the desktop installers for every platform. On a
   # push to main, nightly-release publishes them.
   desktop-installers:

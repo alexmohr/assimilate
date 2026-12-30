@@ -141,6 +141,8 @@ On Windows, run it from an administrator PowerShell:
   -Server https://your-server -Token <enrollment token> -ServerKey <server key>
 ```
 
+Add `-InstallOpenSSH` if this Windows has no [OpenSSH client](windows.md#openssh), which backups to a repository on an SSH host need. Without it, the script only warns that the client is missing.
+
 The new agent appears in the **Agents** list as soon as it enrolls and connects.
 
 ### What the script does

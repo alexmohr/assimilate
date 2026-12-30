@@ -137,6 +137,27 @@ test.describe('Schedule sources', () => {
     }
   })
 
+  // borg for Windows refuses file:stream, so the schedule is not saved with one.
+  test('a path that names an alternate data stream is refused on save', async ({ page }) => {
+    await loginAsAdmin(page)
+    const id = await pausedSchedule(page, `e2e data stream ${Date.now()}`)
+    try {
+      await page.goto(`/schedules/${id}?tab=settings&section=sources`)
+      const sources = await openSettingsSection(page, 'Sources')
+      const own = await editOwnFiles(sources)
+      await own.locator('#file-sources-paths').fill('C:\\data\\report.txt:notes')
+      await own.getByRole('button', { name: 'Save' }).click()
+
+      await expect(
+        page.getByText('backup_sources[0] names an alternate data stream').first(),
+      ).toBeVisible()
+      // The form stays open with the path to correct.
+      await expect(own.locator('#file-sources-paths')).toHaveValue('C:\\data\\report.txt:notes')
+    } finally {
+      expect((await page.request.delete(`/api/schedules/${id}`)).ok()).toBe(true)
+    }
+  })
+
   test('a databases-only schedule reads no files', async ({ page }) => {
     await loginAsAdmin(page)
     const id = await pausedSchedule(page, `e2e files off ${Date.now()}`)

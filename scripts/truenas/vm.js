@@ -5,7 +5,7 @@
 // web installer does it, then started from its disk.
 
 const { execFileSync, spawn } = require("node:child_process");
-const { constants, accessSync } = require("node:fs");
+const { constants, accessSync, existsSync, renameSync, rmSync } = require("node:fs");
 const { join } = require("node:path");
 const { Rpc } = require("./rpc.js");
 const { until } = require("./wait.js");
@@ -13,6 +13,8 @@ const { until } = require("./wait.js");
 const GIB = 1024 ** 3;
 const BOOT_DISK_GIB = 20;
 const DATA_DISK_GIB = 12;
+/** The boot disk as the installer left it. No run writes to it. */
+const INSTALLED = "installed.qcow2";
 
 /** The address of the machine in QEMU's user network. */
 const ADDRESS = "10.0.2.15";
@@ -42,11 +44,14 @@ class Vm {
   /** How much longer than with KVM things may take. */
   static patience = hasKvm() ? 1 : 10;
 
+  /** Whether an installation was completed in the directory. */
+  isInstalled() {
+    return existsSync(this.#path(INSTALLED));
+  }
+
   async install(iso) {
-    const image = (name, size) =>
-      execFileSync("qemu-img", ["create", "-q", "-f", "qcow2", this.#path(name), `${size}G`]);
-    image("boot.qcow2", BOOT_DISK_GIB);
-    image("data.qcow2", DATA_DISK_GIB);
+    this.#image("boot.qcow2", `${BOOT_DISK_GIB}G`);
+    this.#image("data.qcow2", `${DATA_DISK_GIB}G`);
     this.#start("install", ["-cdrom", iso, "-boot", "d", "-no-reboot"]);
 
     await this.#installer("the installer answers", 300, (rpc) => rpc.call("system_info"));
@@ -73,9 +78,13 @@ class Vm {
       return true;
     });
     await this.stopped(120);
+    renameSync(this.#path("boot.qcow2"), this.#path(INSTALLED));
   }
 
+  /** Starts the system as it was installed, whatever a run before did to it. */
   start() {
+    this.#image("boot.qcow2", "-b", INSTALLED, "-F", "qcow2");
+    this.#image("data.qcow2", `${DATA_DISK_GIB}G`);
     this.#start("run", []);
   }
 
@@ -90,6 +99,12 @@ class Vm {
 
   #path(name) {
     return join(this.#directory, name);
+  }
+
+  /** Creates a disk, in place of the one that has the name. */
+  #image(name, ...options) {
+    rmSync(this.#path(name), { force: true });
+    execFileSync("qemu-img", ["create", "-q", "-f", "qcow2", this.#path(name), ...options]);
   }
 
   #installerUrl = `ws://127.0.0.1:${PORTS.http}/ws`;

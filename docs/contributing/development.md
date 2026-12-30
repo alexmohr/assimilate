@@ -188,7 +188,7 @@ scripts/test-truenas.sh assimilate-server assimilate-agent /path/to/a/directory
 
 It installs the server, the agent and a repository host as apps, backs up and restores a dataset, restarts TrueNAS, and has maintenance take ZFS snapshots with a user that can do nothing else. It then gets a repository back from such a snapshot.
 
-It needs QEMU, Docker, Node.js 22, 8 GB of memory and 20 GB of disk space. Without `/dev/kvm` it takes hours. The directory keeps the ISO and the installed system, so the next run with it starts from there; delete `machine/` in it to install again.
+It needs QEMU, Docker, Node.js 22, 8 GB of memory and 20 GB of disk space. Without `/dev/kvm` it takes hours. The directory keeps the ISO and the system as it was installed, so the next run with it skips the installation; delete `machine/` in it to install again.
 
 CI runs the script in the `TrueNAS (real system)` job, on `main` and on pull requests that change a file listed in `.github/scripts/select-truenas-job.js`. The version of TrueNAS and the digest of its ISO are in the script. When you raise them, name the version in `docs/truenas.md` too.
 

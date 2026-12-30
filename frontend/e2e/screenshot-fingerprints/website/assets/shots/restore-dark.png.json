@@ -1,5 +1,5 @@
 {
   "test": "restore crop",
   "pages": ["frontend/src/views/RepoDetailView.vue"],
-  "fingerprint": "11110be216bbf3e6cd32824351fb680d1ecb71fdbc907924750836bf05e87830"
+  "fingerprint": "edf7e440b9b122c984c26153e1aefa2d53375c9172c283ad5eaf84e39b16390a"
 }

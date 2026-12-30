@@ -8788,7 +8788,8 @@ async fn test_import_config_refuses_a_host_key_that_is_not_one_and_writes_nothin
     pool: sqlx::PgPool,
 ) {
     let mut app = authed_app_on(&pool).await;
-    let unknown_algorithm = "foo@example.com \
+    let unknown_algorithm =
+        "foo@example.com \
          AAAAD2Zvb0BleGFtcGxlLmNvbQAAACB4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eA==";
 
     for key in ["ssh-ed25519 AAAA root@nas", "garbage", unknown_algorithm] {

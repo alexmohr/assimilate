@@ -95,6 +95,8 @@ class TrueNas {
   async snapshots(dataset) {
     const found = await this.call("pool.snapshot.query", [["dataset", "=", dataset]], {
       extra: { retention: true },
+      // TrueNAS wants a limit with that.
+      limit: 1000,
     });
     return found.map(({ snapshot_name: name, retention }) => ({ name, retention }));
   }

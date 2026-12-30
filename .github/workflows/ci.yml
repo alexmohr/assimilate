@@ -123,8 +123,9 @@ jobs:
         run: scripts/test-real-borg.sh
         env:
           DATABASE_URL: postgres://borg:borg_secret@localhost:5432/borg
+      # All targets: the test jobs compile the queries of the tests from it too.
       - name: Check sqlx offline cache is fresh
-        run: cargo sqlx prepare --check --workspace
+        run: cargo sqlx prepare --check --workspace -- --all-targets
         env:
           DATABASE_URL: postgres://borg:borg_secret@localhost:5432/borg
       - name: Check generated TypeScript files are in sync
@@ -212,6 +213,11 @@ jobs:
     runs-on: ubuntu-26.04
     services:
       postgres: *postgres_service
+    # Compile from .sqlx, also where DATABASE_URL is set for the tests to use.
+    # Against a live database sqlx reads nullability off the query plan, which
+    # changes with table statistics, so the same code could fail to compile.
+    env: &sqlx_offline
+      SQLX_OFFLINE: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup-rust-nightly-db
@@ -267,6 +273,7 @@ jobs:
     runs-on: ubuntu-26.04
     services:
       postgres: *postgres_service
+    env: *sqlx_offline
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup-rust-nightly-db
@@ -695,6 +702,7 @@ jobs:
     runs-on: ubuntu-26.04
     services:
       postgres: *postgres_service
+    env: *sqlx_offline
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install the coverage Rust toolchain

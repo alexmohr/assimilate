@@ -43,16 +43,18 @@ Use when:
 3. After changing SQL or migrations, regenerate the offline cache:
 
    ```bash
-   DATABASE_URL=postgres://borg:borg_dev@localhost:5432/borg cargo sqlx prepare --workspace
+   DATABASE_URL=postgres://borg:borg_dev@localhost:5432/borg cargo sqlx prepare --workspace -- --all-targets
    ```
+
+   `--all-targets` keeps the queries that only tests use; without it they are deleted from the cache, and the CI test jobs, which compile from the cache (`SQLX_OFFLINE`), fail.
 
 4. Verify the cache is fresh before committing:
 
    ```bash
-   DATABASE_URL=postgres://borg:borg_dev@localhost:5432/borg cargo sqlx prepare --check --workspace
+   DATABASE_URL=postgres://borg:borg_dev@localhost:5432/borg cargo sqlx prepare --check --workspace -- --all-targets
    ```
 
-   Exits non-zero if the cache is stale. CI runs the same check (`cargo sqlx prepare --check --workspace`).
+   Exits non-zero if the cache is stale. CI runs the same check (`cargo sqlx prepare --check --workspace -- --all-targets`).
 
 5. Add new DB tests to `crates/server/tests/db_queries.rs` using `#[sqlx::test(migrations = "./migrations")]` — each test gets a fresh database with all migrations applied; the `PgPool` argument is provided automatically by the macro.
 
@@ -62,7 +64,7 @@ In CI, the `db-integration` job (`.github/workflows/ci.yml`) spins up a PostgreS
 
 * [ ] Only `query!`/`query_as!`/`query_scalar!` used, no raw sqlx constructors
 * [ ] `.sqlx/` regenerated and committed if any query or migration changed
-* [ ] `cargo sqlx prepare --check --workspace` passes
+* [ ] `cargo sqlx prepare --check --workspace -- --all-targets` passes
 * [ ] `db_queries.rs` tests pass against a real PostgreSQL instance
 * [ ] New/changed CI test jobs touching DB code have a PostgreSQL service container
 * [ ] Test data uses unique names, not assumptions about auto-increment IDs

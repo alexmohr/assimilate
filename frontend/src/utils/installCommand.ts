@@ -25,8 +25,10 @@ const LINUX_BIN = '/usr/local/bin/assimilate-agent'
 /** A version as release file names carry it, e.g. `1.2.3` or `1.2.3-rc.1+abc`. */
 const VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z.+_-]*$/
 
+const RELEASES_URL = `${REPOSITORY_URL}/releases`
+
 /** Where the agent builds of every release, and of the latest build of `main`, are published. */
-export const RELEASES_DOWNLOAD_URL = `${REPOSITORY_URL}/releases/download`
+export const RELEASES_DOWNLOAD_URL = `${RELEASES_URL}/download`
 const WINDOWS_DIR = 'C:\\Program Files\\Assimilate'
 
 /** The one-line command for `target`. */
@@ -65,7 +67,7 @@ export function manualSteps(target: InstallTarget, p: InstallParams): ManualStep
     macos: [
       {
         label: '1. Download the release and verify it',
-        text: `# Pick the file for your Mac from the release the server was built from:\n#   assimilate-agent-<version>-aarch64-apple-darwin.tar.gz (Apple silicon)\n#   assimilate-agent-<version>-x86_64-apple-darwin.tar.gz (Intel)\n# https://github.com/alexmohr/assimilate/releases\nshasum -a 256 assimilate-agent-*-apple-darwin.tar.gz   # compare with SHA256SUMS`,
+        text: `# Pick the file for your Mac from the release the server was built from:\n#   assimilate-agent-<version>-aarch64-apple-darwin.tar.gz (Apple silicon)\n#   assimilate-agent-<version>-x86_64-apple-darwin.tar.gz (Intel)\n# ${RELEASES_URL}\nshasum -a 256 assimilate-agent-*-apple-darwin.tar.gz   # compare with SHA256SUMS`,
       },
       {
         label: '2. Extract into a folder only root can write',
@@ -79,7 +81,7 @@ export function manualSteps(target: InstallTarget, p: InstallParams): ManualStep
     windows: [
       {
         label: '1. Download the release and verify it',
-        text: `# Download assimilate-agent-<version>-x86_64-pc-windows-msvc.zip and SHA256SUMS from\n# https://github.com/alexmohr/assimilate/releases, then:\n(Get-FileHash .\\assimilate-agent-*-x86_64-pc-windows-msvc.zip).Hash   # compare with SHA256SUMS\nExpand-Archive .\\assimilate-agent-*-x86_64-pc-windows-msvc.zip "${WINDOWS_DIR}"`,
+        text: `# Download assimilate-agent-<version>-x86_64-pc-windows-msvc.zip and SHA256SUMS from\n# ${RELEASES_URL}, then:\n(Get-FileHash .\\assimilate-agent-*-x86_64-pc-windows-msvc.zip).Hash   # compare with SHA256SUMS\nExpand-Archive .\\assimilate-agent-*-x86_64-pc-windows-msvc.zip "${WINDOWS_DIR}"`,
       },
       {
         label: '2. Enroll and install the service, which starts at boot',

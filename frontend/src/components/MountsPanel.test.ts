@@ -19,7 +19,7 @@ import MountsPanel from './MountsPanel.vue'
 
 async function mountPanel(
   mounts: ArchiveMount[],
-  props: { repoId?: number; agentId?: number; isAdmin?: boolean } = {},
+  props: { repoId?: number; repoIds?: number[]; agentId?: number; isAdmin?: boolean } = {},
 ): Promise<VueWrapper> {
   vi.mocked(listMounts).mockResolvedValue(mounts)
   const wrapper = mount(MountsPanel, {
@@ -70,6 +70,22 @@ describe('MountsPanel', () => {
     const link = wrapper.getComponent(RouterLinkStub)
     expect(link.props('to')).toBe('/repos/5')
     expect(link.text()).toBe('nas-daily')
+  })
+
+  it('shows on a schedule the mounts of each of its repositories, and names them', async () => {
+    const wrapper = await mountPanel(
+      [
+        makeArchiveMount({ id: 'a', repo_id: 5 }),
+        makeArchiveMount({ id: 'b', repo_id: 6, repo_name: 'offsite' }),
+        makeArchiveMount({ id: 'c', repo_id: 7, repo_name: 'unrelated' }),
+      ],
+      { repoIds: [5, 6] },
+    )
+    expect(wrapper.findAllComponents(RouterLinkStub).map((link) => link.text())).toEqual([
+      'nas-daily',
+      'offsite',
+    ])
+    expect(rows(wrapper)[0]).toContain('on web-01')
   })
 
   it('unmounts, and reads the list again', async () => {

@@ -22,13 +22,13 @@ If something is missing, the mount fails and the page says what. An agent from b
 
 ## Mount an archive
 
-1. Open the archive in the repository's **Archives** tab, or in an agent's **Backups** tab.
+1. Open the archive in the repository's **Archives** tab, or in the **Backups** tab of an agent or a schedule.
 2. Click **Mount...** next to the archive's name.
 3. Pick the agent, and whether to mount this archive or all archives of the repository, each in a folder of its own.
-4. Leave **Mount point** empty to let the agent make a directory under `/run/assimilate/mounts` (or [`BORG_MOUNT_DIR`](configuration.md#agent-environment-variables)), or enter one of your own.
+4. Leave **Mount point** empty to let the agent make a directory under `/run/assimilate/mounts` (or [`BORG_MOUNT_DIR`](configuration.md#agent-environment-variables)), or enter one of your own. A host whose [policy](host-policy.md) has `restore = "staging"` always uses the agent's directory, and the dialog says so instead of asking.
 5. Click **Mount**.
 
-**Mounted archives** on the repository's page and on the agent's page then shows where the files are. Read them there as root.
+**Mounted archives** on the repository's page, on the agent's page and on the page of every schedule that backs up into the repository then shows where the files are. Read them there as root.
 
 The [desktop app](desktop.md) mounts archives the same way on Linux. Its agent runs as you rather than as root, so its default mount point is under `mounts` in the app's data folder, and you can read the files without root.
 

@@ -2,7 +2,15 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import type { Locator, Page } from '@playwright/test'
-import { expect, loginAsAdmin, openSeededWebArchive, seededIdByName, test } from './fixtures'
+import {
+  expect,
+  loginAsAdmin,
+  openSeededWebArchive,
+  scheduleIdByName,
+  seededAgentId,
+  seededIdByName,
+  test,
+} from './fixtures'
 import type { ArchiveMount } from '../src/types/generated'
 
 function mountsPanel(page: Page): Locator {
@@ -15,6 +23,31 @@ async function openMountDialog(page: Page): Promise<Locator> {
   const dialog = page.getByRole('dialog', { name: 'Mount archive' })
   await expect(dialog).toBeVisible()
   return dialog
+}
+
+/** Answers as if an archive of `repoId` were mounted until it is unmounted. */
+async function mockMount(page: Page, repoId: number): Promise<ArchiveMount> {
+  const mount: ArchiveMount = {
+    id: 'e2e-mount',
+    repo_id: repoId,
+    repo_name: 'server-daily',
+    agent_id: 1,
+    hostname: 'web-server-01',
+    archive_name: 'monday',
+    mount_point: `/run/assimilate/mounts/${repoId}/monday`,
+    status: 'mounted',
+    error_message: null,
+    idle_timeout_minutes: 30,
+    requested_by: 'admin',
+    requested_at: new Date().toISOString(),
+  }
+  let mounts = [mount]
+  await page.route('**/api/mounts', (route) => route.fulfill({ json: mounts }))
+  await page.route('**/api/mounts/e2e-mount', (route) => {
+    mounts = []
+    return route.fulfill({ status: 202 })
+  })
+  return mount
 }
 
 test.describe('Mounting archives', () => {
@@ -52,31 +85,34 @@ test.describe('Mounting archives', () => {
   test('a mounted archive shows on the repository and is unmounted there', async ({ page }) => {
     await loginAsAdmin(page)
     const repoId = await seededIdByName(page, '/api/repos', 'server-daily')
-    const mount: ArchiveMount = {
-      id: 'e2e-mount',
-      repo_id: repoId,
-      repo_name: 'server-daily',
-      agent_id: 1,
-      hostname: 'web-server-01',
-      archive_name: 'monday',
-      mount_point: `/run/assimilate/mounts/${repoId}/monday`,
-      status: 'mounted',
-      error_message: null,
-      idle_timeout_minutes: 30,
-      requested_by: 'admin',
-      requested_at: new Date().toISOString(),
-    }
-    let mounts = [mount]
-    await page.route('**/api/mounts', (route) => route.fulfill({ json: mounts }))
-    await page.route('**/api/mounts/e2e-mount', (route) => {
-      mounts = []
-      return route.fulfill({ status: 202 })
-    })
+    const mount = await mockMount(page, repoId)
 
     await page.goto(`/repos/${repoId}`)
     await expect(mountsPanel(page)).toContainText(mount.mount_point!)
     await expect(mountsPanel(page)).toContainText('on web-server-01')
     await expect(mountsPanel(page)).toContainText('Backups and maintenance of the repository wait')
+    await mountsPanel(page).getByRole('button', { name: 'Unmount' }).click()
+    await expect(mountsPanel(page)).toHaveCount(0)
+  })
+
+  test('a host whose policy fixes the place says where it mounts', async ({ page }) => {
+    const dialog = await openMountDialog(page)
+    // Its demo policy has restore = "staging".
+    const fixed = await seededAgentId(page, 'build-runner-01')
+    await dialog.getByLabel('Agent').selectOption(String(fixed))
+    await expect(dialog.getByLabel('Mount point')).toHaveCount(0)
+    await expect(dialog.getByTestId('mount-fixed-place')).toContainText('/run/assimilate/mounts')
+  })
+
+  test('a mounted archive shows on the schedule and is unmounted there', async ({ page }) => {
+    await loginAsAdmin(page)
+    const repoId = await seededIdByName(page, '/api/repos', 'server-daily')
+    const scheduleId = await scheduleIdByName(page, 'Web server dual-target')
+    const mount = await mockMount(page, repoId)
+
+    await page.goto(`/schedules/${scheduleId}`)
+    await expect(mountsPanel(page)).toContainText(mount.mount_point!)
+    await expect(mountsPanel(page).getByRole('link', { name: 'server-daily' })).toBeVisible()
     await mountsPanel(page).getByRole('button', { name: 'Unmount' }).click()
     await expect(mountsPanel(page)).toHaveCount(0)
   })

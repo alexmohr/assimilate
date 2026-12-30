@@ -62,6 +62,7 @@ import { parseArchiveProgress } from '../utils/archiveProgress'
 import { cachedHookOutput } from '../composables/useHookOutputCache'
 import { describeDump, runningDump, type RunningDump } from '../utils/databaseDump'
 import { appendHookOutput, parseHookOutput, type HookOutputEntry } from '../utils/hookOutput'
+import MountsPanel from '../components/MountsPanel.vue'
 import ScheduleHeader from '../components/ScheduleHeader.vue'
 import ScheduleOverviewTab from '../components/ScheduleOverviewTab.vue'
 import ScheduleSettingsTab from '../components/ScheduleSettingsTab.vue'
@@ -363,6 +364,8 @@ const headerCronSummary = computed(
   () => cronToHuman(form.value.cron_expression) || form.value.cron_expression,
 )
 const repoName = computed(() => repo.value?.name ?? null)
+/** The repositories the saved schedule writes into: a mount of any of them holds up its runs. */
+const mountRepoIds = computed(() => storedRepoTargets.value.map((t) => t.repo_id))
 /**
  * The schedule's targets resolved to names, in write order. `repos` is the
  * viewer's permission-filtered list, so a target they cannot see falls back to
@@ -1193,6 +1196,11 @@ watch(activeTab, (tab) => {
         v-model="activeTab"
         :tabs="visibleTabs"
         label="Schedule sections"
+      />
+
+      <MountsPanel
+        :repo-ids="mountRepoIds"
+        :is-admin="isAdmin"
       />
 
       <div class="tab-content fade-in">

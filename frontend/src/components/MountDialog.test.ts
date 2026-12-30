@@ -127,6 +127,9 @@ describe('MountDialog', () => {
       agent(3, 'web-01', { host_policy: policyReport({}, { restore: 'staging' }) }),
     ])
     expect(w.find('#mount-point').exists()).toBe(false)
+    expect(w.get('[data-testid="mount-fixed-place"]').text()).toContain(
+      'by default under /run/assimilate/mounts. Only root can read the files.',
+    )
     vi.mocked(mountArchive).mockResolvedValue(makeArchiveMount())
     await submit(w)
     expect(vi.mocked(mountArchive).mock.calls[0]?.[1]).not.toHaveProperty('mount_point')
@@ -180,5 +183,20 @@ describe('MountDialog', () => {
     const desktop = await open([agent(3, 'web-01')])
     expect(desktop.text()).toContain('the app makes one in its data folder')
     expect(desktop.text()).not.toContain('root')
+  })
+
+  it('says where the desktop app mounts when the policy fixes the place', async () => {
+    useSystemModeStore().mode = 'desktop'
+    const w = await open([
+      agent(3, 'web-01', { host_policy: policyReport({}, { restore: 'staging' }) }),
+    ])
+    const place = w.get('[data-testid="mount-fixed-place"]').text()
+    expect(place).toContain('only in its data folder')
+    expect(place).not.toContain('root')
+  })
+
+  it('leaves the fixed place out for a host that mounts anywhere', async () => {
+    const w = await open([agent(3, 'web-01')])
+    expect(w.find('[data-testid="mount-fixed-place"]').exists()).toBe(false)
   })
 })

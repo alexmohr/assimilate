@@ -208,7 +208,7 @@ create_container() {
     architecture="$(dpkg --print-architecture)"
     # The list has the templates of every architecture.
     template="$(pveam available --section system \
-        | awk -v suffix="_$architecture[.]" '$2 ~ "^debian-13-standard_.*" suffix { print $2 }' | sort -V | tail -n 1)"
+        | awk -v suffix="_${architecture}[.]" '$2 ~ "^debian-13-standard_.*" suffix { print $2 }' | sort -V | tail -n 1)"
     [ -n "$template" ] || die "Proxmox offers no Debian 13 template for $architecture"
     # Does nothing if the template is already there.
     pveam download "$TEMPLATE_STORAGE" "$template"

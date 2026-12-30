@@ -4,6 +4,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { selectJobs, main, MAX_LISTED_FILES } = require("../select-platform-jobs");
+const { selectOutputs } = require("./support/select-outputs.js");
 
 const NONE = { agent: false, windows: false, desktop: false };
 const ALL = { agent: true, windows: true, desktop: true };
@@ -99,31 +100,7 @@ test("one file that matters among others is enough", () => {
   assert.deepEqual(selectJobs(["README.md", "Cargo.lock"]), ALL);
 });
 
-async function outputs(eventName, files) {
-  const set = {};
-  let requested = null;
-  await main({
-    github: {
-      paginate: async (_fn, params) => {
-        requested = params;
-        return files;
-      },
-      rest: { pulls: { listFiles: () => {} } },
-    },
-    context: {
-      eventName,
-      repo: { owner: "o", repo: "r" },
-      payload: { pull_request: { number: 7 } },
-    },
-    core: {
-      info: () => {},
-      setOutput: (name, value) => {
-        set[name] = value;
-      },
-    },
-  });
-  return { set, requested };
-}
+const outputs = (eventName, files) => selectOutputs(main, eventName, files);
 
 test("main selects from the files of the pull request", async () => {
   const { set, requested } = await outputs("pull_request", [{ filename: "docs/agents.md" }]);

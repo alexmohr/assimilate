@@ -332,10 +332,11 @@ mod tests {
     /// What the installers ship is pinned in `desktop/bundle.toml`.
     #[test]
     fn the_borgs_the_installers_ship_are_tested() {
-        let pins = include_str!("../../../../desktop/bundle.toml");
-        let (_, borg) = pins.split_once("\n[borg]\nversion = \"").unwrap();
-        let (_, windows) = pins.split_once("\nname = \"borg-windows-").unwrap();
-        for pinned in [borg, windows] {
+        // Read by line: git checks the file out with CRLF on Windows.
+        let mut pins = include_str!("../../../../desktop/bundle.toml").lines();
+        assert!(pins.any(|line| line == "[borg]"));
+        for key in ["version = \"", "name = \"borg-windows-"] {
+            let pinned = pins.find_map(|line| line.strip_prefix(key)).unwrap();
             let (pinned, _) = pinned.split_once('"').unwrap();
             assert!(version(pinned).is_tested(), "{pinned}");
         }

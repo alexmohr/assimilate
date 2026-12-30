@@ -40,6 +40,10 @@ class Rpc {
     return new Rpc(socket);
   }
 
+  isOpen() {
+    return this.#socket.readyState === WebSocket.OPEN;
+  }
+
   /** Calls a method, and waits for its result no longer than `ANSWER_SECONDS`. */
   call(method, ...params) {
     if (this.#socket.readyState !== WebSocket.OPEN) {

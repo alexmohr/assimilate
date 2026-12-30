@@ -37,7 +37,9 @@ class TrueNas {
     });
   }
 
-  call(method, ...params) {
+  /** TrueNAS closes a connection that was idle for a minute. */
+  async call(method, ...params) {
+    if (!this.#rpc.isOpen()) await this.login();
     return this.#rpc.call(method, ...params);
   }
 

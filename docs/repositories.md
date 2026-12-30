@@ -351,10 +351,10 @@ A user who is not an admin sees only the repositories they, or a group they belo
 
 | Permission | Effect |
 |------------|--------|
-| `can_view` | User can see the repository and its archives |
+| `can_view` | User can see the repository and its archives, and browse and search the names, sizes and dates of the files in them |
 | `can_backup` | User can start a schedule's backup with **Run now** |
 | `can_modify_schedules` | User can create, edit, and delete backup schedules for this repository |
-| `can_extract` | User can browse and extract files from archives |
+| `can_extract` | User can read, compare and download the files in archives |
 | `can_delete` | User can delete archives |
 
 Admins always have full access regardless of per-user permissions. For a broader overview of access control, see [Security](security.md).

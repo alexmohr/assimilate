@@ -110,10 +110,10 @@ The following permissions can be granted to a group (with its **Permissions** bu
 
 | Permission | Effect |
 |------------|--------|
-| `can_view` | See the repository and its archives |
+| `can_view` | See the repository and its archives, and browse and search the names, sizes and dates of the files in them |
 | `can_backup` | Start a schedule's backup with **Run now** or **Retry**. A run that writes to several repositories needs this, or `can_modify_schedules`, on each of them. Cancelling a run needs `can_modify_schedules` |
 | `can_modify_schedules` | Create, edit, run, cancel and delete backup schedules for this repository, and clear their failed runs |
-| `can_extract` | Browse and extract archive contents |
+| `can_extract` | Read, compare and download the files in archives, and [mount archives](mounts.md) through the API |
 | `can_delete` | Delete archives from this repository |
 
 !!! warning "Schedules run commands on their agents"

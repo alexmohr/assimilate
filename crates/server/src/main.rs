@@ -27,6 +27,7 @@ use server::{
         IpRateLimitMiddlewareState, IpRateLimiter, UserRateLimiter, auth_tracking_middleware,
         ip_rate_limit_middleware,
     },
+    shutdown::ShutdownSignals,
     site::SiteDirs,
     tunnel::TunnelManager,
     ws,
@@ -346,6 +347,11 @@ async fn main() -> Result<(), StartupError> {
     // machine down under it.
     state.power_sessions.recover().await;
 
+    // Before the first background task or answered request, which a signal must not
+    // cut off. Not earlier: nothing would act on a signal while the database is
+    // still being waited for.
+    let shutdown_signals = ShutdownSignals::install()?;
+
     spawn_background_tasks(&state, &tunnel_manager);
 
     let login_router = build_login_router(&state, &client_ip_resolver);
@@ -366,7 +372,7 @@ async fn main() -> Result<(), StartupError> {
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
-        shutdown_signal(registry, shutdown_token.clone()).await;
+        shutdown_signal(shutdown_signals, registry, shutdown_token.clone()).await;
         let _ = shutdown_tx.send(());
     });
 
@@ -1848,35 +1854,11 @@ async fn connect_with_retry(
 }
 
 async fn shutdown_signal(
+    signals: ShutdownSignals,
     registry: ws::registry::AgentRegistry,
     shutdown_token: tokio_util::sync::CancellationToken,
 ) {
-    let ctrl_c = tokio::signal::ctrl_c();
-
-    #[cfg(unix)]
-    let terminate = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut sigterm) => {
-                sigterm.recv().await;
-            }
-            Err(e) => {
-                tracing::error!("failed to install SIGTERM handler, relying on Ctrl+C only: {e}");
-                std::future::pending::<()>().await;
-            }
-        }
-    };
-
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        result = ctrl_c => {
-            if let Err(e) = result {
-                tracing::error!("failed to listen for Ctrl+C: {e}");
-            }
-        }
-        () = terminate => {}
-    }
+    signals.received().await;
 
     tracing::info!("shutdown signal received, notifying agents");
 

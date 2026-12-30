@@ -91,7 +91,15 @@ impl<'a> Admin<'a> {
             target_transaction: plan.target_transaction,
             last_transaction: plan.last_transaction,
         };
-        let started = undo_api::undo_deletes(state, admin, ip, repo, ApiJson(confirmed)).await;
+        // Boxed, as the handler's future is too large to hold in each test's own.
+        let started = Box::pin(undo_api::undo_deletes(
+            state,
+            admin,
+            ip,
+            repo,
+            ApiJson(confirmed),
+        ))
+        .await;
         self.host.settled().await;
         started
     }

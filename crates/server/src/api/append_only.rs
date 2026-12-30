@@ -21,6 +21,7 @@ use shared::{
         PendingDeletionResponse, ReapplyAppendOnlyRequest, SetAppendOnlyRequest, SnapshotLogin,
         UpdateMaintenanceRequest,
     },
+    borg::Borg1Feature,
     provider::RemoteBorg,
     responses::RepoRef,
 };
@@ -34,7 +35,7 @@ pub mod undo;
 
 use super::{auth::RequireAdmin, helpers};
 use crate::{
-    AppState,
+    AppState, borg_2,
     db::{
         self,
         append_only::{DEFAULT_MAINTENANCE_CRON, LoginRepoRow, RecordLoginError},
@@ -391,6 +392,9 @@ async fn enable(
     ctx: &Context,
     access: Access<'_>,
 ) -> Result<Option<AppendOnlySetupFailure>, ApiError> {
+    for repo in &ctx.repos {
+        borg_2::check_feature(&state.pool, repo.id, Borg1Feature::AppendOnly).await?;
+    }
     if certificates::are_on(state, ctx).await? {
         return certificates::apply(state, ctx, access).await;
     }

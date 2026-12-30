@@ -31,7 +31,7 @@ use super::{
     read_scope::{get_visible_agent, require_visible_agent, visible_agents},
 };
 use crate::{
-    AppState, config_assembler,
+    AppState, borg_2, config_assembler,
     db::{self, AgentRow, IMPORTED_TOKEN_HASH, patterns::HostnamePatternRow},
     error::{ApiError, ApiJson},
     repo_jobs, ssh,
@@ -197,6 +197,7 @@ async fn build_agent_response(state: &AppState, agent: AgentRow) -> AgentRespons
         state.registry.restart_capability(agent.id).await;
     let snapshot_tools = state.registry.snapshot_tools(agent.id).await;
     let borg = state.registry.borg(agent.id).await;
+    let borg_2 = state.registry.borg_2(agent.id).await;
     AgentResponse {
         id: agent.id,
         hostname: agent.hostname,
@@ -221,6 +222,7 @@ async fn build_agent_response(state: &AppState, agent: AgentRow) -> AgentRespons
         snapshot_tools,
         untested_borg: borg.as_ref().and_then(shared::borg::BorgStatus::untested),
         borg,
+        borg_2,
         owner_id: agent.owner_id,
         visibility: agent.visibility,
         restart_unavailable_reason,
@@ -1207,6 +1209,18 @@ async fn delete_archives_in_repo(
             "no connected agent for repo {id} -- skipped {count} archives"
         )));
     };
+
+    let hostname = db::get_agent_by_id(&state.pool, connected_agent_id)
+        .await?
+        .hostname;
+    let version = db::get_repo_borg_version(&state.pool, id).await?;
+    let can_open =
+        borg_2::agent_can_open(&state.registry, connected_agent_id, &hostname, version).await;
+    if let Err(e) = can_open {
+        return Ok(RepoDeletion::skipped(format!(
+            "{e} -- skipped {count} archives"
+        )));
+    }
 
     let request_id = Uuid::new_v4().to_string();
     let (tx, rx) = oneshot::channel();

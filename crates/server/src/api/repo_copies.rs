@@ -14,6 +14,7 @@ use axum::{
     http::StatusCode,
 };
 use shared::{
+    borg::Borg1Feature,
     repo_copy::{RepoCopyActivity, RepoCopyResponse, UpdateRepoCopyRequest},
     time::Timestamp,
 };
@@ -23,7 +24,7 @@ use super::{
     offsite::{MAX_LAG_HOURS, changed, ensure_repo, require},
 };
 use crate::{
-    AppState,
+    AppState, borg_2,
     db::repo_copies::{self, RepoCopyRow, RepoCopySettings},
     error::{ApiError, ApiJson},
     offsite::repo_copy,
@@ -140,6 +141,9 @@ pub async fn update_repo_copy(
     )?;
     shared::schedule::validate_cron(&req.cron_expression).map_err(ApiError::BadRequest)?;
     ensure_repo(&state, req.target_repo_id).await?;
+    for repo_id in [repo_id, req.target_repo_id] {
+        borg_2::check_feature(&state.pool, repo_id, Borg1Feature::Copy).await?;
+    }
     if repo_copies::leads_back(&state.pool, repo_id, req.target_repo_id).await? {
         return Err(ApiError::Conflict(
             "the target is itself copied to this repository".to_owned(),

@@ -232,6 +232,9 @@ async fn ask_agent(
         .instance_id(target.agent_id)
         .await
         .ok_or_else(gone)?;
+    crate::borg_2::check_agent(state, target.agent_id, &target.hostname, target.repo_id)
+        .await
+        .map_err(|e| e.to_string())?;
     let request_id = request.request_id.clone();
     let (tx, rx) = oneshot::channel();
     let pending = &state.pending_restore_tests;

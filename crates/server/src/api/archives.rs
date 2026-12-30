@@ -19,13 +19,13 @@ use lz4_flex::frame::FrameEncoder;
 use serde::{Deserialize, Serialize};
 use shared::{
     audit::AuditEvent,
-    borg::{GracefulChild, item_metadata},
+    borg::{Borg1Feature, CommandLine, GracefulChild, WrittenArgs, item_metadata},
     responses::{
         ArchiveEntryResponse, ArchiveIndexStatusResponse, ArchiveInfoResponse,
         DeleteArchiveResponse as SharedDeleteArchiveResponse,
     },
     time::Timestamp,
-    types::{IndexStatus, SystemEventType, build_repo_url},
+    types::{IndexStatus, SystemEventType},
 };
 use sqlx::PgPool;
 use tokio::{
@@ -44,7 +44,8 @@ use super::{
 };
 use crate::{
     AppState,
-    borg::Borg,
+    borg::{Borg, command_line},
+    borg_2,
     borg_failure::{self, BorgFailure},
     db,
     error::ApiError,
@@ -133,22 +134,20 @@ async fn repo_env(
     let passphrase =
         shared::crypto::decrypt_passphrase(&repo.passphrase_encrypted, encryption_key)?;
 
-    let borg_repo = build_repo_url(
-        &repo.ssh_user,
-        &repo.ssh_host,
-        u16::try_from(repo.ssh_port).unwrap_or(22),
-        &repo.repo_path,
-    );
+    let version = repo.encryption.borg_version();
+    let ssh_port = u16::try_from(repo.ssh_port).unwrap_or(22);
+    let borg_repo = version.repo_url(&repo.ssh_user, &repo.ssh_host, ssh_port, &repo.repo_path);
 
     let mut env = super::helpers::borg_env_for_repo(
         &passphrase,
         repo_id,
         &repo.ssh_host,
-        u16::try_from(repo.ssh_port).unwrap_or(22),
+        ssh_port,
         repo.ssh_host_key.as_deref(),
         repo.provider,
     )
     .await?;
+    super::helpers::add_repo_version(&mut env, version, repo.provider, &borg_repo, ssh_port);
 
     if repo.relocation_pending {
         env.insert(
@@ -346,7 +345,7 @@ pub(crate) fn stream_export_tar_lz4(
     );
 
     let mut child = borg
-        .spawn(&args, env)
+        .spawn(&command_line(env).args(args), env)
         .map_err(ApiError::borg_not_started("failed to spawn borg"))?;
 
     let borg_stdout = child
@@ -494,7 +493,7 @@ pub(crate) fn stream_extract(
 ) -> Result<BorgDownload, ApiError> {
     let mut child = borg
         .spawn(
-            &[
+            &command_line(env).args([
                 "extract",
                 "--stdout",
                 "--lock-wait",
@@ -502,7 +501,7 @@ pub(crate) fn stream_extract(
                 repo_archive,
                 "--",
                 path,
-            ],
+            ]),
             env,
         )
         .map_err(ApiError::borg_not_started("failed to spawn borg"))?;
@@ -876,18 +875,19 @@ pub async fn archive_info(
     let read = state.archive_reads.admit(auth.user_id, repo_id)?;
     let (borg_repo, env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
 
-    let repo_archive = format!("{borg_repo}::{archive_name}");
+    let line = command_line(&env);
+    let repo_archive = line.archive(&borg_repo, &archive_name);
 
     let borg = Borg::new().with_registry(state.task_registry.clone());
     let output = read
         .scope(borg.run(
-            &[
+            &line.args([
                 "info",
                 "--json",
                 "--lock-wait",
                 LOCK_WAIT_SECS,
                 repo_archive.as_str(),
-            ],
+            ]),
             &env,
         ))
         .await
@@ -987,6 +987,7 @@ pub async fn delete_archive(
     check_repo_permission(&state.pool, &auth, repo_id, |p| p.can_delete).await?;
     if force {
         require_admin(&state.pool, &auth).await?;
+        borg_2::check_feature(&state.pool, repo_id, Borg1Feature::ForcedDeletion).await?;
     }
     let requested = RequestedDeletion {
         archive_name,
@@ -1083,6 +1084,25 @@ pub(crate) fn delete_archive_args(
     args.push("--".to_owned());
     args.push(format!("{borg_repo}::{archive_name}"));
     args
+}
+
+/// [`delete_archive_args`] for a repository of either version. Borg 2 cannot
+/// be forced, which [`Borg1Feature::ForcedDeletion`] refuses before it comes to this.
+pub(crate) fn delete_archive_args_of(
+    line: CommandLine,
+    borg_repo: &str,
+    archive_name: &str,
+    forced: bool,
+    lock_wait: &str,
+) -> WrittenArgs<String> {
+    line.args(match line {
+        CommandLine::V1 => delete_archive_args(borg_repo, archive_name, forced, lock_wait),
+        CommandLine::V2 => ["delete", "--lock-wait", lock_wait, "--"]
+            .map(str::to_owned)
+            .into_iter()
+            .chain([line.archive(borg_repo, archive_name)])
+            .collect(),
+    })
 }
 
 /// Fails unless Assimilate has a record of the archive in this repository.
@@ -1299,7 +1319,13 @@ async fn execute_borg_delete(
     let result = Borg::new()
         .with_registry(state.task_registry.clone())
         .run(
-            &delete_archive_args(borg_repo, archive_name, *forced, LOCK_WAIT_SECS),
+            &delete_archive_args_of(
+                command_line(env),
+                borg_repo,
+                archive_name,
+                *forced,
+                LOCK_WAIT_SECS,
+            ),
             env,
         )
         .await;
@@ -1403,7 +1429,10 @@ async fn execute_borg_compact(
 ) {
     let result = Borg::new()
         .with_registry(state.task_registry.clone())
-        .run(&["compact", "--lock-wait", LOCK_WAIT_SECS, borg_repo], env)
+        .run_built(
+            |line| line.compact(&["--lock-wait", LOCK_WAIT_SECS], borg_repo),
+            env,
+        )
         .await;
 
     let Some(err) = borg_run_failure(result) else {
@@ -1467,8 +1496,12 @@ pub(crate) fn normalize_path(p: &str) -> String {
 pub(crate) fn content_entry_from_borg_json(v: &serde_json::Value) -> ContentEntry {
     let text = |key: &str| v.get(key).and_then(serde_json::Value::as_str);
     let entry_type = text("type").unwrap_or("").to_string();
-    let link =
-        crate::archive_index::links::link_of(&entry_type, text("linktarget").map(str::to_owned));
+    let link = crate::archive_index::links::link_of(
+        &entry_type,
+        text("linktarget")
+            .or_else(|| text("target"))
+            .map(str::to_owned),
+    );
     ContentEntry {
         path: text("path").map_or_else(String::new, normalize_path),
         size: v
@@ -1787,7 +1820,8 @@ impl BorgListing<'_> {
     ) -> Result<CappedListing<T>, ApiError> {
         const LINE_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
-        let repo_archive = format!("{}::{}", self.borg_repo, self.archive_name);
+        let line = command_line(self.env);
+        let repo_archive = line.archive(self.borg_repo, self.archive_name);
 
         // One argument each: on its own, a value such as `-sh:**` reads as
         // another option, and borg refuses the command.
@@ -1803,7 +1837,7 @@ impl BorgListing<'_> {
 
         let mut child = Borg::new()
             .with_registry(self.task_registry.clone())
-            .spawn(&args, self.env)
+            .spawn(&line.args(args), self.env)
             .map_err(ApiError::borg_not_started("failed to spawn borg"))?;
 
         let no_stdout = || ApiError::Internal("no stdout from borg".to_string());
@@ -1969,7 +2003,7 @@ pub async fn extract_file(
 
     let (borg_repo, env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
 
-    let repo_archive = format!("{borg_repo}::{archive_name}");
+    let repo_archive = command_line(&env).archive(&borg_repo, &archive_name);
 
     let basename = Path::new(&query.path)
         .file_name()

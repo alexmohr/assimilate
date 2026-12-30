@@ -20,6 +20,7 @@ const REPO = {
   repo_host: { id: 5, machine_id: 20, intermittent: false },
   compression: 'zstd,6',
   encryption: 'repokey-blake2',
+  borg_version: '1',
   enabled: true,
   importing: false,
   import_error: null,

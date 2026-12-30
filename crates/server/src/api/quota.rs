@@ -8,6 +8,7 @@ use axum::{
 use serde::Deserialize;
 use shared::{
     audit::{AuditEvent, InvalidQuotaLimits, QuotaLimits},
+    borg::Borg1Feature,
     responses::RepoQuotaResponse,
     types::QuotaAction,
 };
@@ -17,7 +18,7 @@ use super::{
     auth::{AuthUser, RequireAdmin},
 };
 use crate::{
-    AppState, db,
+    AppState, borg_2, db,
     error::{ApiError, ApiJson},
 };
 
@@ -147,6 +148,7 @@ pub async fn upsert_quota(
     Path(repo_id): Path<i64>,
     ApiJson(req): ApiJson<UpsertQuotaRequest>,
 ) -> Result<Json<RepoQuotaResponse>, ApiError> {
+    borg_2::check_feature(&state.pool, repo_id, Borg1Feature::Quota).await?;
     let limits = QuotaLimits::from(req).validate()?;
     let quota: RepoQuotaResponse = db::quota::upsert_quota(
         &state.pool,

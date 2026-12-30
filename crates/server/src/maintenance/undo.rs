@@ -128,12 +128,12 @@ pub async fn start(
     };
     let keep_until = Timestamp::now().saturating_add(KEEP_FILES);
     let undo_id = db::undo_deletes::start_undo_run(&state.pool, &run, keep_until).await?;
-    let work = state.clone();
-    in_background(state, lock, repo_id, requested_by, async move {
-        let ended = roll_back(&work, repo_id, undo_id, &plan).await;
-        finish(&work, repo_id, undo_id, &ended).await;
-    })
-    .await;
+    let shared_state = state.clone();
+    let work = Box::pin(async move {
+        let ended = roll_back(&shared_state, repo_id, undo_id, &plan).await;
+        finish(&shared_state, repo_id, undo_id, &ended).await;
+    });
+    in_background(state, lock, repo_id, requested_by, work).await;
     Ok(())
 }
 
@@ -152,12 +152,12 @@ pub async fn start_putting_back(
     requested_by: &str,
 ) -> Result<(), ApiError> {
     db::undo_deletes::restart_undo_run(&state.pool, run.id).await?;
-    let work = state.clone();
-    in_background(state, lock, repo_id, requested_by, async move {
-        let ended = put_back(&work, repo_id, &run).await;
-        finish(&work, repo_id, run.id, &ended).await;
-    })
-    .await;
+    let shared_state = state.clone();
+    let work = Box::pin(async move {
+        let ended = put_back(&shared_state, repo_id, &run).await;
+        finish(&shared_state, repo_id, run.id, &ended).await;
+    });
+    in_background(state, lock, repo_id, requested_by, work).await;
     Ok(())
 }
 

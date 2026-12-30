@@ -14,6 +14,7 @@ use axum::{
 use shared::{
     append_only::{UndoDeletesRequest, UndoPlanResponse, UndoRunResponse, UndoState},
     audit::AuditEvent,
+    borg::Borg1Feature,
 };
 
 use super::lock_unless_busy;
@@ -23,7 +24,7 @@ use crate::{
         audit_trail::{self, Actor, AuditTarget, ClientIp},
         auth::RequireAdmin,
     },
-    db,
+    borg_2, db,
     error::{ApiError, ApiJson},
     maintenance::undo::{self, plan::Plan},
 };
@@ -49,6 +50,7 @@ pub(super) async fn latest(
 }
 
 async fn plan_for(state: &AppState, repo_id: i64) -> Result<Plan, ApiError> {
+    borg_2::check_feature(&state.pool, repo_id, Borg1Feature::UndoDelete).await?;
     if !db::append_only::is_repo_append_only(&state.pool, repo_id).await? {
         return Err(ApiError::Conflict(
             "append-only is not turned on for this repository".to_owned(),

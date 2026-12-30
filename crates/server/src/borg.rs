@@ -13,8 +13,8 @@ use std::{
 
 use shared::{
     borg::{
-        self, BorgStatus, CommandLine, GracefulChild, InstalledBorg, ParentEnv,
-        version::PROBE_TIMEOUT,
+        self, Borg2, BorgArgs, BorgStatus, CommandLine, GracefulChild, InstalledBorg, ParentEnv,
+        WrittenArgs, repo_version::NoBorg2, version::PROBE_TIMEOUT,
     },
     task_registry::TaskRegistry,
 };
@@ -22,12 +22,63 @@ use shared::{
 /// What [`probe`] found, which every [`Borg`] goes by.
 static INSTALLED: LazyLock<InstalledBorg> = LazyLock::new(InstalledBorg::default);
 
-/// Asks the server's borg for its version, once at startup, and logs what it
-/// says. A borg whose command line Assimilate does not write is refused from
-/// then on; one that could not be asked is run as before, and says itself what
-/// is wrong.
+/// The server's borg 2, shared by every [`Borg`].
+static BORG_2: LazyLock<Borg2> = LazyLock::new(Borg2::from_env);
+
+fn borg_2() -> Borg2 {
+    #[cfg(test)]
+    if let Some(borg_2) = test_borg_2_override() {
+        return borg_2;
+    }
+    BORG_2.clone()
+}
+
+/// Asks the server's borg, and its borg 2, for their versions, once at
+/// startup, and logs what they say. A borg whose command line Assimilate does
+/// not write is refused from then on; one that could not be asked is run as
+/// before, and says itself what is wrong. Borg 2 is only run if it was found.
 pub async fn probe() {
-    Borg::new().probe().await;
+    let borg = Borg::new();
+    let borg_2 = borg_2();
+    tokio::join!(borg.probe(), probe_borg_2(&borg_2));
+}
+
+async fn probe_borg_2(borg_2: &Borg2) -> BorgStatus {
+    let env = isolated_env(&HashMap::new());
+    let status = borg_2.probe(&env, ParentEnv::Cleared, PROBE_TIMEOUT).await;
+    match &status {
+        BorgStatus::Available { version } => tracing::info!(version, "borg 2 found"),
+        BorgStatus::Missing { binary } => {
+            tracing::info!(
+                binary,
+                "borg 2 is not installed, which only its repositories need"
+            );
+        }
+        BorgStatus::Broken { binary, reason } => {
+            tracing::error!(binary, reason, "borg 2 cannot be used");
+        }
+    }
+    status
+}
+
+/// Checks that the server can run borg 2, asking once more if it could not
+/// before: it may have been installed since.
+///
+/// # Errors
+///
+/// Returns the reason if it cannot.
+pub async fn check_borg_2() -> Result<(), NoBorg2> {
+    let borg_2 = borg_2();
+    if borg_2.supported().is_err() {
+        probe_borg_2(&borg_2).await;
+    }
+    borg_2.supported().map(drop)
+}
+
+/// The command line of the repository `env`, borg's variables, leads to. A
+/// version `env` names wrongly is refused where borg is started.
+pub(crate) fn command_line(env: &HashMap<String, String>) -> CommandLine {
+    CommandLine::of(&env_vec(env)).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -130,20 +181,18 @@ impl Borg {
         status
     }
 
-    /// Like [`Self::run`], with the arguments `build` writes for the installed
-    /// borg.
+    /// Like [`Self::run`], with the arguments `build` writes for the borg of
+    /// the repository `env` leads to.
     ///
     /// # Errors
     ///
-    /// Returns an error if the installed borg is not supported, or if the
-    /// underlying process or I/O operation fails.
+    /// As [`Self::run`].
     pub async fn run_built<A: AsRef<OsStr>>(
         &self,
         build: impl FnOnce(CommandLine) -> Vec<A>,
         env: &HashMap<String, String>,
     ) -> std::io::Result<std::process::Output> {
-        let args = build(self.installed.command_line()?);
-        self.run(&args, env).await
+        self.run(&written(env, build), env).await
     }
 
     /// Run borg and wait for it to finish, logging subcommand, exit code, and elapsed time.
@@ -154,10 +203,12 @@ impl Borg {
     ///
     /// # Errors
     ///
-    /// Returns an error if the underlying process or I/O operation fails.
-    pub async fn run<A: AsRef<OsStr>>(
+    /// Returns an error if the borg the repository needs is not there or
+    /// takes other arguments, or if the underlying process or I/O operation
+    /// fails.
+    pub async fn run(
         &self,
-        args: &[A],
+        args: &(impl BorgArgs + ?Sized),
         env: &HashMap<String, String>,
     ) -> std::io::Result<std::process::Output> {
         self.run_in(args, env, None).await
@@ -168,14 +219,16 @@ impl Borg {
     /// # Errors
     ///
     /// Returns an error if the underlying process or I/O operation fails.
-    pub async fn run_in<A: AsRef<OsStr>>(
+    pub async fn run_in(
         &self,
-        args: &[A],
+        args: &(impl BorgArgs + ?Sized),
         env: &HashMap<String, String>,
         dir: Option<&Path>,
     ) -> std::io::Result<std::process::Output> {
         let env = isolated_env(env);
-        let binary = self.installed.supported(&self.binary)?;
+        let borg_2 = borg_2();
+        let binary = borg::executable(args, &env, (&self.binary, &self.installed), &borg_2)?;
+        let args = args.args();
         let cmd = borg::command(binary, args, &env, dir);
         borg::run_prepared(
             cmd,
@@ -209,9 +262,9 @@ impl Borg {
     /// # Errors
     ///
     /// Returns an error if the underlying process or I/O operation fails.
-    pub fn spawn<A: AsRef<OsStr>>(
+    pub fn spawn(
         &self,
-        args: &[A],
+        args: &(impl BorgArgs + ?Sized),
         env: &HashMap<String, String>,
     ) -> std::io::Result<GracefulChild> {
         self.spawn_inner(args, env, false)
@@ -222,30 +275,42 @@ impl Borg {
     /// # Errors
     ///
     /// Returns an error if the underlying process or I/O operation fails.
-    pub fn spawn_with_stdin<A: AsRef<OsStr>>(
+    pub fn spawn_with_stdin(
         &self,
-        args: &[A],
+        args: &(impl BorgArgs + ?Sized),
         env: &HashMap<String, String>,
     ) -> std::io::Result<GracefulChild> {
         self.spawn_inner(args, env, true)
     }
 
-    fn spawn_inner<A: AsRef<OsStr>>(
+    fn spawn_inner(
         &self,
-        args: &[A],
+        args: &(impl BorgArgs + ?Sized),
         env: &HashMap<String, String>,
         with_stdin: bool,
     ) -> std::io::Result<GracefulChild> {
-        tracing::info!(subcommand = borg::subcommand_of(args), "borg: spawning");
+        let subcommand = borg::subcommand_of(args.args());
+        tracing::info!(subcommand, "borg: spawning");
 
         let env = isolated_env(env);
-        let binary = self.installed.supported(&self.binary)?;
+        let borg_2 = borg_2();
+        let binary = borg::executable(args, &env, (&self.binary, &self.installed), &borg_2)?;
+        let args = args.args();
         let mut cmd = borg::command(binary, args, &env, None);
         if with_stdin {
             cmd.stdin(Stdio::piped());
         }
         borg::spawn_guarded(cmd, binary, &env, ParentEnv::Cleared, &self.task_registry)
     }
+}
+
+/// The arguments `build` writes for the borg of the repository `env` leads to.
+pub(crate) fn written<A: AsRef<OsStr>>(
+    env: &HashMap<String, String>,
+    build: impl FnOnce(CommandLine) -> Vec<A>,
+) -> WrittenArgs<A> {
+    let line = command_line(env);
+    line.args(build(line))
 }
 
 /// The variables of the server's own environment every borg the server starts
@@ -350,6 +415,26 @@ pub(crate) fn override_binary_for_tests(binary: PathBuf) -> TestBinaryOverrideGu
 }
 
 #[cfg(test)]
+static TEST_BORG_2: Mutex<Option<Borg2>> = Mutex::new(None);
+
+#[cfg(test)]
+fn test_borg_2_override() -> Option<Borg2> {
+    TEST_BORG_2.lock().ok().and_then(|found| found.clone())
+}
+
+/// Makes `binary` the server's borg 2 for the tests from now on, after a look
+/// at whether it is one. Callers hold [`TEST_BINARY_GATE`].
+#[cfg(test)]
+pub(crate) async fn use_borg_2_for_tests(binary: PathBuf) -> BorgStatus {
+    let borg_2 = Borg2::at(binary);
+    let status = probe_borg_2(&borg_2).await;
+    if let Ok(mut found) = TEST_BORG_2.lock() {
+        *found = Some(borg_2);
+    }
+    status
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -448,6 +533,16 @@ mod tests {
             assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
             assert!(error.to_string().contains("borg 2.0.0b25"), "{error}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_borg_1_is_not_taken_for_borg_2() {
+        let dir = tempfile::tempdir().unwrap();
+        let (borg, _) = probed(dir.path(), "borg 1.4.1").await;
+        let borg_2 = Borg2::at(borg.binary);
+        let status = probe_borg_2(&borg_2).await;
+        assert!(matches!(status, BorgStatus::Broken { .. }), "{status:?}");
+        assert!(borg_2.supported().is_err());
     }
 
     #[tokio::test]

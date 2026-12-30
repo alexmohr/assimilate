@@ -19,8 +19,11 @@ use shared::{
 use uuid::Uuid;
 
 use crate::{
-    AppState,
-    db::restore_runs::{self, ClaimedRestore, ClaimedTarget, RestoreOutcome},
+    AppState, borg_2,
+    db::{
+        self,
+        restore_runs::{self, ClaimedRestore, ClaimedTarget, RestoreOutcome},
+    },
     error::ApiError,
     repo_jobs,
 };
@@ -62,6 +65,15 @@ async fn hand_over(state: &AppState, id: Uuid, agent_id: i64) -> Result<(), ApiE
         else {
             return Ok(());
         };
+        if let Err(e) = agent_can_restore(state, agent_id, restore.repo_id).await {
+            let refused = RestoreOutcome {
+                success: false,
+                files_restored: 0,
+                error_message: Some(e.to_string()),
+            };
+            settle(state, agent_id, &id.to_string(), refused).await;
+            return Ok(());
+        }
         let msg = message(id, restore);
         let job = repo_jobs::record(&state.pool, agent_id, instance_id.as_deref(), &msg).await;
         if state
@@ -77,6 +89,12 @@ async fn hand_over(state: &AppState, id: Uuid, agent_id: i64) -> Result<(), ApiE
         restore_runs::return_restore_run_to_pending(&state.pool, id).await?;
     }
     Ok(())
+}
+
+/// Checks that the agent has the borg the repository needs.
+async fn agent_can_restore(state: &AppState, agent_id: i64, repo_id: i64) -> Result<(), ApiError> {
+    let hostname = db::get_agent_by_id(&state.pool, agent_id).await?.hostname;
+    borg_2::check_agent(state, agent_id, &hostname, repo_id).await
 }
 
 /// The message that hands the claimed restore `id` to its agent.

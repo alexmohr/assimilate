@@ -10,8 +10,9 @@ use std::collections::HashMap;
 
 use serde::Deserialize;
 use shared::{
+    borg::{CommandLine, repo_version::env_for},
     ssh::{borg_rsh, borg_rsh_with_known_hosts},
-    types::Compression,
+    types::{BORG_REPO_ENV_KEY, Compression},
 };
 
 #[cfg(test)]
@@ -120,21 +121,38 @@ pub(crate) fn in_local_time(env: &HashMap<String, String>) -> HashMap<String, St
     env
 }
 
-/// [`borg_base_env`] for a host of `provider`: adds `BORG_REMOTE_PATH` when
-/// the provider runs borg under another name than `borg`.
+/// [`borg_base_env`] for a borg 1.x repository on a host of `provider`: adds
+/// `BORG_REMOTE_PATH` when the provider runs borg under another name than
+/// `borg`. [`add_repo_version`] makes it one for borg 2.
 #[must_use]
 pub fn borg_base_env_for_provider(
     passphrase: &str,
     provider: shared::provider::HostProvider,
 ) -> HashMap<String, String> {
     let mut env = borg_base_env(passphrase);
-    if let Some(remote_borg) = provider.defaults().remote_borg {
-        env.insert(
-            shared::types::BORG_REMOTE_PATH_ENV_KEY.to_owned(),
-            remote_borg.executable().to_owned(),
-        );
-    }
+    env_for(provider.remote_borg(CommandLine::V1), &mut env);
     env
+}
+
+/// Adds to `env`, borg's variables for a repository on a host of `provider`,
+/// what a repository of `version` at `url` needs, whose host listens on
+/// `ssh_port`. Borg 2 is told the repository by its environment only.
+pub(crate) fn add_repo_version(
+    env: &mut HashMap<String, String>,
+    version: CommandLine,
+    provider: shared::provider::HostProvider,
+    url: &str,
+    ssh_port: u16,
+) {
+    match version {
+        CommandLine::V1 => {}
+        CommandLine::V2 => {
+            env_for(provider.remote_borg(version), env);
+            env.insert(BORG_REPO_ENV_KEY.to_owned(), url.to_owned());
+            let rsh = env.remove("BORG_RSH").unwrap_or_else(borg_rsh);
+            env.insert("BORG_RSH".to_owned(), version.rsh(rsh, ssh_port));
+        }
+    }
 }
 
 /// Builds the borg environment for an operation against an existing
@@ -342,7 +360,8 @@ pub fn generate_random_hex(len_bytes: usize) -> String {
 }
 
 /// Checks that the directory borg will open for the repository path `path` can
-/// be listed on the host.
+/// be listed on the host, and tells the repository's borg version by what is in
+/// it.
 ///
 /// # Errors
 ///
@@ -354,7 +373,7 @@ pub async fn validate_path_exists(
     ssh_user: &str,
     ssh_port: u16,
     path: &str,
-) -> Result<(), ApiError> {
+) -> Result<CommandLine, ApiError> {
     let req = ssh::ListDirRequest {
         ssh_host: ssh_host.to_string(),
         ssh_user: ssh_user.to_string(),
@@ -367,7 +386,13 @@ pub async fn validate_path_exists(
             "repo_path '{path}' does not exist or is not accessible: {err}"
         )));
     }
-    Ok(())
+    let dirs: Vec<&str> = res
+        .entries
+        .iter()
+        .filter(|entry| entry.is_dir)
+        .map(|entry| entry.name.as_str())
+        .collect();
+    Ok(crate::repo_dir::version_by_dirs(&dirs))
 }
 
 /// Pushes configuration to all currently connected agents.
@@ -382,9 +407,10 @@ mod tests {
     use shared::provider::HostProvider;
 
     use super::{
-        BCRYPT_COST, borg_base_env_for_provider, borg_env_for_repo, in_local_time,
-        is_below_current_cost, padding_costs, validate_compression, validate_pagination,
-        validate_path_exists, validate_single_line, verify_password,
+        BCRYPT_COST, CommandLine, add_repo_version, borg_base_env, borg_base_env_for_provider,
+        borg_env_for_repo, in_local_time, is_below_current_cost, padding_costs,
+        validate_compression, validate_pagination, validate_path_exists, validate_single_line,
+        verify_password,
     };
     use crate::{
         error::ApiError,
@@ -482,6 +508,21 @@ mod tests {
             env.get("BORG_REMOTE_PATH").map(String::as_str),
             Some("borg14")
         );
+    }
+
+    #[test]
+    fn a_borg_2_repository_is_reached_at_its_port() {
+        let mut env = borg_base_env("pw");
+        let one = env.clone();
+        let generic = HostProvider::Generic;
+        add_repo_version(&mut env, CommandLine::V1, generic, "ssh://b@h:2222/r", 2222);
+        assert_eq!(env, one);
+
+        let url = "ssh://b@h:2222//r";
+        add_repo_version(&mut env, CommandLine::V2, generic, url, 2222);
+        assert_eq!(env.get("BORG_REPO").map(String::as_str), Some(url));
+        let rsh = env.get("BORG_RSH").unwrap();
+        assert!(rsh.ends_with(" -p 2222"), "{rsh}");
     }
 
     #[test]

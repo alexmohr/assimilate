@@ -4,7 +4,8 @@
 //! Runs the server's borg command lines against the real borg 1.4 that
 //! `ASSIMILATE_TEST_BORG` names. The fake borgs of the other tests take any
 //! command line, so only these tests notice one that borg refuses, or output
-//! that does not look as the server expects.
+//! that does not look as the server expects. [`borg_2`] runs those for borg 2
+//! repositories.
 
 use std::{path::PathBuf, process::Stdio, time::Duration};
 
@@ -16,7 +17,12 @@ use axum::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use shared::{append_only::MaintenanceOutcome, archive_growth::ArchiveGrowthStatus};
+use shared::{
+    append_only::MaintenanceOutcome,
+    archive_growth::ArchiveGrowthStatus,
+    borg::{BorgStatus, CommandLine},
+    types::BorgEncryption,
+};
 
 use crate::{
     AppState,
@@ -28,7 +34,10 @@ use crate::{
         search,
     },
     archive_growth,
-    borg::{TestBinaryOverrideGuard, acquire_test_binary_gate, override_binary_for_tests},
+    borg::{
+        TestBinaryOverrideGuard, acquire_test_binary_gate, override_binary_for_tests,
+        use_borg_2_for_tests,
+    },
     db,
     error::{ApiError, ApiJson},
     incomplete, maintenance,
@@ -37,6 +46,8 @@ use crate::{
         insert_auth_user, make_admin, spawn_test_ssh_server, write_script,
     },
 };
+
+mod borg_2;
 
 const PASSPHRASE: &str = "hunter2";
 
@@ -55,6 +66,7 @@ struct Server {
     state: AppState,
     user: AuthUser,
     repo_id: i64,
+    version: CommandLine,
     real_borg: PathBuf,
     dir: tempfile::TempDir,
     host: TestSshServer,
@@ -65,22 +77,28 @@ struct Server {
 
 impl Server {
     async fn start(pool: sqlx::PgPool) -> Self {
+        Self::start_with(pool, CommandLine::V1).await
+    }
+
+    /// A server with borg 1.x only, or with borg 2 as well for a repository of
+    /// that version.
+    async fn start_with(pool: sqlx::PgPool, version: CommandLine) -> Self {
         let gate = acquire_test_binary_gate().await;
         let real = std::env::var("ASSIMILATE_TEST_BORG")
             .expect("ASSIMILATE_TEST_BORG has to name a borg 1.4 executable");
-        let stand_in =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/real-borg/borg");
         let dir = tempfile::tempdir().unwrap();
-        let borg = dir.path().join("borg");
-        write_script(
-            &borg,
-            &format!(
-                "#!/bin/sh\nexport REAL_BORG='{real}' BORG_BASE_DIR='{}'\nexec '{}' \"$@\"\n",
-                dir.path().join("base").display(),
-                stand_in.display()
-            ),
-        )
-        .await;
+        let borg = install_real_borg(dir.path(), CommandLine::V1, "REAL_BORG", &real).await;
+        let real = match version {
+            CommandLine::V1 => real,
+            CommandLine::V2 => {
+                let real = std::env::var("ASSIMILATE_TEST_BORG2")
+                    .expect("ASSIMILATE_TEST_BORG2 has to name a borg 2 executable");
+                let borg_2 = install_real_borg(dir.path(), version, "REAL_BORG2", &real).await;
+                let status = use_borg_2_for_tests(borg_2).await;
+                assert!(matches!(status, BorgStatus::Available { .. }), "{status:?}");
+                real
+            }
+        };
 
         let state = build_test_state(pool, b"real-borg-test-key");
         let user = insert_auth_user(&state.pool, "admin").await;
@@ -89,6 +107,7 @@ impl Server {
             state,
             user,
             repo_id: 0,
+            version,
             dir,
             host: spawn_test_ssh_server().await,
             _keys: TestSshKeyDir::setup().await,
@@ -120,7 +139,7 @@ impl Server {
             "ssh_host": "127.0.0.1",
             "ssh_port": self.host.port,
             "passphrase": PASSPHRASE,
-            "encryption": "repokey-blake2",
+            "encryption": BorgEncryption::default_for(self.version),
         });
         let request = ApiJson(serde_json::from_value(request).unwrap());
         let (status, Json(created)) = Box::pin(repos::init_repo(
@@ -144,7 +163,8 @@ impl Server {
             .await
             .unwrap();
         let (_, time) = name.split_once('-').unwrap();
-        let args = ["create", "--timestamp", time, &format!("::{name}"), "etc"];
+        let archive = self.version.new_archive(name);
+        let args = ["create", "--timestamp", time, &archive, "etc"];
         let created = self.host_borg(&args).output().await.unwrap();
         assert!(created.status.success(), "{created:?}");
     }
@@ -245,6 +265,31 @@ impl Server {
         .await
         .unwrap()
     }
+}
+
+/// Puts the stand-in for borg of `version` into `dir`, which runs the borg at
+/// `real` and has it named by `variable`, and returns its path.
+async fn install_real_borg(
+    dir: &std::path::Path,
+    version: CommandLine,
+    variable: &str,
+    real: &str,
+) -> PathBuf {
+    let name = version.executable_name();
+    let stand_in = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/real-borg")
+        .join(name);
+    let borg = dir.join(name);
+    write_script(
+        &borg,
+        &format!(
+            "#!/bin/sh\nexport {variable}='{real}' BORG_BASE_DIR='{}'\nexec '{}' \"$@\"\n",
+            dir.join("base").display(),
+            stand_in.display()
+        ),
+    )
+    .await;
+    borg
 }
 
 fn request<T: DeserializeOwned>(value: Value) -> ApiJson<T> {

@@ -22177,3 +22177,47 @@ async fn every_channel_type_can_be_stored_and_others_cannot(pool: PgPool) {
     .await;
     assert!(unknown.unwrap_err().to_string().contains("channel_type"));
 }
+
+/// The table gives a new repository the borg version of its encryption mode,
+/// and refuses a mode of the other version afterwards.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_repository_keeps_the_borg_version_it_was_created_with(pool: PgPool) {
+    for (encryption, version, other) in [
+        ("repokey", "1", "aes256-ocb"),
+        ("authenticated-blake3", "2", "authenticated"),
+    ] {
+        let repo = db::insert_repo(
+            &pool,
+            &db::InsertRepoParams {
+                name: encryption,
+                repo_path: encryption,
+                ssh_user: "borg",
+                ssh_host: "backup.example.com",
+                ssh_port: 22,
+                passphrase_encrypted: b"encrypted_data",
+                compression: "lz4",
+                encryption,
+                owner_id: None,
+                sync_schedule: None,
+            },
+        )
+        .await
+        .unwrap();
+        let stored: String = sqlx::query_scalar("SELECT borg_version FROM repos WHERE id = $1")
+            .bind(repo.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, version, "{encryption}");
+        assert_eq!(
+            db::get_repo_borg_version(&pool, repo.id).await.unwrap(),
+            repo.encryption.borg_version()
+        );
+        assert!(
+            db::update_repo_encryption(&pool, repo.id, other)
+                .await
+                .is_err(),
+            "{encryption}"
+        );
+    }
+}

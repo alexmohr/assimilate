@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE repos SET encryption = 'aes256-ocb', borg_version = '2' WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f7917e85a7f4b0ab0524d0bd86ac9e6c03dddd455e40cb79f344e4558f85c785"
+}

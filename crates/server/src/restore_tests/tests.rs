@@ -76,6 +76,13 @@ impl Fixture {
         mark_indexed(&self.state.pool, self.repo_id).await;
     }
 
+    /// Why a restore test of the archive cannot be run.
+    pub(crate) async fn failure_of_a_test(&self) -> String {
+        test(&self.state, Uuid::new_v4(), &self.target().await)
+            .await
+            .unwrap_err()
+    }
+
     async fn target(&self) -> TestableTarget {
         db::restore_tests::testable_targets(&self.state.pool, Wanted::Schedule(self.schedule_id))
             .await

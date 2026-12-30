@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     AppState,
-    borg::Borg,
+    borg::{Borg, written},
     db,
     error::{ApiError, ApiJson},
 };
@@ -142,7 +142,7 @@ pub async fn export_key(
     // Without a PATH argument borg prints the key; it has no `--stdout` here.
     let output = Borg::new()
         .with_registry(state.task_registry.clone())
-        .run(&["key", "export", borg_repo.as_str()], &env)
+        .run_built(|line| line.key("export", &borg_repo, None), &env)
         .await
         .map_err(ApiError::admin_action_failed("failed to execute borg"))?;
     let stdout = ensure_borg_success(output).map_err(ApiError::shown_to_admin)?;
@@ -207,7 +207,10 @@ pub async fn import_key(
 
     let mut child = Borg::new()
         .with_registry(state.task_registry.clone())
-        .spawn_with_stdin(&["key", "import", borg_repo.as_str(), "-"], &env)
+        .spawn_with_stdin(
+            &written(&env, |line| line.key("import", &borg_repo, Some("-"))),
+            &env,
+        )
         .map_err(ApiError::admin_action_failed("failed to spawn borg"))?;
 
     let mut stdin = child
@@ -284,7 +287,7 @@ pub async fn change_passphrase(
 
     let output = Borg::new()
         .with_registry(state.task_registry.clone())
-        .run(&["key", "change-passphrase", borg_repo.as_str()], &env)
+        .run_built(|line| line.key("change-passphrase", &borg_repo, None), &env)
         .await
         .map_err(ApiError::admin_action_failed("failed to execute borg"))?;
     ensure_borg_success(output).map_err(ApiError::shown_to_admin)?;

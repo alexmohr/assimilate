@@ -5,7 +5,11 @@ use futures_util::future::join_all;
 use sqlx::PgPool;
 use tracing::{info, warn};
 
-use crate::{api::archives::LOCK_WAIT_SECS, borg::Borg, db};
+use crate::{
+    api::archives::LOCK_WAIT_SECS,
+    borg::{Borg, command_line},
+    db,
+};
 
 pub(super) fn enrich_archive_stats_background(
     pool: PgPool,
@@ -71,17 +75,18 @@ pub(super) async fn run_borg_info_for_stats(
     archive_name: &str,
     task_registry: &shared::task_registry::TaskRegistry,
 ) -> Option<serde_json::Value> {
-    let repo_archive = format!("{borg_repo}::{archive_name}");
+    let line = command_line(env);
+    let repo_archive = line.archive(borg_repo, archive_name);
     let output = match Borg::new()
         .with_registry(task_registry.clone())
         .run(
-            &[
+            &line.args([
                 "info",
                 "--json",
                 "--lock-wait",
                 LOCK_WAIT_SECS,
                 &repo_archive,
-            ],
+            ]),
             env,
         )
         .await

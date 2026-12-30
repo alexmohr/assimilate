@@ -6,6 +6,7 @@
 
 use serde::Serialize;
 use shared::{
+    borg::CommandLine,
     protocol::RepoOpKind,
     provider::HostProvider,
     time::Timestamp,
@@ -742,6 +743,26 @@ async fn insert_repo_row(
     .map_err(ApiError::Database)?;
 
     Ok((repo_id, repo_host_id))
+}
+
+/// The borg version of repository `repo_id`.
+///
+/// # Errors
+///
+/// Returns [`ApiError::NotFound`] if there is no such repository, or
+/// [`ApiError::Database`] if the query fails.
+pub async fn get_repo_borg_version(
+    executor: impl sqlx::PgExecutor<'_>,
+    repo_id: i64,
+) -> Result<CommandLine, ApiError> {
+    sqlx::query_scalar!(
+        "SELECT encryption AS \"encryption: BorgEncryption\" FROM repos WHERE id = $1",
+        repo_id,
+    )
+    .fetch_optional(executor)
+    .await?
+    .map(BorgEncryption::borg_version)
+    .ok_or_else(|| ApiError::NotFound(format!("repo {repo_id} not found")))
 }
 
 /// Whether a repository with `repo_id` exists.

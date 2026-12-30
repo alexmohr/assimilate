@@ -13,6 +13,7 @@ pub use shared::responses::{
 };
 use shared::{
     audit::AuditEvent,
+    borg::Borg1Feature,
     hooks::{HookCommand, MAX_HOOK_COMMAND_TIMEOUT_SECONDS},
     provider::HostProvider,
     responses::{ScheduleBackupPolicy, ScheduleCaptureOptions},
@@ -589,6 +590,25 @@ fn files_mode_of_older_export(sched: &ScheduleExport) -> ScheduleFilesMode {
     }
 }
 
+/// Refuses a bandwidth limit for a schedule that writes to a borg 2
+/// repository, as saving the schedule does. Without `targets`, that is its
+/// primary one alone.
+async fn check_bandwidth_limit(
+    tx: &mut PgConnection,
+    sched: &ScheduleExport,
+    primary: i64,
+    targets: Option<&[(i64, bool)]>,
+) -> Result<(), ApiError> {
+    if sched.policy.rate_limit_kbps.is_none_or(|kbps| kbps <= 0) {
+        return Ok(());
+    }
+    for &(repo_id, _) in targets.unwrap_or(&[(primary, true)]) {
+        let version = db::get_repo_borg_version(&mut *tx, repo_id).await?;
+        Borg1Feature::BandwidthLimit.check(version)?;
+    }
+    Ok(())
+}
+
 async fn import_schedule(
     tx: &mut PgConnection,
     sched: &ScheduleExport,
@@ -689,6 +709,7 @@ async fn import_schedule(
     let (resolved_targets, mut target_warnings) =
         resolve_imported_repo_targets(sched, repo_name_to_id);
     result.warnings.append(&mut target_warnings);
+    check_bandwidth_limit(tx, sched, repo_id, resolved_targets.as_deref()).await?;
     if let Some(targets) = resolved_targets {
         db::replace_schedule_repos_in(tx, new_sched.id, &targets).await?;
     }

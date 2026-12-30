@@ -7,6 +7,7 @@ const { existsSync } = require("node:fs");
 const { join } = require("node:path");
 const { MAX_LISTED_FILES } = require("../lib/changed-files.js");
 const { main, needsTrueNas } = require("../select-truenas-job.js");
+const { selectOutputs } = require("./support/select-outputs.js");
 
 test("what the test on TrueNAS uses starts it", () => {
   for (const file of [
@@ -37,27 +38,8 @@ test("other changes do not", () => {
   assert.ok(!needsTrueNas([]));
 });
 
-async function selected(eventName, files) {
-  const set = {};
-  await main({
-    github: {
-      paginate: async () => files,
-      rest: { pulls: { listFiles: () => {} } },
-    },
-    context: {
-      eventName,
-      repo: { owner: "o", repo: "r" },
-      payload: { pull_request: { number: 7 } },
-    },
-    core: {
-      info: () => {},
-      setOutput: (name, value) => {
-        set[name] = value;
-      },
-    },
-  });
-  return set.truenas;
-}
+const selected = async (eventName, files) =>
+  (await selectOutputs(main, eventName, files)).set.truenas;
 
 test("main decides from the files of a pull request, and always runs it otherwise", async () => {
   assert.equal(await selected("pull_request", [{ filename: "docs/agents.md" }]), false);

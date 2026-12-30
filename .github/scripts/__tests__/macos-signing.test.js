@@ -201,6 +201,18 @@ test("the certificate goes into a keychain of its own, which cleanup deletes", (
   assert.equal(run(["cleanup"]).status, 0);
 });
 
+test("a line break after the certificate password is dropped, a space in it is not", (t) => {
+  for (const end of ["", "\n", "\r\n"]) {
+    const { run } = runner(t);
+    const { status, output, calls } = run(["setup"], {
+      ...SECRETS,
+      APPLE_CERTIFICATE_PASSWORD: `p12 password${end}`,
+    });
+    assert.equal(status, 0, output);
+    assert.ok(calls.join("\n").includes(" [-P] [p12 password] [-T] "), calls.join("\n"));
+  }
+});
+
 test("setting up the certificate logs no secret", (t) => {
   const { run } = runner(t);
   const { output, calls } = run(["setup"], SECRETS);

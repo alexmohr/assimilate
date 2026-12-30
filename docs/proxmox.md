@@ -7,6 +7,9 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 Run the Assimilate server in an LXC container on a Proxmox VE host, set up by a script, and back up the host's virtual machines and containers with the agent. The script creates an unprivileged Debian 13 container and installs PostgreSQL and the server's [Linux package](getting-started.md#linux-packages) in it.
 
+!!! note "Tested on Proxmox VE 9.3"
+    When this page or the script changes, a test installs Proxmox VE 9.3 and follows the steps with default options. It sets up the server, backs up and restores a virtual machine and a container, and restarts the host. It does not cover ZFS or a cluster. Please [report](https://github.com/alexmohr/assimilate/issues) what does not work.
+
 ## Prerequisites
 
 - A root shell on the Proxmox host, under **Shell** in the node's menu or over SSH.

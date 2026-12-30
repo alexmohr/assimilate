@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+#
+# Answers the questions of the Proxmox VE installer. The test puts its SSH key
+# in and adds this file to the ISO.
+[global]
+keyboard = "en-us"
+country = "us"
+fqdn = "pve.example.com"
+mailto = "root@example.com"
+timezone = "Etc/UTC"
+root-password = "proxmox-test-root"
+root-ssh-keys = ["SSH_KEY"]
+reboot-mode = "power-off"
+
+[network]
+source = "from-dhcp"
+
+[disk-setup]
+filesystem = "ext4"
+disk-list = ["sda"]

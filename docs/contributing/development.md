@@ -192,6 +192,37 @@ It needs QEMU, Docker, Node.js 22, 8 GB of memory and 20 GB of disk space. Witho
 
 CI runs the script in the `TrueNAS (real system)` job, on `main` and on pull requests that change a file listed in `.github/scripts/select-truenas-job.js`. The version of TrueNAS and the digest of its ISO are in the script. When you raise them, name the version in `docs/truenas.md` too.
 
+## Test on a real Proxmox VE
+
+`scripts/test-proxmox.sh` installs Proxmox VE from its ISO in a virtual machine and follows [Proxmox VE](../proxmox.md) on it, with the commands from that page:
+
+```bash
+docker create --name image ghcr.io/alexmohr/assimilate:nightly
+docker cp image:/app app
+scripts/build-linux-packages.sh app x86_64 0.0.1 0.0.1 dist
+scripts/test-proxmox.sh dist /path/to/a/directory
+```
+
+It creates the server's container with the script, installs the agent on the host, dumps and backs up a virtual machine and the server's own container, restores both from the archive, and restarts the host. The server runs from the package you built, so the download of a release is not part of it. `scripts/test-proxmox-lxc.sh` tests that, and the script's options and errors, without Proxmox VE.
+
+It needs QEMU, `xorriso`, an SSH client, Node.js 22, 6 GB of memory and 20 GB of disk space. Without `/dev/kvm` it takes an hour or more. The directory keeps the ISO and the installed system, and the next run with it starts from that installation; delete `machine/` in it to install again.
+
+CI runs the script in the `Proxmox VE (real system)` job of `linux-packages.yml`, on pull requests that change a file listed at its top. The version of Proxmox VE and the digest of its ISO are in the script. When you raise them, name the version in `docs/proxmox.md` too.
+
+## Test with Unraid's web interface
+
+Unraid starts Docker only with a license, which is bound to its boot device, so CI cannot install it. `scripts/test-unraid.sh` runs the code of its web interface instead, on a Docker host in a container:
+
+```bash
+docker compose build server
+docker build -t assimilate-agent -f Dockerfile.agent .
+scripts/test-unraid.sh assimilate-server assimilate-agent
+```
+
+It follows [Unraid](../unraid.md): it sends the **Add Container** form for each template, backs up and restores a share, and updates the containers. The form is filled in without a browser, by `scripts/unraid/dockerman.php`. What Unraid does when it boots, and **Autostart**, are not tested.
+
+It needs Docker, Node.js 22 and the right to run a privileged container. CI runs it in `unraid.yml`, on pull requests that change a file listed there. The version of Unraid and the commit of its web interface are in the script. When you raise them, name the version in `docs/unraid.md` too.
+
 ## E2E tests
 
 Playwright tests live in `frontend/e2e/` and run against the demo environment.
@@ -334,6 +365,10 @@ pins. It leaves these to be changed by hand:
   [New borg-windows releases](#new-borg-windows-releases) for one of them.
 - The TrueNAS release in `scripts/test-truenas.sh`, see
   [Test on a real TrueNAS](#test-on-a-real-truenas).
+- The Proxmox VE release in `scripts/test-proxmox.sh`, see
+  [Test on a real Proxmox VE](#test-on-a-real-proxmox-ve).
+- The Unraid release in `scripts/test-unraid.sh`, see
+  [Test with Unraid's web interface](#test-with-unraids-web-interface).
 - The borg 2 beta in `.github/actions/setup-test-borg2/`, see
   [Tests with a real borg](#tests-with-a-real-borg).
 - Every action in `.github/workflows/duplicate-code-check.yml`: its checkout of

@@ -20499,6 +20499,58 @@ mod append_only_queries {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn certificates_belong_to_a_login_and_go_with_it(pool: PgPool) {
+        let repo = create_test_repo(&pool).await;
+        let (host, user) = (repo.repo_host_id, repo.ssh_user.as_str());
+        let uses = async || db::append_only::repo_uses_certificates(&pool, repo.id).await;
+        db::append_only::set_certificates(&pool, host, user, true)
+            .await
+            .unwrap();
+        assert!(!uses().await.unwrap(), "the login is not append-only");
+
+        db::append_only::upsert_login(&pool, host, user)
+            .await
+            .unwrap();
+        assert!(!uses().await.unwrap(), "off until an admin turns it on");
+        db::append_only::set_certificates(&pool, host, user, true)
+            .await
+            .unwrap();
+        assert!(uses().await.unwrap());
+        // Setting the login up again, as Reapply does, keeps them.
+        db::append_only::upsert_login(&pool, host, user)
+            .await
+            .unwrap();
+        let login = db::append_only::get_login(&pool, host, user).await.unwrap();
+        assert!(login.unwrap().certificates);
+        let logins = db::append_only::list_certificate_logins(&pool).await;
+        let logins: Vec<_> = logins
+            .unwrap()
+            .into_iter()
+            .map(|login| (login.repo_host_id, login.ssh_user))
+            .collect();
+        assert_eq!(logins, [(host, user.to_owned())]);
+
+        db::append_only::delete_login(&pool, host, user)
+            .await
+            .unwrap();
+        db::append_only::upsert_login(&pool, host, user)
+            .await
+            .unwrap();
+        assert!(!uses().await.unwrap());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_first_certificate_authority_stays_until_it_is_replaced(pool: PgPool) {
+        use db::ssh_ca::{get_private_key, keep_first, replace};
+
+        assert_eq!(get_private_key(&pool).await.unwrap(), None);
+        replace(&pool, b"zero").await.unwrap();
+        assert_eq!(keep_first(&pool, b"one").await.unwrap(), b"zero");
+        replace(&pool, b"two").await.unwrap();
+        assert_eq!(get_private_key(&pool).await.unwrap().unwrap(), b"two");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn the_append_only_repositories_are_listed_by_name(pool: PgPool) {
         let repo = create_test_repo(&pool).await;
         assert_eq!(
@@ -20518,6 +20570,14 @@ mod append_only_queries {
                 .unwrap(),
             vec![(repo.id, repo.name)]
         );
+
+        // A host that trusts certificates does not name the repository key,
+        // so a new key needs nothing there.
+        db::append_only::set_certificates(&pool, repo.repo_host_id, &repo.ssh_user, true)
+            .await
+            .unwrap();
+        let listed = db::append_only::list_append_only_repos(&pool).await;
+        assert_eq!(listed.unwrap(), Vec::new());
     }
 
     #[sqlx::test(migrations = "./migrations")]

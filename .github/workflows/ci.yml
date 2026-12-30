@@ -682,6 +682,13 @@ jobs:
         run: cargo +nightly-2026-08-21 clippy --locked -p server -- -D warnings
       - name: Test
         run: cargo +nightly-2026-08-21 test --locked -p agent -p shared -p desktop-core
+      # In both shells a user may start it from.
+      - name: Test the install script's OpenSSH check (Windows PowerShell)
+        shell: powershell
+        run: ./scripts/test-install-ps1.ps1
+      - name: Test the install script's OpenSSH check (PowerShell 7)
+        shell: pwsh
+        run: ./scripts/test-install-ps1.ps1
   # Builds and smoke-tests the desktop installers for every platform. On a
   # push to main, nightly-release publishes them.
   desktop-installers:
@@ -700,6 +707,14 @@ jobs:
     uses: ./.github/workflows/build-desktop.yml
     with:
       linux-and-windows: false
+    # Only main's builds, which become the nightly, are signed: no code of a
+    # pull request runs with these secrets.
+    secrets:
+      APPLE_CERTIFICATE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_CERTIFICATE || '' }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+      APPLE_API_ISSUER: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_API_ISSUER || '' }}
+      APPLE_API_KEY_ID: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_API_KEY_ID || '' }}
+      APPLE_API_PRIVATE_KEY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_API_PRIVATE_KEY || '' }}
   deps-audit:
     name: Rust Dependency Audit (cargo-deny)
     runs-on: ubuntu-26.04
@@ -1096,6 +1111,13 @@ jobs:
       linux-binaries: false
       windows-package: false
       macos-checks: true
+    # As for the installers above.
+    secrets:
+      APPLE_CERTIFICATE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_CERTIFICATE || '' }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+      APPLE_API_ISSUER: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_API_ISSUER || '' }}
+      APPLE_API_KEY_ID: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_API_KEY_ID || '' }}
+      APPLE_API_PRIVATE_KEY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_API_PRIVATE_KEY || '' }}
   docker:
     name: Docker Compose (build + start)
     runs-on: ubuntu-26.04

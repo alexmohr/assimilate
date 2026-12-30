@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT private_key_encrypted FROM ssh_certificate_authority FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "private_key_encrypted",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "ssh_certificate_authority",
+            "name": "private_key_encrypted"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "df95a54cfe3ba89c33f7504375e2186b3ef75a44c397c7d8e3090fdf256bf363"
+}

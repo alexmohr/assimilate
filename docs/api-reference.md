@@ -227,6 +227,7 @@ See [Agent Management](agents.md) for setup and configuration details.
 | `GET` / `PUT` | `/api/repos/{repo_id}/append-only` | Get the [append-only](append-only.md) state, or turn it on or off for the repository's SSH login (admin only) |
 | `POST` | `/api/repos/{repo_id}/append-only/check` | Try both keys against the host and read its `authorized_keys` (admin only) |
 | `POST` | `/api/repos/{repo_id}/append-only/reapply` | Rewrite the host's `authorized_keys` for the login's repositories (admin only) |
+| `PUT` | `/api/repos/{repo_id}/append-only/certificates` | Turn a [certificate for each job](append-only.md#a-certificate-for-each-job) on or off for the repository's SSH login (admin only) |
 | `PUT` | `/api/repos/{repo_id}/append-only/maintenance` | Set the maintenance schedule (admin only) |
 | `POST` | `/api/repos/{repo_id}/append-only/maintenance/run` | Run maintenance now (admin only) |
 | `POST` | `/api/repos/{repo_id}/append-only/maintenance/resume` | Accept vanished archives and resume a stopped repository (admin only) |
@@ -506,6 +507,8 @@ See [Audit Log](audit-log.md) for details.
 | `GET` | `/api/system/agent-channel-key` | The key agents pin for their encrypted channel (`BORG_SERVER_KEY`), with its fingerprint; any signed-in user |
 | `POST` | `/api/system/ssh-regenerate-key` | Regenerate the server's repository SSH key pair, load it into the server's SSH agent, and list the append-only repositories that need **Reapply** |
 | `POST` | `/api/system/ssh-regenerate-admin-key` | Regenerate the server's admin SSH key |
+| `GET` | `/api/system/ssh-certificate-authority` | The `authorized_keys` line of the authority that signs [certificates for jobs](append-only.md#the-certificate-authority), `null` until a login uses them (admin only) |
+| `POST` | `/api/system/ssh-certificate-authority/regenerate` | Replace the authority, have its hosts trust the new one, and list in `failed_repos` the repositories whose host does not yet (admin only) |
 | `GET` | `/api/system/database-storage` | PostgreSQL storage usage per table |
 | `POST` | `/api/system/reset` | Reset the system (destructive; admin only) |
 

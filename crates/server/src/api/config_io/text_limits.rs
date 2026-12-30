@@ -5,7 +5,8 @@
 //! character rules of a repository's address, the rule that its host key is
 //! one OpenSSH public key of a known algorithm, and the range of a schedule's
 //! retention counts, applied before anything is written so an upload cannot
-//! store what the REST paths would refuse.
+//! store what the REST paths would refuse. A backup source may not name an
+//! alternate data stream either.
 
 use shared::repo_address::RepoLocation;
 
@@ -82,10 +83,9 @@ fn validate_host(host: &HostExport, at: &str) -> Result<(), ApiError> {
         &format!("{at}.domain"),
         MaxLen::Hostname,
     )?;
-    helpers::validate_each_max_len(
+    helpers::validate_backup_sources(
         &host.default_backup_paths,
         &format!("{at}.default_backup_paths"),
-        MaxLen::Path,
     )?;
     helpers::validate_each_max_len(
         &host.default_exclude_patterns,
@@ -152,11 +152,7 @@ fn validate_schedule(schedule: &ScheduleExport, at: &str) -> Result<(), ApiError
         &schedule.policy.post_backup_commands,
         &format!("{at}.post_backup_commands"),
     )?;
-    helpers::validate_each_max_len(
-        &schedule.backup_sources,
-        &format!("{at}.backup_sources"),
-        MaxLen::Path,
-    )?;
+    helpers::validate_backup_sources(&schedule.backup_sources, &format!("{at}.backup_sources"))?;
     helpers::validate_opt_max_len(
         schedule.repo_name.as_deref(),
         &format!("{at}.repo_name"),
@@ -191,11 +187,7 @@ fn validate_target(target: &ScheduleTargetExport, at: &str) -> Result<(), ApiErr
         &format!("{at}.domain"),
         MaxLen::Hostname,
     )?;
-    helpers::validate_each_max_len(
-        &target.backup_sources,
-        &format!("{at}.backup_sources"),
-        MaxLen::Path,
-    )?;
+    helpers::validate_backup_sources(&target.backup_sources, &format!("{at}.backup_sources"))?;
     helpers::validate_max_len(
         &target.exclude_patterns,
         &format!("{at}.exclude_patterns"),
@@ -589,6 +581,35 @@ mod tests {
             assert_eq!(
                 rejection_message(validate(&config(&repo(), &host(), &schedule))),
                 format!("schedules[0].{field} must be between 0 and 1000000")
+            );
+        }
+    }
+
+    #[test]
+    fn a_source_that_names_an_alternate_data_stream_is_rejected_by_its_position() {
+        let stream = json!("C:/data/a.txt:stream");
+        let cases = [
+            (
+                with(host(), &["default_backup_paths", "0"], stream.clone()),
+                schedule(),
+                "hosts[0].default_backup_paths[0]",
+            ),
+            (
+                host(),
+                with(schedule(), &["backup_sources", "0"], stream.clone()),
+                "schedules[0].backup_sources[0]",
+            ),
+            (
+                host(),
+                with(schedule(), &["targets", "0", "backup_sources", "0"], stream),
+                "schedules[0].targets[0].backup_sources[0]",
+            ),
+        ];
+        for (host, schedule, field) in cases {
+            let message = rejection_message(validate(&config(&repo(), &host, &schedule)));
+            assert!(
+                message.starts_with(&format!("{field} names an alternate data stream")),
+                "{message}"
             );
         }
     }

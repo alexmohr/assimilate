@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE append_only_logins SET certificates = $3 WHERE repo_host_id = $1 AND ssh_user = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9906feeedc110628ed3892a89b920c28e9c85f44a6b34485e337d192f01cead4"
+}

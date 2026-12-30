@@ -24,7 +24,7 @@ pub mod deleted_data;
 pub mod listing;
 pub mod notices;
 #[cfg(test)]
-mod real_host;
+pub(crate) mod real_host;
 pub mod segments;
 pub mod snapshot;
 pub mod store;
@@ -418,6 +418,7 @@ async fn run_locked(state: &AppState, repo_id: i64, actor: &str) {
         tracing::warn!(repo_id, error = %e, "failed to persist last_op for maintenance");
     }
     alert_unless_ok(state, repo_id, &finished).await;
+    crate::api::append_only::certificates::watch(state, repo_id).await;
     if finished.outcome == MaintenanceOutcome::Ok {
         // Waits for this run to release the repository.
         crate::offsite::after_maintenance(state, repo_id).await;

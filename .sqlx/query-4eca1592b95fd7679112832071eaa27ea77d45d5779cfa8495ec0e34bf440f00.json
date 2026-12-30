@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ssh_certificate_authority (singleton, private_key_encrypted) VALUES (TRUE, $1) ON CONFLICT (singleton) DO UPDATE SET private_key_encrypted = ssh_certificate_authority.private_key_encrypted RETURNING private_key_encrypted",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "private_key_encrypted",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "ssh_certificate_authority",
+            "name": "private_key_encrypted"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4eca1592b95fd7679112832071eaa27ea77d45d5779cfa8495ec0e34bf440f00"
+}

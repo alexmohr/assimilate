@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ssh_certificate_authority SET private_key_encrypted = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "28f31371ca27d5d0856e93c0239b8aca570ca2b91f19faca33d2f57bd59981ff"
+}

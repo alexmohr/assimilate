@@ -54,6 +54,8 @@ Enter the sub-account's name, for example `u123456-sub1`, as both **SSH host** a
 3. If the section asks for the SSH password, enter the sub-account's. It is used once and is not stored.
 4. [Check that the box enforces the restriction](append-only.md#check-that-a-host-enforces-the-restriction), on port 23.
 
+A box also accepted an SSH certificate with a forced command in a trial by hand, so **Certificate for each job** should work there. The switch itself has not been run against a real box; if the box does not take part, it stays as it was. See [A certificate for each job](append-only.md#a-certificate-for-each-job).
+
 Turning it on removes the server's key in RFC 4716 format from the box's `authorized_keys`, if it is there. The box reads that format for SFTP on port 22, and it cannot carry the restriction.
 
 !!! note

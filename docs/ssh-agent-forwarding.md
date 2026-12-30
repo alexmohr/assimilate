@@ -102,6 +102,12 @@ A job whose end never arrives does not stay open:
 - An agent that has been disconnected from the server for more than 5 minutes gets no logins until it is back. After a server restart every agent gets those 5 minutes.
 - Every job ends at the latest 15 minutes after the [**Longest backup**](scheduling.md) setting allows (48 hours by default), counted from the start of a backup and from the hand-over of anything else; a mount 25 minutes after its longest life of 8 hours.
 
+### Certificates for a job
+
+On an append-only login with [certificates](append-only.md#a-certificate-for-each-job) turned on, the host does not accept the repository key alone. When `ssh` lists the keys after its `session-bind`, the relay answers with a certificate the server signs on the spot, for the repositories of the agent's running jobs on that host and user. When `ssh` then asks to sign the login with it, the server checks that this connection was given that certificate for that login and that it has not run out, and has its SSH agent sign with the key the certificate is for. Two jobs on the same login share one certificate for both repositories.
+
+A listing without a job, a login with the key alone and a login with some other certificate are refused and logged like the refusals above. Agents need no update: OpenSSH 8.9 or later, which the relay needs anyway, handles certificates by itself.
+
 ### What refusing logins outside a job does not stop
 
 It keeps a stolen agent token, or a compromised machine, from logging in to the repository host while there is nothing to do. It does not make the machine harmless:
@@ -334,6 +340,9 @@ If the server logs `ssh relay: refused a sign request` or `ssh relay: refused a 
 - **the agent's jobs use another repository host or SSH user**: the agent has a job, but the login is to another of its repositories. Treat it like the one before. It can also follow a change of a repository's host or SSH user while a job was running.
 - **the agent has not been connected to the server for minutes**: a login was asked for while the agent's main connection was gone. Check why the agent does not reconnect.
 - **the agent's jobs could not be read**: the database did not answer. The server log has the error.
+- **sign request uses the key without a certificate on a login that takes certificates** or **a certificate the server did not give this connection**: something other than borg's own `ssh` asked. Treat it like a login without a job.
+- **sign request uses a certificate that has run out**: the login took longer than five minutes. The next try gets a new one.
+- **the certificate for the login could not be signed or checked**: the server log has the error, for example a certificate authority encrypted under another secret key.
 - **session-bind signature does not verify** or **unsupported or unreadable type**: the host's signature could not be checked. DSA host keys are not supported; use an Ed25519, ECDSA or RSA host key.
 
 A repository host with no pinned host key is never signed for. Saving the repository again pins the key the host presents.

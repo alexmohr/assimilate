@@ -65,6 +65,14 @@ impl RelayScope {
         self.destinations.iter().any(|d| d.host_key == *host_key)
     }
 
+    /// The users the agent may log in as on the host with `host_key`.
+    fn users_on<'a>(&'a self, host_key: &'a KeyData) -> impl Iterator<Item = &'a str> {
+        self.destinations
+            .iter()
+            .filter(move |d| d.host_key == *host_key)
+            .map(|d| d.user.as_str())
+    }
+
     fn allows_login(&self, host_key: &KeyData, user: &[u8]) -> bool {
         self.destinations
             .iter()
@@ -109,6 +117,18 @@ pub enum Refusal {
     /// granted.
     #[error("the agent's jobs could not be read")]
     JobsUnknown,
+    /// The login takes certificates, and `ssh` was not offered the key.
+    #[error("sign request uses the key without a certificate on a login that takes certificates")]
+    PlainKey,
+    /// The certificate is not one this connection was given for the login.
+    #[error("sign request uses a certificate the server did not give this connection")]
+    UnknownCertificate,
+    #[error("sign request uses a certificate that has run out")]
+    ExpiredCertificate,
+    /// The server failed to sign a certificate or to look for one; its log
+    /// says why.
+    #[error("the certificate for the login could not be signed or checked")]
+    CertificateFailed,
 }
 
 impl Refusal {
@@ -117,7 +137,11 @@ impl Refusal {
     /// cause the others, or `ssh` itself never sends them.
     pub fn is_suspicious(&self) -> bool {
         match self {
-            Self::HostNotAllowed | Self::UserNotAllowed | Self::NoJob(_) => true,
+            Self::HostNotAllowed
+            | Self::UserNotAllowed
+            | Self::NoJob(_)
+            | Self::PlainKey
+            | Self::UnknownCertificate => true,
             Self::Bind(_)
             | Self::BindAfterNonForwarding
             | Self::TooManyBinds
@@ -125,7 +149,9 @@ impl Refusal {
             | Self::NotBound
             | Self::SessionMismatch
             | Self::HostKeyMismatch
-            | Self::JobsUnknown => false,
+            | Self::JobsUnknown
+            | Self::ExpiredCertificate
+            | Self::CertificateFailed => false,
         }
     }
 }
@@ -138,10 +164,20 @@ pub struct AllowedLogin<'a> {
 }
 
 impl AllowedLogin<'_> {
+    /// The host key of the host it logs in to.
+    pub fn host_key(&self) -> &KeyData {
+        self.host_key
+    }
+
+    /// Whether this logs in as `user`.
+    pub fn is_as(&self, user: &str) -> bool {
+        self.user == user.as_bytes()
+    }
+
     /// Whether this logs in as `user` to the host pinned as `host_key`, in
     /// OpenSSH format.
     pub fn is_to(&self, host_key: &str, user: &str) -> bool {
-        self.user == user.as_bytes()
+        self.is_as(user)
             && PublicKey::from_openssh(host_key).is_ok_and(|key| key.key_data() == self.host_key)
     }
 }
@@ -183,6 +219,18 @@ impl Session {
         }
         self.binds.push(bind);
         Ok(())
+    }
+
+    /// The host the latest bind proved.
+    pub fn bound_host(&self) -> Option<&KeyData> {
+        self.binds.last().map(|bind| &bind.host_key)
+    }
+
+    /// The users the agent may log in as on the bound host.
+    pub fn users_on_bound_host(&self) -> impl Iterator<Item = &str> {
+        self.bound_host()
+            .into_iter()
+            .flat_map(|host_key| self.scope.users_on(host_key))
     }
 
     /// Checks that the sign request whose body (the bytes after the message

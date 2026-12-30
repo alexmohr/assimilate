@@ -9,11 +9,16 @@
 # Run it from an administrator PowerShell. The enrollment token is single-use
 # and short-lived; it is traded, over a channel only a server holding the key
 # can complete, for the agent's own token.
+#
+# borg reaches a repository on an SSH host through Windows' OpenSSH client.
+# The script says when that is missing or too old; with -InstallOpenSSH it
+# adds the client when Windows has none.
 param(
     [Parameter(Mandatory = $true)][string]$Server,
     [Parameter(Mandatory = $true)][string]$Token,
     [Parameter(Mandatory = $true)][string]$ServerKey,
     [switch]$SkipService,
+    [switch]$InstallOpenSSH,
     [switch]$Force
 )
 
@@ -27,6 +32,47 @@ if ($Server -like 'http://*') { Write-Warning "$Server is not HTTPS, so the down
 function Fail([string]$Message) {
     Write-Error "install.ps1: $Message"
     exit 1
+}
+
+# The client the agent will use: the first of the two places it looks in.
+function Find-OpenSSH([string[]]$Folders) {
+    $Folders | ForEach-Object { Join-Path $_ 'ssh.exe' } | Where-Object { Test-Path $_ -PathType Leaf } | Select-Object -First 1
+}
+
+# What `ssh -V` prints, such as "OpenSSH_for_Windows_9.5p1, LibreSSL 3.8.2".
+# It goes to standard error, which must not stop the script.
+function Get-OpenSSHVersion([string]$Ssh) {
+    $ErrorActionPreference = 'Continue'
+    $banner = (& $Ssh -V 2>&1 | Out-String)
+    if ($banner -match 'OpenSSH_(?:for_Windows_)?(\d+)\.(\d+)') { [version]"$($Matches[1]).$($Matches[2])" }
+}
+
+# The server signs a login only for a client that says which host it is for,
+# which OpenSSH does since 8.9.
+function Confirm-OpenSSH([string[]]$Folders, [switch]$Install) {
+    $docs = 'https://alexmohr.github.io/assimilate/docs/windows/#openssh'
+    $ssh = Find-OpenSSH $Folders
+    if (-not $ssh -and $Install) {
+        Write-Host '==> Adding the OpenSSH client of Windows'
+        try {
+            Add-WindowsCapability -Online -Name 'OpenSSH.Client~~~~0.0.1.0' | Out-Null
+        } catch {
+            Write-Warning "Windows could not add it: $_"
+        }
+        $ssh = Find-OpenSSH $Folders
+    }
+    if (-not $ssh) {
+        Write-Warning "this host has no OpenSSH client, so it cannot back up to a repository on an SSH host. Run this script with -InstallOpenSSH to add it, or see $docs"
+        return
+    }
+    $found = Get-OpenSSHVersion $ssh
+    if (-not $found) {
+        Write-Warning "cannot tell the version of $ssh. Backups to a repository on an SSH host need OpenSSH 8.9 or later, see $docs"
+    } elseif ($found -lt [version]'8.9') {
+        Write-Warning "$ssh is OpenSSH $found. Backups to a repository on an SSH host need 8.9 or later, see $docs"
+    } else {
+        Write-Host "==> Found OpenSSH $found"
+    }
 }
 
 $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
@@ -58,6 +104,9 @@ try {
 } finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }
+
+# Before the service starts: the agent looks for the client only then.
+Confirm-OpenSSH -Install:$InstallOpenSSH -Folders (Join-Path $env:ProgramFiles 'OpenSSH'), (Join-Path $env:SystemRoot 'System32\OpenSSH')
 
 $agent = Join-Path $InstallDir 'assimilate-agent\assimilate-agent.exe'
 Write-Host "==> Enrolling this host with $Server"

@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE repo_hosts SET ssh_host = '127.0.0.1', ssh_port = 1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "e0e11795903249982d536351695a5cf2846c939127a605825323f8d224e4e3a1"
+}

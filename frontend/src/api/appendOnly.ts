@@ -6,6 +6,7 @@ import type {
   AppendOnlyStatusResponse,
   ReapplyAppendOnlyRequest,
   SetAppendOnlyRequest,
+  SetCertificatesRequest,
   SetMaintenanceSnapshotRequest,
   SnapshotLogin,
   SnapshotTakenResponse,
@@ -32,6 +33,18 @@ export async function setAppendOnly(
   data: SetAppendOnlyRequest,
 ): Promise<AppendOnlyStatusResponse> {
   const response = await apiClient.put<AppendOnlyStatusResponse>(base(repoId), data)
+  return response.data
+}
+
+/** Turns certificates for each job on or off; answers as [`setAppendOnly`]. */
+export async function setAppendOnlyCertificates(
+  repoId: number,
+  data: SetCertificatesRequest,
+): Promise<AppendOnlyStatusResponse> {
+  const response = await apiClient.put<AppendOnlyStatusResponse>(
+    `${base(repoId)}/certificates`,
+    data,
+  )
   return response.data
 }
 

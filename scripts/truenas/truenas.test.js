@@ -6,7 +6,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { existsSync, mkdirSync, readFileSync } = require("node:fs");
+const { mkdirSync, readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { Assimilate } = require("./assimilate.js");
 const { ROOT, codeBlock, filledIn } = require("./docs.js");
@@ -86,8 +86,7 @@ async function backUp() {
 const STEPS = {
   "TrueNAS installs and starts": async () => {
     mkdirSync(DIRECTORY, { recursive: true });
-    const installed = join(DIRECTORY, "boot.qcow2");
-    if (!existsSync(installed)) await vm.install(ISO);
+    if (!vm.isInstalled()) await vm.install(ISO);
     vm.start();
     await nas.login();
     await nas.allowShell();

@@ -5,7 +5,7 @@
 // through the shell of its administrator.
 
 const { execFileSync, spawnSync } = require("node:child_process");
-const { readFileSync } = require("node:fs");
+const { existsSync, readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { Rpc } = require("./rpc.js");
 const { ADMIN, PORTS, Vm } = require("./vm.js");
@@ -56,7 +56,9 @@ class TrueNas {
 
   /** Lets the administrator in over SSH with a key, and use sudo. */
   async allowShell() {
-    execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", this.#key]);
+    if (!existsSync(this.#key)) {
+      execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", this.#key]);
+    }
     const [admin] = await this.call("user.query", [["username", "=", ADMIN.username]]);
     await this.call("user.update", admin.id, {
       sshpubkey: readFileSync(`${this.#key}.pub`, "utf-8"),

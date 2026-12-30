@@ -7,8 +7,8 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 Run the Assimilate server on TrueNAS as a custom app, and back up the TrueNAS machine itself with the agent. Both are Docker Compose files, for TrueNAS 24.10 or later. That is the first version whose apps run on Docker.
 
-!!! warning "Not tried on a real TrueNAS system"
-    The files are checked automatically with `docker compose config` and against the images and the server's settings. The containers were started from them on an ordinary Docker host. Nobody has installed them on TrueNAS yet, and neither have the steps on this page been followed there. Please [report](https://github.com/alexmohr/assimilate/issues) what does not work.
+!!! note "Tested on TrueNAS 25.10.10"
+    The steps on this page are followed automatically on a real installation of TrueNAS 25.10.10 whenever they change. Please [report](https://github.com/alexmohr/assimilate/issues) what does not work on another version.
 
 ## Prerequisites
 

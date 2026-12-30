@@ -79,6 +79,17 @@ class Assimilate {
     );
   }
 
+  /**
+   * Sends a request that the server refuses while it is busy with the
+   * repository, as it is for a moment after a backup and a sync.
+   */
+  async whenFree(method, path, seconds) {
+    await until(`${method} ${path} is accepted`, seconds, async () => {
+      await this.call(method, path);
+      return true;
+    });
+  }
+
   async archives(repoId) {
     const archives = await this.call("GET", `/repos/${repoId}/archives`);
     return archives.map((archive) => archive.name).sort();

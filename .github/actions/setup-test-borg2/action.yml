@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Alexander Mohr
 name: Set up borg 2 for the tests that need a real one
 description: >-
-  Builds the borg 2 beta that borg.txt pins from its source on PyPI, which has no binary of it, in a virtual environment outside the PATH, and names it in ASSIMILATE_TEST_BORG2. Assimilate refuses borg 2; the tests check that, and what docs/contributing/borg-2.md says about it. See "Tests with a real borg" in docs/contributing/development.md for how to move the pin.
+  Builds the borg 2 beta that borg.txt pins from its source on PyPI, which has no binary of it, in a virtual environment outside the PATH, and names it in ASSIMILATE_TEST_BORG2. The tests run the agent and the server against it, and check what docs/contributing/borg-2.md says about it. See "Tests with a real borg" in docs/contributing/development.md for how to move the pin.
 runs:
   using: composite
   steps:

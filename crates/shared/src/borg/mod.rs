@@ -20,6 +20,8 @@ mod lock;
 pub mod log_json;
 /// Draining a child's output without keeping all of it.
 pub mod output;
+/// The borg version of a repository, and the borg 2 executable.
+pub mod repo_version;
 /// Letting borg accept a repository the server rolled back.
 pub mod rollback;
 /// Whether a host can run borg, as its agent reports it.
@@ -71,6 +73,7 @@ use std::{
 
 pub use hold::{HoldReleased, RepoHold};
 pub use output::Keep;
+pub use repo_version::{Borg1Feature, Borg2, BorgArgs, WrittenArgs, executable};
 pub use status::{BorgStatus, UntestedBorg};
 use tokio::{
     io::{AsyncRead, AsyncReadExt as _},

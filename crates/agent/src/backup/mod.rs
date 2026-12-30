@@ -347,6 +347,15 @@ impl BackupEngine {
         }
     }
 
+    /// This engine, which runs `borg_2` for repositories borg 2 created.
+    #[cfg(all(test, unix))]
+    pub(crate) fn with_borg_2(self, borg_2: shared::borg::Borg2) -> Self {
+        Self {
+            borg: self.borg.clone().with_borg_2(borg_2),
+            ..self
+        }
+    }
+
     #[cfg(all(test, unix))]
     fn with_config_and_timeout(
         borg_binary: PathBuf,
@@ -785,16 +794,9 @@ impl BackupEngine {
         args: &[&str],
         env_vars: &[(String, String)],
     ) -> Result<std::process::Output, BackupError> {
-        let command = Self::format_command_slice(target, args);
-        match self.borg_timeout {
-            Some(timeout) => Ok(tokio::time::timeout(timeout, self.borg.run(args, env_vars))
-                .await
-                .map_err(|_| BackupError::Timeout {
-                    seconds: timeout_secs(timeout),
-                    command: command.clone(),
-                })??),
-            None => Ok(self.borg.run(args, env_vars).await?),
-        }
+        let written = target.borg().args(args);
+        let run = self.borg.run(&written, env_vars);
+        self.within_timeout(target, args, run).await
     }
 
     async fn run_borg_command_in_dir(
@@ -804,19 +806,30 @@ impl BackupEngine {
         env_vars: &[(String, String)],
         dir: &Path,
     ) -> Result<std::process::Output, BackupError> {
-        let command = Self::format_command_slice(target, args);
-        match self.borg_timeout {
-            Some(timeout) => Ok(tokio::time::timeout(
-                timeout,
-                self.borg.run_in_dir(args, env_vars, dir),
-            )
-            .await
-            .map_err(|_| BackupError::Timeout {
-                seconds: timeout_secs(timeout),
-                command: command.clone(),
-            })??),
-            None => Ok(self.borg.run_in_dir(args, env_vars, dir).await?),
-        }
+        let written = target.borg().args(args);
+        let run = self.borg.run_in_dir(&written, env_vars, dir);
+        self.within_timeout(target, args, run).await
+    }
+
+    /// Waits for `run`, a borg command with `args`, as long as this engine
+    /// lets borg take.
+    async fn within_timeout(
+        &self,
+        target: &BackupTarget,
+        args: &[&str],
+        run: impl Future<Output = std::io::Result<std::process::Output>>,
+    ) -> Result<std::process::Output, BackupError> {
+        let Some(timeout) = self.borg_timeout else {
+            return Ok(run.await?);
+        };
+        let output =
+            tokio::time::timeout(timeout, run)
+                .await
+                .map_err(|_| BackupError::Timeout {
+                    seconds: timeout_secs(timeout),
+                    command: Self::format_command_slice(target, args),
+                })?;
+        Ok(output?)
     }
 }
 

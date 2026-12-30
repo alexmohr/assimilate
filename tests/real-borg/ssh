@@ -18,4 +18,5 @@ shift "$((OPTIND - 1))"
 # The host.
 shift
 exec env -i PATH="$PATH" HOME="$BORG_BASE_DIR/remote" \
-  REAL_BORG="${REMOTE_REAL_BORG:-$REAL_BORG}" sh -c "$*"
+  REAL_BORG="${REMOTE_REAL_BORG:-$REAL_BORG}" REAL_BORG2="${REAL_BORG2:-}" \
+  sh -c "$*"

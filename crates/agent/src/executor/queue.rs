@@ -7,9 +7,9 @@ use std::{
 };
 
 use shared::{
-    borg::RepoHold,
+    borg::{CommandLine, RepoHold},
     protocol::AgentToServer,
-    types::{RepoId, build_repo_url},
+    types::RepoId,
 };
 use tokio::{
     sync::{Mutex, Semaphore, mpsc},
@@ -149,6 +149,7 @@ pub(super) struct RepoOperationKey {
     ssh_host: String,
     ssh_port: u16,
     repo_path: String,
+    borg: CommandLine,
 }
 
 impl RepoOperationKey {
@@ -158,11 +159,12 @@ impl RepoOperationKey {
             ssh_host: target.ssh_host.clone(),
             ssh_port: target.ssh_port,
             repo_path: target.repo_path.clone(),
+            borg: target.borg(),
         }
     }
 
     pub(super) fn repo_url(&self) -> String {
-        build_repo_url(
+        self.borg.repo_url(
             &self.ssh_user,
             &self.ssh_host,
             self.ssh_port,

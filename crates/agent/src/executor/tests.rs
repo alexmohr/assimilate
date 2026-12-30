@@ -13,6 +13,7 @@ use super::{
 };
 use crate::backup::Pruning;
 
+mod borg_2;
 #[cfg(unix)]
 mod real_borg;
 

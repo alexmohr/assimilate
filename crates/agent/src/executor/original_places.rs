@@ -16,7 +16,7 @@ use std::{
 };
 
 use serde::Deserialize;
-use shared::restore::RestoreDestination;
+use shared::{borg::CommandLine, restore::RestoreDestination};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 
 use crate::{
@@ -147,15 +147,17 @@ async fn top_folders(
     borg: &Borg,
     env: &[(String, String)],
 ) -> Result<Vec<String>, String> {
-    let args = [
+    let failed = |e: std::io::Error| format!("failed to list the archive: {e}");
+    let line = CommandLine::of(env).map_err(failed)?;
+    let archive = line.archive("", archive_name);
+    let args = line.args([
         "list",
         "--log-json",
         "--json-lines",
         "--format",
         "{path}",
-        &format!("::{archive_name}"),
-    ];
-    let failed = |e: std::io::Error| format!("failed to list the archive: {e}");
+        &archive,
+    ]);
     let StreamingBorg {
         mut child,
         stdout,

@@ -5,7 +5,9 @@ use std::path::PathBuf;
 
 use shared::{
     archive_names::ArchiveGlob,
+    borg::CommandLine,
     hooks::{HookCommand, HookSource},
+    provider::RemoteBorg,
     prune::Retention,
     types::{Compression, FileChangePattern, IncompleteArchives},
 };
@@ -92,7 +94,7 @@ pub struct BackupTarget {
     pub canary_enabled: bool,
     pub accept_relocation: bool,
     /// The borg binary the repository host runs, exported as `BORG_REMOTE_PATH`.
-    pub remote_borg: Option<shared::provider::RemoteBorg>,
+    pub remote_borg: Option<RemoteBorg>,
     pub file_change_patterns: Vec<FileChangePattern>,
     /// What the schedule asked for that this host will not do (virtual
     /// machines or databases it has switched off), added to the run's report
@@ -159,6 +161,21 @@ impl Default for BackupTarget {
 }
 
 impl BackupTarget {
+    /// The version of borg that created the repository, and runs it.
+    pub const fn borg(&self) -> CommandLine {
+        RemoteBorg::repo_version(self.remote_borg)
+    }
+
+    /// Where borg finds the repository.
+    pub fn repo_url(&self) -> String {
+        self.borg().repo_url(
+            &self.ssh_user,
+            &self.ssh_host,
+            self.ssh_port,
+            &self.repo_path,
+        )
+    }
+
     /// Excludes `patterns` even where an include pattern matches.
     pub fn keep_out(&mut self, patterns: Vec<String>) {
         self.exclude_patterns.extend(patterns.iter().cloned());

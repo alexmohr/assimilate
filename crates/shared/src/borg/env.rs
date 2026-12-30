@@ -13,10 +13,11 @@ use std::{io::Write as _, path::Path};
 
 use tempfile::NamedTempFile;
 
+use super::repo_version;
 use crate::{
     provider::RemoteBorg,
     ssh::{borg_rsh, borg_rsh_with_known_hosts},
-    types::{BORG_REMOTE_PATH_ENV_KEY, BORG_REPO_ENV_KEY, build_repo_url},
+    types::BORG_REPO_ENV_KEY,
 };
 
 /// The connection details needed to build a borg environment. Callers with a
@@ -78,7 +79,8 @@ pub fn rsh_for_target(ssh_host_key: &str, known_hosts_path: Option<&Path>) -> St
 /// agent forwarding.
 #[must_use]
 pub fn build_env(params: &EnvParams<'_>) -> Vec<(String, String)> {
-    let repo_url = build_repo_url(
+    let version = RemoteBorg::repo_version(params.remote_borg);
+    let repo_url = version.repo_url(
         params.ssh_user,
         params.ssh_host,
         params.ssh_port,
@@ -91,7 +93,10 @@ pub fn build_env(params: &EnvParams<'_>) -> Vec<(String, String)> {
         ("BORG_HOST_ID".to_owned(), params.hostname.to_owned()),
         (
             "BORG_RSH".to_owned(),
-            rsh_for_target(params.ssh_host_key, params.known_hosts_path),
+            version.rsh(
+                rsh_for_target(params.ssh_host_key, params.known_hosts_path),
+                params.ssh_port,
+            ),
         ),
         ("LANG".to_owned(), "en_US.UTF-8".to_owned()),
         ("LC_CTYPE".to_owned(), "en_US.UTF-8".to_owned()),
@@ -111,13 +116,7 @@ pub fn build_env(params: &EnvParams<'_>) -> Vec<(String, String)> {
         ));
     }
 
-    if let Some(remote_borg) = params.remote_borg {
-        env.push((
-            BORG_REMOTE_PATH_ENV_KEY.to_owned(),
-            remote_borg.executable().to_owned(),
-        ));
-    }
-
+    repo_version::env_for(params.remote_borg, &mut env);
     env
 }
 
@@ -231,6 +230,20 @@ mod tests {
         assert!(
             env.iter()
                 .any(|(k, v)| k == "BORG_REMOTE_PATH" && v == "borg14")
+        );
+    }
+
+    #[test]
+    fn build_env_gives_borg_2_the_port_with_the_remote_shell() {
+        let env = build_env(&EnvParams {
+            remote_borg: Some(RemoteBorg::Borg2),
+            ssh_port: 2222,
+            ..params()
+        });
+        assert!(
+            env.iter()
+                .any(|(k, v)| k == "BORG_RSH" && v.ends_with(" -p 2222")),
+            "{env:?}"
         );
     }
 

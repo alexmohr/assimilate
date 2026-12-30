@@ -466,6 +466,14 @@ pub enum AgentToServer {
         /// Whether the agent can run borg now.
         status: crate::borg::BorgStatus,
     },
+    /// Whether the agent can run the borg 2 next to its borg 1.x. Sent after
+    /// every [`AgentToServer::Hello`] by an agent that has one, and with every answer to
+    /// [`ServerToAgent::CheckBorg`]. An agent that never sends it is too old
+    /// for borg 2 repositories.
+    Borg2Status {
+        /// Whether the agent can run borg 2 now.
+        status: crate::borg::BorgStatus,
+    },
     /// Notification that a backup has started.
     BackupStarted {
         /// The repository being backed up.
@@ -853,6 +861,7 @@ crate::redacted_debug!(enum AgentToServer {
     HostPolicy { report },
     UpdateStaged { request_id, version },
     BorgStatus { status },
+    Borg2Status { status },
     BackupStarted { repo_id, schedule_id, started_at, borg_command, run_id },
     BackupCompleted { report, warning_kind, only_canary_failed, incomplete },
     BackupRejected { repo_id, reason },
@@ -1644,6 +1653,13 @@ mod tests {
             status: crate::borg::BorgStatus::Missing {
                 binary: "borg".into(),
             },
+        });
+    }
+
+    #[test]
+    fn the_borg_2_status_of_an_agent_round_trips() {
+        assert_round_trips(&AgentToServer::Borg2Status {
+            status: crate::borg::BorgStatus::available("2.0.0b25".to_owned()),
         });
     }
 

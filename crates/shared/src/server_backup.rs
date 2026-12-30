@@ -139,6 +139,12 @@ pub enum ServerBackupRefusal {
          without the server it is meant to replace"
     )]
     KeyfileOnServer,
+    /// It is a borg 2 repository.
+    #[error(
+        "it is a borg 2 repository, which is experimental: the server is backed up to borg 1.x \
+         repositories only"
+    )]
+    Borg2,
 }
 
 impl ServerBackupRefusal {
@@ -148,10 +154,13 @@ impl ServerBackupRefusal {
     pub const fn of(encryption: BorgEncryption) -> Option<Self> {
         match encryption {
             BorgEncryption::Repokey | BorgEncryption::RepokeyBlake2 => None,
+            BorgEncryption::Aes256Ocb | BorgEncryption::ChaCha20Poly1305 => Some(Self::Borg2),
             BorgEncryption::Keyfile | BorgEncryption::KeyfileBlake2 => Some(Self::KeyfileOnServer),
             BorgEncryption::None
             | BorgEncryption::Authenticated
-            | BorgEncryption::AuthenticatedBlake2 => Some(Self::NotEncrypted),
+            | BorgEncryption::AuthenticatedBlake2
+            | BorgEncryption::AuthenticatedSha256
+            | BorgEncryption::AuthenticatedBlake3 => Some(Self::NotEncrypted),
         }
     }
 }

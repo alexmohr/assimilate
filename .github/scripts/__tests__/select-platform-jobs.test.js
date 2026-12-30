@@ -21,6 +21,10 @@ test("server code needs only the Windows checks, which lint it", () => {
   assert.deepEqual(selectJobs([".sqlx/query-1.json"]), { ...NONE, windows: true });
 });
 
+test("the test of the Windows install script runs in the Windows checks", () => {
+  assert.deepEqual(selectJobs(["scripts/test-install-ps1.ps1"]), { ...NONE, windows: true });
+});
+
 test("agent and shared code need the agent jobs and the Windows checks", () => {
   const expected = { agent: true, windows: true, desktop: false };
   assert.deepEqual(selectJobs(["crates/agent/src/main.rs"]), expected);

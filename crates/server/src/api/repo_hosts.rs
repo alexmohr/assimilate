@@ -529,8 +529,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_accepted_host_key_must_be_an_openssh_public_key() {
-        let unknown =
-            "foo@example.com \
+        let unknown = "foo@example.com \
              AAAAD2Zvb0BleGFtcGxlLmNvbQAAACB4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eA==";
         for (ssh_host_key, rule) in [
             (

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-//! Length caps on the free-form strings a schedule create or update carries.
+//! Checks of the free-form strings a schedule create or update carries: their
+//! length, and what a backup source may name.
 
 use super::{
     AgentBackupSources, AgentCommands, AgentExcludePatterns, AgentFileChangePatterns,
@@ -58,7 +59,8 @@ macro_rules! schedule_text_fields_from {
 schedule_text_fields_from!(CreateScheduleRequest, UpdateScheduleRequest);
 
 impl ScheduleTextFields<'_> {
-    /// Rejects the first string that exceeds its [`MaxLen`] cap.
+    /// Rejects the first string that exceeds its [`MaxLen`] cap, and the first
+    /// backup source that borg cannot back up.
     ///
     /// # Errors
     ///
@@ -82,17 +84,16 @@ impl ScheduleTextFields<'_> {
             MaxLen::Text,
         )?;
         self.backup_sources.map_or(Ok(()), |paths| {
-            helpers::validate_each_max_len(paths, "backup_sources", MaxLen::Path)
+            helpers::validate_backup_sources(paths, "backup_sources")
         })?;
         self.backup_sources_per_agent
             .unwrap_or_default()
             .iter()
             .enumerate()
             .try_for_each(|(i, entry)| {
-                helpers::validate_each_max_len(
+                helpers::validate_backup_sources(
                     &entry.paths,
                     &format!("backup_sources_per_agent[{i}].paths"),
-                    MaxLen::Path,
                 )
             })?;
         validate_each_raw_text(
@@ -294,6 +295,30 @@ mod tests {
                 rejection_message(ScheduleTextFields::from(&update(&extra)).validate()),
             ] {
                 assert!(message.starts_with(field), "{field}: {message}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_source_that_names_an_alternate_data_stream_is_refused() {
+        let cases = [
+            (
+                json!({ "backup_sources": ["C:/data", "C:/data/a.txt:stream"] }),
+                "backup_sources[1] names an alternate data stream",
+            ),
+            (
+                json!({ "backup_sources_per_agent": [
+                    { "agent_id": 1, "paths": ["C:/data/a.txt:stream"] },
+                ] }),
+                "backup_sources_per_agent[0].paths[0] names an alternate data stream",
+            ),
+        ];
+        for (extra, reason) in cases {
+            for message in [
+                rejection_message(ScheduleTextFields::from(&create(&extra)).validate()),
+                rejection_message(ScheduleTextFields::from(&update(&extra)).validate()),
+            ] {
+                assert!(message.starts_with(reason), "{message}");
             }
         }
     }

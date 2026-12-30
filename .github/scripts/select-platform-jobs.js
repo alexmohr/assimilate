@@ -41,7 +41,13 @@ const JOB_INPUTS = Object.freeze({
     /^scripts\/wsl-borg-host\.sh$/,
   ],
   // The Windows checks, which lint every crate, the server included.
-  windows: [...BUILD_INPUTS, /^crates\//, /^\.sqlx\//, /^testdata\//],
+  windows: [
+    ...BUILD_INPUTS,
+    /^crates\//,
+    /^\.sqlx\//,
+    /^testdata\//,
+    /^scripts\/test-install-ps1\.ps1$/,
+  ],
   // The installers. They also contain the server, the agent and the web UI,
   // but those are built and tested by jobs of their own.
   desktop: [

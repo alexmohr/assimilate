@@ -23,7 +23,7 @@ The agent looks for the client once, when it starts, and uses the first of these
 2. `C:\Windows\System32\OpenSSH\ssh.exe`, the **OpenSSH Client** optional feature of Windows.
 3. The `ssh` on `PATH`.
 
-The `ssh` of Git for Windows cannot borrow the server's key. If neither of the first two is installed, add the optional feature from an administrator PowerShell and restart the agent:
+The `ssh` of Git for Windows cannot borrow the server's key. The [install command](agents.md#install-with-one-command) warns when neither of the first two is installed, or when the first it finds is older than 8.9. Add `-InstallOpenSSH` to the command and it adds the optional feature when Windows has no client. To do it later, add the feature from an administrator PowerShell and restart the agent:
 
 ```powershell
 Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0
@@ -34,6 +34,8 @@ Check the version with `& "C:\Windows\System32\OpenSSH\ssh.exe" -V`. The server 
 ## Backup sources
 
 Enter sources as Windows paths, such as `C:\Users` or `D:\data`. In the archive a path has forward slashes and no colon: `C:\Users\alex` is `C/Users/alex`. Browsing, search and restore use that form.
+
+A source can't name an alternate data stream of a file, such as `C:\data\report.txt:notes`: borg for Windows refuses it. The server refuses it too, when you save the schedule or the host's default paths.
 
 ## Back up files that are in use
 

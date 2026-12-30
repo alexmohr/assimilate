@@ -81,10 +81,9 @@ fn validate_update_agent_lengths(req: &UpdateAgentRequest) -> Result<(), ApiErro
     helpers::validate_opt_max_len(req.hostname.as_deref(), "hostname", MaxLen::Hostname)?;
     helpers::validate_opt_max_len(req.display_name.as_deref(), "display_name", MaxLen::Name)?;
     helpers::validate_opt_max_len(req.domain.as_deref(), "domain", MaxLen::Hostname)?;
-    helpers::validate_each_max_len(
+    helpers::validate_backup_sources(
         req.default_backup_paths.as_deref().unwrap_or_default(),
         "default_backup_paths",
-        MaxLen::Path,
     )?;
     helpers::validate_each_max_len(
         req.default_exclude_patterns.as_deref().unwrap_or_default(),
@@ -1427,6 +1426,10 @@ mod tests {
             (
                 json!({ "default_backup_paths": ["/etc", over(MaxLen::Path)] }),
                 "default_backup_paths[1] ",
+            ),
+            (
+                json!({ "default_backup_paths": ["C:/data", "C:/data/a.txt:stream"] }),
+                "default_backup_paths[1] names an alternate data stream",
             ),
             (
                 json!({ "default_exclude_patterns": [over(MaxLen::Path)] }),

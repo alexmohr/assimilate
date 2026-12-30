@@ -10,7 +10,8 @@ const UNFINISHED = new Set(["pending", "started"]);
 
 class Assimilate {
   #url;
-  #cookie = "";
+  /** Their values by name. */
+  #cookies = new Map();
 
   constructor(url) {
     this.#url = url;
@@ -20,15 +21,21 @@ class Assimilate {
   async call(method, path, body) {
     const response = await fetch(`${this.#url}/api${path}`, {
       method,
-      headers: { "Content-Type": "application/json", Cookie: this.#cookie },
+      headers: { "Content-Type": "application/json", Cookie: this.#cookieHeader() },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(300_000),
     });
     const text = await response.text();
     if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${text}`);
-    const cookie = response.headers.getSetCookie()[0];
-    if (cookie) this.#cookie = cookie.split(";")[0];
+    for (const cookie of response.headers.getSetCookie()) {
+      const [name, ...value] = cookie.split(";")[0].split("=");
+      this.#cookies.set(name, value.join("="));
+    }
     return text === "" ? null : JSON.parse(text);
+  }
+
+  #cookieHeader() {
+    return [...this.#cookies].map(([name, value]) => `${name}=${value}`).join("; ");
   }
 
   /** The first login after an installation, which has to choose a password. */

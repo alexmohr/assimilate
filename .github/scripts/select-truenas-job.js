@@ -17,7 +17,10 @@ const INPUTS = [
   /^\.github\/workflows\/ci\.yml$/,
   /^Dockerfile\.(agent|server)$/,
   /^contrib\/truenas\//,
-  /^crates\/server\/src\/(api\/append_only|maintenance|ssh)(\.rs$|\/)/,
+  /^crates\/server\/src\/(api\/append_only|maintenance)(\.rs$|\/)/,
+  // Of the SSH code: the keys the test sets up, the host keys it confirms,
+  // append-only and the snapshots. It deploys no agent over SSH.
+  /^crates\/server\/src\/ssh\/(append_only|authorized_keys|backup_key|host_keys|keys|snapshot|ssh2_keys)\.rs$/,
   /^docker-entrypoint\.sh$/,
   /^docs\/(append-only|truenas)\.md$/,
   /^frontend\/src\/components\/RepoMaintenanceSnapshot\.vue$/,
@@ -25,9 +28,14 @@ const INPUTS = [
   /^scripts\/truenas\//,
 ];
 
+/** The unit tests of the server, which are in none of its images. */
+const UNIT_TESTS = /^crates\/.*(\/tests\/|tests\.rs$)/;
+
 /** Whether a change to `files` needs the test. */
 function needsTrueNas(files) {
-  return files.some((file) => INPUTS.some((input) => input.test(file)));
+  return files.some(
+    (file) => !UNIT_TESTS.test(file) && INPUTS.some((input) => input.test(file)),
+  );
 }
 
 async function main({ github, context, core }) {

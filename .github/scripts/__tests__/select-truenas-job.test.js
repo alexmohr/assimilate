@@ -20,7 +20,13 @@ test("what the test on TrueNAS uses starts it", () => {
     "crates/server/src/api/append_only.rs",
     "crates/server/src/api/append_only/snapshot.rs",
     "crates/server/src/maintenance.rs",
+    "crates/server/src/ssh/append_only.rs",
+    "crates/server/src/ssh/authorized_keys.rs",
+    "crates/server/src/ssh/backup_key.rs",
+    "crates/server/src/ssh/host_keys.rs",
+    "crates/server/src/ssh/keys.rs",
     "crates/server/src/ssh/snapshot.rs",
+    "crates/server/src/ssh/ssh2_keys.rs",
     "docker-entrypoint.sh",
     "docs/append-only.md",
     "docs/truenas.md",
@@ -30,6 +36,18 @@ test("what the test on TrueNAS uses starts it", () => {
   ]) {
     assert.ok(existsSync(join(__dirname, "..", "..", "..", file)), `${file} is gone`);
     assert.ok(needsTrueNas([file]), file);
+  }
+});
+
+test("deploying an agent over SSH and unit tests do not", () => {
+  for (const file of [
+    "crates/server/src/ssh/admin.rs",
+    "crates/server/src/ssh/updater.rs",
+    "crates/server/src/ssh/snapshot_tests.rs",
+    "crates/server/src/maintenance/undo/tests.rs",
+  ]) {
+    assert.ok(existsSync(join(__dirname, "..", "..", "..", file)), `${file} is gone`);
+    assert.ok(!needsTrueNas([file]), file);
   }
 });
 

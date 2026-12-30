@@ -4,7 +4,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 -->
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { Copy } from '@lucide/vue'
 import { relativeTime } from '../utils/format'
 import { useClipboard } from '../composables/useClipboard'
@@ -20,6 +20,13 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{ reapply: [] }>()
+
+/** The line that lets the agents in. */
+const agentsLine = computed(() =>
+  props.status.certificate_authority === null
+    ? { title: 'Backup key', ...props.status.backup_key }
+    : { title: 'Certificate authority', ...props.status.certificate_authority },
+)
 
 const showLines = ref(false)
 const { copied: copiedKey, copy } = useClipboard()
@@ -53,9 +60,15 @@ function lineCopied(which: 'backup' | 'maintenance'): boolean {
       </span>
     </div>
     <p class="field-hint keys-lede">
-      The key agents use is restricted to
-      <span class="mono">borg serve --append-only</span>. A second, full-access maintenance key
-      stays on the server.
+      <template v-if="status.certificate_authority">
+        The host trusts certificates the server signs for a job, each restricted to
+        <span class="mono">borg serve --append-only</span>, and no longer the key agents use.
+      </template>
+      <template v-else>
+        The key agents use is restricted to
+        <span class="mono">borg serve --append-only</span>.
+      </template>
+      A second, full-access maintenance key stays on the server.
       <template v-if="status.maintenance_key">
         Maintenance key
         <span class="mono">{{ status.maintenance_key.fingerprint }}</span>.
@@ -90,15 +103,15 @@ function lineCopied(which: 'backup' | 'maintenance'): boolean {
       </p>
       <div class="keys-block">
         <div class="pane-section-head">
-          <span class="field-label">Backup key</span>
+          <span class="field-label">{{ agentsLine.title }}</span>
           <span class="badge badge--violet">Append-only</span>
-          <span class="muted mono">{{ props.status.backup_key.fingerprint }}</span>
+          <span class="muted mono">{{ agentsLine.fingerprint }}</span>
         </div>
-        <pre class="detail-pre">{{ status.backup_key.authorized_keys_line }}</pre>
+        <pre class="detail-pre">{{ agentsLine.authorized_keys_line }}</pre>
         <button
           type="button"
           class="btn btn-sm"
-          @click="copyLine('backup', status.backup_key.authorized_keys_line)"
+          @click="copyLine('backup', agentsLine.authorized_keys_line)"
         >
           <Copy :size="14" />
           {{ lineCopied('backup') ? 'Copied' : 'Copy line' }}

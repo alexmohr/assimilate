@@ -19,6 +19,9 @@ use crate::repo_dir::RepoDir;
 /// The comment on the maintenance key's line, which marks it as Assimilate's.
 pub const MAINTENANCE_COMMENT: &str = "assimilate-maintenance";
 
+/// The comment on the certificate authority's line.
+pub const CA_COMMENT: &str = "assimilate-ca";
+
 /// Why a line for the host could not be built.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum AuthorizedKeysError {
@@ -188,9 +191,92 @@ fn lines_of(existing: &str) -> Vec<String> {
 /// Whether `line` carries the comment Assimilate gives its maintenance key,
 /// whichever key that is.
 fn names_maintenance_key(line: &str) -> bool {
+    has_comment(line, MAINTENANCE_COMMENT)
+}
+
+/// Whether `line` ends in `comment`, as a word of its own.
+fn has_comment(line: &str, comment: &str) -> bool {
     line.trim_end()
-        .strip_suffix(MAINTENANCE_COMMENT)
+        .strip_suffix(comment)
         .is_some_and(|before| before.ends_with(char::is_whitespace))
+}
+
+/// The line that trusts the server's certificate authority `ca`. `restrict`
+/// takes away forwarding and a terminal whatever a certificate allows; the
+/// command is in the certificate.
+#[must_use]
+pub fn ca_line(ca: &PublicKey) -> String {
+    format!(
+        "cert-authority,restrict {}",
+        key_line(&with_comment(ca, CA_COMMENT))
+    )
+}
+
+/// Whether `line` trusts a certificate authority of Assimilate's, whichever
+/// key that is. An authority the admin added under another comment is not ours.
+fn names_ca(line: &str) -> bool {
+    has_comment(line, CA_COMMENT)
+        && parse_line(line).is_some_and(|parsed| {
+            split_options(parsed.options)
+                .iter()
+                .any(|option| option.trim().eq_ignore_ascii_case("cert-authority"))
+        })
+}
+
+/// Whether the file holds [`ca_line`] for `ca`.
+#[must_use]
+pub fn trusts_ca(existing: &str, ca: &PublicKey) -> bool {
+    let line = ca_line(ca);
+    existing.lines().any(|l| l.trim() == line)
+}
+
+/// Whether the file trusts any certificate authority of Assimilate's.
+#[must_use]
+pub fn trusts_some_ca(existing: &str) -> bool {
+    existing.lines().any(names_ca)
+}
+
+/// Adds the line for `ca` unless the file has it. An older authority stays
+/// until [`only_certificates`]: its certificates are still in use until the
+/// new one is proven.
+#[must_use]
+pub fn with_ca(existing: &str, ca: &PublicKey) -> String {
+    let mut lines = lines_of(existing);
+    if !trusts_ca(existing, ca) {
+        lines.push(ca_line(ca));
+    }
+    join(&lines)
+}
+
+/// Takes the agents' key out in every form, and the lines of any authority of
+/// Assimilate's but `ca`, so that only a certificate `ca` signed gets in.
+#[must_use]
+pub fn only_certificates(existing: &str, backup: &PublicKey, ca: &PublicKey) -> String {
+    let ours = ca_line(ca);
+    let kept: Vec<String> = ssh2_keys::lines_without(existing, backup)
+        .into_iter()
+        .filter(|line| !holds_key(line, backup))
+        .filter(|line| !names_ca(line) || line.trim() == ours)
+        .map(str::to_owned)
+        .collect();
+    join(&kept)
+}
+
+/// Takes the line of every authority of Assimilate's out.
+#[must_use]
+pub fn without_ca(existing: &str) -> String {
+    let kept: Vec<String> = existing
+        .lines()
+        .filter(|line| !names_ca(line))
+        .map(str::to_owned)
+        .collect();
+    join(&kept)
+}
+
+/// Whether the file holds the agents' key in any form.
+#[must_use]
+pub fn holds_backup_key(existing: &str, backup: &PublicKey) -> bool {
+    ssh2_keys::holds(existing, backup) || existing.lines().any(|line| holds_key(line, backup))
 }
 
 /// Adds the maintenance key's line unless the file already holds the key, and
@@ -233,13 +319,15 @@ pub fn with_restricted_line(existing: &str, backup: &PublicKey, restricted: &str
 }
 
 /// Turns append-only off: the agents' key becomes a plain line again and the
-/// maintenance key's line, and any older one, is removed.
+/// maintenance key's line, any older one, and the certificate authority's are
+/// removed.
 #[must_use]
 pub fn without_append_only(existing: &str, backup: &PublicKey, maintenance: &PublicKey) -> String {
     let plain = replace_key_lines(existing, backup, &key_line(backup));
     let kept: Vec<String> = plain
         .lines()
         .filter(|line| !holds_key(line, maintenance) && !names_maintenance_key(line))
+        .filter(|line| !names_ca(line))
         .map(str::to_owned)
         .collect();
     join(&kept)
@@ -835,5 +923,61 @@ mod tests {
         }
         let someone_else = format!("{restricted}\n{}\n", key_line(&key("alice")));
         assert!(!has_unrestricted_copy(&someone_else, &backup));
+    }
+
+    #[test]
+    fn an_authority_is_trusted_once_and_only_under_our_name() {
+        let (ca, other) = (key(""), key("admins-own-ca"));
+        let line = ca_line(&ca);
+        assert!(line.starts_with("cert-authority,restrict ssh-ed25519 "));
+        assert!(line.ends_with(" assimilate-ca"));
+
+        let admins = format!("cert-authority {}\n", other.to_openssh().unwrap());
+        assert!(!trusts_some_ca(&admins));
+        let trusting = with_ca(&admins, &ca);
+        assert_eq!(trusting, format!("{admins}{line}\n"));
+        assert_eq!(with_ca(&trusting, &ca), trusting);
+        assert!(trusts_ca(&trusting, &ca) && trusts_some_ca(&trusting));
+        assert!(!trusts_ca(&trusting, &other));
+
+        // A key that only borrows the name is not an authority.
+        let borrowed = format!(
+            "{}\n",
+            with_comment(&other, CA_COMMENT).to_openssh().unwrap()
+        );
+        assert!(!trusts_some_ca(&borrowed));
+        assert_eq!(
+            without_ca(&format!("{borrowed}{trusting}")),
+            format!("{borrowed}{admins}")
+        );
+        assert_eq!(without_ca(&trusting), admins);
+    }
+
+    #[test]
+    fn only_certificates_leaves_no_form_of_the_key_and_no_older_authority() {
+        let (backup, ca, older) = (key("assimilate-server"), key(""), key(""));
+        let restricted = restricted_line(&backup, None, &paths(&["/srv/a"])).unwrap();
+        let plain = backup.to_openssh().unwrap();
+        let text = format!(
+            "# mine\n{plain}\n{restricted}\n{}\n{}\n",
+            ca_line(&older),
+            ca_line(&ca)
+        );
+        assert!(holds_backup_key(&text, &backup));
+
+        let only = only_certificates(&text, &backup, &ca);
+
+        assert_eq!(only, format!("# mine\n{}\n", ca_line(&ca)));
+        assert!(!holds_backup_key(&only, &backup));
+    }
+
+    #[test]
+    fn turning_append_only_off_stops_trusting_the_authority() {
+        let (backup, maintenance, ca) = (key("assimilate-server"), key(""), key(""));
+        let text = with_ca(&with_maintenance_key("", &maintenance), &ca);
+
+        let off = without_append_only(&text, &backup, &maintenance);
+
+        assert_eq!(off.trim(), backup.to_openssh().unwrap());
     }
 }

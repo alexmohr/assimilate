@@ -79,6 +79,7 @@ use crate::{
     borg_failure, config_assembler,
     db::{self, InsertRepoParams, RepoRow, RepoWithStatsRow},
     error::{ApiError, ApiJson},
+    repo_certificates::{self, ForNewRepository},
     repo_dir::{Found, RepoDir, RepoHost},
     repo_op_tracker::RepoOpGuard,
     ssh::shell_escape,
@@ -487,13 +488,13 @@ pub async fn create_repo(
         &req.ssh_user,
         &req.repo_path,
         async {
-            let info_result = run_borg_info_with_env_if_available(
-                &repo_url,
-                &helpers::borg_base_env_for_provider(&req.passphrase, provider),
-                &state.task_registry,
-                Duration::from_secs(30),
-            )
-            .await?;
+            let at = (&*req.ssh_host, &*req.ssh_user, &*req.repo_path);
+            let env = helpers::borg_base_env_for_provider(&req.passphrase, provider);
+            let (tasks, timeout) = (&state.task_registry, Duration::from_secs(30));
+            let info = async |env| {
+                run_borg_info_with_env_if_available(&repo_url, &env, tasks, timeout).await
+            };
+            let info_result = with_new_repo_certificate(&state, at, env, info).await?;
 
             let encryption = info_result
                 .as_ref()
@@ -601,6 +602,17 @@ struct InitialImportWork<'a> {
     op_guard: &'a RepoOpGuard,
 }
 
+/// Stores the encryption a deferred `borg info` found.
+async fn record_encryption(pool: &PgPool, repo_id: i64, encryption: BorgEncryption) {
+    if let Err(e) = db::update_repo_encryption(pool, repo_id, &encryption.to_string()).await {
+        warn!(
+            repo_id,
+            error = %e,
+            "failed to update encryption after deferred borg info"
+        );
+    }
+}
+
 /// The actual sync work `run_initial_import_task` races against
 /// cancellation: deferred encryption detection (if `borg info` couldn't be
 /// reached synchronously during creation), the initial archive sync, and
@@ -635,7 +647,7 @@ async fn run_initial_import_work(work: InitialImportWork<'_>) {
         // create_repo, which runs before any repo exists to pin against - this
         // deferred retry can and should pin against the accepted host key.
         let info = async {
-            let env = helpers::borg_env_for_repo(
+            let mut env = helpers::borg_env_for_repo(
                 bg_passphrase,
                 repo_id,
                 bg_ssh_host,
@@ -644,20 +656,11 @@ async fn run_initial_import_work(work: InitialImportWork<'_>) {
                 bg_provider,
             )
             .await?;
+            repo_certificates::authorize(pool, &encryption_key, repo_id, &mut env).await?;
             run_borg_info_with_retry(bg_repo_url, &env, timeout, &task_state.task_registry).await
         };
         match info.await {
-            Ok(info) => {
-                if let Err(e) =
-                    db::update_repo_encryption(pool, repo_id, &info.encryption.to_string()).await
-                {
-                    warn!(
-                        repo_id,
-                        error = %e,
-                        "failed to update encryption after deferred borg info"
-                    );
-                }
-            }
+            Ok(info) => record_encryption(pool, repo_id, info.encryption).await,
             Err(e) => warn!(
                 repo_id,
                 error = %e,
@@ -1226,6 +1229,21 @@ shared::redacted_debug!(struct InitRepoRequest {
     provider,
 });
 
+/// Runs `borg` with `env` and the certificate it needs for the repository `at`
+/// (host, user and path), which is not stored yet, if its login takes them.
+async fn with_new_repo_certificate<T>(
+    state: &AppState,
+    at: (&str, &str, &str),
+    mut env: HashMap<String, String>,
+    borg: impl AsyncFnOnce(HashMap<String, String>) -> Result<T, ApiError>,
+) -> Result<T, ApiError> {
+    let certificate =
+        ForNewRepository::authorize(&state.pool, &state.encryption_key, at, &mut env).await?;
+    let result = borg(env).await;
+    certificate.remove().await;
+    result
+}
+
 /// The provider a repository on this host will have, refusing one that
 /// disagrees with the host or its port. Nothing is written: the host is
 /// created by the insert of the repository it is for, so a request that fails
@@ -1286,9 +1304,12 @@ pub async fn init_repo(
         &req.ssh_user,
         &req.repo_path,
         async {
+            let at = (&*req.ssh_host, &*req.ssh_user, &*req.repo_path);
             let env = helpers::borg_base_env_for_provider(&req.passphrase, provider);
-            let borg_output =
-                run_borg_init(&repo_url, &env, req.encryption, &state.task_registry).await?;
+            let init = async |env| {
+                run_borg_init(&repo_url, &env, req.encryption, &state.task_registry).await
+            };
+            let borg_output = with_new_repo_certificate(&state, at, env, init).await?;
 
             let encryption = req.encryption.to_string();
 
@@ -1413,7 +1434,7 @@ async fn repo_for_borg(
     let passphrase =
         shared::crypto::decrypt_passphrase(&repo.passphrase_encrypted, &state.encryption_key)?;
     let ssh_port = u16::try_from(repo.ssh_port).unwrap_or(22);
-    let env = helpers::borg_env_for_repo(
+    let mut env = helpers::borg_env_for_repo(
         &passphrase,
         repo_id,
         &repo.ssh_host,
@@ -1423,6 +1444,9 @@ async fn repo_for_borg(
     )
     .await
     .map_err(ApiError::shown_to_admin)?;
+    repo_certificates::authorize(&state.pool, &state.encryption_key, repo_id, &mut env)
+        .await
+        .map_err(ApiError::shown_to_admin)?;
     let repo_url = build_repo_url(&repo.ssh_user, &repo.ssh_host, ssh_port, &repo.repo_path);
     Ok((repo, env, repo_url))
 }
@@ -1751,7 +1775,7 @@ async fn rename_and_reinit_repo(params: RenameAndReinitParams<'_>) -> Result<Str
 
     // Built first: it does not depend on the rename, and a repository whose
     // environment cannot be built should not have been renamed.
-    let env = helpers::borg_env_for_repo(
+    let mut env = helpers::borg_env_for_repo(
         passphrase,
         repo_id,
         &repo.ssh_host,
@@ -1760,6 +1784,7 @@ async fn rename_and_reinit_repo(params: RenameAndReinitParams<'_>) -> Result<Str
         repo.provider,
     )
     .await?;
+    repo_certificates::authorize(&state.pool, &state.encryption_key, repo_id, &mut env).await?;
 
     let path = RepoDir::from(repo.repo_path.as_str())
         .location()
@@ -2417,6 +2442,15 @@ mod tests {
             migrated_repo_path("/srv/backups/repo", now),
             "/srv/backups/repo.migrated-2026-03-04"
         );
+    }
+
+    #[tokio::test]
+    async fn an_encryption_that_cannot_be_stored_is_logged() {
+        let pool = PgPool::connect_lazy("postgres://localhost/closed").unwrap();
+        pool.close().await;
+        let recording = record_encryption(&pool, 1, BorgEncryption::Repokey);
+        let ((), logs) = crate::test_support::formatted_logs_while(recording).await;
+        assert!(logs.contains("failed to update encryption"), "{logs}");
     }
 
     use super::*;

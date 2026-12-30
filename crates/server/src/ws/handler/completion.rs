@@ -20,7 +20,9 @@ use super::{
     validate_agent_repo,
 };
 use crate::{
-    AppState, db,
+    AppState,
+    borg_failure::BorgFailure,
+    db,
     ws::{completion_bus::OperationOutcome, post_backup_sync, registry::AwaitedResult},
 };
 
@@ -380,6 +382,18 @@ async fn settle_completion(
     persist_backup_completed_report(state, hostname, agent_id, report.status, report.clone()).await
 }
 
+/// Checks a login that takes certificates after its host refused a backup with
+/// `error`: its clock may have drifted, or its keys been changed.
+fn check_refused_login(state: &AppState, repo_id: i64, error: Option<&str>) {
+    if error.and_then(BorgFailure::from_stderr) != Some(BorgFailure::LoginRefused) {
+        return;
+    }
+    let (state, tracker) = (state.clone(), state.background_task_tracker.clone());
+    tracker.spawn_tracked(async move {
+        crate::api::append_only::certificates::watch(&state, repo_id).await;
+    });
+}
+
 pub(super) async fn handle_backup_completed(
     hostname: &str,
     agent_id: i64,
@@ -504,6 +518,7 @@ pub(super) async fn handle_backup_completed(
     )
     .await;
 
+    check_refused_login(state, repo_id, report.error_message.as_deref());
     // Whatever the outcome: a run that failed after `borg create` has still
     // changed the repository.
     post_backup_sync::spawn(state, finished_run);

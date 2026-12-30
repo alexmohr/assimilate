@@ -41,6 +41,9 @@ pub enum StoredSecretKind {
     /// `offsite_copies.secret_access_key_encrypted`.
     #[strum(to_string = "offsite copy's secret access key")]
     OffsiteCopyKey,
+    /// `ssh_certificate_authority.private_key_encrypted`.
+    #[strum(to_string = "private key")]
+    CertificateAuthorityKey,
 }
 
 /// Why a rotation failed. Nothing is changed in any of these cases.
@@ -168,7 +171,11 @@ pub async fn rotate_stored_secrets(
         sso_client_secrets: rotate_sso_client_secrets(&mut tx, keys).await?,
         offsite_copy_keys: rotate_offsite_copy_keys(&mut tx, keys).await?,
     };
+    let certificate_authority = rotate_certificate_authority(&mut tx, keys).await?;
     tx.commit().await?;
+    if certificate_authority {
+        tracing::info!("re-encrypted the SSH certificate authority under ASSIMILATE_SECRET_KEY");
+    }
     Ok(rotated)
 }
 
@@ -370,6 +377,35 @@ async fn rotate_borgbase_api_tokens(
     .execute(&mut **tx)
     .await?;
     Ok(1)
+}
+
+/// Whether the certificate authority's private key was still under the
+/// previous key.
+async fn rotate_certificate_authority(
+    tx: &mut Tx<'_>,
+    keys: &RotationKeys,
+) -> Result<bool, SecretRotationError> {
+    let Some(stored) = sqlx::query_scalar!(
+        "SELECT private_key_encrypted FROM ssh_certificate_authority FOR UPDATE"
+    )
+    .fetch_optional(&mut **tx)
+    .await?
+    else {
+        return Ok(false);
+    };
+    let Some(encrypted) = keys.rekey(&stored, StoredSecretKind::CertificateAuthorityKey, || {
+        "the SSH certificate authority".to_owned()
+    })?
+    else {
+        return Ok(false);
+    };
+    sqlx::query!(
+        "UPDATE ssh_certificate_authority SET private_key_encrypted = $1",
+        encrypted,
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(true)
 }
 
 async fn rotate_sso_client_secrets(

@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DROP TABLE append_only_logins CASCADE",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "94d9921c22ce905a48793be891b1f0766aacfb4779fa9f9ec40736a38e7af968"
+}

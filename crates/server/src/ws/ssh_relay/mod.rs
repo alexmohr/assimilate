@@ -20,6 +20,7 @@ use self::{
     agent_protocol::{
         AgentRequest, FAILURE_REPLY, FrameError, ReplyError, RequestBuffer, SUCCESS_REPLY,
     },
+    certificates::{Certificates, Listing, OfferError, identities_answer},
     scope::{Refusal, RelayScope, Session},
     session_bind::{Extension, ExtensionName},
 };
@@ -31,6 +32,11 @@ use crate::{
 };
 
 mod agent_protocol;
+#[cfg(test)]
+mod certificate_tests;
+mod certificates;
+#[cfg(test)]
+mod real_host_tests;
 mod refusal_reports;
 mod scope;
 mod session_bind;
@@ -200,6 +206,50 @@ impl RelayAgent<'_> {
         }
     }
 
+    /// Refuses a certificate for `error`, whose cause is logged here if it is
+    /// the server's own.
+    fn refusal(&self, error: OfferError) -> Refusal {
+        match error {
+            OfferError::Refused(refusal) => refusal,
+            OfferError::Failed(e) => {
+                tracing::error!(
+                    hostname = %self.hostname,
+                    error = %e,
+                    "ssh relay: failed to sign or check a certificate"
+                );
+                Refusal::CertificateFailed
+            }
+        }
+    }
+
+    /// Checks the sign request `request` as [`Self::authorize_sign`] does, and
+    /// returns what to pass to the server's SSH agent for it.
+    async fn signable(
+        &self,
+        session: &Session,
+        certificates: &Certificates,
+        request: agent_protocol::Request,
+    ) -> Result<Vec<u8>, Refusal> {
+        self.authorize_sign(session, request.body()).await?;
+        let replaced = certificates
+            .authorize_sign(session, self, request.body())
+            .await
+            .map_err(|e| self.refusal(e))?;
+        Ok(replaced.unwrap_or(request.bytes))
+    }
+
+    /// Logs `refusal` of what the agent `asked` and tells the admin, if it is
+    /// one to worry about.
+    async fn refuse(&self, asked: &str, refusal: &Refusal) -> Vec<u8> {
+        tracing::warn!(
+            hostname = %self.hostname,
+            reason = %refusal,
+            "ssh relay: refused {asked}"
+        );
+        self.report(refusal).await;
+        FAILURE_REPLY.to_vec()
+    }
+
     /// Tells the admin about `refusal`, if it is one to worry about.
     async fn report(&self, refusal: &Refusal) {
         if refusal.is_suspicious() {
@@ -286,9 +336,9 @@ async fn relay<S, Si, St, E>(
 /// `SSH_AGENT_FAILURE` itself. The key every repository host trusts would
 /// sign a login to any of them, so a sign request is forwarded only for a
 /// login `session` allows and a job of `of` needs, and refused like the rest
-/// otherwise. Taking one
-/// request at a time keeps those replies in order with the agent's own, as
-/// the protocol requires.
+/// otherwise. A login that takes certificates is offered those instead of the
+/// key, see [`certificates`]. Taking one request at a time keeps those replies
+/// in order with the agent's own, as the protocol requires.
 async fn relay_requests<S, Si, St, E>(
     ws_sink: &mut Si,
     ws_stream: &mut St,
@@ -304,20 +354,28 @@ where
 {
     let hostname = of.hostname;
     let mut requests = RequestBuffer::default();
+    let mut certificates = Certificates::default();
     while let Some(request) = next_request(ws_stream, &mut requests, &mut agent).await? {
         let reply = match request.kind {
-            AgentRequest::RequestIdentities => forward(&mut agent, &request.bytes).await?,
-            AgentRequest::SignRequest => match of.authorize_sign(session, request.body()).await {
-                Ok(()) => forward(&mut agent, &request.bytes).await?,
-                Err(refusal) => {
-                    tracing::warn!(
-                        hostname = %hostname,
-                        reason = %refusal,
-                        "ssh relay: refused a sign request"
-                    );
-                    of.report(&refusal).await;
-                    FAILURE_REPLY.to_vec()
+            AgentRequest::RequestIdentities => match certificates.offer(session, of).await {
+                Ok(Listing::Keys) => forward(&mut agent, &request.bytes).await?,
+                Ok(Listing::Certificates {
+                    entries,
+                    count,
+                    and_keys,
+                }) => {
+                    let keys = if and_keys {
+                        Some(forward(&mut agent, &request.bytes).await?)
+                    } else {
+                        None
+                    };
+                    identities_answer(&entries, count, keys.as_deref())
                 }
+                Err(e) => of.refuse("a certificate", &of.refusal(e)).await,
+            },
+            AgentRequest::SignRequest => match of.signable(session, &certificates, request).await {
+                Ok(request) => forward(&mut agent, &request).await?,
+                Err(refusal) => of.refuse("a sign request", &refusal).await,
             },
             AgentRequest::Extension => extension_reply(session, request.body(), of).await.to_vec(),
             AgentRequest::Refused(message_type) => {
@@ -529,7 +587,7 @@ mod tests {
     /// Gives the agent `agent_id` a backup schedule to a repository on a
     /// host pinned to `host_key`, logging in as `ssh_user`, and returns the
     /// repository's id.
-    async fn add_repo_host(
+    pub(super) async fn add_repo_host(
         pool: &PgPool,
         agent_id: i64,
         repo_name: &str,
@@ -556,22 +614,12 @@ mod tests {
         crate::db::update_repo_ssh_host_key(pool, repo.id, &host_key.openssh())
             .await
             .expect("pin host key");
-        let schedule = crate::db::insert_schedule(
-            pool,
-            repo.id,
-            &crate::db::ScheduleParams::for_test(repo_name, "0 3 * * *"),
-            None,
-        )
-        .await
-        .expect("insert schedule");
-        crate::db::insert_schedule_targets(pool, schedule.id, &[(agent_id, 0)])
-            .await
-            .expect("target the agent");
+        crate::test_support::insert_agent_schedule(pool, repo.id, agent_id, repo_name).await;
         repo.id
     }
 
     /// Hands the agent `agent_id` a backup of `repo_id` as the run `run_id`.
-    async fn hand_backup(pool: &PgPool, agent_id: i64, repo_id: i64, run_id: &str) {
+    pub(super) async fn hand_backup(pool: &PgPool, agent_id: i64, repo_id: i64, run_id: &str) {
         let backup = shared::protocol::ServerToAgent::RunBackupNow {
             repo_id: shared::types::RepoId(repo_id),
             schedule_id: None,
@@ -583,7 +631,7 @@ mod tests {
             .expect("record the job");
     }
 
-    async fn violations(pool: &PgPool) -> Vec<String> {
+    pub(super) async fn violations(pool: &PgPool) -> Vec<String> {
         sqlx::query_scalar!(
             "SELECT message FROM system_events WHERE event_type = 'security_violation' ORDER BY id"
         )

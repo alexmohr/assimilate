@@ -25,6 +25,8 @@ use shared::{
     responses::RepoRef,
 };
 
+/// A certificate for each job instead of the restricted key.
+pub mod certificates;
 /// The storage snapshot maintenance takes first.
 pub mod snapshot;
 /// Undoing deletes.
@@ -40,9 +42,10 @@ use crate::{
     error::{ApiError, ApiJson},
     ssh::{
         self,
-        append_only::{Access, KeysEdit, Login, SetupError},
+        append_only::{Access, CheckResult, KeysEdit, Login, SetupError},
         authorized_keys::{self, Restriction},
-        keys,
+        certificates::Authority,
+        host_certificates, keys,
     },
 };
 
@@ -152,6 +155,13 @@ async fn status(
             ),
         };
     let setup_failure = setup_failure.or(path_failure);
+    let certificate_authority = if login.as_ref().is_some_and(|row| row.certificates) {
+        let ca = Authority::load(&state.pool, &state.encryption_key).await?;
+        let line = authorized_keys::ca_line(ca.public_key());
+        Some(key_response(ca.public_key(), line))
+    } else {
+        None
+    };
     let maintenance = keys::read_maintenance_key()
         .await
         .map_err(ApiError::admin_action_failed("unusable maintenance key"))?
@@ -197,6 +207,7 @@ async fn status(
         },
         installed_at: login.map(|row| row.installed_at),
         check,
+        certificate_authority,
         backup_key: key_response(&backup, backup_line),
         maintenance_key: maintenance,
         maintenance: maintenance_settings,
@@ -259,10 +270,14 @@ async fn maintenance_response(
     }))
 }
 
-/// Makes the login's keys match what the host should hold and records the
-/// outcome of trying both.
-async fn check_login(state: &AppState, ctx: &Context) -> Result<(), ApiError> {
-    let result = ssh::append_only::check(ctx.login(), &ctx.repo_paths()).await;
+/// Tries both ways into the host and records and returns the outcome.
+async fn check_login(state: &AppState, ctx: &Context) -> Result<CheckResult, ApiError> {
+    let result = if certificates::are_on(state, ctx).await? {
+        let ca = Authority::load(&state.pool, &state.encryption_key).await?;
+        host_certificates::check(ctx.login(), &ctx.repo_paths(), &ca).await
+    } else {
+        ssh::append_only::check(ctx.login(), &ctx.repo_paths()).await
+    };
     db::append_only::record_check(
         &state.pool,
         ctx.repo_host_id,
@@ -275,7 +290,17 @@ async fn check_login(state: &AppState, ctx: &Context) -> Result<(), ApiError> {
         },
     )
     .await?;
-    Ok(())
+    Ok(result)
+}
+
+/// Refuses a request about a login that is not append-only.
+async fn require_append_only(state: &AppState, ctx: &Context) -> Result<(), ApiError> {
+    db::append_only::get_login(&state.pool, ctx.repo_host_id, &ctx.ssh_user)
+        .await?
+        .map(drop)
+        .ok_or_else(|| {
+            ApiError::Conflict("append-only is not turned on for this repository".to_owned())
+        })
 }
 
 async fn changed(state: &AppState) {
@@ -366,6 +391,9 @@ async fn enable(
     ctx: &Context,
     access: Access<'_>,
 ) -> Result<Option<AppendOnlySetupFailure>, ApiError> {
+    if certificates::are_on(state, ctx).await? {
+        return certificates::apply(state, ctx, access).await;
+    }
     let was_on = db::append_only::get_login(&state.pool, ctx.repo_host_id, &ctx.ssh_user)
         .await?
         .is_some();
@@ -446,7 +474,7 @@ async fn undo_on_host(login: Login<'_>, edit: &KeysEdit) -> Result<(), SetupErro
     let restriction = ssh::append_only::undo(login, edit)
         .await
         .inspect_err(|e| tracing::error!(host = login.host, error = %e, "undo failed"))?;
-    let append_only = restriction == Restriction::AppendOnly;
+    let append_only = restriction == Restriction::AppendOnly || edit.had_certificates();
     ssh::set_login_append_only(login.host, login.user, append_only);
     Ok(())
 }
@@ -604,14 +632,7 @@ pub async fn reapply_append_only(
     // so one added meanwhile is not left out of the restriction written below.
     let _login = lock_repo_login(&state, repo_id).await?;
     let ctx = Context::load(&state, repo_id).await?;
-    if db::append_only::get_login(&state.pool, ctx.repo_host_id, &ctx.ssh_user)
-        .await?
-        .is_none()
-    {
-        return Err(ApiError::Conflict(
-            "append-only is not turned on for this repository".to_owned(),
-        ));
-    }
+    require_append_only(&state, &ctx).await?;
     let access = access_for(req.password.as_deref());
     let outcome = enable(&state, &ctx, access).await;
     changed(&state).await;
@@ -1112,12 +1133,9 @@ async fn write_login_paths(
     let Some(host) = db::repo_hosts::find_repo_host_by_name(&state.pool, ssh_host).await? else {
         return Ok(());
     };
-    if db::append_only::get_login(&state.pool, host.id, ssh_user)
-        .await?
-        .is_none()
-    {
+    let Some(row) = db::append_only::get_login(&state.pool, host.id, ssh_user).await? else {
         return Ok(());
-    }
+    };
     let port = ssh_port(host.ssh_port)?;
     let mut paths: Vec<String> = db::append_only::list_login_repos(&state.pool, host.id, ssh_user)
         .await?
@@ -1148,6 +1166,14 @@ async fn write_login_paths(
             })?;
         return record_as_off(state, login, host.id, &edit).await;
     }
+    if row.certificates {
+        // The host's line names no repository, only each certificate does, so
+        // there is nothing to rewrite. A path no certificate can name is
+        // refused here, as the restriction would be below.
+        return authorized_keys::forced_command(login.remote_borg, &paths)
+            .map(drop)
+            .map_err(|e| ApiError::BadRequest(e.to_string()));
+    }
     ssh::append_only::enable(login, &paths, Access::ServerKey)
         .await
         .map_err(|e| {
@@ -1174,6 +1200,9 @@ pub(super) async fn adopt_new_repository(state: &AppState, repo_id: i64) -> Resu
 }
 
 #[cfg(test)]
+mod certificate_tests;
+
+#[cfg(test)]
 mod tests {
     //! The handlers against a stand-in SSH host, so that turning append-only on
     //! and off really edits an `authorized_keys` file.
@@ -1197,11 +1226,11 @@ mod tests {
 
     /// A login of its own, so the process-wide record of append-only logins
     /// these tests change does not reach the stand-in host's own tests.
-    const LOGIN_USER: &str = "api-tests";
+    pub(super) const LOGIN_USER: &str = "api-tests";
     const ROLE_USER: &str = "api-tests-role";
     const ROLE_USER_UNREACHABLE: &str = "api-tests-role-unreachable";
 
-    fn admin() -> RequireAdmin {
+    pub(super) fn admin() -> RequireAdmin {
         RequireAdmin(AuthUser {
             user_id: 1,
             username: "admin".to_owned(),
@@ -1217,7 +1246,7 @@ mod tests {
     /// Like [`add_repo`], for a login of its own: the process-wide record of
     /// which logins are append-only is shared by tests running in parallel, so
     /// a test that reads it back must not share its login with the others.
-    async fn add_repo_as(
+    pub(super) async fn add_repo_as(
         pool: &sqlx::PgPool,
         user: &str,
         name: &str,
@@ -1243,11 +1272,11 @@ mod tests {
         .unwrap()
     }
 
-    fn state(pool: sqlx::PgPool) -> AppState {
+    pub(super) fn state(pool: sqlx::PgPool) -> AppState {
         test_support::build_test_state(pool, b"append-only-api-test-key-material")
     }
 
-    async fn try_set(
+    pub(super) async fn try_set(
         state: &AppState,
         repo_id: i64,
         enabled: bool,
@@ -1264,7 +1293,11 @@ mod tests {
         .await
     }
 
-    async fn set(state: &AppState, repo_id: i64, enabled: bool) -> AppendOnlyStatusResponse {
+    pub(super) async fn set(
+        state: &AppState,
+        repo_id: i64,
+        enabled: bool,
+    ) -> AppendOnlyStatusResponse {
         let Json(status) = try_set(state, repo_id, enabled).await.unwrap();
         status
     }
@@ -1336,7 +1369,7 @@ mod tests {
     }
 
     /// Like [`add_on`], for an add that may fail.
-    async fn try_add_on(
+    pub(super) async fn try_add_on(
         host: &Fixture,
         state: &AppState,
         name: &str,
@@ -1692,7 +1725,7 @@ mod tests {
 
     /// Has the database refuse writes to `append_only_logins` from now on:
     /// `trigger` is what comes between `CREATE` and `FOR EACH ROW`.
-    async fn refuse_login_writes(pool: &sqlx::PgPool, trigger: &str) {
+    pub(super) async fn refuse_login_writes(pool: &sqlx::PgPool, trigger: &str) {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE \
              EXCEPTION 'refused'; END $$; CREATE {trigger} FOR EACH ROW EXECUTE FUNCTION refuse()"
@@ -1705,10 +1738,10 @@ mod tests {
     const REFUSE_RECORDING: &str = "TRIGGER refuse BEFORE INSERT OR UPDATE ON append_only_logins";
     const REFUSE_COMMIT: &str = "CONSTRAINT TRIGGER refuse AFTER INSERT OR UPDATE ON \
                                  append_only_logins DEFERRABLE INITIALLY DEFERRED";
-    const REFUSE_FORGETTING: &str = "TRIGGER refuse BEFORE DELETE ON append_only_logins";
+    pub(super) const REFUSE_FORGETTING: &str = "TRIGGER refuse BEFORE DELETE ON append_only_logins";
 
     /// The reason the admin is given for a request that failed.
-    fn admin_reason<T: std::fmt::Debug>(result: Result<T, ApiError>) -> String {
+    pub(super) fn admin_reason<T: std::fmt::Debug>(result: Result<T, ApiError>) -> String {
         let error = result.unwrap_err();
         assert!(matches!(error, ApiError::AdminActionFailed(_)), "{error}");
         error.to_string()

@@ -352,6 +352,9 @@ pub struct AppendOnlyStatusResponse {
     pub installed_at: Option<Timestamp>,
     /// The result of the last connection check.
     pub check: Option<AppendOnlyCheckResponse>,
+    /// The certificate authority the host trusts. `None` while the host
+    /// restricts the agents' key itself instead.
+    pub certificate_authority: Option<AppendOnlyKeyResponse>,
     /// The key the agents use.
     pub backup_key: AppendOnlyKeyResponse,
     /// The key only the server uses. `None` until it has been generated.
@@ -385,6 +388,15 @@ pub struct SetAppendOnlyRequest {
 pub struct ReapplyAppendOnlyRequest {
     /// The SSH password of the login, used once and never stored.
     pub password: Option<String>,
+}
+
+/// Switches an append-only login between a certificate for each job and the
+/// restricted key.
+#[derive(Debug, Clone, Copy, Deserialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+pub struct SetCertificatesRequest {
+    /// Whether agents log in with a certificate for each job.
+    pub enabled: bool,
 }
 
 /// Changes the maintenance schedule.

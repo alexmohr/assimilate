@@ -18,7 +18,7 @@ use crate::{
     test_support::{build_test_state, generate_ed25519_key, install_fake_borg},
 };
 
-const PASSPHRASE: &str = "secret";
+pub(crate) const PASSPHRASE: &str = "secret";
 
 /// The host, the repository on it and everyone who uses it.
 pub(crate) struct RealHost {
@@ -27,10 +27,13 @@ pub(crate) struct RealHost {
     /// Holds everything: the server's keys, the host's files and the agent's.
     pub(crate) dir: tempfile::TempDir,
     pub(crate) url: String,
+    /// Where sshd listens.
+    pub(crate) port: u16,
     channel_id: i64,
     _sshd: Child,
     _server_borg: (tempfile::TempDir, crate::borg::TestBinaryOverrideGuard),
-    borg_path: String,
+    /// The `PATH` that has borg on it.
+    pub(crate) borg_path: String,
 }
 
 pub(super) async fn free_port() -> u16 {
@@ -122,6 +125,12 @@ impl RealHost {
         write("host_key", host_key.to_openssh(lf).unwrap().to_string()).await;
         let maintenance = keys::ensure_maintenance_key().await.unwrap();
         let repo_path = root.join("repo").to_string_lossy().into_owned();
+        // Where SFTP starts, with `.ssh/authorized_keys` leading to the file
+        // sshd reads: whoever runs the tests keeps their own.
+        tokio::fs::create_dir(root.join("home")).await.unwrap();
+        tokio::fs::symlink(root, root.join("home/.ssh"))
+            .await
+            .unwrap();
         write(
             "authorized_keys",
             format!(
@@ -145,8 +154,8 @@ impl RealHost {
             format!(
                 "Port {port}\nListenAddress 127.0.0.1\nHostKey {at}/host_key\nAuthorizedKeysFile \
                  {at}/authorized_keys\nStrictModes no\nPidFile none\nUsePAM \
-                 no\nPasswordAuthentication no\nPermitRootLogin yes\nSubsystem sftp \
-                 internal-sftp\nSetEnv PATH={path}\n"
+                 no\nPasswordAuthentication no\nPermitRootLogin yes\nSubsystem sftp internal-sftp \
+                 -d {at}/home\nSetEnv PATH={path}\n"
             ),
         )
         .await;
@@ -194,6 +203,7 @@ impl RealHost {
             state,
             repo_id,
             url,
+            port,
             _sshd: sshd,
             _server_borg: server_borg,
             borg_path: path,
@@ -241,6 +251,21 @@ impl RealHost {
             .await
             .unwrap();
         repo.id
+    }
+
+    /// Creates another repository on the same login, in the directory `name`.
+    /// Returns its id and URL.
+    pub(crate) async fn add_sibling(&self, name: &str) -> (i64, String) {
+        let path = self.path(name).to_string_lossy().into_owned();
+        self.host_borg(&["init", "-e", "repokey-blake2", &path])
+            .await;
+        let (user, port) = (login().await, self.port);
+        let host_key = tokio::fs::read_to_string(self.path("host_key")).await;
+        let host_key = ssh_key::PrivateKey::from_openssh(host_key.unwrap()).unwrap();
+        let host_key = host_key.public_key().to_openssh().unwrap();
+        let id = Self::add_repo(&self.state, name, &path, &user, port, &host_key).await;
+        let url = shared::types::build_repo_url(&user, "127.0.0.1", port, &path);
+        (id, url)
     }
 
     /// A channel that hears about vanished archives and failed checks.

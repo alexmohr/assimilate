@@ -37,6 +37,9 @@ pub struct AppendOnlyLoginRow {
     pub restriction_in_place: Option<bool>,
     /// What the last check reported.
     pub check_error: Option<String>,
+    /// Whether the host trusts the server's certificate authority instead of
+    /// holding the agents' key.
+    pub certificates: bool,
 }
 
 /// A repository that logs in a given way.
@@ -119,7 +122,9 @@ pub async fn is_repo_append_only(pool: &PgPool, repo_id: i64) -> Result<bool, Ap
     .map_err(ApiError::Database)
 }
 
-/// Every append-only repository, as (ID, name), sorted by name.
+/// Every repository whose host restricts the agents' key itself, as (ID,
+/// name), sorted by name: the append-only ones, less those on a login that
+/// uses certificates.
 ///
 /// # Errors
 ///
@@ -129,6 +134,7 @@ pub async fn list_append_only_repos(pool: &PgPool) -> Result<Vec<(i64, String)>,
         "SELECT r.id, r.name FROM repos r
          JOIN append_only_logins l
            ON l.repo_host_id = r.repo_host_id AND l.ssh_user = r.ssh_user
+         WHERE NOT l.certificates
          ORDER BY r.name, r.id"
     )
     .fetch_all(pool)
@@ -150,7 +156,7 @@ pub async fn get_login(
     sqlx::query_as!(
         AppendOnlyLoginRow,
         "SELECT repo_host_id, ssh_user, installed_at, checked_at, backup_key_ok, \
-         maintenance_key_ok, restriction_in_place, check_error
+         maintenance_key_ok, restriction_in_place, check_error, certificates
          FROM append_only_logins WHERE repo_host_id = $1 AND ssh_user = $2",
         repo_host_id,
         ssh_user,
@@ -940,6 +946,78 @@ pub async fn list_pending_deletions(
         repo_id,
     )
     .fetch_all(pool)
+    .await
+    .map_err(ApiError::Database)
+}
+
+/// Switches an append-only login to certificates or back to the restricted
+/// key.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the query fails.
+pub async fn set_certificates(
+    pool: &PgPool,
+    repo_host_id: i64,
+    ssh_user: &str,
+    certificates: bool,
+) -> Result<(), ApiError> {
+    sqlx::query!(
+        "UPDATE append_only_logins SET certificates = $3 WHERE repo_host_id = $1 AND ssh_user = $2",
+        repo_host_id,
+        ssh_user,
+        certificates,
+    )
+    .execute(pool)
+    .await
+    .map_err(ApiError::Database)?;
+    Ok(())
+}
+
+/// A login that takes certificates, on a host whose key is pinned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CertificateLoginRow {
+    /// The repository host.
+    pub repo_host_id: i64,
+    /// The host's pinned key, in OpenSSH format.
+    pub ssh_host_key: Option<String>,
+    /// The SSH user.
+    pub ssh_user: String,
+}
+
+/// Every login that takes certificates.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the query fails.
+pub async fn list_certificate_logins(pool: &PgPool) -> Result<Vec<CertificateLoginRow>, ApiError> {
+    sqlx::query_as!(
+        CertificateLoginRow,
+        "SELECT l.repo_host_id, h.ssh_host_key, l.ssh_user FROM append_only_logins l
+         JOIN repo_hosts h ON h.id = l.repo_host_id
+         WHERE l.certificates ORDER BY l.repo_host_id, l.ssh_user"
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::Database)
+}
+
+/// Whether the repository's login takes certificates.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the query fails.
+pub async fn repo_uses_certificates(pool: &PgPool, repo_id: i64) -> Result<bool, ApiError> {
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM repos r
+               JOIN append_only_logins l
+                 ON l.repo_host_id = r.repo_host_id AND l.ssh_user = r.ssh_user
+               WHERE r.id = $1 AND l.certificates
+           ) AS "certificates!""#,
+        repo_id,
+    )
+    .fetch_one(pool)
     .await
     .map_err(ApiError::Database)
 }

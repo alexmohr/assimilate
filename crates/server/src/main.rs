@@ -1184,6 +1184,14 @@ fn system_and_audit_routes() -> Router<AppState> {
             post(api::system::ssh_regenerate_key),
         )
         .route(
+            "/api/system/ssh-certificate-authority",
+            get(api::append_only::certificates::ssh_certificate_authority),
+        )
+        .route(
+            "/api/system/ssh-certificate-authority/regenerate",
+            post(api::append_only::certificates::regenerate_ssh_certificate_authority),
+        )
+        .route(
             "/api/system/ssh-regenerate-admin-key",
             post(api::system::ssh_regenerate_admin_key),
         )
@@ -1320,6 +1328,10 @@ fn append_only_routes() -> Router<AppState> {
         .route(
             "/api/repos/{repo_id}/append-only/reapply",
             post(api::append_only::reapply_append_only),
+        )
+        .route(
+            "/api/repos/{repo_id}/append-only/certificates",
+            put(api::append_only::certificates::set_certificates),
         )
         .route(
             "/api/repos/{repo_id}/append-only/maintenance",

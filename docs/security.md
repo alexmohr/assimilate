@@ -326,7 +326,7 @@ Borg repository passphrases are encrypted at rest using **AES-256-GCM**.
 
 The encryption key is derived from `ASSIMILATE_SECRET_KEY` using HKDF-SHA256. A random 96-bit nonce is generated for each encryption operation, so identical passphrases produce different ciphertexts.
 
-The same scheme protects the other secrets Assimilate stores: TOTP secrets, the [single sign-on](sso.md) client secret, the secret access key of an [offsite copy](offsite-copies.md), the SMTP password of an [email notification channel](notifications.md#stored-smtp-password), every header value of a [webhook notification channel](notifications.md#stored-header-values), and the token or webhook URL of a [messaging service channel](notifications.md#stored-tokens-and-webhook-urls).
+The same scheme protects the other secrets Assimilate stores: TOTP secrets, the key of the [certificate authority](append-only.md#the-certificate-authority), the [single sign-on](sso.md) client secret, the secret access key of an [offsite copy](offsite-copies.md), the SMTP password of an [email notification channel](notifications.md#stored-smtp-password), every header value of a [webhook notification channel](notifications.md#stored-header-values), and the token or webhook URL of a [messaging service channel](notifications.md#stored-tokens-and-webhook-urls).
 
 The notification secrets are kept apart from the channel's configuration, are decrypted only when the server sends the notification, and are never returned by the API. The API reports only `has_password`, `has_secret` and, for webhook headers, each header's name with a `has_value` flag. A saved secret is only ever sent to the server it was entered for: changing an email channel's SMTP host, port or security mode, or the scheme, host or port of a webhook URL or of an ntfy or Gotify server, requires entering it again.
 
@@ -374,6 +374,7 @@ An [append-only repository](append-only.md) limits what a compromised backup mac
 
 - The server holds a second, unrestricted maintenance key that agents never receive. It is stored in `SSH_KEY_DIR` with mode 0600 and is never loaded into the SSH agent that the relay forwards.
 - Server-side borg uses the maintenance key with `IdentitiesOnly=yes` and no SSH agent, so it cannot fall back to the restricted key.
+- With [a certificate for each job](append-only.md#a-certificate-for-each-job), the host refuses the agents' key alone. The server signs a certificate only for an agent's running jobs, for minutes and for their repositories only, with an authority whose key is stored encrypted like a passphrase and is never loaded into an SSH agent.
 - The maintenance key keeps full access to the host's login, as the server's key had before. Anyone who can read it can delete from the repository.
 - Maintenance compares the repository's archives with Assimilate's records before it writes. A deletion made over an append-only connection is permanent only once something writes with full access, so a run that finds archives it did not delete, or data gone from others, stops without writing. The deletes are [reported at once and can be undone](append-only.md#when-archives-vanish).
 - A one-time SSH password, when needed to set the login up, is used for that request and is not stored or logged.

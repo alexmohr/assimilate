@@ -28,17 +28,17 @@ const HOSTNAME: &str = "db-1";
 const ARCHIVE: &str = "db-1-s1-2026-06-05T12:00:00";
 const SET_ASIDE: &str = "incomplete:db-1-s1-2026-06-05T12:00:00";
 
-struct Fixture {
-    state: AppState,
+pub(super) struct Fixture {
+    pub(super) state: AppState,
     agent_id: i64,
-    repo_id: i64,
+    pub(super) repo_id: i64,
     schedule_id: i64,
 }
 
 impl Fixture {
     /// An agent backing up into one repository, the next regular run of its
     /// schedule a day away.
-    async fn new(pool: PgPool) -> Self {
+    pub(super) async fn new(pool: PgPool) -> Self {
         let state = build_test_state(pool, b"incomplete-tests-key");
         let agent = db::insert_agent(&state.pool, HOSTNAME, None, "hash", None, None)
             .await
@@ -75,6 +75,19 @@ impl Fixture {
         let mut report = backup_report(self.agent_id, self.repo_id, Some(self.schedule_id));
         report.status = status;
         report.archive_name = archive_name.map(str::to_owned);
+        self.deliver_expected(report, incomplete).await;
+    }
+
+    /// Has the agent report a run that failed with `error`.
+    pub(super) async fn report_failure(&self, error: &str) {
+        let mut report = backup_report(self.agent_id, self.repo_id, Some(self.schedule_id));
+        report.status = BackupStatus::Failed;
+        report.archive_name = None;
+        report.error_message = Some(error.to_owned());
+        self.deliver_expected(report, false).await;
+    }
+
+    async fn deliver_expected(&self, report: BackupReport, incomplete: bool) {
         expect_backup_completion(
             &self.state.pool,
             self.agent_id,

@@ -5,7 +5,8 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { AlertTriangle, ChevronRight } from '@lucide/vue'
+import { AlertTriangle } from '@lucide/vue'
+import ReapplyRepoList from './ReapplyRepoList.vue'
 import type { SshAgentReload, SshKeyRegeneratedResponse } from '../types/generated'
 
 /**
@@ -46,29 +47,12 @@ const repos = computed(() => props.result.append_only_repos ?? [])
   >
     The server runs without an SSH agent, so there was none to load the new key into.
   </p>
-  <div
+  <ReapplyRepoList
     v-if="repos.length > 0"
-    class="override-note"
+    :repos="repos"
     data-testid="ssh-key-append-only-repos"
   >
-    <p class="override-lead">
-      <AlertTriangle :size="14" />
-      <span>
-        {{ repos.length }} append-only {{ repos.length === 1 ? 'repository' : 'repositories' }}: the
-        host lets in only the old key until you open the repository and choose
-        <strong>Reapply</strong> under Append-only. Until then its backups fail.
-      </span>
-    </p>
-    <div class="override-links">
-      <RouterLink
-        v-for="repo in repos"
-        :key="repo.id"
-        class="override-link"
-        :to="{ path: `/repos/${repo.id}`, query: { tab: 'settings', section: 'append-only' } }"
-      >
-        <span>{{ repo.name }}</span>
-        <ChevronRight :size="14" />
-      </RouterLink>
-    </div>
-  </div>
+    the host lets in only the old key until you open the repository and choose
+    <strong>Reapply</strong> under Append-only. Until then its backups fail.
+  </ReapplyRepoList>
 </template>

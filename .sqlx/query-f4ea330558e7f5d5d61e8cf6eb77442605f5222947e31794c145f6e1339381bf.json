@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n               SELECT 1 FROM repos r\n               JOIN append_only_logins l\n                 ON l.repo_host_id = r.repo_host_id AND l.ssh_user = r.ssh_user\n               WHERE r.id = $1 AND l.certificates\n           ) AS \"certificates!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "certificates!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "f4ea330558e7f5d5d61e8cf6eb77442605f5222947e31794c145f6e1339381bf"
+}

@@ -10,11 +10,13 @@ import {
   exportConfig,
   getDatabaseStorage,
   getHealth,
+  getSshCertificateAuthority,
   getMetricsSettings,
   getSshPublicKey,
   getSystemSettings,
   getSystemVersion,
   importConfig,
+  regenerateSshCertificateAuthority,
   regenerateSshKey,
   resetSystem,
   updateMetricsSettings,
@@ -41,6 +43,18 @@ describe('system api', () => {
 
     await expect(regenerateSshKey()).resolves.toEqual({ public_key: 'ssh-ed25519 BBBB' })
     expect(apiClient.post).toHaveBeenCalledWith('/system/ssh-regenerate-key')
+  })
+
+  it('gets and replaces the ssh certificate authority', async () => {
+    const authority = { authorized_keys_line: 'cert-authority ssh-ed25519 AAAA', failed_repos: [] }
+    vi.mocked(apiClient.get).mockResolvedValue({ data: authority })
+    vi.mocked(apiClient.post).mockResolvedValue({ data: authority })
+
+    await expect(getSshCertificateAuthority()).resolves.toEqual(authority)
+    await expect(regenerateSshCertificateAuthority()).resolves.toEqual(authority)
+
+    expect(apiClient.get).toHaveBeenCalledWith('/system/ssh-certificate-authority')
+    expect(apiClient.post).toHaveBeenCalledWith('/system/ssh-certificate-authority/regenerate')
   })
 
   it('gets system settings', async () => {

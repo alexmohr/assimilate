@@ -83,6 +83,8 @@ pub struct LoginRequest {
     pub service: Vec<u8>,
     pub method: Vec<u8>,
     pub has_signature: bool,
+    /// The key asked to sign.
+    pub key_blob: Vec<u8>,
     /// The key the login names, when it differs from the one asked to sign.
     pub login_key_blob: Option<Vec<u8>>,
     /// The server host key of a host-bound login, which also makes the
@@ -101,6 +103,7 @@ impl LoginRequest {
             service: b"ssh-connection".to_vec(),
             method: b"publickey".to_vec(),
             has_signature: true,
+            key_blob: CLIENT_KEY_BLOB.to_vec(),
             login_key_blob: None,
             host_bound: None,
             data: None,
@@ -122,7 +125,7 @@ impl LoginRequest {
             ssh_string(&method),
             vec![u8::from(self.has_signature)],
             ssh_string(b"ssh-ed25519"),
-            ssh_string(self.login_key_blob.as_deref().unwrap_or(CLIENT_KEY_BLOB)),
+            ssh_string(self.login_key_blob.as_ref().unwrap_or(&self.key_blob)),
             self.host_bound.as_deref().map_or_else(Vec::new, ssh_string),
         ]
         .concat();
@@ -130,7 +133,7 @@ impl LoginRequest {
         message(
             SIGN_REQUEST,
             &[
-                ssh_string(CLIENT_KEY_BLOB),
+                ssh_string(&self.key_blob),
                 ssh_string(&data),
                 vec![0, 0, 0, 0],
             ]

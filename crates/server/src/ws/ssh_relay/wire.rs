@@ -16,6 +16,12 @@ pub enum WireError {
     TrailingBytes,
 }
 
+/// `bytes` as a `string`, its length in front.
+pub fn string(bytes: &[u8]) -> Vec<u8> {
+    let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+    [len.to_be_bytes().as_slice(), bytes].concat()
+}
+
 /// Reads fields from the front of a message body.
 #[derive(Debug)]
 pub struct Reader<'a> {
@@ -58,6 +64,11 @@ impl<'a> Reader<'a> {
         let (value, rest) = self.rest.split_at(len);
         self.rest = rest;
         Ok(value)
+    }
+
+    /// The bytes not read yet.
+    pub fn rest(&self) -> &'a [u8] {
+        self.rest
     }
 
     /// Checks that every field has been read.

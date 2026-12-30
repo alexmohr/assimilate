@@ -89,6 +89,8 @@ mod real_borg_tests;
 mod redaction_tests;
 /// Catching up a run that failed because the repository host was away.
 pub mod repo_catch_up;
+/// SSH certificates for the server's own borg.
+mod repo_certificates;
 /// Where a repository's directory is on its host, and what is there.
 pub mod repo_dir;
 /// The jobs agents have outstanding, which decide what the SSH relay signs.

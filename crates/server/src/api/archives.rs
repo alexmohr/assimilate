@@ -115,6 +115,19 @@ pub async fn get_repo_env(
     encryption_key: &[u8; 32],
     repo_id: i64,
 ) -> Result<(String, HashMap<String, String>), ApiError> {
+    let (borg_repo, mut env) = repo_env(pool, encryption_key, repo_id).await?;
+    let certificate = crate::repo_certificates::authorize(pool, encryption_key, repo_id, &mut env);
+    // Boxed: signing makes every future that builds an environment large.
+    Box::pin(certificate).await?;
+    Ok((borg_repo, env))
+}
+
+/// [`get_repo_env`] without the certificate its login may need.
+async fn repo_env(
+    pool: &PgPool,
+    encryption_key: &[u8; 32],
+    repo_id: i64,
+) -> Result<(String, HashMap<String, String>), ApiError> {
     let repo = db::get_repo_with_passphrase(pool, repo_id).await?;
 
     let passphrase =
@@ -161,10 +174,10 @@ pub async fn get_repo_env_privileged(
     encryption_key: &[u8; 32],
     repo_id: i64,
 ) -> Result<(String, HashMap<String, String>), ApiError> {
-    let (borg_repo, mut env) = get_repo_env(pool, encryption_key, repo_id).await?;
     if !db::append_only::is_repo_append_only(pool, repo_id).await? {
-        return Ok((borg_repo, env));
+        return get_repo_env(pool, encryption_key, repo_id).await;
     }
+    let (borg_repo, mut env) = repo_env(pool, encryption_key, repo_id).await?;
 
     crate::ssh::keys::ensure_maintenance_key()
         .await

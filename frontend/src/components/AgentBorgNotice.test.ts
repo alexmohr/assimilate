@@ -45,6 +45,19 @@ describe('AgentBorgNotice', () => {
     }
   })
 
+  it('notes a working borg that Assimilate is not tested with', () => {
+    const row = agent({ state: 'available', version: '1.2.8' })
+    const wrapper = mount({
+      ...row,
+      untested_borg: { version: '1.2.8', tested_series: '1.4' },
+    } as AgentRow)
+    expect(wrapper.find('[data-testid="borg-notice"]').exists()).toBe(false)
+    const note = wrapper.get('[data-testid="borg-untested"]').text().replace(/\s+/g, ' ')
+    expect(note).toContain('This host has borg 1.2.8.')
+    expect(note).toContain('tested with borg 1.4.')
+    expect(mount(row).find('[data-testid="borg-untested"]').exists()).toBe(false)
+  })
+
   it('asks the agent to look again and waits for its answer', async () => {
     vi.mocked(apiClient.post).mockResolvedValue({})
     const wrapper = mount(agent(MISSING))

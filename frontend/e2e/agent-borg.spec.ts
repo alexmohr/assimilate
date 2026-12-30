@@ -6,11 +6,11 @@ import type { Page } from '@playwright/test'
 
 /**
  * The seed restarts the server, and the demo agents wait up to a minute before
- * they reconnect, so build-runner-01 may not have reported its borg yet when a
+ * they reconnect, so an agent may not have reported its borg yet when a
  * spec starts. Waits for the report instead of for a page that may have loaded
  * before it.
  */
-async function waitForMissingBorgReport(page: Page, hostname: string): Promise<void> {
+async function waitForBorgReport(page: Page, hostname: string, state = 'missing'): Promise<void> {
   await expect
     .poll(
       async () => {
@@ -23,7 +23,7 @@ async function waitForMissingBorgReport(page: Page, hostname: string): Promise<v
       },
       { timeout: 120_000, intervals: [2_000] },
     )
-    .toBe('missing')
+    .toBe(state)
 }
 
 /**
@@ -35,7 +35,7 @@ async function waitForMissingBorgReport(page: Page, hostname: string): Promise<v
 test.describe('Agent without borg', () => {
   test('the hosts list flags the host and its page explains the fix', async ({ page }) => {
     await loginAsAdmin(page)
-    await waitForMissingBorgReport(page, 'build-runner-01')
+    await waitForBorgReport(page, 'build-runner-01')
 
     await page.goto('/agents')
     const row = page.locator('.list-row').filter({ hasText: 'build-runner-01' }).first()
@@ -49,7 +49,7 @@ test.describe('Agent without borg', () => {
 
   test('Check again asks the agent to look for borg again', async ({ page }) => {
     await loginAsAdmin(page)
-    await waitForMissingBorgReport(page, 'build-runner-01')
+    await waitForBorgReport(page, 'build-runner-01')
     await page.goto('/agents/build-runner-01')
 
     const request = page.waitForResponse(
@@ -64,12 +64,21 @@ test.describe('Agent without borg', () => {
     await expect(page.getByTestId('borg-notice')).toBeVisible()
   })
 
+  test('a borg of an untested version is noted on the page, not in the list', async ({ page }) => {
+    await loginAsAdmin(page)
+    await waitForBorgReport(page, 'media-store-01', 'available')
+    await page.goto('/agents/media-store-01')
+    await expect(page.getByTestId('borg-untested')).toContainText('This host has borg 1.2.8.')
+    await expect(page.getByTestId('borg-notice')).toHaveCount(0)
+  })
+
   test('a host whose agent has borg shows no warning', async ({ page }) => {
     await loginAsAdmin(page)
     await page.goto('/agents/web-server-01')
     await page.waitForLoadState('networkidle')
     await expect(page.getByText('web-server-01').first()).toBeVisible()
     await expect(page.getByTestId('borg-notice')).toHaveCount(0)
+    await expect(page.getByTestId('borg-untested')).toHaveCount(0)
   })
 })
 

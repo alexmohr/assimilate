@@ -4,6 +4,7 @@ import type { BorgStatus } from "./BorgStatus";
 import type { FsSnapshotKind } from "./FsSnapshotKind";
 import type { HookCommand } from "./HookCommand";
 import type { HostPolicyReport } from "./HostPolicyReport";
+import type { UntestedBorg } from "./UntestedBorg";
 
 /**
  * Response containing agent.
@@ -95,6 +96,10 @@ export type AgentResponse = {
    * while it is not connected or too old to say.
    */
   borg: BorgStatus | null;
+  /**
+   * The host's borg, if Assimilate is not tested with its release series.
+   */
+  untested_borg: UntestedBorg | null;
   /**
    * Identifier of the associated owner.
    */

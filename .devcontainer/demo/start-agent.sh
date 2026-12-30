@@ -112,6 +112,20 @@ POLICY
     done
 }
 
+# media-store-01 has an older borg than Assimilate is tested with
+# (docs/agents.md#borg-version). The demo image has one borg only, so this one
+# just says it is 1.2.8 and hands every other command on.
+pretend_older_borg() {
+    [ "$AGENT_HOST" = media-store-01 ] || return 0
+    cat > /usr/local/bin/borg-1.2 <<'BORG'
+#!/bin/sh
+[ "$*" = --version ] && exec echo "borg 1.2.8"
+exec borg "$@"
+BORG
+    chmod 755 /usr/local/bin/borg-1.2
+    export BORG_BINARY=/usr/local/bin/borg-1.2
+}
+
 # Restarted after the seed finished (start-demo.sh's demo-seeded marker): the
 # archives below already exist, and creating them again under the same names
 # would fail, so the agent starts straight away.
@@ -119,6 +133,7 @@ if [ -f /seeds/demo-seeded ] && [ -f "/seeds/done-$AGENT_HOST" ]; then
     echo "==> [$AGENT_HOST] Archives already created, starting agent..."
     write_live_nginx
     write_host_policy
+    pretend_older_borg
     exec /app/agent
 fi
 
@@ -371,4 +386,5 @@ write_live_nginx
 write_host_policy
 
 echo "==> [$AGENT_HOST] Starting agent..."
+pretend_older_borg
 exec /app/agent

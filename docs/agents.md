@@ -666,6 +666,12 @@ The banner names the executable the agent looked for, which is `borg` on `PATH` 
 
 A borg that is present but exits with an error when asked for its version shows **Borg not working** instead, with the reason the agent saw. So does borg 2: Assimilate needs borg 1.x, and the agent refuses to start a borg 2 rather than run it with a borg 1.x command line. Install borg 1.4 next to it and point `BORG_BINARY` at that one, then select **Check again**. An agent older than this check reports nothing and shows no banner. Runs started on a host without borg fail at once with the same explanation and the command that was attempted, rather than with an operating system error.
 
+### Borg version
+
+Assimilate is tested with borg 1.4. A host with another borg 1.x, for example the 1.2 that Debian 12 installs, is backed up as well, but its page shows a note above the tabs with the version it has. The Agents list does not flag it.
+
+To clear the note, install borg 1.4 on the host, for example one of the [binaries of the borg project](https://github.com/borgbackup/borg/releases), and point `BORG_BINARY` at it if it is not the `borg` on `PATH`. The agent reports the new version when it next connects.
+
 ## Agent Detail View
 
 The agent detail page opens on a persistent header — hostname, connection status, and a meta strip carrying the agent version, revision, build time, registration date and last-seen time — followed by five tabs: **Overview**, **Schedules** (with a count), **Backups**, **Sources** (admins only) and **Settings**. Admins also see and edit the agent's [tags](#agent-tags) in the header.

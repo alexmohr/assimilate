@@ -220,6 +220,7 @@ async fn build_agent_response(state: &AppState, agent: AgentRow) -> AgentRespons
         is_hidden: agent.is_hidden,
         supports_restart,
         snapshot_tools,
+        untested_borg: borg.as_ref().and_then(shared::borg::BorgStatus::untested),
         borg,
         owner_id: agent.owner_id,
         visibility: agent.visibility,

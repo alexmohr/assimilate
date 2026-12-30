@@ -63,6 +63,13 @@ describe('RepoOverviewCard', () => {
       expect(mount().find('a[href="/repo-hosts/5"]').exists()).toBe(true)
     })
 
+    it('says which borg a repository is for, and which sizes that borg reports', () => {
+      expect(mount().text()).toContain('Borg 1.x')
+      const text = mount({ repo: repo({ borg_version: '2' }) }).text()
+      expect(text).toContain('Borg 2 (experimental)')
+      expect(text).toContain('not reported')
+    })
+
     it('names the last operation rather than echoing its wire value', () => {
       expect(mount().text()).toContain('Agent backup')
     })
@@ -207,6 +214,14 @@ describe('RepoOverviewCard', () => {
 
     // Drives every editable field, so a v-model wired to the wrong form key
     // is caught here rather than silently saving the old value.
+    it('offers a borg 2 repository the encryption modes of borg 2 only', async () => {
+      const wrapper = mount({ repo: repo({ borg_version: '2', encryption: 'aes256-ocb' }) })
+      await findButton(wrapper, /^Edit/).trigger('click')
+      const select = wrapper.find('select[aria-label="Encryption"]')
+      expect((select.element as HTMLSelectElement).value).toBe('aes256-ocb')
+      expect(select.findAll('option').map((o) => o.text())).not.toContain('repokey')
+    })
+
     it('sends every edited field, trimming the ones that are pasted', async () => {
       const wrapper = await startEditing()
 

@@ -24,7 +24,7 @@ Passphrases, tokens and other secrets inside the database stay encrypted with th
 ## Prerequisites
 
 - Admin access. The page, and every endpoint behind it, is admin-only.
-- A [repository](repositories.md) with `repokey` or `repokey-blake2` encryption. The server refuses to back itself up into a repository without encryption, since the archive holds private keys. It also refuses `keyfile` encryption: that key file is on the server that is lost.
+- A [repository](repositories.md) with `repokey` or `repokey-blake2` encryption. The server refuses to back itself up into a repository without encryption, since the archive holds private keys. It also refuses `keyfile` encryption: that key file is on the server that is lost. A [borg 2 repository](borg-2.md) is refused as well.
 - `pg_dump` and `pg_restore` of the database's PostgreSQL version or a newer one. The Docker image includes version 19, which also dumps older servers. On a package installation, install `postgresql-client` (Debian, Ubuntu) or `postgresql` (Fedora). See [`PG_DUMP_BINARY`](configuration.md#server-environment-variables) if they are not on the `PATH`.
 
 ### Choose the repository

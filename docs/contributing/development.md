@@ -154,7 +154,9 @@ DATABASE_URL=postgres://borg:borg_dev@localhost:5432/borg \
 |-------|---------------|
 | `crates/agent/src/executor/tests/real_borg.rs` | The agent's backup, check, verify, prune, compact, dry run, restore and delete, with borg 1.4 |
 | `crates/server/src/real_borg_tests.rs` | The server's API for creating, reading, checking and pruning a repository, and for its key, its lock and incomplete archives, with borg 1.4 |
-| `crates/shared/src/borg/version/real_borg.rs` | That borg 2 is refused, and the facts about it listed in [Borg 2 Readiness](borg-2.md) |
+| `crates/agent/src/executor/tests/real_borg/borg_2.rs` | The agent's jobs on a borg 2 repository |
+| `crates/server/src/real_borg_tests/borg_2.rs` | The server's API on a borg 2 repository |
+| `crates/shared/src/borg/version/real_borg.rs` | That borg 2 is refused in place of borg 1.x, and the facts about it listed in [Borg 2 Readiness](borg-2.md) |
 
 No SSH server is needed: `tests/real-borg/` holds a stand-in for `ssh` that runs the remote command locally. When you add or change a borg command line, add it to one of these tests.
 

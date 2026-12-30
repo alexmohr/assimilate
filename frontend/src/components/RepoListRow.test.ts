@@ -100,6 +100,12 @@ describe('RepoListRow', () => {
     expect(stoppedFact.classes()).toContain('repo-row-status--warning')
   })
 
+  it('names a borg 2 repository among the facts, whose size is not reported', () => {
+    const wrapper = mount({ borg_version: '2' })
+    expect(facts(wrapper)).toContain('borg 2')
+    expect(wrapper.text()).toContain('not reported')
+  })
+
   it('shows just the size when the repository has no quota', () => {
     const wrapper = mount({ total_deduplicated_size: 1024 })
     expect(wrapper.find('.repo-row-quota .progress-track').exists()).toBe(false)

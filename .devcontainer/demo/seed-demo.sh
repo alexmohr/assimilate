@@ -86,7 +86,7 @@ fi
 echo "==> Cleaning up existing demo data (idempotent re-run)..."
 PGPASSWORD=borg_demo psql -h postgres -U borg -d borg <<'SQL' > /dev/null 2>&1
 DELETE FROM append_only_logins WHERE ssh_user IN ('borg-ao','borg-media');
-DELETE FROM repos WHERE name IN ('vault-offsite','vault-media','server-self-backup');
+DELETE FROM repos WHERE name IN ('vault-offsite','vault-media','server-self-backup','trial-borg2');
 DELETE FROM backup_reports WHERE agent_id IN (SELECT id FROM agents WHERE hostname IN ('web-server-01','db-server-01','media-store-01','old-webserver','legacy-db-prod'));
 DELETE FROM schedules WHERE id IN (SELECT st.schedule_id FROM schedule_targets st JOIN agents c ON c.id = st.agent_id WHERE c.hostname IN ('web-server-01','db-server-01','media-store-01'));
 DELETE FROM schedules WHERE name IN ('Stale nightly report', 'Edge proxy, two offsite copies');
@@ -3021,5 +3021,24 @@ INSERT INTO repo_copy_archives (repo_id, archive_id, archive_name)
 SELECT c.repo_id, md5(n::text) || md5('demo' || n), 'database-hourly-' || n
 FROM repo_copies c, generate_series(1, 24) AS n;
 SQL
+
+echo "==> Creating a borg 2 repository..."
+# docs/borg-2.md. Created by the server with the image's borg2, over SSH like
+# any other. It stays empty, and no schedule writes to it.
+rm -rf /backup/repos/trial-borg2
+api POST /api/repos/init '{
+    "name": "trial-borg2",
+    "repo_path": "/backup/repos/trial-borg2",
+    "ssh_user": "borg",
+    "ssh_host": "demo",
+    "ssh_port": 22,
+    "passphrase": "demo-passphrase-123",
+    "encryption": "aes256-ocb",
+    "compression": "lz4"
+}' > /dev/null
+api GET /api/repos | jq -e '.[] | select(.name == "trial-borg2") | .borg_version == "2"' > /dev/null || {
+    echo "ERROR: trial-borg2 should be a borg 2 repository" >&2
+    exit 1
+}
 
 echo "==> Demo data seeded successfully."

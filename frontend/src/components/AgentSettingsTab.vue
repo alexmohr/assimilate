@@ -16,6 +16,7 @@ import HostPolicyPane from './HostPolicyPane.vue'
 import type { AgentRow } from '../types/agent'
 import type { SettingsSection } from '../utils/agentSettings'
 import { useSystemModeStore } from '../stores/systemMode'
+import { borg2Label } from '../utils/borgStatus'
 
 /**
  * Everything that configures an agent, behind one tab with a sub-nav.
@@ -111,6 +112,8 @@ const sections = computed<SettingsSections<SettingsSection>>(() => [
             <dd class="mono">{{ agent.agent_git_sha ?? 'Unknown' }}</dd>
             <dt>Built</dt>
             <dd class="mono">{{ agent.agent_build_time ?? 'Unknown' }}</dd>
+            <dt>Borg 2</dt>
+            <dd>{{ borg2Label(agent.borg_2) }}</dd>
           </template>
           <dt>Registered</dt>
           <dd>{{ formatDate(agent.created_at ?? null, 'Never') }}</dd>

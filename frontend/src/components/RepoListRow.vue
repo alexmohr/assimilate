@@ -9,6 +9,7 @@ import { ChevronRight } from '@lucide/vue'
 import { formatBytes, relativeTime } from '../utils/format'
 import type { BadgeTone } from '../utils/badge'
 import { repoQuotaUse, repoRowStatus, type RepoRowStatus } from '../utils/repoStatus'
+import { isBorg2, reducedSize } from '../utils/borgVersion'
 import type { RepoWithStats } from '../types/repo'
 
 /**
@@ -44,7 +45,7 @@ const lastBackup = computed<string>(() =>
 )
 
 const sizeText = computed<string>(() => {
-  const used = formatBytes(props.repo.total_deduplicated_size)
+  const used = reducedSize(props.repo, props.repo.total_deduplicated_size)
   return quotaUse.value ? `${used} of ${formatBytes(quotaUse.value.ceilingBytes)}` : used
 })
 
@@ -120,6 +121,11 @@ const barTone = computed<BadgeTone>(() => {
             :class="STATUS_CLASS[status.tone]"
             :title="status.detail ?? undefined"
             >{{ status.label }}</span
+          >
+          <span
+            v-if="isBorg2(repo)"
+            title="Borg 2 is a beta, and some features are not available for this repository"
+            >borg 2</span
           >
           <span
             v-if="repo.append_only"

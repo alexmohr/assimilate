@@ -14,8 +14,9 @@ import RepoDangerZone from './RepoDangerZone.vue'
 import RepoOverviewCard from './RepoOverviewCard.vue'
 import RepoHostSettingsSummary from './RepoHostSettingsSummary.vue'
 import RepoOffsitePane from './RepoOffsitePane.vue'
-import SettingsRail, { type SettingsSections } from './SettingsRail.vue'
+import SettingsRail, { type SettingsSectionOption, type SettingsSections } from './SettingsRail.vue'
 import type { ActiveRepoOp, RepoWithStats } from '../types/repo'
+import { isBorg2 } from '../utils/borgVersion'
 import type { RepoSettingsSection } from '../utils/repoSettings'
 
 /**
@@ -39,6 +40,13 @@ const emit = defineEmits<{
   error: [value: string]
 }>()
 
+type RepoSection = SettingsSectionOption<RepoSettingsSection>
+
+/** Sections the server refuses for a borg 2 repository. */
+function borg1Only(options: RepoSection[]): RepoSection[] {
+  return isBorg2(props.repo) ? [] : options
+}
+
 /** Everything but the repository's own fields is admin-only, so it is absent
     rather than disabled for everyone else. */
 const sections = computed<SettingsSections<RepoSettingsSection>>(() => [
@@ -46,12 +54,14 @@ const sections = computed<SettingsSections<RepoSettingsSection>>(() => [
   ...(props.isAdmin
     ? [
         { id: 'power', label: 'Power & dependencies', docs: 'power' } as const,
-        { id: 'append-only', label: 'Append-only', docs: 'appendOnly' } as const,
-        { id: 'offsite', label: 'Offsite copy', docs: 'offsiteCopy' } as const,
-        { id: 'repository-copy', label: 'Repository copy', docs: 'repositoryCopy' } as const,
-        { id: 'quota', label: 'Storage quota', docs: 'quota' } as const,
+        ...borg1Only([
+          { id: 'append-only', label: 'Append-only', docs: 'appendOnly' },
+          { id: 'offsite', label: 'Offsite copy', docs: 'offsiteCopy' },
+          { id: 'repository-copy', label: 'Repository copy', docs: 'repositoryCopy' },
+          { id: 'quota', label: 'Storage quota', docs: 'quota' },
+        ]),
         { id: 'tags', label: 'Tags', docs: 'repositoryTags' } as const,
-        { id: 'console', label: 'Borg console', docs: 'borgConsole' } as const,
+        ...borg1Only([{ id: 'console', label: 'Borg console', docs: 'borgConsole' }]),
         { id: 'danger', label: 'Danger zone', danger: true } as const,
       ]
     : []),

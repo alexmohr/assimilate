@@ -19,7 +19,13 @@ import SshKeyDeployPanel from './SshKeyDeployPanel.vue'
 import type { Repo, RepoWithStats } from '../types/repo'
 import { PROVIDER_DOCS } from '../utils/docs'
 import { PROVIDER_LABELS } from '../utils/hostProvider'
-import type { HostProvider, ProviderPreset } from '../types/generated'
+import { BORG_VERSION_LABELS, ENCRYPTION_MODES } from '../utils/borgVersion'
+import type {
+  BorgEncryption,
+  HostProvider,
+  ProviderPreset,
+  RepoBorgVersion,
+} from '../types/generated'
 
 /**
  * Create-or-import dialog for a repository, including the remote folder
@@ -29,14 +35,6 @@ import type { HostProvider, ProviderPreset } from '../types/generated'
  */
 
 type CompressionType = 'lz4' | 'zstd' | 'none'
-type EncryptionType =
-  | 'repokey'
-  | 'repokey-blake2'
-  | 'keyfile'
-  | 'keyfile-blake2'
-  | 'authenticated'
-  | 'authenticated-blake2'
-  | 'none'
 
 /** Which flow the dialog is in: adopt an existing repo, or init a new one. */
 export type RepoDialogMode = 'import' | 'create'
@@ -50,7 +48,8 @@ interface RepoForm {
   ssh_port: number
   passphrase: string
   compression: CompressionType
-  encryption: EncryptionType
+  borg_version: RepoBorgVersion
+  encryption: BorgEncryption
 }
 
 interface SshTarget {
@@ -103,7 +102,8 @@ const defaultRepoForm = (): RepoForm => ({
   ssh_port: 22,
   passphrase: '',
   compression: 'lz4',
-  encryption: 'repokey-blake2',
+  borg_version: '1',
+  encryption: ENCRYPTION_MODES['1'].initial,
 })
 
 const form = reactive<RepoForm>(defaultRepoForm())
@@ -268,6 +268,13 @@ watch(lockedPort, (port, previous) => {
     form.ssh_port = portBeforeLock
   }
 })
+
+watch(
+  () => form.borg_version,
+  (version) => {
+    form.encryption = ENCRYPTION_MODES[version].initial
+  },
+)
 
 const formValid = computed(
   () =>
@@ -832,6 +839,44 @@ defineExpose({ reset })
 
       <div
         v-if="mode === 'create'"
+        class="field field-full"
+      >
+        <label
+          class="field-label"
+          for="repo-borg-version"
+          >Borg version</label
+        >
+        <select
+          id="repo-borg-version"
+          v-model="form.borg_version"
+          class="input"
+        >
+          <option
+            v-for="(label, version) in BORG_VERSION_LABELS"
+            :key="version"
+            :value="version"
+          >
+            {{ label }}
+          </option>
+        </select>
+        <span
+          v-if="form.borg_version === '2'"
+          class="field-hint"
+        >
+          Borg 2 is a beta: use it for trying it out, not for your only backup. The server, the
+          repository host and every host that backs up here need it next to borg 1.x, and some
+          features are not available.
+          <a
+            href="/docs/borg-2/"
+            target="_blank"
+            rel="noopener"
+            >What works with borg 2</a
+          >
+        </span>
+      </div>
+
+      <div
+        v-if="mode === 'create'"
         class="field"
       >
         <label class="field-label">Encryption <span class="required">*</span></label>
@@ -839,13 +884,13 @@ defineExpose({ reset })
           v-model="form.encryption"
           class="input"
         >
-          <option value="repokey">repokey</option>
-          <option value="repokey-blake2">repokey-blake2</option>
-          <option value="keyfile">keyfile</option>
-          <option value="keyfile-blake2">keyfile-blake2</option>
-          <option value="authenticated">authenticated</option>
-          <option value="authenticated-blake2">authenticated-blake2</option>
-          <option value="none">none</option>
+          <option
+            v-for="encryption in ENCRYPTION_MODES[form.borg_version].modes"
+            :key="encryption"
+            :value="encryption"
+          >
+            {{ encryption }}
+          </option>
         </select>
       </div>
 

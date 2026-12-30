@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
+import { REPOSITORY_URL } from '../src/utils/project'
 import { expect, loginAsAdmin, test } from './fixtures'
-
-const REPOSITORY_URL = 'https://github.com/alexmohr/assimilate'
 
 test('the sidebar GitHub button opens the project page in a new tab', async ({ page }) => {
   // Answered here, so the test does not depend on reaching github.com.

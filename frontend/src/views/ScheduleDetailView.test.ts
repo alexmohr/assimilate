@@ -91,6 +91,7 @@ vi.mock('../composables/useHookOutputCache', () => import('../test-utils/hookOut
 
 vi.mock('../composables/useWebSocket', () => ({
   useWebSocket: () => ({
+    status: { value: 'connected' },
     onMessage: (type: string, cb: (p: unknown) => void) => {
       const previous = wsHandlers[type]
       wsHandlers[type] = (payload) => {
@@ -104,6 +105,7 @@ vi.mock('../composables/useWebSocket', () => ({
 import { apiClient } from '../api/client'
 import { dismissModal, openModals, renderWithPlugins } from '../test-utils'
 import { dependencyHost } from '../test-utils/dependencyFixtures'
+import { makeArchiveMount } from '../test-utils/archiveMount'
 import { hookCommand } from '../utils/hookCommands'
 import ScheduleDetailView from './ScheduleDetailView.vue'
 import { hookCache } from '../test-utils/hookOutputCacheMock'
@@ -3671,5 +3673,26 @@ describe('ScheduleDetailView - failed run and cancel requests', () => {
     expect(errorToasts()).toEqual(['run already finished'])
     const cancel = wrapper.findAll('button').find((b) => b.text() === 'Cancel backup')
     expect(cancel?.attributes('disabled')).toBeUndefined()
+  })
+})
+
+describe('ScheduleDetailView - mounted archives', () => {
+  it('shows what is mounted from any of its saved repositories, and no other', async () => {
+    stubScheduleGets({
+      '/schedules/1/repos': reply([
+        { repo_id: 20, execution_order: 0, required: true },
+        { repo_id: 21, execution_order: 1, required: false },
+      ]),
+      '/mounts': reply([
+        makeArchiveMount({ id: 'a', repo_id: 21, mount_point: '/run/assimilate/mounts/21/x' }),
+        makeArchiveMount({ id: 'b', repo_id: 22, mount_point: '/run/assimilate/mounts/22/y' }),
+      ]),
+    })
+    const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
+    await flushPromises()
+
+    const panel = wrapper.get('[data-testid="mounts-panel"]')
+    expect(panel.text()).toContain('/run/assimilate/mounts/21/x')
+    expect(panel.text()).not.toContain('/run/assimilate/mounts/22/y')
   })
 })

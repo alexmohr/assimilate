@@ -75,6 +75,13 @@ const mountPointHint = computed(() =>
     : 'Left empty, the agent makes one under /run/assimilate/mounts. Only root can read the files.',
 )
 
+/** Where a host whose policy fixes the place mounts, since there is no field to say it. */
+const fixedPlaceHint = computed(() =>
+  systemMode.isDesktop
+    ? "This host's policy lets the app mount only in its data folder. Only you can read the files."
+    : "This host's policy lets the agent mount only in its own directory, by default under /run/assimilate/mounts. Only root can read the files.",
+)
+
 const idleProblem = computed(() => idleTimeoutError(idleMinutes.value))
 
 const canSubmit = computed(
@@ -208,6 +215,14 @@ async function submit(): Promise<void> {
       >
         {{ mountPointHint }}
       </p>
+    </div>
+    <div
+      v-else
+      class="field"
+      data-testid="mount-fixed-place"
+    >
+      <span class="field-label">Mount point</span>
+      <p class="field-hint">{{ fixedPlaceHint }}</p>
     </div>
 
     <div class="field">

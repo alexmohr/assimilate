@@ -15,14 +15,17 @@ import { logger } from '../utils/logger'
 import { mountedWhat, mountStatusLabel, mountStatusTone } from '../utils/mounts'
 
 /**
- * The archives mounted from one repository or on one agent, kept current from
- * the server's `MountsChanged` pushes. Shows nothing while there are none, so
- * a page carries it at no cost; while there is one it says what the mount
- * holds up, because backups of the repository wait for it.
+ * The archives mounted from one repository, from a schedule's repositories or
+ * on one agent, kept current from the server's `MountsChanged` pushes. Shows
+ * nothing while there are none, so a page carries it at no cost; while there is
+ * one it says what the mount holds up, because backups of the repository wait
+ * for it.
  */
 const props = defineProps<{
   /** Only this repository's mounts. */
   repoId?: number
+  /** Only the mounts from these repositories, each named. */
+  repoIds?: readonly number[]
   /** Only the mounts on this agent. */
   agentId?: number
   /** Gates unmounting, as restoring is. */
@@ -39,6 +42,7 @@ const shown = computed(() =>
   mounts.value.filter(
     (mount) =>
       (props.repoId === undefined || mount.repo_id === props.repoId) &&
+      (props.repoIds === undefined || props.repoIds.includes(mount.repo_id)) &&
       (props.agentId === undefined || mount.agent_id === props.agentId),
   ),
 )

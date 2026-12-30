@@ -163,6 +163,7 @@ const STEPS = {
     known.schedule = id;
     known.archive = await backUp();
     assert.equal(host.shell(`ls ${DUMPS}`), "", "the dumps are deleted after the backup");
+    assert.equal(host.shell(`stat -c '%a %U' ${DUMPS}`), "700 root");
     // The page: snapshot mode leaves the server running.
     const log = host.shell("cat /var/log/vzdump/lxc-*.log");
     assert.match(log, /backup mode: snapshot/);

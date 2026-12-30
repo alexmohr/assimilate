@@ -13,6 +13,7 @@ import { logger } from '../utils/logger'
 import { listTunnels, createTunnel } from '../api/tunnels'
 import { listAgents } from '../api/agents'
 import { ArrowRight, Cable, ChevronRight, Plus } from '@lucide/vue'
+import FilterPills, { type FilterPill } from '../components/FilterPills.vue'
 import DocsLink from '../components/DocsLink.vue'
 import BaseSpinner from '../components/BaseSpinner.vue'
 import EmptyState from '../components/EmptyState.vue'
@@ -42,16 +43,9 @@ const agents = ref<AgentOption[]>([])
 const search = ref('')
 const filter = ref<TunnelFilter>('all')
 
-interface FilterPill {
-  value: TunnelFilter
-  label: string
-  dot: string | null
-  count: number
-}
-
 /** Every pill always: "Connected · 0" is itself an answer on this page. */
-const pills = computed((): FilterPill[] => {
-  const all: FilterPill[] = [
+const pills = computed((): FilterPill<TunnelFilter>[] => {
+  const all: FilterPill<TunnelFilter>[] = [
     { value: 'all', label: 'All', dot: null, count: 0 },
     { value: 'connected', label: 'Connected', dot: 'status-dot--success', count: 0 },
     { value: 'reconnecting', label: 'Reconnecting', dot: 'status-dot--warning', count: 0 },
@@ -232,28 +226,11 @@ onMounted(() => {
       class="tunnels-list"
     >
       <div class="tunnels-toolbar">
-        <div
-          class="filter-pills"
-          role="group"
-          aria-label="Filter tunnels"
-        >
-          <button
-            v-for="pill in pills"
-            :key="pill.value"
-            type="button"
-            class="filter-pill"
-            :class="{ active: filter === pill.value }"
-            :aria-pressed="filter === pill.value"
-            @click="filter = pill.value"
-          >
-            <span
-              v-if="pill.dot !== null"
-              class="status-dot"
-              :class="pill.dot"
-            />
-            {{ pill.label }} · {{ pill.count }}
-          </button>
-        </div>
+        <FilterPills
+          v-model="filter"
+          :pills="pills"
+          label="Filter tunnels"
+        />
         <input
           v-model="search"
           type="search"

@@ -7,6 +7,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ChevronRight, Network } from '@lucide/vue'
+import FilterPills, { type FilterPill } from './FilterPills.vue'
 import BaseSpinner from './BaseSpinner.vue'
 import EmptyState from './EmptyState.vue'
 import { listDependencyHosts, type DependencyHost } from '../api/dependencyHosts'
@@ -100,16 +101,9 @@ onMessage('DataChanged', () => {
   void load()
 })
 
-interface FilterPill {
-  value: DependencyFilter
-  label: string
-  dot: string | null
-  count: number
-}
-
 /** "All" always; the others only when something matches them. */
-const pills = computed((): FilterPill[] => {
-  const all: FilterPill[] = [
+const pills = computed((): FilterPill<DependencyFilter>[] => {
+  const all: FilterPill<DependencyFilter>[] = [
     { value: 'all', label: 'All', dot: null, count: 0 },
     { value: 'not_answering', label: 'Not answering', dot: 'status-dot--warning', count: 0 },
     { value: 'waiting', label: 'Runs waiting', dot: 'status-dot--info', count: 0 },
@@ -224,28 +218,11 @@ function open(host: DependencyHost): void {
     class="dependencies-list"
   >
     <div class="dependencies-toolbar">
-      <div
-        class="filter-pills"
-        role="group"
-        aria-label="Filter dependencies"
-      >
-        <button
-          v-for="pill in pills"
-          :key="pill.value"
-          type="button"
-          class="filter-pill"
-          :class="{ active: filter === pill.value }"
-          :aria-pressed="filter === pill.value"
-          @click="filter = pill.value"
-        >
-          <span
-            v-if="pill.dot !== null"
-            class="status-dot"
-            :class="pill.dot"
-          />
-          {{ pill.label }} · {{ pill.count }}
-        </button>
-      </div>
+      <FilterPills
+        v-model="filter"
+        :pills="pills"
+        label="Filter dependencies"
+      />
       <input
         v-model="search"
         type="search"

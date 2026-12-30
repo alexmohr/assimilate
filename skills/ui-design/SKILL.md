@@ -102,8 +102,8 @@ All visual constants live in `frontend/src/style.css`.
   column there, `.list-narrow-only` shows the summary that replaces it. No
   buttons or switches on an overview row: the row opens the item, and actions
   without a detail page go in the row's `OverflowMenu`. Counted filters are
-  `.filter-pills` > `.filter-pill`; a one-line call-out above a list is
-  `.notice-bar` (`--danger`).
+  `.filter-pills` > `.filter-pill`, rendered by `FilterPills` where each pill
+  is a value with a count; a one-line call-out above a list is `.notice-bar` (`--danger`).
 * **Card list** — `.card-grid`, a responsive auto-fill grid that collapses on
   narrow viewports; left only where a detail page lists a few related items
   (a repository's schedules).

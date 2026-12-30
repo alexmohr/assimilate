@@ -73,6 +73,7 @@ async function appRuns(app) {
 const createDataset = (name) =>
   nas.call("pool.dataset.create", { name, share_type: "GENERIC", create_ancestors: true });
 
+const archive = (name) => `/repos/${known.repository}/archives/${encodeURIComponent(name)}`;
 const appendOnly = () => `/repos/${known.repository}/append-only`;
 
 async function backUp() {
@@ -190,15 +191,11 @@ const STEPS = {
   },
 
   "a restore goes into the folder of the agent's dataset": async () => {
-    await server.call(
-      "POST",
-      `/repos/${known.repository}/archives/${encodeURIComponent(known.first)}/restore`,
-      {
-        paths: ["mnt/tank/documents/report.txt"],
-        target_path: "/var/lib/assimilate/restore",
-        hostname: HOSTNAME,
-      },
-    );
+    await server.call("POST", `${archive(known.first)}/restore`, {
+      paths: ["mnt/tank/documents/report.txt"],
+      target_path: "/var/lib/assimilate/restore",
+      hostname: HOSTNAME,
+    });
     const restored = "state/restore/mnt/tank/documents/report.txt";
     await until("the file is restored", minutes(2), () =>
       inApp("assimilate-agent", `cat ${restored} 2>/dev/null || true`).includes("one"),
@@ -306,10 +303,7 @@ const STEPS = {
 
   "maintenance takes a snapshot before it deletes": async () => {
     const before = (await nas.snapshots(DATASET)).map(({ name }) => name);
-    await server.call(
-      "DELETE",
-      `/repos/${known.repository}/archives/${encodeURIComponent(known.first)}`,
-    );
+    await server.call("DELETE", archive(known.first));
     const run = await server.maintain(known.repository, minutes(10));
     assert.equal(run.outcome, "ok", run.detail);
     assert.equal(run.archives_removed, 1);
@@ -323,15 +317,14 @@ const STEPS = {
     nas.shell(`zfs unallow -u ${SNAPSHOT_USER} ${DATASET}`);
     const third = await backUp();
     known.third = third;
-    await server.call(
-      "DELETE",
-      `/repos/${known.repository}/archives/${encodeURIComponent(third)}`,
-    );
+    await server.call("DELETE", archive(third));
     const run = await server.maintain(known.repository, minutes(10));
     assert.equal(run.outcome, "failed");
     assert.match(run.detail, /nothing was written/);
     assert.match(run.detail, /permission denied/);
     assert.deepEqual(await server.archives(known.repository), [known.second, third].sort());
+    // Keep it after all: a queued deletion would explain that it is gone below.
+    await server.call("DELETE", `${archive(third)}/deletion`);
     nas.shell(codeBlock(APPEND_ONLY_PAGE, "zfs allow"));
   },
 

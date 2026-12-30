@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 use shared::{
+    borg::Borg1Feature,
     host_policy::RepoLocation,
     protocol::AgentToServer,
     types::{AgentConfig, RepoConfig, RepoId, ScheduleConfig, build_repo_url},
@@ -317,5 +318,25 @@ impl Executor {
         };
         send_operation_failed(outbound_tx, request_id.to_owned(), error).await;
         None
+    }
+
+    /// [`Self::request_target`] for an operation that needs `feature`: a
+    /// repository without it is reported back the same way.
+    pub(super) async fn request_target_with(
+        &self,
+        feature: Borg1Feature,
+        repo_id: RepoId,
+        request_id: &str,
+        outbound_tx: &mpsc::Sender<AgentToServer>,
+    ) -> Option<(BackupTarget, String)> {
+        let (target, hostname) = self
+            .request_target(repo_id, request_id, &feature.to_string(), outbound_tx)
+            .await?;
+        if let Err(refusal) = feature.check(target.borg()) {
+            warn!(repo_id = ?repo_id, "{refusal}");
+            send_operation_failed(outbound_tx, request_id.to_owned(), refusal.to_string()).await;
+            return None;
+        }
+        Some((target, hostname))
     }
 }

@@ -3,4 +3,7 @@
 /**
  * Why a repository cannot hold a server backup.
  */
-export type ServerBackupRefusal = "not_encrypted" | "keyfile_on_server";
+export type ServerBackupRefusal =
+  | "not_encrypted"
+  | "keyfile_on_server"
+  | "borg2";

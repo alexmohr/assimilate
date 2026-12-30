@@ -11,4 +11,8 @@ export type BorgEncryption =
   | "keyfile-blake2"
   | "authenticated"
   | "authenticated-blake2"
-  | "none";
+  | "none"
+  | "aes256-ocb"
+  | "chacha20-poly1305"
+  | "authenticated-sha256"
+  | "authenticated-blake3";

@@ -4,7 +4,10 @@
 //! The server's requests to mount an archive and to unmount it again.
 
 #[cfg(target_os = "linux")]
-use shared::mounts::{IdleTimeout, UnmountReason};
+use shared::{
+    borg::Borg1Feature,
+    mounts::{IdleTimeout, UnmountReason},
+};
 use shared::{mounts::MountRequest, protocol::AgentToServer};
 use tokio::sync::mpsc;
 
@@ -64,7 +67,7 @@ impl Executor {
     ) {
         let (repo_id, request_id) = (request.repo_id, request.request_id.clone());
         let Some((target, hostname)) = self
-            .request_target(repo_id, &request_id, "mount", outbound_tx)
+            .request_target_with(Borg1Feature::Mount, repo_id, &request_id, outbound_tx)
             .await
         else {
             return;

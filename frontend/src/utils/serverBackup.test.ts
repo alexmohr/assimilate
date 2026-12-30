@@ -25,6 +25,7 @@ describe('serverBackupRepoNote', () => {
   it.each([
     ['not_encrypted', 'Not encrypted'],
     ['keyfile_on_server', 'Its key file is kept on this server'],
+    ['borg2', 'A borg 2 repository'],
   ] as const)('says why a repository is refused: %s', (refused, note) => {
     expect(serverBackupRepoNote(serverBackupRepoFixture({ refused }))).toBe(note)
   })

@@ -14,6 +14,9 @@ use std::{
     time::Duration,
 };
 
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
 use super::{BorgStatus, ParentEnv};
 
 /// The borg release series CI runs the tests with a real borg against
@@ -118,12 +121,40 @@ impl From<UnsupportedBorg> for std::io::Error {
     }
 }
 
-/// The command line of one borg major version. Its methods build the commands
-/// whose name depends on that version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The command line of one borg major version, which is also the version a
+/// repository was created with: neither reads the other's repositories. Its
+/// methods build the commands that depend on that version, here and in
+/// [`super::repo_version`].
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    TS,
+    utoipa::ToSchema,
+    strum_macros::Display,
+    strum_macros::EnumString,
+    strum_macros::AsRefStr,
+    strum_macros::EnumIter,
+)]
+#[ts(export, rename = "RepoBorgVersion")]
+#[schema(as = RepoBorgVersion)]
 pub enum CommandLine {
     /// Borg 1.x.
+    #[default]
+    #[serde(rename = "1")]
+    #[strum(serialize = "1")]
     V1,
+    /// Borg 2.x. Repositories of this version are run by an executable of
+    /// their own, see [`super::Borg2`].
+    #[serde(rename = "2")]
+    #[strum(serialize = "2")]
+    V2,
 }
 
 impl TryFrom<&BorgVersion> for CommandLine {
@@ -143,6 +174,7 @@ impl CommandLine {
     pub fn create_repo<'a>(self, encryption: &'a str, repo: &'a str) -> Vec<&'a str> {
         match self {
             Self::V1 => vec!["init", "--encryption", encryption, repo],
+            Self::V2 => vec!["repo-create", "--encryption", encryption, "-r", repo],
         }
     }
 
@@ -151,6 +183,7 @@ impl CommandLine {
     pub fn repo_info<'a>(self, options: &[&'a str], repo: Option<&'a str>) -> Vec<&'a str> {
         match self {
             Self::V1 => on_repo("info", options, repo),
+            Self::V2 => on_repo_2("repo-info", options, repo),
         }
     }
 
@@ -160,6 +193,44 @@ impl CommandLine {
     pub fn repo_list<'a>(self, options: &[&'a str], repo: Option<&'a str>) -> Vec<&'a str> {
         match self {
             Self::V1 => on_repo("list", options, repo),
+            Self::V2 if options.contains(&"--format") => on_repo_2("repo-list", options, repo),
+            // Without a format borg 2's JSON does not say when an archive was
+            // started.
+            Self::V2 => on_repo_2(
+                "repo-list",
+                &[&["--format", "{start}{hostname}{end}"], options].concat(),
+                repo,
+            ),
+        }
+    }
+
+    /// Frees the space nothing in the repository at `repo` uses any more.
+    #[must_use]
+    pub fn compact<'a>(self, options: &[&'a str], repo: &'a str) -> Vec<&'a str> {
+        self.on_repo("compact", options, repo)
+    }
+
+    /// Clears the locks on the repository at `repo`.
+    #[must_use]
+    pub fn break_lock<'a>(self, options: &[&'a str], repo: &'a str) -> Vec<&'a str> {
+        self.on_repo("break-lock", options, repo)
+    }
+
+    /// `borg key COMMAND` on the repository at `repo`, with the file the key
+    /// is read from, if `command` reads one.
+    #[must_use]
+    pub fn key<'a>(self, command: &'a str, repo: &'a str, file: Option<&'a str>) -> Vec<&'a str> {
+        std::iter::once("key")
+            .chain(self.on_repo(command, &[], repo))
+            .chain(file)
+            .collect()
+    }
+
+    /// A command that has the same name in every version.
+    fn on_repo<'a>(self, command: &'a str, options: &[&'a str], repo: &'a str) -> Vec<&'a str> {
+        match self {
+            Self::V1 => on_repo(command, options, Some(repo)),
+            Self::V2 => on_repo_2(command, options, Some(repo)),
         }
     }
 }
@@ -168,6 +239,19 @@ fn on_repo<'a>(command: &'a str, options: &[&'a str], repo: Option<&'a str>) -> 
     std::iter::once(command)
         .chain(options.iter().copied())
         .chain(repo)
+        .collect()
+}
+
+/// What ends the options of a command, which some callers give before `repo`.
+const END_OF_OPTIONS: &str = "--";
+
+/// Borg 2 takes the repository as an option, never as an argument, and then
+/// takes no end of the options either.
+fn on_repo_2<'a>(command: &'a str, options: &[&'a str], repo: Option<&'a str>) -> Vec<&'a str> {
+    std::iter::once(command)
+        .chain(repo.into_iter().flat_map(|repo| ["-r", repo]))
+        .chain(options.iter().copied())
+        .filter(|&argument| argument != END_OF_OPTIONS)
         .collect()
 }
 
@@ -230,7 +314,7 @@ impl InstalledBorg {
 }
 
 /// The version `command`, which runs `binary`, reports, or why it did not tell.
-async fn ask_version(
+pub(super) async fn ask_version(
     mut command: tokio::process::Command,
     binary: &Path,
     timeout: Duration,
@@ -369,6 +453,20 @@ mod tests {
                 std::io::ErrorKind::Unsupported
             );
         }
+    }
+
+    #[test]
+    fn a_repository_is_named_as_each_version_takes_it() {
+        let (one, two) = (CommandLine::V1, CommandLine::V2);
+        assert_eq!(one.compact(&["-v"], "/r"), ["compact", "-v", "/r"]);
+        assert_eq!(two.compact(&["-v"], "/r"), ["compact", "-r", "/r", "-v"]);
+        assert_eq!(one.break_lock(&[], "/r"), ["break-lock", "/r"]);
+        assert_eq!(two.break_lock(&[], "/r"), ["break-lock", "-r", "/r"]);
+        assert_eq!(one.key("export", "/r", None), ["key", "export", "/r"]);
+        assert_eq!(
+            two.key("import", "/r", Some("-")),
+            ["key", "import", "-r", "/r", "-"]
+        );
     }
 
     #[test]

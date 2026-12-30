@@ -8,7 +8,13 @@
 
 use std::path::PathBuf;
 
-use shared::types::{BackupStatus, BorgEncryption};
+mod borg_2;
+
+use shared::{
+    borg::{Borg2, CommandLine},
+    provider::HostProvider,
+    types::{BackupStatus, BorgEncryption},
+};
 
 use super::{
     super::{
@@ -28,10 +34,16 @@ struct Host {
     dir: tempfile::TempDir,
     target: BackupTarget,
     server: ServerEndpoint,
+    borg_2: Borg2,
 }
 
 impl Host {
     async fn start() -> Self {
+        Self::start_with(CommandLine::V1).await
+    }
+
+    /// With a repository of `version`.
+    async fn start_with(version: CommandLine) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("source");
         for (path, content) in [
@@ -45,7 +57,7 @@ impl Host {
                 .unwrap();
             tokio::fs::write(path, content).await.unwrap();
         }
-        let target = BackupTarget {
+        let mut target = BackupTarget {
             target_name: "repo".to_owned(),
             repo_path: dir.path().join("repo").display().to_string(),
             ssh_user: "borg".to_owned(),
@@ -60,25 +72,34 @@ impl Host {
             rate_limit_kbps: Some(100_000),
             keep_hourly: 1,
             pruning: Pruning::Agent { compact: true },
+            remote_borg: HostProvider::Generic.remote_borg(version),
             ..BackupTarget::default()
         };
+        let mut borg_2 = Borg2::default();
+        match version {
+            CommandLine::V1 => {}
+            // Borg 2 has no upload limit, and is asked for its version once.
+            CommandLine::V2 => {
+                target.rate_limit_kbps = None;
+                borg_2 = borg_2::found(dir.path()).await;
+            }
+        }
         let host = Self {
             dir,
             target,
             server: crate::endpoint::test_support::endpoint("ws://127.0.0.1:9"),
+            borg_2,
         };
 
         let url = borg_env(&host.target)
             .into_iter()
             .find_map(|(name, value)| (name == "BORG_REPO").then_some(value))
             .unwrap();
-        let encryption = BorgEncryption::RepokeyBlake2.as_borg_arg();
+        let encryption = BorgEncryption::default_for(version).as_borg_arg();
+        let create = version.args(version.create_repo(encryption, &url));
         let created = host
             .borg()
-            .run_built(
-                |line| line.create_repo(encryption, &url),
-                &borg_env(&host.target),
-            )
+            .run(&create, &borg_env(&host.target))
             .await
             .unwrap();
         assert!(created.status.success(), "{created:?}");
@@ -87,26 +108,17 @@ impl Host {
 
     /// The real borg, with the stand-in for ssh in front of it.
     fn binary(&self) -> (PathBuf, Vec<(String, String)>) {
-        let real = std::env::var("ASSIMILATE_TEST_BORG")
-            .expect("ASSIMILATE_TEST_BORG has to name a borg 1.4 executable");
-        let base = self.dir.path().join("base").display().to_string();
-        (
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/real-borg/borg"),
-            vec![
-                ("REAL_BORG".to_owned(), real),
-                ("BORG_BASE_DIR".to_owned(), base),
-            ],
-        )
+        (stand_in("borg"), variables(self.dir.path()))
     }
 
     fn borg(&self) -> Borg {
         let (binary, env) = self.binary();
-        Borg::with_extra_env(binary, env)
+        Borg::with_extra_env(binary, env).with_borg_2(self.borg_2.clone())
     }
 
     fn engine(&self) -> BackupEngine {
         let (binary, env) = self.binary();
-        BackupEngine::with_config(binary, env)
+        BackupEngine::with_config(binary, env).with_borg_2(self.borg_2.clone())
     }
 
     fn source(&self) -> PathBuf {
@@ -152,6 +164,41 @@ impl Host {
             other => panic!("{other:?}"),
         }
     }
+
+    /// Answers a dry run of a backup.
+    async fn dry_run(&self) -> AgentToServer {
+        let (tx, mut rx) = mpsc::channel(8);
+        let params = DryRunTaskParams {
+            repo_id: RepoId(1),
+            target: self.target.clone(),
+            backup_sources: self.target.backup_sources.clone(),
+            exclude_patterns: self.target.exclude_patterns.clone(),
+            include_patterns: self.target.include_patterns.clone(),
+            request_id: "dry-run".to_owned(),
+        };
+        run_dry_run_task(params, self.context(&tx), &self.borg()).await;
+        rx.recv().await.unwrap()
+    }
+}
+
+/// One of the scripts that put a stand-in for ssh in front of a real borg.
+fn stand_in(name: &str) -> PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/real-borg")
+        .join(name)
+}
+
+/// Which borgs the stand-ins run, and where those keep what they remember.
+fn variables(dir: &std::path::Path) -> Vec<(String, String)> {
+    let real = std::env::var("ASSIMILATE_TEST_BORG")
+        .expect("ASSIMILATE_TEST_BORG has to name a borg 1.4 executable");
+    let base = dir.join("base").display().to_string();
+    [("REAL_BORG", real), ("BORG_BASE_DIR", base)]
+        .into_iter()
+        // Only the tests for borg 2 need it.
+        .chain(std::env::var("ASSIMILATE_TEST_BORG2").map(|real| ("REAL_BORG2", real)))
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect()
 }
 
 #[tokio::test]
@@ -265,18 +312,7 @@ async fn a_missing_source_fails_the_backup() {
 #[ignore = "requires ASSIMILATE_TEST_BORG, a borg 1.4"]
 async fn a_dry_run_lists_what_a_backup_would_hold() {
     let host = Host::start().await;
-    let (tx, mut rx) = mpsc::channel(8);
-    let params = DryRunTaskParams {
-        repo_id: RepoId(1),
-        target: host.target.clone(),
-        backup_sources: host.target.backup_sources.clone(),
-        exclude_patterns: host.target.exclude_patterns.clone(),
-        include_patterns: host.target.include_patterns.clone(),
-        request_id: "dry-run".to_owned(),
-    };
-    run_dry_run_task(params, host.context(&tx), &host.borg()).await;
-
-    let AgentToServer::DryRunResult { files, .. } = rx.recv().await.unwrap() else {
+    let AgentToServer::DryRunResult { files, .. } = host.dry_run().await else {
         panic!("the dry run did not work");
     };
     let holds = |name: &str| files.iter().any(|file| file.path.ends_with(name));

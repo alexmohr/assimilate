@@ -1275,6 +1275,21 @@ async fn test_borg_timeout_is_only_applied_when_configured() {
     assert!(command.contains(" borg prune "));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_borg_command_that_ends_in_time_is_not_stopped() {
+    let timeout = Some(Duration::from_secs(60));
+    let engine = BackupEngine::with_config_and_timeout(mock_borg_path(), Vec::new(), timeout);
+    let target = test_target();
+
+    let output = engine
+        .run_borg_command(&target, &["prune", "--list"], &[])
+        .await
+        .unwrap();
+
+    assert!(output.status.success(), "{output:?}");
+}
+
 #[tokio::test]
 async fn write_canary_creates_file_in_first_directory_source() {
     let dir = tempfile::tempdir().unwrap();
@@ -1853,6 +1868,7 @@ mod damaged;
 #[cfg(unix)]
 mod relay_drop;
 
+mod borg_2;
 mod canary;
 
 // Dump pipes and the borg these cancel need Unix.

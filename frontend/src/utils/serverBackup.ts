@@ -38,6 +38,8 @@ function refusalText(refused: ServerBackupRefusal): string {
       return 'Not encrypted'
     case 'keyfile_on_server':
       return 'Its key file is kept on this server'
+    case 'borg2':
+      return 'A borg 2 repository'
   }
 }
 

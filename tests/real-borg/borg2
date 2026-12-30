@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+#
+# Like `borg` next to it, for the borg 2 REAL_BORG2 names. It is also what a
+# borg 2 client asks the repository host for.
+PATH="$(dirname "$0"):$PATH"
+export PATH
+exec "$REAL_BORG2" "$@"

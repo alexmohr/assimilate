@@ -12,6 +12,8 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::borg::{CommandLine, repo_version::BORG2_EXECUTABLE};
+
 /// The hosting service a repository host belongs to.
 #[derive(
     Debug,
@@ -75,6 +77,11 @@ pub enum RemoteBorg {
     #[strum(serialize = "borg-1.4")]
     #[serde(rename = "borg-1.4")]
     HetznerBorg14,
+    /// Borg 2, on any host a borg 2 repository is on. An agent too old for
+    /// borg 2 does not know this one and must not be sent it.
+    #[strum(serialize = "borg2")]
+    #[serde(rename = "borg2")]
+    Borg2,
 }
 
 impl RemoteBorg {
@@ -84,6 +91,17 @@ impl RemoteBorg {
         match self {
             Self::RsyncNetBorg14 => "borg14",
             Self::HetznerBorg14 => "borg-1.4",
+            Self::Borg2 => BORG2_EXECUTABLE,
+        }
+    }
+
+    /// The version of the repositories a remote side with this borg serves,
+    /// which is plain borg 1.x without one.
+    #[must_use]
+    pub const fn repo_version(remote_borg: Option<Self>) -> CommandLine {
+        match remote_borg {
+            Some(Self::Borg2) => CommandLine::V2,
+            Some(Self::RsyncNetBorg14 | Self::HetznerBorg14) | None => CommandLine::V1,
         }
     }
 }
@@ -202,6 +220,25 @@ impl HostProvider {
         }
     }
 
+    /// The borg the remote side runs for a repository of `version`.
+    #[must_use]
+    pub const fn remote_borg(self, version: CommandLine) -> Option<RemoteBorg> {
+        match version {
+            CommandLine::V1 => self.defaults().remote_borg,
+            CommandLine::V2 => Some(RemoteBorg::Borg2),
+        }
+    }
+
+    /// Whether these hosts can keep repositories of `version`. Only a server
+    /// of the user's own has a borg 2 of the version the clients run.
+    #[must_use]
+    pub const fn keeps(self, version: CommandLine) -> bool {
+        match (version, self) {
+            (CommandLine::V1, _) | (CommandLine::V2, Self::Generic) => true,
+            (CommandLine::V2, Self::Hetzner | Self::RsyncNet | Self::Borgbase) => false,
+        }
+    }
+
     /// Checks that `ssh_port` agrees with a port the provider fixes.
     ///
     /// # Errors
@@ -278,6 +315,24 @@ mod tests {
     fn remote_borg_executables() {
         assert_eq!(RemoteBorg::RsyncNetBorg14.executable(), "borg14");
         assert_eq!(RemoteBorg::HetznerBorg14.executable(), "borg-1.4");
+    }
+
+    #[test]
+    fn a_borg_2_repository_is_served_by_borg_2_on_a_host_of_ones_own() {
+        for provider in HostProvider::iter() {
+            let one = provider.remote_borg(CommandLine::V1);
+            assert_eq!(one, provider.defaults().remote_borg);
+            assert_eq!(RemoteBorg::repo_version(one), CommandLine::V1);
+            assert!(provider.keeps(CommandLine::V1));
+
+            let two = provider.remote_borg(CommandLine::V2);
+            assert_eq!(two.map(RemoteBorg::executable), Some("borg2"));
+            assert_eq!(RemoteBorg::repo_version(two), CommandLine::V2);
+            assert_eq!(
+                provider.keeps(CommandLine::V2),
+                provider == HostProvider::Generic
+            );
+        }
     }
 
     #[test]

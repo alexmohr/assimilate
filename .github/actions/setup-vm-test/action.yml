@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+name: Set up a test in a virtual machine
+description: >-
+  Installs Node.js and QEMU, and lets the job use KVM. For the tests that install a whole system, such as scripts/test-truenas.sh and scripts/test-proxmox.sh.
+runs:
+  using: composite
+  steps:
+    - name: Setup Node
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+      with:
+        node-version: lts/*
+    # The runner has a /dev/kvm that only root may use.
+    - name: Install QEMU
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y qemu-system-x86 qemu-utils xorriso
+        sudo chmod 666 /dev/kvm

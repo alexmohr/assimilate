@@ -8,7 +8,7 @@
 name: Linux packages
 on:
   pull_request:
-    paths: [packaging/linux/**, contrib/proxmox/**, scripts/build-linux-packages.sh, scripts/test-linux-packages.sh, scripts/test-proxmox-lxc.sh, scripts/test-proxmox.sh, scripts/proxmox/**, scripts/truenas/assimilate.js, scripts/truenas/docs.js, docs/proxmox.md, scripts/glibc_floor.py, .github/workflows/linux-packages.yml, .github/actions/setup-linux-package-build/**]
+    paths: [packaging/linux/**, contrib/proxmox/**, scripts/build-linux-packages.sh, scripts/test-linux-packages.sh, scripts/test-proxmox-lxc.sh, scripts/test-proxmox.sh, scripts/proxmox/**, scripts/truenas/assimilate.js, scripts/truenas/docs.js, docs/proxmox.md, scripts/glibc_floor.py, .github/workflows/linux-packages.yml, .github/actions/setup-linux-package-build/**, .github/actions/setup-vm-test/**]
 permissions:
   contents: read
 concurrency:
@@ -53,16 +53,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: lts/*
-      # The runner has a /dev/kvm that only root may use.
-      - name: Install QEMU
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 qemu-utils xorriso
-          sudo chmod 666 /dev/kvm
+      - uses: ./.github/actions/setup-vm-test
       - name: Download the packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
